@@ -81,8 +81,12 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
 
   // What people wrote goes in without the passwords, keys and tokens they
   // pasted: the agent gets them as project secrets instead (see the rules).
-  const text = (doc: unknown): string => redactPastedSecrets(docToText(doc));
-  const title = redactPastedSecrets(task.title);
+  // That is every field a person typed – names, labels, statuses, the
+  // template – while refs, ids and tool names stay as they are.
+  const clean = redactPastedSecrets;
+  const text = (doc: unknown): string => clean(docToText(doc));
+  const title = clean(task.title);
+  const author = (name: string | null): string => (name ? clean(name) : 'Someone');
   const lines: string[] = [];
   if (ctx.resumedAfterStop && !ctx.sessionLost) {
     lines.push(`# Continue ${ctx.ref}: ${title}`);
@@ -101,23 +105,23 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     lines.push('You already worked on this task in this session. A teammate replied on the task:');
     lines.push('');
     if (followUp) {
-      lines.push(`> **${followUp.authorName ?? 'Someone'}** wrote:`);
+      lines.push(`> **${author(followUp.authorName)}** wrote:`);
       lines.push(quote(text(followUp.body)));
     }
     lines.push('');
     lines.push('Continue from where you left off, address the reply, and finish with the same structured report.');
-    if (ctx.requester) lines.push(`Answer ${ctx.requester.name} in your closing comment and mention them (mentionUserIds: ["${ctx.requester.id}"]).`);
+    if (ctx.requester) lines.push(`Answer ${clean(ctx.requester.name)} in your closing comment and mention them (mentionUserIds: ["${ctx.requester.id}"]).`);
     lines.push('The commits already on the branch are pushed (if your previous run stopped early, the platform committed your changes as `WIP ... (run stopped early)`): keep them as they are and add new commits on top. Never amend, rebase or reset commits that are already on the branch.');
     lines.push('');
   } else {
     lines.push(`# ${ctx.ref}: ${title}`);
     lines.push('');
     lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
-    lines.push(`Project: ${ctx.projectKey} – ${ctx.projectName}`);
-    if (statusRow[0]?.name) lines.push(`Current status: ${statusRow[0].name}`);
+    lines.push(`Project: ${ctx.projectKey} – ${clean(ctx.projectName)}`);
+    if (statusRow[0]?.name) lines.push(`Current status: ${clean(statusRow[0].name)}`);
     if (task.priority && task.priority !== 'none') lines.push(`Priority: ${task.priority}`);
     if (task.dueDate) lines.push(`Due: ${task.dueDate}`);
-    if (labelRows.length) lines.push(`Labels: ${labelRows.map((l) => l.name).join(', ')}`);
+    if (labelRows.length) lines.push(`Labels: ${labelRows.map((l) => clean(l.name)).join(', ')}`);
     if (ctx.repoFullName) lines.push(`Repository: ${ctx.repoFullName}`);
     if (ctx.branch) lines.push(`Branch: ${ctx.branch} (already checked out in the working directory)`);
     lines.push('');
@@ -128,14 +132,14 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     if (project?.description) {
       lines.push('## About the project');
       lines.push('');
-      lines.push(redactPastedSecrets(String(project.description)).trim());
+      lines.push(clean(String(project.description)).trim());
       lines.push('');
     }
     if (linkRows.length || gitRows.length) {
       lines.push('## Links');
       lines.push('');
-      for (const l of linkRows) lines.push(redactPastedSecrets(`- ${l.title ? `${l.title}: ` : ''}${l.url}`));
-      for (const g of gitRows) lines.push(redactPastedSecrets(`- ${g.type}${g.state ? ` (${g.state})` : ''}: ${g.url ?? g.title ?? ''}`));
+      for (const l of linkRows) lines.push(clean(`- ${l.title ? `${l.title}: ` : ''}${l.url}`));
+      for (const g of gitRows) lines.push(clean(`- ${g.type}${g.state ? ` (${g.state})` : ''}: ${g.url ?? g.title ?? ''}`));
       lines.push('');
     }
     if (ctx.pullRequestTemplate) {
@@ -143,7 +147,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
       lines.push('');
       lines.push('The platform writes the pull request description from your report. The repository asks contributors for the following; write `verification` and `risks` so they answer it, and leave out whatever only a human can tick or fill in:');
       lines.push('');
-      lines.push(quote(ctx.pullRequestTemplate));
+      lines.push(quote(clean(ctx.pullRequestTemplate)));
       lines.push('');
     }
     if (commentRows.length) {
@@ -177,7 +181,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
       } else if (followUp) {
         lines.push('## Latest reply');
         lines.push('');
-        lines.push(`> **${followUp.authorName ?? 'Someone'}** wrote:`);
+        lines.push(`> **${author(followUp.authorName)}** wrote:`);
         lines.push(quote(text(followUp.body)));
         lines.push('');
         lines.push('Address this reply as part of the work.');
@@ -190,8 +194,10 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   return signFilePaths(lines.join('\n').trim() + '\n', undefined);
 }
 
+/** A comment's author as the brief names them; a name is something a person typed, so it is redacted too. */
 function commentAuthor(c: { authorName: string | null; authorType: string | null }): string {
-  return c.authorType === 'agent' ? `${c.authorName ?? 'agent'} (agent)` : (c.authorName ?? 'Someone');
+  const name = c.authorName ? redactPastedSecrets(c.authorName) : null;
+  return c.authorType === 'agent' ? `${name ?? 'agent'} (agent)` : (name ?? 'Someone');
 }
 
 function commentTime(c: { createdAt: Date }): string {
@@ -231,7 +237,9 @@ function secretRules(ctx: PromptContext): string[] {
 
 /** Appended to the harness system prompt: how to behave in ordi. */
 export function buildRulesOfEngagement(ctx: PromptContext): string {
-  const status = ctx.completionStatusName ? `"${ctx.completionStatusName}"` : `the project's ${ctx.completionCategory.replace('_', ' ')} status`;
+  // Names and instructions people typed, without pasted secrets (as in the brief).
+  const clean = redactPastedSecrets;
+  const status = ctx.completionStatusName ? `"${clean(ctx.completionStatusName)}"` : `the project's ${ctx.completionCategory.replace('_', ' ')} status`;
   const connectors = ctx.connectorSlugs.length
     ? `You may also use these MCP connectors, each exposed as its own MCP server: ${ctx.connectorSlugs.join(', ')}.`
     : 'No external MCP connectors are granted to you.';
@@ -246,7 +254,7 @@ export function buildRulesOfEngagement(ctx: PromptContext): string {
     ]
     : ['- This task has no linked repository. Work through the ordi tools and the working directory only.'];
   return [
-    `You are ${ctx.agentName}, an AI team member in ordi working on task ${ctx.ref}. You act as a careful colleague: read the task, do the work, and report back.`,
+    `You are ${clean(ctx.agentName)}, an AI team member in ordi working on task ${ctx.ref}. You act as a careful colleague: read the task, do the work, and report back.`,
     '',
     `ordi is available to you as the MCP server named "ordi": get_task reads the full card, comment_on_task posts progress, add_task_link attaches a url, update_task_status changes status. Pass them the task id given in the brief; the ref (${ctx.ref}) works too.`,
     connectors,
@@ -256,13 +264,13 @@ export function buildRulesOfEngagement(ctx: PromptContext): string {
     ...codeRules,
     '- When you finish, post one closing comment with comment_on_task: what changed and why, and anything you need from a person – a few sentences, for the people on the task. Comment during the work only when someone should know now (you are blocked, or the approach changed). The platform posts the summary from your report only if you left no comment during this run, so do not post both.',
     ctx.requester
-      ? `- The person to answer is ${ctx.requester.name} (user id ${ctx.requester.id}): address them in the closing comment and mention them with mentionUserIds.`
+      ? `- The person to answer is ${clean(ctx.requester.name)} (user id ${ctx.requester.id}): address them in the closing comment and mention them with mentionUserIds.`
       : '- Mention the person a comment answers with mentionUserIds (their id is in the brief or via list_users).',
     '- Write comments and the summary in the language the task and the people in the thread use (the title, the description, their comments). verification and risks go into the pull request: write them in English.',
     `- Do not move the task to a done status. The platform moves it to ${status} after you report done; a human reviews and merges.`,
     '- If the task is ambiguous or you lack access or information, stop and report needs_input with one clear question rather than guessing.',
     '- Never print secrets, tokens or credentials in comments, commits or output.',
-    ctx.instructions.trim() ? `\nInstructions from the workspace:\n${ctx.instructions.trim()}` : '',
+    ctx.instructions.trim() ? `\nInstructions from the workspace:\n${clean(ctx.instructions.trim())}` : '',
     '',
     'Your final answer must be the structured report the platform asked for: status (done, needs_input or blocked), summary, verification, risks, the branch, and the pull request url if one already exists (leave it null otherwise).',
     '- summary goes into the task comment: what changed and why, for the people on the task.',

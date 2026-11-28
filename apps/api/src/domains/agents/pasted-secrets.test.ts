@@ -128,3 +128,151 @@ describe('pasted secrets: ordinary text stays as it is', () => {
     });
   }
 });
+
+describe('pasted secrets: quoted, multi-line and Markdown-labelled passwords', () => {
+  const cases: [string, string][] = [
+    ['password: "sunshine"', `password: "${M}"`],
+    ["password: 'sunshine'", `password: '${M}'`],
+    ['password: "Fake42 second half"', `password: "${M}"`],
+    ['password:\nFake-Pass-77', `password:\n${M}`],
+    ['**Password:**\nFake-Pass-77\nThanks', `**Password:**\n${M}\nThanks`],
+    ['password:\n`Fake-Pass-77`', `password:\n\`${M}\``],
+    ['`password`: `Fake-Pass-77`', `\`password\`: \`${M}\``],
+    ['**password**: Fake-Pass-77', `**password**: ${M}`],
+    ['__password__: Fake-Pass-77', `__password__: ${M}`],
+    ['пароль Fake-Pass-77', `пароль ${M}`],
+    ['Пароль від адмінки Fake-Pass-77', `Пароль від адмінки ${M}`],
+    ['пароль від staging сайту kotik2024', `пароль від staging сайту ${M}`],
+    ['логін-пароль: admin / Fake-Pass-77', `логін-пароль: admin / ${M}`],
+    ['логін/пароль admin Fake-Pass-77', `логін/пароль admin ${M}`],
+    ['логін-пароль admin:qwerty', `логін-пароль admin:${M}`],
+    ['Password: **Fake-77**', `Password: **${M}**`],
+  ];
+  for (const [text, expected] of cases) {
+    it(JSON.stringify(text), () => expect(redactPastedSecrets(text)).toBe(expected));
+  }
+});
+
+describe('pasted secrets: an explicit label overrides the identifier exemption', () => {
+  const hex = '0123456789abcdef0123456789abcdef';
+  const uuid = '3f2c1b7e-9a4d-4c2b-8f1e-6d5a4c3b2a10';
+  it('a hex key in an assignment, also inside an .env code fence', () => {
+    expect(redactPastedSecrets(`API_KEY=${hex}`)).toBe(`API_KEY=${M}`);
+    expect(redactPastedSecrets(`\`\`\`env\nAPP_ENV=staging\nAPI_KEY=${hex}\n\`\`\``)).toBe(`\`\`\`env\nAPP_ENV=staging\nAPI_KEY=${M}\n\`\`\``);
+  });
+  it('a uuid after a token label', () => {
+    expect(redactPastedSecrets(`token: ${uuid}`)).toBe(`token: ${M}`);
+    expect(redactPastedSecrets(`the access token is ${uuid}`)).toBe(`the access token is ${M}`);
+  });
+  it('a standalone sha or uuid in prose, or after a label with words in between, stays', () => {
+    for (const text of [`Request id ${uuid} failed.`, `see ${hex}`, `token id for request: ${uuid}`, 'token: 01JWSGXK5N7Q0000000000000A']) {
+      expect(redactPastedSecrets(text)).toBe(text);
+    }
+  });
+});
+
+describe('pasted secrets: placeholders are whole placeholders, not prefixes', () => {
+  const removed: [string, string][] = [
+    ['postgres://user:%40FakePass42@db/app', `postgres://user:${M}@db/app`],
+    ['PASSWORD=REAL_PASSWORD_123', `PASSWORD=${M}`],
+    ['password: $ecretPass1', `password: ${M}`],
+    ['password: <Fake-Pass-77', `password: ${M}`],
+    ['password=HELLO_WORLD', `password=${M}`],
+  ];
+  for (const [text, expected] of removed) {
+    it(`removes ${JSON.stringify(text)}`, () => expect(redactPastedSecrets(text)).toBe(expected));
+  }
+  const kept = [
+    'password: $DB_PASSWORD',
+    'password: ${DB_PASSWORD:-postgres}',
+    'password=<your password>',
+    'password: %DB_PASSWORD%',
+    'password: {{ secrets.DB_PASSWORD }}',
+    'password: ***',
+    'password: [redacted]',
+    'password: [ask Olena]',
+    'password: process.env.DB_PASSWORD',
+    'token = os.environ["API_TOKEN"]',
+    'password: DB_PASSWORD',
+    'PASSWORD=SECRET_DB_PASSWORD',
+    'use SECRET_STRIPE_TEST for the key',
+    'postgres://user:${DB_PASSWORD}@db/app',
+    'postgres://user:<password>@db/app',
+  ];
+  for (const text of kept) {
+    it(`keeps ${JSON.stringify(text)}`, () => expect(redactPastedSecrets(text)).toBe(text));
+  }
+});
+
+describe('pasted secrets: error messages, type expressions and prose about passwords stay', () => {
+  const kept = [
+    'password: invalid',
+    'Password: incorrect, try again',
+    'password: wrong',
+    'token: expired',
+    'password: required',
+    'api key: missing',
+    'Пароль: невірний',
+    'пароль: неправильний',
+    'password: string[]',
+    'password: string | null',
+    'password?: string;',
+    'token: Promise<string>',
+    'secret: Record<string, string>',
+    'password: Optional[str] = None',
+    'password: string; token: string | undefined;',
+    'пароль від адмінки в 1Password',
+    'пароль адміністратора змінено вчора',
+    'пароль 12 символів',
+    'пароль змінили 10.12.2024',
+    'пароль 10.12.2024',
+    'New password:\nRequirements',
+  ];
+  for (const text of kept) {
+    it(JSON.stringify(text), () => expect(redactPastedSecrets(text)).toBe(text));
+  }
+});
+
+describe('pasted secrets: a key split across lines', () => {
+  it('takes the continuation with the key', () => {
+    const [head, tail] = [FAKE.anthropic.slice(0, 24), FAKE.anthropic.slice(24)];
+    expect(redactPastedSecrets(`key:\n${head}\n${tail}\nThanks`)).toBe(`key:\n${M}\nThanks`);
+    const gh = FAKE.ghp;
+    expect(redactPastedSecrets(`${gh.slice(0, 12)}\n${gh.slice(12)}`)).toBe(M);
+  });
+  it('leaves an ordinary next line', () => {
+    expect(redactPastedSecrets(`${FAKE.ghp}\nThanks, Olena`)).toBe(`${M}\nThanks, Olena`);
+    expect(redactPastedSecrets(`${FAKE.ghp}\nORD-12`)).toBe(`${M}\nORD-12`);
+  });
+});
+
+describe('pasted secrets: query tokens in urls', () => {
+  // Deliberate: a token in a query string is often a real credential (a share
+  // link, a signed download), so it goes too.
+  it('removes the token of a share link', () => {
+    expect(redactPastedSecrets('https://example.com/share?token=Abc123def456ghi789'))
+      .toBe(`https://example.com/share?token=${M}`);
+    expect(redactPastedSecrets('https://x.test/a?api_key=FAKEfake00000000000&page=2'))
+      .toBe(`https://x.test/a?api_key=${M}&page=2`);
+  });
+});
+
+describe('pasted secrets: bounded work', () => {
+  it('handles 200 KB of label-heavy text quickly', () => {
+    const parts = [
+      'password: x '.repeat(5000),
+      'token=abc '.repeat(5000),
+      `${'a'.repeat(50_000)}`,
+      'password:\n'.repeat(5000),
+      'пароль '.repeat(5000),
+      `${FAKE.ghp}\n`.repeat(500),
+    ];
+    const text = parts.join('\n').slice(0, 200_000);
+    const t0 = performance.now();
+    redactPastedSecrets(text);
+    expect(performance.now() - t0).toBeLessThan(500);
+  });
+  it('is idempotent on its own marker', () => {
+    expect(redactPastedSecrets(`password: ${M}`)).toBe(`password: ${M}`);
+  });
+});

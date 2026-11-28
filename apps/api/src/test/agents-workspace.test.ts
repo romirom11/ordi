@@ -350,4 +350,56 @@ describe('secrets pasted into the task', () => {
       await db.update(schema.tasks).set({ description: null }).where(eq(schema.tasks.id, ws.taskId));
     }
   });
+
+  it('stay out of every field a person typed: project, template, status, labels, authors, requester, instructions', async () => {
+    const { db } = getDb();
+    const key = ['sk-ant-', 'api03-FAKEFAKEFAKEFAKE0000000000000000-FAKE'].join(''); // joined so secret scanners do not flag the source
+    const pw = (n: number) => `password: Fake-Field-Pw-${n}`;
+    const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, ws.taskId));
+    const [status] = await db.select().from(schema.taskStatuses).where(eq(schema.taskStatuses.id, task!.statusId!));
+    const [label] = await db.insert(schema.labels).values({ name: `ops ${key}` }).returning();
+    await db.insert(schema.taskLabels).values({ taskId: ws.taskId, labelId: label!.id });
+    await db.update(schema.taskStatuses).set({ name: `Todo ${pw(1)}` }).where(eq(schema.taskStatuses.id, status!.id));
+    const [user] = await db.select().from(schema.users).where(eq(schema.users.id, ws.users.member!.userId));
+    await db.update(schema.users).set({ name: `Olena ${pw(2)}` }).where(eq(schema.users.id, user!.id));
+    const doc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Looks good.' }] }] };
+    const [comment] = await db.insert(schema.comments).values({ taskId: ws.taskId, authorId: user!.id, body: doc }).returning();
+    const ctx = {
+      taskId: ws.taskId, ref: 'WSG-1', title: 'Real git', projectKey: 'WSG', projectName: `Workspace ${pw(3)}`,
+      completionCategory: 'in_review', completionStatusName: `Review ${pw(4)}`, branch: 'feature/wsg-1', repoFullName: 'acme/real',
+      agentName: `Claude ${pw(5)}`, instructions: `Deploy with ${key}`, followUpCommentId: null, connectorSlugs: [],
+      requester: { id: user!.id, name: `Olena ${pw(6)}` },
+      pullRequestTemplate: `## Checklist\n- [ ] tested\n${pw(7)}`,
+    };
+    try {
+      const brief = await buildTaskBrief(ctx);
+      const followUp = await buildTaskBrief({ ...ctx, followUpCommentId: comment!.id });
+      const lost = await buildTaskBrief({ ...ctx, followUpCommentId: comment!.id, sessionLost: true });
+      const rules = buildRulesOfEngagement(ctx);
+      for (const out of [brief, followUp, lost, rules]) {
+        expect(out).not.toContain(key);
+        expect(out).not.toContain('Fake-Field-Pw');
+      }
+      expect(brief).toContain(`Project: WSG – Workspace password: ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain(`Current status: Todo password: ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain(`Labels: ops ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain(`**Olena password: ${PASTED_SECRET_MARKER}**`);
+      expect(brief).toContain(`> - [ ] tested\n> password: ${PASTED_SECRET_MARKER}`);
+      expect(followUp).toContain(`Answer Olena password: ${PASTED_SECRET_MARKER} in your closing comment`);
+      // Refs, ids and tool names stay as they are.
+      expect(brief).toContain('# WSG-1: ');
+      expect(followUp).toContain(`mentionUserIds: ["${user!.id}"]`);
+      expect(rules).toContain(`user id ${user!.id}`);
+      expect(rules).toContain('working on task WSG-1');
+      expect(rules).toContain('comment_on_task');
+      expect(rules).toContain(`Instructions from the workspace:\nDeploy with ${PASTED_SECRET_MARKER}`);
+      expect(rules).toContain(`"Review password: ${PASTED_SECRET_MARKER}"`);
+    } finally {
+      await db.delete(schema.comments).where(eq(schema.comments.id, comment!.id));
+      await db.delete(schema.taskLabels).where(eq(schema.taskLabels.labelId, label!.id));
+      await db.delete(schema.labels).where(eq(schema.labels.id, label!.id));
+      await db.update(schema.taskStatuses).set({ name: status!.name }).where(eq(schema.taskStatuses.id, status!.id));
+      await db.update(schema.users).set({ name: user!.name }).where(eq(schema.users.id, user!.id));
+    }
+  });
 });
