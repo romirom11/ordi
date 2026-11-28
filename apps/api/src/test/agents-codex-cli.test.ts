@@ -72,8 +72,8 @@ describe('codex invocation', () => {
     expect(args[dashes + 1]).toBe('thread-123');
   });
 
-  it('keeps runs in the checkout without network, as --full-auto did', () => {
-    expect(CODEX_POLICY).toEqual(expect.arrayContaining(['approval_policy="never"', 'sandbox_mode="workspace-write"', 'sandbox_workspace_write.network_access=false']));
+  it('keeps runs in the checkout, with the network Claude Code runs have too', () => {
+    expect(CODEX_POLICY).toEqual(expect.arrayContaining(['approval_policy="never"', 'sandbox_mode="workspace-write"', 'sandbox_workspace_write.network_access=true']));
   });
 
   it('runs the helper calls read-only, away from the credential in CODEX_HOME', async () => {

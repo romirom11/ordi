@@ -123,10 +123,12 @@ function tomlString(value: string): string {
 export const CODEX_POLICY: readonly string[] = [
   // Nobody is there to approve a command mid-run.
   '-c', 'approval_policy="never"',
-  // Read and write the checkout, nothing outside it, and no network: what
-  // --full-auto selected. Opening the network is a decision of its own.
+  // Read and write the checkout, nothing outside it…
   '-c', 'sandbox_mode="workspace-write"',
-  '-c', 'sandbox_workspace_write.network_access=false',
+  // …with the network, as Claude Code has in the same container: installing
+  // dependencies and running the project's checks are part of the work. The
+  // container is the boundary for both runtimes (docs/architecture-decisions.md).
+  '-c', 'sandbox_workspace_write.network_access=true',
 ];
 
 /**
