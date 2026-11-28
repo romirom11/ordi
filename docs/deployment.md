@@ -381,6 +381,13 @@ delete it, so that it does not pick up runs alongside the worker. The
 it up with `--scale agent-worker=0`. The worker inside `api` calls the same
 functions directly.
 
+**An init in the container.** When a run ends, the worker ends every process
+it started, background commands included. Both compose files start `api` and
+`agent-worker` with `init: true`, so an init process reaps them; without one
+they pile up in the process table as zombies, one set per run.
+If you start the image some other way, give it an init too (`docker run
+--init`, or the platform's equivalent).
+
 ## 3c. Encryption key
 
 `ENCRYPTION_KEY` encrypts every credential ordi stores: git, Slack and SMTP

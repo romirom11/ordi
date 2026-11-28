@@ -36,6 +36,9 @@ services:
   # To run the image from this checkout instead, add docker-compose.build.yml.
   api:
     image: ghcr.io/romirom11/ordi:${ORDI_VERSION:-latest}
+    # An init as pid 1 reaps the processes agent runs leave orphaned, so none
+    # lingers as a zombie (ORD-62).
+    init: true
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://postgres:postgres@db:5432/ordi
@@ -89,6 +92,9 @@ services:
   # explains the split). Idle until a Claude credential is connected.
   agent-worker:
     image: ghcr.io/romirom11/ordi:${ORDI_VERSION:-latest}
+    # An init as pid 1 reaps the processes agent runs leave orphaned, so none
+    # lingers as a zombie (ORD-62).
+    init: true
     command: ["sh", "-c", "pnpm --filter @ordi/api exec tsx src/agent-worker.ts"]
     environment:
       NODE_ENV: production

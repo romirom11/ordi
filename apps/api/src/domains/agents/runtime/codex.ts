@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { spawn } from 'node:child_process';
 import { logger } from '../../../lib/logger';
-import { trackGroup } from './process-group';
+import { newRunMarker, trackGroup, withRunMarker } from './process-group';
 import { createCodexEventReader, jsonFromAnswer, readCodexEvents } from './codex-events';
 import {
   AGENT_REPORT_SCHEMA, parseReport, withExtraEnv,
@@ -140,6 +140,8 @@ export const CODEX_POLICY: readonly string[] = [
   // an agent may use (SECRET_<NAME>) reach them – minus the platform's own
   // credentials: the provider key and the MCP bearers. Codex itself still
   // reads them; the shell it runs for the model does not.
+  // ORDI_RUN_MARKER is not excluded: the commands must carry it, or a
+  // command that leaves Codex's process group would outlive the run (ORD-62).
   '-c', `shell_environment_policy.exclude=${JSON.stringify(CODEX_SHELL_EXCLUDE)}`,
 ];
 
@@ -607,17 +609,20 @@ async function runCodexExec(
   opts: ExecOpts,
 ): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
   return new Promise((resolve, reject) => {
+    // Every process this call starts inherits the marker, also those that
+    // leave the group; ending the call sweeps them by it (ORD-62).
+    const marker = newRunMarker();
     const child = deps.spawn('codex', opts.args, {
       // The built environment only, as for Claude Code: spread over process.env,
       // a worker inside the API handed the agent DATABASE_URL, ENCRYPTION_KEY
       // and AUTH_SECRET – everything needed to read every stored secret.
-      env: opts.env,
+      env: withRunMarker(opts.env, marker),
       cwd: opts.cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       // Leader of a new process group, so `-pid` reaches everything it starts.
       detached: true,
     });
-    const group = trackGroup(child);
+    const group = trackGroup(child, marker);
 
     let stdout = '';
     let stderr = '';

@@ -10,7 +10,7 @@
 import { spawn } from 'node:child_process';
 import { USAGE_LIMIT_ERROR_PREFIXES, query as sdkQuery, type Options, type SDKMessage, type SpawnOptions, type SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../../../lib/logger';
-import { trackGroup, type ProcessGroup } from './process-group';
+import { newRunMarker, trackGroup, withRunMarker, type ProcessGroup } from './process-group';
 import {
   AGENT_REPORT_SCHEMA, parseReport, withExtraEnv, type RuntimeFailure,
   type RuntimeAdapter, type RuntimeCredential, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage,
@@ -84,6 +84,9 @@ const STDERR_TAIL = 2048;
  */
 export function claudeProcessGroups(signal?: AbortSignal) {
   const groups: ProcessGroup[] = [];
+  // The CLI passes its environment on to Bash, which it starts detached, out
+  // of the CLI's group: the marker is how those commands are found (ORD-62).
+  const marker = newRunMarker();
   let tail = '';
   const terminateAll = () => Promise.all(groups.map((g) => g.terminate())).then(() => {});
   const onAbort = () => { void terminateAll(); };
@@ -92,10 +95,10 @@ export function claudeProcessGroups(signal?: AbortSignal) {
   const spawnClaudeCodeProcess = (o: SpawnOptions): SpawnedProcess => {
     // What the SDK's own spawn does, plus detached: the CLI leads a new group.
     const child = spawn(o.command, o.args, {
-      cwd: o.cwd, env: o.env, signal: o.signal,
+      cwd: o.cwd, env: withRunMarker(o.env, marker), signal: o.signal,
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: true,
     });
-    const group = trackGroup(child);
+    const group = trackGroup(child, marker);
     groups.push(group);
     if (signal?.aborted) void group.terminate();
     // The pipe is read so the CLI never blocks on it; the SDK reads no

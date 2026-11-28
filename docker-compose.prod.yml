@@ -81,6 +81,9 @@ services:
   api:
     image: ghcr.io/romirom11/ordi:${ORDI_VERSION:-latest}
     pull_policy: always
+    # An init as pid 1 reaps the processes agent runs leave orphaned, so none
+    # lingers as a zombie (ORD-62).
+    init: true
     restart: unless-stopped
     expose:
       - "3000"
@@ -163,6 +166,9 @@ services:
   agent-worker:
     image: ghcr.io/romirom11/ordi:${ORDI_VERSION:-latest}
     pull_policy: always
+    # An init as pid 1 reaps the processes agent runs leave orphaned, so none
+    # lingers as a zombie (ORD-62).
+    init: true
     restart: unless-stopped
     command: ["sh", "-c", "pnpm --filter @ordi/api exec tsx src/agent-worker.ts"]
     environment:
