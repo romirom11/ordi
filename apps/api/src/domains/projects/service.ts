@@ -1434,7 +1434,17 @@ export async function listComments(actor: Actor, taskId: string) {
  * only milliseconds and so would match no row when compared back.
  */
 const commentCreatedAtText = sql<string>`to_char(${schema.comments.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-const COMMENT_CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const COMMENT_CURSOR_AT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}Z$/;
+
+/** A real UTC instant in the cursor's own format, so Postgres never sees a date it cannot cast. */
+function validCursorInstant(at: string): boolean {
+  const m = COMMENT_CURSOR_AT.exec(at);
+  if (!m) return false;
+  const [y, mo, d, h, mi, s] = m.slice(1).map(Number) as [number, number, number, number, number, number];
+  const date = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d
+    && date.getUTCHours() === h && date.getUTCMinutes() === mi && date.getUTCSeconds() === s;
+}
 
 /**
  * Read a comment page cursor: base64url of `{ at, id }`, the first comment of
@@ -1445,7 +1455,7 @@ const COMMENT_CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 export function decodeCommentCursor(raw: string | undefined): { at: string; id: string } | null {
   if (raw === undefined || raw === '') return null;
   const value = decodeCursor(raw);
-  if (typeof value?.at === 'string' && COMMENT_CURSOR_AT.test(value.at) && typeof value.id === 'string' && value.id) {
+  if (typeof value?.at === 'string' && validCursorInstant(value.at) && typeof value.id === 'string' && value.id) {
     return { at: value.at, id: value.id };
   }
   throw err.validation('This comments cursor is not valid; pass nextCursor exactly as a previous page returned it, or leave it out for the latest comments', { field: 'cursor' });

@@ -139,7 +139,10 @@ describe('the comments route', () => {
 
   it('refuses a cursor it did not mint instead of starting again from the latest page', async () => {
     const idOnly = Buffer.from(JSON.stringify({ id: written[5] })).toString('base64url');
-    for (const cursor of ['not-a-cursor', idOnly]) {
+    // Well-formed text, but no such day: Postgres would fail the cast with a 500.
+    const noSuchDay = Buffer.from(JSON.stringify({ at: '2026-99-01T10:00:25.000002Z', id: written[5] })).toString('base64url');
+    const feb30 = Buffer.from(JSON.stringify({ at: '2026-02-30T10:00:25.000002Z', id: written[5] })).toString('base64url');
+    for (const cursor of ['not-a-cursor', idOnly, noSuchDay, feb30]) {
       const res = await owner.get(`/tasks/${taskId}/comments?limit=5&cursor=${cursor}`);
       expect(res.status).toBe(400);
       expect(((await res.json()) as any).error.code).toBe('validation_error');
