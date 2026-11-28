@@ -24,3 +24,6 @@ apps/desktop/src-tauri/gen/schemas/
 .e2e-s3/
 apps/web/playwright-report/
 apps/web/test-results/
+
+# Eval runs: transcripts and results of paid model runs
+evals/runs/

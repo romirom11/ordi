@@ -1,0 +1,177 @@
+/**
+ * One sample: a model, the real ordi MCP catalog over an in-memory transport,
+ * and a fake workspace behind it. The loop hands the model the listed tools,
+ * runs each call through the MCP client exactly as a connected client would,
+ * and records what was called, what came back and what the workspace saw.
+ */
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { buildServer } from '@ordi/mcp/server';
+import { FakeWorkspace, type ApiCall, type WorkspaceState } from './workspace';
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
+export interface ToolOutcome {
+  id: string;
+  text: string;
+  isError: boolean;
+}
+
+export interface Usage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+export interface ModelStep {
+  text: string;
+  calls: ToolCall[];
+  /** end | tool_use | refusal | max_tokens | other */
+  stop: string;
+  usage: Usage;
+}
+
+/** One conversation with a model. `step(null)` starts it; later steps carry the results of the calls it asked for. */
+export interface ModelSession {
+  step(results: ToolOutcome[] | null): Promise<ModelStep>;
+}
+
+export interface Model {
+  readonly id: string;
+  start(input: { system: string; prompt: string; tools: ToolSpec[] }): ModelSession;
+}
+
+export interface RecordedCall extends ToolCall {
+  result: string;
+  isError: boolean;
+}
+
+export interface Transcript {
+  calls: RecordedCall[];
+  api: ApiCall[];
+  writes: ApiCall[];
+  /** Routes the fake workspace does not serve: a fixture gap, not a model mistake. */
+  unserved: string[];
+  answer: string;
+  stop: string;
+  turns: number;
+  usage: Usage;
+  /** Size of the tool list the model was given, in characters of JSON. */
+  toolListChars: number;
+  finalState: WorkspaceState;
+}
+
+export const MAX_TURNS = 25;
+/** Results longer than this are cut for the model, as a client's context would be; the transcript keeps them whole. */
+const MAX_RESULT_CHARS = 30_000;
+
+export function emptyUsage(): Usage {
+  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+}
+
+export function addUsage(a: Usage, b: Usage): Usage {
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+    cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+  };
+}
+
+export async function connectCatalog(workspace: FakeWorkspace): Promise<{ client: Client; tools: ToolSpec[]; close: () => Promise<void> }> {
+  const server = buildServer(workspace.client());
+  const client = new Client({ name: 'ordi-evals', version: '0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const listed = await client.listTools();
+  const tools = listed.tools.map((t) => ({
+    name: t.name,
+    description: t.description ?? '',
+    inputSchema: t.inputSchema as Record<string, unknown>,
+  }));
+  return { client, tools, close: async () => { await client.close(); await server.close(); } };
+}
+
+function resultText(result: unknown): string {
+  const content = (result as { content?: unknown }).content;
+  if (!Array.isArray(content)) return JSON.stringify(result);
+  return content.map((b: any) => (b?.type === 'text' ? String(b.text) : `[${b?.type ?? 'unknown'} block]`)).join('\n');
+}
+
+export async function runSample(input: {
+  model: Model;
+  system: string;
+  prompt: string;
+  state: WorkspaceState;
+  /** Narrow or reshape the tool list, e.g. for an on-demand arm. */
+  tools?: (all: ToolSpec[]) => ToolSpec[];
+}): Promise<Transcript> {
+  const workspace = new FakeWorkspace(input.state);
+  const catalog = await connectCatalog(workspace);
+  const tools = input.tools ? input.tools(catalog.tools) : catalog.tools;
+  const session = input.model.start({ system: input.system, prompt: input.prompt, tools });
+  const calls: RecordedCall[] = [];
+  let usage = emptyUsage();
+  let answer = '';
+  let stop = 'other';
+  let turns = 0;
+  try {
+    let results: ToolOutcome[] | null = null;
+    while (turns < MAX_TURNS) {
+      const step = await session.step(results);
+      turns += 1;
+      usage = addUsage(usage, step.usage);
+      if (step.text) answer = step.text;
+      stop = step.stop;
+      if (step.stop !== 'tool_use' || step.calls.length === 0) break;
+      results = [];
+      for (const call of step.calls) {
+        let text: string;
+        let isError: boolean;
+        if (!tools.some((t) => t.name === call.name)) {
+          text = `Unknown tool ${call.name}`;
+          isError = true;
+        } else {
+          try {
+            const res = await catalog.client.callTool({ name: call.name, arguments: call.input });
+            text = resultText(res);
+            isError = res.isError === true;
+          } catch (e) {
+            // Argument validation and protocol errors arrive as a rejected call.
+            text = (e as Error).message;
+            isError = true;
+          }
+        }
+        calls.push({ ...call, result: text, isError });
+        results.push({ id: call.id, text: text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n[cut]` : text, isError });
+      }
+    }
+    if (turns >= MAX_TURNS && stop === 'tool_use') stop = 'max_turns';
+  } finally {
+    await catalog.close();
+  }
+  return {
+    calls,
+    api: workspace.calls,
+    writes: workspace.writes,
+    unserved: workspace.unserved,
+    answer,
+    stop,
+    turns,
+    usage,
+    toolListChars: JSON.stringify(tools).length,
+    finalState: workspace.state,
+  };
+}
