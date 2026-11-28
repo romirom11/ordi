@@ -49,6 +49,9 @@ type Def = Record<string, unknown> & { typeName?: string };
  * with another copy of zod (e.g. one imported from @ordi/shared) is handled
  * the same.
  */
+/** A lazy schema rebuilt once, so a recursive schema reuses itself instead of recursing forever. */
+const strictLazies = new WeakMap<ZodTypeAny, ZodTypeAny>();
+
 export function strictSchema<T extends ZodTypeAny>(schema: T): T {
   const def = schema._def as Def | undefined;
   if (!def) return schema;
@@ -67,9 +70,15 @@ export function strictSchema<T extends ZodTypeAny>(schema: T): T {
         ? { message: unknownKeysMessage(issue.keys, issue.path, accepted) }
         : ownMap ? ownMap(issue, ctx) : { message: ctx.defaultError });
       // passthrough() or a catchall is a deliberate "any further key" – leave such an object open.
-      const open = def.unknownKeys === 'passthrough'
-        || (def.catchall && (def.catchall as ZodTypeAny)._def?.typeName !== 'ZodNever');
-      return rebuild({ shape: () => shape, ...(open ? {} : { unknownKeys: 'strict', errorMap }) });
+      const catchall = def.catchall as ZodTypeAny | undefined;
+      const hasCatchall = Boolean(catchall && catchall._def?.typeName !== 'ZodNever');
+      const open = def.unknownKeys === 'passthrough' || hasCatchall;
+      return rebuild({
+        shape: () => shape,
+        // The object stays open, but what a catchall admits is held to the same rule.
+        ...(hasCatchall ? { catchall: strictSchema(catchall!) } : {}),
+        ...(open ? {} : { unknownKeys: 'strict', errorMap }),
+      });
     }
     case 'ZodOptional':
     case 'ZodNullable':
@@ -84,6 +93,21 @@ export function strictSchema<T extends ZodTypeAny>(schema: T): T {
       return rebuild({ valueType: strictSchema(def.valueType as ZodTypeAny) });
     case 'ZodUnion':
       return rebuild({ options: (def.options as ZodTypeAny[]).map(strictSchema) });
+    case 'ZodDiscriminatedUnion': {
+      // The lookup map points at the options themselves: rebuild both alike.
+      const rebuilt = new Map<ZodTypeAny, ZodTypeAny>((def.options as ZodTypeAny[]).map((o) => [o, strictSchema(o)]));
+      const optionsMap = new Map([...(def.optionsMap as Map<unknown, ZodTypeAny>)].map(([value, o]) => [value, rebuilt.get(o) ?? strictSchema(o)]));
+      return rebuild({ options: [...rebuilt.values()], optionsMap });
+    }
+    case 'ZodLazy': {
+      const known = strictLazies.get(schema);
+      if (known) return known as T;
+      const getter = def.getter as () => ZodTypeAny;
+      let inner: ZodTypeAny | undefined;
+      const lazy = rebuild({ getter: () => (inner ??= strictSchema(getter())) });
+      strictLazies.set(schema, lazy);
+      return lazy;
+    }
     case 'ZodEffects':
       return rebuild({ schema: strictSchema(def.schema as ZodTypeAny) });
     // Intersections are left alone: each side made strict would refuse the

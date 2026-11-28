@@ -130,6 +130,26 @@ describe('strictInputSchema', () => {
     expect(res.success).toBe(false);
     expect(res.error!.message).toContain('Unknown argument links[0].title. Accepted fields of links[0]: url.');
   });
+
+  // No tool declares these today; a later one must not reopen the gap.
+  it('refuses unknown keys behind a discriminated union, a lazy schema and a catchall', () => {
+    const step = z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('email'), subject: z.string() }),
+      z.object({ kind: z.literal('call'), minutes: z.number() }),
+    ]);
+    type Node = { name: string; children?: Node[] };
+    const node: z.ZodType<Node> = z.lazy(() => z.object({ name: z.string(), children: z.array(node).optional() }));
+    const s = strictInputSchema(z.object({
+      step,
+      tree: node,
+      extra: z.object({}).catchall(z.object({ value: z.string() })),
+    }));
+    const ok = { step: { kind: 'email', subject: 'Hi' }, tree: { name: 'a', children: [{ name: 'b' }] }, extra: { any: { value: 'x' } } };
+    expect(s.safeParse(ok).success).toBe(true);
+    expect(s.safeParse({ ...ok, step: { kind: 'call', minutes: 5, typo: 1 } }).success).toBe(false);
+    expect(s.safeParse({ ...ok, tree: { name: 'a', children: [{ name: 'b', typo: 1 }] } }).success).toBe(false);
+    expect(s.safeParse({ ...ok, extra: { any: { value: 'x', typo: 1 } } }).success).toBe(false);
+  });
 });
 
 describe('validation errors from the API', () => {
