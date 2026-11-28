@@ -10,7 +10,8 @@
  * a plain `it`.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -143,6 +144,17 @@ describe('codex-cli 0.172.0, replayed', () => {
     expect(events[1]).toMatchObject({ type: 'assistant', text: expect.stringContaining('README.md') });
     expect(events[2]).toEqual({ type: 'tool_use', toolUseId: 'item_1', name: 'shell', input: { command: "/bin/zsh -lc 'cat README.md'" } });
     expect(events[3]).toEqual({ type: 'tool_result', toolUseId: 'item_1', text: 'hello\n', isError: false });
+  });
+
+  it('a resumed run counts only the tokens it added to the thread', async () => {
+    // turn.completed carries the thread's running total: 129 output tokens
+    // after the fresh run, 226 after the resume.
+    const configDir = mkdtempSync(join(tmpdir(), 'codex-usage-'));
+    await runCodex('codex-0.172.0-fresh', 0, { configDir });
+    const { outcome } = await runCodex('codex-0.172.0-resume', 0, { configDir, resume: '01a223f4-3488-7e23-b710-266a7c6f276a' });
+    expect(outcome.usage.outputTokens).toBe(226 - 129);
+    expect(outcome.usage.cacheReadInputTokens).toBe(75008 - 33536);
+    expect(outcome.usage.inputTokens).toBe((100388 - 51024) - (75008 - 33536));
   });
 
   it('a resumed run keeps its thread', async () => {

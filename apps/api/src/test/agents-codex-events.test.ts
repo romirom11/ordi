@@ -89,3 +89,18 @@ describe('codex helper answers', () => {
     expect(slug).toBe('fix-login-form-validation');
   });
 });
+
+describe('codex live log', () => {
+  it('a stuck log write neither holds the outcome nor turns a finished run into a cancelled one', async () => {
+    const stdout = line({ type: 'thread.started', thread_id: 't-6' })
+      + line({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: '{"status":"done","summary":"Done."}' } });
+    const controller = new AbortController();
+    const pending = createCodexAdapter({ spawn: spawnPrinting(stdout, 0), prepareHome: async () => {} })
+      .run({ ...runInput(), signal: controller.signal, onEvent: () => new Promise<void>(() => {}) });
+    // Codex has exited; the log is stuck. A cancel now releases the run.
+    setTimeout(() => controller.abort(), 50);
+    const outcome = await pending;
+    expect(outcome.status).toBe('succeeded');
+    expect(outcome.sessionId).toBe('t-6');
+  });
+});

@@ -14,7 +14,7 @@
  * uses for CLAUDE_CONFIG_DIR. Never replay env secrets into the agent's commits.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -253,6 +253,41 @@ const preflightByVersion = new Map<string, Promise<string | null>>();
 // ---------------------------------------------------------------------------
 const RATE_LIMIT_PATTERNS = [/rate limit/i, /usage limit/i, /out of usage/i, /too many requests/i, /429/];
 
+/** How long a finished run waits for its live log to be written. */
+const LOG_DRAIN_MS = 10_000;
+
+/** Resolves when `p` settles, after `ms`, or on abort, whichever comes first. */
+function drained(p: Promise<void>, ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    if (signal.aborted) return done();
+    signal.addEventListener('abort', done, { once: true });
+    p.then(done, done);
+  });
+}
+
+type ThreadUsage = { input: number; cached: number; output: number };
+const USAGE_FILE = 'ordi-thread-usage.json';
+
+/** The token totals a thread had at the end of the last run on it (kept in the task's CODEX_HOME). */
+async function readThreadUsage(configDir: string, threadId: string): Promise<ThreadUsage | null> {
+  try {
+    const all = JSON.parse(await readFile(join(configDir, USAGE_FILE), 'utf8')) as Record<string, ThreadUsage>;
+    const u = all[threadId];
+    return u && typeof u.input === 'number' && typeof u.output === 'number' ? { input: u.input, cached: u.cached ?? 0, output: u.output } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeThreadUsage(configDir: string, threadId: string, usage: ThreadUsage): Promise<void> {
+  let all: Record<string, ThreadUsage> = {};
+  try { all = JSON.parse(await readFile(join(configDir, USAGE_FILE), 'utf8')) as Record<string, ThreadUsage>; } catch { /* first run */ }
+  all[threadId] = usage;
+  await writeFile(join(configDir, USAGE_FILE), JSON.stringify(all), 'utf8');
+}
+
 function looksRateLimited(text: string): boolean {
   return RATE_LIMIT_PATTERNS.some((re) => re.test(text));
 }
@@ -382,19 +417,30 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       const run = reader.state;
       // The thread Codex started, or the one resumed until it says otherwise.
       const thread = () => run.threadId ?? sessionId;
+      // Codex reports the thread's running total, so a resumed run counts
+      // only what it added to the total the run before it saw.
+      const before = input.resume ? await readThreadUsage(input.configDir, input.resume) : null;
       const fillUsage = () => {
+        const base = before ?? { input: 0, cached: 0, output: 0 };
+        const total = run.usage;
+        // A total below the baseline is a thread Codex started afresh: count it whole.
+        const delta = total.input >= base.input && total.output >= base.output
+          ? { input: total.input - base.input, cached: Math.max(0, total.cached - base.cached), output: total.output - base.output }
+          : total;
         // Claude's convention: input excludes the cached tokens, counted apart.
         // Codex reports neither a cost nor a turn count; both stay 0, which
         // the run view shows as nothing.
-        usage.inputTokens = Math.max(0, run.usage.input - run.usage.cached);
-        usage.cacheReadInputTokens = run.usage.cached;
-        usage.outputTokens = run.usage.output;
+        usage.inputTokens = Math.max(0, delta.input - delta.cached);
+        usage.cacheReadInputTokens = delta.cached;
+        usage.outputTokens = delta.output;
         usage.durationMs = Date.now() - startedAt;
+      };
+      const saveUsage = async () => {
+        if (run.threadId && run.usage.input + run.usage.output > 0) await writeThreadUsage(input.configDir, run.threadId, run.usage).catch(() => {});
       };
       let execResult: { stdout: string; stderr: string; exitCode: number | null };
       try {
         execResult = await runCodexExec(d, { args, env, cwd: input.cwd, signal: controller.signal, reader });
-        await logged;
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
         logger.warn({ err: e }, 'codex runtime raised');
@@ -402,13 +448,20 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         const limited = looksRateLimited(msg);
         return { status: limited ? 'rate_limited' : 'failed', sessionId: thread(), report: null, message: run.lastAgentMessage, error: msg, usage, retryAt: null };
       }
+      // Whether the run was stopped is decided by the time Codex exited, not
+      // by what happens while the log drains.
+      const aborted = controller.signal.aborted;
+      // The log may be slow or stuck (a DB blip): wait for it a little, never
+      // past a cancel, and never let it hold the outcome.
+      await drained(logged, LOG_DRAIN_MS, controller.signal);
       sessionId = thread();
       fillUsage();
+      await saveUsage();
 
       const combined = execResult.stdout + '\n' + execResult.stderr;
 
       // Handle abort
-      if (controller.signal.aborted) {
+      if (aborted) {
         return { status: 'failed', sessionId, report: null, message: run.lastAgentMessage, error: 'aborted', usage, retryAt: null };
       }
 

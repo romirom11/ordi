@@ -3,7 +3,7 @@
  * as recorded in src/test/fixtures/runtimes/codex-*.jsonl.
  *
  *   thread.started  {thread_id}             the session a follow-up resumes
- *   turn.started / turn.completed {usage}   one per exec, usage in tokens
+ *   turn.started / turn.completed {usage}   one per exec; usage is the thread's running total
  *   turn.failed {error: {message}}          the turn ended on an error
  *   item.started / item.updated / item.completed {item}
  *     agent_message {text}                  what the model said; the last one is its answer
@@ -22,7 +22,11 @@ export interface CodexRunState {
   threadId: string | null;
   /** The text of the last agent_message: the answer the report is read from. */
   lastAgentMessage: string;
-  /** Tokens, summed over turn.completed. `input` counts the cached tokens too. */
+  /**
+   * The thread's token totals as of the last turn.completed: Codex reports
+   * the running total of the whole thread, earlier runs included, not this
+   * turn alone. `input` counts the cached tokens too.
+   */
   usage: { input: number; cached: number; output: number };
   /** The message of a turn.failed or error event: Codex's own words for why the run stopped. */
   failure: string | null;
@@ -102,9 +106,7 @@ export function createCodexEventReader(opts: { model?: string | null; onEvent?: 
         return;
       case 'turn.completed': {
         const u = (ev.usage ?? {}) as Json;
-        state.usage.input += num(u.input_tokens);
-        state.usage.cached += num(u.cached_input_tokens);
-        state.usage.output += num(u.output_tokens);
+        state.usage = { input: num(u.input_tokens), cached: num(u.cached_input_tokens), output: num(u.output_tokens) };
         return;
       }
       case 'turn.failed':
