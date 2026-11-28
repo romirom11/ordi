@@ -14,7 +14,7 @@
  * uses for CLAUDE_CONFIG_DIR. Never replay env secrets into the agent's commits.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -123,22 +123,35 @@ function tomlString(value: string): string {
 export const CODEX_POLICY: readonly string[] = [
   // Nobody is there to approve a command mid-run.
   '-c', 'approval_policy="never"',
-  // Read and write the checkout, nothing outside it…
+  // Read and write the checkout, nothing outside it, and no network: what
+  // --full-auto selected. Opening the network is a decision of its own.
   '-c', 'sandbox_mode="workspace-write"',
-  // …with the network, as Claude Code has in the same container: installing
-  // dependencies and fetching references are part of the work.
-  '-c', 'sandbox_workspace_write.network_access=true',
+  '-c', 'sandbox_workspace_write.network_access=false',
 ];
 
+/**
+ * The policy of the helper calls – credential verify and branch naming. They
+ * read text people wrote (a task title and description) and run beside the
+ * credential in CODEX_HOME, so they get the least: read-only, no network, and
+ * an empty working directory of their own. Same config keys as the run policy,
+ * so one preflight covers both.
+ */
+export const CODEX_HELPER_POLICY: readonly string[] = [
+  '-c', 'approval_policy="never"',
+  '-c', 'sandbox_mode="read-only"',
+];
+
+type CodexPolicy = 'run' | 'helper';
+
 /** The options of one `codex exec` (or `exec resume`) call, without its positionals. */
-function codexExecOptions(model?: string | null): string[] {
+function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run'): string[] {
   return [
     '--json',
     // The worker owns the working directory: an empty scratch dir for a
     // project without a repository, CODEX_HOME for checks. Neither is a git
     // repository Codex would trust on its own.
     '--skip-git-repo-check',
-    ...CODEX_POLICY,
+    ...(policy === 'run' ? CODEX_POLICY : CODEX_HELPER_POLICY),
     ...(model ? ['--model', model] : []),
   ];
 }
@@ -148,10 +161,20 @@ function codexExecOptions(model?: string | null): string[] {
  * subcommand they belong to (`exec resume` takes its own), and `--` keeps a
  * prompt that starts with a dash from being read as one.
  */
-export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null }): string[] {
+export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null; policy?: CodexPolicy }): string[] {
   const command = opts.resume ? ['exec', 'resume'] : ['exec'];
   const positionals = opts.resume ? [opts.resume, opts.prompt] : [opts.prompt];
-  return [...command, ...codexExecOptions(opts.model), '--', ...positionals];
+  return [...command, ...codexExecOptions(opts.model, opts.policy), '--', ...positionals];
+}
+
+/** An empty working directory for one helper call, removed afterwards. */
+async function withScratchDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), 'codex-helper-'));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /** A session id no run ever has: resuming it proves the arguments parse without reaching a model. */
@@ -304,11 +327,11 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         await d.prepareHome(credential, configDir, opts.model ?? null);
         const env = d.buildEnv(credential, configDir);
         // Minimal non-interactive check. Use codex exec with a tiny prompt.
-        const args = codexExecArgs({ prompt: 'Reply with the single word OK.', model: opts.model });
+        const args = codexExecArgs({ prompt: 'Reply with the single word OK.', model: opts.model, policy: 'helper' });
         const controller = abortFrom(opts.signal);
         const timeout = setTimeout(() => controller.abort(), 45_000);
         try {
-          const result = await runCodexExec(d, { args, env, cwd: configDir, signal: controller.signal });
+          const result = await withScratchDir((cwd) => runCodexExec(d, { args, env, cwd, signal: controller.signal }));
           const text = result.stdout + result.stderr;
           if (result.exitCode !== 0) return { ok: false, error: text.slice(0, 800) || `codex exited with ${result.exitCode}`, model: opts.model ?? null };
           if (/OK/i.test(text)) return { ok: true, error: null, model: opts.model ?? null };
@@ -330,10 +353,10 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         const env = d.buildEnv(input.credential, input.configDir);
         const brief = `Title: ${input.title.slice(0, 300)}\n${input.description ? `Description: ${input.description.slice(0, 1500)}` : ''}`;
         const prompt = `${brief}\n\nYou name git branches. Answer with one English kebab-case slug of 3 to 6 words that says what the task does (lowercase a-z, digits and dashes only), nothing else. Translate if the task is not in English.`;
-        const result = await runCodexExec(d, {
-          args: codexExecArgs({ prompt, model: 'gpt-5-mini' }),
-          env, cwd: input.configDir, signal: controller.signal,
-        });
+        const result = await withScratchDir((cwd) => runCodexExec(d, {
+          args: codexExecArgs({ prompt, model: 'gpt-5-mini', policy: 'helper' }),
+          env, cwd, signal: controller.signal,
+        }));
         if (result.exitCode !== 0) return null;
         const text = result.stdout.trim().split('\n').pop() ?? '';
         // Try parse last JSON line, else raw text

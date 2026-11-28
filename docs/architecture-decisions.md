@@ -280,8 +280,11 @@ request and the task in review.
   the current CLI. A release can drop an option ordi passes – one dropped
   `--full-auto`, and every Codex run failed at start while `codex --version`
   still answered. So the run policy goes through documented config keys
-  (`approval_policy`, `sandbox_mode = "workspace-write"` with network, the
-  way Claude Code runs in the same container) rather than shortcut flags, and
+  (`approval_policy`, `sandbox_mode = "workspace-write"` without network,
+  what `--full-auto` selected) rather than shortcut flags. The helper calls –
+  credential verify and branch naming – read text people wrote beside the
+  credential in `CODEX_HOME`, so they run read-only, without network, in an
+  empty directory of their own. And
   the adapter's availability check runs the real fresh and resumed argument
   lists through the CLI (`--help`, and `--strict-config` against a session
   that cannot exist) once per CLI version. A refusal marks Codex unavailable
