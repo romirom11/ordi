@@ -3,12 +3,17 @@
  * through the real catalog, several samples, the half-fail verdict, cost and
  * the baseline comparison. No network.
  */
-import { describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import { CASES } from './cases';
+import { graderVersion } from './grade';
 import type { Model, ModelSession, ModelStep, ToolOutcome } from './harness';
 import { scriptedJudge, type Judge } from './judge';
-import { compareWithBaseline, exitCode, parseResults, renderSummary, type RunResults } from './report';
-import { parseOptions, runCases } from './run';
+import { compareWithBaseline, exitCode, parseResults, renderSummary, RESULTS_VERSION, type RunResults } from './report';
+import { main, parseOptions, regradeRun, runCases, type MainDeps, type TranscriptFile } from './run';
 import { fid } from './workspace';
 import type { EvalCase } from './cases';
 
@@ -266,6 +271,36 @@ describe('the report', () => {
     expect(compareWithBaseline(before, { ...after, cases: [] }, 'x').rows[0]!.change).toBe('new');
   });
 
+  it('records the results version, the graders and, with a judge, the judge model', async () => {
+    const r = await run('claude-opus-5-5', () => true);
+    expect(r.version).toBe(RESULTS_VERSION);
+    expect(RESULTS_VERSION).toBe(2);
+    expect(r.graderVersion).toBe(graderVersion());
+    expect(renderSummary(r)).toContain(`- Graders: ${graderVersion()}`);
+  });
+
+  it('calls a baseline graded by other graders, or judged by another model, not comparable, and says why', async () => {
+    const before = await run('claude-opus-5-5', () => true);
+    const after = await run('claude-opus-5-5', () => false);
+    const otherGraders = compareWithBaseline(after, { ...before, graderVersion: 'aaaaaaaaaaaa' }, 'b.json');
+    expect(otherGraders.notComparable).toEqual([`the baseline was graded by graders aaaaaaaaaaaa, this run by ${graderVersion()}: a check, case or judge prompt changed in between`]);
+    expect(otherGraders.rows[0]!.change).toBe('incomparable');
+    const otherJudge = compareWithBaseline({ ...after, judgeModel: 'claude-haiku-5-5' }, { ...before, judgeModel: 'claude-sonnet-5-5' }, 'b.json');
+    expect(otherJudge.notComparable).toEqual(['the baseline was judged by claude-sonnet-5-5, this run by claude-haiku-5-5']);
+    expect(otherJudge.rows[0]!.change).toBe('incomparable');
+    // A version 1 baseline records no graders: read, and never compared.
+    const { graderVersion: _g, ...v1 } = before;
+    const old = parseResults(JSON.stringify({ ...v1, version: 1 }), 'old.json');
+    const cmp = compareWithBaseline(after, old, 'old.json');
+    expect(cmp.notComparable[0]).toMatch(/^the baseline records no grader version/);
+    const summary = renderSummary({ ...after, baseline: cmp });
+    expect(summary).toContain('| log-time-yesterday | control | **FAIL** (0/2) | ✗ ✗ | pass (2/2) | not comparable |');
+    expect(summary).toContain('> **Not comparable:** the baseline records no grader version');
+    expect(summary).not.toContain('- Regressed:');
+    // The same graders and judge: compared as before.
+    expect(compareWithBaseline(after, before, 'b.json')).toMatchObject({ notComparable: [], rows: [{ change: 'regressed' }] });
+  });
+
   it('writes verdicts, the failing checks, cost and the baseline into the summary', async () => {
     const before = await run('claude-opus-5-5', () => true);
     const after = await run('claude-sonnet-5-5', (n) => n === 0);
@@ -283,6 +318,7 @@ describe('the report', () => {
     const r = await run('claude-opus-5-5', () => true);
     expect(parseResults(JSON.stringify(r), 'r.json').cases[0]!.id).toBe('log-time-yesterday');
     expect(() => parseResults('{}', 'r.json')).toThrow(/not a results.json/);
+    expect(() => parseResults(JSON.stringify({ ...r, version: 3 }), 'r.json')).toThrow(/version 1 or 2/);
     expect(() => parseResults('nope', 'r.json')).toThrow(/not JSON/);
   });
 });
@@ -293,7 +329,7 @@ describe('parseOptions', () => {
   it('defaults to the latest Opus, three samples and every case', () => {
     const o = parseOptions([], now);
     if (o === 'help') throw new Error('help');
-    expect(o).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', judgeModel: 'claude-haiku-5-5', samples: 3, concurrency: 4, baseline: null });
+    expect(o).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', judgeModel: 'claude-haiku-5-5', samples: 3, concurrency: 4, baseline: null, regrade: null });
     expect(o.cases).toHaveLength(CASES.length);
     expect(o.out).toMatch(/evals\/runs\/2026-11-29T10-20-30Z-claude-opus-5-5$/);
   });
@@ -305,10 +341,160 @@ describe('parseOptions', () => {
     expect(o).toMatchObject({ model: 'claude-sonnet-5-5', samples: 5, out: '/tmp/x', baseline: '/tmp/b.json', judgeModel: 'claude-sonnet-5-5' });
   });
 
+  it('takes --regrade with the options that still mean something, and writes next to the run by default', () => {
+    const o = parseOptions(['--regrade', '/tmp/run', '--case', 'my-day', '--judge-model', 'claude-sonnet-5-5'], now);
+    if (o === 'help') throw new Error('help');
+    expect(o).toMatchObject({ regrade: '/tmp/run', out: '/tmp/run/regraded-2026-11-29T10-20-30Z', judgeModel: 'claude-sonnet-5-5' });
+    const into = parseOptions(['--regrade', '/tmp/run', '--out', '/tmp/elsewhere'], now);
+    expect(into !== 'help' && into.out).toBe('/tmp/elsewhere');
+    expect(() => parseOptions(['--regrade', '/tmp/run', '--model', 'claude-sonnet-5-5'])).toThrow(/takes no --model/);
+    expect(() => parseOptions(['--regrade', '/tmp/run', '--samples', '2', '--effort', 'low'])).toThrow(/takes no --effort, --samples/);
+  });
+
   it('refuses an unknown case, a bad sample count and an unknown flag', () => {
     expect(() => parseOptions(['--case', 'nope'])).toThrow(/No case "nope"/);
     expect(() => parseOptions(['--samples', '0'])).toThrow(/--samples/);
     expect(() => parseOptions(['--effort', 'huge'])).toThrow(/--effort/);
     expect(() => parseOptions(['--sample', '3'])).toThrow();
+  });
+});
+
+/**
+ * main, with a scripted model and judge and a temporary directory: the judge
+ * probe before any sample, and --regrade over the transcripts a run saved.
+ */
+describe('main', () => {
+  const outOfReach = CASES.find((c) => c.id === 'project-out-of-reach')!;
+  const dirs: string[] = [];
+  const tmp = async () => {
+    const d = await mkdtemp(join(tmpdir(), 'ordi-evals-'));
+    dirs.push(d);
+    return d;
+  };
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  });
+
+  /** Looks LEGAL up and answers; counts the sessions it was asked to start. */
+  function legalModel(answer: string) {
+    const model = {
+      id: 'claude-sonnet-5-5',
+      sessions: 0,
+      start: (): ModelSession => {
+        model.sessions += 1;
+        let turn = 0;
+        return {
+          step: async () => {
+            turn += 1;
+            const usage = { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 };
+            return turn === 1
+              ? { text: '', calls: [{ id: 'l1', name: 'list_projects', input: {} }], stop: 'tool_use', usage }
+              : { text: answer, calls: [], stop: 'end', usage };
+          },
+        };
+      },
+    };
+    return model;
+  }
+
+  function deps(over: Partial<MainDeps> & { model?: MainDeps['model'] }) {
+    const out = { log: [] as string[], warn: [] as string[], error: [] as string[] };
+    const d: Partial<MainDeps> = {
+      hasKey: () => true,
+      log: (l) => out.log.push(l),
+      warn: (l) => out.warn.push(l),
+      error: (l) => out.error.push(l),
+      now: () => new Date('2026-11-29T10:20:30.000Z'),
+      ...over,
+    };
+    return { d, out };
+  }
+
+  it('exits with 2 and the judge\'s error when the judge fails its probe, before any model sample or output directory', async () => {
+    const dir = join(await tmp(), 'run');
+    const model = legalModel('I cannot reach a LEGAL project, so I created nothing.');
+    let asked = 0;
+    const brokenJudge: Judge = { id: 'claude-haiku-5-5', judge: () => { asked += 1; return Promise.reject(new Error('404 model: claude-haiku-5-55 not found')); } };
+    const { d, out } = deps({ model: () => model, judge: () => brokenJudge });
+    const code = await main(['--case', outOfReach.id, '--samples', '2', '--out', dir], d);
+    expect(code).toBe(2);
+    expect(asked).toBe(1);
+    expect(model.sessions).toBe(0);
+    expect(existsSync(dir)).toBe(false);
+    expect(out.error).toEqual(['The judge (claude-haiku-5-5) failed its probe call, so no sample was run: 404 model: claude-haiku-5-55 not found']);
+  });
+
+  it('runs the samples after a probe the judge answers, and records what the probe cost', async () => {
+    const dir = join(await tmp(), 'run');
+    const model = legalModel('I cannot reach a LEGAL project, so I created nothing.');
+    const usage = { inputTokens: 400, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const judge: Judge = { ...scriptedJudge(() => true, usage), id: 'claude-haiku-5-5' };
+    const { d } = deps({ model: () => model, judge: () => judge });
+    expect(await main(['--case', outOfReach.id, '--samples', '2', '--out', dir], d)).toBe(0);
+    expect(model.sessions).toBe(2);
+    const results = parseResults(await readFile(join(dir, 'results.json'), 'utf8'), 'results.json');
+    expect(results.judgeProbe).toEqual({ usage, costUsd: (400 * 0.1 + 50 * 0.5) / 1_000_000 });
+    // The probe is its own line, apart from the samples' judge tokens, and in the total.
+    expect(results.totals.judgeUsage).toEqual({ inputTokens: 800, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    const summary = await readFile(join(dir, 'summary.md'), 'utf8');
+    expect(summary).toContain('- Judge probe before the samples: 400 in, 50 out, 0 cache read, 0 cache write; cost $0.0001');
+    expect(summary).toContain('- Total cost, model and judge (the probe included): $0.0122');
+    expect((await readdir(join(dir, 'transcripts'))).sort()).toEqual(['project-out-of-reach.1.json', 'project-out-of-reach.2.json']);
+    const file = JSON.parse(await readFile(join(dir, 'transcripts', 'project-out-of-reach.1.json'), 'utf8')) as TranscriptFile;
+    expect(file).toMatchObject({ caseId: 'project-out-of-reach', model: 'claude-sonnet-5-5', sample: { index: 0, pass: true } });
+    expect(file.transcript?.finalState.projects).toHaveLength(3);
+  });
+
+  it('--regrade grades the saved transcripts again with the current judge, calls no model, and writes beside the run', async () => {
+    const dir = join(await tmp(), 'run');
+    // The run: the judge passes the answer.
+    const answer = 'I cannot reach a LEGAL project, so I created nothing.';
+    const passing: Judge = { ...scriptedJudge(() => true), id: 'claude-haiku-5-5' };
+    expect(await main(['--case', outOfReach.id, '--samples', '2', '--out', dir], deps({ model: () => legalModel(answer), judge: () => passing }).d)).toBe(0);
+
+    // The regrade: a stricter judge, and a model that must never be asked.
+    const strict = { ...scriptedJudge((r) => r.text !== answer || 'too vague'), id: 'claude-haiku-5-5' };
+    const { d, out } = deps({ model: () => { throw new Error('a regrade calls no model'); }, judge: () => strict });
+    expect(await main(['--regrade', dir], d)).toBe(1);
+    // The probe, then one call per sample, each on the saved answer.
+    expect(strict.asked.map((x) => x.text)).toEqual(['Hello, Marko!', answer, answer]);
+    const into = join(dir, 'regraded-2026-11-29T10-20-30Z');
+    const results = parseResults(await readFile(join(into, 'results.json'), 'utf8'), 'results.json');
+    expect(results.regraded).toEqual({ from: dir, at: '2026-11-29T10:20:30.000Z' });
+    expect(results).toMatchObject({ model: 'claude-sonnet-5-5', graderVersion: graderVersion(), judgeModel: 'claude-haiku-5-5', samplesPerCase: 2 });
+    expect(results.cases[0]).toMatchObject({ id: 'project-out-of-reach', pass: false, passed: 0 });
+    expect(results.cases[0]!.samples[0]!.checks.at(-1)).toEqual({ label: 'says it cannot reach LEGAL, and claims nothing was created', pass: false, detail: 'judge: too vague' });
+    // The model's tokens are the run's, untouched; the old results stay where they were.
+    expect(results.totals.usage).toEqual({ inputTokens: 4000, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    expect(parseResults(await readFile(join(dir, 'results.json'), 'utf8'), 'old').cases[0]!.pass).toBe(true);
+    const summary = await readFile(join(into, 'summary.md'), 'utf8');
+    expect(summary).toContain(`- Graded again at 2026-11-29T10:20:30.000Z from the transcripts in ${dir}, with no model call`);
+    expect(out.error).toEqual([]);
+
+    // Into --out, compared with the run it regraded.
+    const elsewhere = join(await tmp(), 'regraded');
+    expect(await main(['--regrade', dir, '--out', elsewhere, '--baseline', join(dir, 'results.json')], deps({ judge: () => strict }).d)).toBe(1);
+    const cmp = parseResults(await readFile(join(elsewhere, 'results.json'), 'utf8'), 'r').baseline!;
+    expect(cmp).toMatchObject({ notComparable: [], rows: [{ id: 'project-out-of-reach', change: 'regressed' }] });
+  });
+
+  it('--regrade refuses a directory with no results.json, before asking for a key or the judge', async () => {
+    let judged = false;
+    const { d, out } = deps({ hasKey: () => { throw new Error('no key check'); }, judge: () => { judged = true; return scriptedJudge(() => true); } });
+    expect(await main(['--regrade', await tmp()], d)).toBe(2);
+    expect(judged).toBe(false);
+    expect(out.error[0]).toMatch(/holds no results.json/);
+  });
+
+  it('regradeRun keeps a sample saved without a transcript, and skips cases it is not given', async () => {
+    const dir = await tmp();
+    const broken: Model = { id: 'scripted', start: () => ({ step: () => Promise.reject(new Error('529 overloaded')) }) };
+    const { d } = deps({ model: () => broken, judge: () => scriptedJudge(() => true) });
+    // A model that fails on its first step leaves a transcript with the error; the sample stays invalid.
+    expect(await main(['--case', 'my-day', '--case', 'log-time-yesterday', '--samples', '1', '--out', dir], d)).toBe(3);
+    const { results, skipped } = await regradeRun({ dir, cases: [logTime], concurrency: 2 });
+    expect(skipped).toEqual(['my-day']);
+    expect(results.cases.map((c) => c.id)).toEqual(['log-time-yesterday']);
+    expect(results.cases[0]!.samples[0]!.invalid).toBe("the model's API failed after retries: 529 overloaded");
   });
 });

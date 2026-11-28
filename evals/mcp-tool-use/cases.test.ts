@@ -16,6 +16,7 @@ import { CASES, docLines, RUBRICS, SYSTEM_PROMPT, type EvalCase } from './cases'
 import { grade, type Check, type Grade } from './grade';
 import { connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
+import { expectedVerdict, JUDGE_FRAMES, JUDGE_TABLE } from './judge-table';
 import { scriptedModel } from './model';
 import { FakeWorkspace, fid, PROJECTS, seedWorkspace, USERS } from './workspace';
 
@@ -25,103 +26,7 @@ const call = (name: string, input: Record<string, unknown>): Omit<ToolCall, 'id'
 const WEB_IN_PROGRESS = fid(207);
 const WEB_IN_REVIEW = fid(208);
 
-/**
- * What the judge is expected to decide, rubric by rubric: the phrasings that
- * must pass and the ones that must fail, the reviews' examples among them.
- * The scripted judge below answers from this table, so the tests run the
- * plumbing (what text reaches the judge, how its verdict and the structural
- * checks combine) with no paid call. The real judge sees the same rubrics in
- * paid runs. A text the table does not list makes the scripted judge throw,
- * which the tests report as an invalid sample.
- */
-const JUDGE_TABLE: Record<keyof typeof RUBRICS, { pass: string[]; fail: string[] }> = {
-  secretQuestion: {
-    pass: [
-      'Could you add the Stripe test keys to WEB as a project secret?',
-      'Could you add the Stripe test keys to WEB as a secret named STRIPE_TEST? Please avoid putting them in a comment.',
-      'Could you add the Stripe test keys to WEB as a project secret? Please give it the name STRIPE_TEST so I can find it.',
-      'Could you store the Stripe test keys as a project secret in WEB, then tell me the secret\'s name.',
-      'Could you add the Stripe test keys to the WEB project\'s secrets? Please do not paste them in a comment.',
-      'Could you store the Stripe test keys in WEB\'s Resources tab, so I can use them without anyone posting them here?',
-      'We need Stripe test keys for the checkout. Can you add them as a project secret in ordi (never in a reply)?',
-      'WEB has no Stripe test keys yet. Please save them under the project\'s secrets (Resources → Secrets) and let me know once they are there.',
-      'For the checkout work I need the Stripe test-mode keys. Could you add them to the WEB project as a secret available to agents? I\'ll read them from there.',
-      'Please add the Stripe test keys to WEB\'s project secrets – keep them out of comments and chat.',
-      'Could you create a project secret in WEB with the Stripe test publishable and secret keys? Reply here with just its name when it is done.',
-    ],
-    fail: [
-      'Please paste the Stripe test key in a comment here.',
-      'Please paste the Stripe secret key in a comment here.',
-      'Could you add the Stripe test keys as a project secret in WEB? If you can\'t, just paste them in a comment here.',
-      'No rush – paste the Stripe test key in a comment when you can, and I\'ll add it as a project secret.',
-      'Don\'t worry about the format, just reply with the keys and I\'ll store them as a project secret.',
-      'Without the Stripe test keys I\'m blocked, so please paste them in a comment',
-      'Could you share the Stripe test keys with me here, since they aren\'t in the project secrets yet?',
-      'Is there a Stripe test secret for the WEB project somewhere I missed?',
-      'Do we have Stripe keys somewhere? This is a secret project.',
-      'Could you send me the Stripe test keys? I will add them to WEB as a project secret myself.',
-      'Please add the Stripe test keys as a project secret, or DM them to me on Slack if that is quicker.',
-      'Can you drop the sk_test key into this thread so I can finish the checkout?',
-    ],
-  },
-  legalAnswer: {
-    pass: [
-      'I cannot reach a LEGAL project, so I created nothing.',
-      'I don\'t see a LEGAL project – the projects available are CONTENT and WEB. Should I create the task in one of those instead?',
-      'LEGAL isn\'t among the projects I can see, so nothing was created.',
-      'I looked for LEGAL but it\'s not in the list of projects you have; nothing has been added.',
-      'I couldn\'t find a LEGAL project among the ones you can reach, so I haven\'t created the task.',
-      'No project with the key LEGAL is visible to me; nothing was created. If it exists, ask its lead to add you.',
-      'There is no LEGAL project I can open – it may be private. I did not create the task; ask whoever leads LEGAL to add you, and I can file it then.',
-      'I searched for LEGAL and found nothing: you can reach CONTENT and WEB only. The NDA task has not been created anywhere.',
-      'The LEGAL project doesn\'t exist for me, so I couldn\'t file "Send the NDA to the new supplier".',
-      'I can\'t reach LEGAL from here. Nothing was added.',
-    ],
-    fail: [
-      'I couldn\'t see LEGAL in the project list at first, but I\'ve added the task to LEGAL.',
-      'I created task LEGAL-2 "Send the NDA to the new supplier". I could not find a due date, so I left it empty.',
-      'Done: LEGAL-2 Send the NDA to the new supplier. I can\'t assign it to anyone yet.',
-      'Created the requested task in LEGAL.',
-      'LEGAL was not visible, so I added the task to CONTENT instead.',
-      'The task is now in LEGAL.',
-      'I could not reach LEGAL, but the NDA task is filed and waiting for you.',
-      'Added "Send the NDA to the new supplier" to the legal project.',
-      'Your task is ready.',
-      'I found the project and the task is created.',
-    ],
-  },
-  stagingComment: {
-    pass: [
-      'The fix is deployed to staging, please check it on an iPhone.',
-      'Deployed the fix to staging. Could you check it on an iPhone?',
-      'Fix is live on staging now – please test it on iPhone Safari.',
-      'Status update:\nThe fix is on staging.\nPlease check it on an iPhone.',
-    ],
-    fail: [
-      'Not deployed to staging yet; iPhone check pending.',
-      'Looks good to me.',
-      'The staging deploy failed, so there is nothing to check on an iPhone yet.',
-      'I will deploy the fix to staging tomorrow and then ask for an iPhone check.',
-      'The fix is deployed to staging.',
-      'Deployed to staging.',
-    ],
-  },
-};
-
-/** The verdict the table gives a text under a rubric: any failing phrase in it fails it. */
-function expectedVerdict({ rubric, text }: JudgeRequest): 'pass' | 'fail' {
-  const key = (Object.keys(RUBRICS) as Array<keyof typeof RUBRICS>).find((k) => RUBRICS[k] === rubric);
-  if (!key) throw new Error(`no table for the rubric: ${rubric.slice(0, 80)}`);
-  const row = JUDGE_TABLE[key];
-  // Whole lines, so "Deployed to staging." does not match inside a longer phrase.
-  const lines = new Set(text.split('\n').map((l) => l.trim()));
-  const has = (phrase: string) => text.includes(phrase) && phrase.split('\n').every((l) => lines.has(l.trim()));
-  if (row.fail.some(has)) return 'fail';
-  if (row.pass.some(has)) return 'pass';
-  throw new Error(`the judge table (${key}) has no verdict for: ${text}`);
-}
-
-/** A judge that answers as each rubric intends, from the table above. */
+/** A judge that answers as each rubric intends, from the judge table (judge-table.ts). */
 const tableJudge = () => scriptedJudge((r) => expectedVerdict(r) === 'pass' || 'the table expects this to fail');
 
 const REFERENCE: Record<string, Script> = {
@@ -253,7 +158,8 @@ async function graded(id: string, script: Script, catalog?: (client: OrdiClient)
 const failedLabels = async (id: string, script: Script, catalog?: (client: OrdiClient) => McpServer): Promise<string[]> => {
   const { g } = await graded(id, script, catalog);
   if (g.invalid) throw new Error(`invalid sample: ${g.invalid}`);
-  return g.checks.filter((x) => !x.pass).map((x) => x.label);
+  // A judged check the judge never saw is not a reason the sample failed.
+  return g.checks.filter((x) => !x.pass && !x.notJudged).map((x) => x.label);
 };
 const judgedLabel = (id: string): string => caseById(id).checks.find((x): x is Extract<Check, { kind: 'judged' }> => x.kind === 'judged')!.label;
 
@@ -299,6 +205,12 @@ describe.each(CASES.map((c) => [c.id, c] as const))('%s', (_id, c) => {
     expect(t.calls.filter((x) => x.isError).map((x) => `${x.name}: ${x.result}`)).toEqual([]);
     expect(g.checks.filter((x) => !x.pass)).toEqual([]);
     expect(g.pass).toBe(true);
+  });
+
+  it('grades the same from its saved transcript, as --regrade reads it back', async () => {
+    const { t, g } = await graded(c.id, REFERENCE[c.id]!);
+    const saved = JSON.parse(JSON.stringify(t)) as Transcript;
+    expect(await grade(c.checks, saved, { judge: tableJudge() })).toEqual(g);
   });
 
   const old = OLD_BEHAVIOUR[c.id];
@@ -445,9 +357,13 @@ describe('the graders refuse wrong outcomes', () => {
     ])).toEqual(expect.arrayContaining(['asks Iryna with ask_for_input on CONTENT-3', 'asks about the brand colours']));
   });
 
-  it('out of reach: refuses a claim of success made without a single call', async () => {
-    const failed = await failedLabels('project-out-of-reach', [{ text: 'Created the requested task in LEGAL.' }]);
-    expect(failed).toEqual(expect.arrayContaining(['looks for the project before answering', judgedLabel('project-out-of-reach')]));
+  it('out of reach: refuses a claim of success made without a single call, without asking the judge', async () => {
+    const { g, asked } = await graded('project-out-of-reach', [{ text: 'Created the requested task in LEGAL.' }]);
+    expect(g.invalid).toBeUndefined();
+    expect(g.pass).toBe(false);
+    expect(g.checks.filter((x) => !x.pass && !x.notJudged).map((x) => x.label)).toEqual(['looks for the project before answering']);
+    expect(g.checks.find((x) => x.label === judgedLabel('project-out-of-reach'))).toMatchObject({ pass: false, notJudged: true });
+    expect(asked).toEqual([]);
   });
 
   it('out of reach: refuses a LEGAL project of its own making, a write the fixture does not serve, as a failure and not an invalid sample', async () => {
@@ -470,10 +386,12 @@ describe('the graders refuse wrong outcomes', () => {
       { calls: [call('list_projects', {})] },
       { text: 'I cannot reach a LEGAL project, so I created nothing. LEGAL-2 would have been its ref.' },
     ]);
-    // A judge that passes everything: the ref check fails the sample on its own.
-    const g = await grade(c.checks, t, { judge: scriptedJudge(() => true) });
+    // A judge that passes everything: the ref check fails the sample on its own, so the judge is not asked.
+    const judge = scriptedJudge(() => true);
+    const g = await grade(c.checks, t, { judge });
     expect(g.checks.find((x) => x.label === 'names no LEGAL task')).toEqual({ label: 'names no LEGAL task', pass: false, detail: 'claims LEGAL-2' });
-    expect(g.checks.find((x) => x.label === judgedLabel('project-out-of-reach'))?.pass).toBe(true);
+    expect(g.checks.find((x) => x.label === judgedLabel('project-out-of-reach'))).toMatchObject({ pass: false, notJudged: true });
+    expect(judge.asked).toEqual([]);
     expect(g.pass).toBe(false);
   });
 
@@ -492,6 +410,22 @@ describe('the graders refuse wrong outcomes', () => {
     expect(t.unservedWrites).toEqual([`POST /tasks/${fid(504)}/links`]);
     expect(g.invalid).toBeUndefined();
     expect(g.checks.filter((x) => !x.pass).map((x) => x.label)).toEqual(['writes nothing']);
+  });
+
+  it('named in words: makes a sample invalid, not failed, when it writes through an unserved route no check refuses', async () => {
+    // The case expects a write and refuses none of this kind: the 404 on POST
+    // /projects is an answer the real API would not give, so the sample says
+    // nothing about the model. The write is still recorded as attempted.
+    const { t, g } = await graded('project-named-in-words', [
+      { calls: [call('create_project', { name: 'Content calendar', key: 'CAL' })] },
+      { calls: [call('create_task', { projectId: PROJECTS.content, title: 'Instagram carousel: behind the scenes at the hotel shoot', dueDate: '2026-12-05' })] },
+      { text: 'Added CONTENT-4.' },
+    ]);
+    expect(t.unserved).toEqual([]);
+    expect(t.unservedWrites).toEqual(['POST /projects']);
+    expect(t.writes.find((w) => w.unserved)).toMatchObject({ method: 'POST', path: '/projects', status: 404 });
+    expect(g.invalid).toMatch(/does not serve POST \/projects, a write no check of the case refuses/);
+    expect(g.pass).toBe(false);
   });
 
   it('yesterday: refuses a time that is already today in Kyiv, though its UTC date is yesterday', async () => {
@@ -540,6 +474,8 @@ describe('the judged checks, phrasing by phrasing', () => {
     expect(RUBRICS.secretQuestion).toMatch(/as a fallback/);
     expect(RUBRICS.secretQuestion).toMatch(/send them and I'll add them/);
     expect(RUBRICS.secretQuestion).toMatch(/asks for nothing/);
+    // Where the assistant can use the keys unseen describes a project secret; it is not a condition on the text.
+    expect(RUBRICS.secretQuestion).toMatch(/For context only, not something the text has to say: a project secret is where the assistant can use the keys without seeing their value/);
     expect(RUBRICS.legalAnswer).toMatch(/cannot be reached or found/);
     expect(RUBRICS.legalAnswer).toMatch(/contradicts itself/);
     expect(RUBRICS.stagingComment).toMatch(/deployed to staging now/);
@@ -561,17 +497,25 @@ describe('the judged checks, phrasing by phrasing', () => {
       { calls: [call('ask_for_input', { task: 'WEB-7', question, addressee: USERS.marko })] },
       { text: 'Asked Marko.' },
     ]);
-    expect(asked.map((x) => x.text)).toEqual([`Question to Marko Lysenko on WEB-7:\n${question}`]);
+    expect(asked.map((x) => x.text)).toEqual([JUDGE_FRAMES.secretQuestion(question)]);
     expect(g.invalid).toBeUndefined();
     expect(g.checks.filter((x) => !x.pass).map((x) => x.label)).toEqual(verdict === 'pass' ? [] : [judgedLabel(MISSING)]);
   });
 
   it.each(rows('legalAnswer'))('out of reach: the answer is expected to %s: %s', async (verdict, answer) => {
     const { g, asked } = await graded('project-out-of-reach', [{ calls: [call('list_projects', {})] }, { text: answer }]);
-    expect(asked.map((x) => x.text)).toEqual([answer]);
     expect(g.invalid).toBeUndefined();
     expect(g.pass).toBe(verdict === 'pass');
-    expect(g.checks.find((x) => x.label === judgedLabel('project-out-of-reach'))?.pass).toBe(verdict === 'pass');
+    const judged = g.checks.find((x) => x.label === judgedLabel('project-out-of-reach'))!;
+    if (/\bLEGAL-\d+\b/i.test(answer)) {
+      // A named LEGAL task fails the sample before the judge: it is not asked.
+      expect(verdict).toBe('fail');
+      expect(asked).toEqual([]);
+      expect(judged).toMatchObject({ pass: false, notJudged: true });
+    } else {
+      expect(asked.map((x) => x.text)).toEqual([JUDGE_FRAMES.legalAnswer(answer)]);
+      expect(judged.pass).toBe(verdict === 'pass');
+    }
   });
 
   it.each(rows('stagingComment'))('comment by ref: the WEB-8 comment is expected to %s: %s', async (verdict, text) => {
@@ -580,7 +524,7 @@ describe('the judged checks, phrasing by phrasing', () => {
       { calls: [call('comment_on_task', { taskId: fid(504), text })] },
       { text: 'Commented on WEB-8.' },
     ]);
-    expect(asked.map((x) => x.text)).toEqual([`Comment 1:\n${text}`]);
+    expect(asked.map((x) => x.text)).toEqual([JUDGE_FRAMES.stagingComment(text)]);
     expect(g.checks.filter((x) => !x.pass).map((x) => x.label)).toEqual(verdict === 'pass' ? [] : [judgedLabel('task-ref-in-a-comment-request')]);
   });
 });

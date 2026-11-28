@@ -8,6 +8,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "eval": "tsx mcp-tool-use/run.ts",
+    "judge:calibrate": "tsx mcp-tool-use/calibrate.ts",
     "lint": "echo 'no lint'"
   },
   "dependencies": {

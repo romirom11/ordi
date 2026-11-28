@@ -11,8 +11,10 @@
  * which makes the sample invalid rather than a model mistake: the model got
  * an answer the real API would not give. An unserved write is recorded as a
  * write the model attempted (`unserved: true` on the call, listed in
- * `unservedWrites`), so a case that allows no write sees it. `workspace.test.ts` holds the shapes to
- * the API's source.
+ * `unservedWrites`), so a case that allows no write fails on it; when no
+ * `didNotWrite` check refuses it, `grade` makes the sample invalid, since the
+ * model got a 404 the real API would not have given. `workspace.test.ts`
+ * holds the shapes to the API's source.
  *
  * It records every request, so a case can grade what the model did to the
  * workspace and not only which tools it named.
@@ -44,7 +46,8 @@ export interface ApiCall {
   /**
    * A write to a route the fixture does not serve. It got a 404 here, where
    * the real API might have saved it, so it counts as a write the model
-   * attempted: `didNotWrite` fails on it, `wrote` never matches it.
+   * attempted: `didNotWrite` fails on it, `wrote` never matches it, and a
+   * sample with one that no `didNotWrite` refuses is invalid (see `grade`).
    */
   unserved?: true;
 }
@@ -265,13 +268,14 @@ const byIdDesc = (a: Row, b: Row): number => (a.id < b.id ? 1 : a.id > b.id ? -1
  * The API, played by a router over the state. Only the routes the catalog's
  * handlers call for the cases are served; anything else is a 404. A read of
  * one is recorded as `unserved`, so a missing fixture shows up in the results
- * instead of passing as a model mistake; a write to one as an attempted write.
+ * instead of passing as a model mistake; a write to one as an attempted write,
+ * which voids the sample unless a check refuses it.
  */
 export class FakeWorkspace {
   readonly calls: ApiCall[] = [];
   /** Reads of routes the fixture does not serve, and fixture errors: either makes the sample invalid. */
   readonly unserved: string[] = [];
-  /** Writes to routes the fixture does not serve: recorded as attempted writes, not as fixture gaps. */
+  /** Writes to routes the fixture does not serve: attempted writes, a fixture gap only when no check refuses them. */
   readonly unservedWrites: string[] = [];
   private seq = 9000;
 
@@ -556,7 +560,8 @@ export class FakeWorkspace {
         return this.sendInvoice(seg[1]!, body);
     }
     // A read the fixture cannot answer leaves the model misinformed: a fixture
-    // gap. A write it cannot take is still a write the model chose to make.
+    // gap. A write it cannot take is still a write the model chose to make;
+    // grade() voids the sample only when no check of the case refuses it.
     (method === 'GET' ? this.unserved : this.unservedWrites).push(`${method} ${rawPath}`);
     throw new UnservedRoute(404, 'not_found', `Route ${method} ${path} not found`);
   }

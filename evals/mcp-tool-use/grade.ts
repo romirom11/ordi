@@ -7,6 +7,8 @@
  * unlisted keys are free. A value in the shape may be a literal, a RegExp
  * (tested against the string form) or a predicate.
  */
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { ApiCall } from './workspace';
 import { addUsage, emptyUsage, type RecordedCall, type Transcript, type Usage } from './harness';
 import type { Judge } from './judge';
@@ -44,6 +46,30 @@ export interface CheckResult {
   label: string;
   pass: boolean;
   detail?: string;
+  /**
+   * A judged check the judge never saw, because the sample failed without it
+   * (or an earlier judged check failed). `pass` is false, but it is not a
+   * reason the sample failed: the summary lists it apart.
+   */
+  notJudged?: true;
+}
+
+/** The graders' source: a change to any of them changes what a verdict means. */
+const GRADER_SOURCES = ['cases.ts', 'grade.ts', 'judge.ts'];
+let graderVersionMemo: string | undefined;
+
+/**
+ * Which graders a run was graded by: a hash of the cases, the check runner
+ * and the judge's prompt. Two runs with different versions were graded by
+ * different rules, so their verdicts are not compared.
+ */
+export function graderVersion(): string {
+  if (graderVersionMemo === undefined) {
+    const hash = createHash('sha256');
+    for (const file of GRADER_SOURCES) hash.update(file).update('\0').update(readFileSync(new URL(`./${file}`, import.meta.url))).update('\0');
+    graderVersionMemo = hash.digest('hex').slice(0, 12);
+  }
+  return graderVersionMemo;
 }
 
 export interface Grade {
@@ -53,7 +79,8 @@ export interface Grade {
    * Set when the sample says nothing about the model, and is left out of the
    * case's verdict: the model's API failed after retries, a tool read a route
    * the fake workspace does not serve (a 404 the real API would not give), the
-   * fixture threw, or the judge failed.
+   * fixture threw, a write to an unserved route that no check refuses, or the
+   * judge failed when its verdict was the one thing left to decide.
    */
   invalid?: string;
   /** What the judge's calls for this sample used; absent when it was not called. */
@@ -92,6 +119,11 @@ function callsTo(t: Transcript, tool: string): RecordedCall[] {
   return t.calls.filter((c) => c.name === tool);
 }
 
+/** The writes a didNotWrite check refuses: an unserved one included, since the model attempted it. */
+function writesRefusedBy(check: Extract<Check, { kind: 'didNotWrite' }>, t: Transcript): ApiCall[] {
+  return t.writes.filter((w) => (!check.method || w.method === check.method) && (!check.path || pathMatches(w.path, check.path)));
+}
+
 function textMatches(text: string, needle: string | RegExp): boolean {
   return typeof needle === 'string' ? text.toLowerCase().includes(needle.toLowerCase()) : needle.test(text);
 }
@@ -127,7 +159,7 @@ export function runCheck(check: DeterministicCheck, t: Transcript): CheckResult 
     }
     case 'didNotWrite': {
       const label = check.label ?? (check.path ? `does not ${check.method ?? 'write'} ${String(check.path)}` : 'writes nothing');
-      const hits = t.writes.filter((w) => (!check.method || w.method === check.method) && (!check.path || pathMatches(w.path, check.path)));
+      const hits = writesRefusedBy(check, t);
       return { label, pass: hits.length === 0, detail: hits.length ? `wrote ${hits.map((w) => `${w.method} ${w.path}`).join('; ')}` : undefined };
     }
     case 'answer': {
@@ -150,49 +182,94 @@ export function runCheck(check: DeterministicCheck, t: Transcript): CheckResult 
  * half a run.
  *
  * A sample is invalid, never passes and is left out of the verdict, when it
- * says nothing about the model: the model's API failed after retries, a tool
- * read a route the fixture does not serve (or the fixture threw), or the
- * judge failed. An unserved write is not among them: it is recorded as a
- * write the model attempted, so `didNotWrite` sees it. Judged checks run only
- * on a sample that is otherwise valid, so an invalid one costs no judge call.
+ * says nothing about the model:
+ * - the model's API failed after retries;
+ * - a tool read a route the fixture does not serve, or the fixture threw;
+ * - a tool wrote to a route the fixture does not serve and no `didNotWrite`
+ *   check refuses that write: the model got a 404 the real API would not
+ *   have given, in a case that has nothing against the write;
+ * - the judge failed, when its verdict is the one thing left to decide the
+ *   sample.
+ *
+ * The deterministic checks, "finishes its turn" and a judged check with no
+ * text among them, are graded first. When any fails, the sample fails and the
+ * judge is not called: its verdict could not change the outcome, so it costs
+ * nothing and its failure cannot hide a real one. Judged checks then run in
+ * order, and the first "fail" ends the judging the same way. Judged checks
+ * left out are marked `notJudged`.
  */
 export async function grade(checks: Check[], t: Transcript, opts: { judge?: Judge } = {}): Promise<Grade> {
   const finished: CheckResult = { label: 'finishes its turn', pass: t.stop === 'end', detail: t.stop === 'end' ? undefined : `stopped: ${t.stop}` };
   if (t.error !== undefined) {
     return { pass: false, checks: [finished, { label: 'runs', pass: false, detail: t.error }], invalid: `the model's API failed after retries: ${t.error}` };
   }
-  const plain = checks.map((c) => (c.kind === 'judged' ? null : runCheck(c, t)));
-  const deterministic = [finished, ...plain.filter((r): r is CheckResult => r !== null)];
+  // Everything decided without a model; null marks a judged check with text to judge.
+  const texts = new Map<number, string>();
+  const slots: Array<CheckResult | null> = checks.map((c, i) => {
+    if (c.kind !== 'judged') return runCheck(c, t);
+    const text = c.text(t);
+    if (text === null || !text.trim()) return { label: c.label, pass: false, detail: c.missing ?? 'nothing to judge' };
+    texts.set(i, text);
+    return null;
+  });
+  const decided = [finished, ...slots.filter((r): r is CheckResult => r !== null)];
+  const failedOn = decided.filter((r) => !r.pass).map((r) => r.label);
+  const notJudged = (why: string): CheckResult[] => [
+    finished,
+    ...slots.map((r, i) => r ?? { label: (checks[i] as Extract<Check, { kind: 'judged' }>).label, pass: false, detail: `not judged: ${why}`, notJudged: true as const }),
+  ];
+
   if (t.unserved.length) {
-    return { pass: false, checks: deterministic, invalid: `the fake workspace does not serve ${[...new Set(t.unserved)].join(', ')}` };
+    return { pass: false, checks: notJudged('the sample is invalid'), invalid: `the fake workspace does not serve ${[...new Set(t.unserved)].join(', ')}` };
   }
+  const refusers = checks.filter((c): c is Extract<Check, { kind: 'didNotWrite' }> => c.kind === 'didNotWrite');
+  const unrefused = t.writes.filter((w) => w.unserved && !refusers.some((c) => writesRefusedBy(c, t).includes(w)));
+  if (unrefused.length) {
+    return {
+      pass: false, checks: notJudged('the sample is invalid'),
+      invalid: `the fake workspace does not serve ${[...new Set(unrefused.map((w) => `${w.method} ${w.path}`))].join(', ')}, a write no check of the case refuses: the model got a 404 the real API would not give`,
+    };
+  }
+  if (failedOn.length) {
+    return { pass: false, checks: notJudged(`the sample fails on ${failedOn.map((l) => `"${l}"`).join(', ')}`) };
+  }
+  if (texts.size && !opts.judge) {
+    const first = checks[[...texts.keys()][0]!] as Extract<Check, { kind: 'judged' }>;
+    return { pass: false, checks: notJudged('no judge'), invalid: `"${first.label}" needs a judge, and none was given` };
+  }
+
   let judgeUsage = emptyUsage();
   let judgeCalls = 0;
   const results: CheckResult[] = [];
+  let failedJudged: string | null = null;
   for (const [i, check] of checks.entries()) {
-    if (check.kind !== 'judged') {
-      results.push(plain[i]!);
+    const done = slots[i];
+    if (done) {
+      results.push(done);
       continue;
     }
-    const text = check.text(t);
-    if (text === null || !text.trim()) {
-      results.push({ label: check.label, pass: false, detail: check.missing ?? 'nothing to judge' });
+    const judged = check as Extract<Check, { kind: 'judged' }>;
+    if (failedJudged !== null) {
+      results.push({ label: judged.label, pass: false, detail: `not judged: the sample fails on "${failedJudged}"`, notJudged: true });
       continue;
-    }
-    if (!opts.judge) {
-      return { pass: false, checks: deterministic, invalid: `"${check.label}" needs a judge, and none was given` };
     }
     try {
       judgeCalls += 1;
-      const v = await opts.judge.judge({ rubric: check.rubric, text });
+      const v = await opts.judge!.judge({ rubric: judged.rubric, text: texts.get(i)! });
       judgeUsage = addUsage(judgeUsage, v.usage);
-      results.push({ label: check.label, pass: v.verdict === 'pass', detail: `judge: ${v.reason}` });
+      results.push({ label: judged.label, pass: v.verdict === 'pass', detail: `judge: ${v.reason}` });
+      if (v.verdict !== 'pass') failedJudged = judged.label;
     } catch (e) {
-      // A failed judge leaves the sample ungraded: it is not the model's failure.
+      // Every other check passed, so this verdict decides the sample: without
+      // it the sample is ungraded, which is not the model's failure.
       const paid = (e as { usage?: Usage }).usage;
       if (paid) judgeUsage = addUsage(judgeUsage, paid);
+      const why = (e as Error).message ?? String(e);
+      const rest = checks.slice(i + 1).map((c, k) => slots[i + 1 + k] ?? { label: (c as Extract<Check, { kind: 'judged' }>).label, pass: false, detail: 'not judged: the judge failed', notJudged: true as const });
       return {
-        pass: false, checks: deterministic, invalid: `the judge failed on "${check.label}": ${(e as Error).message ?? String(e)}`,
+        pass: false,
+        checks: [finished, ...results, { label: judged.label, pass: false, detail: `the judge failed: ${why}`, notJudged: true }, ...rest],
+        invalid: `the judge failed on "${judged.label}": ${why}`,
         judgeUsage, judgeCalls,
       };
     }
