@@ -128,10 +128,10 @@ and run vitest inside `apps/api`:
 
 ```bash
 lsof -nP -iTCP:55460 -sTCP:LISTEN   # empty means the port is free
-docker run -d --rm --name ordi-<task>-pg -e POSTGRES_PASSWORD=postgres \
+docker run -d --rm --name ordi-<task>-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=ordi_test \
   -p 127.0.0.1:55460:5432 postgres:16-alpine
 cd apps/api
-TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55460/postgres \
+TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55460/ordi_test \
   npx vitest run src/test/<file>.test.ts
 docker stop ordi-<task>-pg            # only the container you started
 ```
