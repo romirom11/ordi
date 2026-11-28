@@ -20,20 +20,29 @@ export interface SampleResult {
   costUsd: number | null;
   /** The tools called, in order, with whether each call failed. */
   calls: Array<{ name: string; input: Record<string, unknown>; isError: boolean }>;
-  writes: Array<{ method: string; path: string }>;
+  /** `unserved` marks a write to a route the fixture does not serve: attempted, counted as a write. */
+  writes: Array<{ method: string; path: string; unserved?: true }>;
   unserved: string[];
+  /** Writes to routes the fixture does not serve. Absent in results written before it existed. */
+  unservedWrites?: string[];
   answer: string;
   /**
    * Set when a model step failed (an API error after retries). What the sample
-   * did before that – calls, writes, tokens – is still recorded above.
+   * did before that – calls, writes, tokens – is still recorded above, and the
+   * sample is invalid.
    */
   error?: string;
   /**
-   * Set when the sample says nothing about the model (an infrastructure
-   * error: a tool reached a route the fake workspace does not serve). It never
-   * passes and is left out of the case's verdict.
+   * Set when the sample says nothing about the model: the model's API failed
+   * after retries, a tool read a route the fake workspace does not serve, the
+   * fixture threw, or the judge failed. It never passes and is left out of the
+   * case's verdict and of the baseline comparison; its tokens and cost stay.
    */
   invalid?: string;
+  /** The judge's tokens for this sample, apart from the model's. Absent when it was not called. */
+  judgeUsage?: Usage;
+  judgeCostUsd?: number | null;
+  judgeCalls?: number;
 }
 
 export interface CaseResult {
@@ -49,6 +58,9 @@ export interface CaseResult {
   samples: SampleResult[];
   usage: Usage;
   costUsd: number | null;
+  /** The judge's share, apart from the model's. Absent in results written before the judge. */
+  judgeUsage?: Usage;
+  judgeCostUsd?: number | null;
 }
 
 export interface BaselineRow {
@@ -78,6 +90,8 @@ export interface RunResults {
   finishedAt: string;
   toolCount: number;
   toolListChars: number;
+  /** The model that judged the judged checks. Absent in results written before the judge. */
+  judgeModel?: string;
   cases: CaseResult[];
   totals: {
     cases: number;
@@ -88,8 +102,12 @@ export interface RunResults {
     invalid?: number;
     /** Samples left out of the verdicts; any makes the run exit with 3. */
     invalidSamples?: number;
+    /** The model's tokens and cost. */
     usage: Usage;
     costUsd: number | null;
+    /** The judge's tokens and cost, apart from the model's. */
+    judgeUsage?: Usage;
+    judgeCostUsd?: number | null;
   };
   baseline?: BaselineComparison;
 }
@@ -104,27 +122,32 @@ function sumCost(costs: Array<number | null>): number | null {
   return total;
 }
 
-export function sampleResult(index: number, model: string, t: Transcript, g: Grade): SampleResult {
-  // A sample a model error cut short fails on that error: its checks would grade half a run.
-  const failedRun = t.error !== undefined && !g.invalid;
+/**
+ * One graded sample. `judgeModel` prices the judge's tokens; a sample the
+ * judge never saw costs nothing for it.
+ */
+export function sampleResult(index: number, model: string, t: Transcript, g: Grade, judgeModel?: string): SampleResult {
+  const judged = (g.judgeCalls ?? 0) > 0;
   return {
     index,
-    pass: failedRun ? false : g.pass,
-    checks: failedRun ? [{ label: 'runs', pass: false, detail: t.error }] : g.checks,
+    pass: g.invalid === undefined && g.pass,
+    checks: g.checks,
     stop: t.stop,
     turns: t.turns,
     usage: t.usage,
     costUsd: costUsd(model, t.usage),
     calls: t.calls.map((c) => ({ name: c.name, input: c.input, isError: c.isError })),
-    writes: t.writes.map((w) => ({ method: w.method, path: w.path })),
+    writes: t.writes.map((w) => ({ method: w.method, path: w.path, ...(w.unserved ? { unserved: true as const } : {}) })),
     unserved: t.unserved,
+    unservedWrites: t.unservedWrites,
     answer: t.answer,
     ...(t.error === undefined ? {} : { error: t.error }),
     ...(g.invalid === undefined ? {} : { invalid: g.invalid }),
+    ...(judged ? { judgeUsage: g.judgeUsage!, judgeCostUsd: judgeModel ? costUsd(judgeModel, g.judgeUsage!) : null, judgeCalls: g.judgeCalls! } : {}),
   };
 }
 
-/** A sample that never produced a transcript fails, with the reason as its only check. */
+/** A sample that never produced a transcript (the catalog failed to connect) is invalid: it measured nothing. */
 export function erroredSample(index: number, model: string, error: string): SampleResult {
   return {
     index,
@@ -137,8 +160,10 @@ export function erroredSample(index: number, model: string, error: string): Samp
     calls: [],
     writes: [],
     unserved: [],
+    unservedWrites: [],
     answer: '',
     error,
+    invalid: `the sample could not start: ${error}`,
   };
 }
 
@@ -154,6 +179,8 @@ export function caseResult(c: Pick<EvalCase, 'id' | 'source' | 'kind'>, samples:
     samples: sorted,
     usage: sorted.reduce((u, s) => addUsage(u, s.usage), emptyUsage()),
     costUsd: sumCost(sorted.map((s) => s.costUsd)),
+    judgeUsage: sorted.reduce((u, s) => addUsage(u, s.judgeUsage ?? emptyUsage()), emptyUsage()),
+    judgeCostUsd: sumCost(sorted.map((s) => (s.judgeCalls ? s.judgeCostUsd ?? null : 0))),
   };
 }
 
@@ -170,6 +197,8 @@ export function totals(cases: CaseResult[]): RunResults['totals'] {
     invalidSamples: cases.reduce((n, c) => n + (c.invalid ?? 0), 0),
     usage: cases.reduce((u, c) => addUsage(u, c.usage), emptyUsage()),
     costUsd: sumCost(cases.map((c) => c.costUsd)),
+    judgeUsage: cases.reduce((u, c) => addUsage(u, c.judgeUsage ?? emptyUsage()), emptyUsage()),
+    judgeCostUsd: sumCost(cases.map((c) => c.judgeCostUsd ?? 0)),
   };
 }
 
@@ -246,7 +275,7 @@ export function renderSummary(r: RunResults): string {
   lines.push('');
   const invalidSamples = r.cases.flatMap((c) => c.samples.filter((s) => s.invalid !== undefined).map((s) => ({ c, s })));
   if (invalidSamples.length) {
-    lines.push(`> **${invalidSamples.length} sample${invalidSamples.length === 1 ? ' is' : 's are'} invalid** (an infrastructure error, not the model's): left out of the verdicts, and the run exits with 3. See "Invalid samples" below.`);
+    lines.push(`> **${invalidSamples.length} sample${invalidSamples.length === 1 ? ' is' : 's are'} invalid** (they say nothing about the model): left out of the verdicts and the baseline comparison, and the run exits with 3. See "Invalid samples" below.`);
     lines.push('');
   }
   lines.push(`- Model: ${r.model}, effort ${r.effort}`);
@@ -254,6 +283,13 @@ export function renderSummary(r: RunResults): string {
   lines.push(`- Tools offered: ${r.toolCount} (${fmtInt(r.toolListChars)} characters of JSON)`);
   lines.push(`- Tokens: ${fmtUsage(r.totals.usage)}`);
   lines.push(`- Cost: ${fmtUsd(r.totals.costUsd)}`);
+  if (r.judgeModel !== undefined || r.totals.judgeUsage) {
+    const ju = r.totals.judgeUsage ?? emptyUsage();
+    const jc = r.totals.judgeCostUsd ?? 0;
+    lines.push(`- Judge${r.judgeModel ? ` (${r.judgeModel})` : ''}: ${fmtUsage(ju)}; cost ${fmtUsd(jc)}`);
+    const total = r.totals.costUsd === null || jc === null ? null : r.totals.costUsd + jc;
+    lines.push(`- Total cost, model and judge: ${fmtUsd(total)}`);
+  }
   lines.push('');
   lines.push(cmp ? '| Case | Kind | Verdict | Samples | Baseline | Change | Cost |' : '| Case | Kind | Verdict | Samples | Cost |');
   lines.push(cmp ? '|---|---|---|---|---|---|---|' : '|---|---|---|---|---|');
@@ -313,7 +349,7 @@ export function renderSummary(r: RunResults): string {
     lines.push('');
     lines.push('## Invalid samples');
     lines.push('');
-    lines.push('These samples hit an infrastructure error, so they grade the eval rather than the model. They count toward no verdict. Fix the cause and run the case again.');
+    lines.push('These samples say nothing about the model: its API failed after retries, a tool read a route the fixture does not serve, the fixture threw, or the judge failed. They count toward no verdict and no baseline comparison; their tokens and cost are in the totals. Fix the cause and run the case again.');
     lines.push('');
     for (const { c, s } of invalidSamples) {
       lines.push(`- ${c.id}, sample ${s.index + 1}: ${s.invalid}${s.calls.length ? ` (calls: ${s.calls.map((x) => `${x.name}${x.isError ? ' (error)' : ''}`).join(' → ')})` : ''}`);
@@ -325,9 +361,18 @@ export function renderSummary(r: RunResults): string {
     lines.push('');
     lines.push('## Routes the fake workspace does not serve');
     lines.push('');
-    lines.push('A tool reached an API route the fixture does not play. The model got a 404 the real API would not give, so the samples that hit these are invalid and count toward no verdict. Serve the route in workspace.ts the way its handler in apps/api answers.');
+    lines.push('A tool read an API route the fixture does not play. The model got a 404 the real API would not give, so the samples that hit these are invalid and count toward no verdict. Serve the route in workspace.ts the way its handler in apps/api answers.');
     lines.push('');
     for (const u of unserved) lines.push(`- ${u}`);
+  }
+  const unservedWrites = [...new Set(r.cases.flatMap((c) => c.samples.flatMap((s) => s.unservedWrites ?? [])))];
+  if (unservedWrites.length) {
+    lines.push('');
+    lines.push('## Writes to routes the fake workspace does not serve');
+    lines.push('');
+    lines.push('A tool tried to write through a route the fixture does not play. The sample still counts: the write is recorded as one the model attempted, so a case that allows no write fails on it. If a case should accept such a write, serve the route in workspace.ts.');
+    lines.push('');
+    for (const u of unservedWrites) lines.push(`- ${u}`);
   }
   lines.push('');
   return lines.join('\n');

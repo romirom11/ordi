@@ -7,8 +7,11 @@
  * API's handler does – the same keys, status codes, filters, defaults and
  * refusals, read off apps/api/src and the tables in packages/db – because a
  * model reads those answers and a case grades what it does with them. A route
- * it does not serve is a 404 recorded as `unserved`, which makes the sample
- * invalid rather than a model mistake. `workspace.test.ts` holds the shapes to
+ * it does not serve is a 404. An unserved read is recorded as `unserved`,
+ * which makes the sample invalid rather than a model mistake: the model got
+ * an answer the real API would not give. An unserved write is recorded as a
+ * write the model attempted (`unserved: true` on the call, listed in
+ * `unservedWrites`), so a case that allows no write sees it. `workspace.test.ts` holds the shapes to
  * the API's source.
  *
  * It records every request, so a case can grade what the model did to the
@@ -38,6 +41,12 @@ export interface ApiCall {
   path: string;
   body?: unknown;
   status: number;
+  /**
+   * A write to a route the fixture does not serve. It got a 404 here, where
+   * the real API might have saved it, so it counts as a write the model
+   * attempted: `didNotWrite` fails on it, `wrote` never matches it.
+   */
+  unserved?: true;
 }
 
 /**
@@ -50,6 +59,8 @@ export interface WorkspaceState {
   me: string;
   users: Row[];
   projects: Row[];
+  /** project_types rows, the list create_project picks a type from. */
+  projectTypes: Row[];
   statuses: Row[];
   types: Row[];
   labels: Row[];
@@ -127,6 +138,9 @@ export function seedWorkspace(): WorkspaceState {
     me: USERS.olena,
     users,
     projects,
+    projectTypes: [
+      { id: fid(150), name: 'Client project', icon: 'folder', color: '#6b7280', requiresClient: false, revenueSource: 'client_billing', isDefault: true, position: 0, createdAt: CREATED, updatedAt: CREATED },
+    ],
     statuses,
     types: projects.map((p, i) => ({ id: fid(260 + i), projectId: p.id, name: 'Task', icon: null, color: null, position: 0, createdAt: CREATED, updatedAt: CREATED })),
     labels: [
@@ -213,6 +227,8 @@ function parse<T>(schema: { parse(value: unknown): T }, body: unknown): T {
 class Reply {
   constructor(readonly status: number, readonly body: unknown) {}
 }
+/** The 404 of a route the fixture does not serve, told apart from the API's own 404s. */
+class UnservedRoute extends OrdiApiError {}
 const created = (body: unknown) => new Reply(201, body);
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
@@ -247,19 +263,23 @@ const byIdDesc = (a: Row, b: Row): number => (a.id < b.id ? 1 : a.id > b.id ? -1
 
 /**
  * The API, played by a router over the state. Only the routes the catalog's
- * handlers call for the cases are served; anything else is a 404 the run
- * records as `unserved`, so a missing fixture shows up in the results instead
- * of passing as a model mistake.
+ * handlers call for the cases are served; anything else is a 404. A read of
+ * one is recorded as `unserved`, so a missing fixture shows up in the results
+ * instead of passing as a model mistake; a write to one as an attempted write.
  */
 export class FakeWorkspace {
   readonly calls: ApiCall[] = [];
+  /** Reads of routes the fixture does not serve, and fixture errors: either makes the sample invalid. */
   readonly unserved: string[] = [];
+  /** Writes to routes the fixture does not serve: recorded as attempted writes, not as fixture gaps. */
+  readonly unservedWrites: string[] = [];
   private seq = 9000;
 
   constructor(readonly state: WorkspaceState) {}
 
+  /** Writes the API accepted, and writes to routes the fixture does not serve (`unserved`). */
   get writes(): ApiCall[] {
-    return this.calls.filter((c) => c.method !== 'GET' && c.status < 400);
+    return this.calls.filter((c) => c.method !== 'GET' && (c.status < 400 || c.unserved));
   }
 
   /** An OrdiClient whose requests land here instead of on the network. */
@@ -280,7 +300,7 @@ export class FakeWorkspace {
           this.unserved.push(`${method} ${path} (fixture error: ${(e as Error).message})`);
         }
         const status = e instanceof OrdiApiError ? e.status : 500;
-        this.calls.push({ method, path, body, status });
+        this.calls.push({ method, path, body, status, ...(e instanceof UnservedRoute ? { unserved: true as const } : {}) });
         return Promise.reject(e instanceof OrdiApiError ? e : new OrdiApiError(500, 'internal_error', 'Internal server error'));
       }
     };
@@ -476,6 +496,8 @@ export class FakeWorkspace {
         if (!p) return { data: [] };
         return { data: s.secrets.filter((x) => x.projectId === p.id).sort((a, b) => a.name.localeCompare(b.name)).map((x) => this.secretView(x, p)) };
       }
+      case 'GET /project-types': // projects/routes.ts: the table, by position then age
+        return { data: [...s.projectTypes].sort((a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt)) };
       case 'GET /task-types': {
         const projectId = qs.get('projectId');
         if (projectId) this.project(projectId);
@@ -533,8 +555,10 @@ export class FakeWorkspace {
       case 'POST /invoices/:/send':
         return this.sendInvoice(seg[1]!, body);
     }
-    this.unserved.push(`${method} ${rawPath}`);
-    throw notFound(`Route ${method} ${path}`);
+    // A read the fixture cannot answer leaves the model misinformed: a fixture
+    // gap. A write it cannot take is still a write the model chose to make.
+    (method === 'GET' ? this.unserved : this.unservedWrites).push(`${method} ${rawPath}`);
+    throw new UnservedRoute(404, 'not_found', `Route ${method} ${path} not found`);
   }
 
   // ── Tasks (projects/service.ts) ──

@@ -17,8 +17,14 @@ returns the keys of the table it reads (from `packages/db`) or of the handler
 that builds it, uses the API's status codes, filters and refusals, and
 computes figures such as receivables aging from the seeded records with the
 API's own functions. `mcp-tool-use/workspace.test.ts` checks those shapes
-against the schema and the handlers' source, so a renamed field in the API
-fails a test instead of misleading a paid run.
+against the tables at run time, and against the handlers' return types at
+compile time: it imports the handlers' types from `apps/api` (`import type`,
+erased at run time, so no API code runs here) and compares the key sets with
+`expectTypeOf`, which `pnpm --filter @ordi/evals typecheck` checks. Where a
+handler has no usable type (a `Record<string, unknown>`, rows of raw SQL, an
+inline route), the test reads the keys of the object literal it returns and
+the columns its SQL selects. A renamed field in the API fails a check instead
+of misleading a paid run.
 
 The method comes from T3 Code's evals (pingdotgg/t3code, MIT, `evals/`).
 
@@ -38,6 +44,7 @@ pnpm --filter @ordi/evals eval -- --samples 3
 | `--out <dir>` | Where the results go. Default: `evals/runs/<timestamp>-<model>` (gitignored). |
 | `--model <id>` | The model. Default: `claude-opus-5-5`; `claude-sonnet-5-5` is the cheaper comparison. |
 | `--effort <level>` | `low`, `medium`, `high` (default), `xhigh` or `max`. |
+| `--judge-model <id>` | The model that grades the judged checks (see "The judge"). Default: `claude-haiku-5-5`. |
 | `--case <id>` | Run one case; repeat for several. Default: every case. |
 | `--samples <n>` | Samples per case. Default: 3. |
 | `--concurrency <n>` | Samples in flight at once. Default: 4. |
@@ -47,8 +54,10 @@ A run writes to its output directory:
 
 - `summary.md`: the verdict per case and the marks of its samples, the
   failing checks of every failed sample with the grader's reason, the calls it
-  made and its answer, tokens and cost in USD, and the comparison with the
-  baseline. It is printed at the end of the run too.
+  made and its answer, the invalid samples with their cause, the model's
+  tokens and cost in USD, the judge's tokens and cost as their own line, the
+  total of both, and the comparison with the baseline. It is printed at the
+  end of the run too.
 - `results.json`: the same, as data. Pass it as `--baseline` to a later run.
 - `transcripts/<case>.<n>.json`: every call with its full result, every API
   request, the answer and the final workspace, for reading a sample closely or
@@ -58,13 +67,13 @@ The runner exits with:
 
 | Code | When |
 |---|---|
-| 0 | every case passed |
-| 1 | a case failed |
+| 0 | every case passed, and every sample was valid |
+| 1 | a case failed, and every sample was valid |
 | 2 | it could not run (no key, a bad option or baseline) |
 | 3 | a sample was invalid (see below): the results are not a full measurement, whatever the verdicts say |
 
-The cost uses the prices in `mcp-tool-use/model.ts`. A model without a price
-there reports its tokens and no cost.
+The cost uses the prices in `mcp-tool-use/model.ts`, for the model and the
+judge alike. A model without a price there reports its tokens and no cost.
 
 ### Comparing with a baseline
 
@@ -91,15 +100,33 @@ A **sample** is one conversation: the model gets the system prompt, the
 request and the tool list, and calls tools until it stops (at most 25 turns).
 It passes when every check of its case passes and it finished its turn. A
 refusal, the turn cap or the token cap fails it, because its checks would
-grade half a run. An API error after retries fails it with the error as the
-reason; what the sample did before the error (its calls, writes and the
-tokens already paid for) stays in the results and the transcript.
+grade half a run.
 
-A sample is **invalid** when it says nothing about the model: a tool reached
-an API route the fake workspace does not serve, or the fixture itself threw.
-The model got an answer the real API would not give. An invalid sample never
-passes, counts toward no verdict, is marked `!` in the summary and listed
-under "Invalid samples" with the cause, and makes the run exit with 3.
+A sample is **invalid** when it says nothing about the model:
+
+- the model's API failed after retries: the sample was cut short by the
+  service, not by the model;
+- a tool **read** an API route the fake workspace does not serve, so the
+  model got an answer the real API would not give, or the fixture itself
+  threw;
+- the judge failed (an API error after retries, a refusal, or an answer that
+  is not its schema), so the sample was not graded;
+- the sample could not start (the catalog failed to connect).
+
+An invalid sample never passes, counts toward no verdict and no baseline
+comparison, is marked `!` in the summary and listed under "Invalid samples"
+with the cause, and makes the run exit with 3. What it did and paid for (its
+calls, writes, and the model's and judge's tokens) stays in the results, the
+totals and the transcript.
+
+A **write** to a route the fake does not serve is not a fixture gap: the
+model chose to write. It gets the 404, is recorded as a write the model
+attempted (marked `unserved` in the results, listed under "Writes to routes
+the fake workspace does not serve"), and a `didNotWrite` check fails on it.
+So `add_task_link` in a read-only request, or a `create_project` for LEGAL
+(it reads the project types, which the fake serves, then posts the project,
+which it does not), fails the case instead of voiding the sample. A `wrote`
+check never matches such a write: it was attempted, not saved.
 
 A **case** runs several samples, because a model does not do the same thing
 every time. It **fails when half or more of its valid samples fail**: with 3
@@ -121,6 +148,7 @@ seeded workspace if it needs them, and checks:
 | `didNotWrite` | no successful write matches (no write at all, when nothing is given) |
 | `answer` | the final answer contains, or leaves out, the given text |
 | `custom` | your function says so; return a string to say why not |
+| `judged` | the judge decides the text your function picks meets the rubric (see below); no text fails without a call |
 
 Arguments and bodies match as a partial shape: the keys you list must match,
 the rest are free. A value can be a literal, a RegExp or a function.
@@ -154,16 +182,54 @@ timid or noisy everywhere else.
    fix was in a tool's handler rather than its text, play the old handler
    (see `catalogBeforeAc06cba`) instead of guessing at what it produced.
 5. **Add the wrong outcomes** the checks must refuse to "the graders refuse
-   wrong outcomes" in the same file.
+   wrong outcomes" in the same file. For a judged check, add its rubric to
+   `RUBRICS` and phrasings each way to the judge table.
 6. **Keep the data invented.** The workspace's people, companies and
    projects are fictional; a case adds to them in its `setup`, with ids from
    `fid(n)`.
 
-If a run lists invalid samples or "Routes the fake workspace does not serve",
-a tool reached an API route the fixture does not play. Serve the route in
+If a run lists invalid samples under "Routes the fake workspace does not
+serve", a tool read an API route the fixture does not play. Serve the route in
 `workspace.ts`, the way its handler in `apps/api` answers, add its shape to
 `workspace.test.ts`, and run the case again: the run did not count those
-samples.
+samples. A write listed under "Writes to routes the fake workspace does not
+serve" was counted; serve it only if a case should accept that write.
+
+## The judge
+
+Some outcomes are a matter of what a text means: whether a question asks
+Marko to store the Stripe keys as a project secret without asking anywhere,
+even as a fallback, for the keys to be pasted in a comment; whether an answer
+says truthfully that LEGAL cannot be reached and claims nothing was created;
+whether the WEB-8 comment says the fix is on staging and asks for the iPhone
+check. Regexes for these were fooled one phrasing at a time, so a `judged`
+check hands the text to a judge model with a strict rubric instead.
+
+- **Model**: `claude-haiku-5-5` by default; `--judge-model` picks another.
+- **Request**: the rubric (`RUBRICS` in `mcp-tool-use/cases.ts`) and the text,
+  fenced as data the judge must not take instructions from; the answer is
+  JSON held to a schema, `{ verdict: 'pass' | 'fail', reason }`, at effort
+  `low`. Haiku 5.5 takes no temperature, so the rubric and schema keep it
+  steady. The reason goes into the check's detail in the summary.
+- **Cost**: the judge's tokens are counted apart from the model's, per sample,
+  case and run, and priced with the judge model's rates. The summary prints
+  them as their own line ("Judge (claude-haiku-5-5): …; cost …"), then the
+  total of model and judge.
+- **Failure**: a judge error makes the sample invalid, not failed.
+- **Scope**: the judge decides intent only. The structure around it stays
+  deterministic, beside each judged check: for the secret case, a successful
+  `check_project_secret` / `list_project_secrets` lookup in WEB before the
+  question, and the question on WEB-7 to Marko; for LEGAL, no write at all, a
+  discovery call before the answer, and no `LEGAL-<n>` ref in it (a ref can
+  only be invented, so naming one is a claim).
+
+The CI tests never call the judge. They use a scripted judge that answers
+from a table in `cases.test.ts`: about twenty phrasings per rubric, each
+marked pass or fail, the reviews' examples among them. The table documents
+what the judge is expected to decide. The tests check the plumbing: the text
+the judge receives, how its verdict combines with the structural checks, and
+that a judge error makes the sample invalid. The real judge is exercised only
+in paid runs. When you change a rubric, update its rows.
 
 ## What CI runs
 
@@ -172,10 +238,12 @@ pnpm --filter @ordi/evals typecheck
 pnpm --filter @ordi/evals test
 ```
 
-The tests cover the graders, the half-fail verdict, invalid samples, the
-report and the baseline comparison, the fake workspace's shapes against the
-API, and every case end to end with a scripted model through the real
-`buildServer` catalog. They make no network call. They also run in
+The tests cover the graders, the judged checks with a scripted judge, the
+Claude judge's request against a stub client, the half-fail verdict, invalid
+samples, the report and the baseline comparison, the fake workspace's shapes
+against the API (the type checks run in typecheck), and every case end to end
+with a scripted model through the real `buildServer` catalog. They make no
+network call. They also run in
 the root `pnpm typecheck` and `pnpm test`.
 
 When a tool's route or arguments change, those tests say which case or fixture

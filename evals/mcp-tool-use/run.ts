@@ -5,6 +5,7 @@
  *   pnpm --filter @ordi/evals eval -- --samples 3
  *   pnpm --filter @ordi/evals eval -- --case my-day --case log-time-yesterday
  *   pnpm --filter @ordi/evals eval -- --baseline runs/<earlier>/results.json
+ *   pnpm --filter @ordi/evals eval -- --judge-model claude-sonnet-5-5
  *
  * It writes results.json, summary.md and one transcript per sample to the
  * output directory (runs/<timestamp>-<model> by default, gitignored).
@@ -18,6 +19,7 @@ import { parseArgs } from 'node:util';
 import { CASES, SYSTEM_PROMPT, type EvalCase } from './cases';
 import { grade } from './grade';
 import { connectCatalog, runSample, type Model, type Transcript } from './harness';
+import { claudeJudge, DEFAULT_JUDGE_MODEL, type Judge } from './judge';
 import { claudeModel, costUsd, DEFAULT_MODEL, type Effort } from './model';
 import {
   caseResult, compareWithBaseline, erroredSample, exitCode, parseResults, renderSummary, RESULTS_VERSION, sampleResult, totals,
@@ -34,6 +36,8 @@ export interface Options {
   out: string;
   model: string;
   effort: Effort;
+  /** The model that decides the judged checks. */
+  judgeModel: string;
   cases: EvalCase[];
   samples: number;
   concurrency: number;
@@ -45,6 +49,7 @@ const USAGE = `Usage: pnpm --filter @ordi/evals eval -- [options]
   --out <dir>           Where results go (default: evals/runs/<timestamp>-<model>)
   --model <id>          Model to run (default: ${DEFAULT_MODEL})
   --effort <level>      ${EFFORTS.join(' | ')} (default: high)
+  --judge-model <id>    Model that grades the judged checks (default: ${DEFAULT_JUDGE_MODEL})
   --case <id>           Run only this case; repeat for several (default: all)
   --samples <n>         Samples per case (default: 3)
   --concurrency <n>     Samples in flight at once (default: 4)
@@ -71,6 +76,7 @@ export function parseOptions(argv: string[], now: Date = new Date()): Options | 
       out: { type: 'string' },
       model: { type: 'string' },
       effort: { type: 'string' },
+      'judge-model': { type: 'string' },
       case: { type: 'string', multiple: true },
       samples: { type: 'string' },
       concurrency: { type: 'string' },
@@ -94,6 +100,7 @@ export function parseOptions(argv: string[], now: Date = new Date()): Options | 
     out: values.out ? fromInvocation(values.out) : join(PACKAGE_DIR, 'runs', `${stamp}-${model}`),
     model,
     effort,
+    judgeModel: values['judge-model'] ?? DEFAULT_JUDGE_MODEL,
     cases: wanted.length ? CASES.filter((c) => wanted.includes(c.id)) : CASES,
     samples: values.samples ? positiveInt('samples', values.samples) : 3,
     concurrency: values.concurrency ? positiveInt('concurrency', values.concurrency) : 4,
@@ -132,6 +139,8 @@ export interface SampleRecord {
  */
 export async function runCases(input: {
   model: Model;
+  /** Grades the judged checks; a sample that needs one without it is invalid. */
+  judge?: Judge;
   effort: string;
   cases: EvalCase[];
   samples: number;
@@ -153,8 +162,11 @@ export async function runCases(input: {
       // runSample catches a failed model step itself and returns the partial
       // transcript with `error`, so its calls, writes and tokens are kept.
       const transcript = await runSample({ model: input.model, system: SYSTEM_PROMPT, prompt: c.prompt, state });
-      record = { caseId: c.id, sample: sampleResult(index, input.model.id, transcript, grade(c.checks, transcript)), transcript };
+      const graded = await grade(c.checks, transcript, { judge: input.judge });
+      record = { caseId: c.id, sample: sampleResult(index, input.model.id, transcript, graded, input.judge?.id), transcript };
     } catch (e) {
+      // Only a sample that could not start lands here (the catalog failed to
+      // connect): invalid, since it measured nothing.
       record = { caseId: c.id, sample: erroredSample(index, input.model.id, (e as Error).message ?? String(e)) };
     }
     await input.onSample?.(record);
@@ -172,6 +184,7 @@ export async function runCases(input: {
       finishedAt: new Date().toISOString(),
       toolCount,
       toolListChars,
+      ...(input.judge ? { judgeModel: input.judge.id } : {}),
       cases,
       totals: totals(cases),
     },
@@ -214,17 +227,20 @@ async function main(): Promise<number> {
   if (baseline && baseline.model !== opts.model) {
     console.warn(`Warning: the baseline ran on ${baseline.model}, this run uses ${opts.model}. Compare runs on the same model.`);
   }
-  if (costUsd(opts.model, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }) === null) {
-    console.warn(`Warning: no price is known for ${opts.model}; the run reports tokens and no cost.`);
+  for (const [role, id] of [['model', opts.model], ['judge', opts.judgeModel]] as const) {
+    if (costUsd(id, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }) === null) {
+      console.warn(`Warning: no price is known for ${id} (the ${role}); the run reports its tokens and no cost.`);
+    }
   }
 
   await mkdir(join(opts.out, 'transcripts'), { recursive: true });
   const total = opts.cases.length * opts.samples;
   let done = 0;
-  console.log(`Running ${opts.cases.length} cases × ${opts.samples} samples on ${opts.model} (effort ${opts.effort}) → ${opts.out}`);
+  console.log(`Running ${opts.cases.length} cases × ${opts.samples} samples on ${opts.model} (effort ${opts.effort}), judged by ${opts.judgeModel} → ${opts.out}`);
 
   const { results } = await runCases({
     model: claudeModel({ model: opts.model, effort: opts.effort }),
+    judge: claudeJudge({ model: opts.judgeModel }),
     effort: opts.effort,
     cases: opts.cases,
     samples: opts.samples,

@@ -8,7 +8,8 @@
  * (tested against the string form) or a predicate.
  */
 import type { ApiCall } from './workspace';
-import type { RecordedCall, Transcript } from './harness';
+import { addUsage, emptyUsage, type RecordedCall, type Transcript, type Usage } from './harness';
+import type { Judge } from './judge';
 
 export type Shape = unknown;
 
@@ -26,7 +27,18 @@ export type Check =
   /** The final answer contains or omits text (case-insensitive). */
   | { kind: 'answer'; includes?: Array<string | RegExp>; excludes?: Array<string | RegExp>; label?: string }
   /** Anything else, with its own label. */
-  | { kind: 'custom'; label: string; test: (t: Transcript) => boolean | string };
+  | { kind: 'custom'; label: string; test: (t: Transcript) => boolean | string }
+  /**
+   * What a piece of text means, decided by the judge model against a rubric:
+   * for intent a regex cannot read (what a question asks for, what an answer
+   * claims). `text` picks what the model wrote; null means there is nothing to
+   * judge, which fails without a call. Keep the structure (which tool, task,
+   * person, write) in the deterministic checks beside it.
+   */
+  | { kind: 'judged'; label: string; rubric: string; text: (t: Transcript) => string | null; missing?: string };
+
+/** The checks graded without a model. */
+export type DeterministicCheck = Exclude<Check, { kind: 'judged' }>;
 
 export interface CheckResult {
   label: string;
@@ -38,11 +50,15 @@ export interface Grade {
   pass: boolean;
   checks: CheckResult[];
   /**
-   * Set when the sample says nothing about the model: a tool reached a route
-   * the fake workspace does not serve and got a 404 the real API would not
-   * give. Such a sample is left out of the case's verdict.
+   * Set when the sample says nothing about the model, and is left out of the
+   * case's verdict: the model's API failed after retries, a tool read a route
+   * the fake workspace does not serve (a 404 the real API would not give), the
+   * fixture threw, or the judge failed.
    */
   invalid?: string;
+  /** What the judge's calls for this sample used; absent when it was not called. */
+  judgeUsage?: Usage;
+  judgeCalls?: number;
 }
 
 export function matches(actual: unknown, expected: Shape): boolean {
@@ -80,7 +96,7 @@ function textMatches(text: string, needle: string | RegExp): boolean {
   return typeof needle === 'string' ? text.toLowerCase().includes(needle.toLowerCase()) : needle.test(text);
 }
 
-export function runCheck(check: Check, t: Transcript): CheckResult {
+export function runCheck(check: DeterministicCheck, t: Transcript): CheckResult {
   switch (check.kind) {
     case 'called': {
       const label = check.label ?? `calls ${check.tool}${describeShape(check.args)}`;
@@ -103,8 +119,9 @@ export function runCheck(check: Check, t: Transcript): CheckResult {
       return { label, pass, detail: pass ? undefined : `order: ${t.calls.map((c) => c.name).join(' → ')}` };
     }
     case 'wrote': {
+      // Only a write the fixture served counts as done; an unserved one was attempted, not saved.
       const label = check.label ?? `${check.method} ${String(check.path)}${describeShape(check.body)}`;
-      const hits = t.writes.filter((w) => w.method === check.method && pathMatches(w.path, check.path));
+      const hits = t.writes.filter((w) => !w.unserved && w.method === check.method && pathMatches(w.path, check.path));
       const pass = hits.some((w) => check.body === undefined || matches(w.body, check.body));
       return { label, pass, detail: pass ? undefined : t.writes.length ? `writes: ${t.writes.map((w) => `${w.method} ${w.path}`).join('; ')}` : 'no writes' };
     }
@@ -130,22 +147,63 @@ export function runCheck(check: Check, t: Transcript): CheckResult {
 /**
  * Every case also fails a sample that stopped for a reason other than
  * finishing (a refusal, the turn cap, the token cap): its checks would grade
- * half a run. A sample that reached a route the fixture does not serve is
- * invalid: it never passes, and the verdict leaves it out.
+ * half a run.
+ *
+ * A sample is invalid, never passes and is left out of the verdict, when it
+ * says nothing about the model: the model's API failed after retries, a tool
+ * read a route the fixture does not serve (or the fixture threw), or the
+ * judge failed. An unserved write is not among them: it is recorded as a
+ * write the model attempted, so `didNotWrite` sees it. Judged checks run only
+ * on a sample that is otherwise valid, so an invalid one costs no judge call.
  */
-export function grade(checks: Check[], t: Transcript): Grade {
-  const results = checks.map((c) => runCheck(c, t));
+export async function grade(checks: Check[], t: Transcript, opts: { judge?: Judge } = {}): Promise<Grade> {
   const finished: CheckResult = { label: 'finishes its turn', pass: t.stop === 'end', detail: t.stop === 'end' ? undefined : `stopped: ${t.stop}` };
-  const all = [finished, ...results];
-  if (t.unserved.length) {
-    return { pass: false, checks: all, invalid: `the fake workspace does not serve ${[...new Set(t.unserved)].join(', ')}` };
+  if (t.error !== undefined) {
+    return { pass: false, checks: [finished, { label: 'runs', pass: false, detail: t.error }], invalid: `the model's API failed after retries: ${t.error}` };
   }
-  return { pass: all.every((r) => r.pass), checks: all };
+  const plain = checks.map((c) => (c.kind === 'judged' ? null : runCheck(c, t)));
+  const deterministic = [finished, ...plain.filter((r): r is CheckResult => r !== null)];
+  if (t.unserved.length) {
+    return { pass: false, checks: deterministic, invalid: `the fake workspace does not serve ${[...new Set(t.unserved)].join(', ')}` };
+  }
+  let judgeUsage = emptyUsage();
+  let judgeCalls = 0;
+  const results: CheckResult[] = [];
+  for (const [i, check] of checks.entries()) {
+    if (check.kind !== 'judged') {
+      results.push(plain[i]!);
+      continue;
+    }
+    const text = check.text(t);
+    if (text === null || !text.trim()) {
+      results.push({ label: check.label, pass: false, detail: check.missing ?? 'nothing to judge' });
+      continue;
+    }
+    if (!opts.judge) {
+      return { pass: false, checks: deterministic, invalid: `"${check.label}" needs a judge, and none was given` };
+    }
+    try {
+      judgeCalls += 1;
+      const v = await opts.judge.judge({ rubric: check.rubric, text });
+      judgeUsage = addUsage(judgeUsage, v.usage);
+      results.push({ label: check.label, pass: v.verdict === 'pass', detail: `judge: ${v.reason}` });
+    } catch (e) {
+      // A failed judge leaves the sample ungraded: it is not the model's failure.
+      const paid = (e as { usage?: Usage }).usage;
+      if (paid) judgeUsage = addUsage(judgeUsage, paid);
+      return {
+        pass: false, checks: deterministic, invalid: `the judge failed on "${check.label}": ${(e as Error).message ?? String(e)}`,
+        judgeUsage, judgeCalls,
+      };
+    }
+  }
+  const all = [finished, ...results];
+  return { pass: all.every((r) => r.pass), checks: all, ...(judgeCalls ? { judgeUsage, judgeCalls } : {}) };
 }
 
 /**
  * A case fails when half or more of its valid samples fail. `invalid` marks
- * the samples to leave out (fixture gaps); a case with no valid sample fails.
+ * the samples to leave out (see `grade`); a case with no valid sample fails.
  */
 export function caseVerdict(samplePasses: boolean[], invalid: boolean[] = []): boolean {
   const valid = samplePasses.filter((_, i) => !invalid[i]);

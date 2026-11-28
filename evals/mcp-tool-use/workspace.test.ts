@@ -1,8 +1,17 @@
 /**
  * The fake workspace against the real API, without the reference scripts:
  * every route a case reaches answers with the keys the API's handler gives,
- * read either off the table it serves (packages/db) or off the handler's own
- * source, so a renamed field in the API fails here rather than in a paid run.
+ * so a renamed field in the API fails here rather than in a paid run. The
+ * keys are held to the API three ways, strongest first:
+ *
+ * - the table the route serves (packages/db), at run time;
+ * - the handler's return type, at compile time: `import type` from apps/api
+ *   and `expectTypeOf` on the key sets, which `pnpm typecheck` checks. Type
+ *   imports are erased, so no apps/api code runs in this package;
+ * - where a handler has no usable type (a `Record<string, unknown>`, rows of
+ *   raw SQL, an inline route), the keys of the object literal it returns and
+ *   the columns its SQL selects, read off its source.
+ *
  * Then the behaviour a model leans on: the task list's filters, the finance
  * figures computed from the seeded invoices, and the status codes.
  */
@@ -10,7 +19,12 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as db from '@ordi/db/schema';
-import { describe, expect, it } from 'vitest';
+import type { AgingRow } from '@ordi/shared';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { financeDashboard } from '../../apps/api/src/domains/finance/service';
+import type { askForInput } from '../../apps/api/src/domains/projects/questions';
+import type { addComment, getProject, listProjects, listTasks, myTasks } from '../../apps/api/src/domains/projects/service';
+import type { SecretView } from '../../apps/api/src/domains/secrets/service';
 import { runSample } from './harness';
 import { scriptedModel } from './model';
 import { FakeWorkspace, fid, PROJECTS, seedWorkspace, USERS, type WorkspaceState } from './workspace';
@@ -24,8 +38,7 @@ function columns(table: object): string[] {
 
 /**
  * The source of one declaration in the API: from `marker` to the next
- * top-level declaration. Keys a documented list names must appear in it, so
- * a rename in the API shows up here.
+ * top-level declaration.
  */
 function apiSource(file: string, marker: string): string {
   const text = readFileSync(resolve(REPO, file), 'utf8');
@@ -36,11 +49,60 @@ function apiSource(file: string, marker: string): string {
   return marker + (end < 0 ? rest : rest.slice(0, end));
 }
 
-function expectKeysInSource(keys: string[], file: string, marker: string): void {
-  const src = apiSource(file, marker);
-  const missing = keys.filter((k) => !new RegExp(`\\b${k}\\b`).test(src));
-  expect(missing, `keys not found in ${file} ${marker}`).toEqual([]);
+/**
+ * The top-level keys of the object literal that opens at the first `{` after
+ * `anchor` in `src`: `key: value` and shorthand `key`, spreads left out. For
+ * handlers whose return type says nothing; a key that is only mentioned
+ * somewhere in the handler does not count.
+ */
+function literalKeys(src: string, anchor: string): string[] {
+  const at = src.indexOf(anchor);
+  if (at < 0) throw new Error(`${anchor} not found`);
+  const open = src.indexOf('{', at);
+  const parts: string[] = [];
+  let depth = 0;
+  let part = '';
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i]!;
+    if (ch === '/' && src[i + 1] === '/') { i = src.indexOf('\n', i) - 1; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const close = src.indexOf(ch, i + 1);
+      part += src.slice(i, close + 1);
+      i = close;
+      continue;
+    }
+    if ('{(['.includes(ch)) depth += 1;
+    if ('})]'.includes(ch)) depth -= 1;
+    if (depth === 0) { parts.push(part); break; }
+    if (depth === 1 && (ch === ',' || ch === '{')) {
+      if (ch === ',') parts.push(part);
+      part = '';
+      continue;
+    }
+    part += ch;
+  }
+  return parts.map((x) => x.trim()).filter((x) => x && !x.startsWith('...'))
+    .map((x) => /^([A-Za-z_$][\w$]*)\s*(?::|$)/.exec(x)?.[1]).filter((k): k is string => Boolean(k)).sort();
 }
+
+/**
+ * The output names of a SQL select list, from the `select` that ends `anchor`
+ * to the `from` that starts a line: `t.due_date` gives due_date, `x as y`
+ * gives y.
+ */
+function selectedColumns(src: string, anchor: string): string[] {
+  const at = src.indexOf(anchor);
+  if (at < 0) throw new Error(`${anchor} not found`);
+  const start = at + anchor.length;
+  const end = src.slice(start).search(/\n\s*from\s/);
+  const list = src.slice(start, start + end);
+  return list.split(',').map((x) => x.trim()).map((x) => /\bas\s+(\w+)$/.exec(x)?.[1] ?? /\.(\w+)$/.exec(x)?.[1] ?? x).sort();
+}
+
+type Out<F extends (...args: never[]) => unknown> = Awaited<ReturnType<F>>;
+type TaskRow = typeof db.tasks.$inferSelect;
+type ProjectRow = typeof db.projects.$inferSelect;
+type Keys<T> = T extends readonly (infer K)[] ? K : never;
 
 const keys = (o: unknown): string[] => Object.keys(o as object).sort();
 
@@ -60,16 +122,22 @@ describe('rows served as the API serves its tables', () => {
     expect(keys(t)).toEqual([...columns(db.tasks), 'ref', 'openQuestion', 'labels', 'assignees', 'links', 'comments'].sort());
     expect(t.assignees.map(keys)).toEqual([['avatar', 'email', 'name', 'userId']]);
     expect(t.labels.map(keys)).toEqual([['color', 'id', 'name']]);
-    expectKeysInSource(['ref', 'openQuestion'], 'apps/api/src/domains/projects/service.ts', 'export async function getTask');
+    // getTask returns a Record<string, unknown>: its literal and its `out.x =` parts.
+    const src = apiSource('apps/api/src/domains/projects/service.ts', 'export async function getTask');
+    expect(literalKeys(src, 'const out: Record<string, unknown> = {')).toEqual(['openQuestion', 'ref']);
+    expect([...src.matchAll(/\bout\.(\w+) =/g)].map((m) => m[1])).toEqual(expect.arrayContaining(['labels', 'assignees', 'links', 'comments']));
+    expect(literalKeys(src, 'out.assignees = await db.select(')).toEqual(['avatar', 'email', 'name', 'userId']);
+    expect(literalKeys(src, 'out.labels = await db.select(')).toEqual(['color', 'id', 'name']);
   });
 
   it('serves the task list with the row, ref, join tables, blocked flag and waiting mark', async () => {
     const { api } = workspace();
     const res = await api.get<{ data: Record<string, any>[]; nextCursor: string | null }>(`/tasks?projectId=${PROJECTS.web}`);
     expect(keys(res)).toEqual(['data', 'nextCursor']);
-    const extra = ['ref', 'assigneeIds', 'labelIds', 'blocked', 'waitingOnUserId'];
+    const extra = ['ref', 'assigneeIds', 'labelIds', 'blocked', 'waitingOnUserId'] as const;
     expect(keys(res.data[0])).toEqual([...columns(db.tasks), ...extra].sort());
-    expectKeysInSource(extra, 'apps/api/src/domains/projects/service.ts', 'export async function listTasks');
+    expectTypeOf<keyof Out<typeof listTasks>>().toEqualTypeOf<'data' | 'nextCursor'>();
+    expectTypeOf<keyof Out<typeof listTasks>['data'][number]>().toEqualTypeOf<keyof TaskRow | Keys<typeof extra>>();
   });
 
   it('answers a created task with 201 and an edited one with 200, both the row and its ref', async () => {
@@ -84,11 +152,15 @@ describe('rows served as the API serves its tables', () => {
   it('serves projects, statuses, task types, labels, custom fields and companies as their tables', async () => {
     const { api } = workspace();
     const projects = await api.get<{ data: object[] }>('/projects');
-    expect(keys(projects.data[0])).toEqual([...columns(db.projects), 'health', 'healthAt'].sort());
-    expectKeysInSource(['health', 'healthAt'], 'apps/api/src/domains/projects/service.ts', 'export async function listProjects');
+    const listed = ['health', 'healthAt'] as const;
+    expect(keys(projects.data[0])).toEqual([...columns(db.projects), ...listed].sort());
+    expectTypeOf<keyof Out<typeof listProjects>[number]>().toEqualTypeOf<keyof ProjectRow | Keys<typeof listed>>();
     const one = await api.get<object>(`/projects/${PROJECTS.web}`);
-    expect(keys(one)).toEqual([...columns(db.projects), 'labelIds', 'cyclesEnabled', 'intakeEnabled'].sort());
-    expectKeysInSource(['labelIds', 'cyclesEnabled', 'intakeEnabled'], 'apps/api/src/domains/projects/service.ts', 'export async function getProject');
+    const detail = ['labelIds', 'cyclesEnabled', 'intakeEnabled'] as const;
+    expect(keys(one)).toEqual([...columns(db.projects), ...detail].sort());
+    expectTypeOf<keyof Out<typeof getProject>>().toEqualTypeOf<keyof ProjectRow | Keys<typeof detail>>();
+    const projectTypes = await api.get<{ data: object[] }>('/project-types');
+    expect(keys(projectTypes.data[0])).toEqual(columns(db.projectTypes));
     const statuses = await api.get<{ data: object[] }>(`/projects/${PROJECTS.web}/task-statuses`);
     expect(keys(statuses.data[0])).toEqual(columns(db.taskStatuses));
     const types = await api.get<{ data: object[] }>(`/task-types?projectId=${PROJECTS.web}`);
@@ -119,7 +191,13 @@ describe('computed responses, held to the handler that builds them', () => {
     const row = ['id', 'title', 'due_date', 'priority', 'number', 'project_id', 'status_id', 'version', 'key', 'visibility', 'category', 'status_name', 'status_color', 'ref', 'waiting_on_user_id'];
     expect(keys(res.overdue![0])).toEqual([...row].sort());
     expect(keys(res.created![0])).toEqual([...row, 'has_assignee'].sort());
-    expectKeysInSource(['overdue', 'today', 'week', 'later', 'created', ...row, 'has_assignee'], 'apps/api/src/domains/projects/service.ts', 'export async function myTasks');
+    expectTypeOf<keyof Out<typeof myTasks>>().toEqualTypeOf<'overdue' | 'today' | 'week' | 'later' | 'created'>();
+    // The rows are raw SQL (any[]): the columns it selects, then what withRef adds.
+    const src = apiSource('apps/api/src/domains/projects/service.ts', 'export async function myTasks');
+    const added = literalKeys(src, 'const withRef = (r: any) => ({');
+    expect(added).toEqual(['ref', 'waiting_on_user_id']);
+    expect([...selectedColumns(src, 'const assigned = await db.execute(sql`\n    select'), ...added].sort()).toEqual([...row].sort());
+    expect([...selectedColumns(src, 'const created = await db.execute(sql`\n    select'), ...added].sort()).toEqual([...row, 'has_assignee'].sort());
   });
 
   it('my tasks: buckets by due date against today and a week ahead, and lists what the caller created', async () => {
@@ -135,15 +213,18 @@ describe('computed responses, held to the handler that builds them', () => {
   it('finance dashboard: the API keys, overdue rows and receivables { total, aging }', async () => {
     const { api } = workspace();
     const d = await api.get<Record<string, any>>('/finance/dashboard');
-    const top = ['asOf', 'period', 'receivables', 'invoicedPaid', 'overdue', 'expectedPayments', 'topDebtors', 'unbilledBillableHours'];
+    const top = ['asOf', 'period', 'receivables', 'invoicedPaid', 'overdue', 'expectedPayments', 'topDebtors', 'unbilledBillableHours'] as const;
     expect(keys(d)).toEqual([...top].sort());
+    expectTypeOf<keyof Out<typeof financeDashboard>>().toEqualTypeOf<Keys<typeof top>>();
     expect(keys(d.receivables)).toEqual(['aging', 'total']);
-    const overdueRow = ['id', 'number', 'companyId', 'companyName', 'currency', 'dueDate', 'outstanding'];
+    expectTypeOf<keyof Out<typeof financeDashboard>['receivables']>().toEqualTypeOf<'aging' | 'total'>();
+    const overdueRow = ['id', 'number', 'companyId', 'companyName', 'currency', 'dueDate', 'outstanding'] as const;
     expect(keys(d.overdue[0])).toEqual([...overdueRow].sort());
-    expectKeysInSource([...top, 'total', 'aging', ...overdueRow], 'apps/api/src/domains/finance/service.ts', 'export async function financeDashboard');
-    const agingRow = ['currency', 'bucket_0_30', 'bucket_31_60', 'bucket_61_90', 'bucket_90_plus', 'total'];
+    expectTypeOf<keyof Out<typeof financeDashboard>['overdue'][number]>().toEqualTypeOf<Keys<typeof overdueRow>>();
+    const agingRow = ['currency', 'bucket_0_30', 'bucket_31_60', 'bucket_61_90', 'bucket_90_plus', 'total'] as const;
     expect(keys(d.receivables.aging[0])).toEqual([...agingRow].sort());
-    expectKeysInSource(agingRow, 'packages/shared/src/calc/aging.ts', 'export interface AgingRow');
+    expectTypeOf<keyof AgingRow>().toEqualTypeOf<Keys<typeof agingRow>>();
+    expectTypeOf<Out<typeof financeDashboard>['receivables']['aging'][number]>().toEqualTypeOf<AgingRow>();
   });
 
   it('finance dashboard: figures computed from the seeded invoices', async () => {
@@ -166,7 +247,9 @@ describe('computed responses, held to the handler that builds them', () => {
     const res = await api.post('/time/entries', { taskId: TASKS.content1, durationSeconds: 5400, startedAt: '2026-11-27T09:00:00+02:00', note: '' });
     expect(keys(res)).toEqual(['id']);
     expect(w.calls.at(-1)!.status).toBe(201);
-    expect(apiSource('apps/api/src/domains/time/routes.ts', "app.post('/time/entries'")).toContain('return c.json({ id }, 201);');
+    const route = apiSource('apps/api/src/domains/time/routes.ts', "app.post('/time/entries'");
+    expect(route).toContain('}, 201);');
+    expect(literalKeys(route, 'return c.json(')).toEqual(['id']);
     // Validated as the route validates it: a fractional duration is a 400.
     await expect(api.post('/time/entries', { taskId: TASKS.content1, durationSeconds: 1.5, startedAt: '2026-11-27T09:00:00Z' })).rejects.toMatchObject({ status: 400, code: 'validation_error' });
   });
@@ -174,9 +257,9 @@ describe('computed responses, held to the handler that builds them', () => {
   it('project secrets: the SecretView keys, never a value', async () => {
     const { api } = workspace();
     const res = await api.get<{ data: Record<string, any>[] }>(`/projects/${PROJECTS.web}/secrets`);
-    const view = ['id', 'projectId', 'name', 'description', 'environment', 'source', 'expiresAt', 'availableToAgents', 'fields', 'audience', 'lastRevealedAt', 'lastRevealedBy', 'createdBy', 'createdAt', 'updatedAt', 'version', 'access', 'provider'];
+    const view = ['id', 'projectId', 'name', 'description', 'environment', 'source', 'expiresAt', 'availableToAgents', 'fields', 'audience', 'lastRevealedAt', 'lastRevealedBy', 'createdBy', 'createdAt', 'updatedAt', 'version', 'access', 'provider'] as const;
     expect(keys(res.data[0])).toEqual([...view].sort());
-    expectKeysInSource(view, 'apps/api/src/domains/secrets/service.ts', 'export interface SecretView');
+    expectTypeOf<keyof SecretView>().toEqualTypeOf<Keys<typeof view>>();
     expect(JSON.stringify(res)).not.toContain('sk_test_must_never_appear');
     // A project the caller has no role in lists nothing rather than answering 404.
     expect(await api.get(`/projects/${PROJECTS.hidden}/secrets`)).toEqual({ data: [] });
@@ -187,7 +270,9 @@ describe('computed responses, held to the handler that builds them', () => {
     const res = await api.get<{ data: object[] }>('/users/lookup');
     const item = ['id', 'name', 'avatar', 'isActive', 'actorType', 'agentKind'];
     expect(keys(res.data[0])).toEqual([...item].sort());
-    expectKeysInSource(item, 'apps/api/src/domains/core/users.routes.ts', "app.get('/lookup'");
+    // An inline route: the row it selects, then what its map adds (ownerUserId only for a personal agent).
+    const route = apiSource('apps/api/src/domains/core/users.routes.ts', "app.get('/lookup'");
+    expect([...new Set([...literalKeys(route, 'db.select({'), ...literalKeys(route, 'rows.map((u) => ({')])].sort()).toEqual([...item].sort());
   });
 
   it('search: id, title, kind and url, in the API group order, invoices by number', async () => {
@@ -205,10 +290,10 @@ describe('computed responses, held to the handler that builds them', () => {
     const { w, api } = workspace();
     const c = await api.post(`/tasks/${TASKS.web8}/comments`, { body: { type: 'doc', content: [] }, mentions: [] });
     expect(keys(c)).toEqual(['agentsNotStarted', 'id']);
-    expectKeysInSource(['agentsNotStarted'], 'apps/api/src/domains/projects/service.ts', 'export async function addComment');
+    expectTypeOf<keyof Out<typeof addComment>>().toEqualTypeOf<'agentsNotStarted' | 'id'>();
     const q = await api.post(`/tasks/WEB-7/question`, { question: 'Which plan goes first?', addresseeId: USERS.marko });
     expect(keys(q)).toEqual(['addressee', 'id', 'ref', 'replaced', 'taskId']);
-    expectKeysInSource(['ref', 'addressee', 'replaced'], 'apps/api/src/domains/projects/questions.ts', 'export async function askForInput');
+    expectTypeOf<keyof Out<typeof askForInput>>().toEqualTypeOf<'addressee' | 'id' | 'ref' | 'replaced' | 'taskId'>();
     expect(w.calls.map((x) => x.status)).toEqual([201, 201]);
   });
 });
@@ -237,10 +322,22 @@ describe('refusals the API gives', () => {
       .rejects.toMatchObject({ status: 409, code: 'version_conflict', details: { id: TASKS.web7, version: 1 } });
   });
 
-  it('records a route it does not serve, so the sample counts as invalid', async () => {
+  it('records a read of a route it does not serve, so the sample counts as invalid', async () => {
     const { w, api } = workspace();
     await expect(api.get('/deals')).rejects.toMatchObject({ status: 404 });
     expect(w.unserved).toEqual(['GET /deals']);
+    expect(w.writes).toEqual([]);
+  });
+
+  it('records a write to a route it does not serve as a write the model attempted, not as a fixture gap', async () => {
+    const { w, api } = workspace();
+    await expect(api.post('/projects', { name: 'Legal', key: 'LEGAL' })).rejects.toMatchObject({ status: 404 });
+    expect(w.unserved).toEqual([]);
+    expect(w.unservedWrites).toEqual(['POST /projects']);
+    expect(w.writes).toEqual([{ method: 'POST', path: '/projects', body: { name: 'Legal', key: 'LEGAL' }, status: 404, unserved: true }]);
+    // An API refusal stays a refusal, not a write.
+    await expect(api.post('/tasks/WEB-8/comments', { body: { type: 'doc', content: [] } })).rejects.toMatchObject({ status: 404 });
+    expect(w.writes).toHaveLength(1);
   });
 });
 

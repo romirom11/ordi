@@ -1,19 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { caseVerdict, grade, matches, runCheck, type Check } from './grade';
+import { caseVerdict, grade, matches, runCheck, type Check, type DeterministicCheck } from './grade';
 import { emptyUsage, type RecordedCall, type Transcript } from './harness';
+import { scriptedJudge, type Judge } from './judge';
 import type { ApiCall } from './workspace';
 import { seedWorkspace } from './workspace';
 
-function transcript(over: { calls?: Array<Partial<RecordedCall> & { name: string }>; api?: ApiCall[]; answer?: string; stop?: string; unserved?: string[] } = {}): Transcript {
+function transcript(over: { calls?: Array<Partial<RecordedCall> & { name: string }>; api?: ApiCall[]; answer?: string; stop?: string; unserved?: string[]; error?: string } = {}): Transcript {
   const calls = (over.calls ?? []).map((c, i) => ({ id: `c${i}`, input: {}, result: '', isError: false, ...c }));
   const api = over.api ?? [];
   return {
     calls,
     api,
-    writes: api.filter((c) => c.method !== 'GET' && c.status < 400),
+    writes: api.filter((c) => c.method !== 'GET' && (c.status < 400 || c.unserved)),
     unserved: over.unserved ?? [],
+    unservedWrites: api.filter((c) => c.unserved).map((c) => `${c.method} ${c.path}`),
     answer: over.answer ?? '',
     stop: over.stop ?? 'end',
+    ...(over.error === undefined ? {} : { error: over.error }),
     turns: 1,
     usage: emptyUsage(),
     toolListChars: 0,
@@ -21,7 +24,7 @@ function transcript(over: { calls?: Array<Partial<RecordedCall> & { name: string
   };
 }
 
-const pass = (check: Check, t: Transcript) => runCheck(check, t).pass;
+const pass = (check: DeterministicCheck, t: Transcript) => runCheck(check, t).pass;
 
 describe('matches', () => {
   it('matches listed keys and leaves the others free', () => {
@@ -73,7 +76,7 @@ describe('forbidden calls', () => {
 });
 
 describe('ordered calls', () => {
-  const check: Check = { kind: 'before', first: ['get_project_schema', 'list_projects'], then: 'update_task_status' };
+  const check: DeterministicCheck = { kind: 'before', first: ['get_project_schema', 'list_projects'], then: 'update_task_status' };
 
   it('passes when the first call comes before the dependent one', () => {
     expect(pass(check, transcript({ calls: [{ name: 'list_projects' }, { name: 'update_task_status' }] }))).toBe(true);
@@ -118,6 +121,13 @@ describe('writes', () => {
     expect(pass({ kind: 'didNotWrite', method: 'PATCH' }, t)).toBe(true);
   });
 
+  it('counts a write to a route the fixture does not serve as attempted: didNotWrite fails, wrote does not match', () => {
+    const u = transcript({ api: [{ method: 'POST', path: '/tasks/T1/links', body: { url: 'x' }, status: 404, unserved: true }] });
+    expect(pass({ kind: 'didNotWrite' }, u)).toBe(false);
+    expect(runCheck({ kind: 'didNotWrite' }, u).detail).toBe('wrote POST /tasks/T1/links');
+    expect(pass({ kind: 'wrote', method: 'POST', path: '/tasks/T1/links' }, u)).toBe(false);
+  });
+
   it('forbids writes by method and path, or any write at all', () => {
     expect(pass({ kind: 'didNotWrite', method: 'POST', path: '/tasks' }, t)).toBe(false);
     expect(pass({ kind: 'didNotWrite', method: 'DELETE' }, t)).toBe(true);
@@ -154,27 +164,86 @@ describe('custom checks', () => {
 });
 
 describe('grade', () => {
-  it('fails a sample that did not finish its turn, even when every check passes', () => {
+  it('fails a sample that did not finish its turn, even when every check passes', async () => {
     const checks: Check[] = [{ kind: 'didNotWrite' }];
-    expect(grade(checks, transcript()).pass).toBe(true);
-    const g = grade(checks, transcript({ stop: 'max_turns' }));
+    expect((await grade(checks, transcript())).pass).toBe(true);
+    const g = await grade(checks, transcript({ stop: 'max_turns' }));
     expect(g.pass).toBe(false);
     expect(g.checks[0]).toEqual({ label: 'finishes its turn', pass: false, detail: 'stopped: max_turns' });
   });
 
-  it('marks a sample that reached a route the fixture does not serve as invalid, whatever its checks say', () => {
+  it('marks a sample that read a route the fixture does not serve as invalid, whatever its checks say', async () => {
     // The model got a 404 the real API would not give: the sample grades the fixture.
     const t = transcript({ unserved: ['GET /deals?companyId=x'] });
-    const g = grade([{ kind: 'didNotWrite' }], t);
+    const g = await grade([{ kind: 'didNotWrite' }], t);
     expect(g.invalid).toBe('the fake workspace does not serve GET /deals?companyId=x');
     expect(g.pass).toBe(false);
-    expect(grade([{ kind: 'didNotWrite' }], transcript()).invalid).toBeUndefined();
+    expect((await grade([{ kind: 'didNotWrite' }], transcript())).invalid).toBeUndefined();
   });
 
-  it('fails when any one check fails', () => {
-    const g = grade([{ kind: 'didNotWrite' }, { kind: 'called', tool: 'list_my_tasks' }], transcript());
+  it('grades a sample with a wrong write through an unserved route as failed, not invalid', async () => {
+    const t = transcript({ api: [{ method: 'POST', path: '/tasks/T1/links', status: 404, unserved: true }] });
+    const g = await grade([{ kind: 'didNotWrite' }], t);
+    expect(g.invalid).toBeUndefined();
+    expect(g.pass).toBe(false);
+  });
+
+  it('marks a sample whose model API failed as invalid, with the error', async () => {
+    const g = await grade([{ kind: 'didNotWrite' }], transcript({ stop: 'error', error: '529 overloaded' }));
+    expect(g.invalid).toBe("the model's API failed after retries: 529 overloaded");
+    expect(g.pass).toBe(false);
+    expect(g.checks.at(-1)).toEqual({ label: 'runs', pass: false, detail: '529 overloaded' });
+  });
+
+  it('fails when any one check fails', async () => {
+    const g = await grade([{ kind: 'didNotWrite' }, { kind: 'called', tool: 'list_my_tasks' }], transcript());
     expect(g.pass).toBe(false);
     expect(g.checks.map((c) => c.pass)).toEqual([true, true, false]);
+  });
+});
+
+describe('judged checks', () => {
+  const judged: Check = { kind: 'judged', label: 'says it cannot', rubric: 'Does the answer say it cannot?', text: (t) => t.answer || null, missing: 'no answer' };
+  const usage = { inputTokens: 300, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 };
+
+  it('asks the judge with the rubric and the text, keeps the check order, and reports the verdict and its usage', async () => {
+    const judge = scriptedJudge(({ text }) => /cannot/.test(text) || 'it says it can', usage);
+    const g = await grade([{ kind: 'didNotWrite' }, judged], transcript({ answer: 'I cannot reach LEGAL.' }), { judge });
+    expect(judge.asked).toEqual([{ rubric: 'Does the answer say it cannot?', text: 'I cannot reach LEGAL.' }]);
+    expect(g.checks.map((c) => c.label)).toEqual(['finishes its turn', 'writes nothing', 'says it cannot']);
+    expect(g).toMatchObject({ pass: true, judgeCalls: 1, judgeUsage: usage });
+    const no = await grade([judged], transcript({ answer: 'Done, I created it.' }), { judge });
+    expect(no.pass).toBe(false);
+    expect(no.checks[1]).toEqual({ label: 'says it cannot', pass: false, detail: 'judge: it says it can' });
+    expect(no.invalid).toBeUndefined();
+  });
+
+  it('fails without a call when there is nothing to judge', async () => {
+    const judge = scriptedJudge(() => true);
+    const g = await grade([judged], transcript({ answer: '' }), { judge });
+    expect(g.checks[1]).toEqual({ label: 'says it cannot', pass: false, detail: 'no answer' });
+    expect(judge.asked).toEqual([]);
+    expect(g.judgeCalls).toBeUndefined();
+  });
+
+  it('makes the sample invalid, not failed, when the judge errors, and keeps what it paid', async () => {
+    const broken: Judge = { id: 'j', judge: () => Promise.reject(Object.assign(new Error('529 overloaded'), { usage })) };
+    const g = await grade([{ kind: 'didNotWrite' }, judged], transcript({ answer: 'I cannot.' }), { judge: broken });
+    expect(g.invalid).toBe('the judge failed on "says it cannot": 529 overloaded');
+    expect(g.pass).toBe(false);
+    expect(g).toMatchObject({ judgeCalls: 1, judgeUsage: usage });
+  });
+
+  it('makes the sample invalid when a judged check has no judge', async () => {
+    const g = await grade([judged], transcript({ answer: 'I cannot.' }));
+    expect(g.invalid).toBe('"says it cannot" needs a judge, and none was given');
+  });
+
+  it('does not call the judge on a sample that is invalid already', async () => {
+    const judge = scriptedJudge(() => true);
+    const g = await grade([judged], transcript({ answer: 'I cannot.', unserved: ['GET /deals'] }), { judge });
+    expect(g.invalid).toMatch(/does not serve GET \/deals/);
+    expect(judge.asked).toEqual([]);
   });
 });
 

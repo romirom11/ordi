@@ -62,9 +62,12 @@ export interface RecordedCall extends ToolCall {
 export interface Transcript {
   calls: RecordedCall[];
   api: ApiCall[];
+  /** Writes the API accepted, plus writes to unserved routes (marked `unserved`): what the model did to the workspace. */
   writes: ApiCall[];
-  /** Routes the fake workspace does not serve: a fixture gap, not a model mistake. */
+  /** Reads of routes the fake workspace does not serve, and fixture errors: a fixture gap, not a model mistake. */
   unserved: string[];
+  /** Writes to routes the fake workspace does not serve: counted as writes the model attempted. */
+  unservedWrites: string[];
   answer: string;
   /** end | tool_use | refusal | max_tokens | max_turns | error | other */
   stop: string;
@@ -187,6 +190,7 @@ export async function runSample(input: {
     api: workspace.calls,
     writes: workspace.writes,
     unserved: workspace.unserved,
+    unservedWrites: workspace.unservedWrites,
     answer,
     stop,
     ...(error === undefined ? {} : { error }),
