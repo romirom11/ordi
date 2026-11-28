@@ -27,11 +27,21 @@
  * checkout. It is partial: many daemons chdir to `/`, and those still escape.
  * The full answer is a cgroup per run, which is a separate security task.
  * The directory match is narrowed so that it reaches only such daemons:
+ * - a process that started before the harness leader is never matched: it
+ *   cannot be the run's. The leader's start time is read from its stat line
+ *   right after the spawn; if that read fails, the directory match is off
+ *   for the group. This spares an operator's `docker exec … sh -c 'cd
+ *   checkout && pnpm test'` (a session of its own, no terminal) and the
+ *   worker's git that were already running when the run began;
  * - a process in the worker's own process group is never matched: the
  *   worker's git commands (this run's, or another run's on the same task)
  *   and their helpers (git-remote-https, ssh) are started without `detached`
  *   and stay in it, while a harness and everything it starts are in a
- *   session of their own and can never join it;
+ *   session of their own and can never join it. Git's automatic gc and
+ *   maintenance would detach into a session of their own (and a SIGKILL
+ *   could leave a stale lock behind), so workspace.ts runs every git command
+ *   with `gc.autoDetach=false` and `maintenance.autoDetach=false`: they run
+ *   in the foreground, inside the worker's group;
  * - a process with a controlling terminal is never matched: a daemon has
  *   none, an operator's `docker exec` shell or a developer's editor does;
  * - it is off while another run of this worker holds the same checkout (two
@@ -41,6 +51,11 @@
  *   `/`, `/tmp` or a home directory is never swept by directory.
  *
  * The worker itself and its ancestors are never matched.
+ *
+ * What is left: a non-interactive `docker exec` (no terminal, a session of
+ * its own) started while the run is live, with no run marker and its working
+ * directory in that run's checkout, looks like the run's daemon and is ended
+ * with the run.
  *
  * The sweep reads /proc, so it works where the worker runs: a Linux container.
  * Where there is no /proc (macOS in development) only the group is ended, and
@@ -152,7 +167,7 @@ function parseStat(text: string): StatInfo | null {
   const pgrp = Number(fields[2]);
   const tty = Number(fields[4]);
   const start = fields[19];
-  if (!fields[0] || !Number.isInteger(pgrp) || !Number.isInteger(ppid) || !Number.isInteger(tty) || !start) return null;
+  if (!fields[0] || !Number.isInteger(pgrp) || !Number.isInteger(ppid) || !Number.isInteger(tty) || !start || !/^\d+$/.test(start)) return null;
   return { state: fields[0], ppid, pgrp, tty, start };
 }
 
@@ -208,13 +223,24 @@ async function workerSelf(proc: ProcReader): Promise<WorkerSelf> {
 
 /**
  * May a process with no run marker be the run's because of its directory?
- * Not when it is in the worker's own group (the worker's git, for this run or
- * another one on the task), and not when it holds a terminal (a person's
- * shell or editor): a daemon has neither.
+ * Not when it started before the harness leader (it cannot be the run's: an
+ * operator's command or the worker's git already running), not when it is in
+ * the worker's own group (the worker's git, for this run or another one on
+ * the task), and not when it holds a terminal (a person's shell or editor):
+ * a daemon of the run has none of these.
  */
-function daemonLike(info: StatInfo, workerPgrp: number | undefined): boolean {
+function daemonLike(info: StatInfo, workerPgrp: number | undefined, leaderStart: number): boolean {
+  if (Number(info.start) < leaderStart) return false;
   if (workerPgrp !== undefined && info.pgrp === workerPgrp) return false;
   return info.tty === 0;
+}
+
+/** The start time (clock ticks since boot) in a stat line, or undefined. */
+function startOf(text: string): number | undefined {
+  const info = parseStat(text);
+  if (!info) return undefined;
+  const start = Number(info.start);
+  return Number.isSafeInteger(start) && start >= 0 ? start : undefined;
 }
 
 export interface SweepTarget {
@@ -224,6 +250,11 @@ export interface SweepTarget {
   marker?: string;
   /** Real path of the run's checkout: matches unmarked processes working in it. */
   checkoutRoot?: string;
+  /**
+   * The harness leader's start time (stat field 22). The directory match
+   * reaches only processes that started no earlier; without it, it is off.
+   */
+  leaderStart?: number;
 }
 
 export interface Survivors {
@@ -241,7 +272,8 @@ export interface Survivors {
  */
 export function createSweep(target: SweepTarget, proc: ProcReader = realProc) {
   const entry = target.marker ? `${MARKER_PREFIX}${target.marker}` : null;
-  const root = target.checkoutRoot && target.checkoutRoot !== sep ? target.checkoutRoot : null;
+  const leaderStart = target.leaderStart;
+  const root = target.checkoutRoot && target.checkoutRoot !== sep && leaderStart !== undefined ? target.checkoutRoot : null;
   const verdicts = new Map<number, { key: string; match: boolean }>();
   let self: Promise<WorkerSelf> | null = null;
 
@@ -251,10 +283,10 @@ export function createSweep(target: SweepTarget, proc: ProcReader = realProc) {
     if ((await proc.uid(pid)) !== myUid) return false;
     const env = environEntries(await proc.environ(pid, tid));
     if (entry && env.includes(entry)) return true;
-    if (!root) return false;
+    if (!root || leaderStart === undefined) return false;
     // Another run's process, or one of ours that kept its environment: the marker decides, not the directory.
     if (env.some((e) => e.startsWith(MARKER_PREFIX))) return false;
-    if (!daemonLike(info, workerPgrp)) return false;
+    if (!daemonLike(info, workerPgrp, leaderStart)) return false;
     return isInside(await proc.cwd(pid, tid), root);
   };
 
@@ -299,7 +331,8 @@ export function createSweep(target: SweepTarget, proc: ProcReader = realProc) {
 /** The same sweep, synchronous and uncached, for the worker's exit hook. */
 function sweepSync(target: SweepTarget): number[] {
   const entry = target.marker ? `${MARKER_PREFIX}${target.marker}` : null;
-  const root = target.checkoutRoot && target.checkoutRoot !== sep ? target.checkoutRoot : null;
+  const leaderStart = target.leaderStart;
+  const root = target.checkoutRoot && target.checkoutRoot !== sep && leaderStart !== undefined ? target.checkoutRoot : null;
   if (!entry && !root) return [];
   let names: string[];
   try { names = readdirSync('/proc'); } catch { return []; }
@@ -319,8 +352,8 @@ function sweepSync(target: SweepTarget): number[] {
       if (statSync(`/proc/${pid}`).uid !== myUid) continue;
       const env = environEntries(readFileSync(`${procPath(pid, tid)}/environ`));
       if (entry && env.includes(entry)) { marked.push(pid); continue; }
-      if (!root || env.some((e) => e.startsWith(MARKER_PREFIX))) continue;
-      if (!daemonLike(info, workerPgrp)) continue;
+      if (!root || leaderStart === undefined || env.some((e) => e.startsWith(MARKER_PREFIX))) continue;
+      if (!daemonLike(info, workerPgrp, leaderStart)) continue;
       if (isInside(realpathSync(`${procPath(pid, tid)}/cwd`), root)) marked.push(pid);
     } catch { /* gone or not ours to read */ }
   }
@@ -334,7 +367,12 @@ function signalPid(kill: Kill, pid: number, signal: NodeJS.Signals): void {
   try { kill(pid, signal); } catch { /* gone */ }
 }
 
-interface LiveGroup { marker?: string; checkout?: string }
+interface LiveGroup {
+  marker?: string;
+  checkout?: string;
+  /** The leader's start time, read from the real /proc at the spawn: the exit hook's directory match needs it. */
+  leaderStart?: number;
+}
 /** Groups started and not yet seen gone: killed if the worker itself exits. */
 const live = new Map<number, LiveGroup>();
 let exitHookInstalled = false;
@@ -396,7 +434,9 @@ function realRoot(checkout: string | undefined, sync: false): Promise<string | u
 function realRoot(checkout: string | undefined, sync: boolean): string | undefined | Promise<string | undefined> {
   if (!checkout) return sync ? undefined : Promise.resolve(undefined);
   const usable = (root: string) => {
-    const why = rootRefusal(root);
+    let why: string | null;
+    // rootRefusal reads the worker's own directory, which may be gone (ENOENT): then no directory match.
+    try { why = rootRefusal(root); } catch (e) { why = `the check failed: ${(e as Error).message}`; }
     if (!why) return root;
     // A run started somewhere else (a test, a helper): only the group and the marker end it.
     if (!sync) logger.warn({ checkout, reason: why }, 'run checkout not swept by directory');
@@ -405,7 +445,7 @@ function realRoot(checkout: string | undefined, sync: boolean): string | undefin
   if (sync) {
     try { return usable(realpathSync(checkout)); } catch { return undefined; }
   }
-  return realpath(checkout).then(usable, () => undefined);
+  return realpath(checkout).then(usable, () => undefined).catch(() => undefined);
 }
 
 function installExitHook(): void {
@@ -419,7 +459,7 @@ function installExitHook(): void {
       try { process.kill(-pgid, 'SIGKILL'); } catch { /* gone, or not a group here */ }
       if (!procAvailable()) continue;
       const checkoutRoot = checkoutShared(pgid, g) ? undefined : realRoot(g.checkout, true);
-      for (const pid of sweepSync({ pgid, marker: g.marker, checkoutRoot })) signalPid(realKill, pid, 'SIGKILL');
+      for (const pid of sweepSync({ pgid, marker: g.marker, checkoutRoot, leaderStart: g.leaderStart })) signalPid(realKill, pid, 'SIGKILL');
     }
   });
 }
@@ -449,7 +489,8 @@ export interface ProcessGroup {
    * SIGTERM to the group and to every process of the run found by the sweep,
    * SIGKILL after `graceMs` to whatever is left. Resolves once nothing is
    * left (or SIGKILL had its moment). Called again, it returns the same
-   * promise: a group is ended once.
+   * promise: a group is ended once. It never rejects: a cleanup that fails
+   * is logged, and the run goes on.
    */
   terminate(graceMs?: number): Promise<void>;
 }
@@ -475,6 +516,17 @@ export function trackGroup(child: Pick<ChildProcess, 'pid' | 'kill'>, opts: Trac
   const proc = opts.proc ?? (procAvailable() ? realProc : null);
   const checkout = opts.checkout ? resolve(opts.checkout) : undefined;
   const liveGroup: LiveGroup = { marker: opts.marker, checkout };
+  // The leader's start time, read now while it surely exists: the directory
+  // match reaches only what started no earlier. Unreadable, the match is off.
+  let leaderStart: Promise<number | undefined> = Promise.resolve(undefined);
+  if (pgid !== undefined && proc && checkout) {
+    if (proc === realProc) {
+      try { liveGroup.leaderStart = startOf(readFileSync(`/proc/${pgid}/stat`, 'utf8')); } catch { /* gone already */ }
+      leaderStart = Promise.resolve(liveGroup.leaderStart);
+    } else {
+      try { leaderStart = proc.stat(pgid).then(startOf, () => undefined); } catch { /* unreadable: no directory match */ }
+    }
+  }
   if (pgid !== undefined) {
     installExitHook();
     live.set(pgid, liveGroup);
@@ -511,8 +563,10 @@ export function trackGroup(child: Pick<ChildProcess, 'pid' | 'kill'>, opts: Trac
           let survivors: () => Promise<Survivors>;
           if (proc) {
             // Decided now, while this group is still in `live`: off when another run shares the checkout.
-            const checkoutRoot = checkoutShared(pgid, liveGroup) ? undefined : await realRoot(checkout, false);
-            survivors = createSweep({ pgid, marker: opts.marker, checkoutRoot }, proc);
+            const start = await leaderStart;
+            const checkoutRoot = checkoutShared(pgid, liveGroup) || start === undefined ? undefined : await realRoot(checkout, false);
+            if (checkout && start === undefined) logger.warn({ checkout, pgid }, "run checkout not swept by directory: the leader's start time was unreadable");
+            survivors = createSweep({ pgid, marker: opts.marker, checkoutRoot, leaderStart: start }, proc);
           } else {
             survivors = async () => ({ group: signalGroup(kill, pgid, 0) === 'sent', marked: [] });
           }
@@ -544,6 +598,9 @@ export function trackGroup(child: Pick<ChildProcess, 'pid' | 'kill'>, opts: Trac
           // A group seen gone even once may have an id that is another run's by now.
           if (afterTerm.groupAlive) signalGroup(kill, pgid, 'SIGKILL');
           await waitGone(KILL_WAIT_MS, 'SIGKILL');
+        } catch (e) {
+          // Cleanup never holds a run: what could not be ended is logged.
+          logger.error({ err: e, pgid }, 'ending a run\'s processes failed');
         } finally {
           live.delete(pgid);
         }

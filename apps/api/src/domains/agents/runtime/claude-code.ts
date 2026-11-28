@@ -90,7 +90,8 @@ export function claudeProcessGroups(signal?: AbortSignal, checkout?: string) {
   // of the CLI's group: the marker is how those commands are found (ORD-62).
   const marker = newRunMarker();
   let tail = '';
-  const terminateAll = () => Promise.all(groups.map((g) => g.terminate())).then(() => {});
+  // allSettled: a cleanup that fails never holds the run (terminate() does not reject, and this holds if it ever did).
+  const terminateAll = () => Promise.allSettled(groups.map((g) => g.terminate())).then(() => {});
   const onAbort = () => { void terminateAll(); };
   signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -102,12 +103,12 @@ export function claudeProcessGroups(signal?: AbortSignal, checkout?: string) {
     });
     const group = trackGroup(child, { marker, checkout });
     groups.push(group);
-    if (signal?.aborted) void group.terminate();
+    if (signal?.aborted) void group.terminate().catch(() => {});
     // The pipe is read so the CLI never blocks on it; the SDK reads no
     // stderr from a custom spawn, so its tail is kept here for the error.
     child.stderr.on('data', (chunk: Buffer) => { tail = (tail + chunk.toString('utf8')).slice(-STDERR_TAIL); });
     child.stderr.on('error', () => {});
-    child.once('exit', () => { void group.terminate(); });
+    child.once('exit', () => { void group.terminate().catch(() => {}); });
     return child;
   };
 

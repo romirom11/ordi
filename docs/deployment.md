@@ -391,10 +391,16 @@ A daemon that rewrites its environment and calls setsid (nginx,
 `redis-server --daemonize yes`, PostgreSQL, php-fpm) is still ended when its
 working directory is inside the run's checkout, but one that changes to `/`
 outlives the run; closing that gap needs a cgroup per run, a separate
-security task. That match never reaches the worker's own git commands, a
+security task. That match never reaches a process that started before the
+run (the agent harness), the worker's own git commands (git's automatic gc
+and maintenance run in the foreground, so they stay with the worker), a
 process with a terminal (a `docker exec` shell, an editor), a checkout that
 another run of the same task still holds, or a checkout outside
-`AGENT_WORK_DIR`.
+`AGENT_WORK_DIR`. One case still matches: a non-interactive `docker exec`
+(no `-t`, for example `docker exec agent-worker sh -c 'cd … && pnpm test'`)
+started while a run is live, with its working directory in that run's
+checkout, is ended with the run. Run such commands with `-t`, outside the
+checkout, or when no run is working on the task.
 
 ## 3c. Encryption key
 

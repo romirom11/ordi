@@ -97,7 +97,11 @@ export function explainPushError(message: string): string {
 const defaultGit: GitRunner = async (args, opts) => {
   const home = gitHome();
   await mkdir(home, { recursive: true });
-  const full = opts.repo ? ['-c', `http.extraheader=${authHeader(opts.repo)}`, ...args] : args;
+  // Git's automatic gc and maintenance stay in the foreground: detached, they
+  // would leave the worker's process group (setsid), and a run's end could
+  // SIGKILL them by directory and leave a stale lock in the checkout (ORD-62).
+  const foreground = ['-c', 'gc.autoDetach=false', '-c', 'maintenance.autoDetach=false'];
+  const full = [...foreground, ...(opts.repo ? ['-c', `http.extraheader=${authHeader(opts.repo)}`] : []), ...args];
   try {
     const { stdout, stderr } = await execFileAsync('git', full, {
       cwd: opts.cwd, maxBuffer: 16 * 1024 * 1024,

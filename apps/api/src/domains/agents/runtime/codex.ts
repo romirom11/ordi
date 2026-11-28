@@ -634,7 +634,7 @@ async function runCodexExec(
     let markClosed: () => void = () => {};
     const closed = new Promise<void>((r) => { markClosed = r; });
 
-    const kill = () => { void group.terminate(); };
+    const kill = () => { void group.terminate().catch(() => {}); };
     if (opts.signal) {
       if (opts.signal.aborted) kill();
       else opts.signal.addEventListener('abort', kill, { once: true });
@@ -674,18 +674,20 @@ async function runCodexExec(
     // is left in the pipes.
     child.once('exit', (code) => {
       exitCode = code;
+      // A cleanup that fails must not leave the run waiting: settle either way.
       void group.terminate()
+        .catch(() => {})
         .then(() => {
           let timer: NodeJS.Timeout | undefined;
           return Promise.race([closed, new Promise<void>((r) => { timer = setTimeout(r, PIPE_CLOSE_MS); })])
             .finally(() => clearTimeout(timer));
         })
-        .then(settle);
+        .then(settle, settle);
     });
     child.once('close', (code) => {
       if (exitCode === undefined) exitCode = code;
       markClosed();
-      void group.terminate().then(settle);
+      void group.terminate().then(settle, settle);
     });
   });
 }
