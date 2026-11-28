@@ -80,9 +80,11 @@ const STDERR_TAIL = 2048;
  * Starts the Claude Code CLI in a process group of its own (ORD-62), through
  * the SDK's spawnClaudeCodeProcess hook, and ends that group: when the CLI
  * exits (the agent's background commands outlive it), at once on an abort,
- * and in end(), which query()'s caller awaits before it returns.
+ * and in end(), which query()'s caller awaits before it returns. `checkout`
+ * is the run's checkout: a daemon that erased its environment but still works
+ * there is the run's too.
  */
-export function claudeProcessGroups(signal?: AbortSignal) {
+export function claudeProcessGroups(signal?: AbortSignal, checkout?: string) {
   const groups: ProcessGroup[] = [];
   // The CLI passes its environment on to Bash, which it starts detached, out
   // of the CLI's group: the marker is how those commands are found (ORD-62).
@@ -98,7 +100,7 @@ export function claudeProcessGroups(signal?: AbortSignal) {
       cwd: o.cwd, env: withRunMarker(o.env, marker), signal: o.signal,
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: true,
     });
-    const group = trackGroup(child, marker);
+    const group = trackGroup(child, { marker, checkout });
     groups.push(group);
     if (signal?.aborted) void group.terminate();
     // The pipe is read so the CLI never blocks on it; the SDK reads no
@@ -219,7 +221,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       let outcome: RuntimeOutcome | null = null;
       const startedAt = Date.now();
       const controller = abortFrom(input.signal);
-      const procs = claudeProcessGroups(controller.signal);
+      const procs = claudeProcessGroups(controller.signal, input.cwd);
 
       const options: Options = {
         env,

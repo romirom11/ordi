@@ -480,7 +480,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       };
       let execResult: { stdout: string; stderr: string; exitCode: number | null };
       try {
-        execResult = await runCodexExec(d, { args, env, cwd: input.cwd, signal: controller.signal, reader });
+        execResult = await runCodexExec(d, { args, env, cwd: input.cwd, checkout: input.cwd, signal: controller.signal, reader });
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
         logger.warn({ err: e }, 'codex runtime raised');
@@ -587,6 +587,8 @@ interface ExecOpts {
   args: string[];
   env: Record<string, string>;
   cwd: string;
+  /** The run's checkout, when `cwd` is one: a daemon that erased its environment but works there is the run's too. */
+  checkout?: string;
   signal?: AbortSignal;
   /** Reads stdout as it arrives: the run's state and its live log. */
   reader?: ReturnType<typeof createCodexEventReader>;
@@ -622,7 +624,7 @@ async function runCodexExec(
       // Leader of a new process group, so `-pid` reaches everything it starts.
       detached: true,
     });
-    const group = trackGroup(child, marker);
+    const group = trackGroup(child, { marker, checkout: opts.checkout });
 
     let stdout = '';
     let stderr = '';

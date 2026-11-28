@@ -387,6 +387,11 @@ it started, background commands included. Both compose files start `api` and
 they pile up in the process table as zombies, one set per run.
 If you start the image some other way, give it an init too (`docker run
 --init`, or the platform's equivalent).
+A daemon that rewrites its environment and calls setsid (nginx,
+`redis-server --daemonize yes`, PostgreSQL, php-fpm) is still ended when its
+working directory is inside the run's checkout, but one that changes to `/`
+outlives the run; closing that gap needs a cgroup per run, a separate
+security task.
 
 ## 3c. Encryption key
 

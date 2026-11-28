@@ -27,6 +27,11 @@ export interface RuntimeRunInput {
   prompt: string;
   /** Rules of engagement appended to the harness's own system prompt. */
   systemAppend: string;
+  /**
+   * The run's own checkout, where the harness starts. No other run uses it
+   * at the same time (except two agents on one task), so ending the run also
+   * ends unmarked processes still working inside it (ORD-62).
+   */
   cwd: string;
   /** Home for the harness's own state, kept per task so a later run can resume the session. */
   configDir: string;
