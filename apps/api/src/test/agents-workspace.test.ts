@@ -309,6 +309,23 @@ describe('the repository pull request template', () => {
 });
 
 describe('secrets pasted into the task', () => {
+  it('stay out of the branch named from the title, the commit subject and the pull request title', async () => {
+    const title = 'Login fails, password: FakePass42';
+    expect(pullRequestTitle('WSG-5', title)).toBe(`WSG-5: Login fails, password: ${PASTED_SECRET_MARKER}`);
+    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 5, taskTitle: title, agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const w = await prepareWorkspace(input);
+    // The marker's own words do not land in the branch name either.
+    expect(w.branch).toBe('feature/wsg-5-login-fails-password');
+    await writeFile(join(w.dir, 'login.ts'), 'export const fixed = true;\n');
+    const kept = await publishWorkspace(w, { ref: 'WSG-5', title, summary: '', existingPrUrl: null, openPullRequest: false });
+    expect(kept).toMatchObject({ pushed: true, commits: 1 });
+    const subject = (await git(['log', '-1', '--format=%s', w.branch!], bare)).trim();
+    expect(subject).toBe(`WIP WSG-5: Login fails, password: ${PASTED_SECRET_MARKER} (run stopped early)`);
+    const refs = await git(['for-each-ref', '--format=%(refname)'], bare);
+    expect(`${refs}${subject}`.toLowerCase()).not.toContain('fakepass42');
+    await cleanupWorkspace(ws.taskId);
+  }, 30_000);
+
   it('stay out of the brief: the comment and the description carry the marker, and the rules say what it means', async () => {
     const { db } = getDb();
     // Fake values with the shape of real ones.
@@ -357,7 +374,8 @@ describe('secrets pasted into the task', () => {
     const pw = (n: number) => `password: Fake-Field-Pw-${n}`;
     const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, ws.taskId));
     const [status] = await db.select().from(schema.taskStatuses).where(eq(schema.taskStatuses.id, task!.statusId!));
-    const [label] = await db.insert(schema.labels).values({ name: `ops ${key}` }).returning();
+    // A label rule, not a provider key: the provider rules would catch a key anywhere.
+    const [label] = await db.insert(schema.labels).values({ name: `ops ${pw(8)}` }).returning();
     await db.insert(schema.taskLabels).values({ taskId: ws.taskId, labelId: label!.id });
     await db.update(schema.taskStatuses).set({ name: `Todo ${pw(1)}` }).where(eq(schema.taskStatuses.id, status!.id));
     const [user] = await db.select().from(schema.users).where(eq(schema.users.id, ws.users.member!.userId));
@@ -382,7 +400,7 @@ describe('secrets pasted into the task', () => {
       }
       expect(brief).toContain(`Project: WSG – Workspace password: ${PASTED_SECRET_MARKER}`);
       expect(brief).toContain(`Current status: Todo password: ${PASTED_SECRET_MARKER}`);
-      expect(brief).toContain(`Labels: ops ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain(`Labels: ops password: ${PASTED_SECRET_MARKER}`);
       expect(brief).toContain(`**Olena password: ${PASTED_SECRET_MARKER}**`);
       expect(brief).toContain(`> - [ ] tested\n> password: ${PASTED_SECRET_MARKER}`);
       expect(followUp).toContain(`Answer Olena password: ${PASTED_SECRET_MARKER} in your closing comment`);

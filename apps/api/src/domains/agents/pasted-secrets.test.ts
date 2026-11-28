@@ -257,7 +257,182 @@ describe('pasted secrets: query tokens in urls', () => {
   });
 });
 
+describe('pasted secrets: code where a value would be stays', () => {
+  const kept = [
+    'password: hashedPassword,',
+    'const user = { email, password: hashedPassword };',
+    'password: req.body.password',
+    'password: z.string().min(8)',
+    'password: { type: String, required: true }',
+    'password: this.password',
+    'this.password = hashed;',
+    'this.password = password;',
+    'password: Joi.string().required()',
+    'password: faker.internet.password()',
+    'password: [required, minLength(8)]',
+    "password: ['', [required, minLength(8)]],",
+    'const password = await bcrypt.hash(input, 10);',
+  ];
+  for (const text of kept) {
+    it(`keeps ${JSON.stringify(text)}`, () => expect(redactPastedSecrets(text)).toBe(text));
+  }
+  it('a password in code is still a quoted string, and a bracket that closes nothing is punctuation', () => {
+    expect(redactPastedSecrets('this.password = "Fake-Code-Pw-1";')).toBe(`this.password = "${M}";`);
+    expect(redactPastedSecrets('(password: hunter2)')).toBe(`(password: ${M})`);
+    expect(redactPastedSecrets('password: Fake(Pw)42.')).toBe(`password: ${M}.`);
+  });
+});
+
+describe('pasted secrets: leaks closed', () => {
+  // Provider-like values put together at runtime, so push protection does not take the source for a leak.
+  const telegram = fake('12345', '6789:', 'AAFakeFakeFakeFakeFakeFakeFake00000');
+  const sendgrid = fake('S', 'G.', 'FAKEfakeFAKEfake0000', '.', 'FAKEfakeFAKEfake0000FAKEfakeFAKEfake0000abc');
+  const slackPath = fake('T00000000/', 'B00000000/', 'FAKEfakeFAKEfake00000000');
+  const discordPath = fake('123456789012345678/', 'FAKEfakeFAKEfake0000FAKEfake');
+  const cases: [string, string][] = [
+    // Markdown credential tables: the column under a password header.
+    [
+      '| Service | Login | Password |\n|---|---|---|\n| Admin | admin | Fake-Pass-77 |\n| FTP | ftp | **Ftp-Pw-9** |\n\nAfter the table: Fake',
+      `| Service | Login | Password |\n|---|---|---|\n| Admin | admin | ${M} |\n| FTP | ftp | **${M}** |\n\nAfter the table: Fake`,
+    ],
+    ['| Логін | Пароль |\n| --- | --- |\n| admin | Тест-2024! |', `| Логін | Пароль |\n| --- | --- |\n| admin | ${M} |`],
+    ['| Pass |\n|:--|\n| `hunter22` |', `| Pass |\n|:--|\n| \`${M}\` |`],
+    // Command lines.
+    ['mysql --password=FakePw42 -u root', `mysql --password=${M} -u root`],
+    ['mysql --password FakePw42 -u root', `mysql --password ${M} -u root`],
+    ['mysql -u root -pFakePw42 app', `mysql -u root -p${M} app`],
+    ['curl -u admin:FakePw42 https://x.test', `curl -u admin:${M} https://x.test`],
+    ["sshpass -p 'FakePw42' ssh root@host", `sshpass -p '${M}' ssh root@host`],
+    ['tool --db-password=hunter22', `tool --db-password=${M}`],
+    // Credential labels without a password word.
+    ['доступи: admin / Fake-Pass-77', `доступи: admin / ${M}`],
+    ['доступи: admin / qwerty', `доступи: admin / ${M}`],
+    ['creds: admin/FakePw42', `creds: admin/${M}`],
+    ['credentials: admin:FakePw42', `credentials: admin:${M}`],
+    ['login: admin pass: FakePw42', `login: admin pass: ${M}`],
+    // Telegram bot tokens, labelled or not.
+    [`bot token ${telegram}`, `bot token ${M}`],
+    [`TELEGRAM_BOT_TOKEN=${telegram}`, `TELEGRAM_BOT_TOKEN=${M}`],
+    [`use ${telegram} for the bot`, `use ${M} for the bot`],
+    // Short labels.
+    ['pw: FakePw42', `pw: ${M}`],
+    ['pass: FakePw42', `pass: ${M}`],
+    ['passcode: 482916', `passcode: ${M}`],
+    ['пін-код 4821', `пін-код ${M}`],
+    // Webhook urls and SendGrid keys.
+    [`notify https://hooks.slack.com/services/${slackPath} on deploy`, `notify https://hooks.slack.com/services/${M} on deploy`],
+    [`https://discord.com/api/webhooks/${discordPath}`, `https://discord.com/api/webhooks/${M}`],
+    [`SENDGRID_API_KEY=${sendgrid}`, `SENDGRID_API_KEY=${M}`],
+    [`key ${sendgrid} for mail`, `key ${M} for mail`],
+    // A remark and a longer label before the colon.
+    ['password (prod): FakePw42', `password (prod): ${M}`],
+    ['password for the prod database: FakePw42', `password for the prod database: ${M}`],
+    // An email in a Ukrainian line is where to log in; the password after it goes.
+    ['пароль від пошти olena@kdn.agency Qwerty!23', `пароль від пошти olena@kdn.agency ${M}`],
+    ['пароль olena@kdn.agency Qwerty!23', `пароль olena@kdn.agency ${M}`],
+  ];
+  for (const [text, expected] of cases) {
+    it(JSON.stringify(text), () => expect(redactPastedSecrets(text)).toBe(expected));
+  }
+});
+
+describe('pasted secrets: small false positives', () => {
+  const kept = [
+    'password: ORD-57',
+    'db_password: !vault |',
+    'Password: !Ref DbPassword',
+    'password: ENC[AES256_GCM,data:abcd,iv:xyz=,tag:t==,type:str]',
+    'Пароль: обов’язковий',
+    'Пароль: обовʼязковий',
+    'Password manager — v2.0-beta',
+    'user@example.com / ORD-1234567',
+    'Pass: 125',
+    'Pass: everything works',
+    'credentials: read/write',
+    'mysql -u root -p app',
+    'curl -u "$USER:$PASS" https://x.test',
+    'use the --password flag, or docker login --password-stdin',
+    'пін-код 4 цифри',
+    '| Login | Notes |\n|---|---|\n| admin | Fake-Pass-77 is in the vault |',
+    '| Password |\n|---|\n| [redacted] |\n| ******** |\n| required |',
+  ];
+  for (const text of kept) {
+    it(`keeps ${JSON.stringify(text)}`, () => expect(redactPastedSecrets(text)).toBe(text));
+  }
+});
+
+/**
+ * Adversarial input for every family of rules: the label or prefix each rule
+ * starts from, followed by text built to make a regex backtrack (repeated
+ * delimiters, alternating separators, long runs of label-like text). Each
+ * text is 2–50 KB; a rule that is not linear blows the budget by orders of
+ * magnitude (the old type-annotation regex took 16 s on 150 characters).
+ */
 describe('pasted secrets: bounded work', () => {
+  const families = [
+    'password: ', 'password ', 'DB_PASSWORD=', 'token: ', 'api key is ', '**Password:** ', 'password (prod): ',
+    'пароль від ', 'пароль ', 'логін-пароль: ', 'доступи: ', 'пін-код ',
+    'olena@example.com / ', 'postgres://', 'Authorization: Bearer ', 'Bearer ', 'https://x.test/a?token=',
+    'sk-ant-', 'ghp_', 'SG.', '123456789:', 'hooks.slack.com/services/', 'eyJhbGciOi.eyJzdWIi.',
+    '-----BEGIN RSA PRIVATE KEY-----\n', '| Login | Password |\n|---|---|\n| ', 'mysql -u root ', 'curl -u ', 'sshpass ', '--password ',
+  ];
+  const generators: ((n: number) => string)[] = [
+    (n) => 'a<b>|'.repeat(n / 5),
+    (n) => '<'.repeat(n),
+    (n) => '[]'.repeat(n / 2),
+    (n) => '[a|'.repeat(n / 3),
+    (n) => 'a|'.repeat(n / 2),
+    (n) => ' \t'.repeat(n / 2) + '!',
+    (n) => 'a_'.repeat(n / 2),
+    (n) => 'a-'.repeat(n / 2),
+    (n) => 'a.'.repeat(n / 2) + '1',
+    (n) => 'a@'.repeat(n / 2),
+    (n) => 'a:'.repeat(n / 2),
+    (n) => '/a'.repeat(n / 2),
+    (n) => ').'.repeat(n / 2),
+    (n) => 'password '.repeat(n / 9),
+    (n) => 'password: '.repeat(n / 10),
+    (n) => 'пароль від '.repeat(n / 11),
+    (n) => '**'.repeat(n / 2),
+    (n) => '"\''.repeat(n / 2),
+    (n) => 'x'.repeat(n),
+    (n) => 'password:\n'.repeat(n / 10),
+    (n) => '| a '.repeat(n / 4),
+    (n) => '|---'.repeat(n / 4) + '\n',
+    (n) => 'mysql -p '.repeat(n / 9),
+    (n) => 'a/b:c,d '.repeat(n / 8),
+    (n) => 'secret_'.repeat(n / 7),
+    (n) => '0'.repeat(n),
+    (n) => 'eyJa.'.repeat(n / 5),
+    (n) => 'sk-'.repeat(n / 3),
+  ];
+  const sizes = [2_000, 10_000, 50_000];
+
+  it('stays linear on adversarial input for every family of rules', () => {
+    let total = 0;
+    let slowest = { ms: 0, family: '', generator: -1, size: 0 };
+    families.forEach((family, f) => {
+      generators.forEach((gen, g) => {
+        const size = sizes[(f + g) % sizes.length]!;
+        const text = (family + gen(size)).slice(0, size);
+        const t0 = performance.now();
+        redactPastedSecrets(text);
+        const ms = performance.now() - t0;
+        total += ms;
+        if (ms > slowest.ms) slowest = { ms, family, generator: g, size };
+      });
+    });
+    expect(total, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(2_000);
+    expect(slowest.ms, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(250);
+  });
+
+  it('the type-annotation case that took 16 s is instant', () => {
+    const t0 = performance.now();
+    expect(redactPastedSecrets(`password: ${'a<b>|'.repeat(27)}a<b>!`)).toBe(`password: ${M}`);
+    expect(redactPastedSecrets(`password: ${'a<b>|'.repeat(5000)}a<b>!`)).not.toBe('');
+    expect(performance.now() - t0).toBeLessThan(50);
+  });
+
   it('handles 200 KB of label-heavy text quickly', () => {
     const parts = [
       'password: x '.repeat(5000),

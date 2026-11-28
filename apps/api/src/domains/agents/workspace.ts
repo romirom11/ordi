@@ -23,6 +23,7 @@ import { env } from '../../env';
 import { logger } from '../../lib/logger';
 import { githubApiBase } from '../../lib/github-api';
 import { openBitbucketPullRequest } from '../integrations/bitbucket';
+import { redactPastedSecrets, PASTED_SECRET_MARKER } from './pasted-secrets';
 
 const execFileAsync = promisify(execFile);
 
@@ -178,7 +179,10 @@ export async function prepareWorkspace(input: PrepareInput): Promise<Workspace> 
   const dir = checkoutDir(input.taskId);
   await mkdir(harnessDir(input.taskId), { recursive: true });
   const repo = input.repo;
-  const freshName = buildBranchName({ key: input.projectKey, number: input.taskNumber, title: input.suggestedSlug || input.taskTitle });
+  // The title is pushed as the branch name: without pasted secrets, and
+  // without the marker's own words in their place.
+  const titleForBranch = redactPastedSecrets(input.taskTitle).split(PASTED_SECRET_MARKER).join(' ');
+  const freshName = buildBranchName({ key: input.projectKey, number: input.taskNumber, title: input.suggestedSlug || titleForBranch });
   if (repo && input.existingBranch && await reuseCheckout(dir, input.existingBranch, repo)) {
     return { dir, repo, branch: input.existingBranch, projectId: input.projectId, reused: true };
   }
@@ -266,9 +270,13 @@ export async function readPullRequestTemplate(dir: string): Promise<string | nul
   return null;
 }
 
-/** `ORD-24: Title` – the task title collapsed to one line, so a trailing space in the card never lands in git. */
+/**
+ * `ORD-24: Title` – the task title collapsed to one line, so a trailing space
+ * in the card never lands in git, and without pasted secrets: it becomes the
+ * commit subject the agent reads in `git log` and the pull request's title.
+ */
 export function pullRequestTitle(ref: string, title: string): string {
-  return `${ref}: ${title.replace(/\s+/g, ' ').trim()}`;
+  return `${ref}: ${redactPastedSecrets(title).replace(/\s+/g, ' ').trim()}`;
 }
 
 export interface PullRequestReport {

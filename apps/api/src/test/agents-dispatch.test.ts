@@ -504,6 +504,44 @@ describe('the worker end to end', () => {
     expect(run.branch).toMatch(/^feature\/dsp-\d+-zvit-po-vidpustkakh$/);
   });
 
+  it('a secret pasted into the title stays out of the fallback branch, the commit subject and the pull request title', async () => {
+    const task = await newTask('Login fails, password: FakePass42');
+    await assign(task.id, [agentId]);
+    let seen: RuntimeRunInput | null = null;
+    // No suggestion: the branch falls back to the title.
+    restoreAdapter = setRuntimeAdapter(adapter(async (input) => { seen = input; return done(); }));
+    const gitLog: string[][] = [];
+    const base = fakeGit(gitLog);
+    // Something is staged, so the leftovers get a commit of their own.
+    setGitRunner(async (args, opts) => (args[0] === 'diff' && args[1] === '--cached' ? { stdout: 'fix.txt\n', stderr: '' } : base(args, opts)));
+    const opened: { title: string }[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).includes('/pulls')) return realFetch(url, init);
+      if (init?.method !== 'POST') return new Response('[]', { status: 200 });
+      opened.push(JSON.parse(String(init.body)) as { title: string });
+      return new Response(JSON.stringify({ html_url: 'https://github.com/acme/app/pull/1' }), { status: 201 });
+    }) as typeof fetch;
+    let run;
+    try {
+      run = await runToEnd(task.id);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(run.status).toBe('succeeded');
+    expect(run.branch).toMatch(/^feature\/dsp-\d+-login-fails-password$/);
+    const [, number] = /dsp-(\d+)-/.exec(run.branch!)!;
+    const subject = `DSP-${number}: Login fails, password: ${PASTED_SECRET_MARKER}`;
+    expect(gitLog.find((a) => a[0] === 'commit')).toEqual(['commit', '-m', subject]);
+    expect(opened.map((p) => p.title)).toEqual([subject]);
+    expect(run.prUrl).toBe('https://github.com/acme/app/pull/1');
+    expect(seen!.prompt).toContain(run.branch!);
+    for (const out of [run.branch!, seen!.prompt, ...gitLog.flat(), ...opened.map((p) => p.title)]) {
+      expect(out.toLowerCase()).not.toContain('fakepass42');
+    }
+    expect(run.branch).not.toContain('secret-removed');
+  });
+
   it('a push refused with 403 keeps the checkout and tells the user what to fix', async () => {
     const owner = reqAs(ws.users.owner!.cookie);
     const task = await newTask('Denied');

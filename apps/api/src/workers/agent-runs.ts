@@ -60,17 +60,20 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // language the task is written in; transliteration is the fallback. The
     // model gets the task without pasted secrets, as the run's brief does:
     // redacted before the cut, so a secret across it leaves no part behind.
+    // The same title names the fallback branch, the commit and the pull
+    // request, which are pushed and read back from `git log`.
+    const title = redactPastedSecrets(task.title);
     let suggestedSlug: string | null = null;
     if (!claimed.branch) {
       await mkdir(configDir, { recursive: true });
       const firstCred = credentials[0]!;
       suggestedSlug = await runtime.suggestBranchSlug({
-        title: redactPastedSecrets(task.title), description: redactPastedSecrets(task.description).slice(0, 1500),
+        title, description: redactPastedSecrets(task.description).slice(0, 1500),
         credential: { provider: (firstCred as { provider?: string }).provider as RuntimeCredential['provider'], kind: firstCred.kind, secret: firstCred.secret, baseUrl: (firstCred as { baseUrl?: string | null }).baseUrl ?? null }, configDir,
       }).catch(() => null);
     }
     ws = await prepareWorkspace({
-      taskId: task.id, projectId: project.id, projectKey: project.key, taskNumber: task.number, taskTitle: task.title,
+      taskId: task.id, projectId: project.id, projectKey: project.key, taskNumber: task.number, taskTitle: title,
       existingBranch: claimed.branch ?? null, suggestedSlug, agentName: agent.name, agentEmail: agent.email, repo: bundle.repo,
     });
     await log(ws.repo ? `${ws.reused ? 'Continuing the previous run\'s unpushed checkout of' : 'Checked out'} ${ws.repo.fullName} on ${ws.branch}` : 'No repository linked; working in a scratch directory');
@@ -170,7 +173,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // the time the person replies.
     const preserveWork = async (): Promise<PublishOutcome> => {
       try {
-        const kept = await publishWorkspace(workspace, { ref, title: task.title, summary: '', existingPrUrl: claimed.prUrl ?? null, openPullRequest: false, refreshRepo, forbiddenValues: secretValues });
+        const kept = await publishWorkspace(workspace, { ref, title, summary: '', existingPrUrl: claimed.prUrl ?? null, openPullRequest: false, refreshRepo, forbiddenValues: secretValues });
         if (kept.pushed) await log(`Pushed ${kept.commits ?? 'the'} commit(s) of unfinished work to ${workspace.branch}`);
         return { pushed: kept.pushed, prUrl: kept.prUrl, commits: kept.commits, error: null };
       } catch (e) {
@@ -191,7 +194,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
       const summary = outcome.report?.summary?.trim() || outcome.message?.trim() || 'Done.';
       try {
         const published = await publishWorkspace(workspace, {
-          ref, title: task.title, summary, existingPrUrl: outcome.report?.prUrl ?? claimed.prUrl ?? null,
+          ref, title, summary, existingPrUrl: outcome.report?.prUrl ?? claimed.prUrl ?? null,
           verification: outcome.report?.verification ?? null, risks: outcome.report?.risks ?? null,
           taskUrl: bundle.taskUrl, refreshRepo, forbiddenValues: secretValues,
         });
