@@ -1,0 +1,164 @@
+/**
+ * The runtime adapters against what the runtimes really emit (ORD-59). The
+ * transcripts in fixtures/runtimes were recorded from the Claude Agent SDK
+ * and `codex exec --json`, and fixtures/runtimes/README.md says how to record
+ * them again. Hand-written frames are for what a recording cannot produce on
+ * demand, and they live in agents-runtime.test.ts.
+ *
+ * `it.fails` marks what an adapter gets wrong today, each with the task that
+ * fixes it: the case passes while the bug is there, and the fix turns it into
+ * a plain `it`.
+ */
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { createClaudeCodeAdapter, type QueryFn } from '../domains/agents/runtime/claude-code';
+import { createCodexAdapter } from '../domains/agents/runtime/codex';
+import type { RuntimeEvent, RuntimeOutcome, RuntimeRunInput } from '../domains/agents/runtime/types';
+import { sessionLost } from '../workers/agent-runs';
+
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'runtimes');
+const read = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8');
+const lines = (name: string): Record<string, unknown>[] =>
+  read(name).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as Record<string, unknown>);
+
+function runInput(overrides: Partial<RuntimeRunInput> = {}): RuntimeRunInput & { events: RuntimeEvent[] } {
+  const events: RuntimeEvent[] = [];
+  return {
+    prompt: 'Fix it', systemAppend: 'rules', cwd: '/tmp', configDir: '/tmp/replay-home',
+    credential: { kind: 'subscription', secret: 'secret' },
+    mcpServers: {}, maxTurns: 20, maxBudgetUsd: null, resume: null, allowedTools: [], disallowedTools: [],
+    signal: new AbortController().signal,
+    onEvent: (e) => { events.push(e); },
+    events,
+    ...overrides,
+  };
+}
+
+// ── Claude ──
+
+/** Plays a recording back through `query()`: the messages, then the error the SDK raised, when it did. */
+function replayClaude(name: string): QueryFn {
+  const recorded = lines(name);
+  return () => (async function* () {
+    for (const m of recorded) {
+      if ('thrown' in m) throw new Error(String(m.thrown));
+      yield m as unknown as SDKMessage;
+    }
+  })();
+}
+
+async function runClaude(name: string, overrides: Partial<RuntimeRunInput> = {}) {
+  const input = runInput(overrides);
+  const outcome = await createClaudeCodeAdapter(replayClaude(name)).run(input);
+  return { outcome, events: input.events };
+}
+
+describe('Claude Agent SDK 0.3.261, replayed', () => {
+  it('a fresh run: the session, the report, usage and the live log', async () => {
+    const { outcome, events } = await runClaude('claude-0.3.261-fresh.jsonl');
+    expect(outcome.status).toBe('succeeded');
+    expect(outcome.sessionId).toBe('8ebe6f6f-f575-46ea-a1d3-e211e4172b27');
+    expect(outcome.report).toMatchObject({ status: 'done', summary: expect.stringContaining('NOTE.txt') });
+    expect(outcome.usage.turns).toBe(5);
+    expect(outcome.usage.costUsd).toBeGreaterThan(0);
+    expect(outcome.usage.outputTokens).toBeGreaterThan(0);
+    expect(events[0]).toMatchObject({ type: 'init', sessionId: '8ebe6f6f-f575-46ea-a1d3-e211e4172b27' });
+    expect(events.some((e) => e.type === 'assistant' && e.toolUses.some((t) => t.name === 'Bash'))).toBe(true);
+    expect(events.some((e) => e.type === 'tool_result' && e.text === 'hello')).toBe(true);
+  });
+
+  it('a resumed run keeps the session it continued', async () => {
+    const { outcome } = await runClaude('claude-0.3.261-resume.jsonl', { resume: '8ebe6f6f-f575-46ea-a1d3-e211e4172b27' });
+    expect(outcome.status).toBe('succeeded');
+    expect(outcome.sessionId).toBe('8ebe6f6f-f575-46ea-a1d3-e211e4172b27');
+    expect(outcome.report?.summary).toContain('ok again');
+  });
+
+  it('a lost session is recognised, so the worker starts a fresh one', async () => {
+    // The SDK yields an error_during_execution result whose errors[] names the
+    // missing session, then raises the same text. The adapter keeps only the
+    // result's subtype, so this works because of the raise alone (ORD-52).
+    const { outcome } = await runClaude('claude-0.3.261-lost.jsonl', { resume: '00000000-0000-0000-0000-000000000000' });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.error).toMatch(/No conversation found with session ID/);
+    expect(sessionLost(outcome)).toBe(true);
+  });
+});
+
+// ── Codex ──
+
+/** Plays a recording back as the `codex` child process: its stdout, its stderr, its exit code. */
+function replayCodex(stem: string, exitCode: number) {
+  const stdout = read(`${stem}.jsonl`);
+  const stderr = read(`${stem}.stderr.txt`);
+  return ((_cmd: string, _args: string[]) => {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true });
+    setImmediate(() => {
+      // In chunks that split lines, as a pipe delivers them.
+      for (let i = 0; i < stdout.length; i += 700) child.stdout.emit('data', Buffer.from(stdout.slice(i, i + 700)));
+      if (stderr) child.stderr.emit('data', Buffer.from(stderr));
+      child.emit('close', exitCode);
+    });
+    return child;
+  }) as never;
+}
+
+async function runCodex(stem: string, exitCode: number, overrides: Partial<RuntimeRunInput> = {}): Promise<{ outcome: RuntimeOutcome; events: RuntimeEvent[] }> {
+  const input = runInput({ credential: { kind: 'api_key', secret: 'sk-openai', provider: 'openai' } as never, ...overrides });
+  const outcome = await createCodexAdapter({ spawn: replayCodex(stem, exitCode), prepareHome: async () => {} }).run(input);
+  return { outcome, events: input.events };
+}
+
+describe('codex-cli 0.172.0, replayed', () => {
+  it('a fresh run that ends cleanly is not a failure', async () => {
+    const { outcome } = await runCodex('codex-0.172.0-fresh', 0);
+    expect(outcome.status).toBe('succeeded');
+  });
+
+  // ORD-53: the adapter looks for session_id and assistant/message events;
+  // codex exec emits thread.started {thread_id}, item.* and turn.completed.
+  it.fails('captures the thread id, so a follow-up can resume (ORD-53)', async () => {
+    const { outcome } = await runCodex('codex-0.172.0-fresh', 0);
+    expect(outcome.sessionId).toBe('01a223f4-3488-7e23-b710-266a7c6f276a');
+  });
+
+  it.fails('reads the report from the last agent message (ORD-53)', async () => {
+    const { outcome } = await runCodex('codex-0.172.0-fresh', 0);
+    expect(outcome.report).toMatchObject({ status: 'done', summary: expect.stringContaining('NOTE.txt') });
+  });
+
+  it.fails('counts the tokens turn.completed reports (ORD-53)', async () => {
+    const { outcome } = await runCodex('codex-0.172.0-fresh', 0);
+    expect(outcome.usage.inputTokens).toBe(51024);
+    expect(outcome.usage.outputTokens).toBe(129);
+  });
+
+  it.fails('streams agent messages and commands to the live log (ORD-53)', async () => {
+    const { events } = await runCodex('codex-0.172.0-fresh', 0);
+    expect(events.some((e) => e.type === 'assistant' && e.text.includes('README.md'))).toBe(true);
+    expect(events.some((e) => e.type === 'tool_result' && e.text.includes('hello'))).toBe(true);
+  });
+
+  it.fails('a resumed run keeps its thread (ORD-53)', async () => {
+    const { outcome } = await runCodex('codex-0.172.0-resume', 0, { resume: '01a223f4-3488-7e23-b710-266a7c6f276a' });
+    expect(outcome.sessionId).toBe('01a223f4-3488-7e23-b710-266a7c6f276a');
+    expect(outcome.report?.summary).toContain('ok again');
+  });
+
+  it('a lost thread fails the run with Codex\'s own message', async () => {
+    const { outcome } = await runCodex('codex-0.172.0-lost', 1, { resume: '00000000-0000-0000-0000-000000000000' });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.error).toMatch(/no rollout found for thread id/);
+  });
+
+  // sessionLost() knows only Claude's wording, so a lost Codex thread is a
+  // failed run instead of a fresh start on the same branch.
+  it.fails('a lost thread is recognised, so the worker starts a fresh one (ORD-52)', async () => {
+    const { outcome } = await runCodex('codex-0.172.0-lost', 1, { resume: '00000000-0000-0000-0000-000000000000' });
+    expect(sessionLost(outcome)).toBe(true);
+  });
+});

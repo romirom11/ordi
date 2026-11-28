@@ -1,0 +1,9 @@
+{"type": "thread.started", "thread_id": "01a223f4-3488-7e23-b710-266a7c6f276a"}
+{"type": "turn.started"}
+{"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "I’ll read `README.md` in the shell, then create and verify `NOTE.txt`."}}
+{"type": "item.started", "item": {"id": "item_1", "type": "command_execution", "command": "/bin/zsh -lc 'cat README.md'", "aggregated_output": "", "exit_code": null, "status": "in_progress"}}
+{"type": "item.completed", "item": {"id": "item_1", "type": "command_execution", "command": "/bin/zsh -lc 'cat README.md'", "aggregated_output": "hello\n", "exit_code": 0, "status": "completed"}}
+{"type": "item.started", "item": {"id": "item_2", "type": "command_execution", "command": "/bin/zsh -lc \"printf '%s' ok > NOTE.txt && cat NOTE.txt\"", "aggregated_output": "", "exit_code": null, "status": "in_progress"}}
+{"type": "item.completed", "item": {"id": "item_2", "type": "command_execution", "command": "/bin/zsh -lc \"printf '%s' ok > NOTE.txt && cat NOTE.txt\"", "aggregated_output": "ok", "exit_code": 0, "status": "completed"}}
+{"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "{\"status\":\"done\",\"summary\":\"Ran `cat README.md`, which printed `hello`. Created `NOTE.txt` and verified it contains `ok`.\"}"}}
+{"type": "turn.completed", "usage": {"input_tokens": 51024, "cached_input_tokens": 33536, "cache_write_input_tokens": 0, "output_tokens": 129, "reasoning_output_tokens": 0}}
