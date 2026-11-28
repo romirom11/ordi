@@ -5,9 +5,15 @@
  */
 import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createCodexEventReader, jsonFromAnswer, readCodexEvents } from '../domains/agents/runtime/codex-events';
 import { createCodexAdapter } from '../domains/agents/runtime/codex';
 import type { RuntimeEvent, RuntimeRunInput } from '../domains/agents/runtime/types';
+
+/** The run's checkout: a scratch directory of its own, never /tmp itself, which a real child's directory sweep would reach (ORD-62). */
+const CHECKOUT = mkdtempSync(join(tmpdir(), 'ordi-codex-events-'));
 
 const line = (ev: unknown) => `${JSON.stringify(ev)}\n`;
 
@@ -25,7 +31,7 @@ function spawnPrinting(stdout: string, exitCode: number, stderr = '') {
 
 function runInput(): RuntimeRunInput {
   return {
-    prompt: 'Fix it', systemAppend: '', cwd: '/tmp', configDir: '/tmp/codex-events-test',
+    prompt: 'Fix it', systemAppend: '', cwd: CHECKOUT, configDir: '/tmp/codex-events-test',
     credential: { kind: 'api_key', secret: 'sk', provider: 'openai' } as never,
     mcpServers: {}, maxTurns: 20, maxBudgetUsd: null, resume: null, allowedTools: [], disallowedTools: [],
     signal: new AbortController().signal, onEvent: () => {},

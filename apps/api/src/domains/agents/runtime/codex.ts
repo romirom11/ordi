@@ -665,8 +665,9 @@ async function runCodexExec(
       if (settled) return;
       settled = true;
       opts.signal?.removeEventListener('abort', kill);
-      void group.terminate();
-      reject(err);
+      // As on exit: the caller preserves the checkout next, so nothing of
+      // this call may still be running (or still being swept) by then.
+      void group.terminate().then(() => reject(err), () => reject(err));
     });
     // Codex is done, its background children may not be: they hold the
     // pipes, so 'close' would wait for them. End the group, then read what

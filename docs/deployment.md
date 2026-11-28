@@ -391,7 +391,10 @@ A daemon that rewrites its environment and calls setsid (nginx,
 `redis-server --daemonize yes`, PostgreSQL, php-fpm) is still ended when its
 working directory is inside the run's checkout, but one that changes to `/`
 outlives the run; closing that gap needs a cgroup per run, a separate
-security task.
+security task. That match never reaches the worker's own git commands, a
+process with a terminal (a `docker exec` shell, an editor), a checkout that
+another run of the same task still holds, or a checkout outside
+`AGENT_WORK_DIR`.
 
 ## 3c. Encryption key
 

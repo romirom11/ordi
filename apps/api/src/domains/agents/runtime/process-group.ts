@@ -25,9 +25,20 @@
  * a process of the worker's user that carries no run marker at all and whose
  * working directory (`/proc/<pid>/cwd`, real path) is inside this run's own
  * checkout. It is partial: many daemons chdir to `/`, and those still escape.
- * It is off when another live run in this worker uses the same checkout (two
- * agents on one task). The full answer is a cgroup per run, which is a
- * separate security task.
+ * The full answer is a cgroup per run, which is a separate security task.
+ * The directory match is narrowed so that it reaches only such daemons:
+ * - a process in the worker's own process group is never matched: the
+ *   worker's git commands (this run's, or another run's on the same task)
+ *   and their helpers (git-remote-https, ssh) are started without `detached`
+ *   and stay in it, while a harness and everything it starts are in a
+ *   session of their own and can never join it;
+ * - a process with a controlling terminal is never matched: a daemon has
+ *   none, an operator's `docker exec` shell or a developer's editor does;
+ * - it is off while another run of this worker holds the same checkout (two
+ *   agents on one task share `tasks/<id>/checkout`), from preparing the
+ *   checkout to deleting it, not only while a harness is live;
+ * - it is off for a checkout that is not strictly inside AGENT_WORK_DIR, so
+ *   `/`, `/tmp` or a home directory is never swept by directory.
  *
  * The worker itself and its ancestors are never matched.
  *
@@ -41,10 +52,14 @@
  *
  * The image runs as root, so "the worker's user" is every process. A scan is
  * kept cheap: zombies are skipped on their stat line alone, each process's
- * verdict is kept by (pid, start time) so its environment and directory are
- * read once, and reads run sixteen at a time. Nothing is reported gone until
- * two scans in a row, 50 ms apart, find nothing: a process that forks and
- * exits during one scan (a `trap '… &' TERM` handler) can hide its child.
+ * verdict is kept by (pid, start time, group, terminal) so its environment
+ * and directory are read once, and reads run sixteen at a time. A read that
+ * fails leaves no verdict, so the next scan tries again. Nothing is reported
+ * gone until two scans in a row, 50 ms apart, find nothing: a process that
+ * forks and exits during one scan (a `trap '… &' TERM` handler) can hide its
+ * child. The group itself, once a scan sees no live process in it, stays
+ * gone: its id may be reused by a new leader, and that group is never
+ * signalled.
  *
  * Where a group cannot be signalled (Windows, a fake child in a test) the
  * direct child is signalled instead.
@@ -53,7 +68,10 @@ import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
+import { env } from '../../../env';
+import { logger } from '../../../lib/logger';
 
 /** How long a group has after SIGTERM before SIGKILL. */
 export const GROUP_GRACE_MS = 5_000;
@@ -120,20 +138,22 @@ export const realProc: ProcReader = {
   cwd: (pid, tid) => realpath(`${procPath(pid, tid)}/cwd`),
 };
 
-interface StatInfo { state: string; ppid: number; pgrp: number; start: string }
+interface StatInfo { state: string; ppid: number; pgrp: number; tty: number; start: string }
 
-/** State, parent, group and start time of a process from its /proc stat line; null when it is unreadable. */
+/** State, parent, group, terminal and start time of a process from its /proc stat line; null when it is unreadable. */
 function parseStat(text: string): StatInfo | null {
-  // `pid (comm) state ppid pgrp …`; comm may hold spaces and parentheses.
-  // After comm, field 3 (state) is index 0, so field 22 (starttime) is 19.
+  // `pid (comm) state ppid pgrp session tty_nr …`; comm may hold spaces and
+  // parentheses. After comm, field 3 (state) is index 0, so field 7
+  // (tty_nr) is 4 and field 22 (starttime) is 19.
   const close = text.lastIndexOf(')');
   if (close < 0) return null;
   const fields = text.slice(close + 2).trim().split(' ');
   const ppid = Number(fields[1]);
   const pgrp = Number(fields[2]);
+  const tty = Number(fields[4]);
   const start = fields[19];
-  if (!fields[0] || !Number.isInteger(pgrp) || !Number.isInteger(ppid) || !start) return null;
-  return { state: fields[0], ppid, pgrp, start };
+  if (!fields[0] || !Number.isInteger(pgrp) || !Number.isInteger(ppid) || !Number.isInteger(tty) || !start) return null;
+  return { state: fields[0], ppid, pgrp, tty, start };
 }
 
 /** Zombie (Z) or dead (X): it holds nothing unless other threads still run. */
@@ -162,18 +182,39 @@ async function eachLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
 }
 
-/** The worker and its ancestors, read once: never matched by the sweep. */
-async function workerLineage(proc: ProcReader): Promise<Set<number>> {
-  const out = new Set<number>([process.pid]);
+interface WorkerSelf {
+  /** The worker and its ancestors: never matched by the sweep. */
+  lineage: Set<number>;
+  /** The worker's process group: its own commands (git) run in it, so the directory match skips it. */
+  pgrp: number | undefined;
+}
+
+/** The worker, its ancestors and its group, read once. */
+async function workerSelf(proc: ProcReader): Promise<WorkerSelf> {
+  const lineage = new Set<number>([process.pid]);
+  let pgrp: number | undefined;
   let pid = process.pid;
   for (let i = 0; i < 64 && pid > 1; i++) {
     let info: StatInfo | null;
     try { info = parseStat(await proc.stat(pid)); } catch { break; }
-    if (!info || info.ppid <= 0 || out.has(info.ppid)) break;
-    out.add(info.ppid);
+    if (!info) break;
+    if (pid === process.pid) pgrp = info.pgrp;
+    if (info.ppid <= 0 || lineage.has(info.ppid)) break;
+    lineage.add(info.ppid);
     pid = info.ppid;
   }
-  return out;
+  return { lineage, pgrp };
+}
+
+/**
+ * May a process with no run marker be the run's because of its directory?
+ * Not when it is in the worker's own group (the worker's git, for this run or
+ * another one on the task), and not when it holds a terminal (a person's
+ * shell or editor): a daemon has neither.
+ */
+function daemonLike(info: StatInfo, workerPgrp: number | undefined): boolean {
+  if (workerPgrp !== undefined && info.pgrp === workerPgrp) return false;
+  return info.tty === 0;
 }
 
 export interface SweepTarget {
@@ -201,11 +242,11 @@ export interface Survivors {
 export function createSweep(target: SweepTarget, proc: ProcReader = realProc) {
   const entry = target.marker ? `${MARKER_PREFIX}${target.marker}` : null;
   const root = target.checkoutRoot && target.checkoutRoot !== sep ? target.checkoutRoot : null;
-  const verdicts = new Map<number, { start: string; match: boolean }>();
-  let lineage: Promise<Set<number>> | null = null;
+  const verdicts = new Map<number, { key: string; match: boolean }>();
+  let self: Promise<WorkerSelf> | null = null;
 
   /** Does a live process of this user belong to the run? Read once per process. */
-  const judge = async (pid: number, tid: number | undefined): Promise<boolean> => {
+  const judge = async (pid: number, tid: number | undefined, info: StatInfo, workerPgrp: number | undefined): Promise<boolean> => {
     if (!entry && !root) return false;
     if ((await proc.uid(pid)) !== myUid) return false;
     const env = environEntries(await proc.environ(pid, tid));
@@ -213,12 +254,13 @@ export function createSweep(target: SweepTarget, proc: ProcReader = realProc) {
     if (!root) return false;
     // Another run's process, or one of ours that kept its environment: the marker decides, not the directory.
     if (env.some((e) => e.startsWith(MARKER_PREFIX))) return false;
+    if (!daemonLike(info, workerPgrp)) return false;
     return isInside(await proc.cwd(pid, tid), root);
   };
 
   return async function scan(): Promise<Survivors> {
-    lineage ??= workerLineage(proc);
-    const skip = await lineage;
+    self ??= workerSelf(proc);
+    const { lineage: skip, pgrp: workerPgrp } = await self;
     let pids: number[];
     try { pids = await proc.pids(); } catch { return { group: false, marked: [] }; }
     const seen = new Set<number>();
@@ -237,11 +279,13 @@ export function createSweep(target: SweepTarget, proc: ProcReader = realProc) {
         }
         seen.add(pid);
         if (info.pgrp === target.pgid) group = true;
+        // Group and terminal are in the key: a process that calls setsid is judged again.
+        const key = `${info.start}:${info.pgrp}:${info.tty}`;
         let v = verdicts.get(pid);
-        if (!v || v.start !== info.start) {
-          let match = false;
-          try { match = await judge(pid, tid); } catch { /* gone or not ours to read */ }
-          v = { start: info.start, match };
+        if (!v || v.key !== key) {
+          // A read that fails (the process exited, a passing EACCES) leaves
+          // no verdict: the next scan reads it again.
+          v = { key, match: await judge(pid, tid, info, workerPgrp) };
           verdicts.set(pid, v);
         }
         if (v.match) marked.push(pid);
@@ -259,6 +303,8 @@ function sweepSync(target: SweepTarget): number[] {
   if (!entry && !root) return [];
   let names: string[];
   try { names = readdirSync('/proc'); } catch { return []; }
+  let workerPgrp: number | undefined;
+  try { workerPgrp = parseStat(readFileSync('/proc/self/stat', 'utf8'))?.pgrp; } catch { /* unreadable: no group to skip */ }
   const marked: number[] = [];
   for (const pid of numericNames(names)) {
     if (pid === process.pid || pid === process.ppid) continue;
@@ -274,6 +320,7 @@ function sweepSync(target: SweepTarget): number[] {
       const env = environEntries(readFileSync(`${procPath(pid, tid)}/environ`));
       if (entry && env.includes(entry)) { marked.push(pid); continue; }
       if (!root || env.some((e) => e.startsWith(MARKER_PREFIX))) continue;
+      if (!daemonLike(info, workerPgrp)) continue;
       if (isInside(realpathSync(`${procPath(pid, tid)}/cwd`), root)) marked.push(pid);
     } catch { /* gone or not ours to read */ }
   }
@@ -292,22 +339,69 @@ interface LiveGroup { marker?: string; checkout?: string }
 const live = new Map<number, LiveGroup>();
 let exitHookInstalled = false;
 
-/** True when another live group, of another run, works in the same checkout. */
+/** Checkouts held by runs of this worker, by resolved path: how many runs hold each. */
+const heldCheckouts = new Map<string, number>();
+
+/**
+ * The worker holds a run's checkout from preparing it to deleting it. While
+ * two runs hold one (two agents on one task), neither run's end matches a
+ * process by its directory there: the other run's git or harness may be
+ * working in it. Returns the release; calling it again does nothing.
+ */
+export function holdCheckout(dir: string): () => void {
+  const key = resolve(dir);
+  heldCheckouts.set(key, (heldCheckouts.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (heldCheckouts.get(key) ?? 1) - 1;
+    if (left > 0) heldCheckouts.set(key, left);
+    else heldCheckouts.delete(key);
+  };
+}
+
+/** True when another run uses the same checkout: it holds it too, or has a live group there. */
 function checkoutShared(pgid: number, g: LiveGroup): boolean {
   if (!g.checkout) return false;
+  if ((heldCheckouts.get(g.checkout) ?? 0) > 1) return true;
   for (const [other, o] of live) {
     if (other !== pgid && o.checkout === g.checkout && o.marker !== g.marker) return true;
   }
   return false;
 }
 
+const realOrNull = (path: string): string | null => {
+  try { return realpathSync(path); } catch { return null; }
+};
+
+/**
+ * Why a checkout's real path may not be swept by directory, or null when it
+ * may: it must be strictly inside AGENT_WORK_DIR (as tasks/<id>/checkout
+ * is), never `/` or the temporary directory, and must not hold the worker's
+ * own directory (its other children would look like the run's).
+ */
+function rootRefusal(root: string): string | null {
+  const work = realOrNull(resolve(env.agentWorkDir));
+  if (!work) return 'AGENT_WORK_DIR does not exist';
+  if (root === work || !isInside(root, work)) return 'not inside AGENT_WORK_DIR';
+  const never = new Set([sep, '/tmp', realOrNull('/tmp'), realOrNull(tmpdir())]);
+  if (never.has(root)) return 'a system directory';
+  if (isInside(process.cwd(), root)) return "it holds the worker's own directory";
+  return null;
+}
+
 function realRoot(checkout: string | undefined, sync: true): string | undefined;
 function realRoot(checkout: string | undefined, sync: false): Promise<string | undefined>;
 function realRoot(checkout: string | undefined, sync: boolean): string | undefined | Promise<string | undefined> {
   if (!checkout) return sync ? undefined : Promise.resolve(undefined);
-  // The worker's own directory inside the checkout would make the worker's
-  // other children look like the run's: no directory match then.
-  const usable = (root: string) => (isInside(process.cwd(), root) ? undefined : root);
+  const usable = (root: string) => {
+    const why = rootRefusal(root);
+    if (!why) return root;
+    // A run started somewhere else (a test, a helper): only the group and the marker end it.
+    if (!sync) logger.warn({ checkout, reason: why }, 'run checkout not swept by directory');
+    return undefined;
+  };
   if (sync) {
     try { return usable(realpathSync(checkout)); } catch { return undefined; }
   }
@@ -410,6 +504,9 @@ export function trackGroup(child: Pick<ChildProcess, 'pid' | 'kill'>, opts: Trac
           }
           // Without a sweep, a group already gone leaves nothing to wait for.
           if (sent === 'gone' && !canSweep) return;
+          // Once seen without a live process, the group stays gone: its id
+          // may be a new leader's by the next scan, and that group is not ours.
+          let groupGone = sent === 'gone';
 
           let survivors: () => Promise<Survivors>;
           if (proc) {
@@ -427,22 +524,24 @@ export function trackGroup(child: Pick<ChildProcess, 'pid' | 'kill'>, opts: Trac
             let clean = 0;
             for (;;) {
               const left = await survivors();
+              if (!left.group) groupGone = true;
+              const groupAlive = left.group && !groupGone;
               for (const pid of left.marked) {
                 if (!signalled.has(pid)) { signalled.add(pid); signalPid(kill, pid, signal); }
               }
-              if (!left.group && left.marked.length === 0) {
+              if (!groupAlive && left.marked.length === 0) {
                 if (++clean >= CLEAN_SCANS) return { gone: true, groupAlive: false };
               } else {
                 clean = 0;
               }
-              if (Date.now() >= deadline) return { gone: false, groupAlive: left.group };
+              if (Date.now() >= deadline) return { gone: false, groupAlive };
               await new Promise((r) => setTimeout(r, POLL_MS));
             }
           };
 
           const afterTerm = await waitGone(graceMs, 'SIGTERM');
           if (afterTerm.gone) return;
-          // A group seen gone may have an id that is another run's by now.
+          // A group seen gone even once may have an id that is another run's by now.
           if (afterTerm.groupAlive) signalGroup(kill, pgid, 'SIGKILL');
           await waitGone(KILL_WAIT_MS, 'SIGKILL');
         } finally {

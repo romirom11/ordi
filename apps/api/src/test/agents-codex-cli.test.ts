@@ -8,11 +8,15 @@ import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { execFile as execFileCb, spawn as realSpawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
+import { mkdtempSync } from 'node:fs';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_SHELL_EXCLUDE, codexExecArgs, codexPreflight, createCodexAdapter, mcpTokenEnv } from '../domains/agents/runtime/codex';
 import type { RuntimeRunInput } from '../domains/agents/runtime/types';
+
+/** The run's checkout: a scratch directory of its own, never /tmp itself, which a real child's directory sweep would reach (ORD-62). */
+const CHECKOUT = mkdtempSync(join(tmpdir(), 'ordi-codex-cli-'));
 
 type Spawned = { args: string[]; env: Record<string, string> };
 
@@ -41,7 +45,7 @@ function fakeExecFile(version: string, refuse?: { when: (args: string[]) => bool
 
 function runInput(overrides: Partial<RuntimeRunInput> = {}): RuntimeRunInput {
   return {
-    prompt: '# ORD-12: Fix it', systemAppend: 'rules', cwd: '/tmp', configDir: '/tmp/codex-cli-test',
+    prompt: '# ORD-12: Fix it', systemAppend: 'rules', cwd: CHECKOUT, configDir: '/tmp/codex-cli-test',
     credential: { kind: 'api_key', secret: 'sk-openai', provider: 'openai' } as never,
     mcpServers: {}, maxTurns: 20, maxBudgetUsd: null, resume: null, allowedTools: [], disallowedTools: [],
     signal: new AbortController().signal, onEvent: () => {},

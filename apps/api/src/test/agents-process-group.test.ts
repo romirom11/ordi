@@ -12,6 +12,10 @@
  *
  * Only pids these scripts wrote are ever checked or killed, and teardown
  * kills them itself, not through the code under test.
+ *
+ * Every checkout here is a scratch directory inside AGENT_WORK_DIR, which the
+ * tests point at their own temporary directory: the directory match refuses
+ * any checkout outside it.
  */
 import { afterEach, beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
@@ -23,9 +27,10 @@ import { query as sdkQuery, type Options, type SDKMessage, type SpawnedProcess }
 import { CODEX_SHELL_EXCLUDE, createCodexAdapter } from '../domains/agents/runtime/codex';
 import { createClaudeCodeAdapter, type QueryFn } from '../domains/agents/runtime/claude-code';
 import {
-  GROUP_GRACE_MS, RUN_MARKER_ENV, createSweep, newRunMarker, trackGroup, withRunMarker,
+  GROUP_GRACE_MS, RUN_MARKER_ENV, createSweep, holdCheckout, newRunMarker, trackGroup, withRunMarker,
   type Kill, type ProcReader,
 } from '../domains/agents/runtime/process-group';
+import { env } from '../env';
 import type { RuntimeRunInput } from '../domains/agents/runtime/types';
 
 const posix = process.platform !== 'win32';
@@ -84,6 +89,7 @@ function controller(): AbortController {
 let dir: string;
 let binDir: string;
 let savedPath: string | undefined;
+let savedWorkDir: string;
 /** Starts `sleep 300` detached (a session of its own), writes its pid to argv[2] and the marker it saw to argv[3]. */
 let detachScript: string;
 
@@ -92,6 +98,8 @@ beforeAll(async () => {
   binDir = join(dir, 'bin');
   await mkdir(binDir, { recursive: true });
   savedPath = process.env.PATH;
+  savedWorkDir = env.agentWorkDir;
+  env.agentWorkDir = dir;
   detachScript = join(dir, 'detach.cjs');
   await writeFile(detachScript, [
     "const { spawn } = require('node:child_process');",
@@ -105,6 +113,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   process.env.PATH = savedPath;
+  env.agentWorkDir = savedWorkDir;
   await rm(dir, { recursive: true, force: true }).catch(() => {});
 });
 
@@ -379,12 +388,35 @@ describe.skipIf(!hasProc)('a daemon that erased its environment (Linux only: the
     expect(alive(outside.pid), `${sibling} is not inside ${checkout}`).toBe(true);
     expect(alive(otherPid!), 'the sweep ended another run\'s process').toBe(true);
   });
+
+  it("leaves the worker's own commands in the checkout alone, while it ends the daemon there", async () => {
+    const marker = newRunMarker();
+    const { cwd: checkout, pidFile } = await scratch('worker-own');
+    // As workspace.ts runs git (another run's push on the same task): a
+    // plain execFile child, not detached, in the checkout, with no marker,
+    // and a helper of its own (git-remote-https, ssh) below it.
+    const git = spawn('/bin/sh', ['-c', `sleep 300 & echo $! >> '${pidFile}'; echo $$ >> '${pidFile}'; wait`], {
+      cwd: checkout, env: { PATH: savedPath ?? '/usr/bin:/bin' }, stdio: 'ignore',
+    });
+    try {
+      const own = await pidsIn(pidFile, 2);
+      const daemon = await startDaemon('worker-own-run', marker, checkout);
+      await trackGroup(daemon.child, { marker, checkout }).terminate();
+      expect(alive(daemon.pid), 'the control case: the directory match was on').toBe(false);
+      for (const pid of own) expect(alive(pid), `the worker's own command ${pid} was ended`).toBe(true);
+    } finally {
+      git.kill('SIGKILL');
+    }
+  });
 });
 
 /** A /proc of plain objects: `stat` lines, environments and directories per pid. */
 interface FakeProc {
   state: string;
   pgrp: number;
+  ppid?: number;
+  /** tty_nr: 0 when the process has no controlling terminal. */
+  tty?: number;
   start?: string;
   uid?: number;
   env?: string[];
@@ -414,7 +446,7 @@ function fakeProc(procs: Map<number, FakeProc>) {
       reads.stat++;
       const p = get(pid);
       // Fields after comm: state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime priority nice threads itreal starttime
-      return `${pid} (fake (comm)) ${p.state} 1 ${p.pgrp} ${p.pgrp} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${p.start ?? '100'} 0 0\n`;
+      return `${pid} (fake (comm)) ${p.state} ${p.ppid ?? 1} ${p.pgrp} ${p.pgrp} ${p.tty ?? 0} -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${p.start ?? '100'} 0 0\n`;
     }),
     tasks: (pid) => timed(() => { reads.tasks++; return get(pid).tasks ?? [pid]; }),
     uid: (pid) => timed(() => { reads.uid++; return get(pid).uid ?? uid; }),
@@ -506,6 +538,88 @@ describe('the sweep, on a fake /proc', () => {
     expect((await createSweep({ pgid: PGID, marker }, reader)()).marked).toEqual([]);
   });
 
+  it("never matches the worker's own group or its ancestors by directory", async () => {
+    const workerGroup = 5_210_000;
+    const parent = 5_210_001;
+    const procs = new Map<number, FakeProc>([
+      [process.pid, { state: 'S', pgrp: workerGroup, ppid: parent, env: [], cwd: '/work/checkout' }],
+      [parent, { state: 'S', pgrp: 5_210_002, ppid: 1, env: [], cwd: '/work/checkout' }],
+      // The worker's git and the helper git started: in the worker's group.
+      [5_210_010, { state: 'S', pgrp: workerGroup, ppid: process.pid, env: ['PATH=/bin'], cwd: '/work/checkout' }],
+      [5_210_011, { state: 'S', pgrp: workerGroup, ppid: 5_210_010, env: ['PATH=/bin'], cwd: '/work/checkout/.git' }],
+      // The control: a daemon in a session of its own.
+      [5_210_020, { state: 'S', pgrp: 5_210_020, env: [], cwd: '/work/checkout' }],
+    ]);
+    const { reader } = fakeProc(procs);
+    expect((await createSweep({ pgid: PGID, marker, checkoutRoot: '/work/checkout' }, reader)()).marked).toEqual([5_210_020]);
+  });
+
+  it('never matches a process with a controlling terminal by directory: a shell or an editor someone opened there', async () => {
+    const procs = new Map<number, FakeProc>([
+      [5_220_000, { state: 'S', pgrp: 5_220_000, tty: 34_816, env: [], cwd: '/work/checkout' }],
+      [5_220_001, { state: 'S', pgrp: 5_220_001, tty: 34_817, env: ['HOME=/root'], cwd: '/work/checkout/src' }],
+      [5_220_002, { state: 'S', pgrp: 5_220_002, tty: 0, env: [], cwd: '/work/checkout' }],
+      // The marker still decides on its own: a marked process with a terminal is the run's.
+      [5_220_003, { state: 'S', pgrp: 5_220_003, tty: 34_818, env: [entry], cwd: '/srv' }],
+    ]);
+    const { reader } = fakeProc(procs);
+    expect((await createSweep({ pgid: PGID, marker, checkoutRoot: '/work/checkout' }, reader)()).marked).toEqual([5_220_002, 5_220_003]);
+  });
+
+  it('reads a process again on the next scan when judging it failed', async () => {
+    const pid = 5_230_000;
+    const procs = new Map<number, FakeProc>([[pid, { state: 'S', pgrp: 1, env: [entry] }]]);
+    const { reader } = fakeProc(procs);
+    let refuse = true;
+    const flaky: ProcReader = {
+      ...reader,
+      environ: async (p, tid) => {
+        if (refuse) { refuse = false; throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); }
+        return reader.environ(p, tid);
+      },
+    };
+    const scan = createSweep({ pgid: PGID, marker }, flaky);
+    expect((await scan()).marked).toEqual([]);
+    expect((await scan()).marked).toEqual([pid]);
+  });
+
+  it('does not match by directory in a checkout outside AGENT_WORK_DIR, nor in AGENT_WORK_DIR itself', async () => {
+    const elsewhere = realpathSync(await mkdtemp(join(tmpdir(), 'ordi-ord62-outside-')));
+    try {
+      for (const checkout of ['/', realpathSync('/tmp'), elsewhere, realpathSync(env.agentWorkDir)]) {
+        const daemon = 5_240_000;
+        const procs = new Map<number, FakeProc>([[daemon, { state: 'S', pgrp: daemon, env: [], cwd: join(checkout, 'app') }]]);
+        const { kill, sent } = fakeKill(procs);
+        await trackGroup({ pid: PGID + 30, kill: () => true }, { marker: newRunMarker(), checkout, proc: fakeProc(procs).reader, kill }).terminate(100);
+        expect(sent.some(([pid]) => pid === daemon), `${checkout} was swept by directory`).toBe(false);
+      }
+    } finally {
+      await rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves the directory match off while another run of this worker holds the checkout, with no harness of its own live', async () => {
+    // Run B is preparing or publishing (its git in the checkout), so it has no group; run A ends.
+    const shared = realpathSync((await scratch('held-checkout')).cwd);
+    const daemon = 5_260_000;
+    const procs = new Map<number, FakeProc>([[daemon, { state: 'S', pgrp: daemon, env: [], cwd: join(shared, 'app') }]]);
+    const { reader } = fakeProc(procs);
+    const { kill, sent } = fakeKill(procs, (pid, signal) => { if (pid === daemon && signal !== 0) procs.delete(daemon); });
+    const releaseA = holdCheckout(shared);
+    const releaseB = holdCheckout(shared);
+    try {
+      await trackGroup({ pid: PGID + 20, kill: () => true }, { marker: newRunMarker(), checkout: shared, proc: reader, kill }).terminate(100);
+      expect(sent.some(([pid]) => pid === daemon), 'a run ended a process that may be the other run\'s').toBe(false);
+      releaseB();
+      releaseB(); // a second release changes nothing
+      await trackGroup({ pid: PGID + 21, kill: () => true }, { marker: newRunMarker(), checkout: shared, proc: reader, kill }).terminate(100);
+      expect(sent).toContainEqual([daemon, 'SIGTERM']);
+    } finally {
+      releaseA();
+      releaseB();
+    }
+  });
+
   it('leaves the directory match off while another run of this worker shares the checkout', async () => {
     const shared = realpathSync((await scratch('shared-checkout')).cwd);
     const daemon = 5_250_000;
@@ -568,6 +682,35 @@ describe('the sweep, on a fake /proc', () => {
     const fake2 = fakeKill(procs2, (pid, signal) => { if (pid === -PGID2 && signal === 'SIGKILL') procs2.delete(PGID2); });
     await trackGroup({ pid: PGID2, kill: () => true }, { marker, proc: fakeProc(procs2).reader, kill: fake2.kill }).terminate(200);
     expect(fake2.sent).toContainEqual([-PGID2, 'SIGKILL']);
+  });
+
+  it('keeps the group gone once a scan saw it empty: a new group under the same id never gets SIGKILL', async () => {
+    const PGID3 = PGID + 3;
+    // A marked process that left the group and shrugs SIGTERM off keeps the run open past the grace.
+    const stubborn = 5_410_000;
+    const procs = new Map<number, FakeProc>([
+      [PGID3, { state: 'S', pgrp: PGID3, env: [entry] }],
+      [stubborn, { state: 'S', pgrp: 1, env: [entry] }],
+    ]);
+    const { reader } = fakeProc(procs);
+    // After a scan has seen the group empty, the leader's pid comes back as the leader of a new group, of someone else.
+    let scans = 0;
+    let reused = false;
+    const reusing: ProcReader = {
+      ...reader,
+      pids: async () => {
+        if (++scans >= 2 && !reused && !procs.has(PGID3)) { reused = true; procs.set(PGID3, { state: 'S', pgrp: PGID3, env: ['PATH=/bin'], start: '777' }); }
+        return reader.pids();
+      },
+    };
+    const { kill, sent } = fakeKill(procs, (pid, signal) => {
+      if (pid === -PGID3 && signal === 'SIGTERM') procs.delete(PGID3);
+      if (pid === stubborn && signal === 'SIGKILL') procs.delete(stubborn);
+    });
+    await trackGroup({ pid: PGID3, kill: () => true }, { marker, proc: reusing, kill }).terminate(200);
+    expect(reused, 'the control case: the id was reused while the run was ending').toBe(true);
+    expect(sent).toContainEqual([stubborn, 'SIGKILL']);
+    expect(sent).not.toContainEqual([-PGID3, 'SIGKILL']);
   });
 });
 
