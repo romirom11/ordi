@@ -59,10 +59,14 @@ export function tasksRoutes() {
     // The list minted a `nextCursor` long before it read one back, so every
     // caller silently saw the newest page and nothing behind it.
     const { limit, cursor } = idPage(c, 50, 200);
-    return c.json(await svc.listTasks(currentActor(c), {
+    const actor = currentActor(c);
+    // The parent is named like any task, by id or by ref (ORD-12); the filter
+    // compares ids, so a ref is read as its task's id first.
+    const parentId = c.req.query('parentId') ? await resolveTaskId(actor, c.req.query('parentId')!) : undefined;
+    return c.json(await svc.listTasks(actor, {
       projectId: c.req.query('projectId'), status: c.req.query('status'), priority: c.req.query('priority'),
       assignee: c.req.query('assignee'), cycleId: c.req.query('cycleId'), type: c.req.query('type'),
-      parentId: c.req.query('parentId'), milestoneId: c.req.query('milestoneId'),
+      parentId, milestoneId: c.req.query('milestoneId'),
       // `label` takes one id or a comma-separated set; a set means all of them.
       labels: (c.req.query('label') ?? '').split(',').map((s) => s.trim()).filter(Boolean),
       q: c.req.query('q'), dueFrom: c.req.query('dueFrom'), dueTo: c.req.query('dueTo'),

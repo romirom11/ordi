@@ -60,7 +60,7 @@ export function registerAttachmentTools(server: McpServer, client: OrdiClient): 
       url: z.string().url().optional().describe('Public URL to fetch and upload server-side (alternative to data).'),
       mimeType: z.string().optional().describe('MIME type, e.g. image/png. Auto-detected from filename when omitted.'),
       entityType: z.enum(ALLOWED_ENTITY_TYPES).optional().describe('Attach to a record instead of embedding inline. Requires entityId.'),
-      entityId: z.string().optional().describe('Id of the record to attach to (taskId, projectId …). Only with entityType.'),
+      entityId: z.string().optional().describe('Id of the record to attach to (taskId, projectId …); a task may also be named by its ref, such as ORD-12. Only with entityType.'),
     },
     ({ filename, data, url, mimeType, entityType, entityId }) =>
       wrap(async () => {

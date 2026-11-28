@@ -16,7 +16,7 @@ import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
 import { publishEvent } from '../../core/events';
 import { accessibleProjectIds, effectiveProjectRole, userCanOpenProject } from '../../core/access';
-import { assertTaskProject, loadLiveTask } from './task-ref';
+import { loadVisibleTask } from './task-ref';
 
 const { taskQuestions, tasks, projects, taskAssignees, users, externalAgents } = schema;
 
@@ -203,9 +203,8 @@ export async function askForInput(
   taskRef: string,
   input: { question: string; addresseeId?: string | null },
 ): Promise<{ id: string; taskId: string; ref: string; addressee: { id: string; name: string }; replaced: string | null }> {
-  const task = await loadLiveTask(taskRef);
+  const task = await loadVisibleTask(actor, taskRef, 'member');
   const taskId = task.id;
-  await assertTaskProject(actor, task, 'member');
   const addresseeId = await resolveAddressee(actor, task, input.addresseeId);
   const ref = await refOfTask(task);
   const { db } = getDb();
@@ -289,9 +288,8 @@ export async function closeQuestion(
   how: 'answered' | 'withdrawn',
   questionId?: string | null,
 ): Promise<{ ok: true; questionId: string }> {
-  const task = await loadLiveTask(taskRef);
+  const task = await loadVisibleTask(actor, taskRef, 'viewer');
   const taskId = task.id;
-  await assertTaskProject(actor, task, 'viewer');
   const ref = await refOfTask(task);
   const { db } = getDb();
   const closedId = await db.transaction(async (tx) => {

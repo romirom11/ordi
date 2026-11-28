@@ -788,7 +788,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     status: z.string().optional().describe('Status id, name or category'),
     labels: z.array(z.string()).optional().describe('Label ids or names – a task must carry all of them'),
     type: z.string().optional().describe('Task type id or name'),
-    parentId: z.string().optional().describe('Only the subtasks of this task'),
+    parentId: z.string().optional().describe('Only the subtasks of this task: its id, or its ref such as ORD-12'),
     cycle: z.string().optional().describe('Cycle id or name (a name needs `project`)'),
     milestone: z.string().optional().describe('Milestone id or name (a name needs `project`)'),
     dueFrom: z.string().optional().describe('YYYY-MM-DD, inclusive'),
