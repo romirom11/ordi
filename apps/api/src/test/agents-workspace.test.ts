@@ -10,14 +10,15 @@ import { promisify } from 'node:util';
 import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getDb, schema } from '@ordi/db';
+import { getDb, schema, eq } from '@ordi/db';
 import { resetDb, seedRolesAndUsers } from './helpers';
 import { setupWorkspace, type Workspace } from './agents-helpers';
 import {
   prepareWorkspace, publishWorkspace, cleanupWorkspace, setGitRunner, checkoutDir, redactGitError, explainPushError,
   pullRequestTitle, buildPullRequestBody, readPullRequestTemplate,
 } from '../domains/agents/workspace';
-import { buildTaskBrief } from '../domains/agents/prompt';
+import { buildTaskBrief, buildRulesOfEngagement } from '../domains/agents/prompt';
+import { PASTED_SECRET_MARKER } from '../domains/agents/pasted-secrets';
 import { resolveRepository } from '../domains/agents/repository';
 import { encrypt } from '../lib/crypto';
 import { env } from '../env';
@@ -304,5 +305,49 @@ describe('the repository pull request template', () => {
     });
     expect(plain).not.toContain('Pull request template');
     await rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe('secrets pasted into the task', () => {
+  it('stay out of the brief: the comment and the description carry the marker, and the rules say what it means', async () => {
+    const { db } = getDb();
+    // Fake values with the shape of real ones.
+    const key = ['sk-ant-', 'api03-FAKEFAKEFAKEFAKE0000000000000000-FAKE'].join(''); // joined so secret scanners do not flag the source
+    const password = 'Fake-Staging-Pw-42';
+    const doc = (...paragraphs: string[]) => ({ type: 'doc', content: paragraphs.map((t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] })) });
+    const [comment] = await db.insert(schema.comments).values({
+      taskId: ws.taskId, authorId: ws.users.member!.userId,
+      body: doc(`Here is the key for the import: ${key}`, 'Ping me on ORD-12 when it is done.'),
+    }).returning();
+    await db.update(schema.tasks).set({ description: doc('Log in to staging as admin.', `password: ${password}`) }).where(eq(schema.tasks.id, ws.taskId));
+    const ctx = {
+      taskId: ws.taskId, ref: 'WSG-1', title: 'Real git', projectKey: 'WSG', projectName: 'Workspace',
+      completionCategory: 'in_review', completionStatusName: null, branch: 'feature/wsg-1', repoFullName: 'acme/real',
+      agentName: 'Claude', instructions: '', followUpCommentId: null, connectorSlugs: [],
+    };
+    try {
+      const brief = await buildTaskBrief(ctx);
+      expect(brief).not.toContain(key);
+      expect(brief).not.toContain('FAKEFAKE');
+      expect(brief).not.toContain(password);
+      expect(brief).toContain(`> Here is the key for the import: ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain('> Ping me on ORD-12 when it is done.');
+      expect(brief).toContain(`password: ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain('Log in to staging as admin.');
+
+      // A follow-up on that comment quotes it the same way.
+      const followUp = await buildTaskBrief({ ...ctx, followUpCommentId: comment!.id });
+      expect(followUp).not.toContain(key);
+      expect(followUp).toContain(PASTED_SECRET_MARKER);
+
+      for (const rules of [buildRulesOfEngagement(ctx), buildRulesOfEngagement({ ...ctx, secretVars: [{ variable: 'SECRET_IMPORT_KEY', secretName: 'IMPORT_KEY', fieldLabel: 'API key' }] })]) {
+        expect(rules).toContain(`Where the brief shows ${PASTED_SECRET_MARKER}`);
+        expect(rules).toContain('list_project_secrets and check_project_secret');
+        expect(rules).toContain('SECRET_<NAME>');
+      }
+    } finally {
+      await db.delete(schema.comments).where(eq(schema.comments.id, comment!.id));
+      await db.update(schema.tasks).set({ description: null }).where(eq(schema.tasks.id, ws.taskId));
+    }
   });
 });

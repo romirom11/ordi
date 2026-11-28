@@ -7,6 +7,7 @@
 import { getDb, schema, eq, and, desc, isNull } from '@ordi/db';
 import { docToText } from '@ordi/shared';
 import { signFilePaths } from '../../core/file-links';
+import { redactPastedSecrets, PASTED_SECRET_MARKER } from './pasted-secrets';
 
 const { tasks, projects, comments, users, taskLinks, gitLinks, taskLabels, labels, taskStatuses } = schema;
 
@@ -78,9 +79,13 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
         .where(and(eq(comments.id, ctx.followUpCommentId), eq(comments.taskId, task.id), isNull(comments.deletedAt))))[0]
     : undefined;
 
+  // What people wrote goes in without the passwords, keys and tokens they
+  // pasted: the agent gets them as project secrets instead (see the rules).
+  const text = (doc: unknown): string => redactPastedSecrets(docToText(doc));
+  const title = redactPastedSecrets(task.title);
   const lines: string[] = [];
   if (ctx.resumedAfterStop && !ctx.sessionLost) {
-    lines.push(`# Continue ${ctx.ref}: ${task.title}`);
+    lines.push(`# Continue ${ctx.ref}: ${title}`);
     lines.push('');
     lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
     lines.push('');
@@ -89,7 +94,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     lines.push('If you had uncommitted changes when the run stopped, the platform committed them as `WIP ... (run stopped early)` and pushed the branch: keep that commit as it is and add new commits on top of it. Never amend, rebase or reset commits that are already on the branch.');
     lines.push('');
   } else if (ctx.followUpCommentId && !ctx.sessionLost) {
-    lines.push(`# Follow-up on ${ctx.ref}: ${task.title}`);
+    lines.push(`# Follow-up on ${ctx.ref}: ${title}`);
     lines.push('');
     lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
     lines.push('');
@@ -97,7 +102,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     lines.push('');
     if (followUp) {
       lines.push(`> **${followUp.authorName ?? 'Someone'}** wrote:`);
-      lines.push(quote(docToText(followUp.body)));
+      lines.push(quote(text(followUp.body)));
     }
     lines.push('');
     lines.push('Continue from where you left off, address the reply, and finish with the same structured report.');
@@ -105,7 +110,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     lines.push('The commits already on the branch are pushed (if your previous run stopped early, the platform committed your changes as `WIP ... (run stopped early)`): keep them as they are and add new commits on top. Never amend, rebase or reset commits that are already on the branch.');
     lines.push('');
   } else {
-    lines.push(`# ${ctx.ref}: ${task.title}`);
+    lines.push(`# ${ctx.ref}: ${title}`);
     lines.push('');
     lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
     lines.push(`Project: ${ctx.projectKey} – ${ctx.projectName}`);
@@ -118,19 +123,19 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     lines.push('');
     lines.push('## Description');
     lines.push('');
-    lines.push(docToText(task.description).trim() || '(no description)');
+    lines.push(text(task.description).trim() || '(no description)');
     lines.push('');
     if (project?.description) {
       lines.push('## About the project');
       lines.push('');
-      lines.push(String(project.description).trim());
+      lines.push(redactPastedSecrets(String(project.description)).trim());
       lines.push('');
     }
     if (linkRows.length || gitRows.length) {
       lines.push('## Links');
       lines.push('');
-      for (const l of linkRows) lines.push(`- ${l.title ? `${l.title}: ` : ''}${l.url}`);
-      for (const g of gitRows) lines.push(`- ${g.type}${g.state ? ` (${g.state})` : ''}: ${g.url ?? g.title ?? ''}`);
+      for (const l of linkRows) lines.push(redactPastedSecrets(`- ${l.title ? `${l.title}: ` : ''}${l.url}`));
+      for (const g of gitRows) lines.push(redactPastedSecrets(`- ${g.type}${g.state ? ` (${g.state})` : ''}: ${g.url ?? g.title ?? ''}`));
       lines.push('');
     }
     if (ctx.pullRequestTemplate) {
@@ -151,7 +156,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
       for (const c of commentRows) {
         const answered = ctx.sessionLost && c === followUpQuoted ? ' (the latest reply, below)' : '';
         lines.push(`**${commentAuthor(c)}** – ${commentTime(c)}${answered}`);
-        lines.push(quote(docToText(c.body)));
+        lines.push(quote(text(c.body)));
         lines.push('');
       }
     }
@@ -173,7 +178,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
         lines.push('## Latest reply');
         lines.push('');
         lines.push(`> **${followUp.authorName ?? 'Someone'}** wrote:`);
-        lines.push(quote(docToText(followUp.body)));
+        lines.push(quote(text(followUp.body)));
         lines.push('');
         lines.push('Address this reply as part of the work.');
         lines.push('');
@@ -197,7 +202,13 @@ function quote(text: string): string {
   return text.trim().split('\n').map((l) => `> ${l}`).join('\n');
 }
 
-/** Appended to the harness system prompt: how to behave in ordi. */
+/**
+ * What the brief's marker for a pasted secret means (pasted-secrets.ts): the
+ * value was taken out on purpose, and the way to the real one is a project
+ * secret, never the value itself in a comment.
+ */
+const pastedSecretRule = `Where the brief shows ${PASTED_SECRET_MARKER}, someone pasted what looked like a password, key or token into the task, and the platform took it out on purpose. Do not look for the value in the task (get_task, the comments), its history or anywhere else, and never ask for it in a comment. Use a project secret instead: list_project_secrets and check_project_secret show what the project holds, and the secrets granted to agent runs are in your environment as SECRET_<NAME> variables. If none holds what you need, report needs_input and ask for it to be added as a project secret.`;
+
 /**
  * The project secrets the run holds, by variable name. The values are only
  * in the environment: the agent uses them from there, and the platform
@@ -207,16 +218,18 @@ function quote(text: string): string {
 function secretRules(ctx: PromptContext): string[] {
   const vars = ctx.secretVars ?? [];
   if (!vars.length) {
-    return ['', 'No project secrets are in your environment. If the task needs one (an API key, a login), check with check_project_secret and ask with needs_input rather than looking for it elsewhere.'];
+    return ['', 'No project secrets are in your environment. If the task needs one (an API key, a login), check with check_project_secret and ask with needs_input rather than looking for it elsewhere.', pastedSecretRule];
   }
   return [
     '',
     'Project secrets are in your environment as variables (names only here; read the values from the environment):',
     ...vars.map((v) => `- ${v.variable}: ${v.secretName} – ${v.fieldLabel}`),
     'Use them from the environment in commands and code you run (e.g. `$VAR`, `process.env.VAR`). Never print them, echo them, write them into files, commit them, or put them in comments, task fields or your report: the platform replaces them with [redacted] in everything you write to ordi and refuses to push a branch that contains one. If a secret is missing or does not work, say so with needs_input.',
+    pastedSecretRule,
   ];
 }
 
+/** Appended to the harness system prompt: how to behave in ordi. */
 export function buildRulesOfEngagement(ctx: PromptContext): string {
   const status = ctx.completionStatusName ? `"${ctx.completionStatusName}"` : `the project's ${ctx.completionCategory.replace('_', ' ')} status`;
   const connectors = ctx.connectorSlugs.length
