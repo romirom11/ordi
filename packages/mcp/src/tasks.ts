@@ -139,13 +139,15 @@ async function resolveParent(client: OrdiClient, projectId: string, ref: string,
   if (selfId && wanted === selfId) throw new Error('A task cannot be its own parent.');
   let parent: Row;
   try {
-    parent = await client.get<Row>(`/tasks/${wanted}`);
+    parent = await client.get<Row>(taskPath(wanted));
   } catch (e) {
     if (e instanceof OrdiApiError && e.status === 404) {
-      throw new Error(`Parent task "${ref}" not found, or this token cannot see it. Pass the task id from list_tasks or get_task.`);
+      throw new Error(`Parent task "${ref}" not found, or this token cannot see it. Pass the task id or ref from list_tasks or get_task.`);
     }
     throw e;
   }
+  // Named by its ref, the task itself is only recognised by the id it reads back as.
+  if (selfId && parent.id === selfId) throw new Error('A task cannot be its own parent.');
   if (parent.projectId !== projectId) {
     throw new Error(`Parent task ${parent.ref ?? parent.id} is in another project; a subtask lives in its parent's project.`);
   }
@@ -341,6 +343,12 @@ interface WriteArgs {
   milestone?: string | null;
 }
 
+/** A task tool's task: its id or its ref, as the API takes either. */
+export const taskIdArg = () => z.string().describe('Task id, or its ref such as ORD-12');
+
+/** A task id or ref as a path segment. */
+export const taskPath = (idOrRef: string) => `/tasks/${encodeURIComponent(idOrRef.trim())}`;
+
 /** Where a write lands: the project names resolve in, and the task itself once it exists. */
 interface WriteTarget { client: OrdiClient; projectId: string; taskId?: string }
 
@@ -385,7 +393,7 @@ const writeSchema = {
   assigneeIds: z.array(z.string()).optional().describe('User ids (see list_users)'),
   reporterId: z.string().nullable().optional().describe('User id of who set the task – the person to ask what it is for (see list_users). Defaults to you on create; set it when you file a task on someone\'s behalf. null clears it'),
   customFields: z.record(z.string(), z.unknown()).optional().describe('Keyed by custom field key, e.g. { platform: "linkedin", rubric: "case-study" } (see list_custom_fields); merged by key on update, null clears one'),
-  parentId: z.string().nullable().optional().describe('Id of the parent task (see list_tasks / get_task) – makes this a subtask; the parent must be in the same project. null makes it a top-level task again'),
+  parentId: z.string().nullable().optional().describe('Id or ref (such as ORD-12) of the parent task (see list_tasks / get_task) – makes this a subtask; the parent must be in the same project. null makes it a top-level task again'),
   cycle: z.string().nullable().optional().describe('Cycle id or name (see get_project_schema) to put the task in; null takes it out of its cycle. Only for projects with cyclesEnabled.'),
   milestone: z.string().nullable().optional().describe('Milestone id or name (see get_project_schema) – the stage of the project this task delivers; null takes it out'),
 };
@@ -822,10 +830,10 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     };
   }, VERSIONED));
 
-  server.tool('get_task', 'One task card in full: body text, calendar date, status, labels, custom fields, assignees, external links (sources, published permalink), comments and the version to send back with update_task. Images embedded in the body or comments appear as `![name](url)` lines in place – the url is signed and can be fetched without signing in.', {
-    taskId: z.string(),
+  server.tool('get_task', 'One task card in full, by its id or its ref (such as ORD-12): body text, calendar date, status, labels, custom fields, assignees, external links (sources, published permalink), comments and the version to send back with update_task. Images embedded in the body or comments appear as `![name](url)` lines in place – the url is signed and can be fetched without signing in.', {
+    taskId: taskIdArg(),
   }, ({ taskId }) => wrap(async () => {
-    const task = await client.get<Row>(`/tasks/${taskId}?include=labels,assignees,links,comments`);
+    const task = await client.get<Row>(`${taskPath(taskId)}?include=labels,assignees,links,comments`);
     const vocab = await vocabLoader(client, task.projectId)();
     const users = await client.get<{ data: Row[] }>('/users/lookup').catch(() => ({ data: [] as Row[] }));
     const userName = (id: unknown) => users.data.find((u) => u.id === id)?.name ?? null;
@@ -902,14 +910,17 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
   server.tool('update_task', 'Rewrite a task: text, calendar date, status, type, labels, priority, custom fields, parent task, milestone, cycle, plus links to append. '
     + 'For images, text fully replaces the body – read the current text with get_task, keep existing `![…](…)` lines you want, insert new ones (from upload_attachment) at the positions you want, then write back with expectedVersion. '
     + 'Send the version you read with get_task as expectedVersion and the call refuses instead of overwriting an edit someone made in ordi meanwhile.', {
-    taskId: z.string(),
+    taskId: taskIdArg(),
     title: z.string().optional(),
     ...writeSchema,
     addLinks: z.array(linkSchema).optional().describe('Links to append – sources, or the permalink of the published post. Already-present urls are skipped.'),
     expectedVersion: z.number().int().optional().describe('The version get_task returned; omit only for a blind write'),
-  }, ({ taskId, addLinks, expectedVersion, ...args }) => wrap(async () => {
+  }, ({ taskId: named, addLinks, expectedVersion, ...args }) => wrap(async () => {
     if (args.text !== undefined) args.text = fromAgent(args.text);
-    const before = await client.get<Row>(`/tasks/${taskId}?include=links`);
+    const before = await client.get<Row>(`${taskPath(named)}?include=links`);
+    // From here on the task's own id: a ref is resolved once, and the
+    // own-parent check compares ids.
+    const taskId: string = before.id;
     const vocab = vocabLoader(client, before.projectId);
     const body = await writeBody(args, vocab, { client, projectId: before.projectId, taskId });
     if (!Object.keys(body).length && !addLinks?.length) throw new Error('Nothing to update – pass at least one field or addLinks.');
@@ -926,11 +937,13 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
   }, VERSIONED));
 
   server.tool('add_task_link', 'Attach an external link to a task – a trend source before writing, the published post permalink after. Adding a url the task already has is a no-op, so this is safe to re-run.', {
-    taskId: z.string(),
+    taskId: taskIdArg(),
     url: z.string().url(),
     title: z.string().optional().describe('Defaults to the host name, e.g. linkedin.com'),
-  }, ({ taskId, url, title }) => wrap(async () => {
-    const [link] = await appendLinks(client, taskId, [{ url, title }], await loadLinks(client, taskId));
+  }, ({ taskId: named, url, title }) => wrap(async () => {
+    const task = await client.get<Row>(`${taskPath(named)}?include=links`);
+    const taskId: string = task.id;
+    const [link] = await appendLinks(client, taskId, [{ url, title }], (task.links as Row[] | undefined) ?? []);
     return {
       added: link?.added ?? false,
       links: (await loadLinks(client, taskId)).map((l) => ({ id: l.id, url: l.url, title: l.title })),

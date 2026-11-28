@@ -112,7 +112,10 @@ function fakeOrdi(seed: Partial<{ tasks: Row[]; fields: Row[] }> = {}): Fake {
 
     const single = /^\/tasks\/([^/]+)$/.exec(route ?? '');
     if (single) {
-      const task = state.tasks.find((t) => t.id === single[1]);
+      // The API reads a task by id or by ref (any case); writes below take only ids,
+      // so a tool that wrote through the ref it was given would miss.
+      const named = decodeURIComponent(single[1]!);
+      const task = state.tasks.find((t) => t.id === named || withRef(t).ref.toUpperCase() === named.toUpperCase());
       if (!task) throw notFound('Task');
       const include = (qs.get('include') ?? '').split(',');
       const out: Row = withRef(task);
@@ -513,6 +516,20 @@ describe('editing a card', () => {
     expect(res.task).toMatchObject({ status: 'Published', dueDate: '2026-08-12', version: 5 });
     // A link with no title is named after its host.
     expect(api.links.get('t1')).toEqual([{ id: 'l1', url: 'https://www.linkedin.com/posts/abc', title: 'linkedin.com' }]);
+  });
+
+  it('takes the task by its ref and writes through the task\'s id', async () => {
+    const api = seeded();
+    const client = await connect(api.client);
+    const res = body(await client.callTool({ name: 'update_task', arguments: {
+      taskId: 'content-1', title: 'Renamed by ref', addLinks: [{ url: 'https://example.com/src' }],
+    } }));
+    expect(api.patches.map((p) => p.path)).toEqual(['/tasks/t1']);
+    expect(res.task).toMatchObject({ ref: 'CONTENT-1', title: 'Renamed by ref' });
+    expect(api.links.get('t1')).toEqual([{ id: 'l1', url: 'https://example.com/src', title: 'example.com' }]);
+    const linked = body(await client.callTool({ name: 'add_task_link', arguments: { taskId: 'CONTENT-1', url: 'https://example.com/pr' } }));
+    expect(linked.added).toBe(true);
+    expect(api.links.get('t1')).toHaveLength(2);
   });
 
   it('reports a stale expectedVersion as a conflict a model can recover from', async () => {
