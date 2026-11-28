@@ -11,7 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { buildServer } from '@ordi/mcp/server';
 import { OrdiClient, OrdiApiError } from '@ordi/mcp/client';
-import { getDb, schema } from '@ordi/db';
+import { getDb, schema, sql } from '@ordi/db';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { buildTaskBrief, BRIEF_COMMENT_LIMIT } from '../domains/agents/prompt';
 
@@ -19,8 +19,10 @@ let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
 let owner: ReturnType<typeof reqAs>;
 let projectId = '';
 let taskId = '';
-/** Comment ids in the order they were written, oldest first. */
+/** Comment ids in the order they were written (by time, then id), oldest first. */
 let written: string[] = [];
+/** Comment id → n of its "Comment n" body; n follows the time order. */
+const numberOf = new Map<string, number>();
 let deletedId = '';
 
 const TOTAL = 45;
@@ -68,20 +70,45 @@ beforeAll(async () => {
   projectId = (await json(owner.post('/projects', { name: 'Long threads', key: 'LTH', projectTypeId: type.id }))).id;
   taskId = (await json(owner.post('/tasks', { projectId, title: 'Much discussed' }))).id;
 
-  // Written straight to the table so ids and times rise together, one per
-  // second: the order every reader below is checked against.
-  const id = monotonicFactory();
+  // Written straight to the table, with ids that do not follow the times:
+  // production mints ids before the insert, ULIDs from separate processes do
+  // not rise together, and an import can backdate a comment. "Comment n" is
+  // written at second n, but its id is the (17n mod 46)th of 46 rising ids,
+  // so the latest comment holds the smallest id and id order is no guide.
+  const mint = monotonicFactory();
   const start = Date.parse('2026-11-01T10:00:00Z');
+  const ids = Array.from({ length: TOTAL + 1 }, () => mint(start));
+  const at = (n: number) => new Date(start + n * 1000);
   const rows = Array.from({ length: TOTAL + 1 }, (_, i) => ({
-    id: id(start + i * 1000), taskId, authorId: users.owner!.userId, body: doc(`Comment ${i + 1}`),
-    createdAt: new Date(start + i * 1000), updatedAt: new Date(start + i * 1000),
+    id: ids[((i + 1) * 17) % (TOTAL + 1)]!, taskId, authorId: users.owner!.userId, body: doc(`Comment ${i + 1}`),
+    createdAt: at(i + 1), updatedAt: at(i + 1),
   }));
   // One of them is deleted and must appear on no page.
   deletedId = rows[10]!.id;
   const { db } = getDb();
   await db.insert(schema.comments).values(rows.map((r) => (r.id === deletedId ? { ...r, deletedAt: new Date() } : r)));
-  written = rows.map((r) => r.id).filter((x) => x !== deletedId);
+  // Comments 25 to 28 land within one millisecond, microseconds apart, and
+  // 27 and 28 at the very same instant, so the id breaks their tie. The page
+  // boundary falls inside the cluster: a cursor rounded to milliseconds
+  // skips comments there.
+  const cluster: Record<number, string> = { 25: '000', 26: '001', 27: '002', 28: '002' };
+  const base = at(25).toISOString().slice(0, 19);
+  const micros = new Map<number, number>();
+  for (const [n, us] of Object.entries(cluster)) {
+    await db.execute(sql`update comments set created_at = ${`${base}.000${us}Z`}::timestamptz where id = ${rows[Number(n) - 1]!.id}`);
+    micros.set(Number(n), 25_000_000 + Number(us));
+  }
+  // The order every reader below is checked against: time, then id.
+  const key = (n: number) => micros.get(n) ?? n * 1_000_000;
+  const ordered = rows.map((r, i) => ({ id: r.id, n: i + 1 }))
+    .sort((a, b) => key(a.n) - key(b.n) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const r of ordered) numberOf.set(r.id, r.n);
+  written = ordered.map((r) => r.id).filter((x) => x !== deletedId);
   expect(written).toHaveLength(TOTAL);
+  // The fixture does what it says: id order and time order disagree, and the
+  // tie in the cluster is settled by id.
+  expect([...written].sort()).not.toEqual(written);
+  expect(written.map((x) => numberOf.get(x)).slice(23, 28)).toEqual([25, 26, 28, 27, 29]);
 });
 
 describe('the comments route', () => {
@@ -108,6 +135,15 @@ describe('the comments route', () => {
     const res = await json(owner.get(`/tasks/${taskId}/comments?limit=5`));
     expect(res.data.map((c: { id: string }) => c.id)).toEqual(written.slice(-5).reverse());
     expect(res.nextCursor).toEqual(expect.any(String));
+  });
+
+  it('refuses a cursor it did not mint instead of starting again from the latest page', async () => {
+    const idOnly = Buffer.from(JSON.stringify({ id: written[5] })).toString('base64url');
+    for (const cursor of ['not-a-cursor', idOnly]) {
+      const res = await owner.get(`/tasks/${taskId}/comments?limit=5&cursor=${cursor}`);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as any).error.code).toBe('validation_error');
+    }
   });
 
   it('still answers the whole thread oldest first without limit or cursor, as the task page reads it', async () => {
@@ -170,8 +206,9 @@ describe('the agent brief', () => {
   it('quotes only the latest comments, oldest first, and says how to read the older ones', async () => {
     const brief = await buildTaskBrief(ctx());
     const quoted = [...brief.matchAll(/> Comment (\d+)/g)].map((m) => Number(m[1]));
-    const expected = Array.from({ length: BRIEF_COMMENT_LIMIT }, (_, i) => TOTAL + 1 - BRIEF_COMMENT_LIMIT + 1 + i);
-    expect(quoted).toEqual(expected);
+    expect(quoted).toEqual(written.slice(-BRIEF_COMMENT_LIMIT).map((x) => numberOf.get(x)));
+    // The latest comment by time is there, though it holds the smallest id.
+    expect(quoted.at(-1)).toBe(TOTAL + 1);
     expect(brief).toContain(`Only the latest ${BRIEF_COMMENT_LIMIT} comments are quoted`);
     expect(brief).toContain(`get_task with taskId "${taskId}"`);
   });
@@ -179,5 +216,22 @@ describe('the agent brief', () => {
   it('still quotes the reply a follow-up answers when it is older than the latest comments', async () => {
     const brief = await buildTaskBrief({ ...ctx(), followUpCommentId: written[0]! });
     expect(brief).toContain('> Comment 1\n');
+  });
+
+  it('with a lost session, quotes a reply among the latest comments once and points at it', async () => {
+    const latest = written.at(-1)!;
+    const brief = await buildTaskBrief({ ...ctx(), followUpCommentId: latest, sessionLost: true });
+    expect(brief.match(new RegExp(`> Comment ${TOTAL + 1}\\n`, 'g'))).toHaveLength(1);
+    expect(brief).toContain('(the latest reply, below)');
+    const reply = brief.slice(brief.indexOf('## Latest reply'));
+    expect(reply).toContain('quoted above under "Comments so far", is the reply this run answers');
+    expect(reply).not.toContain('> ');
+  });
+
+  it('with a lost session, quotes a reply older than the latest comments under the latest reply', async () => {
+    const brief = await buildTaskBrief({ ...ctx(), followUpCommentId: written[0]!, sessionLost: true });
+    expect(brief.match(/> Comment 1\n/g)).toHaveLength(1);
+    expect(brief.slice(brief.indexOf('## Latest reply'))).toContain('> Comment 1\n');
+    expect(brief).not.toContain('(the latest reply, below)');
   });
 });

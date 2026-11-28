@@ -55,11 +55,14 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     db.select({ name: labels.name }).from(taskLabels).innerJoin(labels, eq(labels.id, taskLabels.labelId)).where(eq(taskLabels.taskId, task.id)),
     db.select({ url: taskLinks.url, title: taskLinks.title }).from(taskLinks).where(eq(taskLinks.taskId, task.id)),
     db.select({ type: gitLinks.type, url: gitLinks.url, title: gitLinks.title, state: gitLinks.state }).from(gitLinks).where(eq(gitLinks.taskId, task.id)),
-    // Newest first on the ULID id, the order get_task pages in, so "older"
-    // means the same comments in the brief and in the tool.
+    // Newest first by time, the id breaking ties: the order get_task pages
+    // in, so "older" means the same comments in the brief and in the tool.
+    // The id alone is not the time order (it is minted before the insert, and
+    // an import can backdate a comment), and the latest reply must not drop
+    // out of the brief.
     db.select(commentColumns)
       .from(comments).leftJoin(users, eq(users.id, comments.authorId))
-      .where(and(eq(comments.taskId, task.id), isNull(comments.deletedAt))).orderBy(desc(comments.id))
+      .where(and(eq(comments.taskId, task.id), isNull(comments.deletedAt))).orderBy(desc(comments.createdAt), desc(comments.id))
       .limit(BRIEF_COMMENT_LIMIT + 1),
     task.statusId ? db.select({ name: taskStatuses.name }).from(taskStatuses).where(eq(taskStatuses.id, task.statusId)) : Promise.resolve([]),
   ]);
@@ -68,8 +71,9 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   const commentRows = latestComments.slice(0, BRIEF_COMMENT_LIMIT).reverse();
   // The reply a follow-up answers is quoted whether or not it is among the
   // latest comments.
+  const followUpQuoted = ctx.followUpCommentId ? commentRows.find((c) => c.id === ctx.followUpCommentId) : undefined;
   const followUp = ctx.followUpCommentId
-    ? commentRows.find((c) => c.id === ctx.followUpCommentId)
+    ? followUpQuoted
       ?? (await db.select(commentColumns).from(comments).leftJoin(users, eq(users.id, comments.authorId))
         .where(and(eq(comments.id, ctx.followUpCommentId), eq(comments.taskId, task.id), isNull(comments.deletedAt))))[0]
     : undefined;
@@ -145,8 +149,8 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
         lines.push('');
       }
       for (const c of commentRows) {
-        const who = c.authorType === 'agent' ? `${c.authorName ?? 'agent'} (agent)` : (c.authorName ?? 'Someone');
-        lines.push(`**${who}** – ${c.createdAt.toISOString().slice(0, 16).replace('T', ' ')}`);
+        const answered = ctx.sessionLost && c === followUpQuoted ? ' (the latest reply, below)' : '';
+        lines.push(`**${commentAuthor(c)}** – ${commentTime(c)}${answered}`);
         lines.push(quote(docToText(c.body)));
         lines.push('');
       }
@@ -159,7 +163,13 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
         ? `Its commits are on branch ${ctx.branch}, already checked out: read \`git log\` and \`git status\` first and continue from there rather than starting over.`
         : 'Read the comments above to see what was already done and continue from there.');
       lines.push('');
-      if (followUp) {
+      if (followUpQuoted) {
+        // Already quoted under "Comments so far": point at it, not twice.
+        lines.push('## Latest reply');
+        lines.push('');
+        lines.push(`The comment from **${commentAuthor(followUpQuoted)}** – ${commentTime(followUpQuoted)}, quoted above under "Comments so far", is the reply this run answers. Address it as part of the work.`);
+        lines.push('');
+      } else if (followUp) {
         lines.push('## Latest reply');
         lines.push('');
         lines.push(`> **${followUp.authorName ?? 'Someone'}** wrote:`);
@@ -173,6 +183,14 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   // Screenshots in the description and comments are signed afresh, as a read
   // of the task through the API would (links expire within the hour).
   return signFilePaths(lines.join('\n').trim() + '\n', undefined);
+}
+
+function commentAuthor(c: { authorName: string | null; authorType: string | null }): string {
+  return c.authorType === 'agent' ? `${c.authorName ?? 'agent'} (agent)` : (c.authorName ?? 'Someone');
+}
+
+function commentTime(c: { createdAt: Date }): string {
+  return c.createdAt.toISOString().slice(0, 16).replace('T', ' ');
 }
 
 function quote(text: string): string {

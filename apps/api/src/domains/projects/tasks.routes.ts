@@ -161,7 +161,8 @@ export function tasksRoutes() {
     if (c.req.query('limit') === undefined && c.req.query('cursor') === undefined) {
       return c.json({ data: await svc.listComments(actor, id) });
     }
-    return c.json(await svc.listCommentsPage(actor, id, idPage(c, 20, 100)));
+    const { limit } = idPage(c, 20, 100);
+    return c.json(await svc.listCommentsPage(actor, id, { limit, cursor: c.req.query('cursor') }));
   });
 
   app.post('/tasks/:id/comments', async (c) => {

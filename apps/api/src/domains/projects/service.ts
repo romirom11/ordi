@@ -30,7 +30,7 @@ import { extractMentions } from '../kb/service';
 import { encrypt, generateToken } from '../../lib/crypto';
 import { sendEmailNow } from '../../lib/email';
 import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templates';
-import { pageById } from '../../lib/http';
+import { decodeCursor, encodeCursor, pageById } from '../../lib/http';
 import { intakeTaskDescription } from './intake';
 import { answerByComment, moveQuestions, openQuestionView, tasksWaitingOn, waitingOnFor, withdrawQuestionsWaitingOn } from './questions';
 import { isStorageConfigured } from '../../lib/s3';
@@ -896,7 +896,7 @@ export async function getTask(actor: Actor, id: string, include: string[]) {
     out.links = await db.select().from(schema.taskLinks).where(eq(schema.taskLinks.taskId, id));
   }
   if (want.has('comments')) {
-    out.comments = await db.select().from(schema.comments).where(and(eq(schema.comments.taskId, id), isNull(schema.comments.deletedAt))).orderBy(asc(schema.comments.createdAt));
+    out.comments = await db.select().from(schema.comments).where(and(eq(schema.comments.taskId, id), isNull(schema.comments.deletedAt))).orderBy(asc(schema.comments.createdAt), asc(schema.comments.id));
   }
   if (want.has('git_links')) {
     out.gitLinks = await db.select().from(schema.gitLinks).where(eq(schema.gitLinks.taskId, id));
@@ -1425,25 +1425,56 @@ export async function listComments(actor: Actor, taskId: string) {
   const task = await loadTask(taskId);
   await assertProject(actor, task.projectId, 'viewer');
   const { db } = getDb();
-  return db.select().from(schema.comments).where(and(eq(schema.comments.taskId, taskId), isNull(schema.comments.deletedAt))).orderBy(asc(schema.comments.createdAt));
+  return db.select().from(schema.comments).where(and(eq(schema.comments.taskId, taskId), isNull(schema.comments.deletedAt))).orderBy(asc(schema.comments.createdAt), asc(schema.comments.id));
 }
 
 /**
- * One page of a task's comments, newest first, cursor-paged on the ULID id
- * (see `idPage`): the first page is the latest replies, and `nextCursor`
- * reaches the older ones.
+ * A comment's `created_at` as exact UTC text, microseconds kept. The page
+ * cursor carries this rather than the JS `Date` drizzle returns, which keeps
+ * only milliseconds and so would match no row when compared back.
  */
-export async function listCommentsPage(actor: Actor, taskId: string, params: { cursor: { id?: string } | null; limit: number }) {
+const commentCreatedAtText = sql<string>`to_char(${schema.comments.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const COMMENT_CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+/**
+ * Read a comment page cursor: base64url of `{ at, id }`, the first comment of
+ * the page it asks for. Opaque to clients. A cursor that does not read is
+ * refused rather than taken as "from the start", which would hand a client
+ * paging back the latest page again and again.
+ */
+export function decodeCommentCursor(raw: string | undefined): { at: string; id: string } | null {
+  if (raw === undefined || raw === '') return null;
+  const value = decodeCursor(raw);
+  if (typeof value?.at === 'string' && COMMENT_CURSOR_AT.test(value.at) && typeof value.id === 'string' && value.id) {
+    return { at: value.at, id: value.id };
+  }
+  throw err.validation('This comments cursor is not valid; pass nextCursor exactly as a previous page returned it, or leave it out for the latest comments', { field: 'cursor' });
+}
+
+/**
+ * One page of a task's comments, newest first: the first page is the latest
+ * replies, and `nextCursor` reaches the older ones. "Latest" is by
+ * `created_at`, the order the task page shows the thread in, with the id
+ * breaking ties. The id alone is not that order: ids are minted before the
+ * insert, ULIDs from separate processes do not rise together, and an import
+ * can backdate a comment.
+ */
+export async function listCommentsPage(actor: Actor, taskId: string, params: { cursor: string | undefined; limit: number }) {
+  const cursor = decodeCommentCursor(params.cursor);
   const task = await loadTask(taskId);
   await assertProject(actor, task.projectId, 'viewer');
   const { db } = getDb();
-  const rows = await db.select().from(schema.comments).where(and(
+  const rows = await db.select({ comment: schema.comments, at: commentCreatedAtText }).from(schema.comments).where(and(
     eq(schema.comments.taskId, taskId),
     isNull(schema.comments.deletedAt),
-    // Inclusive: `pageById` mints the cursor from the first row of the next page.
-    params.cursor?.id ? lte(schema.comments.id, params.cursor.id) : undefined,
-  )).orderBy(desc(schema.comments.id)).limit(params.limit + 1);
-  return pageById(rows, params.limit);
+    // Inclusive: the cursor names the first comment of the page it asks for.
+    cursor ? sql`(${schema.comments.createdAt}, ${schema.comments.id}) <= (${cursor.at}::timestamptz, ${cursor.id})` : undefined,
+  )).orderBy(desc(schema.comments.createdAt), desc(schema.comments.id)).limit(params.limit + 1);
+  const next = rows.length > params.limit ? rows[params.limit]! : null;
+  return {
+    data: rows.slice(0, params.limit).map((r) => r.comment),
+    nextCursor: next ? encodeCursor({ at: next.at, id: next.comment.id }) : null,
+  };
 }
 
 /** A mentioned agent the comment does not start, and why (shown to the commenter). */
