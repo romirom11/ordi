@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { spawn } from 'node:child_process';
 import { logger } from '../../../lib/logger';
+import { trackGroup } from './process-group';
 import { createCodexEventReader, jsonFromAnswer, readCodexEvents } from './codex-events';
 import {
   AGENT_REPORT_SCHEMA, parseReport, withExtraEnv,
@@ -589,6 +590,18 @@ interface ExecOpts {
   reader?: ReturnType<typeof createCodexEventReader>;
 }
 
+/**
+ * How long a finished run waits for its output pipes to close once its group
+ * is gone. A process that left the group (setsid) may hold them open forever.
+ */
+const PIPE_CLOSE_MS = 2_000;
+
+/**
+ * Run `codex` in a process group of its own and end the whole group with it
+ * (ORD-62): on exit, because the agent's background commands outlive Codex,
+ * and on abort, SIGTERM at once and SIGKILL after a grace. Resolves only once
+ * the group is gone, so the checkout is preserved with nothing writing to it.
+ */
 async function runCodexExec(
   deps: CodexDeps,
   opts: ExecOpts,
@@ -601,34 +614,70 @@ async function runCodexExec(
       env: opts.env,
       cwd: opts.cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
+      // Leader of a new process group, so `-pid` reaches everything it starts.
+      detached: true,
     });
+    const group = trackGroup(child);
 
     let stdout = '';
     let stderr = '';
     let settled = false;
+    /** Undefined until Codex exits. */
+    let exitCode: number | null | undefined;
+    let markClosed: () => void = () => {};
+    const closed = new Promise<void>((r) => { markClosed = r; });
 
-    const kill = () => {
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } }, 5_000);
-    };
+    const kill = () => { void group.terminate(); };
     if (opts.signal) {
       if (opts.signal.aborted) kill();
       else opts.signal.addEventListener('abort', kill, { once: true });
     }
 
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      opts.signal?.removeEventListener('abort', kill);
+      opts.reader?.end();
+      // Nothing more is read: let go of the pipes and the child, so nothing
+      // left of it keeps the worker waiting.
+      child.stdout?.destroy?.();
+      child.stderr?.destroy?.();
+      child.unref?.();
+      resolve({ stdout, stderr, exitCode: exitCode ?? null });
+    };
+
     child.stdout?.on('data', (chunk: Buffer) => {
+      if (settled) return;
       const text = chunk.toString('utf8');
       stdout += text;
       opts.reader?.push(text);
     });
-    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+    child.stderr?.on('data', (chunk: Buffer) => { if (!settled) stderr += chunk.toString('utf8'); });
 
     child.on('error', (err) => {
-      if (!settled) { settled = true; reject(err); }
+      if (settled) return;
+      settled = true;
+      opts.signal?.removeEventListener('abort', kill);
+      void group.terminate();
+      reject(err);
     });
-    child.on('close', (code) => {
-      opts.reader?.end();
-      if (!settled) { settled = true; resolve({ stdout, stderr, exitCode: code }); }
+    // Codex is done, its background children may not be: they hold the
+    // pipes, so 'close' would wait for them. End the group, then read what
+    // is left in the pipes.
+    child.once('exit', (code) => {
+      exitCode = code;
+      void group.terminate()
+        .then(() => {
+          let timer: NodeJS.Timeout | undefined;
+          return Promise.race([closed, new Promise<void>((r) => { timer = setTimeout(r, PIPE_CLOSE_MS); })])
+            .finally(() => clearTimeout(timer));
+        })
+        .then(settle);
+    });
+    child.once('close', (code) => {
+      if (exitCode === undefined) exitCode = code;
+      markClosed();
+      void group.terminate().then(settle);
     });
   });
 }

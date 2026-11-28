@@ -7,8 +7,10 @@
  * and CLAUDE_CONFIG_DIR, exactly one credential, and MCP timeouts. Never the
  * API's own secrets.
  */
-import { USAGE_LIMIT_ERROR_PREFIXES, query as sdkQuery, type Options, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { spawn } from 'node:child_process';
+import { USAGE_LIMIT_ERROR_PREFIXES, query as sdkQuery, type Options, type SDKMessage, type SpawnOptions, type SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../../../lib/logger';
+import { trackGroup, type ProcessGroup } from './process-group';
 import {
   AGENT_REPORT_SCHEMA, parseReport, withExtraEnv, type RuntimeFailure,
   type RuntimeAdapter, type RuntimeCredential, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage,
@@ -71,6 +73,51 @@ function textOf(content: unknown): string {
     .join('\n');
 }
 
+/** How much of the CLI's stderr is kept for an error message (the SDK's own tail is as long). */
+const STDERR_TAIL = 2048;
+
+/**
+ * Starts the Claude Code CLI in a process group of its own (ORD-62), through
+ * the SDK's spawnClaudeCodeProcess hook, and ends that group: when the CLI
+ * exits (the agent's background commands outlive it), at once on an abort,
+ * and in end(), which query()'s caller awaits before it returns.
+ */
+export function claudeProcessGroups(signal?: AbortSignal) {
+  const groups: ProcessGroup[] = [];
+  let tail = '';
+  const terminateAll = () => Promise.all(groups.map((g) => g.terminate())).then(() => {});
+  const onAbort = () => { void terminateAll(); };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  const spawnClaudeCodeProcess = (o: SpawnOptions): SpawnedProcess => {
+    // What the SDK's own spawn does, plus detached: the CLI leads a new group.
+    const child = spawn(o.command, o.args, {
+      cwd: o.cwd, env: o.env, signal: o.signal,
+      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: true,
+    });
+    const group = trackGroup(child);
+    groups.push(group);
+    if (signal?.aborted) void group.terminate();
+    // The pipe is read so the CLI never blocks on it; the SDK reads no
+    // stderr from a custom spawn, so its tail is kept here for the error.
+    child.stderr.on('data', (chunk: Buffer) => { tail = (tail + chunk.toString('utf8')).slice(-STDERR_TAIL); });
+    child.stderr.on('error', () => {});
+    child.once('exit', () => { void group.terminate(); });
+    return child;
+  };
+
+  return {
+    spawnClaudeCodeProcess,
+    /** The CLI's last words on stderr. */
+    stderrTail: () => tail.trim(),
+    /** Ends every group this query started; resolves when they are gone. */
+    async end() {
+      signal?.removeEventListener('abort', onAbort);
+      await terminateAll();
+    },
+  };
+}
+
 export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown as QueryFn): RuntimeAdapter {
   return {
     runtime: 'claude_code',
@@ -92,15 +139,18 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
     async verify(credential, opts) {
       const env = buildRuntimeEnv(credential, opts.configDir);
       let model: string | null = null;
+      const controller = abortFrom(opts.signal);
+      const procs = claudeProcessGroups(controller.signal);
       try {
         for await (const message of queryFn({
           prompt: 'Reply with the single word OK.',
           options: {
             env, cwd: opts.configDir, model: opts.model ?? undefined,
+            spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
             maxTurns: 1, tools: [], mcpServers: {}, strictMcpConfig: true,
             permissionMode: 'dontAsk', settingSources: [],
             systemPrompt: { type: 'custom', prompt: 'You are a connectivity check. Answer with OK.' },
-            abortController: abortFrom(opts.signal),
+            abortController: controller,
           },
         })) {
           if (message.type === 'system' && message.subtype === 'init') model = message.model;
@@ -115,6 +165,8 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         return { ok: false, error: 'No result from the runtime', model };
       } catch (e) {
         return { ok: false, error: (e as Error).message, model };
+      } finally {
+        await procs.end();
       }
     },
 
@@ -122,6 +174,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       const env = buildRuntimeEnv(input.credential, input.configDir);
       const controller = abortFrom(input.signal);
       const timer = setTimeout(() => controller.abort(), 30_000);
+      const procs = claudeProcessGroups(controller.signal);
       try {
         const brief = `Title: ${input.title.slice(0, 300)}\n${input.description ? `Description: ${input.description.slice(0, 1500)}` : ''}`;
         for await (const message of queryFn({
@@ -130,6 +183,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
             env, cwd: input.configDir,
             // The cheapest model does this well; the alias follows whatever the plan maps it to.
             model: 'haiku', maxTurns: 1, tools: [], mcpServers: {}, strictMcpConfig: true,
+            spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
             permissionMode: 'dontAsk', settingSources: [],
             systemPrompt: {
               type: 'custom',
@@ -148,6 +202,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         return null;
       } finally {
         clearTimeout(timer);
+        await procs.end();
       }
     },
 
@@ -160,6 +215,8 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       let lastText = '';
       let outcome: RuntimeOutcome | null = null;
       const startedAt = Date.now();
+      const controller = abortFrom(input.signal);
+      const procs = claudeProcessGroups(controller.signal);
 
       const options: Options = {
         env,
@@ -179,7 +236,8 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         maxBudgetUsd: input.maxBudgetUsd ?? undefined,
         resume: input.resume ?? undefined,
         outputFormat: { type: 'json_schema', schema: AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> },
-        abortController: abortFrom(input.signal),
+        abortController: controller,
+        spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
         hooks: {
           PreToolUse: [{
             hooks: [async (hookInput) => {
@@ -209,6 +267,8 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         },
       };
 
+      // The finally ends the CLI's process group before anything is returned,
+      // so the worker preserves a checkout nothing is still writing to (ORD-62).
       try {
         for await (const message of queryFn({ prompt: input.prompt, options })) {
           switch (message.type) {
@@ -294,13 +354,18 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
           }
         }
       } catch (e) {
-        const msg = (e as Error).message ?? String(e);
+        const raised = (e as Error).message ?? String(e);
+        // The SDK adds the CLI's stderr only when it spawned the CLI itself.
+        const tail = procs.stderrTail();
+        const msg = tail && !raised.includes('stderr:') ? `${raised}. stderr: ${tail}` : raised;
         logger.warn({ err: e }, 'claude runtime raised');
         usage.durationMs = Date.now() - startedAt;
         const limited = rateLimited || looksRateLimited(msg);
         // The SDK raises after an error result: keep the reason the result gave.
         const failure = outcome?.failure ?? (limited ? 'rate_limit' : SESSION_LOST.test(msg) ? 'session_lost' : null);
         return { status: limited ? 'rate_limited' : 'failed', failure, sessionId, report: null, message: lastText, error: msg, usage, retryAt };
+      } finally {
+        await procs.end();
       }
       if (!outcome) {
         usage.durationMs = Date.now() - startedAt;
