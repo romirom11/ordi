@@ -275,6 +275,18 @@ request and the task in review.
   `Dockerfile.api` resolves the bundled binary at build time and fails the
   build if it is missing – the failure mode otherwise is a green deploy whose
   first agent run dies.
+- **The Codex CLI is the latest release, and its invocation is checked, not
+  pinned.** The image installs `@openai/codex` unpinned so Codex agents get
+  the current CLI. A release can drop an option ordi passes – one dropped
+  `--full-auto`, and every Codex run failed at start while `codex --version`
+  still answered. So the run policy goes through documented config keys
+  (`approval_policy`, `sandbox_mode = "workspace-write"` with network, the
+  way Claude Code runs in the same container) rather than shortcut flags, and
+  the adapter's availability check runs the real fresh and resumed argument
+  lists through the CLI (`--help`, and `--strict-config` against a session
+  that cannot exist) once per CLI version. A refusal marks Codex unavailable
+  in Settings → Agents with the CLI's own message, and the image build prints
+  it.
 - **Credentials belong to the workspace, and a subscription is not a
   second-class one.** One Claude credential (plus an optional fallback) is
   connected in Settings → Agents by a holder of `agents.manage`; every agent

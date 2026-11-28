@@ -110,6 +110,108 @@ function tomlString(value: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Invocation
+// ---------------------------------------------------------------------------
+
+/**
+ * The run policy, as config keys rather than shortcut flags. The image
+ * installs the latest Codex CLI on purpose, and shortcuts come and go between
+ * releases (`--full-auto` did); config keys are what the CLI documents and
+ * what `exec resume` accepts as well. codexPreflight() proves this host's CLI
+ * still takes every one of them before a run depends on it.
+ */
+export const CODEX_POLICY: readonly string[] = [
+  // Nobody is there to approve a command mid-run.
+  '-c', 'approval_policy="never"',
+  // Read and write the checkout, nothing outside it…
+  '-c', 'sandbox_mode="workspace-write"',
+  // …with the network, as Claude Code has in the same container: installing
+  // dependencies and fetching references are part of the work.
+  '-c', 'sandbox_workspace_write.network_access=true',
+];
+
+/** The options of one `codex exec` (or `exec resume`) call, without its positionals. */
+function codexExecOptions(model?: string | null): string[] {
+  return [
+    '--json',
+    // The worker owns the working directory: an empty scratch dir for a
+    // project without a repository, CODEX_HOME for checks. Neither is a git
+    // repository Codex would trust on its own.
+    '--skip-git-repo-check',
+    ...CODEX_POLICY,
+    ...(model ? ['--model', model] : []),
+  ];
+}
+
+/**
+ * Arguments for `codex exec`, fresh or resumed. Options follow the
+ * subcommand they belong to (`exec resume` takes its own), and `--` keeps a
+ * prompt that starts with a dash from being read as one.
+ */
+export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null }): string[] {
+  const command = opts.resume ? ['exec', 'resume'] : ['exec'];
+  const positionals = opts.resume ? [opts.resume, opts.prompt] : [opts.prompt];
+  return [...command, ...codexExecOptions(opts.model), '--', ...positionals];
+}
+
+/** A session id no run ever has: resuming it proves the arguments parse without reaching a model. */
+const PREFLIGHT_SESSION = '00000000-0000-0000-0000-000000000000';
+
+const UNSUPPORTED = /unexpected argument|unknown configuration field|error loading config|invalid value/i;
+
+function firstLine(text: string): string {
+  return text.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+}
+
+/**
+ * Whether this host's Codex CLI accepts the exact invocation runs use. Three
+ * checks, none of which reaches a model or needs a credential:
+ *  1. `exec <options> --help` – the fresh-run options parse;
+ *  2. `exec resume <options> --help` – so do the resumed-run ones;
+ *  3. `exec resume --strict-config <options> -- <unknown session> x` in an
+ *     empty CODEX_HOME – the config keys are known; the call then fails only
+ *     because the session does not exist.
+ * Returns null when the CLI takes it all, else the CLI's own complaint.
+ */
+export async function codexPreflight(d: Pick<CodexDeps, 'execFile' | 'spawn'>): Promise<string | null> {
+  const options = codexExecOptions('preflight');
+  for (const command of [['exec'], ['exec', 'resume']]) {
+    try {
+      await d.execFile('codex', [...command, ...options, '--help'], { timeout: 10_000 });
+    } catch (e) {
+      const err = e as { stderr?: string; message?: string };
+      return firstLine(err.stderr ?? '') || firstLine(err.message ?? '') || `codex ${command.join(' ')} refused its options`;
+    }
+  }
+  const home = join(tmpdir(), `codex-preflight-${process.pid}-${Date.now()}`);
+  await mkdir(home, { recursive: true });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const result = await runCodexExec(d as CodexDeps, {
+      args: ['exec', 'resume', '--strict-config', ...options, '--', PREFLIGHT_SESSION, 'x'],
+      env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: home, CODEX_HOME: home, NO_COLOR: '1', CI: '1' },
+      cwd: home,
+      signal: controller.signal,
+    });
+    const output = `${result.stderr}\n${result.stdout}`;
+    // Exit code 2 is a usage error; config errors carry their own wording.
+    if (result.exitCode === 2 || UNSUPPORTED.test(output)) {
+      return firstLine(output.split('\n').find((l) => UNSUPPORTED.test(l)) ?? output) || 'codex refused its options';
+    }
+    return null;
+  } catch (e) {
+    return `codex preflight failed: ${(e as Error).message}`;
+  } finally {
+    clearTimeout(timer);
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** Preflight once per CLI version: a new release is checked again, the same one is not. */
+const preflightByVersion = new Map<string, Promise<string | null>>();
+
+// ---------------------------------------------------------------------------
 // Streaming helpers
 // ---------------------------------------------------------------------------
 const RATE_LIMIT_PATTERNS = [/rate limit/i, /usage limit/i, /out of usage/i, /too many requests/i, /429/];
@@ -180,6 +282,16 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       try {
         const { stdout } = await d.execFile('codex', ['--version'], { timeout: 10_000 });
         const version = stdout.trim().split('\n')[0]?.trim() ?? null;
+        // A CLI that answers --version can still refuse every run: check the
+        // invocation itself, once per version.
+        const key = version ?? 'unknown';
+        let pending = preflightByVersion.get(key);
+        if (!pending) {
+          pending = codexPreflight(d);
+          preflightByVersion.set(key, pending);
+        }
+        const refused = await pending;
+        if (refused) return { ok: false, version, error: `${version ?? 'The Codex CLI'} does not accept the options ordi runs it with: ${refused}` };
         return { ok: true, version, error: null };
       } catch (e) {
         return { ok: false, version: null, error: (e as Error).message };
@@ -191,9 +303,8 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       try {
         await d.prepareHome(credential, configDir, opts.model ?? null);
         const env = d.buildEnv(credential, configDir);
-        const modelFlag = opts.model ? ['--model', opts.model] : [];
         // Minimal non-interactive check. Use codex exec with a tiny prompt.
-        const args = ['exec', '--json', ...modelFlag, 'Reply with the single word OK.'];
+        const args = codexExecArgs({ prompt: 'Reply with the single word OK.', model: opts.model });
         const controller = abortFrom(opts.signal);
         const timeout = setTimeout(() => controller.abort(), 45_000);
         try {
@@ -220,7 +331,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         const brief = `Title: ${input.title.slice(0, 300)}\n${input.description ? `Description: ${input.description.slice(0, 1500)}` : ''}`;
         const prompt = `${brief}\n\nYou name git branches. Answer with one English kebab-case slug of 3 to 6 words that says what the task does (lowercase a-z, digits and dashes only), nothing else. Translate if the task is not in English.`;
         const result = await runCodexExec(d, {
-          args: ['exec', '--json', '--model', 'gpt-5-mini', prompt],
+          args: codexExecArgs({ prompt, model: 'gpt-5-mini' }),
           env, cwd: input.configDir, signal: controller.signal,
         });
         if (result.exitCode !== 0) return null;
@@ -249,16 +360,11 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       // codex reads them from CODEX_HOME/config.toml as `mcp_servers.<name>`.
       await appendMcpServers(input.configDir, input.mcpServers);
 
-      const args: string[] = ['exec', '--json'];
-      if (input.model) args.push('--model', input.model);
-      // Full-auto sandbox: let the agent read/write the checkout, but not escape.
-      args.push('--full-auto');
-      if (input.resume) args.push('resume', input.resume);
       // Structured output: ask codex to emit JSON matching AGENT_REPORT_SCHEMA.
       // Codex does not have a native json_schema outputFormat; we instruct via prompt suffix.
       const structuredHint = `\n\nAt the end of your work, output a single JSON object on its own line matching this schema: ${JSON.stringify(AGENT_REPORT_SCHEMA)}. The "summary" is 2-5 sentences on what changed and why. "verification" is what you ran to verify, or null. "risks" is what could break, or null. If you need more information, use status "needs_input" and fill "question".`;
       const fullPrompt = input.prompt + (input.systemAppend ? `\n\n${input.systemAppend}` : '') + structuredHint;
-      args.push(fullPrompt);
+      const args = codexExecArgs({ prompt: fullPrompt, model: input.model, resume: input.resume });
 
       const controller = abortFrom(input.signal);
       // codex handles cwd via --cd or we pass cwd to spawn
