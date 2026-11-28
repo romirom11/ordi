@@ -8,7 +8,10 @@ import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { execFile as execFileCb, spawn as realSpawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { CODEX_HELPER_POLICY, CODEX_POLICY, codexExecArgs, codexPreflight, createCodexAdapter } from '../domains/agents/runtime/codex';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_SHELL_EXCLUDE, codexExecArgs, codexPreflight, createCodexAdapter, mcpTokenEnv } from '../domains/agents/runtime/codex';
 import type { RuntimeRunInput } from '../domains/agents/runtime/types';
 
 type Spawned = { args: string[]; env: Record<string, string> };
@@ -74,6 +77,40 @@ describe('codex invocation', () => {
 
   it('keeps runs in the checkout, with the network Claude Code runs have too', () => {
     expect(CODEX_POLICY).toEqual(expect.arrayContaining(['approval_policy="never"', 'sandbox_mode="workspace-write"', 'sandbox_workspace_write.network_access=true']));
+  });
+
+  it('hands commands the project secrets but not the platform credentials', () => {
+    // Codex 0.172 inherits the whole environment into commands by default; the
+    // exclusions are what keep the provider key and MCP bearers out, and they
+    // must never match SECRET_<NAME>.
+    expect(CODEX_POLICY).toContain(`shell_environment_policy.exclude=${JSON.stringify(CODEX_SHELL_EXCLUDE)}`);
+    expect(CODEX_HELPER_POLICY).toContain(`shell_environment_policy.exclude=${JSON.stringify(CODEX_SHELL_EXCLUDE)}`);
+    expect(CODEX_SHELL_EXCLUDE).toEqual(expect.arrayContaining(['OPENAI_API_KEY', 'ORDI_CODEX_TOKEN', 'ORDI_MCP_*']));
+    const glob = (pattern: string, name: string) => new RegExp(`^${pattern.replace(/\*/g, '.*')}$`, 'i').test(name);
+    expect(CODEX_SHELL_EXCLUDE.some((p) => glob(p, 'SECRET_STRIPE_TEST'))).toBe(false);
+    expect(CODEX_SHELL_EXCLUDE.some((p) => glob(p, mcpTokenEnv('ordi')))).toBe(true);
+    expect(CODEX_SHELL_EXCLUDE.some((p) => glob(p, mcpTokenEnv('sentry-prod')))).toBe(true);
+  });
+
+  it('keeps MCP bearers out of config.toml and in the excluded environment', async () => {
+    const seen: Spawned[] = [];
+    const configDir = await mkdtemp(join(tmpdir(), 'codex-mcp-'));
+    const adapter = createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {} });
+    await adapter.run(runInput({
+      configDir,
+      extraEnv: { SECRET_STRIPE_TEST: 'sk_test_value' },
+      mcpServers: {
+        ordi: { type: 'http', url: 'http://localhost:3000/api/v1/mcp', headers: { Authorization: 'Bearer run-token-1' } },
+        'sentry-prod': { type: 'http', url: 'http://localhost:3000/api/v1/mcp-connectors/sentry-prod/mcp', headers: { Authorization: 'Bearer run-token-1' } },
+      },
+    }));
+    const config = await readFile(join(configDir, 'config.toml'), 'utf8');
+    expect(config).not.toContain('run-token-1');
+    expect(config).toContain('[mcp_servers.ordi]');
+    expect(config).toContain(`bearer_token_env_var = "${mcpTokenEnv('ordi')}"`);
+    expect(config).toContain(`bearer_token_env_var = "${mcpTokenEnv('sentry-prod')}"`);
+    expect(seen[0]!.env[mcpTokenEnv('ordi')]).toBe('run-token-1');
+    expect(seen[0]!.env.SECRET_STRIPE_TEST).toBe('sk_test_value');
   });
 
   it('runs the helper calls read-only, away from the credential in CODEX_HOME', async () => {

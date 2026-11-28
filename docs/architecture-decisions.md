@@ -285,7 +285,12 @@ request and the task in review.
   both runtimes) rather than shortcut flags. The helper calls –
   credential verify and branch naming – read text people wrote beside the
   credential in `CODEX_HOME`, so they run read-only, without network, in an
-  empty directory of their own. And
+  empty directory of their own. Commands the model runs inherit the run's
+  environment – that is how project secrets (`SECRET_<NAME>`) reach them –
+  minus the provider key and the MCP bearers (`shell_environment_policy.exclude`);
+  the bearers are named in `config.toml` by `bearer_token_env_var`, never
+  written there, because a command may read the whole filesystem. A
+  subscription's `auth.json` is still readable from a command. And
   the adapter's availability check runs the real fresh and resumed argument
   lists through the CLI (`--help`, and `--strict-config` against a session
   that cannot exist) once per CLI version. A refusal marks Codex unavailable

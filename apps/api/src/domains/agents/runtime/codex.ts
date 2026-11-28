@@ -113,6 +113,9 @@ function tomlString(value: string): string {
 // Invocation
 // ---------------------------------------------------------------------------
 
+/** Environment variables a model-run command never sees (glob patterns, as Codex reads them). */
+export const CODEX_SHELL_EXCLUDE: readonly string[] = ['OPENAI_API_KEY', 'CODEX_API_KEY', CODEX_CUSTOM_TOKEN_ENV, 'ORDI_MCP_*'];
+
 /**
  * The run policy, as config keys rather than shortcut flags. The image
  * installs the latest Codex CLI on purpose, and shortcuts come and go between
@@ -123,12 +126,19 @@ function tomlString(value: string): string {
 export const CODEX_POLICY: readonly string[] = [
   // Nobody is there to approve a command mid-run.
   '-c', 'approval_policy="never"',
-  // Read and write the checkout, nothing outside it…
+  // Writes stay in the checkout. Reads do not: a command may read the whole
+  // filesystem, CODEX_HOME included. That is why the MCP bearers are not in
+  // config.toml (appendMcpServers); a subscription's auth.json still is.
   '-c', 'sandbox_mode="workspace-write"',
-  // …with the network, as Claude Code has in the same container: installing
+  // The network, as Claude Code has in the same container: installing
   // dependencies and running the project's checks are part of the work. The
   // container is the boundary for both runtimes (docs/architecture-decisions.md).
   '-c', 'sandbox_workspace_write.network_access=true',
+  // Commands inherit the run's environment – which is how the project secrets
+  // an agent may use (SECRET_<NAME>) reach them – minus the platform's own
+  // credentials: the provider key and the MCP bearers. Codex itself still
+  // reads them; the shell it runs for the model does not.
+  '-c', `shell_environment_policy.exclude=${JSON.stringify(CODEX_SHELL_EXCLUDE)}`,
 ];
 
 /**
@@ -141,6 +151,7 @@ export const CODEX_POLICY: readonly string[] = [
 export const CODEX_HELPER_POLICY: readonly string[] = [
   '-c', 'approval_policy="never"',
   '-c', 'sandbox_mode="read-only"',
+  '-c', `shell_environment_policy.exclude=${JSON.stringify(CODEX_SHELL_EXCLUDE)}`,
 ];
 
 type CodexPolicy = 'run' | 'helper';
@@ -379,11 +390,11 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       let lastText = '';
 
       await d.prepareHome(input.credential, input.configDir, input.model ?? null);
-      const env = withExtraEnv(d.buildEnv(input.credential, input.configDir), input.extraEnv);
-
       // Map MCP servers to codex config: append [mcp_servers.*] stanzas to config.toml.
-      // codex reads them from CODEX_HOME/config.toml as `mcp_servers.<name>`.
-      await appendMcpServers(input.configDir, input.mcpServers);
+      // codex reads them from CODEX_HOME/config.toml as `mcp_servers.<name>`;
+      // their bearers travel in the environment, never in the file.
+      const mcpEnv = await appendMcpServers(input.configDir, input.mcpServers);
+      const env = { ...withExtraEnv(d.buildEnv(input.credential, input.configDir), input.extraEnv), ...mcpEnv };
 
       // Structured output: ask codex to emit JSON matching AGENT_REPORT_SCHEMA.
       // Codex does not have a native json_schema outputFormat; we instruct via prompt suffix.
@@ -472,34 +483,55 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
   };
 }
 
-/** Append MCP servers into CODEX_HOME/config.toml as [mcp_servers.<name>] stanzas. */
-async function appendMcpServers(configDir: string, servers: Record<string, { type: string; url: string; headers: Record<string, string> }>): Promise<void> {
-  if (!servers || Object.keys(servers).length === 0) return;
+/** The environment variable that carries one MCP server's bearer (matched by CODEX_SHELL_EXCLUDE). */
+export function mcpTokenEnv(serverName: string): string {
+  return `ORDI_MCP_${serverName.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase()}_TOKEN`;
+}
+
+/**
+ * Append MCP servers into CODEX_HOME/config.toml as [mcp_servers.<name>]
+ * stanzas and return the environment their bearers travel in. The file names
+ * the variable (bearer_token_env_var), not the token: config.toml is readable
+ * by every command the model runs, the excluded variable is not.
+ */
+async function appendMcpServers(configDir: string, servers: Record<string, { type: string; url: string; headers: Record<string, string> }>): Promise<Record<string, string>> {
+  const env: Record<string, string> = {};
+  if (!servers || Object.keys(servers).length === 0) return env;
   const entries = Object.entries(servers);
   // Build TOML stanzas. Codex expects mcp_servers.<name>.url etc.
-  // Transport is http (Streamable HTTP). Headers are table.
+  // Transport is http (Streamable HTTP).
   const lines: string[] = [];
   for (const [name, s] of entries) {
     const safeName = name.replace(/[^a-zA-Z0-9_-]/g, '_');
     lines.push(`[mcp_servers.${safeName}]`);
     lines.push(`url = ${tomlString(s.url)}`);
-    if (s.headers && Object.keys(s.headers).length) {
-      lines.push(`http_headers = { ${Object.entries(s.headers).map(([k, v]) => `${tomlString(k)} = ${tomlString(v)}`).join(', ')} }`);
+    const headers = { ...(s.headers ?? {}) };
+    const auth = Object.keys(headers).find((k) => k.toLowerCase() === 'authorization');
+    const bearer = auth ? /^Bearer\s+(.+)$/i.exec(headers[auth] ?? '') : null;
+    if (auth && bearer) {
+      const variable = mcpTokenEnv(name);
+      env[variable] = bearer[1]!.trim();
+      lines.push(`bearer_token_env_var = ${tomlString(variable)}`);
+      delete headers[auth];
+    }
+    if (Object.keys(headers).length) {
+      lines.push(`http_headers = { ${Object.entries(headers).map(([k, v]) => `${tomlString(k)} = ${tomlString(v)}`).join(', ')} }`);
     }
   }
-  if (!lines.length) return;
+  if (!lines.length) return env;
   const cfgPath = join(configDir, 'config.toml');
   let existing = '';
   try { existing = await import('node:fs/promises').then((m) => m.readFile(cfgPath, 'utf8')).catch(() => ''); } catch { /* ignore */ }
   // Avoid duplicate stanzas on retry (same task): replace or append.
   if (existing.includes('[mcp_servers.')) {
     // Already has MCP stanzas; leave as is (first run wins, retry resumes same session).
-    return;
+    return env;
   }
   const { readFile } = await import('node:fs/promises');
   try { existing = await readFile(cfgPath, 'utf8'); } catch { existing = ''; }
   const next = existing + (existing && !existing.endsWith('\n') ? '\n' : '') + lines.join('\n') + '\n';
   await writeFile(cfgPath, next, 'utf8');
+  return env;
 }
 
 interface ExecOpts {
