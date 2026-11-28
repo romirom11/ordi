@@ -102,12 +102,50 @@ const HINTS: Record<string, string> = {
   internal_error: 'ordi failed on its side, not because of these arguments. Try once more; if it fails again, tell the person, since a workspace admin will find the cause in the api logs.',
 };
 
+/** Longest a single field message, and the whole field list, may run in the tool text. */
+const FIELD_MESSAGE_MAX = 160;
+const FIELDS_TEXT_MAX = 800;
+
+const clip = (value: string, max: number): string => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
+
+/**
+ * Which fields a validation error is about. The API answers a failed request
+ * schema with zod's flattened error, `{ formErrors, fieldErrors }`, under a
+ * bare "Validation failed"; without the fields the hint below has nothing to
+ * point at. Hand-written refusals name their field as `{ field }`. The list is
+ * bounded so a request that fails on every field does not flood the context.
+ */
+export function validationFieldsText(details: unknown): string {
+  if (!details || typeof details !== 'object') return '';
+  const { formErrors, fieldErrors, field } = details as { formErrors?: unknown; fieldErrors?: unknown; field?: unknown };
+  const parts: string[] = [];
+  if (fieldErrors && typeof fieldErrors === 'object') {
+    for (const [name, messages] of Object.entries(fieldErrors as Record<string, unknown>)) {
+      const list = (Array.isArray(messages) ? messages : [messages]).filter((m): m is string => typeof m === 'string');
+      parts.push(list.length ? `${name}: ${clip(list.join(', '), FIELD_MESSAGE_MAX)}` : name);
+    }
+  }
+  if (Array.isArray(formErrors)) {
+    for (const message of formErrors) if (typeof message === 'string') parts.push(clip(message, FIELD_MESSAGE_MAX));
+  }
+  if (!parts.length && typeof field === 'string') parts.push(`field: ${field}`);
+  if (!parts.length) return '';
+  let out = '';
+  for (const [i, part] of parts.entries()) {
+    const next = out ? `${out}; ${part}` : part;
+    if (next.length > FIELDS_TEXT_MAX) return out ? `${out}; and ${parts.length - i} more` : clip(next, FIELDS_TEXT_MAX);
+    out = next;
+  }
+  return out;
+}
+
 export function toolErrorText(e: unknown): string {
   if (e instanceof OrdiApiError) {
     const hint = HINTS[e.code];
     const current = (e.details as { version?: unknown } | undefined)?.version;
     const version = e.code === 'version_conflict' && typeof current === 'number' ? ` Current version: ${current}.` : '';
-    return `[${e.code}] ${e.message}.${version}${hint ? ` ${hint}` : ''}`;
+    const fields = e.code === 'validation_error' ? validationFieldsText(e.details) : '';
+    return `[${e.code}] ${e.message}${fields ? ` (${fields})` : ''}.${version}${hint ? ` ${hint}` : ''}`;
   }
   return e instanceof Error ? e.message : String(e);
 }

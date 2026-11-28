@@ -15,6 +15,7 @@ import { absolutizeImageSrcs, decodeEntities, projectDescriptionText, relativize
 import { registerAttachmentTools } from './attachments';
 import { registerTaskTools } from './tasks';
 import { annotateTools } from './annotations';
+import { refuseUnknownArguments } from './arguments';
 
 export { decodeEntities, scrub };
 
@@ -28,6 +29,7 @@ export { textToDoc, docToText };
 export function buildServer(client: OrdiClient): McpServer {
   const server = new McpServer({ name: 'ordi', version: '1.0.0' });
   annotateTools(server);
+  refuseUnknownArguments(server);
 
   // Every write goes through one decode pass: whatever tool the text arrives
   // from, escaped entities never reach the database.
