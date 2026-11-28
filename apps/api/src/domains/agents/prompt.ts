@@ -4,11 +4,18 @@
  * system prompt. Everything is plain text: the harness reads markdown fine
  * and the agent reads bodies back through the ordi MCP server anyway.
  */
-import { getDb, schema, eq, and, asc, isNull } from '@ordi/db';
+import { getDb, schema, eq, and, desc, isNull } from '@ordi/db';
 import { docToText } from '@ordi/shared';
 import { signFilePaths } from '../../core/file-links';
 
 const { tasks, projects, comments, users, taskLinks, gitLinks, taskLabels, labels, taskStatuses } = schema;
+
+/**
+ * How many of the latest comments the brief quotes. A long thread would
+ * otherwise crowd out the task itself; the agent reads older ones with
+ * get_task, which pages back through the thread.
+ */
+export const BRIEF_COMMENT_LIMIT = 20;
 
 export interface PromptContext {
   taskId: string;
@@ -43,18 +50,31 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   const [task] = await db.select().from(tasks).where(eq(tasks.id, ctx.taskId));
   if (!task) throw new Error('Task not found');
   const [project] = await db.select({ description: projects.description }).from(projects).where(eq(projects.id, task.projectId));
-  const [labelRows, linkRows, gitRows, commentRows, statusRow] = await Promise.all([
+  const commentColumns = { id: comments.id, body: comments.body, authorId: comments.authorId, createdAt: comments.createdAt, authorName: users.name, authorType: users.actorType };
+  const [labelRows, linkRows, gitRows, latestComments, statusRow] = await Promise.all([
     db.select({ name: labels.name }).from(taskLabels).innerJoin(labels, eq(labels.id, taskLabels.labelId)).where(eq(taskLabels.taskId, task.id)),
     db.select({ url: taskLinks.url, title: taskLinks.title }).from(taskLinks).where(eq(taskLinks.taskId, task.id)),
     db.select({ type: gitLinks.type, url: gitLinks.url, title: gitLinks.title, state: gitLinks.state }).from(gitLinks).where(eq(gitLinks.taskId, task.id)),
-    db.select({ id: comments.id, body: comments.body, authorId: comments.authorId, createdAt: comments.createdAt, authorName: users.name, authorType: users.actorType })
+    // Newest first on the ULID id, the order get_task pages in, so "older"
+    // means the same comments in the brief and in the tool.
+    db.select(commentColumns)
       .from(comments).leftJoin(users, eq(users.id, comments.authorId))
-      .where(and(eq(comments.taskId, task.id), isNull(comments.deletedAt))).orderBy(asc(comments.createdAt)),
+      .where(and(eq(comments.taskId, task.id), isNull(comments.deletedAt))).orderBy(desc(comments.id))
+      .limit(BRIEF_COMMENT_LIMIT + 1),
     task.statusId ? db.select({ name: taskStatuses.name }).from(taskStatuses).where(eq(taskStatuses.id, task.statusId)) : Promise.resolve([]),
   ]);
 
+  const olderComments = latestComments.length > BRIEF_COMMENT_LIMIT;
+  const commentRows = latestComments.slice(0, BRIEF_COMMENT_LIMIT).reverse();
+  // The reply a follow-up answers is quoted whether or not it is among the
+  // latest comments.
+  const followUp = ctx.followUpCommentId
+    ? commentRows.find((c) => c.id === ctx.followUpCommentId)
+      ?? (await db.select(commentColumns).from(comments).leftJoin(users, eq(users.id, comments.authorId))
+        .where(and(eq(comments.id, ctx.followUpCommentId), eq(comments.taskId, task.id), isNull(comments.deletedAt))))[0]
+    : undefined;
+
   const lines: string[] = [];
-  const followUp = ctx.followUpCommentId ? commentRows.find((c) => c.id === ctx.followUpCommentId) : undefined;
   if (ctx.resumedAfterStop && !ctx.sessionLost) {
     lines.push(`# Continue ${ctx.ref}: ${task.title}`);
     lines.push('');
@@ -120,6 +140,10 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     if (commentRows.length) {
       lines.push('## Comments so far');
       lines.push('');
+      if (olderComments) {
+        lines.push(`Only the latest ${BRIEF_COMMENT_LIMIT} comments are quoted; older ones exist. To read them, call get_task with taskId "${task.id}" and follow its \`next\` hint (commentsCursor pages back through the thread).`);
+        lines.push('');
+      }
       for (const c of commentRows) {
         const who = c.authorType === 'agent' ? `${c.authorName ?? 'agent'} (agent)` : (c.authorName ?? 'Someone');
         lines.push(`**${who}** – ${c.createdAt.toISOString().slice(0, 16).replace('T', ' ')}`);

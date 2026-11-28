@@ -107,7 +107,26 @@ function fakeOrdi(seed: Partial<{ tasks: Row[]; fields: Row[] }> = {}): Fake {
         && wantLabels.every((id) => (t.labelIds ?? []).includes(id))
         && cf.every((f) => (f.op === 'in' ? f.value.includes(t.customFields?.[f.field_key]) : t.customFields?.[f.field_key] === f.value))
       )).map(withRef);
-      return { data, nextCursor: null } as T;
+      // Pages like the API: newest id first, the cursor naming the first row
+      // of the next page.
+      const sorted = (data as Row[]).sort((a, b) => String(b.id).localeCompare(String(a.id)));
+      const cursor = qs.get('cursor');
+      const from = cursor ? sorted.findIndex((t) => t.id === cursor) : 0;
+      const limit = Number(qs.get('limit') ?? 50);
+      const rest = sorted.slice(Math.max(from, 0));
+      return { data: rest.slice(0, limit), nextCursor: rest[limit]?.id ?? null } as T;
+    }
+
+    const commentList = /^\/tasks\/([^/]+)\/comments$/.exec(route ?? '');
+    if (commentList) {
+      if (!state.tasks.some((t) => t.id === commentList[1])) throw notFound('Task');
+      // Newest first, paged on the id, as the API does once limit is passed.
+      const all = [...(state.comments.get(commentList[1]!) ?? [])].sort((a, b) => String(b.id).localeCompare(String(a.id)));
+      const cursor = qs.get('cursor');
+      const from = cursor ? all.findIndex((c) => c.id === cursor) : 0;
+      const limit = Number(qs.get('limit'));
+      const rest = all.slice(Math.max(from, 0));
+      return { data: rest.slice(0, limit), nextCursor: rest[limit]?.id ?? null } as T;
     }
 
     const single = /^\/tasks\/([^/]+)$/.exec(route ?? '');
@@ -315,7 +334,71 @@ describe('opening a card', () => {
     });
     expect(card.links).toEqual([{ id: 'l1', url: 'https://news.example/ai', title: 'Trend source' }]);
     expect(card.comments).toEqual([{ id: 'c1', authorId: 'u1', author: 'Roman', createdAt: 'z', editedAt: null, text: 'Shorten the hook', reactions: {} }]);
+    expect(card.olderCommentsCursor).toBeNull();
+    expect(card.next).toBeUndefined();
     expect(card.assignees).toEqual([{ userId: 'u1', name: 'Roman' }]);
+  });
+
+  it('returns the latest comments and pages back through a long thread by cursor', async () => {
+    const api = fakeOrdi({ tasks: [{ id: 't1', number: 1, projectId: PROJECT.id, title: 'Long thread', statusId: 'st-idea', priority: 'none', labelIds: [], customFields: {}, version: 1 }] });
+    const id = (n: number) => `c${String(n).padStart(3, '0')}`;
+    api.comments.set('t1', Array.from({ length: 45 }, (_, i) => ({ id: id(i + 1), authorId: 'u1', body: textToDoc(`Comment ${i + 1}`), createdAt: 'z', editedAt: null })));
+    const client = await connect(api.client);
+
+    const card = body(await client.callTool({ name: 'get_task', arguments: { taskId: 't1' } }));
+    // The latest 20, read oldest first like a thread.
+    expect(card.comments.map((c: Row) => c.text)).toEqual(Array.from({ length: 20 }, (_, i) => `Comment ${i + 26}`));
+    expect(card.olderCommentsCursor).toEqual(expect.any(String));
+    expect(card.next).toContain('commentsCursor');
+    expect(api.gets.some((g) => g.includes('include=') && g.includes('comments'))).toBe(false);
+
+    const older = body(await client.callTool({ name: 'get_task', arguments: { taskId: 't1', commentsCursor: card.olderCommentsCursor } }));
+    // Only the comments: the card is not repeated.
+    expect(older.title).toBeUndefined();
+    expect(older.taskId).toBe('t1');
+    expect(older.comments.map((c: Row) => c.text)).toEqual(Array.from({ length: 20 }, (_, i) => `Comment ${i + 6}`));
+    expect(older.comments[0]).toMatchObject({ author: 'Roman' });
+
+    const oldest = body(await client.callTool({ name: 'get_task', arguments: { taskId: 't1', commentsCursor: older.olderCommentsCursor } }));
+    expect(oldest.comments.map((c: Row) => c.text)).toEqual(['Comment 1', 'Comment 2', 'Comment 3', 'Comment 4', 'Comment 5']);
+    expect(oldest.olderCommentsCursor).toBeNull();
+    expect(oldest.next).toBeUndefined();
+  });
+});
+
+describe('paging a long list', () => {
+  it('list_tasks hands back nextCursor with a hint, and passes a cursor through to the next page', async () => {
+    const tasks = Array.from({ length: 5 }, (_, i) => ({
+      id: `t${i + 1}`, number: i + 1, projectId: PROJECT.id, title: `Task ${i + 1}`, statusId: 'st-idea', priority: 'none',
+      dueDate: `2026-08-0${i + 1}`, labelIds: [], customFields: {}, version: 1,
+    }));
+    const api = fakeOrdi({ tasks });
+    const client = await connect(api.client);
+
+    const first = body(await client.callTool({ name: 'list_tasks', arguments: { project: 'CONTENT', limit: 2 } }));
+    expect(first.data.map((t: Row) => t.id)).toEqual(['t4', 't5']);
+    expect(first.nextCursor).toBe('t3');
+    expect(first.hasMore).toBeUndefined();
+    expect(first.next).toContain('cursor');
+
+    const second = body(await client.callTool({ name: 'list_tasks', arguments: { project: 'CONTENT', limit: 2, cursor: first.nextCursor } }));
+    expect(api.gets.filter((g) => g.startsWith('/tasks?')).at(-1)).toContain('cursor=t3');
+    expect(second.data.map((t: Row) => t.id)).toEqual(['t2', 't3']);
+
+    const last = body(await client.callTool({ name: 'list_tasks', arguments: { project: 'CONTENT', limit: 2, cursor: second.nextCursor } }));
+    expect(last.data.map((t: Row) => t.id)).toEqual(['t1']);
+    expect(last.nextCursor).toBeNull();
+    expect(last.next).toBeUndefined();
+  });
+});
+
+describe('the result text', () => {
+  it('is compact JSON, without indentation', async () => {
+    const client = await connect(fakeOrdi().client);
+    const res: any = await client.callTool({ name: 'get_project_schema', arguments: { project: 'CONTENT' } });
+    const raw = res.content[0].text as string;
+    expect(raw).not.toContain('\n');
+    expect(raw).toBe(JSON.stringify(JSON.parse(raw)));
   });
 });
 

@@ -83,9 +83,14 @@ export interface TextOptions {
   keep?: readonly string[];
 }
 
+/**
+ * The tool result as compact JSON. Indentation only costs context: a client
+ * spills a result past its size limit into a file, and the agent then loses
+ * the ids and cursors it needed from it.
+ */
 export function text(data: unknown, opts?: TextOptions) {
   const keep = opts?.keep?.length ? new Set(opts.keep) : NOTHING;
-  return { content: [{ type: 'text' as const, text: JSON.stringify(scrub(data, keep), null, 2) }] };
+  return { content: [{ type: 'text' as const, text: JSON.stringify(scrub(data, keep)) }] };
 }
 
 /**

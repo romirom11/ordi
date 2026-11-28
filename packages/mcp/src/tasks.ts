@@ -36,6 +36,9 @@ const HASH_FIELD = 'mcp_content_hash';
 /** One scan window when the key field has no definition to filter on. */
 const SCAN_LIMIT = 500;
 
+/** Comments get_task answers per page: the latest, then older ones by cursor. */
+const COMMENT_PAGE = 20;
+
 /**
  * Task responses keep `version` (the scrub drops it everywhere else): it is
  * what update_task sends back as expectedVersion, so withholding it would make
@@ -796,7 +799,8 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     q: z.string().optional().describe('Substring of the title'),
     customFields: z.record(z.string(), z.unknown()).optional().describe('Exact match per key, e.g. { platform: "linkedin" }; an array value matches any of its members'),
     limit: z.number().int().min(1).max(200).optional().describe('Defaults to 50'),
-  }, ({ project, status, labels, type, parentId, cycle, milestone, dueFrom, dueTo, q, customFields, limit }) => wrap(async () => {
+    cursor: z.string().optional().describe('nextCursor from the previous call with the same filters, to read the next page'),
+  }, ({ project, status, labels, type, parentId, cycle, milestone, dueFrom, dueTo, q, customFields, limit, cursor }) => wrap(async () => {
     const projectId = project ? await resolveProjectId(client, project) : null;
     const vocab = projectId ? vocabLoader(client, projectId) : async (): Promise<Vocab> => {
       throw new Error('Statuses, labels and types can only be resolved by name inside one project – pass `project`, or pass ids.');
@@ -814,6 +818,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     if (dueTo) qs.set('dueTo', dueTo);
     if (q) qs.set('q', q);
     qs.set('limit', String(limit ?? 50));
+    if (cursor) qs.set('cursor', cursor);
     const cf = Object.entries(customFields ?? {}).map(([field_key, value]) => (
       Array.isArray(value) ? { field_key, op: 'in', value } : { field_key, op: 'eq', value }
     ));
@@ -822,33 +827,65 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     const res = await client.get<{ data: Row[]; nextCursor: string | null }>(`/tasks?${qs}`);
     const known = projectId ? await vocab() : null;
     // Planning reads by date, so the calendar order is the useful one; the API
-    // pages newest-created first.
+    // pages newest-created first, so a page is sorted on its own and a later
+    // page may hold earlier dates.
     const rows = [...res.data].sort((a, b) => String(a.dueDate ?? '9999').localeCompare(String(b.dueDate ?? '9999')));
     return {
       data: rows.map((t) => compact(t, known)),
-      hasMore: res.nextCursor != null,
+      nextCursor: res.nextCursor ?? null,
+      ...(res.nextCursor
+        ? { next: 'More tasks match: call list_tasks again with the same filters and cursor set to nextCursor. Pages follow creation order (newest first), each sorted by due date, so a later page can hold earlier dates.' }
+        : {}),
     };
   }, VERSIONED));
 
-  server.tool('get_task', 'One task card in full, by its id or its ref (such as ORD-12): body text, calendar date, status, labels, custom fields, assignees, external links (sources, published permalink), comments and the version to send back with update_task. Images embedded in the body or comments appear as `![name](url)` lines in place – the url is signed and can be fetched without signing in.', {
+  server.tool('get_task', `One task card in full, by its id or its ref (such as ORD-12): body text, calendar date, status, labels, custom fields, assignees, external links (sources, published permalink), the latest ${COMMENT_PAGE} comments (oldest first) and the version to send back with update_task. Images embedded in the body or comments appear as \`![name](url)\` lines in place – the url is signed and can be fetched without signing in. `
+    + 'When the thread is longer, olderCommentsCursor is set: pass it back as commentsCursor to read the comments before those, without the card again.', {
     taskId: taskIdArg(),
-  }, ({ taskId }) => wrap(async () => {
-    const task = await client.get<Row>(`${taskPath(taskId)}?include=labels,assignees,links,comments`);
+    commentsCursor: z.string().optional().describe('olderCommentsCursor from a previous get_task: answers only the comments before that page, not the card'),
+  }, ({ taskId, commentsCursor }) => wrap(async () => {
+    const usersLookup = () => client.get<{ data: Row[] }>('/users/lookup').catch(() => ({ data: [] as Row[] }));
+    const commentsPage = (cursor?: string) => {
+      const qs = new URLSearchParams({ limit: String(COMMENT_PAGE) });
+      if (cursor) qs.set('cursor', cursor);
+      return client.get<{ data: Row[]; nextCursor: string | null }>(`${taskPath(taskId)}/comments?${qs}`);
+    };
+    // The API pages newest first; a page reads oldest first, like a thread.
+    const commentView = (page: { data: Row[]; nextCursor: string | null }, users: { data: Row[] }) => {
+      const userName = (id: unknown) => users.data.find((u) => u.id === id)?.name ?? null;
+      return {
+        comments: [...page.data].reverse().map((c) => ({
+          id: c.id, authorId: c.authorId, author: userName(c.authorId),
+          createdAt: c.createdAt, editedAt: c.editedAt, text: toAgent(docToText(c.body)),
+          reactions: c.reactions ?? {},
+        })),
+        olderCommentsCursor: page.nextCursor ?? null,
+        ...(page.nextCursor
+          ? { next: `Older comments exist: call get_task with taskId "${taskId}" and commentsCursor set to olderCommentsCursor to read them.` }
+          : {}),
+      };
+    };
+
+    if (commentsCursor) {
+      const [page, users] = await Promise.all([commentsPage(commentsCursor), usersLookup()]);
+      return { taskId, ...commentView(page, users) };
+    }
+
+    const [task, page, users] = await Promise.all([
+      client.get<Row>(`${taskPath(taskId)}?include=labels,assignees,links`),
+      commentsPage(),
+      usersLookup(),
+    ]);
     const vocab = await vocabLoader(client, task.projectId)();
-    const users = await client.get<{ data: Row[] }>('/users/lookup').catch(() => ({ data: [] as Row[] }));
-    const userName = (id: unknown) => users.data.find((u) => u.id === id)?.name ?? null;
     const labels = (task.labels as Row[] | undefined) ?? [];
+    const { next, ...thread } = commentView(page, users);
     return {
       ...compact(task, vocab, labels.map((l) => l.id)),
       text: task.description ? toAgent(docToText(task.description)) : '',
       statusCategory: vocab.statuses.find((s) => s.id === task.statusId)?.category ?? null,
       assignees: ((task.assignees as Row[] | undefined) ?? []).map((a) => ({ userId: a.userId, name: a.name })),
       links: ((task.links as Row[] | undefined) ?? []).map((l) => ({ id: l.id, url: l.url, title: l.title })),
-      comments: ((task.comments as Row[] | undefined) ?? []).map((c) => ({
-        id: c.id, authorId: c.authorId, author: userName(c.authorId),
-        createdAt: c.createdAt, editedAt: c.editedAt, text: toAgent(docToText(c.body)),
-        reactions: c.reactions ?? {},
-      })),
+      ...thread,
       // The open question the task waits on (ask_for_input), if any.
       waitingOn: task.openQuestion
         ? (() => {
@@ -857,6 +894,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
         })()
         : null,
       createdAt: task.createdAt,
+      ...(next ? { next } : {}),
     };
   }, VERSIONED));
 

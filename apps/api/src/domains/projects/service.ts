@@ -1428,6 +1428,24 @@ export async function listComments(actor: Actor, taskId: string) {
   return db.select().from(schema.comments).where(and(eq(schema.comments.taskId, taskId), isNull(schema.comments.deletedAt))).orderBy(asc(schema.comments.createdAt));
 }
 
+/**
+ * One page of a task's comments, newest first, cursor-paged on the ULID id
+ * (see `idPage`): the first page is the latest replies, and `nextCursor`
+ * reaches the older ones.
+ */
+export async function listCommentsPage(actor: Actor, taskId: string, params: { cursor: { id?: string } | null; limit: number }) {
+  const task = await loadTask(taskId);
+  await assertProject(actor, task.projectId, 'viewer');
+  const { db } = getDb();
+  const rows = await db.select().from(schema.comments).where(and(
+    eq(schema.comments.taskId, taskId),
+    isNull(schema.comments.deletedAt),
+    // Inclusive: `pageById` mints the cursor from the first row of the next page.
+    params.cursor?.id ? lte(schema.comments.id, params.cursor.id) : undefined,
+  )).orderBy(desc(schema.comments.id)).limit(params.limit + 1);
+  return pageById(rows, params.limit);
+}
+
 /** A mentioned agent the comment does not start, and why (shown to the commenter). */
 export interface AgentNotStarted {
   userId: string;
