@@ -20,9 +20,11 @@
  *
  * The work per text is linear. Every look past a match (the rest of the
  * line, the next line) is bounded by LOOKAHEAD, no regex here has two
- * quantifiers that can share a character, and type annotations are read by a
- * tokenizer rather than a regex. The timing tests feed every rule adversarial
- * input of up to 50 KB.
+ * unbounded quantifiers that can share a character, and type annotations are
+ * read by a tokenizer rather than a regex. As a guard against the next rule
+ * that gets this wrong, a line longer than LINE_CAP is read only by the
+ * provider-key rules (findPastedSecrets). The timing tests feed every rule
+ * runs of every quantified character after every label, up to 1 MB.
  */
 
 export const PASTED_SECRET_MARKER = '[secret removed: use a project secret]';
@@ -79,6 +81,7 @@ const PLACEHOLDER_SHAPES: RegExp[] = [
   /^%[A-Za-z_]\w*%$/, // %VAR%
   /^%[sdv]$/, // printf
   /^\{\{[^{}\n]+\}\}$/, // {{ secrets.X }}
+  /^\$\{\{[^{}\n]+\}\}$/, // ${{ secrets.X }} in GitHub Actions
   /^\{[A-Za-z_][\w.]*\}$/, // {password}
   /^\[[\p{L} _.'-]+\]$/u, // [redacted], [ask Olena]
   /^\([^()\n]*\)$/, // (see the vault): a remark, not a value
@@ -188,14 +191,22 @@ function looksLikeCode(value: string, after: string): boolean {
   if (!hasDigit(value) && /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+$/.test(value)) return true;
   // A call: `z.string().min(8)`, `Joi.string().required()`, and `hash(password,` whose arguments go on
   // past a space. `Fake(Pw)42` closes its bracket and goes on: a value.
-  if (/^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*\(/.test(value)
+  if (/^[A-Za-z_$][\w$]*(?:(?:\??\.|::)[A-Za-z_$][\w$]*)*\(/.test(value)
     && (value.endsWith(')') || value.split('(').length > value.split(')').length)) return true;
+  // Subscripts and paths that a quote cut short: `request.form["password"]`, `$_POST['password']`,
+  // `std::env::var("PASSWORD")`. The token stops at the quote, so it ends in the open bracket.
+  if (/^[A-Za-z_$][\w$]*(?:(?:\??\.|::)[A-Za-z_$][\w$]*)*[[(]$/.test(value)) return true;
+  // A template interpolation: `${user.password}`, `${btoa(user + ':' + pass)}`. A whole `${VAR}` is a placeholder.
+  if (/^\$\{[^{}\n]*\}$/.test(value)) return true;
   // An object or array literal.
   if (/^[[{]/.test(value) && /[,:]/.test(value)) return true;
   // An identifier ending a property or an argument: `password: hashedPassword,`.
   if (/^(?:[a-z]+(?:[A-Z][a-z]+)+|[a-z]+(?:_[a-z]+)+)$/.test(value) && /^[ \t]*[,;)}]/.test(after)) return true;
   return false;
 }
+
+/** `PasswordHash`, `SecretValue`: a PascalCase name with no digit or symbol is a type, not a value. */
+const isPascalCaseName = (value: string): boolean => /^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(value);
 
 /** Identifiers that are not secrets on their own: commit SHAs, UUIDs, ULIDs. */
 function isIdentifier(value: string): boolean {
@@ -276,8 +287,10 @@ const LABEL_HEAD = new RegExp(
   NOT_WORD_BEFORE + String.raw`(?<!\$\{)_{0,2}`
   + String.raw`(?:(?<pw>${PASSWORD_LABEL})|(?<pin>${PIN_LABEL})|(?<key>${KEY_LABEL}))${LABEL_END}`
   // Each extra word starts after a space or is a `(remark)`: the two cannot take the same character.
-  + String.raw`(?<extra>(?:[ \t]*\([^()\n]{1,40}\)|[ \t]+[\p{L}\p{N}_.@/-]+){0,6}?)`
-  + String.raw`\??["'*_\x60]*(?:[ \t]*(?<assign>:=|[:=])|[ \t]+(?<word>is|was|це|—|–|-)(?=[ \t]))`,
+  // The last word and the closing marks both take `_` (`password a___y`), so both are capped: an
+  // uncapped pair backtracks over every split of a run, quadratic in its length.
+  + String.raw`(?<extra>(?:[ \t]*\([^()\n]{1,40}\)|[ \t]+[\p{L}\p{N}_.@/-]{1,64}){0,6}?)`
+  + String.raw`\??["'*_\x60]{0,4}(?:[ \t]*(?<assign>:=|[:=])|[ \t]+(?<word>is|was|це|—|–|-)(?=[ \t]))`,
   'giu',
 );
 
@@ -307,12 +320,14 @@ function readToken(text: string, at: number): Omit<Value, 'nextLine'> | null {
       return { start: at + 1, end: at + close, value: line.slice(1, close), quoted: true, line, after: line.slice(close + 1) };
     }
   }
-  // `${VAR}`, `<your key>`, `[redacted]`, `{{ x }}`, `(see below)`: the whole bracket, for isPlaceholder.
-  const closer = open === '$' && line[1] === '{' ? '}' : BRACKETS[open];
-  if (closer) {
-    const close = line.indexOf(closer === '}' && line.startsWith('{{') ? '}}' : closer, 1);
+  // `${VAR}`, `<your key>`, `[redacted]`, `{{ x }}`, `${{ secrets.X }}`, `(see below)`: the whole
+  // bracket, for isPlaceholder. A `{{` closes on `}}`, with or without the `$` before it.
+  const single = open === '$' && line[1] === '{' ? '}' : BRACKETS[open];
+  if (single) {
+    const closer = line.startsWith('{{') || line.startsWith('${{') ? '}}' : single;
+    const close = line.indexOf(closer, 1);
     if (close > 0) {
-      const end = close + (closer === '}' && line.startsWith('{{') ? 2 : 1);
+      const end = close + closer.length;
       return { start: at, end: at + end, value: line.slice(0, end), quoted: false, line, after: line.slice(end) };
     }
   }
@@ -350,7 +365,7 @@ function isOrdinaryValue(v: Omit<Value, 'nextLine'>, assignment: boolean): boole
   if (isTaskRef(value) || isVersion(value)) return true;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return true; // a url: where the secret is, not the secret (url passwords have their own rule)
   if (v.quoted) return false;
-  return isTypeExpression(v.line) || looksLikeCode(value, v.after);
+  return isPascalCaseName(value) || isTypeExpression(v.line) || looksLikeCode(value, v.after);
 }
 
 function acceptLabelled(g: Record<string, string | undefined>, v: Value, member: boolean): boolean {
@@ -481,6 +496,19 @@ function cellValue(text: string, c: Cell): Cell {
   return { start, end };
 }
 
+/** Words that open a cell saying where the password is: "see 1Password", "ask Olena", "in the vault". */
+const REFERENCE_WORDS = new Set(['see', 'ask', 'in', 'use', 'check', 'from', 'stored', 'via', 'див.', 'дивись', 'див', 'питай', 'спитай', 'запитай', 'у', 'в']);
+const PASSWORD_MANAGER = /^(?:1Password|Bitwarden|LastPass|KeePass(?:XC)?|Dashlane|Vaultwarden)$/i;
+
+/** A cell that points to the password rather than holding it. */
+function isCellReference(value: string): boolean {
+  if (PASSWORD_MANAGER.test(value)) return true;
+  const space = value.search(/[ \t]/);
+  if (space < 0) return false;
+  const first = value.slice(0, space).toLowerCase();
+  return REFERENCE_WORDS.has(first) || PLACEHOLDER_WORDS.has(first) || isStatusWord(first);
+}
+
 const findTables: Finder = (text) => {
   const found: PastedSecret[] = [];
   const lines: Cell[] = [];
@@ -503,17 +531,18 @@ const findTables: Finder = (text) => {
       if (g) columns.push({ index, kind: g.pin !== undefined ? 'pin' : g.key !== undefined ? 'key' : 'pw' });
     });
     if (!columns.length) continue;
+    // The columns are in index order: a row reads only the columns it has, so the work is the
+    // size of the rows, not columns × rows (a wide header over many short rows).
     let r = l + 2;
     for (; r < lines.length; r++) {
       const row = tableCells(text, lines[r]!.start, lines[r]!.end);
       if (!row) break;
       for (const { index, kind } of columns) {
-        const cell = row[index];
-        if (!cell) continue;
-        const { start, end } = cellValue(text, cell);
+        if (index >= row.length) break;
+        const { start, end } = cellValue(text, row[index]!);
         const value = text.slice(start, end);
         const v = { start, end, value, quoted: false, line: value, after: '' };
-        if (value.length < 3 || isOrdinaryValue(v, false)) continue;
+        if (value.length < 3 || isOrdinaryValue(v, false) || isCellReference(value)) continue;
         if (kind === 'pin' ? !/^\d{4,8}$/.test(value) : kind === 'key' ? !hasTokenShape(value) : false) continue;
         found.push({ kind: 'table secret', start, end });
       }
@@ -621,12 +650,19 @@ function regexFinder(kind: string, re: RegExp, accept?: (g: Record<string, strin
 
 /** Provider prefixes, for keys that a line break cut in two. */
 const KEY_PREFIX = String.raw`sk-(?:ant|proj|or|svcacct|admin)-|gh[pousr]_|github_pat_|glpat-|xox[abeoprs]-|(?:sk|rk)_(?:live|test)_|whsec_|npm_|AKIA|ASIA|AIza`;
-const SPLIT_KEY_HEAD = new RegExp(String.raw`(?<![A-Za-z0-9_-])(?:${KEY_PREFIX})[A-Za-z0-9_-]*(?=[ \t]*\r?\n)`, 'g');
+/** A split head has at least 8 key characters after its prefix: `AKIA` alone or `npm_` ends a line in prose and in `.env` files. */
+const SPLIT_KEY_HEAD = new RegExp(String.raw`(?<![A-Za-z0-9_-])(?:${KEY_PREFIX})[A-Za-z0-9_-]{8,}(?=[ \t]*\r?\n)`, 'g');
 const MAX_KEY_LINES = 8;
 
-/** A continuation line of a key: nothing but key characters, and not a word ("Thanks"). */
+/**
+ * A continuation line of a key: nothing but key characters with `=` only as
+ * padding at the end, not a word ("Thanks"), and not the next `.env` line
+ * (`AWS_SECRET_ACCESS_KEY=`, `NODE_ENV=development`).
+ */
 const isKeyContinuation = (line: string): boolean =>
-  /^[A-Za-z0-9_\-+/=]{8,}$/.test(line) && (hasDigit(line) || /[-_+/=]/.test(line) || line.length >= 16);
+  /^[A-Za-z0-9_\-+/]{8,}={0,2}$/.test(line)
+  && !/^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+=/.test(line)
+  && (hasDigit(line) || /[-_+/=]/.test(line) || line.length >= 16);
 
 /** "sk-ant-api03-AAAA" + line break + "BBBB…": the key and its continuation lines. */
 const findSplitKeys: Finder = (text) => {
@@ -648,10 +684,62 @@ const findSplitKeys: Finder = (text) => {
   return found;
 };
 
-const FINDERS: Finder[] = [
-  // PEM private keys, the whole block (or the rest of the text if it was cut off).
-  regexFinder('private key', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g),
-  // Provider key formats.
+// ── PEM private keys ──
+
+/** A BEGIN line on its own: `-----BEGIN … PRIVATE KEY-----` in a sentence is someone talking about the format. */
+const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?=[ \t]*\r?\n)/g;
+const PEM_END = /^-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
+const PEM_BODY = /^[A-Za-z0-9+/=]+$/;
+/** `Proc-Type: 4,ENCRYPTED`, `DEK-Info: …`, `Version: …`, and the blank line after them. */
+const PEM_HEADER = /^[A-Za-z][A-Za-z0-9-]*:[ \t]/;
+
+/** The whole line from `at`, without its line break. Each caller moves past it, so every character is read once. */
+function wholeLine(text: string, at: number): string {
+  const nl = text.indexOf('\n', at);
+  const line = text.slice(at, nl === -1 ? text.length : nl);
+  return line.endsWith('\r') ? line.slice(0, -1) : line;
+}
+
+/**
+ * The block from BEGIN to END. A block cut off before its END ends at its last
+ * base64 line, so a BEGIN line with prose after it takes nothing but itself and
+ * the key lines; a BEGIN line not followed by a key line is not a key.
+ */
+const findPemKeys: Finder = (text) => {
+  const found: PastedSecret[] = [];
+  for (const m of text.matchAll(PEM_BEGIN)) {
+    const start = m.index ?? 0;
+    let p = (m.index ?? 0) + m[0].length;
+    let end = -1;
+    let body = false;
+    let headers = false;
+    for (;;) {
+      const eol = text.indexOf('\n', p);
+      if (eol === -1) break;
+      const next = eol + 1;
+      const raw = wholeLine(text, next);
+      const line = raw.trim();
+      const close = PEM_END.exec(line);
+      if (close) {
+        if (body) end = next + raw.indexOf(line) + close[0].length;
+        break;
+      }
+      if (line && PEM_BODY.test(line)) { body = true; end = next + raw.indexOf(line) + line.length; }
+      else if (!body && PEM_HEADER.test(line)) headers = true;
+      else if (!body && headers && !line) { /* the blank line between the headers and the key */ }
+      else break;
+      p = next + raw.length;
+    }
+    if (body && end > start) found.push({ kind: 'private key', start, end });
+  }
+  return found;
+};
+
+/**
+ * Provider key formats: a fixed prefix, then one character class. They are the
+ * only rules that run on a line longer than LINE_CAP (see findPastedSecrets).
+ */
+const PROVIDER_FINDERS: Finder[] = [
   regexFinder('api key', /(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}/g, (g) => hasDigit(g.match ?? '')),
   regexFinder('github token', /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g),
   regexFinder('gitlab token', /(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}/g),
@@ -667,12 +755,21 @@ const FINDERS: Finder[] = [
   regexFinder('slack webhook', /hooks\.slack\.com\/(?:services|workflows|triggers)\/(?<secret>[A-Za-z0-9_/-]{16,})/gd),
   regexFinder('discord webhook', /discord(?:app)?\.com\/api\/webhooks\/(?<secret>\d{5,}\/[A-Za-z0-9_-]{20,})/gd),
   regexFinder('jwt', /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}/g),
+];
+
+const FINDERS: Finder[] = [
+  ...PROVIDER_FINDERS,
+  findPemKeys,
   findSplitKeys,
   // Authorization headers and bare bearer tokens.
   regexFinder(
     'authorization header',
     /(?<![A-Za-z0-9_-])(?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest)\s+(?<secret>[^\s"',;]{8,})/gid,
-    (g) => !isPlaceholder(trimValue(g.secret ?? '')),
+    // `Basic ${btoa(user + ':' + pass)}`: an expression that builds the header, not a token.
+    (g) => {
+      const v = trimValue(g.secret ?? '');
+      return !isPlaceholder(v) && !v.startsWith('${') && !v.includes('(');
+    },
   ),
   regexFinder('bearer token', /(?<![A-Za-z0-9_-])bearer\s+(?<secret>[A-Za-z0-9._~+/=-]{16,})/gid, (g) => looksLikeToken(g.secret ?? '')),
   // user:password@ in a url. Percent-encoded passwords (%40…) are values.
@@ -696,9 +793,48 @@ const FINDERS: Finder[] = [
   findUkrainianLines,
 ];
 
-/** Where the text holds what looks like a secret, in order, without overlaps. */
+/**
+ * Lines longer than this are read by PROVIDER_FINDERS alone. Ordinary task
+ * text (prose, `.env` files, code, tables) has lines well under it; a longer
+ * one is minified code, a data dump or a run of one character.
+ */
+const LINE_CAP = 4096;
+
+/** The rules over `[from, to)` of the text, with offsets in the whole text. */
+function runFinders(finders: Finder[], text: string, from: number, to: number, out: PastedSecret[]): void {
+  if (to <= from) return;
+  const part = from === 0 && to === text.length ? text : text.slice(from, to);
+  for (const find of finders) {
+    for (const f of find(part)) out.push({ kind: f.kind, start: f.start + from, end: f.end + from });
+  }
+}
+
+/**
+ * Where the text holds what looks like a secret, in order, without overlaps.
+ *
+ * The guard against super-linear rules: every rule's work is bounded by the
+ * line it reads. The text is cut into runs of consecutive lines of at most
+ * LINE_CAP characters, and all the rules read each run, so the rules that span
+ * lines (PEM blocks, split keys, a value on the line after its label, tables)
+ * see what they need. A rule that backtracks within a line therefore costs at
+ * most LINE_CAP² per line, whatever the text's length. A longer line is read
+ * only by the provider-key rules, which start at a fixed prefix and take one
+ * character class, and so are linear on any input.
+ */
 export function findPastedSecrets(text: string): PastedSecret[] {
-  const found = FINDERS.flatMap((find) => find(text));
+  const found: PastedSecret[] = [];
+  let runStart = 0;
+  for (let at = 0; at < text.length;) {
+    const nl = text.indexOf('\n', at);
+    const end = nl === -1 ? text.length : nl;
+    if (end - at > LINE_CAP) {
+      runFinders(FINDERS, text, runStart, at, found);
+      runFinders(PROVIDER_FINDERS, text, at, end, found);
+      runStart = end;
+    }
+    at = end + 1;
+  }
+  runFinders(FINDERS, text, runStart, text.length, found);
   found.sort((a, b) => a.start - b.start || b.end - a.end);
   const merged: PastedSecret[] = [];
   for (const f of found) {

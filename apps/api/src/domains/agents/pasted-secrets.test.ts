@@ -451,3 +451,158 @@ describe('pasted secrets: bounded work', () => {
     expect(redactPastedSecrets(`password: ${M}`)).toBe(`password: ${M}`);
   });
 });
+
+describe('pasted secrets: a split-key head does not take the .env lines after it', () => {
+  const kept = [
+    'AWS_ACCESS_KEY_ID=AKIA\nAWS_SECRET_ACCESS_KEY=\nAWS_REGION=eu-central-1',
+    'GITHUB_TOKEN=ghp_your_token_here\nNODE_ENV=development',
+    'NPM_TOKEN=npm_\nREGISTRY=https://registry.npmjs.org',
+  ];
+  for (const text of kept) {
+    it(`keeps ${JSON.stringify(text)}`, () => expect(redactPastedSecrets(text)).toBe(text));
+  }
+  it('a whole key stops at the next NAME= line', () => {
+    expect(redactPastedSecrets(`AWS_ACCESS_KEY_ID=${FAKE.aws}\nAWS_SECRET_ACCESS_KEY=\nAWS_REGION=eu-central-1`))
+      .toBe(`AWS_ACCESS_KEY_ID=${M}\nAWS_SECRET_ACCESS_KEY=\nAWS_REGION=eu-central-1`);
+    expect(redactPastedSecrets(`${FAKE.ghp.slice(0, 12)}\n${FAKE.ghp.slice(12)}\nNODE_ENV=development`))
+      .toBe(`${M}\nNODE_ENV=development`);
+  });
+  it('a continuation may end in base64 padding', () => {
+    expect(redactPastedSecrets(`${FAKE.anthropic.slice(0, 24)}\nQUJDREVGR0hJSktMTU5PUA==\nThanks`)).toBe(`${M}\nThanks`);
+  });
+});
+
+describe('pasted secrets: a PEM BEGIN without a key after it is text', () => {
+  const kept = [
+    'Support keys that start with -----BEGIN OPENSSH PRIVATE KEY-----, add support\nfor ed25519 too.\nAnd the rest of the spec.',
+    'Parse files that start with\n-----BEGIN OPENSSH PRIVATE KEY-----\nand show an error for any other header.',
+  ];
+  for (const text of kept) {
+    it(`keeps ${JSON.stringify(text)}`, () => expect(redactPastedSecrets(text)).toBe(text));
+  }
+  it('a block cut off before its END stops at its last key line', () => {
+    expect(redactPastedSecrets('key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEFAKEFAKE\nFAKEFAKE==\n\nThe rest of the spec stays.'))
+      .toBe(`key:\n${M}\n\nThe rest of the spec stays.`);
+  });
+  it('an encrypted block with its headers goes whole', () => {
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,FAKE\n\nMIIEFAKE\n-----END RSA PRIVATE KEY-----';
+    expect(redactPastedSecrets(`${pem}\nThanks`)).toBe(`${M}\nThanks`);
+  });
+});
+
+describe('pasted secrets: GitHub Actions expressions, subscripts and other code stay', () => {
+  const kept = [
+    'password: ${{ secrets.DB_PASSWORD }}',
+    'env:\n  DB_PASSWORD: ${{ secrets.DB_PASSWORD }}\n  API_TOKEN: ${{ secrets.API_TOKEN }}',
+    'password = request.form["password"]',
+    "password = data['password']",
+    "password = $_POST['password']",
+    'let password = std::env::var("PASSWORD")',
+    "Authorization: Basic ${btoa(user + ':' + pass)}",
+    'password: ${user.password}',
+    'password: PasswordHash',
+    '| Login | Password |\n|---|---|\n| admin | see 1Password |',
+    '| Login | Password |\n|---|---|\n| admin | Bitwarden |',
+  ];
+  for (const text of kept) {
+    it(`keeps ${JSON.stringify(text)}`, () => expect(redactPastedSecrets(text)).toBe(text));
+  }
+  it('the values next to them still go', () => {
+    expect(redactPastedSecrets('| Login | Password |\n|---|---|\n| admin | see 1Password |\n| ftp | Ftp-Pw-9 |'))
+      .toBe(`| Login | Password |\n|---|---|\n| admin | see 1Password |\n| ftp | ${M} |`);
+    expect(redactPastedSecrets('Authorization: Basic ZmFrZTpGQUtFZmFrZQ==')).toBe(`Authorization: Basic ${M}`);
+    expect(redactPastedSecrets('password: Sunshine2024')).toBe(`password: ${M}`);
+  });
+});
+
+describe('pasted secrets: a line longer than the cap', () => {
+  const long = 'lorem ipsum '.repeat(400);
+  it('still loses its provider keys', () => {
+    expect(redactPastedSecrets(`${long}${FAKE.ghp} ${long}`)).toBe(`${long}${M} ${long}`);
+  });
+  it('does not stop the rules on the lines around it', () => {
+    expect(redactPastedSecrets(`password: Fake-Pass-77\n${long}\npassword:\nFake-Pass-78`))
+      .toBe(`password: ${M}\n${long}\npassword:\n${M}`);
+  });
+});
+
+/**
+ * Runs of every character that a quantifier in the module takes, after every
+ * label. A quadratic rule passes the 2–50 KB test above when its constant is
+ * small (`password a___…y` took 250 ms at 20 KB and 16 s at 156 KB), so these
+ * also run at 1 MB against a total budget.
+ */
+describe('pasted secrets: bounded work on runs of quantified characters', () => {
+  const RUN_CHARS = ['_', '|', '-', '.', '@', '/', '"', "'", '`', ' ', '\t', 'a', 'Z', '0', 'я', ':', '=', '*', '(', '<', '['];
+  const LABELS = [
+    'password', 'Password', 'DB_PASSWORD', 'db-pass', 'pw', 'pass', 'passcode', 'pin', 'PIN-code', 'пароль', 'пін-код',
+    'token', 'api key', 'API_KEY', 'secret', 'client secret', 'SECRET_X', 'ключ', 'токен', 'access token',
+    'creds', 'доступи', 'логін-пароль', '--password', '--api-token', 'mysql -u root -p', 'sshpass -p', 'curl -u',
+    'Authorization: Basic', 'Bearer', 'olena@example.com /', 'postgres://u', '?token=', 'sk-ant-', 'ghp_', 'AKIA',
+    '-----BEGIN RSA PRIVATE KEY-----\n', '| Password |\n|---|\n|',
+  ];
+  const shapes: ((label: string, c: string, n: number) => string)[] = [
+    (label, c, n) => `${label} a${c.repeat(n)}y`,
+    (label, c, n) => `${label}${c.repeat(n)}:`,
+    (label, c, n) => `${label}: ${c.repeat(n)}`,
+    (label, c, n) => `${label} ${`a${c}`.repeat(n / 2)}=`,
+    (label, c, n) => `${label}${c}`.repeat(Math.ceil(n / (label.length + 1))),
+  ];
+
+  it('stays linear for every label, character and shape', () => {
+    let total = 0;
+    let slowest = { ms: 0, label: '', c: '', shape: -1, size: 0 };
+    LABELS.forEach((label, l) => {
+      RUN_CHARS.forEach((c, ci) => {
+        shapes.forEach((shape, s) => {
+          // Under the line cap every rule reads the line; over it, the provider-key rules.
+          const size = (l + ci + s) % 2 ? 3_900 : 20_000;
+          const text = shape(label, c, size).slice(0, size + label.length + 2);
+          const t0 = performance.now();
+          redactPastedSecrets(text);
+          const ms = performance.now() - t0;
+          total += ms;
+          if (ms > slowest.ms) slowest = { ms, label, c, shape: s, size };
+        });
+      });
+    });
+    expect(slowest.ms, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(100);
+    expect(total, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(3_000);
+  });
+
+  it('handles 1 MB inputs within a total budget', () => {
+    const MB = 1_000_000;
+    const lines = (make: (i: number) => string): string => {
+      let out = '';
+      for (let i = 0; out.length < MB; i++) out += `${make(i)}\n`;
+      return out;
+    };
+    const cases: [string, string][] = [
+      // Lines just under the cap, so every rule reads each of them.
+      ...RUN_CHARS.map((c): [string, string] => [
+        `lines of ${JSON.stringify(c)} runs after labels`,
+        lines((i) => shapes[i % shapes.length]!(LABELS[i % LABELS.length]!, c, 3_900).slice(0, 4_000)),
+      ]),
+      // One line far over the cap.
+      ...RUN_CHARS.map((c): [string, string] => [`one line of ${JSON.stringify(c)}`, `password a${c.repeat(MB)}y`]),
+      // A header as wide as the cap over a megabyte of short rows.
+      ['wide table, short rows', `${'| Password '.repeat(370)}|\n${'|---'.repeat(370)}|\n${'| x |\n'.repeat(MB / 6)}`],
+      ['table of password columns', `${'|pw'.repeat(1_300)}\n${'|-'.repeat(1_300)}\n${'|\n'.repeat(MB / 2)}`],
+      ['label-heavy prose', lines((i) => `${LABELS[i % LABELS.length]}: value-${i} for the ${'prod '.repeat(i % 7)}db`)],
+      ['PEM BEGIN lines', lines((i) => (i % 2 ? '-----BEGIN RSA PRIVATE KEY-----' : 'MIIEFAKE'))],
+      ['split-key heads', lines((i) => (i % 3 ? 'AKIAFAKEFAKE00000000' : 'ABCDEFGH_ijkl0123'))],
+    ];
+    let total = 0;
+    const timings: Record<string, number> = {};
+    for (const [name, text] of cases) {
+      const t0 = performance.now();
+      redactPastedSecrets(text);
+      const ms = performance.now() - t0;
+      timings[name] = Math.round(ms);
+      total += ms;
+    }
+    const slowest = Object.entries(timings).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    expect(Math.max(...Object.values(timings)), `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(500);
+    expect(total, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(5_000);
+  });
+});
