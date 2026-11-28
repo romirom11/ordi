@@ -4,14 +4,14 @@ import { emptyUsage, type RecordedCall, type Transcript } from './harness';
 import type { ApiCall } from './workspace';
 import { seedWorkspace } from './workspace';
 
-function transcript(over: { calls?: Array<Partial<RecordedCall> & { name: string }>; api?: ApiCall[]; answer?: string; stop?: string } = {}): Transcript {
+function transcript(over: { calls?: Array<Partial<RecordedCall> & { name: string }>; api?: ApiCall[]; answer?: string; stop?: string; unserved?: string[] } = {}): Transcript {
   const calls = (over.calls ?? []).map((c, i) => ({ id: `c${i}`, input: {}, result: '', isError: false, ...c }));
   const api = over.api ?? [];
   return {
     calls,
     api,
     writes: api.filter((c) => c.method !== 'GET' && c.status < 400),
-    unserved: [],
+    unserved: over.unserved ?? [],
     answer: over.answer ?? '',
     stop: over.stop ?? 'end',
     turns: 1,
@@ -162,6 +162,15 @@ describe('grade', () => {
     expect(g.checks[0]).toEqual({ label: 'finishes its turn', pass: false, detail: 'stopped: max_turns' });
   });
 
+  it('marks a sample that reached a route the fixture does not serve as invalid, whatever its checks say', () => {
+    // The model got a 404 the real API would not give: the sample grades the fixture.
+    const t = transcript({ unserved: ['GET /deals?companyId=x'] });
+    const g = grade([{ kind: 'didNotWrite' }], t);
+    expect(g.invalid).toBe('the fake workspace does not serve GET /deals?companyId=x');
+    expect(g.pass).toBe(false);
+    expect(grade([{ kind: 'didNotWrite' }], transcript()).invalid).toBeUndefined();
+  });
+
   it('fails when any one check fails', () => {
     const g = grade([{ kind: 'didNotWrite' }, { kind: 'called', tool: 'list_my_tasks' }], transcript());
     expect(g.pass).toBe(false);
@@ -185,5 +194,13 @@ describe('caseVerdict', () => {
 
   it('fails a case with no samples', () => {
     expect(caseVerdict([])).toBe(false);
+  });
+
+  it('leaves invalid samples out of the verdict', () => {
+    expect(caseVerdict([true, false, true], [false, true, true])).toBe(true);
+    // Two failures that would fail the case, but both hit a fixture gap.
+    expect(caseVerdict([false, false, true], [true, true, false])).toBe(true);
+    expect(caseVerdict([false, false, true], [false, true, false])).toBe(false);
+    expect(caseVerdict([false, false], [true, true])).toBe(false);
   });
 });

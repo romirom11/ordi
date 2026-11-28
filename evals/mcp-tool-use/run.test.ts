@@ -6,9 +6,10 @@
 import { describe, expect, it } from 'vitest';
 import { CASES } from './cases';
 import type { Model, ModelSession, ModelStep, ToolOutcome } from './harness';
-import { compareWithBaseline, parseResults, renderSummary, type RunResults } from './report';
+import { compareWithBaseline, exitCode, parseResults, renderSummary, type RunResults } from './report';
 import { parseOptions, runCases } from './run';
 import { fid } from './workspace';
+import type { EvalCase } from './cases';
 
 const logTime = CASES.find((c) => c.id === 'log-time-yesterday')!;
 const myDay = CASES.find((c) => c.id === 'my-day')!;
@@ -60,18 +61,103 @@ describe('runCases', () => {
 
     const [c] = results.cases;
     expect(c).toMatchObject({ id: 'log-time-yesterday', pass: true, passed: 2 });
-    expect(c!.samples[1]!.checks.find((x) => !x.pass)?.label).toBe('logs 5400 s on CONTENT-1 dated 2026-11-27');
+    expect(c!.samples[1]!.checks.find((x) => !x.pass)?.label).toBe('logs 5400 s on CONTENT-1 on 2026-11-27 in Kyiv');
     expect(c!.samples[0]!.writes).toEqual([{ method: 'POST', path: '/time/entries' }]);
     // Two turns of 1000 in + 100 out per sample, at the Sonnet price.
     expect(c!.usage).toEqual({ inputTokens: 6000, outputTokens: 600, cacheReadTokens: 0, cacheWriteTokens: 0 });
     expect(c!.costUsd).toBeCloseTo((6000 * 2 + 600 * 10) / 1_000_000, 10);
-    expect(results.totals).toMatchObject({ cases: 1, passed: 1, failed: 0 });
+    expect(results.totals).toMatchObject({ cases: 1, passed: 1, failed: 0, invalidSamples: 0 });
+    expect(exitCode(results)).toBe(0);
   });
 
   it('fails a case when half its samples fail, and reports no cost for a model with no known price', async () => {
     const { results } = await runCases({ model: flakyTimeLogger('scripted', (n) => n % 2 === 0), effort: 'high', cases: [logTime], samples: 4, concurrency: 2 });
     expect(results.cases[0]).toMatchObject({ pass: false, passed: 2 });
     expect(results.totals.costUsd).toBeNull();
+    expect(exitCode(results)).toBe(1);
+  });
+
+  it('keeps what a sample did when a later model step fails', async () => {
+    // One paid turn that logs time, then the API gives up on the second.
+    let turn = 0;
+    const flaky: Model = {
+      id: 'claude-sonnet-5-5',
+      start: () => ({
+        step: async () => {
+          turn += 1;
+          if (turn > 1) throw new Error('529 overloaded');
+          return {
+            text: 'Logging it now.',
+            calls: [{ id: 't1', name: 'log_time', input: { taskId: fid(500), durationSeconds: 5400, startedAt: '2026-11-27T10:00:00+02:00' } }],
+            stop: 'tool_use',
+            usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          };
+        },
+      }),
+    };
+    const { results, records } = await runCases({ model: flaky, effort: 'high', cases: [logTime], samples: 1, concurrency: 1 });
+    const s = results.cases[0]!.samples[0]!;
+    expect(s).toMatchObject({ pass: false, stop: 'error', error: '529 overloaded', turns: 1, answer: 'Logging it now.' });
+    expect(s.usage).toEqual({ inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    expect(s.costUsd).toBeCloseTo((1000 * 2 + 100 * 10) / 1_000_000, 10);
+    expect(s.calls.map((c) => c.name)).toEqual(['log_time']);
+    expect(s.writes).toEqual([{ method: 'POST', path: '/time/entries' }]);
+    expect(s.checks).toEqual([{ label: 'runs', pass: false, detail: '529 overloaded' }]);
+    expect(records[0]!.transcript?.calls).toHaveLength(1);
+    expect(results.totals.usage.inputTokens).toBe(1000);
+  });
+
+  it('marks a sample that reached an unserved route invalid, leaves it out of the verdict and exits non-zero', async () => {
+    // A legitimate tool whose route the fixture does not play: the model is not to blame.
+    const dealsCase: EvalCase = { id: 'deals', source: 'test', kind: 'control', prompt: 'List the deals of Lakeside Hotels.', checks: [{ kind: 'didNotWrite' }] };
+    let session = 0;
+    const model: Model = {
+      id: 'scripted',
+      start: () => {
+        const n = session++;
+        let turn = 0;
+        return {
+          step: async () => {
+            turn += 1;
+            const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+            if (turn === 1 && n === 0) return { text: '', calls: [{ id: 'd1', name: 'list_deals', input: {} }], stop: 'tool_use', usage };
+            return { text: 'Done.', calls: [], stop: 'end', usage };
+          },
+        };
+      },
+    };
+    const { results } = await runCases({ model, effort: 'high', cases: [dealsCase], samples: 3, concurrency: 1 });
+    const c = results.cases[0]!;
+    expect(c.samples[0]!.invalid).toMatch(/does not serve GET \/deals/);
+    expect(c).toMatchObject({ pass: true, passed: 2, invalid: 1 });
+    expect(results.totals).toMatchObject({ passed: 1, failed: 0, invalidSamples: 1 });
+    expect(exitCode(results)).toBe(3);
+    const summary = renderSummary(results);
+    expect(summary).toContain('| deals | control | pass (2/2, 1 invalid) | ! ✓ ✓ |');
+    expect(summary).toContain('## Invalid samples');
+    expect(summary).toContain('deals, sample 1: the fake workspace does not serve GET /deals');
+  });
+
+  it('calls a case with no valid sample invalid, not failed', async () => {
+    const dealsCase: EvalCase = { id: 'deals', source: 'test', kind: 'control', prompt: 'List the deals.', checks: [] };
+    const model: Model = {
+      id: 'scripted',
+      start: () => {
+        let turn = 0;
+        return {
+          step: async () => {
+            turn += 1;
+            const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+            return turn === 1 ? { text: '', calls: [{ id: 'd1', name: 'list_deals', input: {} }], stop: 'tool_use', usage } : { text: 'Done.', calls: [], stop: 'end', usage };
+          },
+        };
+      },
+    };
+    const { results } = await runCases({ model, effort: 'high', cases: [dealsCase], samples: 2, concurrency: 1 });
+    expect(results.cases[0]).toMatchObject({ pass: false, passed: 0, invalid: 2 });
+    expect(results.totals).toMatchObject({ cases: 1, passed: 0, failed: 0, invalid: 1, invalidSamples: 2 });
+    expect(renderSummary(results)).toContain('| deals | control | **INVALID** (no valid sample of 2) | ! ! |');
+    expect(exitCode(results)).toBe(3);
   });
 
   it('records a sample whose model throws as a failed sample instead of stopping the run', async () => {
@@ -105,7 +191,7 @@ describe('the report', () => {
     expect(summary).toContain('0 of 1 cases pass');
     expect(summary).toContain('| log-time-yesterday | control | **FAIL** (1/2) | ✓ ✗ | pass (2/2) | **regressed** |');
     expect(summary).toContain('### log-time-yesterday, sample 2');
-    expect(summary).toContain('✗ logs 5400 s on CONTENT-1 dated 2026-11-27');
+    expect(summary).toContain('✗ logs 5400 s on CONTENT-1 on 2026-11-27 in Kyiv');
     expect(summary).toContain('Calls: log_time');
     expect(summary).toContain('- Cost: $0.');
     expect(summary).toContain('The baseline ran on claude-opus-5-5, this run on claude-sonnet-5-5');

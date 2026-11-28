@@ -266,6 +266,9 @@ importers:
         specifier: workspace:*
         version: link:../packages/shared
     devDependencies:
+      '@ordi/db':
+        specifier: workspace:*
+        version: link:../packages/db
       '@types/node':
         specifier: ^22.10.2
         version: 22.20.1

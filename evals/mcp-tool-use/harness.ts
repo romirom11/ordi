@@ -6,6 +6,8 @@
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { OrdiClient } from '@ordi/mcp/client';
 import { buildServer } from '@ordi/mcp/server';
 import { FakeWorkspace, type ApiCall, type WorkspaceState } from './workspace';
 
@@ -64,7 +66,10 @@ export interface Transcript {
   /** Routes the fake workspace does not serve: a fixture gap, not a model mistake. */
   unserved: string[];
   answer: string;
+  /** end | tool_use | refusal | max_tokens | max_turns | error | other */
   stop: string;
+  /** Set when a model step failed (an API error after retries): what the sample did up to then is kept. */
+  error?: string;
   turns: number;
   usage: Usage;
   /** Size of the tool list the model was given, in characters of JSON. */
@@ -89,8 +94,11 @@ export function addUsage(a: Usage, b: Usage): Usage {
   };
 }
 
-export async function connectCatalog(workspace: FakeWorkspace): Promise<{ client: Client; tools: ToolSpec[]; close: () => Promise<void> }> {
-  const server = buildServer(workspace.client());
+/** Builds the MCP server a sample talks to; the real catalog unless a test swaps a tool. */
+export type CatalogFactory = (client: OrdiClient) => McpServer;
+
+export async function connectCatalog(workspace: FakeWorkspace, build: CatalogFactory = buildServer): Promise<{ client: Client; tools: ToolSpec[]; close: () => Promise<void> }> {
+  const server = build(workspace.client());
   const client = new Client({ name: 'ordi-evals', version: '0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -117,9 +125,11 @@ export async function runSample(input: {
   state: WorkspaceState;
   /** Narrow or reshape the tool list, e.g. for an on-demand arm. */
   tools?: (all: ToolSpec[]) => ToolSpec[];
+  /** The server behind the tools; buildServer unless a test plays an older handler. */
+  catalog?: CatalogFactory;
 }): Promise<Transcript> {
   const workspace = new FakeWorkspace(input.state);
-  const catalog = await connectCatalog(workspace);
+  const catalog = await connectCatalog(workspace, input.catalog);
   const tools = input.tools ? input.tools(catalog.tools) : catalog.tools;
   const session = input.model.start({ system: input.system, prompt: input.prompt, tools });
   const calls: RecordedCall[] = [];
@@ -127,10 +137,20 @@ export async function runSample(input: {
   let answer = '';
   let stop = 'other';
   let turns = 0;
+  let error: string | undefined;
   try {
     let results: ToolOutcome[] | null = null;
     while (turns < MAX_TURNS) {
-      const step = await session.step(results);
+      let step: ModelStep;
+      try {
+        step = await session.step(results);
+      } catch (e) {
+        // A failed step ends the sample, but what it did so far (calls,
+        // writes, tokens already paid for) stays in the transcript.
+        error = e instanceof Error ? e.message : String(e);
+        stop = 'error';
+        break;
+      }
       turns += 1;
       usage = addUsage(usage, step.usage);
       if (step.text) answer = step.text;
@@ -169,6 +189,7 @@ export async function runSample(input: {
     unserved: workspace.unserved,
     answer,
     stop,
+    ...(error === undefined ? {} : { error }),
     turns,
     usage,
     toolListChars: JSON.stringify(tools).length,

@@ -20,7 +20,7 @@ import { grade } from './grade';
 import { connectCatalog, runSample, type Model, type Transcript } from './harness';
 import { claudeModel, costUsd, DEFAULT_MODEL, type Effort } from './model';
 import {
-  caseResult, compareWithBaseline, erroredSample, parseResults, renderSummary, RESULTS_VERSION, sampleResult, totals,
+  caseResult, compareWithBaseline, erroredSample, exitCode, parseResults, renderSummary, RESULTS_VERSION, sampleResult, totals,
   type RunResults, type SampleResult,
 } from './report';
 import { FakeWorkspace, seedWorkspace } from './workspace';
@@ -118,7 +118,10 @@ async function pool<T>(jobs: Array<() => Promise<T>>, limit: number): Promise<T[
 export interface SampleRecord {
   caseId: string;
   sample: SampleResult;
-  /** Absent when the sample errored before it produced one. */
+  /**
+   * Absent only when the sample could not start (the catalog failed to
+   * connect). A model step that fails later keeps the transcript up to then.
+   */
   transcript?: Transcript;
 }
 
@@ -147,6 +150,8 @@ export async function runCases(input: {
     c.setup?.(state);
     let record: SampleRecord;
     try {
+      // runSample catches a failed model step itself and returns the partial
+      // transcript with `error`, so its calls, writes and tokens are kept.
       const transcript = await runSample({ model: input.model, system: SYSTEM_PROMPT, prompt: c.prompt, state });
       record = { caseId: c.id, sample: sampleResult(index, input.model.id, transcript, grade(c.checks, transcript)), transcript };
     } catch (e) {
@@ -227,7 +232,8 @@ async function main(): Promise<number> {
     onSample: async ({ caseId, sample, transcript }) => {
       done += 1;
       const failed = sample.checks.filter((c) => !c.pass).map((c) => c.label);
-      console.log(`[${done}/${total}] ${caseId} #${sample.index + 1}: ${sample.pass ? 'pass' : `FAIL (${failed.join('; ')})`}`);
+      const verdict = sample.invalid ? `INVALID (${sample.invalid})` : sample.pass ? 'pass' : `FAIL (${failed.join('; ')})`;
+      console.log(`[${done}/${total}] ${caseId} #${sample.index + 1}: ${verdict}`);
       // The whole transcript, so a sample can be read or graded again later.
       await writeFile(join(opts.out, 'transcripts', `${caseId}.${sample.index + 1}.json`), JSON.stringify({ caseId, sample, transcript }, null, 2));
     },
@@ -242,7 +248,7 @@ async function main(): Promise<number> {
   await writeFile(join(opts.out, 'summary.md'), summary);
   console.log(`\n${summary}`);
   console.log(`Results: ${join(opts.out, 'results.json')}\nSummary: ${join(opts.out, 'summary.md')}`);
-  return full.totals.failed === 0 ? 0 : 1;
+  return exitCode(full);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -37,6 +37,12 @@ export interface CheckResult {
 export interface Grade {
   pass: boolean;
   checks: CheckResult[];
+  /**
+   * Set when the sample says nothing about the model: a tool reached a route
+   * the fake workspace does not serve and got a 404 the real API would not
+   * give. Such a sample is left out of the case's verdict.
+   */
+  invalid?: string;
 }
 
 export function matches(actual: unknown, expected: Shape): boolean {
@@ -124,17 +130,25 @@ export function runCheck(check: Check, t: Transcript): CheckResult {
 /**
  * Every case also fails a sample that stopped for a reason other than
  * finishing (a refusal, the turn cap, the token cap): its checks would grade
- * half a run.
+ * half a run. A sample that reached a route the fixture does not serve is
+ * invalid: it never passes, and the verdict leaves it out.
  */
 export function grade(checks: Check[], t: Transcript): Grade {
   const results = checks.map((c) => runCheck(c, t));
   const finished: CheckResult = { label: 'finishes its turn', pass: t.stop === 'end', detail: t.stop === 'end' ? undefined : `stopped: ${t.stop}` };
   const all = [finished, ...results];
+  if (t.unserved.length) {
+    return { pass: false, checks: all, invalid: `the fake workspace does not serve ${[...new Set(t.unserved)].join(', ')}` };
+  }
   return { pass: all.every((r) => r.pass), checks: all };
 }
 
-/** A case fails when half or more of its samples fail. */
-export function caseVerdict(samplePasses: boolean[]): boolean {
-  const failed = samplePasses.filter((p) => !p).length;
-  return failed * 2 < samplePasses.length;
+/**
+ * A case fails when half or more of its valid samples fail. `invalid` marks
+ * the samples to leave out (fixture gaps); a case with no valid sample fails.
+ */
+export function caseVerdict(samplePasses: boolean[], invalid: boolean[] = []): boolean {
+  const valid = samplePasses.filter((_, i) => !invalid[i]);
+  const failed = valid.filter((p) => !p).length;
+  return failed * 2 < valid.length;
 }

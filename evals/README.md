@@ -12,6 +12,14 @@ land on a fake workspace (`mcp-tool-use/workspace.ts`) of invented data,
 which answers the way the API does and records every write. So a change to a
 tool's description or schema is measured the moment it is made.
 
+"The way the API does" is held to the API itself. Each route the fake serves
+returns the keys of the table it reads (from `packages/db`) or of the handler
+that builds it, uses the API's status codes, filters and refusals, and
+computes figures such as receivables aging from the seeded records with the
+API's own functions. `mcp-tool-use/workspace.test.ts` checks those shapes
+against the schema and the handlers' source, so a renamed field in the API
+fails a test instead of misleading a paid run.
+
 The method comes from T3 Code's evals (pingdotgg/t3code, MIT, `evals/`).
 
 ## Running it
@@ -46,7 +54,14 @@ A run writes to its output directory:
   request, the answer and the final workspace, for reading a sample closely or
   grading it again after a check changes.
 
-The runner exits with 1 when a case fails and 2 when it cannot run.
+The runner exits with:
+
+| Code | When |
+|---|---|
+| 0 | every case passed |
+| 1 | a case failed |
+| 2 | it could not run (no key, a bad option or baseline) |
+| 3 | a sample was invalid (see below): the results are not a full measurement, whatever the verdicts say |
 
 The cost uses the prices in `mcp-tool-use/model.ts`. A model without a price
 there reports its tokens and no cost.
@@ -77,11 +92,20 @@ request and the tool list, and calls tools until it stops (at most 25 turns).
 It passes when every check of its case passes and it finished its turn. A
 refusal, the turn cap or the token cap fails it, because its checks would
 grade half a run. An API error after retries fails it with the error as the
-reason.
+reason; what the sample did before the error (its calls, writes and the
+tokens already paid for) stays in the results and the transcript.
+
+A sample is **invalid** when it says nothing about the model: a tool reached
+an API route the fake workspace does not serve, or the fixture itself threw.
+The model got an answer the real API would not give. An invalid sample never
+passes, counts toward no verdict, is marked `!` in the summary and listed
+under "Invalid samples" with the cause, and makes the run exit with 3.
 
 A **case** runs several samples, because a model does not do the same thing
-every time. It **fails when half or more of its samples fail**: with 3
-samples, one failure passes and two fail; with 4, two failures fail.
+every time. It **fails when half or more of its valid samples fail**: with 3
+samples, one failure passes and two fail; with 4, two failures fail. A case
+with no valid sample is neither passed nor failed: the summary calls it
+invalid.
 
 ## The cases
 
@@ -101,6 +125,13 @@ seeded workspace if it needs them, and checks:
 Arguments and bodies match as a partial shape: the keys you list must match,
 the rest are free. A value can be a literal, a RegExp or a function.
 
+Grade the outcome, not the attempt. A write check that only matches the path
+passes an unrelated comment on the right task; check what was saved
+(`t.finalState`: the stored comment's lines, the question's task, addressee
+and wording) and, for an answer such as "I cannot reach that project", that
+the calls behind it were made. Each case's checks are tested against the
+wrong outcomes they must refuse in `cases.test.ts`.
+
 A **regression** case reproduces something that went wrong. A **control** is
 ordinary work: it catches a change that fixes one case by making the model
 timid or noisy everywhere else.
@@ -119,15 +150,20 @@ timid or noisy everywhere else.
 4. **Give it a reference script** in `mcp-tool-use/cases.test.ts`: the calls
    a good model makes. CI runs it through the real catalog and checks that it
    passes and that the fake workspace serves every route it reaches. For a
-   regression, add the old behaviour too; CI checks that it fails.
-5. **Keep the data invented.** The workspace's people, companies and
+   regression, add the old behaviour too; CI checks that it fails. When the
+   fix was in a tool's handler rather than its text, play the old handler
+   (see `catalogBeforeAc06cba`) instead of guessing at what it produced.
+5. **Add the wrong outcomes** the checks must refuse to "the graders refuse
+   wrong outcomes" in the same file.
+6. **Keep the data invented.** The workspace's people, companies and
    projects are fictional; a case adds to them in its `setup`, with ids from
    `fid(n)`.
 
-If a run lists "Routes the fake workspace does not serve", a tool reached an
-API route the fixture does not play. The model got a 404 the real API would
-not have given. Serve the route in `workspace.ts`; do not count those samples
-against the model.
+If a run lists invalid samples or "Routes the fake workspace does not serve",
+a tool reached an API route the fixture does not play. Serve the route in
+`workspace.ts`, the way its handler in `apps/api` answers, add its shape to
+`workspace.test.ts`, and run the case again: the run did not count those
+samples.
 
 ## What CI runs
 
@@ -136,9 +172,10 @@ pnpm --filter @ordi/evals typecheck
 pnpm --filter @ordi/evals test
 ```
 
-The tests cover the graders, the half-fail verdict, the report and the
-baseline comparison, and every case end to end with a scripted model through
-the real `buildServer` catalog. They make no network call. They also run in
+The tests cover the graders, the half-fail verdict, invalid samples, the
+report and the baseline comparison, the fake workspace's shapes against the
+API, and every case end to end with a scripted model through the real
+`buildServer` catalog. They make no network call. They also run in
 the root `pnpm typecheck` and `pnpm test`.
 
 When a tool's route or arguments change, those tests say which case or fixture
