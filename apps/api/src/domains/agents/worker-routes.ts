@@ -19,6 +19,7 @@ import type { AppEnv } from '../../context';
 import { env } from '../../env';
 import * as service from './run-service';
 import type { RunReport } from './run-backend';
+import { RUNTIME_FAILURES, type RuntimeFailure } from './runtime/types';
 
 function secretMatches(given: string): boolean {
   const a = Buffer.from(given);
@@ -42,6 +43,8 @@ const failInput = z.object({ error: z.string() });
 const reportInput = z.object({
   outcome: z.object({
     status: z.enum(['succeeded', 'failed', 'rate_limited', 'needs_input']),
+    // Optional: a worker image from before ORD-60 does not send it.
+    failure: z.enum(RUNTIME_FAILURES as [RuntimeFailure, ...RuntimeFailure[]]).nullable().optional(),
     sessionId: z.string().nullable(), message: z.string(), error: z.string().nullable(), retryAt: z.number().nullable(),
     report: z.record(z.unknown()).nullable(), usage: z.record(z.unknown()),
   }).passthrough(),

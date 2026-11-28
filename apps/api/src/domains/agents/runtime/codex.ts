@@ -158,7 +158,7 @@ export const CODEX_HELPER_POLICY: readonly string[] = [
 type CodexPolicy = 'run' | 'helper';
 
 /** The options of one `codex exec` (or `exec resume`) call, without its positionals. */
-function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run'): string[] {
+function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', outputSchema?: string | null): string[] {
   return [
     '--json',
     // The worker owns the working directory: an empty scratch dir for a
@@ -167,6 +167,8 @@ function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run'): s
     '--skip-git-repo-check',
     ...(policy === 'run' ? CODEX_POLICY : CODEX_HELPER_POLICY),
     ...(model ? ['--model', model] : []),
+    // The final answer is held to the report schema, as Claude's json_schema outputFormat is.
+    ...(outputSchema ? ['--output-schema', outputSchema] : []),
   ];
 }
 
@@ -175,10 +177,27 @@ function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run'): s
  * subcommand they belong to (`exec resume` takes its own), and `--` keeps a
  * prompt that starts with a dash from being read as one.
  */
-export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null; policy?: CodexPolicy }): string[] {
+export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null; policy?: CodexPolicy; outputSchema?: string | null }): string[] {
   const command = opts.resume ? ['exec', 'resume'] : ['exec'];
   const positionals = opts.resume ? [opts.resume, opts.prompt] : [opts.prompt];
-  return [...command, ...codexExecOptions(opts.model, opts.policy), '--', ...positionals];
+  return [...command, ...codexExecOptions(opts.model, opts.policy, opts.outputSchema), '--', ...positionals];
+}
+
+/**
+ * The report schema in the form OpenAI's structured outputs accept: every
+ * property required, an optional one as nullable (they already are).
+ */
+export const CODEX_REPORT_SCHEMA = {
+  ...AGENT_REPORT_SCHEMA,
+  required: Object.keys(AGENT_REPORT_SCHEMA.properties),
+};
+
+/** Writes the report schema next to the run's config, for --output-schema. */
+async function writeReportSchema(dir: string): Promise<string> {
+  const path = join(dir, 'report-schema.json');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path, JSON.stringify(CODEX_REPORT_SCHEMA), { mode: 0o600 });
+  return path;
 }
 
 /** An empty working directory for one helper call, removed afterwards. */
@@ -211,7 +230,16 @@ function firstLine(text: string): string {
  * Returns null when the CLI takes it all, else the CLI's own complaint.
  */
 export async function codexPreflight(d: Pick<CodexDeps, 'execFile' | 'spawn'>): Promise<string | null> {
-  const options = codexExecOptions('preflight');
+  const home = join(tmpdir(), `codex-preflight-${process.pid}-${Date.now()}`);
+  await mkdir(home, { recursive: true });
+  try {
+    return await preflightIn(d, home, codexExecOptions('preflight', 'run', await writeReportSchema(home)));
+  } finally {
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function preflightIn(d: Pick<CodexDeps, 'execFile' | 'spawn'>, home: string, options: string[]): Promise<string | null> {
   for (const command of [['exec'], ['exec', 'resume']]) {
     try {
       await d.execFile('codex', [...command, ...options, '--help'], { timeout: 10_000 });
@@ -220,8 +248,6 @@ export async function codexPreflight(d: Pick<CodexDeps, 'execFile' | 'spawn'>): 
       return firstLine(err.stderr ?? '') || firstLine(err.message ?? '') || `codex ${command.join(' ')} refused its options`;
     }
   }
-  const home = join(tmpdir(), `codex-preflight-${process.pid}-${Date.now()}`);
-  await mkdir(home, { recursive: true });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20_000);
   try {
@@ -241,7 +267,6 @@ export async function codexPreflight(d: Pick<CodexDeps, 'execFile' | 'spawn'>): 
     return `codex preflight failed: ${(e as Error).message}`;
   } finally {
     clearTimeout(timer);
-    await rm(home, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -293,6 +318,9 @@ async function writeThreadUsage(configDir: string, threadId: string, usage: Thre
   all[threadId] = usage;
   await writeFile(join(configDir, USAGE_FILE), JSON.stringify(all), 'utf8');
 }
+
+/** Codex's words for a thread it cannot resume. */
+const SESSION_LOST = /no rollout found for thread id/i;
 
 function looksRateLimited(text: string): boolean {
   return RATE_LIMIT_PATTERNS.some((re) => re.test(text));
@@ -408,10 +436,13 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       const mcpEnv = await appendMcpServers(input.configDir, input.mcpServers);
       const env = { ...withExtraEnv(d.buildEnv(input.credential, input.configDir), input.extraEnv), ...mcpEnv };
 
-      // Structured output: the last agent message is the report, asked for in the prompt.
-      const structuredHint = `\n\nAt the end of your work, output a single JSON object on its own line matching this schema: ${JSON.stringify(AGENT_REPORT_SCHEMA)}. The "summary" is 2-5 sentences on what changed and why. "verification" is what you ran to verify, or null. "risks" is what could break, or null. If you need more information, use status "needs_input" and fill "question".`;
+      // Structured output: --output-schema holds the final answer to the
+      // report schema (fresh and resumed alike); the prompt says what the
+      // fields are for.
+      const structuredHint = '\n\nYour final answer is the report: "summary" is 2-5 sentences on what changed and why; "verification" is what you ran to verify, or null; "risks" is what could break, or null. If you need more information, use status "needs_input" and fill "question".';
       const fullPrompt = input.prompt + (input.systemAppend ? `\n\n${input.systemAppend}` : '') + structuredHint;
-      const args = codexExecArgs({ prompt: fullPrompt, model: input.model, resume: input.resume });
+      const outputSchema = await writeReportSchema(input.configDir);
+      const args = codexExecArgs({ prompt: fullPrompt, model: input.model, resume: input.resume, outputSchema });
 
       const controller = abortFrom(input.signal);
       // The live log in the order Codex printed it: each write waits for the one before.
@@ -452,7 +483,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         logger.warn({ err: e }, 'codex runtime raised');
         fillUsage();
         const limited = looksRateLimited(msg);
-        return { status: limited ? 'rate_limited' : 'failed', sessionId: thread(), report: null, message: run.lastAgentMessage, error: msg, usage, retryAt: null };
+        return { status: limited ? 'rate_limited' : 'failed', failure: limited ? 'rate_limit' : null, sessionId: thread(), report: null, message: run.lastAgentMessage, error: msg, usage, retryAt: null };
       }
       // Whether the run was stopped is decided by the time Codex exited, not
       // by what happens while the log drains.
@@ -473,8 +504,9 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         // Codex's own words (turn.failed, error, then stderr). stdout is the
         // agent's commands and their output, so it decides nothing.
         const why = [run.failure, execResult.stderr.trim()].filter(Boolean).join('\n') || `codex exited with ${execResult.exitCode}`;
-        const status = looksRateLimited(why) ? 'rate_limited' : 'failed';
-        return { status, sessionId, report: null, message: run.lastAgentMessage || why.slice(0, 4000), error: why.slice(0, 1200), usage, retryAt: null };
+        const limited = looksRateLimited(why);
+        const failure = limited ? 'rate_limit' : SESSION_LOST.test(why) ? 'session_lost' : null;
+        return { status: limited ? 'rate_limited' : 'failed', failure, sessionId, report: null, message: run.lastAgentMessage || why.slice(0, 4000), error: why.slice(0, 1200), usage, retryAt: null };
       }
 
       const reply = run.lastAgentMessage || execResult.stdout.slice(-4000);

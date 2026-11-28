@@ -360,9 +360,12 @@ async function finalize(runId: string, report: RunReport): Promise<void> {
 
   if (outcome.status === 'failed') {
     const error = outcome.error ?? 'unknown error';
-    const limitHint = /max_turns|maximum number of turns/i.test(error)
+    // The provider's reason; the wording only for a worker from before ORD-60, which sends none.
+    const failure = outcome.failure !== undefined ? outcome.failure
+      : /max_turns|maximum number of turns/i.test(error) ? 'max_turns' : /max_budget/i.test(error) ? 'max_budget' : null;
+    const limitHint = failure === 'max_turns'
       ? `The agent used all ${profile.maxTurns} steps ("Max turns" in its profile) before it could report; raise the limit or split the task.`
-      : /max_budget/i.test(error) ? 'The run hit "Max budget" in the agent profile.' : null;
+      : failure === 'max_budget' ? 'The run hit "Max budget" in the agent profile.' : null;
     await postComment(actor, task.id, `I could not finish this run: ${error.slice(0, 500)}. ${nextSteps(pushedBranch, limitHint)}`, requester).catch(() => {});
     await finishRun(runId, { status: 'failed', error, sessionId: outcome.sessionId, branch: pushedBranch, usage });
     return;
