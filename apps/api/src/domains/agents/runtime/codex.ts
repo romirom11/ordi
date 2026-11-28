@@ -251,7 +251,13 @@ const preflightByVersion = new Map<string, Promise<string | null>>();
 // ---------------------------------------------------------------------------
 // Streaming helpers
 // ---------------------------------------------------------------------------
-const RATE_LIMIT_PATTERNS = [/rate limit/i, /usage limit/i, /out of usage/i, /too many requests/i, /429/];
+/**
+ * How Codex words a rate or usage limit. Matched against Codex's own errors
+ * only (turn.failed, error, stderr), never against stdout: that carries the
+ * agent's commands and their output, where a test may print "429" or
+ * "rate limit" (ORD-54).
+ */
+const RATE_LIMIT_PATTERNS = [/rate.?limit/i, /usage limit/i, /out of usage/i, /too many requests/i, /\b429\b/];
 
 /** How long a finished run waits for its live log to be written. */
 const LOG_DRAIN_MS = 10_000;
@@ -458,22 +464,17 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       fillUsage();
       await saveUsage();
 
-      const combined = execResult.stdout + '\n' + execResult.stderr;
-
       // Handle abort
       if (aborted) {
         return { status: 'failed', sessionId, report: null, message: run.lastAgentMessage, error: 'aborted', usage, retryAt: null };
       }
 
-      // Rate limit detection
-      if (execResult.exitCode !== 0 && looksRateLimited(combined)) {
-        return { status: 'rate_limited', sessionId, report: null, message: combined.slice(0, 4000), error: combined.slice(0, 800), usage, retryAt: null };
-      }
       if (execResult.exitCode !== 0) {
-        // Codex's own words first (turn.failed, error, then stderr): stdout
-        // is mostly the agent's commands and their output.
-        const why = [run.failure, execResult.stderr.trim()].filter(Boolean).join('\n') || combined;
-        return { status: 'failed', sessionId, report: null, message: run.lastAgentMessage || why.slice(0, 4000), error: why.slice(0, 1200), usage, retryAt: null };
+        // Codex's own words (turn.failed, error, then stderr). stdout is the
+        // agent's commands and their output, so it decides nothing.
+        const why = [run.failure, execResult.stderr.trim()].filter(Boolean).join('\n') || `codex exited with ${execResult.exitCode}`;
+        const status = looksRateLimited(why) ? 'rate_limited' : 'failed';
+        return { status, sessionId, report: null, message: run.lastAgentMessage || why.slice(0, 4000), error: why.slice(0, 1200), usage, retryAt: null };
       }
 
       const reply = run.lastAgentMessage || execResult.stdout.slice(-4000);
