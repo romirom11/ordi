@@ -223,9 +223,15 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   }
 }
 
-/** The runtime could not find the transcript it was asked to resume. */
+/**
+ * The runtime could not find the transcript it was asked to resume, in its
+ * own words: Claude's "No conversation found with session ID: …", Codex's
+ * "thread/resume failed: no rollout found for thread id …".
+ */
+const SESSION_LOST = [/no conversation found/i, /no rollout found for thread id/i];
+
 export function sessionLost(outcome: RuntimeOutcome): boolean {
-  return outcome.status === 'failed' && /no conversation found/i.test(outcome.error ?? '');
+  return outcome.status === 'failed' && SESSION_LOST.some((re) => re.test(outcome.error ?? ''));
 }
 
 /** The SDK reports reset times in epoch seconds; the log wants an instant it can format. */
