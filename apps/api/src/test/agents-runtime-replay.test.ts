@@ -119,31 +119,33 @@ describe('codex-cli 0.172.0, replayed', () => {
     expect(outcome.status).toBe('succeeded');
   });
 
-  // ORD-53: the adapter looks for session_id and assistant/message events;
-  // codex exec emits thread.started {thread_id}, item.* and turn.completed.
-  it.fails('captures the thread id, so a follow-up can resume (ORD-53)', async () => {
+  it('captures the thread id, so a follow-up can resume', async () => {
     const { outcome } = await runCodex('codex-0.172.0-fresh', 0);
     expect(outcome.sessionId).toBe('01a223f4-3488-7e23-b710-266a7c6f276a');
   });
 
-  it.fails('reads the report from the last agent message (ORD-53)', async () => {
+  it('reads the report from the last agent message', async () => {
     const { outcome } = await runCodex('codex-0.172.0-fresh', 0);
     expect(outcome.report).toMatchObject({ status: 'done', summary: expect.stringContaining('NOTE.txt') });
   });
 
-  it.fails('counts the tokens turn.completed reports (ORD-53)', async () => {
+  it('counts the tokens turn.completed reports, cached input apart as for Claude', async () => {
     const { outcome } = await runCodex('codex-0.172.0-fresh', 0);
-    expect(outcome.usage.inputTokens).toBe(51024);
+    expect(outcome.usage.inputTokens).toBe(51024 - 33536);
+    expect(outcome.usage.cacheReadInputTokens).toBe(33536);
     expect(outcome.usage.outputTokens).toBe(129);
   });
 
-  it.fails('streams agent messages and commands to the live log (ORD-53)', async () => {
-    const { events } = await runCodex('codex-0.172.0-fresh', 0);
-    expect(events.some((e) => e.type === 'assistant' && e.text.includes('README.md'))).toBe(true);
-    expect(events.some((e) => e.type === 'tool_result' && e.text.includes('hello'))).toBe(true);
+  it('streams the session, agent messages and commands to the live log, in order', async () => {
+    const { events } = await runCodex('codex-0.172.0-fresh', 0, { model: 'gpt-5' });
+    expect(events[0]).toEqual({ type: 'init', sessionId: '01a223f4-3488-7e23-b710-266a7c6f276a', model: 'gpt-5', mcpServers: [] });
+    expect(events.map((e) => e.type)).toEqual(['init', 'assistant', 'tool_use', 'tool_result', 'tool_use', 'tool_result', 'assistant']);
+    expect(events[1]).toMatchObject({ type: 'assistant', text: expect.stringContaining('README.md') });
+    expect(events[2]).toEqual({ type: 'tool_use', toolUseId: 'item_1', name: 'shell', input: { command: "/bin/zsh -lc 'cat README.md'" } });
+    expect(events[3]).toEqual({ type: 'tool_result', toolUseId: 'item_1', text: 'hello\n', isError: false });
   });
 
-  it.fails('a resumed run keeps its thread (ORD-53)', async () => {
+  it('a resumed run keeps its thread', async () => {
     const { outcome } = await runCodex('codex-0.172.0-resume', 0, { resume: '01a223f4-3488-7e23-b710-266a7c6f276a' });
     expect(outcome.sessionId).toBe('01a223f4-3488-7e23-b710-266a7c6f276a');
     expect(outcome.report?.summary).toContain('ok again');
