@@ -173,28 +173,38 @@ describe('who may use the assistant', () => {
 describe('a turn', () => {
   beforeAll(async () => { await setSettings({ enabled: true }); });
 
-  it('AE1: does a bulk chore as the person, via ordi assistant, and notifies them of none of it', async () => {
+  it('AE1: moves the overdue tasks to the next cycle as the person, via ordi assistant, and notifies them of none of it', async () => {
     await clearQueue();
     const owner = as('owner');
-    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const yesterday = day(-1);
     const statuses = (await json(owner.get(`/projects/${ws.projectId}/task-statuses`))).data as { id: string; category: string; name: string }[];
     const inProgress = statuses.find((s) => s.category === 'in_progress')!;
+    const current = await json(owner.post('/cycles', { projectId: ws.projectId, name: 'This week', startDate: day(-6), endDate: day(1) }));
+    const next = await json(owner.post('/cycles', { projectId: ws.projectId, name: 'Next week', startDate: day(2), endDate: day(9) }));
     const overdue: string[] = [];
     for (const title of ['Draft the brief', 'Pick photos', 'Write captions', 'Book the studio']) {
-      overdue.push((await json(owner.post('/tasks', { projectId: ws.projectId, title, statusId: ws.todoStatusId, dueDate: yesterday, assigneeIds: [ws.users.member!.userId, ws.users.owner!.userId] }))).id);
+      overdue.push((await json(owner.post('/tasks', {
+        projectId: ws.projectId, title, statusId: ws.todoStatusId, dueDate: yesterday, cycleId: current.id,
+        assigneeIds: [ws.users.member!.userId, ws.users.owner!.userId],
+      }))).id);
     }
     await drainOutbox();
     const { db } = getDb();
     const notificationsBefore = (await db.select().from(schema.notifications).where(eq(schema.notifications.userId, ws.users.member!.userId))).length;
 
+    // Moving a task is update_task without its text or title: it runs at
+    // once under the assistant's policy, and is no proposal (ORD-47).
+    const answers: any[] = [];
     const seen = playing(async (_input, mcp) => {
+      for (const taskId of overdue) answers.push(await mcp.callTool({ name: 'update_task', arguments: { taskId, cycle: 'Next week' } }));
       for (const taskId of overdue) await mcp.callTool({ name: 'update_task_status', arguments: { taskId, statusId: inProgress.id } });
       await mcp.callTool({ name: 'comment_on_task', arguments: { taskId: overdue[0]!, text: 'Moved with the other overdue ones.' } });
-      return 'Moved the four overdue tasks: Draft the brief, Pick photos, Write captions, Book the studio.';
+      return 'Moved the four overdue tasks to Next week: Draft the brief, Pick photos, Write captions, Book the studio.';
     }, { title: 'Overdue tasks moved' });
 
     const created = await as('member').post('/assistant/conversations', {
-      text: 'Move the overdue tasks to In progress', page: { entityType: 'project', entityId: ws.projectId, label: 'Project AST' },
+      text: 'Move the overdue tasks to the next cycle and mark them in progress', page: { entityType: 'project', entityId: ws.projectId, label: 'Project AST' },
     });
     expect(created.status).toBe(201);
     const body = await json(created);
@@ -221,12 +231,17 @@ describe('a turn', () => {
     expect(input.systemAppend).toContain('You are the ordi assistant');
     expect(input.systemAppend).toContain('"proposed": true');
     expect(input.prompt).toMatch(/^<ordi_context>\nPerson: Member · language English · timezone UTC\nToday: \w+day, \d{4}-\d{2}-\d{2}\nPage: project "Project AST" \(id /);
-    expect(input.prompt.endsWith('Move the overdue tasks to In progress')).toBe(true);
+    expect(input.prompt.endsWith('Move the overdue tasks to the next cycle and mark them in progress')).toBe(true);
     expect(input.maxTurns).toBe(40);
 
-    // The work, as the person via ordi assistant.
-    const moved = await db.select({ statusId: schema.tasks.statusId }).from(schema.tasks).where(inArray(schema.tasks.id, overdue));
-    expect(moved.every((t) => t.statusId === inProgress.id)).toBe(true);
+    // The work, as the person via ordi assistant, and nothing waiting for approval.
+    for (const res of answers) {
+      expect(res.isError, textOf(res)).toBeFalsy();
+      expect(JSON.parse(textOf(res)).proposed).toBeUndefined();
+    }
+    expect(await db.select().from(schema.agentProposals).where(eq(schema.agentProposals.conversationId, body.conversation.id))).toEqual([]);
+    const moved = await db.select({ statusId: schema.tasks.statusId, cycleId: schema.tasks.cycleId }).from(schema.tasks).where(inArray(schema.tasks.id, overdue));
+    expect(moved.every((t) => t.statusId === inProgress.id && t.cycleId === next.id)).toBe(true);
     const trail = await db.select().from(schema.activityLog)
       .where(and(eq(schema.activityLog.entityType, 'task'), inArray(schema.activityLog.entityId, overdue), eq(schema.activityLog.action, 'updated')));
     expect(new Set(trail.map((a) => a.entityId)).size).toBe(4);
