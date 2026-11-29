@@ -224,7 +224,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
 }
 
 /** The runtime could not find the transcript it was asked to resume. */
-function sessionLost(outcome: RuntimeOutcome): boolean {
+export function sessionLost(outcome: RuntimeOutcome): boolean {
   return outcome.status === 'failed' && /no conversation found/i.test(outcome.error ?? '');
 }
 
