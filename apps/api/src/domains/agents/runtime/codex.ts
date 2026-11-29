@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { spawn } from 'node:child_process';
 import { logger } from '../../../lib/logger';
+import { newRunMarker, trackGroup, withRunMarker } from './process-group';
 import { createCodexEventReader, jsonFromAnswer, readCodexEvents } from './codex-events';
 import {
   AGENT_REPORT_SCHEMA, parseReport, withExtraEnv,
@@ -139,6 +140,8 @@ export const CODEX_POLICY: readonly string[] = [
   // an agent may use (SECRET_<NAME>) reach them – minus the platform's own
   // credentials: the provider key and the MCP bearers. Codex itself still
   // reads them; the shell it runs for the model does not.
+  // ORDI_RUN_MARKER is not excluded: the commands must carry it, or a
+  // command that leaves Codex's process group would outlive the run (ORD-62).
   '-c', `shell_environment_policy.exclude=${JSON.stringify(CODEX_SHELL_EXCLUDE)}`,
 ];
 
@@ -477,7 +480,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       };
       let execResult: { stdout: string; stderr: string; exitCode: number | null };
       try {
-        execResult = await runCodexExec(d, { args, env, cwd: input.cwd, signal: controller.signal, reader });
+        execResult = await runCodexExec(d, { args, env, cwd: input.cwd, checkout: input.cwd, signal: controller.signal, reader });
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
         logger.warn({ err: e }, 'codex runtime raised');
@@ -584,51 +587,107 @@ interface ExecOpts {
   args: string[];
   env: Record<string, string>;
   cwd: string;
+  /** The run's checkout, when `cwd` is one: a daemon that erased its environment but works there is the run's too. */
+  checkout?: string;
   signal?: AbortSignal;
   /** Reads stdout as it arrives: the run's state and its live log. */
   reader?: ReturnType<typeof createCodexEventReader>;
 }
 
+/**
+ * How long a finished run waits for its output pipes to close once its group
+ * is gone. A process that left the group (setsid) may hold them open forever.
+ */
+const PIPE_CLOSE_MS = 2_000;
+
+/**
+ * Run `codex` in a process group of its own and end the whole group with it
+ * (ORD-62): on exit, because the agent's background commands outlive Codex,
+ * and on abort, SIGTERM at once and SIGKILL after a grace. Resolves only once
+ * the group is gone, so the checkout is preserved with nothing writing to it.
+ */
 async function runCodexExec(
   deps: CodexDeps,
   opts: ExecOpts,
 ): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
   return new Promise((resolve, reject) => {
+    // Every process this call starts inherits the marker, also those that
+    // leave the group; ending the call sweeps them by it (ORD-62).
+    const marker = newRunMarker();
     const child = deps.spawn('codex', opts.args, {
       // The built environment only, as for Claude Code: spread over process.env,
       // a worker inside the API handed the agent DATABASE_URL, ENCRYPTION_KEY
       // and AUTH_SECRET – everything needed to read every stored secret.
-      env: opts.env,
+      env: withRunMarker(opts.env, marker),
       cwd: opts.cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
+      // Leader of a new process group, so `-pid` reaches everything it starts.
+      detached: true,
     });
+    const group = trackGroup(child, { marker, checkout: opts.checkout });
 
     let stdout = '';
     let stderr = '';
     let settled = false;
+    /** Undefined until Codex exits. */
+    let exitCode: number | null | undefined;
+    let markClosed: () => void = () => {};
+    const closed = new Promise<void>((r) => { markClosed = r; });
 
-    const kill = () => {
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } }, 5_000);
-    };
+    const kill = () => { void group.terminate().catch(() => {}); };
     if (opts.signal) {
       if (opts.signal.aborted) kill();
       else opts.signal.addEventListener('abort', kill, { once: true });
     }
 
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      opts.signal?.removeEventListener('abort', kill);
+      opts.reader?.end();
+      // Nothing more is read: let go of the pipes and the child, so nothing
+      // left of it keeps the worker waiting.
+      child.stdout?.destroy?.();
+      child.stderr?.destroy?.();
+      child.unref?.();
+      resolve({ stdout, stderr, exitCode: exitCode ?? null });
+    };
+
     child.stdout?.on('data', (chunk: Buffer) => {
+      if (settled) return;
       const text = chunk.toString('utf8');
       stdout += text;
       opts.reader?.push(text);
     });
-    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+    child.stderr?.on('data', (chunk: Buffer) => { if (!settled) stderr += chunk.toString('utf8'); });
 
     child.on('error', (err) => {
-      if (!settled) { settled = true; reject(err); }
+      if (settled) return;
+      settled = true;
+      opts.signal?.removeEventListener('abort', kill);
+      // As on exit: the caller preserves the checkout next, so nothing of
+      // this call may still be running (or still being swept) by then.
+      void group.terminate().then(() => reject(err), () => reject(err));
     });
-    child.on('close', (code) => {
-      opts.reader?.end();
-      if (!settled) { settled = true; resolve({ stdout, stderr, exitCode: code }); }
+    // Codex is done, its background children may not be: they hold the
+    // pipes, so 'close' would wait for them. End the group, then read what
+    // is left in the pipes.
+    child.once('exit', (code) => {
+      exitCode = code;
+      // A cleanup that fails must not leave the run waiting: settle either way.
+      void group.terminate()
+        .catch(() => {})
+        .then(() => {
+          let timer: NodeJS.Timeout | undefined;
+          return Promise.race([closed, new Promise<void>((r) => { timer = setTimeout(r, PIPE_CLOSE_MS); })])
+            .finally(() => clearTimeout(timer));
+        })
+        .then(settle, settle);
+    });
+    child.once('close', (code) => {
+      if (exitCode === undefined) exitCode = code;
+      markClosed();
+      void group.terminate().then(settle, settle);
     });
   });
 }

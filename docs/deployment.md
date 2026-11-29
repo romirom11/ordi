@@ -381,6 +381,27 @@ delete it, so that it does not pick up runs alongside the worker. The
 it up with `--scale agent-worker=0`. The worker inside `api` calls the same
 functions directly.
 
+**An init in the container.** When a run ends, the worker ends every process
+it started, background commands included. Both compose files start `api` and
+`agent-worker` with `init: true`, so an init process reaps them; without one
+they pile up in the process table as zombies, one set per run.
+If you start the image some other way, give it an init too (`docker run
+--init`, or the platform's equivalent).
+A daemon that rewrites its environment and calls setsid (nginx,
+`redis-server --daemonize yes`, PostgreSQL, php-fpm) is still ended when its
+working directory is inside the run's checkout, but one that changes to `/`
+outlives the run; closing that gap needs a cgroup per run, a separate
+security task. That match never reaches a process that started before the
+run (the agent harness), the worker's own git commands (git's automatic gc
+and maintenance run in the foreground, so they stay with the worker), a
+process with a terminal (a `docker exec` shell, an editor), a checkout that
+another run of the same task still holds, or a checkout outside
+`AGENT_WORK_DIR`. One case still matches: a non-interactive `docker exec`
+(no `-t`, for example `docker exec agent-worker sh -c 'cd … && pnpm test'`)
+started while a run is live, with its working directory in that run's
+checkout, is ended with the run. Run such commands with `-t`, outside the
+checkout, or when no run is working on the task.
+
 ## 3c. Encryption key
 
 `ENCRYPTION_KEY` encrypts every credential ordi stores: git, Slack and SMTP

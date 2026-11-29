@@ -21,6 +21,8 @@ import { createCodexAdapter } from '../domains/agents/runtime/codex';
 import type { RuntimeEvent, RuntimeOutcome, RuntimeRunInput } from '../domains/agents/runtime/types';
 import { sessionLost } from '../workers/agent-runs';
 
+/** The run's checkout: a scratch directory of its own, never /tmp itself, which a real child's directory sweep would reach (ORD-62). */
+const CHECKOUT = mkdtempSync(join(tmpdir(), 'ordi-replay-'));
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'runtimes');
 const read = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8');
 const lines = (name: string): Record<string, unknown>[] =>
@@ -29,7 +31,7 @@ const lines = (name: string): Record<string, unknown>[] =>
 function runInput(overrides: Partial<RuntimeRunInput> = {}): RuntimeRunInput & { events: RuntimeEvent[] } {
   const events: RuntimeEvent[] = [];
   return {
-    prompt: 'Fix it', systemAppend: 'rules', cwd: '/tmp', configDir: '/tmp/replay-home',
+    prompt: 'Fix it', systemAppend: 'rules', cwd: CHECKOUT, configDir: '/tmp/replay-home',
     credential: { kind: 'subscription', secret: 'secret' },
     mcpServers: {}, maxTurns: 20, maxBudgetUsd: null, resume: null, allowedTools: [], disallowedTools: [],
     signal: new AbortController().signal,

@@ -16,8 +16,9 @@ import type { ClaimedRun, PublishOutcome, RunBackend } from '../domains/agents/r
 import { runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type RuntimeMcpServer, type RuntimeOutcome } from '../domains/agents/runtime';
 import { allowedToolsFor, DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
 import { redactPastedSecrets } from '../domains/agents/pasted-secrets';
+import { holdCheckout } from '../domains/agents/runtime/process-group';
 import {
-  cleanupWorkspace, explainPushError, harnessDir, prepareWorkspace, pruneTaskDirs, publishWorkspace, readPullRequestTemplate,
+  checkoutDir, cleanupWorkspace, explainPushError, harnessDir, prepareWorkspace, pruneTaskDirs, publishWorkspace, readPullRequestTemplate,
   SESSION_RETENTION_DAYS, type Workspace,
 } from '../domains/agents/workspace';
 
@@ -44,6 +45,10 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   // dead worker to the stale-run sweep.
   const liveness = setInterval(() => { void backend.touch(runId).catch(() => {}); }, 30_000);
   const log = (message: string) => backend.event(runId, 'log', { message });
+  // The checkout is per task, and two agents may run on one task: while this
+  // run holds it (prepare, harness, publish, cleanup), the end of the other
+  // run does not end processes by their directory in it (ORD-62).
+  const releaseCheckout = holdCheckout(checkoutDir(claimed.taskId));
   try {
     const bundle = await backend.prepare(runId);
     const { profile, agent, task, project, credentials } = bundle;
@@ -226,6 +231,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     clearInterval(liveness);
     inFlight.delete(runId);
     await cleanupWorkspace(claimed.taskId, { keepCheckout }).catch(() => {});
+    releaseCheckout();
   }
 }
 

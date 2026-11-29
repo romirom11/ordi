@@ -6,9 +6,15 @@
  * abort ends the run as failed.
  */
 import { describe, it, expect } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { buildRuntimeEnv, createClaudeCodeAdapter, type QueryFn, extractSlug } from '../domains/agents/runtime/claude-code';
 import type { RuntimeEvent, RuntimeRunInput } from '../domains/agents/runtime/types';
+
+/** The run's checkout: a scratch directory of its own, never /tmp itself, which a real child's directory sweep would reach (ORD-62). */
+const CHECKOUT = mkdtempSync(join(tmpdir(), 'ordi-runtime-'));
 
 function msg<T extends Partial<SDKMessage>>(m: T): SDKMessage {
   return { uuid: '00000000-0000-0000-0000-000000000000', session_id: 'sess-1', ...m } as unknown as SDKMessage;
@@ -33,7 +39,7 @@ function scripted(messages: SDKMessage[], seen?: { options?: Options; prompt?: s
 function input(overrides: Partial<RuntimeRunInput> = {}): RuntimeRunInput & { events: RuntimeEvent[] } {
   const events: RuntimeEvent[] = [];
   return {
-    prompt: 'Fix it', systemAppend: 'rules', cwd: '/tmp', configDir: '/tmp/cfg',
+    prompt: 'Fix it', systemAppend: 'rules', cwd: CHECKOUT, configDir: '/tmp/cfg',
     credential: { kind: 'subscription', secret: 'sk-ant-oat01-secret' },
     mcpServers: { ordi: { type: 'http', url: 'http://localhost:3000/api/v1/mcp', headers: { Authorization: 'Bearer t' } } },
     maxTurns: 20, maxBudgetUsd: null, resume: null, allowedTools: ['Read'], disallowedTools: [],
@@ -80,7 +86,7 @@ describe('claude adapter', () => {
     expect(inp.events.map((e) => e.type)).toEqual(['init', 'assistant', 'tool_result']);
     expect(seen.prompt).toBe('Fix it');
     expect(seen.options).toMatchObject({
-      permissionMode: 'dontAsk', strictMcpConfig: true, maxTurns: 20, maxBudgetUsd: 3, resume: 'prev-session', cwd: '/tmp',
+      permissionMode: 'dontAsk', strictMcpConfig: true, maxTurns: 20, maxBudgetUsd: 3, resume: 'prev-session', cwd: CHECKOUT,
       settingSources: ['project'], allowedTools: ['Read'],
     });
     expect((seen.options!.systemPrompt as { append: string }).append).toBe('rules');
