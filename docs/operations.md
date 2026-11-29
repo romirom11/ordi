@@ -117,19 +117,26 @@ below about runs, sessions and the volume applies to whichever container runs
 the worker.
 
 **Disk.** Every run gets a fresh clone under
-`/data/agent-work/tasks/<taskId>/checkout`, deleted when the run finishes,
-fails or is cancelled. Next to it, `tasks/<taskId>/harness` is the runtime's
-own home (`HOME` / `CLAUDE_CONFIG_DIR` of the Claude Code process) with the
-session transcripts; it stays, because a follow-up comment or a Retry resumes
-that session, and the worker deletes task directories untouched for 30 days.
+`/data/agent-work/tasks/<taskId>/agents/<agentUserId>/checkout`, deleted when
+the run finishes, fails or is cancelled. Next to it,
+`tasks/<taskId>/agents/<agentUserId>/harness` is the runtime's own home
+(`HOME` / `CLAUDE_CONFIG_DIR` of the Claude Code process) with the session
+transcripts; it stays, because a follow-up comment or a Retry resumes that
+session. Both are per agent: two agents on one task never share a checkout
+or a session. The worker deletes a task's directories untouched for 30 days,
+and inside a task still in use, an agent's directories once its last run there
+is 30 days old. Directories from before this layout (`tasks/<taskId>/checkout`
+and `tasks/<taskId>/harness`) are no longer used and go the same way; a
+checkout kept there after a refused push is taken over by the next run that
+continues its branch.
 Size the volume for the *peak*: `AGENT_WORKER_CONCURRENCY` × repository size
 (× replicas, if more than one container claims runs), plus headroom for build
 output the agent produces inside the checkout; transcripts are megabytes per
-task. A container that died mid-run leaves a checkout behind; the next run of
-the task recreates it, and it is safe to delete any `checkout` directory whose
-task has no `running` run. Deleting a `harness` directory is safe too: the next
-run logs "Session … is not on this worker" and starts a fresh session on the
-task's branch instead of failing. Workers on different hosts must share the
+task. A container that died mid-run leaves a checkout behind; the agent's next
+run of the task recreates it, and it is safe to delete any `checkout`
+directory whose agent has no `running` run on the task. Deleting a `harness`
+directory is safe too: the next run logs "Session … is not on this worker"
+and starts a fresh session on the task's branch instead of failing. Workers on different hosts must share the
 volume for the same reason.
 
 **What gets committed.** When a run ends (done, or stopped early), the worker
@@ -145,14 +152,18 @@ push".
 **Refused pushes.** A push refused by the provider (403: a GitHub App
 installation whose owner has not accepted the write permissions yet, or a
 token without repo write) fails the run with the cause in the error and the
-task comment, and the checkout is kept under `tasks/<taskId>/checkout`. The
-next run of the task continues in that checkout when it holds commits no
-remote has, so nothing is redone after the access is fixed. Git errors are
+task comment, and the checkout is kept under
+`tasks/<taskId>/agents/<agentUserId>/checkout`. The agent's next run of the
+task continues in that checkout when it holds commits no remote has, so
+nothing is redone after the access is fixed. Git errors are
 redacted before they are stored: the `http.extraheader` value never reaches
 the log.
 
 **Runs and tasks.** One active run per task *and agent*: two agents assigned
-to one task each get their own run. A task in a done or cancelled status gets
+to one task each get their own run, checkout and session. The agent that
+comes second to a task (another agent already has runs there) names a new
+branch with its own handle at the end (`feature/ord-12-fix-login-ada-k3x9p2`),
+so the two agents never push to one branch or one pull request. A task in a done or cancelled status gets
 no run, whoever assigns or comments; a task closed while the agent works is
 left closed (the run still comments and pushes). A comment written while the
 run was queued is picked up as a follow-up when the run ends, and comments by

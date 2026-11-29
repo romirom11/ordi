@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getDb, schema, eq, and } from '@ordi/db';
@@ -15,7 +15,7 @@ import { resetDb, seedRolesAndUsers } from './helpers';
 import { setupWorkspace, type Workspace } from './agents-helpers';
 import {
   prepareWorkspace, publishWorkspace, cleanupWorkspace, setGitRunner, checkoutDir, redactGitError, explainPushError,
-  pullRequestTitle, buildPullRequestBody, readPullRequestTemplate,
+  pullRequestTitle, buildPullRequestBody, readPullRequestTemplate, agentBranchHandle, harnessDir, legacyCheckoutDir, pruneTaskDirs, taskDir,
 } from '../domains/agents/workspace';
 import { MCP_TOOLS, mcpRunCoreTools } from '@ordi/shared';
 import { buildTaskBrief, buildRulesOfEngagement } from '../domains/agents/prompt';
@@ -27,10 +27,16 @@ import { env } from '../env';
 
 const execFileAsync = promisify(execFile);
 
+/** The agent the runs below belong to: a task's checkout is per agent (ORD-75). */
+const AGENT = '01JWSGAGENT00000000000000A';
+/** A second agent on the same task. */
+const OTHER = '01JWSGOTHER00000000000000B';
+
 /** The block id the briefs below are built with, so their tags can be matched. */
 const NONCE = 'wsgnonce0123456789abcdef';
 
 let ws: Workspace;
+let mine: { taskId: string; agentUserId: string };
 let root: string;
 let bare: string;
 
@@ -58,6 +64,7 @@ beforeAll(async () => {
 
   const users = await seedRolesAndUsers();
   ws = await setupWorkspace(users, 'WSG');
+  mine = { taskId: ws.taskId, agentUserId: AGENT };
   const { db } = getDb();
   const connId = '01JWSGCONN000000000000000A';
   await db.insert(schema.gitConnections).values({
@@ -75,12 +82,12 @@ afterAll(async () => {
 
 describe('workspace with real git', () => {
   it('clones, stages only real work, pushes the task branch, and a later run continues it', async () => {
-    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 1, taskTitle: 'Real git', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const input = { taskId: ws.taskId, agentUserId: AGENT, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 1, taskTitle: 'Real git', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
     const w = await prepareWorkspace(input);
     expect(w.repo?.fullName).toBe('acme/real');
     const branch = w.branch!;
     expect(branch).toMatch(/wsg-1-real-git$/);
-    expect(w.dir).toBe(checkoutDir(ws.taskId));
+    expect(w.dir).toBe(checkoutDir(mine));
     expect((await git(['rev-parse', '--abbrev-ref', 'HEAD'], w.dir)).trim()).toBe(branch);
 
     // The agent's work: a tracked edit, a new source file, and junk of every kind.
@@ -103,7 +110,7 @@ describe('workspace with real git', () => {
     expect(files).toEqual(['.gitignore', 'README.md', 'src/new.ts']);
     expect(await git(['log', '-1', '--format=%s', branch], bare)).toContain('WSG-1: Real git');
     expect(await git(['log', '-1', '--format=%an <%ae>', branch], bare)).toContain('Claude <claude@test.local>');
-    await cleanupWorkspace(ws.taskId);
+    await cleanupWorkspace(mine);
 
     // A follow-up run finds the branch on origin and continues on it.
     const again = await prepareWorkspace({ ...input, existingBranch: w.branch, taskTitle: 'Renamed since' });
@@ -118,11 +125,11 @@ describe('workspace with real git', () => {
     const wip = await publishWorkspace(again, { ref: 'WSG-1', title: 'Renamed since', summary: '', existingPrUrl: null, openPullRequest: false });
     expect(wip).toMatchObject({ pushed: true, commits: 2 });
     expect(await git(['log', '-1', '--format=%s', branch], bare)).toContain('WIP WSG-1');
-    await cleanupWorkspace(ws.taskId);
+    await cleanupWorkspace(mine);
   }, 30_000);
 
   it('a subagent worktree under .claude/worktrees never rides into a commit, the platform\'s or the agent\'s own (ORD-76)', async () => {
-    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 3, taskTitle: 'Nested worktree', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const input = { taskId: ws.taskId, agentUserId: AGENT, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 3, taskTitle: 'Nested worktree', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
     const w = await prepareWorkspace(input);
     expect(await readFile(join(w.dir, '.git', 'info', 'exclude'), 'utf8')).toContain('\n.claude/worktrees/\n');
     // What Claude Code makes for a subagent with isolation: a worktree inside the checkout.
@@ -136,11 +143,11 @@ describe('workspace with real git', () => {
     const published = await publishWorkspace(w, { ref: 'WSG-3', title: 'Nested worktree', summary: '', existingPrUrl: null });
     expect(published).toMatchObject({ pushed: true, commits: 1 });
     expect((await git(['ls-tree', '-r', '--name-only', w.branch!], bare)).trim().split('\n').sort()).toEqual(['.gitignore', 'README.md', 'real.txt']);
-    await cleanupWorkspace(ws.taskId);
+    await cleanupWorkspace(mine);
   }, 30_000);
 
   it('a refused push keeps the checkout, leaks no token, and the next run continues in it', async () => {
-    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 2, taskTitle: 'Refused push', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const input = { taskId: ws.taskId, agentUserId: AGENT, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 2, taskTitle: 'Refused push', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
     const w = await prepareWorkspace(input);
     expect(w.reused).toBeUndefined();
     await writeFile(join(w.dir, 'src.txt'), 'work worth keeping\n');
@@ -161,7 +168,7 @@ describe('workspace with real git', () => {
     expect(explainPushError(failure!.message)).toContain('Retry');
 
     // The worker keeps the checkout; the next run for the task continues in it.
-    await cleanupWorkspace(ws.taskId, { keepCheckout: true });
+    await cleanupWorkspace(mine, { keepCheckout: true });
     await expect(stat(join(w.dir, '.git'))).resolves.toBeTruthy();
     const again = await prepareWorkspace({ ...input, existingBranch: w.branch });
     expect(again.reused).toBe(true);
@@ -174,14 +181,14 @@ describe('workspace with real git', () => {
     expect(published).toMatchObject({ pushed: true, commits: 1 });
     expect(await git(['log', '-1', '--format=%s', again.branch!], bare)).toContain('WSG-2: Refused push');
     // Pushed now: a later run clones afresh instead of reusing.
-    await cleanupWorkspace(ws.taskId, { keepCheckout: true });
+    await cleanupWorkspace(mine, { keepCheckout: true });
     const fresh = await prepareWorkspace({ ...input, existingBranch: w.branch });
     expect(fresh.reused).toBeUndefined();
-    await cleanupWorkspace(ws.taskId);
+    await cleanupWorkspace(mine);
   }, 30_000);
 
   it('a branch that moved on origin, or a commit the agent rewrote, is replayed on top and still pushed', async () => {
-    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 3, taskTitle: 'Diverged', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const input = { taskId: ws.taskId, agentUserId: AGENT, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 3, taskTitle: 'Diverged', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
     const w = await prepareWorkspace(input);
     const branch = w.branch!;
     await writeFile(join(w.dir, 'a.txt'), 'a\n');
@@ -217,11 +224,11 @@ describe('workspace with real git', () => {
     expect(files).toEqual(['.gitignore', 'README.md', 'a.txt', 'b.txt', 'c.txt']);
     expect(await git(['show', `${branch}:a.txt`], bare)).toBe('a amended\n');
     expect(await git(['log', '--format=%s', `${mateSha}..${branch}`], bare)).toContain('WSG-3: add b');
-    await cleanupWorkspace(ws.taskId);
+    await cleanupWorkspace(mine);
   }, 30_000);
 
   it('a divergence that does not replay is reported and the checkout is left on the branch', async () => {
-    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 4, taskTitle: 'Conflict', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const input = { taskId: ws.taskId, agentUserId: AGENT, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 4, taskTitle: 'Conflict', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
     const w = await prepareWorkspace(input);
     const branch = w.branch!;
     await writeFile(join(w.dir, 'x.txt'), 'one\n');
@@ -243,18 +250,111 @@ describe('workspace with real git', () => {
     expect((await git(['log', '-1', '--format=%s'], w.dir)).trim()).toBe('WSG-4: x three');
     // Origin was not forced.
     expect((await git(['rev-parse', branch], bare)).trim()).toBe(mateSha);
-    await cleanupWorkspace(ws.taskId);
+    await cleanupWorkspace(mine);
   }, 30_000);
 
   it('an existing branch name that never reached origin is replaced by a fresh one', async () => {
-    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 26, taskTitle: 'Додати відпустки', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const input = { taskId: ws.taskId, agentUserId: AGENT, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 26, taskTitle: 'Додати відпустки', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
     const w = await prepareWorkspace({ ...input, existingBranch: 'feature/wsg-26-', suggestedSlug: 'add-leave-days' });
     expect(w.branch).toBe('feature/wsg-26-add-leave-days');
-    await cleanupWorkspace(ws.taskId);
+    await cleanupWorkspace(mine);
     const plain = await prepareWorkspace({ ...input, existingBranch: 'feature/wsg-26-' });
     expect(plain.branch).toBe('feature/wsg-26-dodaty-vidpustky');
-    await cleanupWorkspace(ws.taskId);
+    await cleanupWorkspace(mine);
   }, 30_000);
+
+  it('two agents on one task each get their own checkout and branch, neither\'s prepare or cleanup touches the other\'s, and a follow-up continues its own (ORD-75)', async () => {
+    const repo = await resolveRepository(ws.projectId);
+    const base = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 7, taskTitle: 'Pair work', repo };
+    const theirs = { taskId: ws.taskId, agentUserId: OTHER };
+    const a = await prepareWorkspace({ ...base, agentUserId: AGENT, agentName: 'Claude', agentEmail: 'claude@test.local' });
+    // The first agent's work in progress: a commit not pushed yet, and an edit.
+    await writeFile(join(a.dir, 'a.txt'), 'a\n');
+    await git(['add', 'a.txt'], a.dir);
+    await git(['commit', '-m', 'WSG-7: first agent'], a.dir);
+    await writeFile(join(a.dir, 'draft.txt'), 'in progress\n');
+
+    // The second agent comes to the task while the first works there.
+    const handle = agentBranchHandle({ id: OTHER, name: 'Second' });
+    expect(handle).toBe('second-00000b');
+    const b = await prepareWorkspace({ ...base, agentUserId: OTHER, agentName: 'Second', agentEmail: 'second@test.local', branchHandle: handle });
+    expect(b.dir).toBe(checkoutDir(theirs));
+    expect(a.dir).toBe(checkoutDir(mine));
+    expect(b.dir).not.toBe(a.dir);
+    expect(harnessDir(theirs)).not.toBe(harnessDir(mine));
+    await expect(stat(harnessDir(theirs))).resolves.toBeTruthy();
+    expect(a.branch).toBe('feature/wsg-7-pair-work');
+    expect(b.branch).toBe(`feature/wsg-7-pair-work-${handle}`);
+    expect(await readFile(join(a.dir, 'draft.txt'), 'utf8')).toBe('in progress\n');
+
+    await writeFile(join(b.dir, 'b.txt'), 'b\n');
+    expect(await publishWorkspace(b, { ref: 'WSG-7', title: 'Pair work', summary: '', existingPrUrl: null })).toMatchObject({ pushed: true, commits: 1 });
+    await cleanupWorkspace(theirs);
+    await expect(stat(b.dir)).rejects.toBeTruthy();
+    // The second agent's run ended: the first agent's checkout is as it was.
+    expect(await readFile(join(a.dir, 'draft.txt'), 'utf8')).toBe('in progress\n');
+    expect((await git(['log', '-1', '--format=%s'], a.dir)).trim()).toBe('WSG-7: first agent');
+
+    // The first agent's run stops with its commit unpushed (the checkout is
+    // kept); its follow-up continues in its own checkout, on its own branch.
+    await cleanupWorkspace(mine, { keepCheckout: true });
+    const again = await prepareWorkspace({ ...base, agentUserId: AGENT, agentName: 'Claude', agentEmail: 'claude@test.local', existingBranch: a.branch, taskTitle: 'Renamed since' });
+    expect(again).toMatchObject({ dir: a.dir, branch: a.branch, reused: true });
+    expect((await git(['log', '-1', '--format=%s'], again.dir)).trim()).toBe('WSG-7: first agent');
+    // The branches never met.
+    expect((await git(['ls-tree', '-r', '--name-only', b.branch!], bare)).trim().split('\n')).not.toContain('a.txt');
+    await cleanupWorkspace(mine);
+  }, 30_000);
+
+  it('a checkout kept under the task\'s shared path before ORD-75 is taken over by the run that continues its branch', async () => {
+    const repo = await resolveRepository(ws.projectId);
+    const base = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 8, taskTitle: 'Old layout', repo, agentName: 'Claude', agentEmail: 'claude@test.local' };
+    // An old release's run left its checkout at tasks/<id>/checkout, a commit unpushed.
+    const old = await prepareWorkspace({ ...base, agentUserId: OTHER });
+    await writeFile(join(old.dir, 'kept.txt'), 'kept\n');
+    await git(['add', 'kept.txt'], old.dir);
+    await git(['commit', '-m', 'WSG-8: kept'], old.dir);
+    await rename(old.dir, legacyCheckoutDir(ws.taskId));
+
+    // A run on another branch leaves it alone.
+    const elsewhere = await prepareWorkspace({ ...base, agentUserId: OTHER, existingBranch: 'feature/wsg-8-something-else' });
+    expect(elsewhere.reused).toBeUndefined();
+    await expect(stat(join(legacyCheckoutDir(ws.taskId), 'kept.txt'))).resolves.toBeTruthy();
+    await cleanupWorkspace({ taskId: ws.taskId, agentUserId: OTHER });
+
+    const taken = await prepareWorkspace({ ...base, agentUserId: AGENT, existingBranch: old.branch });
+    expect(taken).toMatchObject({ dir: checkoutDir(mine), branch: old.branch, reused: true });
+    expect(await readFile(join(taken.dir, 'kept.txt'), 'utf8')).toBe('kept\n');
+    await expect(stat(legacyCheckoutDir(ws.taskId))).rejects.toBeTruthy();
+    await cleanupWorkspace(mine);
+  }, 30_000);
+
+  it('pruning takes an agent\'s directories once its last run on the task is old, and the old shared ones, while the task is still in use', async () => {
+    const task = 'wsg-prune-task';
+    const stale = { taskId: task, agentUserId: OTHER };
+    const fresh = { taskId: task, agentUserId: AGENT };
+    await mkdir(harnessDir(stale), { recursive: true });
+    await mkdir(harnessDir(fresh), { recursive: true });
+    await mkdir(join(taskDir(task), 'harness'), { recursive: true });
+    await mkdir(legacyCheckoutDir(task), { recursive: true });
+    const old = new Date(Date.now() - 40 * 86_400_000);
+    await utimes(join(taskDir(task), 'agents', OTHER), old, old);
+    await utimes(join(taskDir(task), 'harness'), old, old);
+    await utimes(legacyCheckoutDir(task), old, old);
+    expect(await pruneTaskDirs(new Date(Date.now() - 30 * 86_400_000))).toBe(3);
+    await expect(stat(join(taskDir(task), 'agents', OTHER))).rejects.toBeTruthy();
+    await expect(stat(join(taskDir(task), 'harness'))).rejects.toBeTruthy();
+    await expect(stat(legacyCheckoutDir(task))).rejects.toBeTruthy();
+    await expect(stat(harnessDir(fresh))).resolves.toBeTruthy();
+    // The whole task goes once its last run is old.
+    await utimes(taskDir(task), old, old);
+    expect(await pruneTaskDirs(new Date(Date.now() - 30 * 86_400_000))).toBe(1);
+    await expect(stat(taskDir(task))).rejects.toBeTruthy();
+  });
+
+  it('an agent id that is not one plain path segment names no directory', () => {
+    expect(() => checkoutDir({ taskId: ws.taskId, agentUserId: '../other' })).toThrow(/Not an agent id/);
+  });
 
   it('redactGitError strips the header, its base64 payload and the raw token', () => {
     const repo = { repositoryId: 'r', fullName: 'acme/real', defaultBranch: 'main', provider: 'github', instanceUrl: null, token: 'ghs_secret_token_value', htmlUrl: 'https://github.com' };
@@ -358,7 +458,7 @@ describe('secrets pasted into the task', () => {
   it('stay out of the branch named from the title, the commit subject and the pull request title', async () => {
     const title = 'Login fails, password: FakePass42';
     expect(pullRequestTitle('WSG-5', title)).toBe(`WSG-5: Login fails, password: ${PASTED_SECRET_MARKER}`);
-    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 5, taskTitle: title, agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const input = { taskId: ws.taskId, agentUserId: AGENT, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 5, taskTitle: title, agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
     const w = await prepareWorkspace(input);
     // The marker's own words do not land in the branch name either.
     expect(w.branch).toBe('feature/wsg-5-login-fails-password');
@@ -369,7 +469,7 @@ describe('secrets pasted into the task', () => {
     expect(subject).toBe(`WIP WSG-5: Login fails, password: ${PASTED_SECRET_MARKER} (run stopped early)`);
     const refs = await git(['for-each-ref', '--format=%(refname)'], bare);
     expect(`${refs}${subject}`.toLowerCase()).not.toContain('fakepass42');
-    await cleanupWorkspace(ws.taskId);
+    await cleanupWorkspace(mine);
   }, 30_000);
 
   it('stay out of the brief: the comment and the description carry the marker, and the rules say what it means', async () => {

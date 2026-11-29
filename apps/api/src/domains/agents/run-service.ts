@@ -9,7 +9,7 @@
  * API process; the worker routes expose the same functions over HTTP for a
  * worker process that has no database.
  */
-import { getDb, schema, eq, and, sql } from '@ordi/db';
+import { getDb, schema, eq, and, ne, sql } from '@ordi/db';
 import { docToText, textToDoc } from '@ordi/shared';
 import { env } from '../../env';
 import { logger } from '../../lib/logger';
@@ -317,7 +317,21 @@ export async function prepare(runId: string): Promise<RunBundle> {
     secrets: projectSecrets.vars,
     repo,
     taskUrl: `${env.appUrl.replace(/\/$/, '')}/projects/${project.id}/tasks/${task.id}`,
+    otherAgentsOnTask: await otherAgentsOnTask(task.id, run.agentUserId),
   };
+}
+
+/**
+ * True when another agent has a run on the task, at any status: its branch
+ * may already be on origin, or it may be about to choose one. Every run row
+ * exists from the moment it is queued, so of two agents queued on one task
+ * at least the one prepared second sees the other.
+ */
+async function otherAgentsOnTask(taskId: string, agentUserId: string): Promise<boolean> {
+  const { db } = getDb();
+  const [other] = await db.select({ id: schema.agentRuns.id }).from(schema.agentRuns)
+    .where(and(eq(schema.agentRuns.taskId, taskId), ne(schema.agentRuns.agentUserId, agentUserId))).limit(1);
+  return Boolean(other);
 }
 
 /**
