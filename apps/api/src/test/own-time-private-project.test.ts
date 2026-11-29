@@ -108,10 +108,13 @@ describe('a task moved into a private project a tracker is not on', () => {
     moved = (await json(res)).id;
   });
 
-  const leaks = () => [secretProject, moved, 'Skunkworks', 'SKW', 'Falcon prep'];
+  const leaks = () => [secretProject, moved, 'Skunkworks', 'Falcon prep'];
   const expectNoLeak = (body: unknown) => {
     const text = JSON.stringify(body);
     for (const needle of leaks()) expect(text).not.toContain(needle);
+    // The project key as a word: a random ULID elsewhere in the body may
+    // contain the letters S, K, W in a row.
+    expect(text).not.toMatch(/\bSKW\b/);
   };
 
   it('stops the outsider\'s timer and saves its time as an entry', async () => {
