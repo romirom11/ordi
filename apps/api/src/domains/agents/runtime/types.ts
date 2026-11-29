@@ -64,6 +64,12 @@ export interface RuntimeRunInput {
    * report. Absent means the report (task runs).
    */
   structuredReport?: boolean;
+  /**
+   * How long the run may go on after its report before the adapter stops it
+   * and ends with the report: a background command or a re-armed Monitor
+   * keeps the session open until it ends. Default REPORT_GRACE_MS.
+   */
+  reportGraceMs?: number;
   signal: AbortSignal;
   onEvent: (event: RuntimeEvent) => void | Promise<void>;
 }

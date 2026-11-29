@@ -238,6 +238,61 @@ describe('claude adapter', () => {
       expect(await createClaudeCodeAdapter(scripted([resultOk(), budget])).run(input())).toMatchObject({ status: 'failed', failure: 'max_budget' });
     });
 
+    /** A query that yields these messages and then stays open, as the CLI does while a background command runs, until it is aborted. */
+    const lingering = (messages: SDKMessage[]): QueryFn => ({ options }) => (async function* () {
+      for (const m of messages) yield m;
+      const signal = options!.abortController!.signal;
+      await new Promise<void>((resolve) => { if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true }); });
+      throw new Error('Claude Code process aborted by user');
+    })();
+
+    it('stops a run that is still going a grace period after its report, and ends with the report', async () => {
+      const ev = input({ reportGraceMs: 50 });
+      const started = Date.now();
+      const outcome = await createClaudeCodeAdapter(lingering([resultOk({ structured_output: report })])).run(ev);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(outcome).toMatchObject({ status: 'succeeded', error: null, report: { status: 'done' } });
+      expect(outcome.report!.summary).toBe('Fixed the retry\n\nA background step was still running 0 s after the report and was stopped.');
+      expect(ev.events).toContainEqual({ type: 'log', message: 'Stopped the run 0 s after its report: a background step was still running' });
+      // A needs_input report stays needs_input.
+      const asked = await createClaudeCodeAdapter(lingering([resultOk({ structured_output: { ...report, status: 'needs_input', question: 'v1?' } })])).run(input({ reportGraceMs: 50 }));
+      expect(asked).toMatchObject({ status: 'needs_input', report: { question: 'v1?' } });
+    });
+
+    it('the worker\'s own stop is not the grace: a cancel after the report, or a run with no report, ends as the worker stopped it', async () => {
+      const cancel = new AbortController();
+      const cancelled = createClaudeCodeAdapter(lingering([resultOk({ structured_output: report })])).run(input({ signal: cancel.signal, reportGraceMs: 60_000 }));
+      setTimeout(() => cancel.abort(), 20);
+      expect(await cancelled).toMatchObject({ status: 'failed', report: null, error: expect.stringContaining('aborted') });
+      // No report, no grace: the run stays open until the worker stops it (here at once).
+      const timeout = new AbortController();
+      const noReport = createClaudeCodeAdapter(lingering([])).run(input({ signal: timeout.signal, reportGraceMs: 10 }));
+      setTimeout(() => timeout.abort(), 100);
+      expect(await noReport).toMatchObject({ status: 'failed', report: null });
+    });
+
+    it('a rate limit seen before the report does not turn a later turn\'s plain text into a failure', async () => {
+      const outcome = await createClaudeCodeAdapter(scripted([
+        msg({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000, rateLimitType: 'five_hour' } } as never),
+        resultOk({ structured_output: report }),
+        resultOk({ result: 'Noted the build.', num_turns: 1 }),
+      ])).run(input());
+      expect(outcome).toMatchObject({ status: 'succeeded', error: null, report: { summary: 'Fixed the retry\n\nAfter the report: Noted the build.' } });
+    });
+
+    it('a raise after an error result adds nothing the result did not say; a different raise is added', async () => {
+      const raising = (error: string): QueryFn => () => (async function* () {
+        yield resultOk({ structured_output: report });
+        yield budget;
+        throw new Error(error);
+      })();
+      const same = await createClaudeCodeAdapter(raising('Claude Code returned an error result: Reached maximum budget ($5)')).run(input());
+      expect(same.report!.summary.match(/A background step failed/g)).toHaveLength(1);
+      const other = await createClaudeCodeAdapter(raising('socket hang up')).run(input());
+      expect(other.report!.summary).toContain('A background step failed after the report: error_max_budget_usd: Reached maximum budget ($5)');
+      expect(other.report!.summary).toContain('A background step failed after the report: socket hang up');
+    });
+
     it('keeps what turns after the report add to the summary bounded', async () => {
       const outcome = await createClaudeCodeAdapter(scripted([
         resultOk({ structured_output: report }),

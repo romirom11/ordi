@@ -239,9 +239,23 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
        * or subagent that finishes after the report starts another turn,
        * which ends in a result of its own (see lateTurns).
        */
-      let reported: { outcome: RuntimeOutcome; texts: string[]; errors: string[] } | null = null;
+      let reported: Reported | null = null;
       const startedAt = Date.now();
       const controller = abortFrom(input.signal);
+      // Once the report is in, the run has this long to end by itself: a
+      // background command the agent left running (a dev server, a
+      // re-armed Monitor) keeps the session open until it ends, and the
+      // worker would stop the run at maxRunMinutes as a timeout and drop
+      // the report. The adapter stops it itself and ends with the report;
+      // the finally then ends the leftover processes (ORD-62).
+      const graceMs = input.reportGraceMs ?? REPORT_GRACE_MS;
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
+      let graceStopped = false;
+      const startGrace = () => {
+        if (graceTimer || controller.signal.aborted) return;
+        graceTimer = setTimeout(() => { graceStopped = true; controller.abort(); }, graceMs);
+        graceTimer.unref?.();
+      };
       const procs = claudeProcessGroups(controller.signal, input.cwd);
       const mcpOnly = input.builtInTools === false;
 
@@ -398,7 +412,11 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                   outcome = { status: 'succeeded', sessionId, report, message: text, error: null, usage, retryAt: null };
                 }
                 if (report && outcome.status !== 'failed' && outcome.status !== 'rate_limited') {
-                  reported = { outcome, texts: [], errors: [] };
+                  reported = { outcome, texts: [], errors: [], stoppedAfterMs: null };
+                  // A limit seen before the report is not the turns' after it.
+                  rateLimited = false;
+                  lastAssistantLimited = false;
+                  startGrace();
                 } else if (reported) {
                   if (outcome.error) reported.errors.push(outcome.error);
                   else if (message.result && message.result !== reported.outcome.message) reported.texts.push(message.result);
@@ -425,6 +443,10 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
           }
         }
       } catch (e) {
+        if (reported && graceStopped) {
+          reported.stoppedAfterMs = graceMs;
+          return await lateTurns(reported, sessionId, usage, input.onEvent);
+        }
         const raised = (e as Error).message ?? String(e);
         // The SDK adds the CLI's stderr only when it spawned the CLI itself.
         const tail = procs.stderrTail();
@@ -434,14 +456,21 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         const limited = rateLimited || looksRateLimited(msg);
         // The SDK raises after an error result: keep the reason the result gave.
         const failure = outcome?.failure ?? (limited ? 'rate_limit' : SESSION_LOST.test(msg) ? 'session_lost' : null);
-        if (reported) {
+        // The worker's own stop (a cancel, maxRunMinutes) is not a late turn: it ends the run as it would without a report.
+        if (reported && !input.signal.aborted) {
           // After an error result the SDK raises with that result's reason, already recorded.
-          if (!reported.errors.length) reported.errors.push(msg);
+          const last = reported.errors.at(-1);
+          if (!last || !(msg.includes(last) || msg.includes(last.replace(/^\w+: /, '')))) reported.errors.push(msg);
           return await lateTurns(reported, sessionId, usage, input.onEvent);
         }
         return { status: limited ? 'rate_limited' : 'failed', failure, sessionId, report: null, message: lastText, error: msg, usage, retryAt };
       } finally {
+        if (graceTimer) clearTimeout(graceTimer);
         await procs.end();
+      }
+      if (reported && graceStopped) {
+        reported.stoppedAfterMs = graceMs;
+        return await lateTurns(reported, sessionId, usage, input.onEvent);
       }
       if (!outcome) {
         usage.durationMs = Date.now() - startedAt;
@@ -456,6 +485,20 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
 /** The most of what turns after the report said that goes into the report. */
 const LATE_NOTE_MAX = 1500;
 
+/** How long a run may go on after its report by default (RuntimeRunInput.reportGraceMs). */
+export const REPORT_GRACE_MS = 3 * 60_000;
+
+/** A report the run made, and what came after it. */
+interface Reported {
+  outcome: RuntimeOutcome;
+  /** What turns after the report said. */
+  texts: string[];
+  /** How turns after the report failed. */
+  errors: string[];
+  /** Set when the run was still going this long after the report and the adapter stopped it. */
+  stoppedAfterMs: number | null;
+}
+
 /**
  * The outcome of a run that went on after its report: a background command,
  * Monitor event or subagent finished and started a turn of its own. The run
@@ -464,22 +507,30 @@ const LATE_NOTE_MAX = 1500;
  * comment and the pull request say so. Only a run with no report fails or
  * parks on such an error.
  */
-async function lateTurns(
-  reported: { outcome: RuntimeOutcome; texts: string[]; errors: string[] },
-  sessionId: string | null, usage: RuntimeUsage, onEvent: RuntimeRunInput['onEvent'],
-): Promise<RuntimeOutcome> {
-  const { outcome, texts, errors } = reported;
+async function lateTurns(reported: Reported, sessionId: string | null, usage: RuntimeUsage, onEvent: RuntimeRunInput['onEvent']): Promise<RuntimeOutcome> {
+  const { outcome, texts, errors, stoppedAfterMs } = reported;
+  const record = async (message: string) => {
+    try {
+      await onEvent({ type: 'log', message });
+    } catch (e) {
+      logger.warn({ err: e }, 'late turn event not recorded');
+    }
+  };
   const notes: string[] = [];
-  const said = texts.join('\n\n').trim();
-  if (said) notes.push(`After the report: ${said}`);
   for (const error of errors) {
     notes.push(`A background step failed after the report: ${error.slice(0, 300)}`);
-    try {
-      await onEvent({ type: 'log', message: `A turn after the report failed: ${error.slice(0, 1000)}` });
-    } catch (e) {
-      logger.warn({ err: e }, 'late turn error not recorded');
-    }
+    await record(`A turn after the report failed: ${error.slice(0, 1000)}`);
   }
+  if (stoppedAfterMs !== null) {
+    const after = stoppedAfterMs >= 60_000 ? `${Math.round(stoppedAfterMs / 60_000)} min` : `${Math.round(stoppedAfterMs / 1000)} s`;
+    notes.push(`A background step was still running ${after} after the report and was stopped.`);
+    await record(`Stopped the run ${after} after its report: a background step was still running`);
+  }
+  // What the turns said comes first and gets what room the failures leave.
+  let said = texts.join('\n\n').trim();
+  const room = LATE_NOTE_MAX - notes.join('\n\n').length - 'After the report: \n\n'.length;
+  if (said.length > room) said = room > 1 ? `${said.slice(0, room - 1)}…` : '';
+  if (said) notes.unshift(`After the report: ${said}`);
   let note = notes.join('\n\n');
   if (note.length > LATE_NOTE_MAX) note = `${note.slice(0, LATE_NOTE_MAX - 1)}…`;
   const report = outcome.report && note ? { ...outcome.report, summary: `${outcome.report.summary}\n\n${note}`.trim() } : outcome.report;

@@ -22,7 +22,7 @@
  */
 import type { AddressInfo } from 'node:net';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -220,7 +220,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
    * the adapter builds the child's environment itself and lets no ANTHROPIC_
    * variable in from a run's extras.
    */
-  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Block[][], opts: { mcpOnly?: boolean; late?: LateReply; maxBudgetUsd?: number } = {}) {
+  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Block[][], opts: { mcpOnly?: boolean; late?: LateReply; maxBudgetUsd?: number; reportGraceMs?: number } = {}) {
     api.play(turns, opts.late);
     const before = api.requests.length;
     let sentOptions: Options | undefined;
@@ -248,6 +248,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
       mcpServers,
       maxTurns: 10,
       maxBudgetUsd: opts.maxBudgetUsd ?? null,
+      ...(opts.reportGraceMs ? { reportGraceMs: opts.reportGraceMs } : {}),
       // As the worker passes them (workers/agent-runs.ts) for a task run, or for an MCP-only one.
       allowedTools: allowedToolsFor(Object.keys(mcpServers), { mcpOnly: opts.mcpOnly }),
       disallowedTools: opts.mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS,
@@ -256,7 +257,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
       onEvent: (e) => { events.push(e); },
     });
     const main = api.requests.slice(before).filter((r) => r.url.startsWith('/v1/messages') && !r.url.includes('count_tokens') && isMain(r.body));
-    return { outcome, events, main, results, options: sentOptions };
+    return { outcome, events, main, results, options: sentOptions, cwd };
   }
 
   const servers = () => runMcpServers(base, 'run-token', []);
@@ -362,11 +363,17 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
   };
 
   it('keeps the report when a background command finishes after it, adds what the late turn said, and sums the usage', async () => {
-    const { outcome, events, results } = await lateRun('late-text', { blocks: [{ type: 'text', text: 'The build finished green.' }] });
+    const { outcome, events, results, main } = await lateRun('late-text', { blocks: [{ type: 'text', text: 'The build finished green.' }] });
     expect(events.find((e) => e.type === 'tool_result' && e.toolUseId === 'toolu_bg')).toMatchObject({ isError: false });
     wentOnAfterReport(results);
     expect(outcome.error).toBeNull();
     expect(outcome).toMatchObject({ status: 'succeeded', report: { status: 'done', summary: `${REPORT.summary}\n\nAfter the report: The build finished green.` } });
+    // Each result counts its own query's requests (100 input tokens each from the fake), and its
+    // cost is the session's total so far: what the adapter's sums rely on.
+    const afterReport = (r: Captured) => JSON.stringify(r.body.messages).includes('"tool_use_id":"toolu_report"');
+    expect(results[0]!.usage.input_tokens).toBe(100 * main.filter((r) => !afterReport(r)).length);
+    expect(results[1]!.usage.input_tokens).toBe(100 * main.filter(afterReport).length);
+    expect(results[1]!.total_cost_usd).toBeGreaterThan(results[0]!.total_cost_usd);
     // Turns and tokens of both results; the cost is the session's total, from the last one.
     expect(outcome.usage).toMatchObject({
       turns: results[0]!.num_turns + results[1]!.num_turns,
@@ -389,5 +396,30 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     expect(events.filter((e) => e.type === 'log' && e.message.startsWith('A turn after the report failed: ') && e.message.includes(reason))).toHaveLength(1);
     expect(outcome.usage.costUsd).toBe(results[1]!.total_cost_usd);
     if (budget) expect(outcome.usage.costUsd).toBeGreaterThan(budget);
+  }, 90_000);
+
+  it('stops a run whose background command outlives its report by the grace period, ends with the report, and ends the command', async () => {
+    const started = Date.now();
+    const { outcome, events, results, cwd } = await run('grace', servers(), [
+      [{ type: 'tool_use', id: 'toolu_bg', name: 'Bash', input: { command: 'echo $$ > dev.pid; exec sleep 300', run_in_background: true, description: 'Start the dev server' } }],
+      [{ type: 'tool_use', id: 'toolu_report', name: 'StructuredOutput', input: REPORT }],
+      [{ type: 'text', text: REPORTED }],
+    ], { reportGraceMs: 3_000 });
+    // The CLI held the session open for the command; the grace ended it, long before the command would.
+    expect(Date.now() - started).toBeLessThan(60_000);
+    expect(results.length).toBeGreaterThanOrEqual(1);
+    expect(outcome).toMatchObject({ status: 'succeeded', error: null, report: { status: 'done' } });
+    expect(outcome.report!.summary).toContain('A background step was still running 3 s after the report and was stopped.');
+    expect(events).toContainEqual({ type: 'log', message: 'Stopped the run 3 s after its report: a background step was still running' });
+    // The run's end takes the command with it (ORD-62). The sweep that finds a command which left the
+    // CLI's process group reads /proc, so this holds on Linux, where the workers run.
+    const pid = Number((await readFile(join(cwd, 'dev.pid'), 'utf8')).trim());
+    expect(pid).toBeGreaterThan(0);
+    if (process.platform === 'linux') {
+      await new Promise((r) => setTimeout(r, 500));
+      expect(() => process.kill(pid, 0)).toThrow();
+    } else {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
   }, 90_000);
 });
