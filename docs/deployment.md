@@ -387,6 +387,22 @@ inherits – pnpm, the tsx CLI and the server or worker it starts – so none of
 them opens a debugger on SIGUSR1. If you set `NODE_OPTIONS` yourself, keep
 `--disable-sigusr1` in it.
 
+**Codex runs without its own sandbox in Docker.** On Linux, Codex sandboxes
+each command it runs with bubblewrap, which needs an unprivileged user
+namespace, and Docker's default seccomp profile refuses one. The first time
+the worker uses Codex it checks once (`unshare --user --map-root-user
+--mount --pid --fork true`) and logs the result (`codexSandbox: on|off`). If
+the check fails, Codex runs and its credential and branch-name calls use
+`sandbox_mode="danger-full-access"` in place of `workspace-write` and
+`read-only`: the `agent-worker` container is the sandbox, as it is for Claude
+Code, and network access is what runs already had. To have Codex's own
+sandbox as well, grant the container user namespaces, for example
+`security_opt: [seccomp=unconfined]` on `agent-worker` (or a seccomp profile
+that allows `unshare` and `clone` with `CLONE_NEWUSER`); on a host that
+restricts them, such as Ubuntu 24.04 with
+`kernel.apparmor_restrict_unprivileged_userns=1`, allow them there too. The
+worker picks the sandbox up on its next start.
+
 **Upgrading from v1.33 or older?** Add `AGENT_WORKER_SECRET` to the
 environment – without it `docker-compose.prod.yml` now does not come up. If
 you had already uncommented `agent-worker` yourself, remove your copy: the

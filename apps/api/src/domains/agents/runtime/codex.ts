@@ -258,7 +258,9 @@ export const CODEX_POLICY: readonly string[] = [
   // Writes stay in the checkout. Reads do not: a command may read the whole
   // filesystem, CODEX_HOME included. That is why the MCP bearers are not in
   // config.toml (appendMcpServers); a subscription's auth.json is, for as
-  // long as the run lasts (removeCodexCredential).
+  // long as the run lasts (removeCodexCredential). Where Codex's sandbox
+  // cannot start, as in the worker's container, CODEX_NO_SANDBOX takes this
+  // key's place and the container is the boundary (codexPolicy, ORD-77).
   '-c', 'sandbox_mode="workspace-write"',
   // The network, as Claude Code has in the same container: installing
   // dependencies and running the project's checks are part of the work. The
@@ -278,7 +280,9 @@ export const CODEX_POLICY: readonly string[] = [
  * read text people wrote (a task title and description) and run beside the
  * credential in CODEX_HOME, so they get the least: read-only, no network, and
  * an empty working directory of their own. Same config keys as the run policy,
- * so one preflight covers both.
+ * so one preflight covers both. Where the sandbox cannot start, neither
+ * read-only nor the network can be held (codexPolicy): what is left is the
+ * empty directory and the container.
  */
 export const CODEX_HELPER_POLICY: readonly string[] = [
   '-c', 'approval_policy="never"',
@@ -287,6 +291,68 @@ export const CODEX_HELPER_POLICY: readonly string[] = [
 ];
 
 type CodexPolicy = 'run' | 'helper';
+
+/**
+ * What runs and helper calls get in place of their sandbox_mode where Codex's
+ * sandbox cannot start (ORD-77). On Linux that sandbox is bubblewrap, which
+ * needs an unprivileged user namespace, and Docker's default seccomp profile
+ * refuses one: every command the model ran failed with "bwrap: No permissions
+ * to create a new namespace". There the worker's container is the sandbox,
+ * as it is for Claude Code. The other keys stay: approval_policy, the
+ * environment exclusions, and network access as runs have it today.
+ */
+export const CODEX_NO_SANDBOX = 'sandbox_mode="danger-full-access"';
+
+/** The policy one call gets: the sandboxed one, or the same with CODEX_NO_SANDBOX where the sandbox cannot start. */
+export function codexPolicy(policy: CodexPolicy, sandbox: boolean): string[] {
+  const keys = policy === 'run' ? CODEX_POLICY : CODEX_HELPER_POLICY;
+  return sandbox ? [...keys] : keys.map((k) => (k.startsWith('sandbox_mode=') ? CODEX_NO_SANDBOX : k));
+}
+
+/**
+ * The namespaces bubblewrap sets up for a command – user (mapped to root),
+ * mount and pid – created once, as an unprivileged process. That is what
+ * Docker's default seccomp profile and a host that forbids unprivileged user
+ * namespaces refuse.
+ */
+export const CODEX_SANDBOX_PROBE: readonly string[] = ['unshare', '--user', '--map-root-user', '--mount', '--pid', '--fork', 'true'];
+
+export interface CodexSandboxCheck { sandbox: boolean; reason: string }
+
+/**
+ * Whether Codex's own sandbox can start on this host. Off Linux it is the
+ * platform's (Seatbelt on macOS) and always used. On Linux the probe answers;
+ * a host without `unshare` to ask keeps the sandbox, as before.
+ */
+export async function checkCodexSandbox(
+  run: (cmd: string, args: string[], opts: { timeout: number }) => Promise<unknown> = execFile,
+  platform: NodeJS.Platform = process.platform,
+): Promise<CodexSandboxCheck> {
+  if (platform !== 'linux') return { sandbox: true, reason: `the ${platform} sandbox needs no user namespace` };
+  const [cmd, ...args] = CODEX_SANDBOX_PROBE;
+  try {
+    await run(cmd!, args, { timeout: 5_000 });
+    return { sandbox: true, reason: 'unprivileged user namespaces are allowed' };
+  } catch (e) {
+    const err = e as { code?: unknown; stderr?: string; message?: string };
+    if (err.code === 'ENOENT') return { sandbox: true, reason: 'unshare is not installed, so the probe could not run' };
+    const why = firstLine(err.stderr ?? '') || firstLine(err.message ?? '') || 'the probe failed';
+    return { sandbox: false, reason: `unprivileged user namespaces are refused (${why}); the container is the sandbox` };
+  }
+}
+
+let sandboxCheck: Promise<boolean> | null = null;
+
+/** checkCodexSandbox once per process, logged once. */
+export function codexSandboxAvailable(): Promise<boolean> {
+  sandboxCheck ??= checkCodexSandbox().then(({ sandbox, reason }) => {
+    logger.info({ codexSandbox: sandbox ? 'on' : 'off', reason }, sandbox
+      ? "Codex runs in its own sandbox"
+      : 'Codex runs with sandbox_mode="danger-full-access": its sandbox cannot start here');
+    return sandbox;
+  });
+  return sandboxCheck;
+}
 
 /**
  * A TOML basic string, the form `-c key=value` parses its value in. Codex
@@ -322,14 +388,14 @@ export function codexDeveloperInstructions(text: string): string[] {
 }
 
 /** The options of one `codex exec` (or `exec resume`) call, without its positionals. */
-function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', outputSchema?: string | null, developerInstructions?: string | null): string[] {
+function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', outputSchema?: string | null, developerInstructions?: string | null, sandbox = true): string[] {
   return [
     '--json',
     // The worker owns the working directory: an empty scratch dir for a
     // project without a repository, CODEX_HOME for checks. Neither is a git
     // repository Codex would trust on its own.
     '--skip-git-repo-check',
-    ...(policy === 'run' ? CODEX_POLICY : CODEX_HELPER_POLICY),
+    ...codexPolicy(policy, sandbox),
     // Codex sends developer_instructions when it builds a thread's first
     // context only: `exec resume` with other instructions still sends the
     // ones the thread started with (seen on 0.172.0 against a local fake
@@ -348,10 +414,10 @@ function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', ou
  * subcommand they belong to (`exec resume` takes its own), and `--` keeps a
  * prompt that starts with a dash from being read as one.
  */
-export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null; policy?: CodexPolicy; outputSchema?: string | null; developerInstructions?: string | null }): string[] {
+export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null; policy?: CodexPolicy; outputSchema?: string | null; developerInstructions?: string | null; sandbox?: boolean }): string[] {
   const command = opts.resume ? ['exec', 'resume'] : ['exec'];
   const positionals = opts.resume ? [opts.resume, opts.prompt] : [opts.prompt];
-  return [...command, ...codexExecOptions(opts.model, opts.policy, opts.outputSchema, opts.developerInstructions), '--', ...positionals];
+  return [...command, ...codexExecOptions(opts.model, opts.policy, opts.outputSchema, opts.developerInstructions, opts.sandbox ?? true), '--', ...positionals];
 }
 
 /**
@@ -403,13 +469,13 @@ function firstLine(text: string): string {
  *     because the session does not exist.
  * Returns null when the CLI takes it all, else the CLI's own complaint.
  */
-export async function codexPreflight(d: Pick<CodexDeps, 'execFile' | 'spawn'>): Promise<string | null> {
+export async function codexPreflight(d: Pick<CodexDeps, 'execFile' | 'spawn'>, sandbox = true): Promise<string | null> {
   const home = join(tmpdir(), `codex-preflight-${process.pid}-${Date.now()}`);
   await mkdir(home, { recursive: true });
   try {
     // With developer instructions on several lines and quoted, as the rules
     // are: a CLI that no longer knows the key fails --strict-config here.
-    return await preflightIn(d, home, codexExecOptions('preflight', 'run', await writeReportSchema(home), PREFLIGHT_INSTRUCTIONS));
+    return await preflightIn(d, home, codexExecOptions('preflight', 'run', await writeReportSchema(home), PREFLIGHT_INSTRUCTIONS, sandbox));
   } finally {
     await rm(home, { recursive: true, force: true }).catch(() => {});
   }
@@ -614,9 +680,11 @@ export interface CodexDeps {
   spawn: typeof spawn;
   prepareHome: typeof prepareCodexHome;
   buildEnv: typeof buildCodexEnv;
+  /** Whether Codex's own sandbox can start here (ORD-77). */
+  sandbox: () => Promise<boolean>;
 }
 
-const defaultDeps: CodexDeps = { execFile, spawn, prepareHome: prepareCodexHome, buildEnv: buildCodexEnv };
+const defaultDeps: CodexDeps = { execFile, spawn, prepareHome: prepareCodexHome, buildEnv: buildCodexEnv, sandbox: codexSandboxAvailable };
 
 export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapter {
   const d: CodexDeps = { ...defaultDeps, ...deps };
@@ -633,7 +701,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         const key = version ?? 'unknown';
         let pending = preflightByVersion.get(key);
         if (!pending) {
-          pending = codexPreflight(d);
+          pending = d.sandbox().then((sandbox) => codexPreflight(d, sandbox));
           preflightByVersion.set(key, pending);
         }
         const refused = await pending;
@@ -650,7 +718,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         await d.prepareHome(credential, configDir, opts.model ?? null);
         const env = d.buildEnv(credential, configDir);
         // Minimal non-interactive check. Use codex exec with a tiny prompt.
-        const args = codexExecArgs({ prompt: 'Reply with the single word OK.', model: opts.model, policy: 'helper' });
+        const args = codexExecArgs({ prompt: 'Reply with the single word OK.', model: opts.model, policy: 'helper', sandbox: await d.sandbox() });
         const controller = abortFrom(opts.signal);
         const timeout = setTimeout(() => controller.abort(), 45_000);
         try {
@@ -678,8 +746,9 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         const env = d.buildEnv(input.credential, input.configDir);
         const brief = `Title: ${input.title.slice(0, 300)}\n${input.description ? `Description: ${input.description.slice(0, 1500)}` : ''}`;
         const prompt = `${brief}\n\nYou name git branches. Answer with one English kebab-case slug of 3 to 6 words that says what the task does (lowercase a-z, digits and dashes only), nothing else. Translate if the task is not in English.`;
+        const sandbox = await d.sandbox();
         const result = await withScratchDir((cwd) => runCodexExec(d, {
-          args: codexExecArgs({ prompt, model: 'gpt-5-mini', policy: 'helper' }),
+          args: codexExecArgs({ prompt, model: 'gpt-5-mini', policy: 'helper', sandbox }),
           env, cwd, signal: controller.signal,
         }));
         if (result.exitCode !== 0) return null;
@@ -731,7 +800,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
     const prompt = rulesChanged ? withRulesUpdate(instructions, input.prompt) : input.prompt;
     // The prompt on stdin (`-`): a brief quoting long comments can pass the
     // limit on one argument (E2BIG).
-    const args = codexExecArgs({ prompt: '-', model: input.model, resume: input.resume, outputSchema, developerInstructions: instructions });
+    const args = codexExecArgs({ prompt: '-', model: input.model, resume: input.resume, outputSchema, developerInstructions: instructions, sandbox: await d.sandbox() });
 
     const controller = abortFrom(input.signal);
     // The live log in the order Codex printed it: each write waits for the one before.

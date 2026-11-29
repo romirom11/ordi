@@ -299,7 +299,10 @@ request and the task in review.
   because Codex reads it again to refresh a token and writes the new one back,
   and its own commands can read it then: only Codex's sandbox could deny them
   the path, and that sandbox (bubblewrap) gets no user namespace in the
-  worker's container. Claude Code gets its credential on a pipe
+  worker's container. There runs and helper calls use
+  `sandbox_mode = "danger-full-access"` instead, after a once-per-process
+  probe for the namespaces bubblewrap needs, and the container is Codex's
+  boundary as it is Claude Code's (ORD-77). Claude Code gets its credential on a pipe
   (`CLAUDE_CODE_*_FILE_DESCRIPTOR`), never in its environment, which it passes
   on to every command, and its MCP servers in the SDK's initialize request,
   not in `--mcp-config` on its command line (ORD-71). And
