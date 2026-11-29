@@ -296,7 +296,7 @@ export function incomparability(current: Comparable, baseline: Comparable): stri
   if (loadedBefore !== loadedNow) {
     reasons.push(`the baseline loaded ${loadedBefore === 'core' ? 'the core tools up front and the rest by tool search' : 'every tool up front'}, this run ${loadedNow === 'core' ? 'the core tools up front and the rest by tool search' : 'every tool up front'} (--tool-loading)`);
   }
-    const judgedBefore = baseline.judgeBackend ?? before;
+  const judgedBefore = baseline.judgeBackend ?? before;
   const judgedNow = current.judgeBackend ?? now;
   if (judgedBefore !== judgedNow) {
     reasons.push(`the baseline was judged on the ${judgedBefore} backend, this run on ${judgedNow}: the two judges are asked differently (a schema the API holds the answer to, or bare JSON)`);

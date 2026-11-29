@@ -12,6 +12,7 @@
  *
  * Skipped when the bundled binary for this platform is not installed.
  */
+import type { AddressInfo } from 'node:net';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -124,16 +125,13 @@ function ordiOverHttp() {
   return { server, apiCalls, setOrigin: (o: string) => { origin = o; } };
 }
 
-/** Listens on the first free port of 55400-55499. */
+/** Listens on a port the OS picks, so it never holds one a throwaway Postgres (554xx) wants. */
 async function listen(server: Server): Promise<number> {
-  for (let port = 55400; port < 55500; port++) {
-    const ok = await new Promise<boolean>((resolve) => {
-      server.once('error', () => resolve(false));
-      server.listen(port, '127.0.0.1', () => resolve(true));
-    });
-    if (ok) return port;
-  }
-  throw new Error('no free port in 55400-55499');
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  return (server.address() as AddressInfo).port;
 }
 
 /**
