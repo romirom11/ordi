@@ -96,6 +96,14 @@ async function clearQueue(): Promise<void> {
 
 const as = (key: string) => reqAs(users[key]!.cookie);
 
+const members = new Set<string>();
+/** The person may write tasks in the workspace's project. */
+async function addProjectMemberOnce(key: string): Promise<void> {
+  if (members.has(key)) return;
+  members.add(key);
+  expect((await as('owner').post(`/projects/${ws.projectId}/members`, { userId: users[key]!.userId, role: 'member', canWriteTasks: true })).status).toBeLessThan(300);
+}
+
 async function setSettings(body: Record<string, unknown>) {
   const res = await as('owner').patch('/assistant/settings', body);
   expect(res.status).toBe(200);
@@ -469,6 +477,103 @@ describe('the conversation', () => {
     expect(rebuilt).toContain('<conversation_so_far>\nMember: When is the newsletter due?\n\nYou: The newsletter is due Friday.\n</conversation_so_far>');
     expect(rebuilt.endsWith('Move it to Monday')).toBe(true);
     expect(rebuilt).not.toMatch(/conversation_so_far>[\s\S]*Move it to Monday[\s\S]*<\/conversation_so_far/);
+  });
+});
+
+describe('privacy of what a conversation proposes (ORD-47 review)', () => {
+  it('only its person decides or reads it, from a signed-in session: an admin with agents.manage gets 404', async () => {
+    await clearQueue();
+    let proposed: any = null;
+    playing(async (_input, mcp) => {
+      proposed = JSON.parse(textOf(await mcp.callTool({ name: 'send_invoice', arguments: { invoiceId } })));
+      return 'It waits for your approval.';
+    });
+    const mine = await json(as('member').post('/assistant/conversations', { text: 'Send invoice INV-0042' }));
+    await runNextTurn();
+    expect(proposed.proposed).toBe(true);
+    const id = proposed.proposalId as string;
+
+    expect((await json(as('admin').get('/me'))).permissions).toContain('agents.manage');
+    expect((await as('admin').get(`/agent-proposals/${id}`)).status).toBe(404);
+    expect((await as('admin').post(`/agent-proposals/${id}/approve`, {})).status).toBe(404);
+    expect((await as('admin').post(`/agent-proposals/${id}/decline`, { reason: 'No' })).status).toBe(404);
+    expect((await json(as('admin').get('/inbox'))).proposals.map((p: any) => p.id)).not.toContain(id);
+
+    // A token of the person's own does not open it either.
+    const created = await json(as('member').post('/auth/tokens', { name: 'script', scopes: ['projects.read', 'assistant.use'] }));
+    const viaToken = (path: string) => app.request(`/api/v1${path}`, { headers: { Authorization: `Bearer ${created.token}` } });
+    expect((await viaToken(`/agent-proposals/${id}`)).status).toBe(404);
+    expect((await viaToken('/assistant/conversations')).status).toBe(403);
+    expect((await viaToken(`/assistant/conversations/${mine.conversation.id}`)).status).toBe(403);
+    expect((await viaToken(`/assistant/conversations/${mine.conversation.id}/runs/${mine.runId}/events`)).status).toBe(403);
+
+    // The person declines; the reason stays in the conversation, out of the audit trail.
+    playing(async () => 'Left it unsent.');
+    expect((await as('member').post(`/agent-proposals/${id}/decline`, { reason: 'The address is wrong' })).status).toBe(200);
+    const trail = await getDb().db.select().from(schema.activityLog).where(eq(schema.activityLog.entityId, id));
+    expect(trail.map((a) => a.action)).toContain('declined');
+    expect(JSON.stringify(trail)).not.toContain('The address is wrong');
+    const detail = await json(as('member').get(`/assistant/conversations/${mine.conversation.id}`));
+    expect(detail.messages.find((m: any) => m.role === 'notice').text).toContain('The address is wrong');
+    await runNextTurn();
+  });
+});
+
+describe('a turn that starts by itself (ORD-47 review)', () => {
+  it('passes the same checks as a sent one: past the limit, the decision waits and the conversation says why', async () => {
+    await clearQueue();
+    // HR has the assistant; its turns this month are counted from here.
+    let proposed: any = null;
+    playing(async (_input, mcp) => {
+      proposed = JSON.parse(textOf(await mcp.callTool({ name: 'update_task', arguments: { taskId: ws.taskId, title: 'Renamed by HR' } })));
+      return 'Renaming waits for your approval.';
+    });
+    await addProjectMemberOnce('hr');
+    const mine = await json(as('hr').post('/assistant/conversations', { text: 'Rename AST-1' }));
+    await runNextTurn();
+    expect(proposed.proposed).toBe(true);
+    const used = (await json(as('hr').get('/assistant'))).usage.turns as number;
+    await setSettings({ monthlyTurnLimit: used });
+    try {
+      const declined = await as('hr').post(`/agent-proposals/${proposed.proposalId}/decline`, {});
+      expect(declined.status).toBe(200);
+      const detail = await json(as('hr').get(`/assistant/conversations/${mine.conversation.id}`));
+      expect(detail.conversation.activeRun).toBeNull();
+      const notices = detail.messages.filter((m: any) => m.role === 'notice');
+      // The decision is kept for the next turn the person starts; ordi says why none started now.
+      expect(notices).toEqual([
+        expect.objectContaining({ status: 'queued', meta: { proposalId: proposed.proposalId, status: 'declined' } }),
+        expect.objectContaining({ status: 'sent', meta: { kind: 'not_started', reason: 'turn_limit', limit: used } }),
+      ]);
+      expect(notices[1].text).toContain(`${used} assistant turns for this month`);
+    } finally {
+      await setSettings({ monthlyTurnLimit: null });
+    }
+    // Under the limit again, the next message carries the decision with it.
+    const seen = playing(async () => 'Understood.');
+    await as('hr').post(`/assistant/conversations/${mine.conversation.id}/messages`, { text: 'Go on' });
+    await runNextTurn();
+    expect(seen[0]!.prompt).toMatch(/ordi: HR declined your proposal[\s\S]*Go on$/);
+    expect(seen[0]!.prompt).not.toContain('was not started');
+  });
+
+  it('without assistant.use any more, the next turn does not start by itself', async () => {
+    await clearQueue();
+    const { db } = getDb();
+    playing(async () => 'First answer.');
+    const mine = await json(as('finance').post('/assistant/conversations', { text: 'First' }));
+    await json(as('finance').post(`/assistant/conversations/${mine.conversation.id}/messages`, { text: 'Second, queued' }));
+    const [finance] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, ws.users.finance!.userId));
+    await db.delete(schema.rolePermissions).where(and(eq(schema.rolePermissions.roleId, finance!.roleId), eq(schema.rolePermissions.permission, 'assistant.use')));
+    try {
+      await runNextTurn();
+      const after = await db.select().from(schema.assistantMessages).where(eq(schema.assistantMessages.conversationId, mine.conversation.id));
+      expect(after.find((m) => m.text === 'Second, queued')?.status).toBe('queued');
+      expect(after.find((m) => (m.meta as any)?.kind === 'not_started')?.meta).toMatchObject({ reason: 'no_permission' });
+      expect(await db.select().from(schema.agentRuns).where(and(eq(schema.agentRuns.conversationId, mine.conversation.id), inArray(schema.agentRuns.status, ['queued', 'running'])))).toEqual([]);
+    } finally {
+      await db.insert(schema.rolePermissions).values({ roleId: finance!.roleId, permission: 'assistant.use' }).onConflictDoNothing();
+    }
   });
 });
 

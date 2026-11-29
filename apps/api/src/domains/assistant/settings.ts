@@ -99,7 +99,7 @@ export async function usageByPerson(): Promise<Array<Usage & { userId: string; n
 }
 
 export interface TurnRefusal {
-  reason: 'assistant_off' | 'no_credential' | 'turn_limit' | 'cost_limit';
+  reason: 'assistant_off' | 'no_credential' | 'turn_limit' | 'cost_limit' | 'no_permission';
   message: string;
   limit?: number;
   used?: number;

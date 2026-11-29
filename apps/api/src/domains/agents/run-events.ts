@@ -225,7 +225,7 @@ export async function recordRunEvent(runId: string, type: RunEventType, payload:
   const scope = await scopeFor(runId);
   const data = { runId, taskId: scope?.taskId, projectId: scope?.projectId, seq: Number(row?.seq ?? 0), eventType: type, payload: clean, createdAt: row?.created_at ?? new Date().toISOString() };
   // A conversation's run streams to its person alone (the assistant's panel).
-  if (!scope?.projectId && scope?.userId) broadcaster.broadcast({ event: 'agent.run_event', data: { ...data, conversation: true }, userScope: [scope.userId] });
+  if (!scope?.projectId && scope?.userId) broadcaster.broadcast({ event: 'agent.run_event', data: { ...data, conversation: true }, userScope: [scope.userId], sessionOnly: true });
   // Never unscoped: an unknown run is not broadcast to the workspace.
   else broadcaster.broadcast({ event: 'agent.run_event', data, projectScope: [scope?.projectId ?? '__none__'] });
 }

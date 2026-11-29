@@ -131,6 +131,8 @@ async function canOpen(userId: string, projectId: string | null): Promise<boolea
  */
 async function waitingOnFor(agentUserId: string, run: typeof agentRuns.$inferSelect | null): Promise<Person | null> {
   const { db } = getDb();
+  // A conversation's proposal is its person's alone (ORD-47): nobody else decides it.
+  if (run?.subject === 'conversation') return (await activePeople([run.requestedBy]))[0] ?? null;
   const [task] = run?.taskId
     ? await db.select({ reporterId: tasks.reporterId, createdBy: tasks.createdBy }).from(tasks).where(eq(tasks.id, run.taskId))
     : [];
@@ -206,11 +208,21 @@ async function readableTask(scope: ReaderScope, taskId: string | null) {
 }
 
 /**
+ * A proposal made in an assistant conversation is as private as the
+ * conversation (ORD-47): only its person reads or decides it, and only from
+ * a signed-in session – not agents.manage, not a narrower token of theirs.
+ */
+function ownConversationProposal(actor: Actor, row: Pick<ProposalRow, 'waitingOn'>): boolean {
+  return actor.actorType === 'user' && actor.tokenScopes === null && row.waitingOn === actor.userId;
+}
+
+/**
  * Who may decide: a signed-in person, the one it waits on or a holder of
- * agents.manage, who can open the task it is on.
+ * agents.manage, who can open the task it is on. A conversation's: its person only.
  */
 function mayDecide(actor: Actor, row: ProposalRow, taskReadable: boolean): boolean {
   if (actor.actorType !== 'user') return false;
+  if (row.conversationId) return ownConversationProposal(actor, row);
   if (row.taskId && !taskReadable) return false;
   return row.waitingOn === actor.userId || actor.access.permissions.has('agents.manage');
 }
@@ -262,6 +274,10 @@ type Reader = Pick<ReturnType<typeof getDb>['db'], 'select'>;
  * cannot exhaust the pool waiting on each other.
  */
 async function assertReadableVia(reader: Reader, actor: Actor, row: ProposalRow, projectIds: readonly string[]): Promise<void> {
+  if (row.conversationId) {
+    if (!ownConversationProposal(actor, row)) throw err.notFound('Proposal not found');
+    return;
+  }
   if (row.taskId) {
     const [t] = await reader.select({ projectId: tasks.projectId }).from(tasks).where(and(eq(tasks.id, row.taskId), isNull(tasks.deletedAt)));
     if (!t || !projectIds.includes(t.projectId)) throw err.notFound('Proposal not found');
@@ -317,7 +333,9 @@ async function pendingFor(actor: Actor) {
   const onReadableTask = projectIds.length
     ? sql`(${agentProposals.taskId} is null or exists (select 1 from ${tasks} t where t.id = ${agentProposals.taskId} and t.deleted_at is null and t.project_id = any(${sql.param(projectIds)}::text[])))`
     : sql`${agentProposals.taskId} is null`;
-  return and(eq(agentProposals.waitingOn, actor.userId), eq(agentProposals.status, 'pending'), sql`${agentProposals.expiresAt} > now()`, onReadableTask);
+  // A conversation's proposals are for its person's signed-in session only.
+  const conversations = actor.tokenScopes === null ? sql`true` : isNull(agentProposals.conversationId);
+  return and(eq(agentProposals.waitingOn, actor.userId), eq(agentProposals.status, 'pending'), sql`${agentProposals.expiresAt} > now()`, onReadableTask, conversations);
 }
 
 async function pendingRowsFor(actor: Actor, limit: number): Promise<ProposalRow[]> {
@@ -360,7 +378,8 @@ async function decide(actor: Actor, id: string, to: 'approved' | 'declined', rea
       .where(eq(agentProposals.id, id));
     await writeActivity(tx, {
       entityType: 'agent_proposal', entityId: id, action: to, actorId: actor.userId, actorType: actor.actorType,
-      diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId, ...(to === 'declined' && reason ? { reason } : {}) },
+      // A conversation's decline reason stays in the conversation, out of the audit trail.
+      diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId, ...(to === 'declined' && reason && !row.conversationId ? { reason } : {}) },
     });
     return { row: { ...row, status: to, decidedBy: actor.userId, decidedAt: now }, refused: null };
   });

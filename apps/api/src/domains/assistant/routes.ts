@@ -1,8 +1,8 @@
 /**
  * The ordi assistant's routes (plan 2026-11-28-001, U5). Conversations need
- * `assistant.use` and are their owner's alone; a turn is started only from a
- * signed-in session, since its token carries the person's whole role – a
- * narrower API token must not reach further through the assistant. The
+ * `assistant.use` and are their owner's alone, read and written only from a
+ * signed-in session: a turn's token carries the person's whole role, so a
+ * narrower API or OAuth token must neither start one nor read what it did. The
  * Assistant card's settings and usage need `agents.manage`.
  */
 import { Hono } from 'hono';
@@ -31,7 +31,7 @@ export function assistantRoutes() {
     });
   });
 
-  app.get('/conversations', guard('assistant.use'), async (c) =>
+  app.get('/conversations', guard('assistant.use'), requireSession, async (c) =>
     c.json({ data: await service.listConversations(currentActor(c), { archived: c.req.query('archived') === '1' }) }));
 
   app.post('/conversations', guard('assistant.use'), requireSession, async (c) => {
@@ -39,7 +39,7 @@ export function assistantRoutes() {
     return c.json(await service.createConversation(currentActor(c), input), 201);
   });
 
-  app.get('/conversations/:id', guard('assistant.use'), async (c) =>
+  app.get('/conversations/:id', guard('assistant.use'), requireSession, async (c) =>
     c.json(await service.getConversation(currentActor(c), c.req.param('id'))));
 
   app.patch('/conversations/:id', guard('assistant.use'), requireSession, async (c) => {
@@ -55,7 +55,7 @@ export function assistantRoutes() {
   app.post('/conversations/:id/stop', guard('assistant.use'), requireSession, async (c) =>
     c.json(await service.stopConversation(currentActor(c), c.req.param('id'))));
 
-  app.get('/conversations/:id/runs/:runId/events', guard('assistant.use'), async (c) => {
+  app.get('/conversations/:id/runs/:runId/events', guard('assistant.use'), requireSession, async (c) => {
     const after = Number(c.req.query('after') ?? 0) || 0;
     return c.json({ data: await service.getTurnEvents(currentActor(c), c.req.param('id'), c.req.param('runId'), after) });
   });

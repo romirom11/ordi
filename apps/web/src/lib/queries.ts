@@ -316,7 +316,7 @@ export function useMcpConnectors(enabled = true): UseQueryResult<McpConnectorLoo
 export interface AssistantPageRef { entityType: string; entityId: string; label?: string | null }
 
 /** Why a turn cannot start now, as the API names it (R23, R43). */
-export interface AssistantRefusal { reason: 'assistant_off' | 'no_credential' | 'turn_limit' | 'cost_limit'; message: string; limit?: number; used?: number }
+export interface AssistantRefusal { reason: 'assistant_off' | 'no_credential' | 'turn_limit' | 'cost_limit' | 'no_permission'; message: string; limit?: number; used?: number }
 
 export interface AssistantStatus {
   enabled: boolean;
@@ -343,7 +343,8 @@ export interface AssistantMessage {
   status: string;
   runId: string | null;
   page: AssistantPageRef | null;
-  meta: { proposalId?: string; status?: string };
+  /** A decided proposal's { proposalId, status }; or kind 'not_started': the next turn was refused, with the reason. */
+  meta: { proposalId?: string; status?: string; kind?: 'not_started'; reason?: AssistantRefusal['reason']; limit?: number };
   error: string | null;
   createdAt: string;
 }

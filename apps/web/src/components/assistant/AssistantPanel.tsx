@@ -60,6 +60,8 @@ extendDict({
     'assistant.notice.declined': 'You declined the proposal; the assistant goes on from it.',
     'assistant.notice.failed': 'The approved action failed; the assistant goes on from it.',
     'assistant.notice.expired': 'The proposal expired.',
+    'assistant.notice.notStarted': 'The next turn was not started.',
+    'assistant.refusal.no_permission': 'Your role no longer lets you use the assistant.',
     'assistant.refusal.assistant_off': 'The assistant is off in this workspace. Someone who manages agents turns it on in Settings → Agents.',
     'assistant.refusal.no_credential': 'No Claude access is connected. Someone who manages agents connects Claude in Settings → Agents.',
     'assistant.refusal.turn_limit': 'You have used your {limit} assistant turns for this month.',
@@ -96,6 +98,8 @@ extendDict({
     'assistant.notice.declined': 'Ви відхилили пропозицію; асистент продовжує з цього.',
     'assistant.notice.failed': 'Погоджена дія не вдалася; асистент продовжує з цього.',
     'assistant.notice.expired': 'Термін пропозиції минув.',
+    'assistant.notice.notStarted': 'Наступне звернення не розпочато.',
+    'assistant.refusal.no_permission': 'Ваша роль більше не дозволяє користуватися асистентом.',
     'assistant.refusal.assistant_off': 'Асистента вимкнено в цьому воркспейсі. Його вмикає той, хто керує агентами, у Налаштування → Агенти.',
     'assistant.refusal.no_credential': 'Доступ до Claude не підключено. Його підключає той, хто керує агентами, у Налаштування → Агенти.',
     'assistant.refusal.turn_limit': 'Ви використали свої {limit} звернень до асистента цього місяця.',
@@ -395,6 +399,14 @@ function MessageRow({ message: m, origins }: { message: AssistantMessage; origin
     );
   }
   if (m.role === 'notice') {
+    if (m.meta.kind === 'not_started') {
+      const reason = m.meta.reason ? refusalText(t, { reason: m.meta.reason, message: m.text, limit: m.meta.limit }) : m.text;
+      return (
+        <p role="status" className="rounded-md border border-warning/40 bg-warning/5 px-2.5 py-1.5 text-[11px]">
+          {t('assistant.notice.notStarted')} {reason}
+        </p>
+      );
+    }
     return (
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <ShieldAlert size={12} aria-hidden className="shrink-0" />

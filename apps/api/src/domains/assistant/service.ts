@@ -32,7 +32,8 @@ import { listRunEvents, recordRunEvent } from '../agents/run-events';
 import { getProposal, listConversationProposals, type ProposalView } from '../agents/proposals';
 import { agentActor } from '../agents/run-service';
 import type { AssistantHooks, AssistantRunProfile } from '../agents/assistant-hooks';
-import { turnRefusal } from './settings';
+import { loadRolePermissions } from '../../core/rbac';
+import { turnRefusal, type TurnRefusal } from './settings';
 
 const { assistantConversations: conversations, assistantMessages: messages, agentRuns, agentProposals, users } = schema;
 
@@ -157,7 +158,7 @@ export async function getTurnEvents(actor: Actor, conversationId: string, runId:
 
 function notify(ownerId: string, conversationId: string): void {
   // Ids only, to the owner alone: the panel reads the conversation again.
-  broadcaster.broadcast({ event: 'assistant.conversation', data: { conversationId }, userScope: [ownerId] });
+  broadcaster.broadcast({ event: 'assistant.conversation', data: { conversationId }, userScope: [ownerId], sessionOnly: true });
 }
 
 /** A turn is refused before it is queued, with the limit or the reason named (R23, R43). */
@@ -197,11 +198,28 @@ async function addMessage(actor: Actor, conversationId: string, input: Assistant
 }
 
 /**
+ * Why the owner's next turn may not start on its own now: the same checks a
+ * message they send passes (R43) – the assistant on, `assistant.use` held,
+ * a credential there, the month's limit not reached.
+ */
+async function automaticTurnRefusal(owner: typeof users.$inferSelect): Promise<TurnRefusal | null> {
+  if (!(await loadRolePermissions(owner.roleId)).has('assistant.use')) {
+    return { reason: 'no_permission', message: 'Your role no longer lets you use the assistant.' };
+  }
+  return turnRefusal(owner.id);
+}
+
+/**
  * The turn for everything waiting in the conversation, unless one is active
  * already – then the end of that one calls this again. The prompt is the
  * context block (who, when, which page) and the waiting messages in order.
+ *
+ * `automatic`: the turn starts by itself – the end of a turn, a decided
+ * proposal – rather than from a message the person just sent (which passed
+ * the checks on its way in). A refusal keeps what waits queued, for the
+ * person's next message, and says in the conversation why nothing started.
  */
-async function queueNextTurn(conversationId: string): Promise<string | null> {
+async function queueNextTurn(conversationId: string, opts: { automatic?: boolean } = {}): Promise<string | null> {
   const { db } = getDb();
   const [conv] = await db.select().from(conversations).where(eq(conversations.id, conversationId));
   if (!conv) return null;
@@ -211,6 +229,16 @@ async function queueNextTurn(conversationId: string): Promise<string | null> {
   if (!waiting.length || await activeRunOf(conversationId)) return null;
   const [owner] = await db.select().from(users).where(eq(users.id, conv.ownerId));
   if (!owner?.isActive) return null;
+  if (opts.automatic) {
+    const refusal = await automaticTurnRefusal(owner);
+    if (refusal) {
+      await db.insert(messages).values({
+        id: ulid(), conversationId, role: 'notice', text: `The next turn was not started: ${refusal.message}`, status: 'sent',
+        meta: { kind: 'not_started', reason: refusal.reason, ...(refusal.limit !== undefined ? { limit: refusal.limit } : {}) },
+      });
+      return null;
+    }
+  }
   const page = [...waiting].reverse().find((m) => m.role === 'user')?.page as AssistantPage | null | undefined;
   const parts: AssistantTurnPart[] = waiting.map((m) => ({ kind: m.role === 'notice' ? 'notice' : 'message', text: m.text }));
   const prompt = buildAssistantTurn({
@@ -276,7 +304,8 @@ async function startTurn(run: RunRow) {
       sql`(${messages.runId} is null or ${messages.runId} <> ${run.id})`, sql`${messages.createdAt} < ${run.createdAt.toISOString()}::timestamptz`,
     )).orderBy(asc(messages.createdAt))
     : [];
-  const history: AssistantHistoryEntry[] = earlier.filter((m) => m.text.trim()).map((m) => ({ role: m.role as AssistantHistoryEntry['role'], text: m.text }));
+  // ordi's own "not started" notes are for the person; the model has nothing to do with them.
+  const history: AssistantHistoryEntry[] = earlier.filter((m) => m.text.trim() && (m.meta as { kind?: string })?.kind !== 'not_started').map((m) => ({ role: m.role as AssistantHistoryEntry['role'], text: m.text }));
   const firstMessage = conv && !conv.title && conv.titleSource === 'auto' && !earlier.some((m) => m.role === 'assistant')
     ? (await db.select({ text: messages.text }).from(messages).where(and(eq(messages.conversationId, conv.id), eq(messages.role, 'user')))
       .orderBy(asc(messages.createdAt)).limit(1))[0]?.text ?? null
@@ -309,7 +338,7 @@ async function turnFinished(run: RunRow, extra: { title: string | null }): Promi
     sessionId: run.sessionId ?? conv.sessionId, lastMessageAt: new Date(),
     ...(extra.title && conv.titleSource === 'auto' && !conv.title ? { title: extra.title } : {}),
   }).where(eq(conversations.id, conv.id));
-  await queueNextTurn(conv.id);
+  await queueNextTurn(conv.id, { automatic: true });
   notify(conv.ownerId, conv.id);
 }
 
@@ -331,7 +360,7 @@ async function proposalDecided(proposalId: string): Promise<void> {
     id: ulid(), conversationId: conv.id, role: 'notice', text, status: 'queued', meta: { proposalId, status: view.status },
   });
   await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conv.id));
-  await queueNextTurn(conv.id);
+  await queueNextTurn(conv.id, { automatic: true });
   notify(conv.ownerId, conv.id);
 }
 
