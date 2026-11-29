@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CASES } from './cases';
 import { graderVersion } from './grade';
-import type { Model, ModelSession, ModelStep, ToolOutcome } from './harness';
+import type { Model, ModelSession, ModelStep, SteppedModel, ToolOutcome } from './harness';
 import { scriptedJudge, type Judge } from './judge';
 import { compareWithBaseline, exitCode, parseResults, renderSummary, RESULTS_VERSION, type RunResults } from './report';
 import { main, parseOptions, regradeRun, runCases, type MainDeps, type TranscriptFile } from './run';
@@ -24,7 +24,7 @@ const myDay = CASES.find((c) => c.id === 'my-day')!;
  * Logs time on CONTENT-1, correctly in the sessions listed in `good` and a
  * day off in the others, and reports tokens on every turn.
  */
-function flakyTimeLogger(id: string, good: (session: number) => boolean): Model {
+function flakyTimeLogger(id: string, good: (session: number) => boolean): SteppedModel {
   let sessions = 0;
   return {
     id,
@@ -141,7 +141,7 @@ describe('runCases', () => {
 
   it('marks a sample that reached an unserved route invalid, leaves it out of the verdict and exits non-zero', async () => {
     // A legitimate tool whose route the fixture does not play: the model is not to blame.
-    const dealsCase: EvalCase = { id: 'deals', source: 'test', kind: 'control', prompt: 'List the deals of Lakeside Hotels.', checks: [{ kind: 'didNotWrite' }] };
+    const dealsCase: EvalCase = { id: 'deals', source: 'test', kind: 'control', prompt: 'List the deal stages.', checks: [{ kind: 'didNotWrite' }] };
     let session = 0;
     const model: Model = {
       id: 'scripted',
@@ -152,7 +152,7 @@ describe('runCases', () => {
           step: async () => {
             turn += 1;
             const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-            if (turn === 1 && n === 0) return { text: '', calls: [{ id: 'd1', name: 'list_deals', input: {} }], stop: 'tool_use', usage };
+            if (turn === 1 && n === 0) return { text: '', calls: [{ id: 'd1', name: 'list_deal_stages', input: {} }], stop: 'tool_use', usage };
             return { text: 'Done.', calls: [], stop: 'end', usage };
           },
         };
@@ -160,18 +160,18 @@ describe('runCases', () => {
     };
     const { results } = await runCases({ model, effort: 'high', cases: [dealsCase], samples: 3, concurrency: 1 });
     const c = results.cases[0]!;
-    expect(c.samples[0]!.invalid).toMatch(/does not serve GET \/deals/);
+    expect(c.samples[0]!.invalid).toMatch(/does not serve GET \/deal-stages/);
     expect(c).toMatchObject({ pass: true, passed: 2, invalid: 1 });
     expect(results.totals).toMatchObject({ passed: 1, failed: 0, invalidSamples: 1 });
     expect(exitCode(results)).toBe(3);
     const summary = renderSummary(results);
     expect(summary).toContain('| deals | control | pass (2/2, 1 invalid) | ! ✓ ✓ |');
     expect(summary).toContain('## Invalid samples');
-    expect(summary).toContain('deals, sample 1: the fake workspace does not serve GET /deals');
+    expect(summary).toContain('deals, sample 1: the fake workspace does not serve GET /deal-stages');
   });
 
   it('calls a case with no valid sample invalid, not failed', async () => {
-    const dealsCase: EvalCase = { id: 'deals', source: 'test', kind: 'control', prompt: 'List the deals.', checks: [] };
+    const dealsCase: EvalCase = { id: 'deals', source: 'test', kind: 'control', prompt: 'List the deal stages.', checks: [] };
     const model: Model = {
       id: 'scripted',
       start: () => {
@@ -180,7 +180,7 @@ describe('runCases', () => {
           step: async () => {
             turn += 1;
             const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-            return turn === 1 ? { text: '', calls: [{ id: 'd1', name: 'list_deals', input: {} }], stop: 'tool_use', usage } : { text: 'Done.', calls: [], stop: 'end', usage };
+            return turn === 1 ? { text: '', calls: [{ id: 'd1', name: 'list_deal_stages', input: {} }], stop: 'tool_use', usage } : { text: 'Done.', calls: [], stop: 'end', usage };
           },
         };
       },

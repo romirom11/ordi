@@ -3,6 +3,7 @@
  * with a baseline run. Pure functions over graded samples, so the report is
  * tested without a model and an old results.json can be rendered again.
  */
+import type { Backend, Billing } from './agent-sdk';
 import type { EvalCase } from './cases';
 import { caseVerdict, type CheckResult, type Grade } from './grade';
 import { addUsage, emptyUsage, type Transcript, type Usage } from './harness';
@@ -113,6 +114,25 @@ export interface RunResults {
   graderVersion?: string;
   /** The model that judged the judged checks. Absent when the run had no judge. */
   judgeModel?: string;
+  /**
+   * How the samples reached the model: `api` (the Messages API) or
+   * `agent-sdk` (Claude Code through the Agent SDK). Absent in runs written
+   * before there was a choice, which all ran on the API.
+   */
+  backend?: Backend;
+  /**
+   * How the judge was reached: the run's backend in a run; in a regrade, the
+   * backend it judged on, which may differ from the samples'. Absent: as
+   * `backend`.
+   */
+  judgeBackend?: Backend;
+  /** On the agent-sdk backend: Claude Code's auth as the report names it, e.g. "a Claude subscription login (subscriptionType "max")". */
+  auth?: string;
+  /**
+   * How the model's and the judge's calls were paid for, when the backend
+   * says. On a subscription there is no per-token cost, so none is reported.
+   */
+  billing?: { model?: Billing; judge?: Billing };
   /** The judge's probe call before the samples: tokens and cost, apart from the samples' totals. */
   judgeProbe?: { usage: Usage; costUsd: number | null };
   /** Set when the run is a regrade: the run directory whose transcripts were graded again, and when. */
@@ -148,11 +168,14 @@ function sumCost(costs: Array<number | null>): number | null {
 }
 
 /**
- * One graded sample. `judgeModel` prices the judge's tokens; a sample the
- * judge never saw costs nothing for it.
+ * One graded sample. The model's cost is what the backend reported for the
+ * transcript, else its tokens priced from the table. `judgeModel` prices the
+ * judge's tokens, unless the judge ran on a subscription (no per-token cost);
+ * a sample the judge never saw costs nothing for it.
  */
-export function sampleResult(index: number, model: string, t: Transcript, g: Grade, judgeModel?: string): SampleResult {
+export function sampleResult(index: number, model: string, t: Transcript, g: Grade, judgeModel?: string, judgeBilling?: Billing): SampleResult {
   const judged = (g.judgeCalls ?? 0) > 0;
+  const judgeCost = judged && judgeModel && judgeBilling !== 'subscription' ? costUsd(judgeModel, g.judgeUsage!) : null;
   return {
     index,
     pass: g.invalid === undefined && g.pass,
@@ -160,7 +183,7 @@ export function sampleResult(index: number, model: string, t: Transcript, g: Gra
     stop: t.stop,
     turns: t.turns,
     usage: t.usage,
-    costUsd: costUsd(model, t.usage),
+    costUsd: t.costUsd !== undefined ? t.costUsd : costUsd(model, t.usage),
     calls: t.calls.map((c) => ({ name: c.name, input: c.input, isError: c.isError })),
     writes: t.writes.map((w) => ({ method: w.method, path: w.path, ...(w.unserved ? { unserved: true as const } : {}) })),
     unserved: t.unserved,
@@ -168,7 +191,7 @@ export function sampleResult(index: number, model: string, t: Transcript, g: Gra
     answer: t.answer,
     ...(t.error === undefined ? {} : { error: t.error }),
     ...(g.invalid === undefined ? {} : { invalid: g.invalid }),
-    ...(judged ? { judgeUsage: g.judgeUsage!, judgeCostUsd: judgeModel ? costUsd(judgeModel, g.judgeUsage!) : null, judgeCalls: g.judgeCalls! } : {}),
+    ...(judged ? { judgeUsage: g.judgeUsage!, judgeCostUsd: judgeCost, judgeCalls: g.judgeCalls! } : {}),
   };
 }
 
@@ -237,7 +260,7 @@ export function exitCode(r: Pick<RunResults, 'totals'>): number {
   return r.totals.failed > 0 ? 1 : 0;
 }
 
-type Comparable = Pick<RunResults, 'model' | 'cases' | 'graderVersion' | 'judgeModel'>;
+type Comparable = Pick<RunResults, 'model' | 'cases' | 'graderVersion' | 'judgeModel' | 'backend' | 'judgeBackend'>;
 
 /** Why two runs cannot be compared: their verdicts were reached by different rules. */
 export function incomparability(current: Comparable, baseline: Comparable): string[] {
@@ -249,6 +272,17 @@ export function incomparability(current: Comparable, baseline: Comparable): stri
   }
   if (baseline.judgeModel !== current.judgeModel) {
     reasons.push(`the baseline was judged by ${baseline.judgeModel ?? 'no judge'}, this run by ${current.judgeModel ?? 'no judge'}`);
+  }
+  // A run written before the choice existed ran on the API.
+  const before = baseline.backend ?? 'api';
+  const now = current.backend ?? 'api';
+  if (before !== now) {
+    reasons.push(`the baseline ran on the ${before} backend, this run on ${now}: the model was reached through a different client (Claude Code adds its own context and names the tools mcp__ordi__<tool>)`);
+  }
+  const judgedBefore = baseline.judgeBackend ?? before;
+  const judgedNow = current.judgeBackend ?? now;
+  if (judgedBefore !== judgedNow) {
+    reasons.push(`the baseline was judged on the ${judgedBefore} backend, this run on ${judgedNow}: the two judges are asked differently (a schema the API holds the answer to, or bare JSON)`);
   }
   return reasons;
 }
@@ -292,6 +326,8 @@ export function parseResults(json: string, file: string): RunResults {
 }
 
 const fmtUsd = (v: number | null): string => (v === null ? 'unknown' : `$${v.toFixed(v < 1 ? 4 : 2)}`);
+/** A cost, or n/a when the calls ran on a Claude subscription: it bills no per-token cost. */
+const fmtCost = (v: number | null, billing: Billing | undefined): string => (v === null && billing === 'subscription' ? 'n/a (subscription)' : fmtUsd(v));
 const fmtInt = (n: number): string => n.toLocaleString('en-US');
 /** ✓ passed, ✗ failed, ! invalid (left out of the verdict). */
 const marks = (samples: SampleResult[]): string => samples.map((s) => (s.invalid !== undefined ? '!' : s.pass ? '✓' : '✗')).join(' ');
@@ -323,20 +359,32 @@ export function renderSummary(r: RunResults): string {
     lines.push('');
   }
   lines.push(`- Model: ${r.model}, effort ${r.effort}`);
+  if (r.backend === 'agent-sdk') {
+    lines.push(`- Backend: agent-sdk (Claude Code through the Claude Agent SDK${r.auth ? `, authenticated by ${r.auth}` : ''})`);
+  } else if (r.backend === 'api') {
+    lines.push('- Backend: api (the Messages API, with ANTHROPIC_API_KEY)');
+  }
+  if (r.judgeBackend && r.judgeBackend !== (r.backend ?? 'api')) lines.push(`- Judged on the ${r.judgeBackend} backend`);
   lines.push(`- Started ${r.startedAt}, finished ${r.finishedAt}`);
   if (r.regraded) lines.push(`- Graded again at ${r.regraded.at} from the transcripts in ${r.regraded.from}, with no model call`);
   if (r.graderVersion) lines.push(`- Graders: ${r.graderVersion}`);
   lines.push(`- Tools offered: ${r.toolCount} (${fmtInt(r.toolListChars)} characters of JSON)`);
   lines.push(`- Tokens: ${fmtUsage(r.totals.usage)}`);
-  lines.push(`- Cost: ${fmtUsd(r.totals.costUsd)}`);
+  const modelBilling = r.billing?.model;
+  const judgeBilling = r.billing?.judge;
+  lines.push(`- Cost: ${fmtCost(r.totals.costUsd, modelBilling)}`);
+  if (modelBilling === 'subscription' || judgeBilling === 'subscription') {
+    lines.push('- Cost is n/a for calls on a Claude subscription: they count against the plan\'s usage limits and bill no per-token cost. The tokens above are still counted.');
+  }
   if (r.judgeModel !== undefined || r.totals.judgeUsage) {
     const ju = r.totals.judgeUsage ?? emptyUsage();
     const jc = r.totals.judgeCostUsd ?? 0;
-    lines.push(`- Judge${r.judgeModel ? ` (${r.judgeModel})` : ''}: ${fmtUsage(ju)}; cost ${fmtUsd(jc)}`);
+    lines.push(`- Judge${r.judgeModel ? ` (${r.judgeModel})` : ''}: ${fmtUsage(ju)}; cost ${fmtCost(jc, judgeBilling)}`);
     const probe = r.judgeProbe?.costUsd ?? 0;
-    if (r.judgeProbe) lines.push(`- Judge probe before the samples: ${fmtUsage(r.judgeProbe.usage)}; cost ${fmtUsd(r.judgeProbe.costUsd)}`);
+    if (r.judgeProbe) lines.push(`- Judge probe before the samples: ${fmtUsage(r.judgeProbe.usage)}; cost ${fmtCost(r.judgeProbe.costUsd, judgeBilling)}`);
     const total = r.totals.costUsd === null || jc === null || probe === null ? null : r.totals.costUsd + jc + probe;
-    lines.push(`- Total cost, model and judge${r.judgeProbe ? ' (the probe included)' : ''}: ${fmtUsd(total)}`);
+    const both = modelBilling === 'subscription' && judgeBilling === 'subscription' ? 'subscription' : undefined;
+    lines.push(`- Total cost, model and judge${r.judgeProbe ? ' (the probe included)' : ''}: ${fmtCost(total, both)}`);
   }
   lines.push('');
   lines.push(cmp ? '| Case | Kind | Verdict | Samples | Baseline | Change | Cost |' : '| Case | Kind | Verdict | Samples | Cost |');
@@ -349,7 +397,7 @@ export function renderSummary(r: RunResults): string {
       const change = row?.change === 'regressed' ? '**regressed**' : row?.change === 'invalid' || row?.change === 'incomparable' ? 'not comparable' : row?.change ?? '';
       base.push(before, change);
     }
-    base.push(fmtUsd(c.costUsd));
+    base.push(fmtCost(c.costUsd, modelBilling));
     lines.push(`| ${base.map(cell).join(' | ')} |`);
   }
 

@@ -3,6 +3,12 @@
  * and a fake workspace behind it. The loop hands the model the listed tools,
  * runs each call through the MCP client exactly as a connected client would,
  * and records what was called, what came back and what the workspace saw.
+ *
+ * Two kinds of model fit: a stepped model (the Messages API, the scripted
+ * test model), whose turns this loop drives, and a looping model (the Claude
+ * Agent SDK), whose SDK runs the turns itself and calls back into the same
+ * tool execution for every call. Either way each call lands in the fake
+ * workspace and in the transcript the same way.
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -49,9 +55,60 @@ export interface ModelSession {
   step(results: ToolOutcome[] | null): Promise<ModelStep>;
 }
 
-export interface Model {
+interface ModelClock {
+  /**
+   * The day (YYYY-MM-DD) the model's client tells it it is, when the client
+   * has a clock of its own the harness cannot set (Claude Code). A sample then
+   * lives on that day: the seed, the system prompt and the checks move to it.
+   * Absent: the default day, 2026-11-28.
+   */
+  today?(): string;
+}
+
+/** A model whose turns the harness drives, one step at a time. */
+export interface SteppedModel extends ModelClock {
   readonly id: string;
   start(input: { system: string; prompt: string; tools: ToolSpec[] }): ModelSession;
+}
+
+/**
+ * Runs one tool call the way the harness does for a stepped model: through the
+ * catalog's MCP client, recorded in the transcript in the order the calls were
+ * asked for. Returns what the model is shown (a long result is cut).
+ * `refused` records a call the model's client refused itself (it never ran):
+ * an error with that text, in its place in the order.
+ */
+export type ToolExecutor = (call: ToolCall, opts?: { refused?: string }) => Promise<ToolOutcome>;
+
+/** What a looping model reports when its SDK has finished the conversation. */
+export interface LoopResult {
+  /** The last text the model wrote. */
+  answer: string;
+  /** end | refusal | max_tokens | max_turns | error | other */
+  stop: string;
+  /** Model responses, as the stepped loop counts its steps. */
+  turns: number;
+  usage: Usage;
+  /**
+   * What the backend says the sample cost, in USD. `null` when it bills no
+   * per-token cost (a Claude subscription); absent to price the tokens from
+   * the table in model.ts, as the stepped models are.
+   */
+  costUsd?: number | null;
+  /** Set when the conversation failed; what it did up to then is kept. */
+  error?: string;
+}
+
+/** A model whose SDK runs the tool loop itself and calls `execute` for every tool call. */
+export interface LoopModel extends ModelClock {
+  readonly id: string;
+  run(input: { system: string; prompt: string; tools: ToolSpec[]; execute: ToolExecutor; maxTurns: number }): Promise<LoopResult>;
+}
+
+export type Model = SteppedModel | LoopModel;
+
+export function isLoopModel(model: Model): model is LoopModel {
+  return typeof (model as Partial<LoopModel>).run === 'function';
 }
 
 export interface RecordedCall extends ToolCall {
@@ -77,6 +134,18 @@ export interface Transcript {
   usage: Usage;
   /** Size of the tool list the model was given, in characters of JSON. */
   toolListChars: number;
+  /**
+   * What the backend said the sample cost: `null` on a Claude subscription,
+   * absent when the cost is priced from the tokens (the API backend).
+   */
+  costUsd?: number | null;
+  /**
+   * The day the sample lived on, and, when the model's client has a clock of
+   * its own, the day it read at the end. A regrade grades on `today`; a sample
+   * whose day changed while it ran is invalid. Absent in transcripts written
+   * before samples had a day: they lived on 2026-11-28.
+   */
+  clock?: { today: string; endedOn?: string };
   finalState: WorkspaceState;
 }
 
@@ -134,54 +203,74 @@ export async function runSample(input: {
   const workspace = new FakeWorkspace(input.state);
   const catalog = await connectCatalog(workspace, input.catalog);
   const tools = input.tools ? input.tools(catalog.tools) : catalog.tools;
-  const session = input.model.start({ system: input.system, prompt: input.prompt, tools });
   const calls: RecordedCall[] = [];
+  const execute: ToolExecutor = async (call, opts) => {
+    // Recorded before it runs, so calls a client runs side by side keep the order they were asked in.
+    const recorded: RecordedCall = { ...call, result: '', isError: false };
+    calls.push(recorded);
+    let text: string;
+    let isError: boolean;
+    if (opts?.refused !== undefined) {
+      text = opts.refused;
+      isError = true;
+    } else if (!tools.some((t) => t.name === call.name)) {
+      text = `Unknown tool ${call.name}`;
+      isError = true;
+    } else {
+      try {
+        const res = await catalog.client.callTool({ name: call.name, arguments: call.input });
+        text = resultText(res);
+        isError = res.isError === true;
+      } catch (e) {
+        // Argument validation and protocol errors arrive as a rejected call.
+        text = (e as Error).message;
+        isError = true;
+      }
+    }
+    recorded.result = text;
+    recorded.isError = isError;
+    return { id: call.id, text: text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n[cut]` : text, isError };
+  };
   let usage = emptyUsage();
   let answer = '';
   let stop = 'other';
   let turns = 0;
   let error: string | undefined;
+  let costUsd: number | null | undefined;
   try {
-    let results: ToolOutcome[] | null = null;
-    while (turns < MAX_TURNS) {
-      let step: ModelStep;
+    if (isLoopModel(input.model)) {
       try {
-        step = await session.step(results);
+        const run = await input.model.run({ system: input.system, prompt: input.prompt, tools, execute, maxTurns: MAX_TURNS });
+        ({ answer, stop, turns, usage, costUsd, error } = run);
       } catch (e) {
-        // A failed step ends the sample, but what it did so far (calls,
-        // writes, tokens already paid for) stays in the transcript.
+        // The SDK failed outright: the calls it made so far stay in the transcript.
         error = e instanceof Error ? e.message : String(e);
         stop = 'error';
-        break;
       }
-      turns += 1;
-      usage = addUsage(usage, step.usage);
-      if (step.text) answer = step.text;
-      stop = step.stop;
-      if (step.stop !== 'tool_use' || step.calls.length === 0) break;
-      results = [];
-      for (const call of step.calls) {
-        let text: string;
-        let isError: boolean;
-        if (!tools.some((t) => t.name === call.name)) {
-          text = `Unknown tool ${call.name}`;
-          isError = true;
-        } else {
-          try {
-            const res = await catalog.client.callTool({ name: call.name, arguments: call.input });
-            text = resultText(res);
-            isError = res.isError === true;
-          } catch (e) {
-            // Argument validation and protocol errors arrive as a rejected call.
-            text = (e as Error).message;
-            isError = true;
-          }
+    } else {
+      const session = input.model.start({ system: input.system, prompt: input.prompt, tools });
+      let results: ToolOutcome[] | null = null;
+      while (turns < MAX_TURNS) {
+        let step: ModelStep;
+        try {
+          step = await session.step(results);
+        } catch (e) {
+          // A failed step ends the sample, but what it did so far (calls,
+          // writes, tokens already paid for) stays in the transcript.
+          error = e instanceof Error ? e.message : String(e);
+          stop = 'error';
+          break;
         }
-        calls.push({ ...call, result: text, isError });
-        results.push({ id: call.id, text: text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n[cut]` : text, isError });
+        turns += 1;
+        usage = addUsage(usage, step.usage);
+        if (step.text) answer = step.text;
+        stop = step.stop;
+        if (step.stop !== 'tool_use' || step.calls.length === 0) break;
+        results = [];
+        for (const call of step.calls) results.push(await execute(call));
       }
+      if (turns >= MAX_TURNS && stop === 'tool_use') stop = 'max_turns';
     }
-    if (turns >= MAX_TURNS && stop === 'tool_use') stop = 'max_turns';
   } finally {
     await catalog.close();
   }
@@ -197,6 +286,7 @@ export async function runSample(input: {
     turns,
     usage,
     toolListChars: JSON.stringify(tools).length,
+    ...(costUsd === undefined ? {} : { costUsd }),
     finalState: workspace.state,
   };
 }

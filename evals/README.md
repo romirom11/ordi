@@ -32,17 +32,21 @@ The method comes from T3 Code's evals (pingdotgg/t3code, MIT, `evals/`).
 
 ## Running it
 
-A run is a set of paid calls to the Anthropic API. Run it by hand; CI never
-does.
+A run is a set of real model calls, paid per token or counted against a
+Claude plan. Run it by hand; CI never does.
 
 ```sh
-# The key comes from the environment, or from ANTHROPIC_API_KEY=... in the
-# repository's .env (gitignored). Without it the runner refuses to start.
+# Claude Code's own auth: a Claude subscription login, or ANTHROPIC_API_KEY
+# exported in the shell.
 pnpm --filter @ordi/evals eval -- --samples 3
+# The Messages API, with ANTHROPIC_API_KEY from the environment or the
+# repository's .env (gitignored).
+pnpm --filter @ordi/evals eval -- --backend=api --samples 3
 ```
 
 | Option | Meaning |
 |---|---|
+| `--backend <name>` | `agent-sdk` (default) or `api`; see "Backends and auth". |
 | `--out <dir>` | Where the results go. Default: `evals/runs/<timestamp>-<model>` (gitignored). |
 | `--model <id>` | The model. Default: `claude-opus-5-5`; `claude-sonnet-5-5` is the cheaper comparison. |
 | `--effort <level>` | `low`, `medium`, `high` (default), `xhigh` or `max`. |
@@ -54,11 +58,162 @@ pnpm --filter @ordi/evals eval -- --samples 3
 | `--regrade <runDir>` | Grade an earlier run's transcripts again, with no model call (see "Grading a run again"). |
 
 Before the first sample, the runner asks the judge one probe question
-(`JUDGE_PROBE` in `mcp-tool-use/judge.ts`). If the judge cannot answer it (no
-access to the model, a wrong `--judge-model`, an API error after retries),
-the run stops with exit code 2 and the judge's error, before any model sample
-is paid for or the output directory is made. The probe's tokens and cost are
-in `results.json` and the summary as a line of their own, and in the total.
+(`JUDGE_PROBE` in `mcp-tool-use/judge.ts`), on the run's backend. If the
+judge cannot answer it (no Claude auth on the machine, no access to the
+model, a wrong `--judge-model`, an API error after retries), the run stops
+with exit code 2 and the judge's error, before any model sample is paid for
+or the output directory is made. When the error is a missing or rejected
+login, the message says how to log in or switch backends. The probe's tokens
+and cost are in `results.json` and the summary as a line of their own, and in
+the total.
+
+### Backends and auth
+
+`--backend` picks how the model under test and the judge are reached. One
+flag sets both, so a run never mixes them.
+
+- **`agent-sdk`** (the default) runs Claude Code through the Claude Agent SDK
+  (`@anthropic-ai/claude-agent-sdk`, `mcp-tool-use/agent-sdk.ts`), on
+  whatever auth Claude Code has on the machine. Logged in with a Claude
+  subscription (`claude`, then `/login`), the run uses the subscription; with
+  `ANTHROPIC_API_KEY` exported, it uses the key, as Claude Code itself does
+  (a key in the environment wins over a login, so unset it to run on the
+  plan). The repository's `.env` is not read on this backend, so a key kept
+  there does not silently take the run off the subscription. No key check
+  runs first: the judge probe is the check.
+- **`api`** calls the Messages API directly through `@anthropic-ai/sdk`
+  (`mcp-tool-use/model.ts`, `claudeJudge` in `mcp-tool-use/judge.ts`), as the
+  runner always did. It needs `ANTHROPIC_API_KEY`, from the environment or
+  the repository's `.env`, and refuses to start without it.
+
+On `agent-sdk` the SDK runs the tool loop. The case's tools reach it through
+an in-process MCP server that lists exactly the tools the catalog listed
+(names, descriptions and input schemas unchanged) and hands every call to the
+harness's own tool execution, the one the `api` backend's loop uses: the call
+goes through the real `buildServer` catalog into the fake workspace and is
+recorded in the transcript in the order it was asked for. A call Claude Code
+refuses itself never reaches the server: a tool the case does not list, or a
+listed tool called by its bare name (`list_projects` instead of
+`mcp__ordi__list_projects`). It is read off the message stream and recorded as
+an unknown tool, in its place in the order and without running, as the `api`
+loop records a name it does not list. As there, a `called` check counts such
+an attempt. The graders see the same transcript on either backend.
+
+A sample on `agent-sdk` measures ordi's tools, not Claude Code's environment:
+
+- **No built-in tool.** `tools: []` turns off Bash, Read, Edit, WebFetch,
+  Task and the rest, and their names are in `disallowedTools` as well. Only
+  the case's MCP tools are allowed, and permission mode `dontAsk` refuses
+  anything else without a prompt. If Claude Code still offers a tool that is
+  not the case's, the sample stops before the model is asked anything and is
+  invalid, with the tool named.
+- **No settings of the person running it.** `settingSources: []` loads no
+  `CLAUDE.md`, hooks, skills, plugins or MCP servers from the user, project
+  or local settings; `strictMcpConfig` keeps every MCP server but the case's
+  out; and the environment switches off auto memory
+  (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), `CLAUDE.md` loading
+  (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`) and claude.ai connectors
+  (`ENABLE_CLAUDEAI_MCP_SERVERS=false`). Each sample runs in a fresh, empty
+  temporary directory, and the session is not saved.
+- **An allowlisted environment.** The child gets only what it needs to run
+  and authenticate as in a terminal: `PATH`, `HOME`, the user, temp and
+  locale variables, `CLAUDE_CONFIG_DIR`, the auth variables
+  (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL`, the Bedrock, Vertex and Foundry ones, `AWS_*`) and
+  the proxy and CA variables, plus the switches above and `TZ=Europe/Kyiv`.
+  Everything else stays out, so no shell variable changes thinking
+  (`CLAUDE_CODE_DISABLE_THINKING`, `MAX_THINKING_TOKENS`, ...), betas
+  (`ANTHROPIC_BETAS`, `CLAUDE_CODE_EXTRA_BODY`), limits
+  (`MAX_MCP_OUTPUT_TOKENS`, `CLAUDE_CODE_MAX_TURNS`), caching, the effort or
+  the model.
+- **The case's system prompt**, as a plain string, not Claude Code's preset.
+- **No second tool search.** Claude Code defers MCP tools behind its own
+  tool search by default. `ENABLE_TOOL_SEARCH=false`, and every tool listed
+  with `anthropic/alwaysLoad`, turn that off, so the full-list arm puts every
+  schema in context, and the `?tools=on-demand` arm (`tool_search` and
+  `tool_call`, ORD-44) has one search layer, ordi's.
+- **The case's model and turn limit.** The same model id, the 25-turn cap
+  (`maxTurns`), 16000 output tokens and adaptive thinking at the run's
+  effort, as the `api` backend asks for; no fallback model, so a refusal
+  stays the model's. Claude Code carries on after a response cut at the
+  token cap; the sample still reports `max_tokens` and fails, as on `api`.
+
+The model sees the tools as `mcp__ordi__<tool>`, as every Claude Code user
+does. The server receives the bare name, which is what the transcript records
+and the graders expect.
+
+The SDK is `@anthropic-ai/claude-agent-sdk` ^0.3.332, which bundles Claude
+Code 2.1.332; the 5.5 models need Claude Code 2.1.280 or newer (2.1.261
+refuses `claude-opus-5-5` with a 400). What that Claude Code still sends
+that no option removes, as read off it against a local fake Messages API:
+
+- a system block of its own, "You are a Claude agent, built on Anthropic's
+  Claude Agent SDK.", before the case's system prompt (and a billing header
+  block before that);
+- right after the request, a `# Environment` system message: the sample's
+  temporary working directory, that it is not a git repository, the
+  platform, shell and OS version, two lines of advice on downloaded files
+  and `curl`, the model's name and knowledge cutoff, and "Today's date is
+  <date>."; the judge's carries a `<total_tokens>… tokens left</total_tokens>`
+  line too. A "The date has changed …" reminder follows if the date turns
+  mid-conversation, and, on a subscription login, a session-context reminder
+  may carry the account's email address (seen in 2.1.261; not observable
+  against the fake API);
+- after a response cut at the token cap, a user-turn reminder ("Output token
+  limit hit. Resume directly …") and another request, where the `api`
+  backend stops: the sample still reports `max_tokens`. 2.1.332 leaves the
+  stop reason off the assistant messages it hands the SDK, so the backend
+  reads it off the stream events (`includePartialMessages`);
+- thinking on the model under test as `{ type: 'adaptive', display:
+  'updates' }` (the `api` backend sends `{ type: 'adaptive' }`); `display`
+  says how thinking comes back, not how much the model thinks;
+- the tool descriptions and schemas as listed, but with the ellipsis
+  character `…` rewritten as `...` (it occurs in `upload_attachment` and
+  `update_task`), so those two are not byte-identical to what the `api`
+  backend sends. `agent-sdk.cli.test.ts` checks that this is the only
+  difference.
+
+2.1.261 differed: its date was a "As you answer the user's questions …
+Today's date is <date>." reminder inside the first user message, it sent
+`<total_tokens>` after every user turn, it had no prices for the 5.5 models,
+and it set the stop reason on the assistant messages.
+
+**The date.** Claude Code's date reads the local clock, and nothing sets
+it (`CLAUDE_CODE_OVERRIDE_DATE` is ignored). So a sample on `agent-sdk` lives
+on today's date in Kyiv: the child runs with `TZ=Europe/Kyiv`, and the seed,
+the system prompt ("Today is <weekday>, <date>") and the case's dates move
+to that day. Every date in `seedWorkspace` and in a case is an offset from
+the sample's day (`casesOn(today)`): "yesterday" in `log-time-yesterday` is
+the day before, "due 5 December" in `project-named-in-words` is a week ahead
+in words, and the tasks and invoices `my-day` and the finance cases read keep
+their distance from today. The transcript records `clock: { today, endedOn }`;
+a regrade grades on `today`, and a sample whose day changed while it ran
+(past midnight in Kyiv) is invalid. On `api` every sample lives on the
+default day, 2026-11-28, as before. That day is a Saturday: the system
+prompt used to call it Friday, and now names the weekday from the date.
+
+Because the model is reached through a different client, a run on one
+backend is **not comparable** with a baseline from the other: `results.json`
+records `backend` (the samples') and `judgeBackend`, and the comparison says
+so. A `results.json` written before there was a choice ran on the `api`
+backend.
+
+The judge on `agent-sdk` is one turn with no tools, no MCP server and no
+thinking parameter, as the `api` judge sends none, at effort `low`, with the
+same prompt as on `api`: the rubric and instructions in the system prompt,
+the text alone between random markers in the user turn. "No thinking" is
+`CLAUDE_CODE_DISABLE_THINKING=1` in the judge's environment: the SDK's
+`thinking: { type: 'disabled' }` does not do it, since Claude Code 2.1.332
+turns it back into adaptive thinking for a model that refuses disabled
+thinking, as it counts Haiku 5.5. Claude Code adds its `# Environment`
+message (with the date and a token count) after the user message, so the
+system prompt adds that anything outside the markers is the client's and not
+part of the text: the judge grades only what is between them. The SDK's
+structured output is answered through a tool call, so the system prompt also
+asks for the bare `{ verdict, reason }` object and gives its schema
+(`VERDICT_SCHEMA`, checked to be the `api` judge's); the answer is then
+validated as strictly as on `api`, with only one code fence around the whole
+answer taken off.
 
 A run writes to its output directory:
 
@@ -80,15 +235,36 @@ The runner exits with:
 |---|---|
 | 0 | every case passed, and every sample was valid |
 | 1 | a case failed, and every sample was valid |
-| 2 | it could not run (no key, a bad option or baseline) |
+| 2 | it could not run (no key or no Claude auth, a bad option or baseline) |
 | 3 | a sample was invalid (see below): the results are not a full measurement, whatever the verdicts say |
 
 3 outranks 1: a run with a real failure and one invalid sample exits with 3,
 not 1. Read the summary for the failures; the exit code says only that the
 measurement is incomplete.
 
-The cost uses the prices in `mcp-tool-use/model.ts`, for the model and the
-judge alike. A model without a price there reports its tokens and no cost.
+Tokens are counted on both backends. The cost depends on how the calls were
+paid for:
+
+- On `api`, the cost uses the prices in `mcp-tool-use/model.ts`, for the
+  model and the judge alike. A model without a price there reports its tokens
+  and no cost.
+- On `agent-sdk` billed per token (an API key, `ANTHROPIC_AUTH_TOKEN`, a
+  gateway or a cloud provider), the model's and the judge's tokens are priced
+  from the same table, as on `api`. Claude Code's own `total_cost_usd` is
+  not used for them: 2.1.261 had no prices for the 5.5 models and guessed
+  (`costBasis: 'unknown'`); 2.1.332 prices them from its list
+  (`costBasis: 'list'`), at the table's rates as far as the local probe
+  shows. Only for a model the table has no price for is the SDK's figure
+  reported, and only when Claude Code priced every model from a real list.
+- On `agent-sdk` with a subscription, there is no per-token cost to report:
+  the calls count against the plan's usage limits. The summary prints the
+  cost as `n/a (subscription)` and says so, and `results.json` records
+  `billing: { model: 'subscription', judge: 'subscription' }` and `auth`
+  (for example "a Claude subscription login (subscriptionType "max")"). The billing comes from
+  the SDK's `accountInfo()`: a subscription only when the provider is
+  first-party, a plan is set and no API key is in use. A bearer token or a
+  cloud provider also reports no API key, so without that answer a run is
+  priced, never called a subscription.
 
 ### Comparing with a baseline
 
@@ -111,13 +287,15 @@ a different model.
 
 A comparison only means something when both runs were graded by the same
 rules. `results.json` records `graderVersion` (a hash of `cases.ts`,
-`grade.ts` and `judge.ts`: the checks, the rubrics and the judge's prompt) and
-`judgeModel`. When either differs from the baseline's, or the baseline is a
+`grade.ts` and `judge.ts`: the checks, the rubrics and the judge's prompt),
+`judgeModel`, `backend` and `judgeBackend`. When any differs from the baseline's, or the baseline is a
 version 1 `results.json` that records no grader version, the summary says
 **not comparable** with the reason, lists the verdicts side by side, and calls
 no case regressed or fixed. The runner warns about it before it starts. To
 compare anyway, grade the baseline again with `--regrade`, so both runs share
-the graders and the judge.
+the graders and the judge. (The change that gave samples a day changed
+`cases.ts` and `grade.ts`, and with them the grader version: a baseline
+from before it is not comparable until it is regraded.)
 
 ### Grading a run again
 
@@ -129,9 +307,13 @@ pnpm --filter @ordi/evals eval -- --regrade evals/runs/before
 every saved transcript with the current cases' checks and the judge, and
 writes a new `results.json` and `summary.md` into
 `<runDir>/regraded-<timestamp>/` (or `--out`), leaving the old ones as they
-were. It calls no model: the model's calls, tokens and cost are the run's. It
-does call the judge (after the probe), so it needs the key. It takes `--case`,
-`--judge-model`, `--concurrency`, `--baseline` and `--out`, and refuses
+were. It calls no model: the model's calls, tokens and cost are the run's, and
+so is its `backend`. Each sample is graded on the day it lived on (`clock`
+in its transcript; 2026-11-28 for a transcript written before samples had a
+day). It does call the judge (after the probe), on the run's backend unless
+`--backend` names another, so it needs that backend's auth; `judgeBackend`
+in the new `results.json` says which. It takes `--backend`,
+`--case`, `--judge-model`, `--concurrency`, `--baseline` and `--out`, and refuses
 `--model`, `--effort` and `--samples`, which only a new run can change. A
 sample saved without a transcript (it could not start) keeps its old result;
 the transcripts of a case that no longer exists are skipped.
@@ -147,7 +329,10 @@ grade half a run.
 A sample is **invalid** when it says nothing about the model:
 
 - the model's API failed after retries: the sample was cut short by the
-  service, not by the model;
+  service, not by the model (on `agent-sdk`, also Claude Code failing, or
+  offering a tool that is not the case's);
+- on `agent-sdk`, the day in Kyiv changed while the sample ran, so Claude
+  Code's date and the case's no longer agree;
 - a tool **read** an API route the fake workspace does not serve, so the
   model got an answer the real API would not give, or the fixture itself
   threw;
@@ -246,7 +431,9 @@ timid or noisy everywhere else.
    the frame its case hands the judge, and run `judge:calibrate`.
 6. **Keep the data invented.** The workspace's people, companies and
    projects are fictional; a case adds to them in its `setup`, with ids from
-   `fid(n)`.
+   `fid(n)`. Write every date as an offset from the sample's day (`day(n)`
+   inside `casesOn`, `addDays(state.today, n)` in a `setup`), never as a
+   literal: on `agent-sdk` a sample lives on the real day.
 
 If a run lists invalid samples under "Routes the fake workspace does not
 serve", a tool read an API route the fixture does not play. Serve the route in
@@ -255,6 +442,18 @@ serve", a tool read an API route the fixture does not play. Serve the route in
 samples. A write listed under "Writes to routes the fake workspace does not
 serve" was counted when a check refused it, and voided the sample when none
 did; serve the route if a case should accept that write.
+
+The workspace has no CRM sales data, people records or knowledge base: no
+leads, deals, contacts, notes, sales activities, employees, leave,
+allocations or spaces. The reads a model makes while looking around still
+answer as the API does over empty tables (`get_sales_work`, `list_leads`,
+`list_deals`, `list_contacts`, `list_notes`, `list_sales_activities`,
+`list_pending_leave`, `get_team_availability`, `list_kb_spaces`), and
+`get_company_overview` and `list_unbilled_time` are computed from the
+seeded companies, projects, invoices and time entries. Still unserved, so a
+call voids the sample: `list_deal_stages`, `list_sales_playbooks`,
+`get_project_profitability`, `get_labor_cost` and
+`get_recruitment_pipeline`.
 
 ## The judge
 
@@ -304,14 +503,22 @@ you trust a new judge model:
 ```sh
 pnpm --filter @ordi/evals judge:calibrate
 pnpm --filter @ordi/evals judge:calibrate -- --judge-model claude-sonnet-5-5
+pnpm --filter @ordi/evals judge:calibrate -- --backend=api
 ```
 
-It sends every row of the table to `claudeJudge`, in the shape its case sends
-it (`JUDGE_FRAMES`), and lists the rows where the judge decides otherwise than
-the table, with the judge's reason, and the tokens and cost of the calls. It
-is paid and needs the key; CI runs it only with an injected judge
-(`calibrate.test.ts`). It exits with 0 when the judge agrees with every row,
-1 when it disagrees with any, 2 when it cannot start, and 3 when a call failed.
+It sends every row of the table to the judge of the `--backend` given
+(`agentSdkJudge` by default, `claudeJudge` on `api`; see "Backends and
+auth"), in the shape its case sends it (`JUDGE_FRAMES`), and lists the rows
+where the judge decides otherwise than the table, with the judge's reason,
+and the tokens and cost of the calls (n/a on a subscription). On `agent-sdk`
+it asks the probe question first, so a machine with no Claude auth stops with
+exit code 2 instead of failing every row. It makes real model calls; CI runs
+it only with an injected judge (`calibrate.test.ts`, `agent-sdk.test.ts`).
+It exits with 0 when the judge agrees with every row, 1 when it disagrees
+with any, 2 when it cannot start, and 3 when a call failed. Calibrate on the
+backend the runs use: the two judges get the same prompt, but the
+`agent-sdk` one is asked for bare JSON where the `api` one is held to a
+schema by the API.
 Fix the rubric, or the row if the table was wrong, and run it again. When you
 change a rubric, update its rows too.
 
@@ -329,10 +536,24 @@ The tests cover the graders, the judged checks with a scripted judge, the
 Claude judge's request against a stub client, the judge probe, the
 calibration with an injected judge, the half-fail verdict, invalid samples,
 the report and the baseline comparison, a regrade of a scripted run, the fake workspace's shapes
-against the API (the type checks run in typecheck), and every case end to end
-with a scripted model through the real `buildServer` catalog. They make no
-network call. They also run in
-the root `pnpm typecheck` and `pnpm test`.
+against the API (the type checks run in typecheck), every case end to end
+with a scripted model through the real `buildServer` catalog, and the
+`agent-sdk` backend with the SDK's `query` replaced by a fake Claude Code
+that connects to the case's tool server as the SDK does (`agent-sdk.test.ts`:
+the calls reach the fake workspace under their bare names, the isolation
+options, the environment allowlist, billing and cost, the day a sample lives
+on, the judge's answer validation, the backend flag and the no-auth exit).
+`agent-sdk.cli.test.ts` then runs the real Claude Code the SDK bundles once,
+against a fake Messages API on a free local port (55400-55499), with a dummy
+key and a throwaway config dir and `HOME`: it checks the tool list Claude
+Code sends (exactly the prefixed catalog, nothing deferred), the system
+prompt, output tokens, thinking and effort of the model and of the judge,
+that the date it sends names the sample's day, that a call and a refused
+bare-name call land in the transcript, and that a response cut at the token
+cap reports `max_tokens`. It takes a second or two and is
+skipped when the bundled binary for the platform is not installed. None of
+the tests make a network call beyond 127.0.0.1 or call a model. They also
+run in the root `pnpm typecheck` and `pnpm test`.
 
 When a tool's route or arguments change, those tests say which case or fixture
 has to follow.

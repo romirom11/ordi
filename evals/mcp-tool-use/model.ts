@@ -1,13 +1,14 @@
 /**
  * The models a sample can run on: Claude through the Messages API with tool
- * use, and a scripted model for the CI tests that never calls a paid API.
+ * use (the `api` backend), and a scripted model for the CI tests that never
+ * calls a paid API. The `agent-sdk` backend is in agent-sdk.ts.
  *
  * No refusal fallback is configured on purpose: a fallback would answer with
  * another model and grade that one. A refusal is recorded as the sample's
  * stop reason and fails it.
  */
 import Anthropic from '@anthropic-ai/sdk';
-import type { Model, ModelSession, ModelStep, ToolCall, ToolOutcome, ToolSpec, Usage } from './harness';
+import type { ModelSession, ModelStep, SteppedModel, ToolCall, ToolOutcome, ToolSpec, Usage } from './harness';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -32,7 +33,7 @@ function stopOf(reason: string | null): string {
   return reason ?? 'other';
 }
 
-export function claudeModel(opts: { model: string; effort: Effort; client?: Anthropic }): Model {
+export function claudeModel(opts: { model: string; effort: Effort; client?: Anthropic }): SteppedModel {
   const client = opts.client ?? new Anthropic({ maxRetries: 4 });
   return {
     id: opts.model,
@@ -93,7 +94,7 @@ export function claudeModel(opts: { model: string; effort: Effort; client?: Anth
  */
 export function scriptedModel(
   script: Array<{ text?: string; calls?: Array<Omit<ToolCall, 'id'>> } | ((results: ToolOutcome[] | null) => { text?: string; calls?: Array<Omit<ToolCall, 'id'>> })>,
-): Model & { seenTools: ToolSpec[] } {
+): SteppedModel & { seenTools: ToolSpec[] } {
   const model = {
     id: 'scripted',
     seenTools: [] as ToolSpec[],
