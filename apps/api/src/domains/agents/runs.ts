@@ -80,10 +80,15 @@ export interface QueueRunInput {
 }
 
 /**
- * The broadcaster message that wakes the agent workers when a run is queued
- * (plan 2026-11-28-001, KTD9): the in-process worker's claim and a
- * standalone worker's long poll wait on it. It carries no scope, so the SSE
- * stream delivers it to nobody.
+ * The broadcaster message that wakes the agent workers when a run may have
+ * become claimable (plan 2026-11-28-001, KTD9): one is queued, re-queued or
+ * parked, or a run ends and frees its agent's concurrency. The in-process
+ * worker's claim and a standalone worker's long poll wait on it. It carries
+ * no scope, so the SSE stream delivers it to nobody.
+ *
+ * The broadcaster is per process: a run queued on another API replica wakes
+ * no one here, and a claim then sees it on its next read of the queue, at
+ * most CLAIM_RECHECK_MS (5 s) later.
  */
 export const RUN_QUEUED_WAKE = 'agent.worker_wake';
 
@@ -120,7 +125,6 @@ export async function queueRun(input: QueueRunInput): Promise<string | null> {
     throw e;
   }
   await recordRunEvent(id, 'status', { status: 'queued', trigger: input.trigger });
-  wakeRunWorkers(id);
   await emit({
     type: 'agent.run_queued', aggregateType: 'agent_run', aggregateId: id,
     payload: { runId: id, taskId: input.taskId, projectId: input.projectId, agentUserId: input.agentUserId, trigger: input.trigger, requestedBy: input.requestedBy },
@@ -130,6 +134,8 @@ export async function queueRun(input: QueueRunInput): Promise<string | null> {
     entityType: 'task', entityId: input.taskId, action: 'agent_run_queued',
     actorId: input.requestedBy, actorType: input.actorType ?? 'system', diff: { runId: id, agentUserId: input.agentUserId, trigger: input.trigger },
   });
+  // Last: the run is fully recorded before a worker can pick it up.
+  wakeRunWorkers(id);
   return id;
 }
 
@@ -151,7 +157,7 @@ export interface QueueSubjectRunInput {
  * Queue a run that belongs to a conversation or an automation (plan
  * 2026-11-28-001, R10-R12): no task, no project, no repository. Returns
  * null when the conversation already has an active turn (R11), which the
- * caller queues behind it. Announcing the run is the caller's: nothing of a
+ * caller queues behind it, or the automation an active run. Announcing the run is the caller's: nothing of a
  * task's run (its outbox events, the task's activity) applies.
  */
 export async function queueSubjectRun(input: QueueSubjectRunInput): Promise<string | null> {
@@ -168,7 +174,7 @@ export async function queueSubjectRun(input: QueueSubjectRunInput): Promise<stri
       requestedBy: input.requestedBy, parentRunId: input.parentRunId ?? null, sessionId: input.sessionId ?? null,
     });
   } catch (e) {
-    // The partial unique index refuses a second active turn per conversation.
+    // The partial unique indexes refuse a second active run per conversation or automation.
     if ((e as { code?: string }).code === '23505') return null;
     throw e;
   }
@@ -203,19 +209,20 @@ export async function recordRunProgress(runId: string, input: { sessionId?: stri
  * Claim due runs for a worker (R14): queued rows, or waiting_quota rows whose
  * retry time has come, while the agent stays under its concurrency.
  */
-export async function claimRuns(workerId: string, limit: number): Promise<RunRow[]> {
+export async function claimRuns(workerId: string, limit: number, subjects: readonly RunSubject[] = ['task']): Promise<RunRow[]> {
   const out: RunRow[] = [];
+  if (!subjects.length) return out;
   // One claim per statement: the per-agent concurrency count must see the
   // previous claim, which a single multi-row UPDATE would not.
   for (let i = 0; i < limit; i++) {
-    const [row] = await claimOne(workerId);
+    const [row] = await claimOne(workerId, subjects);
     if (!row) break;
     out.push(row);
   }
   return out;
 }
 
-async function claimOne(workerId: string): Promise<RunRow[]> {
+async function claimOne(workerId: string, subjects: readonly RunSubject[]): Promise<RunRow[]> {
   const { db } = getDb();
   const rows = await db.execute(sql`
     with due as (
@@ -224,6 +231,8 @@ async function claimOne(workerId: string): Promise<RunRow[]> {
       join agent_profiles p on p.user_id = r.agent_user_id
       join users u on u.id = r.agent_user_id
       where p.enabled and u.is_active
+        -- Only what this worker can run: one from before ORD-45 knows tasks alone.
+        and r.subject in (${sql.join(subjects.map((s) => sql`${s}`), sql`, `)})
         -- A run queued before its project or task was deleted never starts.
         and not exists (select 1 from projects dp where dp.id = r.project_id and dp.deleted_at is not null)
         and not exists (select 1 from tasks dt where dt.id = r.task_id and dt.deleted_at is not null)
@@ -247,6 +256,20 @@ async function claimOne(workerId: string): Promise<RunRow[]> {
   if (!rows.length) return [];
   const ids = rows.map((r) => String(r.id));
   return db.select().from(agentRuns).where(inArray(agentRuns.id, ids));
+}
+
+/**
+ * Hand claimed runs back to the queue, as if they had never been claimed:
+ * for a claim whose worker went away before it could receive them. Only
+ * rows this worker still holds unstarted are touched.
+ */
+export async function unclaimRuns(workerId: string, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const { db } = getDb();
+  await db.update(agentRuns)
+    .set({ status: 'queued', workerId: null, claimedAt: null, attempts: sql`greatest(${agentRuns.attempts} - 1, 0)` })
+    .where(and(inArray(agentRuns.id, ids), eq(agentRuns.workerId, workerId), eq(agentRuns.status, 'claimed')));
+  for (const id of ids) wakeRunWorkers(id);
 }
 
 /** Mint the per-run identity (R27, KTD4): scope = the agent's role at run start. */
@@ -309,6 +332,8 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
   }).where(eq(agentRuns.id, runId));
   await revokeRunToken(run);
   await recordRunEvent(runId, 'status', { status: input.status, error: input.error ?? null });
+  // The agent's concurrency slot is free: a run waiting behind it can start.
+  wakeRunWorkers(runId);
   // A task run's end is news on the task: its notifications and its activity.
   // A conversation's or an automation's is told by the assistant or the
   // automation itself.
@@ -342,6 +367,8 @@ export async function parkRunForQuota(runId: string, retryAt: Date, reason: stri
     sessionId: progress.sessionId ?? run.sessionId, branch: progress.branch ?? run.branch,
   }).where(eq(agentRuns.id, runId));
   await recordRunEvent(runId, 'status', { status: 'waiting_quota', retryAt: retryAt.toISOString(), reason });
+  // Its slot is free; the run itself falls due by the clock, which a claim's recheck sees.
+  wakeRunWorkers(runId);
 }
 
 /** Re-queue a run whose worker vanished (claimed/running rows nobody touched). */
@@ -357,6 +384,7 @@ export async function requeueStaleRuns(staleBefore: Date): Promise<number> {
       await db.update(agentRuns).set({ status: 'queued', workerId: null, tokenId: null, claimedAt: null, startedAt: null })
         .where(eq(agentRuns.id, run.id));
       await recordRunEvent(run.id, 'status', { status: 'queued', reason: 'worker lost' });
+      wakeRunWorkers(run.id);
     }
   }
   return rows.length;

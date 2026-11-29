@@ -102,7 +102,12 @@ export interface ClaimOptions {
   waitSeconds?: number;
   /** Ends the wait; a claim whose caller has gone claims nothing. */
   signal?: AbortSignal;
+  /** The subjects this worker can run. Absent means tasks only: what a worker from before ORD-45 runs. */
+  subjects?: readonly RunSubject[];
 }
+
+/** Everything this worker build can run. */
+export const SUPPORTED_RUN_SUBJECTS: readonly RunSubject[] = ['task', 'conversation', 'automation'];
 
 export interface StartInput {
   branch: string | null;

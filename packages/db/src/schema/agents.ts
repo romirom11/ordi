@@ -191,7 +191,10 @@ export const agentRuns = pgTable('agent_runs', {
   /** At most one active turn per conversation (R11): the next message waits for it. */
   conversationActiveIdx: uniqueIndex('agent_runs_conversation_active_idx').on(t.conversationId)
     .where(sql`conversation_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
-  automationIdx: index('agent_runs_automation_idx').on(t.automationId, t.createdAt),
+  /** One active run per automation: a trigger that fires while one runs does not start a second. */
+  automationActiveIdx: uniqueIndex('agent_runs_automation_active_idx').on(t.automationId)
+    .where(sql`automation_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
+  automationIdx: index('agent_runs_automation_idx').on(t.automationId, t.createdAt).where(sql`automation_id is not null`),
   subjectCheck: check('agent_runs_subject_check', sql`
     (${t.subject} = 'task' and ${t.taskId} is not null and ${t.projectId} is not null and ${t.conversationId} is null and ${t.automationId} is null)
     or (${t.subject} = 'conversation' and ${t.conversationId} is not null and ${t.taskId} is null and ${t.automationId} is null)

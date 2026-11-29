@@ -4,21 +4,26 @@
  * tools, keeps its session per subject, goes before task runs in the claim,
  * and a claim that waits returns as soon as a run is queued.
  */
-import { describe, it, expect, beforeAll, afterEach } from 'vitest';
-import { mkdir } from 'node:fs/promises';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
+import { mkdir, mkdtemp, rm, stat, utimes } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { getDb, schema, eq, and, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
 import { resetDb, seedRolesAndUsers, app } from './helpers';
 import { setupWorkspace, createAgent, addProjectMember, addCredential, drainOutbox, eventsForRun, type Workspace } from './agents-helpers';
 import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
-import { setGitRunner, scratchDir, subjectHarnessDir, type GitRunner } from '../domains/agents/workspace';
-import { executeRun } from '../workers/agent-runs';
-import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
+import { pruneTaskDirs, setGitRunner, scratchDir, subjectDir, subjectHarnessDir, taskDir, type GitRunner } from '../domains/agents/workspace';
+import { executeRun, inFlightRunIds } from '../workers/agent-runs';
+import { claim as serviceClaim, localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { createHttpRunBackend } from '../domains/agents/run-backend-http';
+import { SUPPORTED_RUN_SUBJECTS, type ClaimedRun, type RunBackend } from '../domains/agents/run-backend';
+import * as runsModule from '../domains/agents/runs';
 import { claimRuns, loadRun, queueRun, queueSubjectRun } from '../domains/agents/runs';
 import { env } from '../env';
 
 let ws: Workspace;
+let workDir: string;
 let agentId: string;
 let restoreAdapter: (() => void) | null = null;
 const gitCalls: string[][] = [];
@@ -53,7 +58,7 @@ async function clearQueue(): Promise<void> {
 }
 
 async function runToEnd(runId: string) {
-  const [claimed] = await claimRuns('subject-worker', 1);
+  const [claimed] = await claimRuns('subject-worker', 1, SUPPORTED_RUN_SUBJECTS);
   expect(claimed?.id).toBe(runId);
   await executeRun(localRunBackend, toClaimedRun(claimed!));
   return loadRun(runId);
@@ -61,8 +66,8 @@ async function runToEnd(runId: string) {
 
 beforeAll(async () => {
   await resetDb();
-  env.agentWorkDir = `/tmp/claude-0/ordi-agent-subject-tests-${process.pid}`;
-  await mkdir(env.agentWorkDir, { recursive: true });
+  workDir = await mkdtemp(join(tmpdir(), 'ordi-agent-subjects-'));
+  env.agentWorkDir = workDir;
   const users = await seedRolesAndUsers();
   ws = await setupWorkspace(users, 'SUB');
   await addCredential(users, { label: 'Primary', secret: 'sk-ant-primary-secret-value', slot: 'primary' });
@@ -72,7 +77,19 @@ beforeAll(async () => {
   setGitRunner(recordingGit);
 });
 
-afterEach(() => { restoreAdapter?.(); restoreAdapter = null; gitCalls.length = 0; });
+afterEach(() => { restoreAdapter?.(); restoreAdapter = null; gitCalls.length = 0; vi.restoreAllMocks(); });
+
+afterAll(async () => { await rm(workDir, { recursive: true, force: true }); });
+
+const viaApp = async (url: string, init?: RequestInit) => app.request(url, init);
+function httpBackend() {
+  env.agentWorkerSecret = 'test-worker-secret';
+  return createHttpRunBackend({ apiUrl: 'http://ordi.internal:3000', secret: 'test-worker-secret', fetch: viaApp });
+}
+
+function queueTurn(conversationId = ulid()) {
+  return queueSubjectRun({ subject: 'conversation', subjectId: conversationId, agentUserId: agentId, prompt: 'Hi', trigger: 'message', requestedBy: ws.users.owner!.userId });
+}
 
 describe('runs that belong to a conversation', () => {
   it('get no repository and no built-in tools, publish nothing, and the next turn resumes the session', async () => {
@@ -164,10 +181,12 @@ describe('runs that belong to a conversation', () => {
   it('the database holds exactly the subject\'s own id', async () => {
     const { db } = getDb();
     const base = { agentUserId: agentId, trigger: 'manual', runtime: 'claude_code', status: 'cancelled' };
+    const refused = { code: '23514', constraint_name: 'agent_runs_subject_check' };
     await expect(db.insert(schema.agentRuns).values({ ...base, id: ulid(), subject: 'conversation', conversationId: ulid(), taskId: ws.taskId, projectId: ws.projectId }))
-      .rejects.toThrow();
-    await expect(db.insert(schema.agentRuns).values({ ...base, id: ulid(), subject: 'task' })).rejects.toThrow();
-    await expect(db.insert(schema.agentRuns).values({ ...base, id: ulid(), subject: 'automation' })).rejects.toThrow();
+      .rejects.toMatchObject(refused);
+    await expect(db.insert(schema.agentRuns).values({ ...base, id: ulid(), subject: 'task' })).rejects.toMatchObject(refused);
+    await expect(db.insert(schema.agentRuns).values({ ...base, id: ulid(), subject: 'automation' })).rejects.toMatchObject(refused);
+    await expect(db.insert(schema.agentRuns).values({ ...base, id: ulid(), subject: 'meeting', conversationId: ulid() })).rejects.toMatchObject(refused);
     // A row written without a subject is a task's, as every row before ORD-45 became.
     const id = ulid();
     await db.insert(schema.agentRuns).values({ ...base, id, taskId: ws.taskId, projectId: ws.projectId });
@@ -175,24 +194,102 @@ describe('runs that belong to a conversation', () => {
   });
 });
 
+describe('automations', () => {
+  it('hold one active run each', async () => {
+    await clearQueue();
+    const automationId = ulid();
+    const queue = () => queueSubjectRun({ subject: 'automation', subjectId: automationId, agentUserId: agentId, prompt: 'Weekly review', trigger: 'schedule', requestedBy: null });
+    expect(await queue()).toBeTruthy();
+    expect(await queue()).toBeNull();
+  });
+});
+
+describe('the worker', () => {
+  it('a run that names no subject fails and gives its slot back', async () => {
+    const failed: { runId: string; error: string }[] = [];
+    const backend = {
+      ...localRunBackend,
+      touch: async () => {}, event: async () => {},
+      prepare: async () => { throw new Error('prepare must not be reached'); },
+      fail: async (runId: string, error: string) => { failed.push({ runId, error }); },
+    } as RunBackend;
+    const broken: ClaimedRun = {
+      id: 'broken-run', subject: 'conversation', taskId: null, projectId: null, conversationId: null, automationId: null,
+      agentUserId: agentId, trigger: 'message', sessionId: null, branch: null, prUrl: null, commentId: null,
+    };
+    await expect(executeRun(backend, broken)).resolves.toBeUndefined();
+    expect(failed).toEqual([{ runId: 'broken-run', error: expect.stringMatching(/names no conversation/) }]);
+    expect(inFlightRunIds()).not.toContain('broken-run');
+  });
+
+  it('prunes old conversation and automation directories with the task ones', async () => {
+    const old = new Date(Date.now() - 40 * 86_400_000);
+    const dirs = [taskDir(ulid()), subjectDir({ kind: 'conversation', id: ulid() }), subjectDir({ kind: 'automation', id: ulid() })];
+    const fresh = subjectDir({ kind: 'conversation', id: ulid() });
+    for (const dir of [...dirs, fresh]) await mkdir(join(dir, 'harness'), { recursive: true });
+    for (const dir of dirs) await utimes(dir, old, old);
+    expect(await pruneTaskDirs(new Date(Date.now() - 30 * 86_400_000))).toBeGreaterThanOrEqual(3);
+    for (const dir of dirs) await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await stat(fresh)).isDirectory()).toBe(true);
+  });
+});
+
 describe('claiming', () => {
+  it('a worker that names no subjects gets task runs only, in process and over HTTP', async () => {
+    await clearQueue();
+    const turn = await queueTurn();
+    expect(await claimRuns('old-worker', 5)).toEqual([]);
+    expect(await localRunBackend.claim('old-worker', 5)).toEqual([]);
+    // A worker from before ORD-45: its claim body has no subjects.
+    env.agentWorkerSecret = 'test-worker-secret';
+    const res = await app.request('http://ordi.internal:3000/api/v1/agent-worker/claim', {
+      method: 'POST', headers: { authorization: 'Bearer test-worker-secret', 'content-type': 'application/json' },
+      body: JSON.stringify({ workerId: 'old-worker', limit: 5 }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { data: unknown[] }).data).toEqual([]);
+    expect((await loadRun(turn!)).status).toBe('queued');
+    // This worker build names them all.
+    const claimed = await httpBackend().claim('new-worker', 5, { subjects: SUPPORTED_RUN_SUBJECTS });
+    expect(claimed.map((r) => r.id)).toEqual([turn]);
+  });
+
+  it('a claim whose worker hung up while it claimed puts the runs back', async () => {
+    await clearQueue();
+    const turn = await queueTurn();
+    const before = await loadRun(turn!);
+    const hangUp = new AbortController();
+    const real = runsModule.claimRuns;
+    vi.spyOn(runsModule, 'claimRuns').mockImplementation(async (...args) => {
+      const rows = await real(...args);
+      hangUp.abort();
+      return rows;
+    });
+    expect(await serviceClaim('gone-worker', 1, { subjects: SUPPORTED_RUN_SUBJECTS, signal: hangUp.signal, waitSeconds: 5 })).toEqual([]);
+    const after = await loadRun(turn!);
+    expect(after).toMatchObject({ status: 'queued', workerId: null, claimedAt: null, attempts: before.attempts });
+    vi.restoreAllMocks();
+    // A claim that has already been hung up claims nothing at all.
+    const gone = new AbortController();
+    gone.abort();
+    expect(await serviceClaim('gone-worker', 1, { subjects: SUPPORTED_RUN_SUBJECTS, signal: gone.signal })).toEqual([]);
+    expect((await loadRun(turn!)).status).toBe('queued');
+  });
+
   it('a conversation turn goes before task runs queued earlier', async () => {
     await clearQueue();
     const taskRun = await queueRun({ agentUserId: agentId, taskId: ws.taskId, projectId: ws.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
     expect(taskRun).toBeTruthy();
     const turn = await queueSubjectRun({ subject: 'conversation', subjectId: ulid(), agentUserId: agentId, prompt: 'Hi', trigger: 'message', requestedBy: ws.users.owner!.userId });
-    const claimed = await claimRuns('priority-worker', 2);
+    const claimed = await claimRuns('priority-worker', 2, SUPPORTED_RUN_SUBJECTS);
     expect(claimed.map((r) => r.id)).toEqual([turn, taskRun]);
   });
 
   it('a waiting claim returns as soon as a run is queued, in process and over HTTP', async () => {
-    env.agentWorkerSecret = 'test-worker-secret';
-    const viaApp = async (url: string, init?: RequestInit) => app.request(url, init);
-    const http = createHttpRunBackend({ apiUrl: 'http://ordi.internal:3000', secret: 'test-worker-secret', fetch: viaApp });
-    for (const backend of [localRunBackend, http]) {
+    for (const backend of [localRunBackend, httpBackend()]) {
       await clearQueue();
       const began = Date.now();
-      const claim = backend.claim('long-poll-worker', 1, { waitSeconds: 10 });
+      const claim = backend.claim('long-poll-worker', 1, { waitSeconds: 10, subjects: SUPPORTED_RUN_SUBJECTS });
       await new Promise((resolve) => setTimeout(resolve, 200));
       const id = await queueSubjectRun({ subject: 'conversation', subjectId: ulid(), agentUserId: agentId, prompt: 'Hi', trigger: 'message', requestedBy: ws.users.owner!.userId });
       const claimed = await claim;
@@ -205,9 +302,7 @@ describe('claiming', () => {
 
   it('a waiting claim with nothing queued answers empty when the wait is over', async () => {
     await clearQueue();
-    env.agentWorkerSecret = 'test-worker-secret';
-    const viaApp = async (url: string, init?: RequestInit) => app.request(url, init);
-    const http = createHttpRunBackend({ apiUrl: 'http://ordi.internal:3000', secret: 'test-worker-secret', fetch: viaApp });
+    const http = httpBackend();
     const began = Date.now();
     expect(await http.claim('long-poll-worker', 1, { waitSeconds: 1 })).toEqual([]);
     expect(Date.now() - began).toBeGreaterThanOrEqual(900);

@@ -27,7 +27,7 @@ import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
 import { redactPastedSecrets } from './pasted-secrets';
 import {
   cancelRequested, claimRuns, finishRun, loadRun, newestHumanCommentSince, parkRunForQuota, queueRun,
-  recordRunProgress, requeueStaleRuns, RUN_QUEUED_WAKE, startRun, touchRun, type RunRow,
+  recordRunProgress, requeueStaleRuns, RUN_QUEUED_WAKE, startRun, touchRun, unclaimRuns, type RunRow,
 } from './runs';
 import type {
   ClaimedRun, ClaimOptions, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo,
@@ -215,7 +215,9 @@ const secretsPending = new Map<string, string[]>();
 export const MAX_CLAIM_WAIT_SECONDS = 30;
 /**
  * While a claim waits, the queue is read again this often: a run queued on
- * another replica wakes no one here, and a parked run falls due by the clock.
+ * another API replica wakes no one here (the broadcaster is per process), and
+ * a parked run falls due by the clock. Across replicas this is the bound on
+ * how late a queued run is picked up.
  */
 const CLAIM_RECHECK_MS = 5_000;
 
@@ -223,7 +225,9 @@ const CLAIM_RECHECK_MS = 5_000;
  * Due runs for a worker. With `waitSeconds` and nothing due, the claim waits
  * for a run to be queued (plan 2026-11-28-001, KTD9): `queueRun` wakes it
  * through the broadcaster, so a conversation turn starts at once. A caller
- * that goes away meanwhile (`signal`) claims nothing.
+ * that goes away meanwhile (`signal`) claims nothing: what was claimed for it
+ * as it hung up goes back to the queue. `subjects` are what the worker can
+ * run; a worker from before ORD-45 sends none and gets task runs only.
  */
 export async function claim(workerId: string, limit: number, opts: ClaimOptions = {}): Promise<ClaimedRun[]> {
   await requeueStaleRuns(new Date(Date.now() - STALE_RUN_MS)).catch((e) => logger.warn({ err: e }, 'stale run sweep failed'));
@@ -243,10 +247,14 @@ export async function claim(workerId: string, limit: number, opts: ClaimOptions 
     for (;;) {
       if (opts.signal?.aborted) return [];
       woken = false;
-      const rows = await claimRuns(workerId, limit);
+      const rows = await claimRuns(workerId, limit, opts.subjects ?? ['task']);
+      if (opts.signal?.aborted) {
+        await unclaimRuns(workerId, rows.map((r) => r.id));
+        return [];
+      }
       const left = deadline - Date.now();
       if (rows.length || left <= 0) return rows.map(toClaimedRun);
-      if (!woken) {
+      if (!woken && !opts.signal?.aborted) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, Math.min(left, CLAIM_RECHECK_MS));
           wake = () => { clearTimeout(timer); resolve(); };

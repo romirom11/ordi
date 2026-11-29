@@ -31,7 +31,11 @@ const workerInfo = z.object({
   workerId: z.string().min(1), concurrency: z.number().int().min(1), running: z.number().int().min(0),
   runtimeAvailable: z.boolean(), version: z.string(),
 });
-const claimInput = z.object({ workerId: z.string().min(1), limit: z.number().int().min(1).max(50) });
+const claimInput = z.object({
+  workerId: z.string().min(1), limit: z.number().int().min(1).max(50),
+  // What the worker can run. A worker from before ORD-45 sends nothing and runs tasks only.
+  subjects: z.array(z.enum(['task', 'conversation', 'automation'])).max(3).default(['task']),
+});
 /** Seconds; capped below the proxies' and the worker's own request timeouts. */
 const claimWait = z.coerce.number().int().min(0).max(30);
 const startInput = z.object({
@@ -75,10 +79,10 @@ export function agentWorkerRoutes() {
   // answer waits up to N seconds for a run to be queued, so a standalone
   // worker picks a conversation turn up at once without polling hard.
   app.post('/claim', async (c) => {
-    const { workerId, limit } = claimInput.parse(await c.req.json());
+    const { workerId, limit, subjects } = claimInput.parse(await c.req.json());
     const wait = claimWait.parse(c.req.query('wait') ?? 0);
     // A worker that hung up while the claim waited gets nothing claimed for it.
-    return c.json({ data: await service.claim(workerId, limit, { waitSeconds: wait, signal: c.req.raw.signal }) });
+    return c.json({ data: await service.claim(workerId, limit, { waitSeconds: wait, signal: c.req.raw.signal, subjects }) });
   });
 
   app.post('/runs/:id/prepare', async (c) => c.json(await service.prepare(c.req.param('id'))));

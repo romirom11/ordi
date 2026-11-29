@@ -1,5 +1,5 @@
 {
-  "id": "29759950-3ddf-4a35-b978-ce80909251bf",
+  "id": "7d748a3d-2bec-4e01-a04f-a7e3ecaec2d2",
   "prevId": "a4a799b0-92a7-466a-a5fe-c2937232be02",
   "version": "7",
   "dialect": "postgresql",
@@ -13671,6 +13671,22 @@
           "method": "btree",
           "with": {}
         },
+        "agent_runs_automation_active_idx": {
+          "name": "agent_runs_automation_active_idx",
+          "columns": [
+            {
+              "expression": "automation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "automation_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "agent_runs_automation_idx": {
           "name": "agent_runs_automation_idx",
           "columns": [
@@ -13688,6 +13704,7 @@
             }
           ],
           "isUnique": false,
+          "where": "automation_id is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}

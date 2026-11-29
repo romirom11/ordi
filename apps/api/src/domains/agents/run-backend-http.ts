@@ -63,7 +63,8 @@ export function createHttpRunBackend(options: HttpRunBackendOptions): RunBackend
     heartbeat: (info: WorkerInfo) => call<void>('/heartbeat', info),
     claim: async (workerId, limit, opts) => {
       const wait = opts?.waitSeconds ? `?wait=${Math.max(0, Math.floor(opts.waitSeconds))}` : '';
-      return (await call<{ data: ClaimedRun[] }>(`/claim${wait}`, { workerId, limit }, 'POST', opts?.signal)).data;
+      const body = { workerId, limit, ...(opts?.subjects ? { subjects: opts.subjects } : {}) };
+      return (await call<{ data: ClaimedRun[] }>(`/claim${wait}`, body, 'POST', opts?.signal)).data;
     },
     prepare: (runId) => call<RunBundle>(`/runs/${runId}/prepare`, {}),
     start: async (runId, input: StartInput) => (await call<{ started: RunStart | null }>(`/runs/${runId}/start`, input)).started,

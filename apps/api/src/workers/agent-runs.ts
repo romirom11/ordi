@@ -13,7 +13,9 @@ import { MCP_PRELOAD_PARAM, MCP_PRELOAD_RUN } from '@ordi/shared';
 import { env } from '../env';
 import { logger } from '../lib/logger';
 import { SERVER_VERSION } from '../version';
-import { runSubjectOf, type ClaimedRun, type ClaimOptions, type PublishOutcome, type RunBackend } from '../domains/agents/run-backend';
+import {
+  runSubjectOf, SUPPORTED_RUN_SUBJECTS, type ClaimedRun, type ClaimOptions, type PublishOutcome, type RunBackend,
+} from '../domains/agents/run-backend';
 import { runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type RuntimeMcpServer, type RuntimeOutcome } from '../domains/agents/runtime';
 import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
 import { redactPastedSecrets } from '../domains/agents/pasted-secrets';
@@ -30,7 +32,7 @@ function withoutValue<T>(value: T, secret: string): T {
 }
 import {
   checkoutDir, cleanupWorkspace, explainPushError, prepareScratch, prepareWorkspace, pruneTaskDirs, publishWorkspace, readPullRequestTemplate,
-  scratchDir, SESSION_RETENTION_DAYS, subjectHarnessDir, touchSubjectDir, type Workspace,
+  scratchDir, SESSION_RETENTION_DAYS, subjectHarnessDir, touchSubjectDir, type RunSubjectRef, type Workspace,
 } from '../domains/agents/workspace';
 
 const POLL_MS = 3_000;
@@ -79,24 +81,29 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   let ws: Workspace | null = null;
   // A checkout whose push failed holds commits nobody else has: keep it for the retry.
   let keepCheckout = false;
-  // A conversation's or an automation's run (plan 2026-11-28-001, R12, R13)
-  // has no repository: it starts in a scratch directory of its own, with the
-  // ordi MCP server and its connectors as its only tools, and publishes nothing.
-  const subject = runSubjectOf(claimed);
-  const mcpOnly = subject.kind !== 'task';
-  // Outside the checkout, so nothing of it ends up in the agent's commits,
-  // and per subject rather than per run: the session transcript written
-  // here is what a follow-up, a retry or a conversation's next turn resumes.
-  const configDir = subjectHarnessDir(subject);
+  // Resolved inside the try, so a run that names no subject fails like any
+  // other bad run instead of escaping and holding its slot in inFlight.
+  let subject: RunSubjectRef | null = null;
+  let mcpOnly = false;
+  let releaseCheckout = (): void => {};
   // Liveness from claim to finish: a slow clone or push must not look like a
   // dead worker to the stale-run sweep.
   const liveness = setInterval(() => { void backend.touch(runId).catch(() => {}); }, 30_000);
   const log = (message: string) => backend.event(runId, 'log', { message });
-  // The checkout is per task, and two agents may run on one task: while this
-  // run holds it (prepare, harness, publish, cleanup), the end of the other
-  // run does not end processes by their directory in it (ORD-62).
-  const releaseCheckout = holdCheckout(mcpOnly ? scratchDir(subject) : checkoutDir(subject.id));
   try {
+    // A conversation's or an automation's run (plan 2026-11-28-001, R12, R13)
+    // has no repository: it starts in a scratch directory of its own, with the
+    // ordi MCP server and its connectors as its only tools, and publishes nothing.
+    subject = runSubjectOf(claimed);
+    mcpOnly = subject.kind !== 'task';
+    // Outside the checkout, so nothing of it ends up in the agent's commits,
+    // and per subject rather than per run: the session transcript written
+    // here is what a follow-up, a retry or a conversation's next turn resumes.
+    const configDir = subjectHarnessDir(subject);
+    // The checkout is per task, and two agents may run on one task: while this
+    // run holds it (prepare, harness, publish, cleanup), the end of the other
+    // run does not end processes by their directory in it (ORD-62).
+    releaseCheckout = holdCheckout(mcpOnly ? scratchDir(subject) : checkoutDir(subject.id));
     const bundle = await backend.prepare(runId);
     const { profile, agent, task, project, credentials } = bundle;
     // Project secrets for the runtime's environment, by variable name (secrets/service resolveRunSecrets).
@@ -291,7 +298,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     clearInterval(liveness);
     inFlight.delete(runId);
     for (const wake of slotWaiters) wake();
-    await (mcpOnly ? touchSubjectDir(subject) : cleanupWorkspace(subject.id, { keepCheckout })).catch(() => {});
+    if (subject) await (mcpOnly ? touchSubjectDir(subject) : cleanupWorkspace(subject.id, { keepCheckout })).catch(() => {});
     releaseCheckout();
   }
 }
@@ -317,7 +324,7 @@ function truncate(value: unknown): unknown {
 export async function pollOnce(backend: RunBackend, opts: ClaimOptions = {}): Promise<number> {
   const free = env.agentWorkerConcurrency - inFlight.size;
   if (free <= 0) return 0;
-  const claimed = await backend.claim(workerId, free, opts);
+  const claimed = await backend.claim(workerId, free, { subjects: SUPPORTED_RUN_SUBJECTS, ...opts });
   for (const run of claimed) void executeRun(backend, run);
   return claimed.length;
 }
