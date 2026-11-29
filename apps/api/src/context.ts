@@ -14,6 +14,8 @@ export interface Actor {
   tokenScopes: string[] | null;
   /** The API token the request came with; agent runs are recognised by theirs. */
   apiTokenId?: string | null;
+  /** The agent run the token was minted for (api_tokens.run_id), or null. */
+  runId?: string | null;
   /** A person's own agent: whose it is. Its reach is that person's, bounded. */
   ownerUserId?: string | null;
   agentKind?: 'personal' | null;

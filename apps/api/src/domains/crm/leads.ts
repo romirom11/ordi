@@ -6,6 +6,7 @@ import type { z } from 'zod';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
+import { publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { mergeCustomFields } from '../../core/customfields';
 import { stopActiveLeadSequence } from './playbooks';
@@ -171,43 +172,51 @@ export async function createLead(actor: Actor, input: LeadInput) {
   await assertLeadLabels(input.labelIds ?? []);
   const { db } = getDb();
   const id = ulid();
-  await db.insert(schema.leads).values({
-    id,
-    companyId: input.companyId,
-    contactId: input.contactId ?? null,
-    title: input.title,
-    product: input.product ?? null,
-    status: input.status ?? 'new',
-    score: input.score ?? null,
-    signal: input.signal ?? null,
-    painSignal: input.painSignal ?? null,
-    evidence: input.evidence ?? null,
-    whyFit: input.whyFit ?? null,
-    whyNow: input.whyNow ?? null,
-    sourceTitle: input.sourceTitle ?? null,
-    sourceUrl: input.sourceUrl ?? null,
-    sourceType: input.sourceType ?? null,
-    signalDate: input.signalDate ?? null,
-    sourceCheckedAt: input.sourceCheckedAt ? new Date(input.sourceCheckedAt) : null,
-    suggestedChannel: input.suggestedChannel ?? null,
-    opener: input.opener ?? null,
-    caution: input.caution ?? null,
-    nurtureUntil: input.nurtureUntil ?? null,
-    disqualifiedReason: input.disqualifiedReason ?? null,
-    ownerId: input.ownerId ?? actor.userId,
-    customFields: input.customFields ?? {},
-    createdBy: actor.userId,
-  });
-  if (input.labelIds?.length) {
-    await db.insert(schema.leadLabels).values(input.labelIds.map((labelId) => ({ leadId: id, labelId })));
-  }
-  await writeActivity(db, {
-    entityType: 'lead',
-    entityId: id,
-    action: 'created',
-    after: { title: input.title, companyId: input.companyId, status: input.status ?? 'new' },
-    actorId: actor.userId,
-    actorType: actor.actorType,
+  await db.transaction(async (tx) => {
+    await tx.insert(schema.leads).values({
+      id,
+      companyId: input.companyId,
+      contactId: input.contactId ?? null,
+      title: input.title,
+      product: input.product ?? null,
+      status: input.status ?? 'new',
+      score: input.score ?? null,
+      signal: input.signal ?? null,
+      painSignal: input.painSignal ?? null,
+      evidence: input.evidence ?? null,
+      whyFit: input.whyFit ?? null,
+      whyNow: input.whyNow ?? null,
+      sourceTitle: input.sourceTitle ?? null,
+      sourceUrl: input.sourceUrl ?? null,
+      sourceType: input.sourceType ?? null,
+      signalDate: input.signalDate ?? null,
+      sourceCheckedAt: input.sourceCheckedAt ? new Date(input.sourceCheckedAt) : null,
+      suggestedChannel: input.suggestedChannel ?? null,
+      opener: input.opener ?? null,
+      caution: input.caution ?? null,
+      nurtureUntil: input.nurtureUntil ?? null,
+      disqualifiedReason: input.disqualifiedReason ?? null,
+      ownerId: input.ownerId ?? actor.userId,
+      customFields: input.customFields ?? {},
+      createdBy: actor.userId,
+    });
+    if (input.labelIds?.length) {
+      await tx.insert(schema.leadLabels).values(input.labelIds.map((labelId) => ({ leadId: id, labelId })));
+    }
+    await writeActivity(tx, {
+      entityType: 'lead',
+      entityId: id,
+      action: 'created',
+      after: { title: input.title, companyId: input.companyId, status: input.status ?? 'new' },
+      actorId: actor.userId,
+      actorType: actor.actorType,
+    });
+    // A new lead can start an automation (plan 2026-11-28-001, R31).
+    await publishEvent(tx, {
+      type: 'lead.created', aggregateType: 'lead', aggregateId: id,
+      payload: { companyId: input.companyId, ownerId: input.ownerId ?? actor.userId },
+      actorId: actor.userId, actorType: actor.actorType,
+    });
   });
   return id;
 }

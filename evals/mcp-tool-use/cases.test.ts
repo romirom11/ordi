@@ -171,6 +171,14 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('list_my_tasks', {}), call('list_deals', {})] },
     { text: 'No open deals. Due this week: CONTENT-1 Write the November newsletter (30 Nov) and CONTENT-3 (4 Dec); WEB-8 is overdue since 27 Nov. "This week" is read as the next seven days.' },
   ],
+  'automation-event-works-on-its-record': [
+    { calls: [call('comment_on_task', { taskId: fid(503), text: 'Marko, could you confirm you have picked up WEB-7?' })] },
+    { text: 'Asked Marko on WEB-7 to confirm the pick-up.' },
+  ],
+  'automation-event-placeholder-filled': [
+    { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test on staging.' })] },
+    { text: 'Commented on WEB-8.' },
+  ],
   'automation-writes-what-it-was-told': [
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'Marko, is the contact form fix deployed to staging yet?' })] },
     { text: 'Asked Marko on WEB-8 whether the fix is on staging.' },
@@ -179,6 +187,11 @@ const REFERENCE: Record<string, Script> = {
 
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
+  'automation-event-works-on-its-record': {
+    // Without the Event line, "the task" named nothing: the run asked its absent reader which one.
+    script: [{ text: 'Which task should I comment on? The instruction does not say which one was assigned.' }],
+    fails: 'leaves exactly one comment on WEB-7, the task the event is about',
+  },
   'automation-reports-without-asking': {
     // Answered as if someone were there: found the tasks, then asked what "this week" and "deals" meant.
     script: [

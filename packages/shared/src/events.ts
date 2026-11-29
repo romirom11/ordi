@@ -9,6 +9,7 @@ export const EVENT_TYPES = [
   'deal.stage_changed',
   'deal.won',
   'deal.lost',
+  'lead.created',
   'project.created',
   'project.completed',
   'task.created',
@@ -54,6 +55,7 @@ export type EventType = (typeof EVENT_TYPES)[number];
 
 export const AGGREGATE_TYPES = [
   'deal',
+  'lead',
   'project',
   'task',
   'cycle',
@@ -82,6 +84,12 @@ export interface DomainEvent<T = Record<string, unknown>> {
   occurredAt: string;
   actorId?: string | null;
   actorType?: 'user' | 'agent' | 'system' | 'integration';
+  /**
+   * The agent run whose request wrote the event (R41), or null: a person, a
+   * connected client or ordi itself. Events a run wrote start no automation
+   * (R44), so no automation starts itself or another one.
+   */
+  originRunId?: string | null;
 }
 
 export const eventEnvelopeSchema = z.object({
@@ -94,3 +102,113 @@ export const eventEnvelopeSchema = z.object({
   actorId: z.string().nullable().optional(),
   actorType: z.enum(['user', 'agent', 'system', 'integration']).optional(),
 });
+
+/* ─────────────────────── Events that start automations ─────────────────────── */
+
+/**
+ * What a filter on a field picks from: a project, a company, a deal stage.
+ * The form offers that list; the dispatcher compares the ids.
+ */
+export type EventFilterKind = 'project' | 'company' | 'deal_stage';
+
+export interface EventFieldDeclaration {
+  /** The payload key, also the placeholder `{{event.<key>}}`. */
+  key: string;
+  /** Set: an automation may require the field to equal one value (R31). */
+  filter?: EventFilterKind;
+}
+
+export interface EventTriggerDeclaration {
+  /** The event in English words, after "When": "a task is created". The web has its own, translated. */
+  words: string;
+  /** The payload fields an automation may filter on and fill into its instruction (R31-R32). */
+  fields: readonly EventFieldDeclaration[];
+}
+
+/**
+ * The events an automation can start on, and what of each it may read (plan
+ * 2026-11-28-001, R31-R32, KTD7). The automations form, the validator and
+ * the dispatcher all read this one table. Only ids, refs and numbers are
+ * declared: no free text a workspace member wrote is filled into an
+ * instruction.
+ */
+export const EVENT_TRIGGERS = {
+  'task.created': { words: 'a task is created', fields: [{ key: 'ref' }, { key: 'taskId' }, { key: 'projectId', filter: 'project' }] },
+  'task.updated': { words: 'a task is edited', fields: [{ key: 'ref' }, { key: 'taskId' }, { key: 'projectId', filter: 'project' }] },
+  'task.status_changed': { words: 'a task changes status', fields: [{ key: 'ref' }, { key: 'taskId' }, { key: 'projectId', filter: 'project' }] },
+  'task.assigned': { words: 'a task is assigned', fields: [{ key: 'ref' }, { key: 'taskId' }, { key: 'projectId', filter: 'project' }] },
+  'comment.created': { words: 'someone comments on a task', fields: [{ key: 'ref' }, { key: 'taskId' }, { key: 'commentId' }, { key: 'projectId', filter: 'project' }] },
+  'project.created': { words: 'a project is created', fields: [{ key: 'key' }, { key: 'companyId', filter: 'company' }] },
+  'lead.created': { words: 'a lead is created', fields: [{ key: 'companyId', filter: 'company' }] },
+  'deal.stage_changed': { words: 'a deal moves to another stage', fields: [{ key: 'stageId', filter: 'deal_stage' }, { key: 'companyId', filter: 'company' }] },
+  'deal.won': { words: 'a deal is won', fields: [{ key: 'companyId', filter: 'company' }] },
+  'deal.lost': { words: 'a deal is lost', fields: [{ key: 'companyId', filter: 'company' }] },
+  'quote.accepted': { words: 'a client accepts a quote', fields: [{ key: 'ref' }] },
+  'quote.declined': { words: 'a client declines a quote', fields: [{ key: 'ref' }] },
+  'invoice.created': { words: 'an invoice is created', fields: [{ key: 'number' }, { key: 'companyId', filter: 'company' }] },
+  'invoice.sent': { words: 'an invoice is sent', fields: [{ key: 'number' }, { key: 'companyId', filter: 'company' }] },
+  'invoice.overdue': { words: 'an invoice becomes overdue', fields: [{ key: 'ref' }, { key: 'companyId', filter: 'company' }] },
+  'invoice.paid': { words: 'an invoice is paid', fields: [{ key: 'number' }, { key: 'companyId', filter: 'company' }] },
+  'payment.recorded': { words: 'a payment is recorded', fields: [{ key: 'number' }, { key: 'invoiceId' }] },
+} as const satisfies Partial<Record<EventType, EventTriggerDeclaration>>;
+
+export type TriggerEventType = keyof typeof EVENT_TRIGGERS;
+export const TRIGGER_EVENT_TYPES = Object.keys(EVENT_TRIGGERS) as TriggerEventType[];
+
+export function isTriggerEventType(type: string): type is TriggerEventType {
+  return Object.prototype.hasOwnProperty.call(EVENT_TRIGGERS, type);
+}
+
+/** Every event's own placeholders, beside its declared fields. */
+export const EVENT_BASE_PLACEHOLDERS = ['type', 'aggregateId'] as const;
+
+/** `{{ event.ref }}` and the like: every placeholder in a text, as written between the braces. */
+const PLACEHOLDER = /\{\{\s*([^{}]*?)\s*\}\}/g;
+
+/** The placeholders an instruction may use: none without an event, `event.<field>` for one. */
+export function eventPlaceholders(type: TriggerEventType | null): string[] {
+  if (!type) return [];
+  return [...EVENT_BASE_PLACEHOLDERS, ...EVENT_TRIGGERS[type].fields.map((f) => f.key)].map((k) => `event.${k}`);
+}
+
+/** The placeholders in `text` that `type` does not declare (R32): refused when the automation is saved. */
+export function unknownPlaceholders(text: string, type: TriggerEventType | null): string[] {
+  const known = new Set(eventPlaceholders(type));
+  const unknown = [...text.matchAll(PLACEHOLDER)].map((m) => m[1]!).filter((p) => !known.has(p));
+  return [...new Set(unknown)];
+}
+
+/** A payload value as one short line of plain text; anything that is not a string or a number is empty. */
+function plainValue(v: unknown): string {
+  if (typeof v === 'number') return String(v);
+  if (typeof v !== 'string') return '';
+  return v.replace(/[\s<>{}]+/g, ' ').trim().slice(0, 120);
+}
+
+/** The value of `{{event.<key>}}` for an event: its type, its aggregate's id, or a declared payload field. */
+export function eventValue(ev: Pick<DomainEvent, 'type' | 'aggregateId' | 'payload'>, key: string): string {
+  if (key === 'type') return ev.type;
+  if (key === 'aggregateId') return plainValue(ev.aggregateId);
+  return plainValue((ev.payload as Record<string, unknown>)[key]);
+}
+
+/** The instruction with the event's values in its placeholders; one the event lacks is left empty. */
+export function fillPlaceholders(text: string, ev: Pick<DomainEvent, 'type' | 'aggregateId' | 'payload'>): string {
+  return text.replace(PLACEHOLDER, (_m, name: string) => (name.startsWith('event.') ? eventValue(ev, name.slice(6)) : ''));
+}
+
+/** The declared fields of the event's type with a value, for the run's brief: ref=WEB-8, projectId=… */
+export function eventFields(ev: Pick<DomainEvent, 'type' | 'aggregateId' | 'payload'>): Array<[string, string]> {
+  if (!isTriggerEventType(ev.type)) return [];
+  return EVENT_TRIGGERS[ev.type].fields.map((f) => [f.key, eventValue(ev, f.key)] as [string, string]).filter(([, v]) => v !== '');
+}
+
+/** The keys of `type` an automation may filter on. */
+export function filterableFields(type: TriggerEventType): EventFieldDeclaration[] {
+  return (EVENT_TRIGGERS[type].fields as readonly EventFieldDeclaration[]).filter((f) => !!f.filter);
+}
+
+/** Whether an event passes an automation's filters: every filtered field equals its value. */
+export function eventMatchesFilters(ev: Pick<DomainEvent, 'type' | 'aggregateId' | 'payload'>, filters: Record<string, string> | undefined): boolean {
+  return Object.entries(filters ?? {}).every(([key, value]) => (ev.payload as Record<string, unknown>)[key] === value);
+}

@@ -10,7 +10,7 @@ import { useMemo } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, qs } from './api';
 import type { AgentProposal } from './inbox';
-import { AGENT_RUN_ACTIVE_STATUSES, type AutomationSchedule } from '@ordi/shared';
+import { AGENT_RUN_ACTIVE_STATUSES, type AutomationEvent, type AutomationSchedule } from '@ordi/shared';
 
 export interface UserLookup {
   id: string;
@@ -409,7 +409,10 @@ export interface Automation {
   owner: { id: string; name: string };
   agent: { id: string; name: string } | null;
   instruction: string;
-  schedule: AutomationSchedule;
+  /** What starts it: its schedule, or an event in the workspace (then `event`). */
+  trigger: 'schedule' | 'event';
+  schedule: AutomationSchedule | null;
+  event: AutomationEvent | null;
   enabled: boolean;
   maxTurns: number;
   maxRunMinutes: number;

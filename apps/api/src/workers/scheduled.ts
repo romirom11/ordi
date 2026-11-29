@@ -221,7 +221,7 @@ export async function runReminders(): Promise<void> {
       });
     }
     if (inv.dueDate < today() && inv.status !== 'paid') {
-      await emit({ type: 'invoice.overdue', aggregateType: 'invoice', aggregateId: inv.id, payload: { ref: inv.number } });
+      await emit({ type: 'invoice.overdue', aggregateType: 'invoice', aggregateId: inv.id, payload: { ref: inv.number, companyId: inv.companyId } });
     }
   }
 }

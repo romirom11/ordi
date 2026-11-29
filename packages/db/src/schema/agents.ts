@@ -160,7 +160,13 @@ export const agentRuns = pgTable('agent_runs', {
    */
   conversationId: text('conversation_id'),
   automationId: text('automation_id'),
-  trigger: text('trigger').notNull(), // assigned | comment | retry | manual
+  /**
+   * The event (events.id) an automation's run was started by (trigger =
+   * 'event'): the brief tells it. Runs of one automation's events may go side
+   * by side, one per event; the hourly cap bounds them.
+   */
+  eventId: text('event_id'),
+  trigger: text('trigger').notNull(), // assigned | comment | retry | manual | schedule | event
   status: text('status').notNull().default('queued'),
   runtime: text('runtime').notNull(),
   credentialId: text('credential_id'),
@@ -197,9 +203,13 @@ export const agentRuns = pgTable('agent_runs', {
   /** At most one active turn per conversation (R11): the next message waits for it. */
   conversationActiveIdx: uniqueIndex('agent_runs_conversation_active_idx').on(t.conversationId)
     .where(sql`conversation_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
-  /** One active run per automation: a trigger that fires while one runs does not start a second. */
+  /**
+   * One active run per automation started by its schedule or Run now: a slot
+   * that comes round while one runs does not start a second. A run for an
+   * event is that event's alone, and is not held up by the one before.
+   */
   automationActiveIdx: uniqueIndex('agent_runs_automation_active_idx').on(t.automationId)
-    .where(sql`automation_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
+    .where(sql`automation_id is not null and event_id is null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
   automationIdx: index('agent_runs_automation_idx').on(t.automationId, t.createdAt).where(sql`automation_id is not null`),
   subjectCheck: check('agent_runs_subject_check', sql`
     (${t.subject} = 'task' and ${t.taskId} is not null and ${t.projectId} is not null and ${t.conversationId} is null and ${t.automationId} is null)

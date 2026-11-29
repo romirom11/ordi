@@ -8,8 +8,9 @@
  * owner reads the report afterwards in their Inbox, so a question asked
  * during the run is a question nobody answers.
  */
-import type { AutomationSchedule } from './schemas/automations';
+import type { AutomationSchedule, AutomationTrigger } from './schemas/automations';
 import { DEFAULT_SCHEDULE_TIMEZONE } from './calc/schedule';
+import { EVENT_TRIGGERS, eventFields, isTriggerEventType, type DomainEvent } from './events';
 
 const LANGUAGES: Record<string, string> = { en: 'English', uk: 'Ukrainian' };
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -29,6 +30,13 @@ export function describeSchedule(schedule: AutomationSchedule): string {
   if (schedule.kind === 'once') return `Once, on ${schedule.date} at ${schedule.time}, ${city}`;
   const days = schedule.days.length === 7 ? 'day' : schedule.days.map((d) => DAYS[d - 1]).join(', ');
   return `Every ${days} at ${schedule.time}, ${city}`;
+}
+
+/** What starts the automation, in English words: its schedule, or "When a task is created". */
+export function describeTrigger(trigger: AutomationTrigger): string {
+  if (trigger.type === 'schedule') return describeSchedule(trigger.schedule);
+  const words = isTriggerEventType(trigger.event.type) ? EVENT_TRIGGERS[trigger.event.type].words : trigger.event.type;
+  return `When ${words}`;
 }
 
 /** Local date and time of `now` in `timeZone`: "Monday, 2026-11-30 09:00". */
@@ -63,13 +71,14 @@ export function buildAutomationRules(input: AutomationRulesInput): string {
     ? `You are ${input.agentName}, an AI agent in ordi, their company's workspace, and you act with your own access: every change you make is recorded as ${input.agentName}.`
     : `You act as ${owner} in ordi, their company's workspace, with their access and nothing more: every change you make is recorded as ${owner} via ordi assistant.`;
   return [
-    `You are running an ordi automation: an instruction ${owner} saved for ordi to carry out on a schedule. ${who}`,
+    `You are running an ordi automation: an instruction ${owner} saved for ordi to carry out on a schedule, or when something happens in the workspace. ${who}`,
     '',
     'Rules:',
     `- Nobody is in this conversation while it runs. ${owner} reads your report later, in their ordi Inbox. Do the job the instruction describes now, with the ordi tools, from start to end.`,
     '- Do not ask questions and do not wait for a reply: nobody can answer during the run. Where the instruction leaves a choice open, make the sensible one and say in the report what you chose. Finding nothing is a result too ("no open deals", "nothing due this week"): report it.',
     '- Report needs_input only when the job cannot be done at all without a person, and put the one question that unblocks it in "question".',
-    '- The brief opens with an <ordi_automation> block that ordi writes: the automation, its schedule, what started this run and the date and time now. "Today", "this week" and "yesterday" mean that date in that time zone.',
+    '- The brief opens with an <ordi_automation> block that ordi writes: the automation, its schedule or event, what started this run and the date and time now. "Today", "this week" and "yesterday" mean that date in that time zone.',
+    '- When an event started the run, the block\'s Event line says what happened and to which record: the event type, the record\'s id, and the fields ordi gives for it (a ref, a project, a company). "The new task", "this invoice", "the deal" and the like in the instruction mean that record: open it with the tools by that id or ref, and do the job for it alone.',
     '- Look ids up with the tools (search, list_*, get_*); never guess one.',
     '- A tool that answers forbidden, or not found for something the instruction names, means this run has no access to it: say so in the report. Do not work around it, and do not show figures or records from anywhere else instead.',
     `- A tool may answer with "proposed": true. That action did not run: it waits for a person (${owner}, or whoever the answer names) to approve it in ordi. Do not call it again and do not report it as done; say in the report what waits for approval.`,
@@ -78,12 +87,20 @@ export function buildAutomationRules(input: AutomationRulesInput): string {
   ].join('\n');
 }
 
+/** The event a run was started by, as the brief tells it. */
+export interface AutomationBriefEvent extends Pick<DomainEvent, 'type' | 'aggregateType' | 'aggregateId' | 'payload'> {
+  /** Who caused it: a person's or an agent's name; null for ordi itself (an invoice falling overdue). */
+  actorName: string | null;
+}
+
 export interface AutomationBriefInput {
   name: string;
-  schedule: AutomationSchedule;
+  /** What starts the automation: its schedule or its event. */
+  trigger: AutomationTrigger;
+  /** The instruction, its placeholders already filled from the event (fillPlaceholders). */
   instruction: string;
-  /** What started this run: its schedule, or a person's Run now. */
-  startedBy: { kind: 'schedule' } | { kind: 'manual'; personName: string };
+  /** What started this run: its schedule, a person's Run now, or an event. */
+  startedBy: { kind: 'schedule' } | { kind: 'manual'; personName: string } | { kind: 'event'; event: AutomationBriefEvent };
   /** The workspace zone the brief tells the time in, when the schedule has none of its own. */
   timeZone: string;
   now: Date;
@@ -91,13 +108,23 @@ export interface AutomationBriefInput {
 
 /** The run's prompt: the context block ordi writes, then the owner's instruction. */
 export function buildAutomationBrief(input: AutomationBriefInput): string {
-  const tz = input.schedule.kind === 'interval' ? input.timeZone : input.schedule.timezone ?? input.timeZone;
-  const started = input.startedBy.kind === 'manual' ? `${input.startedBy.personName}, with Run now` : 'the schedule';
-  const name = JSON.stringify(input.name.replace(/\s+/g, ' ').replace(/[<>]/g, '').trim().slice(0, 120));
+  const { trigger } = input;
+  const schedule = trigger.type === 'schedule' ? trigger.schedule : null;
+  const tz = !schedule || schedule.kind === 'interval' ? input.timeZone : schedule.timezone ?? input.timeZone;
+  const line = (text: string) => text.replace(/\s+/g, ' ').replace(/[<>]/g, '').trim().slice(0, 120);
+  const by = input.startedBy;
+  const started = by.kind === 'manual' ? `${by.personName}, with Run now`
+    : by.kind === 'event' ? `an event in the workspace${by.event.actorName ? `, caused by ${line(by.event.actorName)}` : ''}`
+      : 'the schedule';
+  const name = JSON.stringify(line(input.name));
+  const event = by.kind === 'event'
+    ? [`Event: ${by.event.type} · ${by.event.aggregateType} ${line(by.event.aggregateId)}${eventFields(by.event).map(([k, v]) => ` · ${k} ${v}`).join('')}`]
+    : [];
   return [
     '<ordi_automation>',
-    `Automation: ${name} · ${describeSchedule(input.schedule)}`,
+    `Automation: ${name} · ${describeTrigger(trigger)}`,
     `Started by: ${started}`,
+    ...event,
     `Now: ${localNow(input.now, tz)} (${tz})`,
     '</ordi_automation>',
     '',

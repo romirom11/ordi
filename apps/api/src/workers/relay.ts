@@ -16,7 +16,7 @@ const MAX_ATTEMPTS = BACKOFF_MS.length;
 
 interface EventRow {
   id: string; type: string; aggregateType: string; aggregateId: string;
-  payload: unknown; actorId: string | null; actorType: string; occurredAt: Date;
+  payload: unknown; actorId: string | null; actorType: string; originRunId: string | null; occurredAt: Date;
 }
 
 function toDomainEvent(row: EventRow): DomainEvent {
@@ -25,7 +25,7 @@ function toDomainEvent(row: EventRow): DomainEvent {
     aggregateType: row.aggregateType as DomainEvent['aggregateType'],
     aggregateId: row.aggregateId, payload: (row.payload as Record<string, unknown>) ?? {},
     occurredAt: row.occurredAt.toISOString(), actorId: row.actorId,
-    actorType: row.actorType as DomainEvent['actorType'],
+    actorType: row.actorType as DomainEvent['actorType'], originRunId: row.originRunId,
   };
 }
 

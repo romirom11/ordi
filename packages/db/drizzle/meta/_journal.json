@@ -435,6 +435,13 @@
       "when": 1795981662621,
       "tag": "0061_automations",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1795983727199,
+      "tag": "0062_automation_events",
+      "breakpoints": true
     }
   ]
 }

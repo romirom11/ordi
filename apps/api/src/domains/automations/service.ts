@@ -1,12 +1,23 @@
 /**
- * Scheduled automations (plan 2026-11-28-001, U6, R29-R30, R32-R34,
- * R36-R40, R42, KD6, KTD5).
+ * Automations (plan 2026-11-28-001, U6-U7, R29-R44, KD6-KD7, KTD5-KTD7).
  *
- * An automation is an instruction and a schedule. When it is due, the
+ * An automation is an instruction and a trigger: a schedule, or an event in
+ * the workspace.
+ *
+ * A schedule: when it is due, the
  * one-minute ticker claims it (FOR UPDATE SKIP LOCKED, so two tickers never
  * start one slot twice), queues an agent run of the automation and moves
  * `next_run_at` past now in the same transaction: a slot missed while ordi
  * was down runs once on catch-up, not once per missed slot.
+ *
+ * An event (U7): the `agent_automations` outbox consumer hands each event to
+ * startFromEvent, which starts one run per matching automation – its type,
+ * its filters on the declared fields (EVENT_TRIGGERS), and only when the
+ * identity it runs as would hear the event on the live stream (R35). An
+ * event an agent run wrote starts nothing (R44), so no automation starts
+ * itself or another one. Each (automation, event) is handled once, however
+ * often the outbox delivers it; runs over the hourly cap are skipped and
+ * counted (R38). Runs of different events go side by side.
  *
  * Who the run is:
  * - personal (`run as me`, needs assistant.use): a conversation-less
@@ -24,8 +35,9 @@
 import { getDb, schema, eq, and, or, desc, asc, inArray, sql, lte, gte, isNotNull } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, buildAutomationBrief, buildAutomationRules, DEFAULT_SCHEDULE_TIMEZONE, nextScheduledRun,
-  type AutomationInput, type AutomationPatch, type AutomationSchedule, type AutomationTrigger,
+  AGENT_RUN_ACTIVE_STATUSES, buildAutomationBrief, buildAutomationRules, DEFAULT_SCHEDULE_TIMEZONE, eventMatchesFilters, fillPlaceholders,
+  isTriggerEventType, nextScheduledRun, unknownPlaceholderMessage, unknownPlaceholders,
+  type AutomationEvent, type AutomationInput, type AutomationPatch, type AutomationSchedule, type AutomationTrigger, type DomainEvent,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
@@ -34,12 +46,14 @@ import { logger } from '../../lib/logger';
 import { safeTimeZone } from '../../lib/timezone';
 import { writeActivity } from '../../core/activity';
 import { loadRolePermissions } from '../../core/rbac';
+import { buildAccessContext } from '../../core/access';
+import { actorWouldHear, type EventAudience } from '../../core/event-audience';
 import { announceQueuedRun, finishRun, insertSubjectRun, revokeRunToken, type DbOrTx, type RunRow } from '../agents/runs';
 import { listRunEvents, recordRunEvent } from '../agents/run-events';
 import type { AutomationHooks } from '../agents/automation-hooks';
 import { turnRefusal } from '../assistant/settings';
 
-const { agentAutomations: automations, agentAutomationSkips: skips, agentRuns, agentProfiles, users, workspaceSettings } = schema;
+const { agentAutomations: automations, agentAutomationSkips: skips, agentRuns, agentProfiles, users, workspaceSettings, processedEvents } = schema;
 
 type AutomationRow = typeof automations.$inferSelect;
 
@@ -69,7 +83,10 @@ export interface AutomationView {
   owner: { id: string; name: string };
   agent: { id: string; name: string } | null;
   instruction: string;
-  schedule: AutomationSchedule;
+  /** What starts it: its schedule, or an event (then `event`). */
+  trigger: AutomationTrigger['type'];
+  schedule: AutomationSchedule | null;
+  event: AutomationEvent | null;
   enabled: boolean;
   maxTurns: number;
   maxRunMinutes: number;
@@ -87,8 +104,24 @@ export interface AutomationView {
   version: number;
 }
 
-function scheduleOf(row: Pick<AutomationRow, 'trigger'>): AutomationSchedule {
-  return (row.trigger as AutomationTrigger).schedule;
+function triggerOf(row: Pick<AutomationRow, 'trigger'>): AutomationTrigger {
+  return row.trigger as AutomationTrigger;
+}
+
+function scheduleOf(row: Pick<AutomationRow, 'trigger'>): AutomationSchedule | null {
+  const trigger = triggerOf(row);
+  return trigger.type === 'schedule' ? trigger.schedule : null;
+}
+
+function eventOf(row: Pick<AutomationRow, 'trigger'>): AutomationEvent | null {
+  const trigger = triggerOf(row);
+  return trigger.type === 'event' ? trigger.event : null;
+}
+
+/** R32: an instruction uses only the placeholders its trigger declares – none for a schedule. */
+function assertPlaceholders(instruction: string, event: AutomationEvent | null): void {
+  const unknown = unknownPlaceholders(instruction, event?.type ?? null);
+  if (unknown.length) throw err.validation(unknownPlaceholderMessage(unknown), { instruction: unknown });
 }
 
 /** The zone a schedule without its own is read in: the workspace's (Europe/Kyiv unless set). */
@@ -102,9 +135,11 @@ function withZone(schedule: AutomationSchedule, timeZone: string): AutomationSch
   return schedule.kind === 'interval' ? schedule : { ...schedule, timezone: schedule.timezone ?? timeZone };
 }
 
-/** A schedule as text with its keys in order: jsonb hands keys back in its own order. */
-function canonical(schedule: AutomationSchedule): string {
-  return JSON.stringify(Object.fromEntries(Object.entries(schedule).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b))));
+/** A value as text with its object keys in order: jsonb hands keys back in its own order. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== undefined).sort(([a], [b]) => a.localeCompare(b)))
+    : v));
 }
 
 /** The first run of a schedule saved or switched on now; a `once` in the past is refused. */
@@ -173,7 +208,7 @@ async function views(rows: AutomationRow[], now = new Date()): Promise<Automatio
       id: r.id, name: r.name, runAs: r.runAs as 'me' | 'agent',
       owner: { id: r.ownerId, name: owner?.name ?? '' },
       agent: r.agentUserId ? { id: r.agentUserId, name: agent?.name ?? '' } : null,
-      instruction: r.instruction, schedule: scheduleOf(r), enabled: r.enabled,
+      instruction: r.instruction, trigger: triggerOf(r).type, schedule: scheduleOf(r), event: eventOf(r), enabled: r.enabled,
       maxTurns: r.maxTurns, maxRunMinutes: r.maxRunMinutes, maxRunsPerHour: r.maxRunsPerHour, notify: r.notify as AutomationView['notify'],
       nextRunAt: r.enabled ? r.nextRunAt?.toISOString() ?? null : null,
       lastRun: r.lastRunId ? { id: r.lastRunId, status: r.lastRunStatus ?? 'queued', at: r.lastRunAt?.toISOString() ?? null } : null,
@@ -205,9 +240,9 @@ export async function getAutomation(actor: Actor, id: string): Promise<Automatio
  * automation is the team's: all of it but its timestamps.
  */
 function snapshot(row: Pick<AutomationRow, 'name' | 'instruction' | 'trigger' | 'enabled' | 'maxTurns' | 'maxRunMinutes' | 'maxRunsPerHour' | 'notify' | 'runAs' | 'agentUserId'>) {
-  if (row.runAs === 'me') return { runAs: row.runAs, schedule: scheduleOf(row).kind, enabled: row.enabled };
+  if (row.runAs === 'me') return { runAs: row.runAs, schedule: scheduleOf(row)?.kind ?? null, event: eventOf(row)?.type ?? null, enabled: row.enabled };
   return {
-    name: row.name, instruction: row.instruction, schedule: scheduleOf(row), enabled: row.enabled, runAs: row.runAs, agentUserId: row.agentUserId,
+    name: row.name, instruction: row.instruction, trigger: triggerOf(row), enabled: row.enabled, runAs: row.runAs, agentUserId: row.agentUserId,
     maxTurns: row.maxTurns, maxRunMinutes: row.maxRunMinutes, maxRunsPerHour: row.maxRunsPerHour, notify: row.notify,
   };
 }
@@ -223,12 +258,15 @@ export async function createAutomation(actor: Actor, input: AutomationInput): Pr
     await assertTeamAgent(input.agentUserId!);
   }
   const { db } = getDb();
-  const schedule = withZone(input.schedule, await workspaceTimeZone());
-  const nextRunAt = firstRun(schedule, new Date());
+  assertPlaceholders(input.instruction, input.event ?? null);
+  const trigger: AutomationTrigger = input.event
+    ? { type: 'event', event: input.event }
+    : { type: 'schedule', schedule: withZone(input.schedule!, await workspaceTimeZone()) };
+  const nextRunAt = trigger.type === 'schedule' ? firstRun(trigger.schedule, new Date()) : null;
   const id = ulid();
   const values = {
     id, name: input.name, ownerId: actor.userId, runAs: input.runAs, agentUserId: input.runAs === 'agent' ? input.agentUserId! : null,
-    instruction: input.instruction, trigger: { type: 'schedule', schedule } satisfies AutomationTrigger, enabled: input.enabled,
+    instruction: input.instruction, trigger, enabled: input.enabled,
     maxTurns: input.maxTurns, maxRunMinutes: input.maxRunMinutes, maxRunsPerHour: input.maxRunsPerHour, notify: input.notify, nextRunAt,
   };
   await db.transaction(async (tx) => {
@@ -242,15 +280,18 @@ export async function updateAutomation(actor: Actor, id: string, patch: Automati
   const row = await loadManageable(actor, id);
   if (patch.version !== row.version) throw err.conflict('The automation changed meanwhile', await getAutomation(actor, id));
   const now = new Date();
-  // The form sends the schedule with every save: only one that differs from
-  // the stored one is a new schedule. A rename moves nothing, and a `once`
+  // The form sends the trigger with every save: only one that differs from
+  // the stored one is a new trigger. A rename moves nothing, and a `once`
   // that already ran stays editable.
   // A local time sent without a zone keeps the one it was saved in.
-  const stored = scheduleOf(row);
-  const keptZone = (stored.kind !== 'interval' ? stored.timezone : undefined) ?? await workspaceTimeZone();
-  const proposed = patch.schedule ? withZone(patch.schedule, keptZone) : null;
-  const scheduleChanged = !!proposed && canonical(proposed) !== canonical(stored);
-  const schedule = scheduleChanged ? proposed! : stored;
+  const stored = triggerOf(row);
+  const storedSchedule = scheduleOf(row);
+  const keptZone = (storedSchedule && storedSchedule.kind !== 'interval' ? storedSchedule.timezone : undefined) ?? await workspaceTimeZone();
+  const proposed: AutomationTrigger | null = patch.event ? { type: 'event', event: patch.event }
+    : patch.schedule ? { type: 'schedule', schedule: withZone(patch.schedule, keptZone) } : null;
+  const newTrigger = !!proposed && canonical(proposed) !== canonical(stored);
+  const trigger = newTrigger ? proposed! : stored;
+  assertPlaceholders(patch.instruction ?? row.instruction, trigger.type === 'event' ? trigger.event : null);
   const enabled = patch.enabled ?? row.enabled;
   const switchedOn = enabled && !row.enabled;
   if (switchedOn) {
@@ -261,15 +302,15 @@ export async function updateAutomation(actor: Actor, id: string, patch: Automati
   const set: Partial<typeof automations.$inferInsert> = {
     ...(patch.name !== undefined ? { name: patch.name } : {}),
     ...(patch.instruction !== undefined ? { instruction: patch.instruction } : {}),
-    ...(scheduleChanged ? { trigger: { type: 'schedule', schedule } satisfies AutomationTrigger } : {}),
+    ...(newTrigger ? { trigger } : {}),
     ...(patch.maxTurns !== undefined ? { maxTurns: patch.maxTurns } : {}),
     ...(patch.maxRunMinutes !== undefined ? { maxRunMinutes: patch.maxRunMinutes } : {}),
     ...(patch.maxRunsPerHour !== undefined ? { maxRunsPerHour: patch.maxRunsPerHour } : {}),
     ...(patch.notify !== undefined ? { notify: patch.notify } : {}),
     enabled,
     // A new schedule, or one switched on again, starts from now: no slot
-    // passed while it was off runs on catch-up.
-    ...(scheduleChanged || switchedOn ? { nextRunAt: firstRun(schedule, now) } : {}),
+    // passed while it was off runs on catch-up. An event has no slots.
+    ...(newTrigger || switchedOn ? { nextRunAt: trigger.type === 'schedule' ? firstRun(trigger.schedule, now) : null } : {}),
     ...(switchedOn ? { stoppedReason: null } : {}),
   };
   const { db } = getDb();
@@ -323,7 +364,7 @@ type Admission =
  * previous run still going, the hourly cap, or the owner's assistant
  * unable to take the turn (switched off, no credential, the month's limit).
  */
-async function admission(db: DbOrTx, row: AutomationRow, now: Date): Promise<Admission> {
+async function admission(db: DbOrTx, row: AutomationRow, now: Date, opts: { forEvent?: boolean } = {}): Promise<Admission> {
   if (row.runAs === 'me') {
     const [owner] = await db.select({ id: users.id, isActive: users.isActive, roleId: users.roleId }).from(users).where(eq(users.id, row.ownerId));
     if (!owner?.isActive) return { ok: false, stop: 'owner_inactive', message: 'Its owner is no longer active in this workspace' };
@@ -338,9 +379,12 @@ async function admission(db: DbOrTx, row: AutomationRow, now: Date): Promise<Adm
       .from(users).leftJoin(agentProfiles, eq(agentProfiles.userId, users.id)).where(eq(users.id, row.agentUserId ?? ''));
     if (!agent?.isActive || !agent.enabled) return { ok: false, stop: 'agent_disabled', message: 'Its agent is disabled' };
   }
-  const [active] = await db.select({ id: agentRuns.id }).from(agentRuns)
-    .where(and(eq(agentRuns.automationId, row.id), inArray(agentRuns.status, [...ACTIVE]))).limit(1);
-  if (active) return { ok: false, skip: 'busy', message: 'Its previous run is still going' };
+  // An event's run is that event's own: it does not wait for the one before.
+  if (!opts.forEvent) {
+    const [active] = await db.select({ id: agentRuns.id }).from(agentRuns)
+      .where(and(eq(agentRuns.automationId, row.id), sql`${agentRuns.eventId} is null`, inArray(agentRuns.status, [...ACTIVE]))).limit(1);
+    if (active) return { ok: false, skip: 'busy', message: 'Its previous run is still going' };
+  }
   const [recent] = await db.select({ n: sql<number>`count(*)::int` }).from(agentRuns)
     .where(and(eq(agentRuns.automationId, row.id), gte(agentRuns.createdAt, new Date(now.getTime() - HOUR))));
   if (Number(recent?.n ?? 0) >= row.maxRunsPerHour) {
@@ -356,12 +400,15 @@ async function recordSkip(db: DbOrTx, automationId: string, now: Date, reason: s
 }
 
 /** The run's row, in the caller's transaction; announced once that has committed. */
-async function insertRun(db: DbOrTx, row: AutomationRow, now: Date, trigger: 'schedule' | 'manual', requestedBy: string): Promise<string | null> {
+async function insertRun(
+  db: DbOrTx, row: AutomationRow, now: Date, trigger: 'schedule' | 'manual' | 'event', requestedBy: string, event: DomainEvent | null = null,
+): Promise<string | null> {
   const runId = await insertSubjectRun(db, {
     subject: 'automation', subjectId: row.id, agentUserId: row.runAs === 'me' ? row.ownerId : row.agentUserId!,
     // The brief is written when the run starts (automationRunHooks.start); the
-    // row keeps the instruction it was queued for.
-    prompt: row.instruction, trigger, requestedBy, createdAt: now,
+    // row keeps the instruction it was queued for, an event's placeholders filled.
+    prompt: event ? fillPlaceholders(row.instruction, event) : row.instruction, trigger, requestedBy, createdAt: now,
+    eventId: event?.id ?? null,
   });
   if (runId) await db.update(automations).set({ lastRunId: runId, lastRunStatus: 'queued', lastRunAt: now }).where(eq(automations.id, row.id));
   return runId;
@@ -390,7 +437,13 @@ export async function runAutomationTicker(now = new Date(), limit = 50): Promise
       .orderBy(asc(automations.nextRunAt)).limit(limit)
       .for('update', { skipLocked: true });
     for (const row of due) {
-      const nextRunAt = nextScheduledRun(scheduleOf(row), now, { previousDue: row.nextRunAt });
+      const schedule = scheduleOf(row);
+      // Only a schedule has slots: an event trigger's next_run_at is cleared, never run.
+      if (!schedule) {
+        await tx.update(automations).set({ nextRunAt: null }).where(eq(automations.id, row.id));
+        continue;
+      }
+      const nextRunAt = nextScheduledRun(schedule, now, { previousDue: row.nextRunAt });
       const admitted = await admission(tx, row, now);
       if (!admitted.ok && 'stop' in admitted) {
         await tx.update(automations).set({ enabled: false, stoppedReason: admitted.stop, nextRunAt }).where(eq(automations.id, row.id));
@@ -413,9 +466,93 @@ export async function runAutomationTicker(now = new Date(), limit = 50): Promise
   return result;
 }
 
+/* ─────────────────────────── Starting on an event ─────────────────────────── */
+
+/**
+ * The identity a run of the automation acts as – its owner, or its team
+ * agent – with the reach its run's token gets: the role's permissions and
+ * the memberships now. Null when that person or agent is no longer active.
+ */
+async function runAsActor(row: AutomationRow): Promise<Actor | null> {
+  const userId = row.runAs === 'me' ? row.ownerId : row.agentUserId;
+  if (!userId) return null;
+  const [user] = await getDb().db.select().from(users).where(eq(users.id, userId));
+  if (!user?.isActive) return null;
+  const permissions = await loadRolePermissions(user.roleId);
+  return {
+    userId: user.id, actorType: user.actorType as Actor['actorType'], roleId: user.roleId, roleName: '', email: user.email, name: user.name,
+    locale: user.locale, timezone: user.timezone, readOnly: false, tokenScopes: [...permissions],
+    access: await buildAccessContext(user.id, permissions, false, user.actorType),
+  };
+}
+
+/** The dedupe key of (automation, event) (KTD5), in processed_events beside the consumers' own. */
+const dedupeConsumer = (automationId: string) => `automation:${automationId}`;
+
+export interface EventDispatch {
+  queued: string[];
+  skipped: number;
+  stopped: number;
+}
+
+/**
+ * Start the automations an event triggers (R31, R35, R38, R44), from the
+ * `agent_automations` outbox consumer. `audience` is the event's live-stream
+ * scope (core/event-audience.ts): an automation whose run-as identity would
+ * not hear the event there does not start. Safe to call again with the same
+ * event: an automation that has handled it – started, skipped or stopped –
+ * does nothing the second time.
+ */
+export async function startFromEvent(ev: DomainEvent, audience: EventAudience | null, now = new Date()): Promise<EventDispatch> {
+  const result: EventDispatch = { queued: [], skipped: 0, stopped: 0 };
+  // A run's own writes start nothing: no automation starts itself or another (R44).
+  if (ev.originRunId || !audience || !isTriggerEventType(ev.type)) return result;
+  const { db } = getDb();
+  const candidates = await db.select().from(automations).where(and(
+    eq(automations.enabled, true),
+    sql`${automations.trigger}->>'type' = 'event'`,
+    sql`${automations.trigger}->'event'->>'type' = ${ev.type}`,
+  )).orderBy(asc(automations.id));
+  for (const candidate of candidates) {
+    if (!eventMatchesFilters(ev, eventOf(candidate)?.filters)) continue;
+    // The identity's reach now; one gone is stopped below, by the admission.
+    const actor = await runAsActor(candidate);
+    if (actor && !(await actorWouldHear(actor, ev.type, audience))) continue;
+    const outcome = await db.transaction(async (tx) => {
+      // Once per (automation, event), however often the outbox delivers it.
+      const fresh = await tx.insert(processedEvents).values({ consumer: dedupeConsumer(candidate.id), eventId: ev.id })
+        .onConflictDoNothing().returning({ eventId: processedEvents.eventId });
+      if (!fresh.length) return null;
+      // The ticker's lock: the hourly cap is counted by one dispatch at a time.
+      const [row] = await tx.select().from(automations).where(eq(automations.id, candidate.id)).for('update');
+      if (!row?.enabled) return null;
+      const admitted = await admission(tx, row, now, { forEvent: true });
+      if (!admitted.ok && 'stop' in admitted) {
+        await tx.update(automations).set({ enabled: false, stoppedReason: admitted.stop }).where(eq(automations.id, row.id));
+        await writeActivity(tx, { entityType: 'agent_automation', entityId: row.id, action: 'stopped', actorId: null, actorType: 'system', diff: { reason: admitted.stop } });
+        return 'stopped' as const;
+      }
+      const runId = admitted.ok ? await insertRun(tx, row, now, 'event', row.ownerId, ev) : null;
+      if (!runId) {
+        await recordSkip(tx, row.id, now, admitted.ok ? 'busy' : admitted.skip);
+        return 'skipped' as const;
+      }
+      return runId;
+    });
+    if (outcome === 'stopped') result.stopped++;
+    else if (outcome === 'skipped') result.skipped++;
+    else if (outcome) result.queued.push(outcome);
+  }
+  for (const id of result.queued) await announceQueuedRun(id, 'event');
+  if (result.queued.length || result.skipped || result.stopped) logger.info({ ...result, eventId: ev.id, type: ev.type }, 'automations started by an event');
+  return result;
+}
+
 /** "Run now" (R39): a run outside the schedule, which stays as it is. */
 export async function runNow(actor: Actor, id: string): Promise<{ runId: string }> {
-  await loadManageable(actor, id);
+  const manageable = await loadManageable(actor, id);
+  // Its instruction is about the event that starts it: without one there is nothing for it to work on.
+  if (eventOf(manageable)) throw err.domain('It starts when its event happens in the workspace; it has no Run now.');
   const { db } = getDb();
   const now = new Date();
   const runId = await db.transaction(async (tx) => {
@@ -477,6 +614,18 @@ async function automationOf(run: RunRow): Promise<AutomationRow | null> {
   return row ?? null;
 }
 
+/** The event a run was started by, for its brief: what happened, to which record, caused by whom. */
+async function briefEvent(eventId: string) {
+  const { db } = getDb();
+  const [ev] = await db.select().from(schema.events).where(eq(schema.events.id, eventId));
+  if (!ev) return null;
+  const [actor] = ev.actorId ? await db.select({ name: users.name }).from(users).where(eq(users.id, ev.actorId)) : [];
+  return {
+    type: ev.type as DomainEvent['type'], aggregateType: ev.aggregateType as DomainEvent['aggregateType'], aggregateId: ev.aggregateId,
+    payload: (ev.payload as Record<string, unknown>) ?? {}, actorName: actor?.name ?? null,
+  };
+}
+
 /** The brief and rules of the run (automation-prompt.ts): who it acts as, what started it, the time where it is read. */
 async function startAutomationRun(run: RunRow) {
   const row = await automationOf(run);
@@ -491,14 +640,16 @@ async function startAutomationRun(run: RunRow) {
     ? await db.select({ name: users.name }).from(users).where(eq(users.id, run.requestedBy))
     : [];
   const ownerName = owner?.name ?? 'the owner';
+  const event = run.eventId ? await briefEvent(run.eventId) : null;
   const rules = buildAutomationRules({ ownerName, ownerLocale: owner?.locale ?? 'en', agentName: agent?.name ?? null, appUrl: env.appUrl });
   // A team agent's standing instructions from its profile apply here too.
   const instructions = agent?.instructions?.trim();
   return {
     prompt: buildAutomationBrief({
-      // The instruction as it was when the run was queued: an edit since is the next run's.
-      name: row.name, schedule: scheduleOf(row), instruction: run.prompt || row.instruction, timeZone: await workspaceTimeZone(), now: new Date(),
-      startedBy: requester ? { kind: 'manual', personName: requester.name } : { kind: 'schedule' },
+      // The instruction as it was when the run was queued: an edit since is the
+      // next run's; an event's has its placeholders filled.
+      name: row.name, trigger: triggerOf(row), instruction: run.prompt || row.instruction, timeZone: await workspaceTimeZone(), now: new Date(),
+      startedBy: event ? { kind: 'event', event } : requester ? { kind: 'manual', personName: requester.name } : { kind: 'schedule' },
     }),
     systemAppend: instructions ? `${rules}\n\nInstructions for ${agent!.name} from the workspace:\n${instructions}` : rules,
   };

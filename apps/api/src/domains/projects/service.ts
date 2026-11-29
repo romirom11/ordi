@@ -989,7 +989,7 @@ export async function updateTask(actor: Actor, id: string, input: any) {
       await publishEvent(tx, { type: 'task.assigned', aggregateType: 'task', aggregateId: id, payload: { assigneeIds: newAssignees, ref, taskId: id, projectId: before.projectId }, actorId: actor.userId, actorType: actor.actorType });
     }
     await writeActivity(tx, { entityType: 'task', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
-    await publishEvent(tx, { type: 'task.updated', aggregateType: 'task', aggregateId: id, payload: { taskId: id, projectId: before.projectId }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'task.updated', aggregateType: 'task', aggregateId: id, payload: { ref, taskId: id, projectId: before.projectId }, actorId: actor.userId, actorType: actor.actorType });
   });
   const task = await loadTask(id);
   return { ...task, ref };
@@ -1749,6 +1749,8 @@ export async function bulkUpdateTasks(actor: Actor, input: any) {
         await tx.delete(taskLabels).where(eq(taskLabels.taskId, t.id));
         if (nextLabels.length) await tx.insert(taskLabels).values(nextLabels.map((labelId) => ({ taskId: t.id, labelId })));
       }
+      // Each task of a bulk edit is edited, as by a single one.
+      await publishEvent(tx, { type: 'task.updated', aggregateType: 'task', aggregateId: t.id, payload: { ref, taskId: t.id, projectId: t.projectId }, actorId: actor.userId, actorType: actor.actorType });
     }
     return { updated: live.length };
   });
