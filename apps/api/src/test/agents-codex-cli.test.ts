@@ -12,7 +12,12 @@ import { mkdtempSync } from 'node:fs';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_SHELL_EXCLUDE, codexExecArgs, codexPreflight, createCodexAdapter, mcpTokenEnv } from '../domains/agents/runtime/codex';
+import { PEOPLE_TEXT_RULE } from '@ordi/shared';
+import {
+  CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_REPORT_HINT, CODEX_SHELL_EXCLUDE, codexDeveloperInstructions, codexExecArgs, codexPreflight,
+  codexRunInstructions, createCodexAdapter, mcpTokenEnv, tomlBasicString,
+} from '../domains/agents/runtime/codex';
+import { buildRulesOfEngagement } from '../domains/agents/prompt';
 import type { RuntimeRunInput } from '../domains/agents/runtime/types';
 
 /** The run's checkout: a scratch directory of its own, never /tmp itself, which a real child's directory sweep would reach (ORD-62). */
@@ -142,6 +147,84 @@ describe('codex invocation', () => {
 
   it('builds the same arguments for every call', () => {
     expect(codexExecArgs({ prompt: '-starts with a dash' })).toEqual(['exec', '--json', '--skip-git-repo-check', ...CODEX_POLICY, '--', '-starts with a dash']);
+  });
+});
+
+/**
+ * ORD-61: the rules travel as developer instructions, the brief alone as the
+ * user message, so what people wrote never shares a message with the rules –
+ * as with Claude, whose rules are its system prompt's append.
+ */
+describe('codex rules as developer instructions', () => {
+  const RULES = buildRulesOfEngagement({
+    taskId: 't', ref: 'ORD-12', title: 'Fix it', projectKey: 'ORD', projectName: 'Ordi', completionCategory: 'in_review',
+    completionStatusName: null, branch: 'feature/ord-12', repoFullName: 'acme/app', agentName: 'Codex',
+    // Workspace instructions are typed by an admin: lines, quotes, backslashes and TOML of their own.
+    instructions: 'Use "pnpm".\nPaths like C:\\temp stay.\nkey = """x"""\n[table]\ttab',
+    followUpCommentId: null, connectorSlugs: [], requester: { id: '01JREQUESTER', name: 'Olena' },
+  });
+  const BRIEF = '# ORD-12: Fix it\n\n<people_text source="description" role="assignment">\nFix the login form.\n</people_text>\n';
+  const instructionsIn = (args: string[]): string[] => args.flatMap((a, i) => (args[i - 1] === '-c' && a.startsWith('developer_instructions=') ? [a] : []));
+
+  for (const resume of [null, 'thread-123']) {
+    it(`${resume ? 'resumes' : 'starts'} a run with the rules as developer_instructions and only the brief as the prompt`, async () => {
+      const seen: Spawned[] = [];
+      const adapter = createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {} });
+      await adapter.run(runInput({ prompt: BRIEF, systemAppend: RULES, resume }));
+      const args = seen[0]!.args;
+      expect(args.slice(0, resume ? 2 : 1)).toEqual(resume ? ['exec', 'resume'] : ['exec']);
+      const dashes = args.indexOf('--');
+      // Before `--`: an option, never a positional the CLI could read as the prompt.
+      expect(instructionsIn(args.slice(0, dashes))).toEqual([`developer_instructions=${tomlBasicString(codexRunInstructions(RULES))}`]);
+      expect(args.slice(dashes + 1)).toEqual(resume ? [resume, BRIEF] : [BRIEF]);
+      const prompt = args.at(-1)!;
+      expect(prompt).toBe(BRIEF);
+      expect(prompt).not.toContain('Rules:');
+      expect(prompt).not.toContain(PEOPLE_TEXT_RULE);
+      expect(prompt).not.toContain(CODEX_REPORT_HINT);
+      // The report hint is an instruction too.
+      expect(codexRunInstructions(RULES)).toBe(`${RULES.trim()}\n\n${CODEX_REPORT_HINT}`);
+      expect(codexRunInstructions(RULES)).toContain(PEOPLE_TEXT_RULE);
+    });
+  }
+
+  it('writes the value as one TOML basic string, whatever the rules hold', () => {
+    expect(tomlBasicString('a "b"\nc\\d\te\r\u0001\u007f')).toBe('"a \\"b\\"\\nc\\\\d\\te\\r\\u0001\\u007f"');
+    // A lone surrogate cannot be in a TOML string; a pair is one character and stays.
+    expect(tomlBasicString('x\uD800y 😀')).toBe('"x\uFFFDy 😀"');
+    // JSON reads the same escapes: the round trip gives the text back.
+    expect(JSON.parse(tomlBasicString(RULES))).toBe(RULES);
+  });
+
+  it('checks the key in the preflight, so a CLI without it is refused before a run', async () => {
+    const seen: Spawned[] = [];
+    await codexPreflight({
+      execFile: fakeExecFile('codex-cli 9.4.0'),
+      spawn: fakeSpawn(seen, { code: 1, stderr: 'no rollout found for thread id' }),
+    });
+    expect(instructionsIn(seen[0]!.args)).toHaveLength(1);
+    const refused = await codexPreflight({
+      execFile: fakeExecFile('codex-cli 9.5.0'),
+      spawn: fakeSpawn([], { code: 1, stderr: 'Error loading config.toml: unknown configuration field `developer_instructions` in -c/--config override' }),
+    });
+    expect(refused).toContain('unknown configuration field `developer_instructions`');
+  });
+
+  const installed = spawnSync('codex', ['--version'], { encoding: 'utf8' }).status === 0;
+  it.skipIf(!installed)('reaches the installed Codex CLI as a developer message, exactly, with the brief as the user message', async () => {
+    // `codex debug prompt-input` renders what the model would be sent, locally:
+    // no credential, no model call.
+    const home = await mkdtemp(join(tmpdir(), 'codex-prompt-input-'));
+    const r = spawnSync('codex', ['debug', 'prompt-input', ...codexDeveloperInstructions(codexRunInstructions(RULES)), '--', BRIEF], {
+      env: { PATH: process.env.PATH ?? '', HOME: home, CODEX_HOME: home, NO_COLOR: '1', CI: '1' }, cwd: home, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    type Item = { role?: string; content?: Array<{ text?: string }> };
+    const items = JSON.parse(r.stdout) as Item[];
+    const texts = (role: string) => items.filter((x) => x.role === role).flatMap((x) => (x.content ?? []).map((c) => c.text ?? ''));
+    expect(texts('developer')).toContain(codexRunInstructions(RULES));
+    expect(texts('user')).toContain(BRIEF);
+    expect(texts('user').some((t) => t.includes('Rules:'))).toBe(false);
   });
 });
 

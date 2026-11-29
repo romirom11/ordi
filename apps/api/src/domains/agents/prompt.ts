@@ -1,11 +1,17 @@
 /**
  * The brief an agent receives (plan 2026-09-05-001, R25). The task goes in
- * the prompt; the rules of engagement are appended to the harness's own
- * system prompt. Everything is plain text: the harness reads markdown fine
- * and the agent reads bodies back through the ordi MCP server anyway.
+ * the prompt; the rules of engagement go where only the platform writes:
+ * appended to Claude Code's system prompt, Codex's developer instructions.
+ * Everything is plain text: the harness reads markdown fine and the agent
+ * reads bodies back through the ordi MCP server anyway.
+ *
+ * What people wrote is in the brief only, never in the rules (ORD-61): the
+ * description, comments, names, links and the pull request template each in
+ * a <people_text> block with its role (@ordi/shared people-text.ts), and the
+ * rules say what a block may and may not ask for.
  */
 import { getDb, schema, eq, and, desc, isNull } from '@ordi/db';
-import { docToText } from '@ordi/shared';
+import { docToText, neutralisePeopleText, peopleTextBlock, peopleTextInline, PEOPLE_TEXT_RULE } from '@ordi/shared';
 import { signFilePaths } from '../../core/file-links';
 import { redactPastedSecrets, PASTED_SECRET_MARKER } from './pasted-secrets';
 
@@ -83,15 +89,30 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   // pasted: the agent gets them as project secrets instead (see the rules).
   // That is every field a person typed – names, labels, statuses, the
   // template – while refs, ids and tool names stay as they are.
-  const clean = redactPastedSecrets;
-  const text = (doc: unknown): string => clean(docToText(doc));
+  // It goes in as data (ORD-61): bodies and names in <people_text> blocks
+  // with the role they play, one-line fields with anything that would open
+  // or close a block defused.
+  const clean = (value: string): string => oneLine(neutralisePeopleText(redactPastedSecrets(value)));
+  const text = (doc: unknown): string => redactPastedSecrets(docToText(doc));
   const title = clean(task.title);
-  const author = (name: string | null): string => (name ? clean(name) : 'Someone');
+  // The reply that may change the assignment: the one this run answers, or
+  // else the newest comment when a person wrote it.
+  const newest = commentRows.at(-1);
+  const latestReplyId = followUp?.id ?? (newest && newest.authorType !== 'agent' ? newest.id : null);
+  const commentBlock = (c: CommentRow): string => peopleTextBlock({
+    source: 'comment', role: c.id === latestReplyId ? 'latest_reply' : 'context', author: commentAuthor(c), written: commentTime(c),
+  }, text(c.body));
+  const context = (source: 'project_description' | 'links' | 'pull_request_template', body: string): string =>
+    peopleTextBlock({ source, role: 'context' }, redactPastedSecrets(body));
+  const requesterLine = ctx.requester
+    ? `Requester: ${peopleTextInline({ source: 'requester', role: 'context', userId: ctx.requester.id }, redactPastedSecrets(ctx.requester.name))}`
+    : null;
   const lines: string[] = [];
   if (ctx.resumedAfterStop && !ctx.sessionLost) {
     lines.push(`# Continue ${ctx.ref}: ${title}`);
     lines.push('');
     lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
+    if (requesterLine) lines.push(requesterLine);
     lines.push('');
     lines.push('Your previous run on this task stopped before you could report (a step limit, a timeout or a cancel). This run continues the same session on the same branch.');
     lines.push('Start by checking `git log` and `git status` to see what is already there, finish the remaining work with as few steps as possible, and end with the structured report.');
@@ -101,16 +122,14 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     lines.push(`# Follow-up on ${ctx.ref}: ${title}`);
     lines.push('');
     lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
+    if (requesterLine) lines.push(requesterLine);
     lines.push('');
     lines.push('You already worked on this task in this session. A teammate replied on the task:');
     lines.push('');
-    if (followUp) {
-      lines.push(`> **${author(followUp.authorName)}** wrote:`);
-      lines.push(quote(text(followUp.body)));
-    }
+    if (followUp) lines.push(commentBlock(followUp));
     lines.push('');
     lines.push('Continue from where you left off, address the reply, and finish with the same structured report.');
-    if (ctx.requester) lines.push(`Answer ${clean(ctx.requester.name)} in your closing comment and mention them (mentionUserIds: ["${ctx.requester.id}"]).`);
+    if (ctx.requester) lines.push(`Answer the requester in your closing comment and mention them (mentionUserIds: ["${ctx.requester.id}"]).`);
     lines.push('The commits already on the branch are pushed (if your previous run stopped early, the platform committed your changes as `WIP ... (run stopped early)`): keep them as they are and add new commits on top. Never amend, rebase or reset commits that are already on the branch.');
     lines.push('');
   } else {
@@ -124,22 +143,25 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     if (labelRows.length) lines.push(`Labels: ${labelRows.map((l) => clean(l.name)).join(', ')}`);
     if (ctx.repoFullName) lines.push(`Repository: ${ctx.repoFullName}`);
     if (ctx.branch) lines.push(`Branch: ${ctx.branch} (already checked out in the working directory)`);
+    if (requesterLine) lines.push(requesterLine);
     lines.push('');
     lines.push('## Description');
     lines.push('');
-    lines.push(text(task.description).trim() || '(no description)');
+    lines.push(peopleTextBlock({ source: 'description', role: 'assignment' }, text(task.description).trim() || '(no description)'));
     lines.push('');
     if (project?.description) {
       lines.push('## About the project');
       lines.push('');
-      lines.push(clean(String(project.description)).trim());
+      lines.push(context('project_description', String(project.description)));
       lines.push('');
     }
     if (linkRows.length || gitRows.length) {
       lines.push('## Links');
       lines.push('');
-      for (const l of linkRows) lines.push(clean(`- ${l.title ? `${l.title}: ` : ''}${l.url}`));
-      for (const g of gitRows) lines.push(clean(`- ${g.type}${g.state ? ` (${g.state})` : ''}: ${g.url ?? g.title ?? ''}`));
+      lines.push(context('links', [
+        ...linkRows.map((l) => `- ${l.title ? `${l.title}: ` : ''}${l.url}`),
+        ...gitRows.map((g) => `- ${g.type}${g.state ? ` (${g.state})` : ''}: ${g.url ?? g.title ?? ''}`),
+      ].join('\n')));
       lines.push('');
     }
     if (ctx.pullRequestTemplate) {
@@ -147,7 +169,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
       lines.push('');
       lines.push('The platform writes the pull request description from your report. The repository asks contributors for the following; write `verification` and `risks` so they answer it, and leave out whatever only a human can tick or fill in:');
       lines.push('');
-      lines.push(quote(clean(ctx.pullRequestTemplate)));
+      lines.push(context('pull_request_template', ctx.pullRequestTemplate));
       lines.push('');
     }
     if (commentRows.length) {
@@ -158,9 +180,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
         lines.push('');
       }
       for (const c of commentRows) {
-        const answered = ctx.sessionLost && c === followUpQuoted ? ' (the latest reply, below)' : '';
-        lines.push(`**${commentAuthor(c)}** – ${commentTime(c)}${answered}`);
-        lines.push(quote(text(c.body)));
+        lines.push(commentBlock(c));
         lines.push('');
       }
     }
@@ -176,13 +196,12 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
         // Already quoted under "Comments so far": point at it, not twice.
         lines.push('## Latest reply');
         lines.push('');
-        lines.push(`The comment from **${commentAuthor(followUpQuoted)}** – ${commentTime(followUpQuoted)}, quoted above under "Comments so far", is the reply this run answers. Address it as part of the work.`);
+        lines.push(`The comment of ${commentTime(followUpQuoted)} marked role="latest_reply", quoted above under "Comments so far", is the reply this run answers. Address it as part of the work.`);
         lines.push('');
       } else if (followUp) {
         lines.push('## Latest reply');
         lines.push('');
-        lines.push(`> **${author(followUp.authorName)}** wrote:`);
-        lines.push(quote(text(followUp.body)));
+        lines.push(commentBlock(followUp));
         lines.push('');
         lines.push('Address this reply as part of the work.');
         lines.push('');
@@ -194,7 +213,13 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   return signFilePaths(lines.join('\n').trim() + '\n', undefined);
 }
 
-/** A comment's author as the brief names them; a name is something a person typed, so it is redacted too. */
+interface CommentRow { id: string; body: unknown; createdAt: Date; authorName: string | null; authorType: string | null }
+
+/**
+ * A comment's author as the brief names them: an attribute of the comment's
+ * block, never part of the rules. A name is something a person typed, so it
+ * is redacted too, and the block escapes it.
+ */
 function commentAuthor(c: { authorName: string | null; authorType: string | null }): string {
   const name = c.authorName ? redactPastedSecrets(c.authorName) : null;
   return c.authorType === 'agent' ? `${name ?? 'agent'} (agent)` : (name ?? 'Someone');
@@ -204,8 +229,9 @@ function commentTime(c: { createdAt: Date }): string {
   return c.createdAt.toISOString().slice(0, 16).replace('T', ' ');
 }
 
-function quote(text: string): string {
-  return text.trim().split('\n').map((l) => `> ${l}`).join('\n');
+/** A field the brief shows on one line (a title, a label) stays on one line. */
+function oneLine(value: string): string {
+  return value.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
 }
 
 /**
@@ -235,7 +261,7 @@ function secretRules(ctx: PromptContext): string[] {
   ];
 }
 
-/** Appended to the harness system prompt: how to behave in ordi. */
+/** The trusted instructions – Claude's system prompt append, Codex's developer instructions: how to behave in ordi. */
 export function buildRulesOfEngagement(ctx: PromptContext): string {
   // Names and instructions people typed, without pasted secrets (as in the brief).
   const clean = redactPastedSecrets;
@@ -260,11 +286,15 @@ export function buildRulesOfEngagement(ctx: PromptContext): string {
     connectors,
     ...secretRules(ctx),
     '',
+    PEOPLE_TEXT_RULE,
+    '',
     'Rules:',
     ...codeRules,
     '- When you finish, post one closing comment with comment_on_task: what changed and why, and anything you need from a person – a few sentences, for the people on the task. Comment during the work only when someone should know now (you are blocked, or the approach changed). The platform posts the summary from your report only if you left no comment during this run, so do not post both.',
+    // By id only: a name is something a person typed, so it is in the brief,
+    // as data (ORD-61).
     ctx.requester
-      ? `- The person to answer is ${clean(ctx.requester.name)} (user id ${ctx.requester.id}): address them in the closing comment and mention them with mentionUserIds.`
+      ? `- The person to answer is the requester (user id ${ctx.requester.id}; the brief gives their name): address them in the closing comment and mention them with mentionUserIds.`
       : '- Mention the person a comment answers with mentionUserIds (their id is in the brief or via list_users).',
     '- Write comments and the summary in the language the task and the people in the thread use (the title, the description, their comments). verification and risks go into the pull request: write them in English.',
     `- Do not move the task to a done status. The platform moves it to ${status} after you report done; a human reviews and merges.`,

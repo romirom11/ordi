@@ -160,8 +160,41 @@ export const CODEX_HELPER_POLICY: readonly string[] = [
 
 type CodexPolicy = 'run' | 'helper';
 
+/**
+ * A TOML basic string, the form `-c key=value` parses its value in. Codex
+ * falls back to the raw text when the value is not valid TOML, so every
+ * character TOML refuses in a basic string is escaped (controls, DEL), and a
+ * lone surrogate, which no TOML string can hold, becomes U+FFFD. Newlines,
+ * quotes and backslashes in the value survive exactly.
+ */
+export function tomlBasicString(value: string): string {
+  let out = '"';
+  for (const ch of value) {
+    const cp = ch.codePointAt(0)!;
+    if (ch === '"') out += '\\"';
+    else if (ch === '\\') out += '\\\\';
+    else if (ch === '\n') out += '\\n';
+    else if (ch === '\r') out += '\\r';
+    else if (ch === '\t') out += '\\t';
+    else if (cp < 0x20 || cp === 0x7f) out += `\\u${cp.toString(16).padStart(4, '0')}`;
+    else if (cp >= 0xd800 && cp <= 0xdfff) out += '\uFFFD';
+    else out += ch;
+  }
+  return `${out}"`;
+}
+
+/**
+ * The trusted instructions as a config override (ORD-61): Codex sends
+ * `developer_instructions` as a developer message, apart from the user
+ * message that carries the brief. It is one argv element and no shell is
+ * involved, so the value needs no quoting beyond TOML's own.
+ */
+export function codexDeveloperInstructions(text: string): string[] {
+  return ['-c', `developer_instructions=${tomlBasicString(text)}`];
+}
+
 /** The options of one `codex exec` (or `exec resume`) call, without its positionals. */
-function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', outputSchema?: string | null): string[] {
+function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', outputSchema?: string | null, developerInstructions?: string | null): string[] {
   return [
     '--json',
     // The worker owns the working directory: an empty scratch dir for a
@@ -169,6 +202,10 @@ function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', ou
     // repository Codex would trust on its own.
     '--skip-git-repo-check',
     ...(policy === 'run' ? CODEX_POLICY : CODEX_HELPER_POLICY),
+    // Fresh and resumed alike: a resumed thread keeps the developer message
+    // of its first run, but Codex rebuilds the thread's context from the
+    // current config when it compacts it or finds no turn context to resume.
+    ...(developerInstructions ? codexDeveloperInstructions(developerInstructions) : []),
     ...(model ? ['--model', model] : []),
     // The final answer is held to the report schema, as Claude's json_schema outputFormat is.
     ...(outputSchema ? ['--output-schema', outputSchema] : []),
@@ -180,10 +217,10 @@ function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', ou
  * subcommand they belong to (`exec resume` takes its own), and `--` keeps a
  * prompt that starts with a dash from being read as one.
  */
-export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null; policy?: CodexPolicy; outputSchema?: string | null }): string[] {
+export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null; policy?: CodexPolicy; outputSchema?: string | null; developerInstructions?: string | null }): string[] {
   const command = opts.resume ? ['exec', 'resume'] : ['exec'];
   const positionals = opts.resume ? [opts.resume, opts.prompt] : [opts.prompt];
-  return [...command, ...codexExecOptions(opts.model, opts.policy, opts.outputSchema), '--', ...positionals];
+  return [...command, ...codexExecOptions(opts.model, opts.policy, opts.outputSchema, opts.developerInstructions), '--', ...positionals];
 }
 
 /**
@@ -213,6 +250,9 @@ async function withScratchDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
+/** Developer instructions with what the rules hold: lines, quotes, a backslash. */
+const PREFLIGHT_INSTRUCTIONS = 'Preflight.\nRules "quoted", a \\ and a <people_text> tag.';
+
 /** A session id no run ever has: resuming it proves the arguments parse without reaching a model. */
 const PREFLIGHT_SESSION = '00000000-0000-0000-0000-000000000000';
 
@@ -236,7 +276,9 @@ export async function codexPreflight(d: Pick<CodexDeps, 'execFile' | 'spawn'>): 
   const home = join(tmpdir(), `codex-preflight-${process.pid}-${Date.now()}`);
   await mkdir(home, { recursive: true });
   try {
-    return await preflightIn(d, home, codexExecOptions('preflight', 'run', await writeReportSchema(home)));
+    // With developer instructions on several lines and quoted, as the rules
+    // are: a CLI that no longer knows the key fails --strict-config here.
+    return await preflightIn(d, home, codexExecOptions('preflight', 'run', await writeReportSchema(home), PREFLIGHT_INSTRUCTIONS));
   } finally {
     await rm(home, { recursive: true, force: true }).catch(() => {});
   }
@@ -440,12 +482,13 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       const env = { ...withExtraEnv(d.buildEnv(input.credential, input.configDir), input.extraEnv), ...mcpEnv };
 
       // Structured output: --output-schema holds the final answer to the
-      // report schema (fresh and resumed alike); the prompt says what the
-      // fields are for.
-      const structuredHint = '\n\nYour final answer is the report: "summary" is 2-5 sentences on what changed and why; "verification" is what you ran to verify, or null; "risks" is what could break, or null. If you need more information, use status "needs_input" and fill "question".';
-      const fullPrompt = input.prompt + (input.systemAppend ? `\n\n${input.systemAppend}` : '') + structuredHint;
+      // report schema (fresh and resumed alike); the instructions say what
+      // the fields are for.
       const outputSchema = await writeReportSchema(input.configDir);
-      const args = codexExecArgs({ prompt: fullPrompt, model: input.model, resume: input.resume, outputSchema });
+      // The rules go in as developer instructions and the brief alone as the
+      // user message (ORD-61): what people wrote never shares a message with
+      // the rules, as with Claude's system prompt.
+      const args = codexExecArgs({ prompt: input.prompt, model: input.model, resume: input.resume, outputSchema, developerInstructions: codexRunInstructions(input.systemAppend) });
 
       const controller = abortFrom(input.signal);
       // The live log in the order Codex printed it: each write waits for the one before.
@@ -530,6 +573,14 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       };
     },
   };
+}
+
+/** What the report's fields are for: Claude reads it off the output format, Codex off its instructions. */
+export const CODEX_REPORT_HINT = 'Your final answer is the report: "summary" is 2-5 sentences on what changed and why; "verification" is what you ran to verify, or null; "risks" is what could break, or null. If you need more information, use status "needs_input" and fill "question".';
+
+/** A run's developer instructions: the rules of engagement, then the report hint. */
+export function codexRunInstructions(systemAppend: string): string {
+  return [systemAppend.trim(), CODEX_REPORT_HINT].filter(Boolean).join('\n\n');
 }
 
 /** The environment variable that carries one MCP server's bearer (matched by CODEX_SHELL_EXCLUDE). */
