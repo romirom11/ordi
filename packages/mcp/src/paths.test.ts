@@ -6,6 +6,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { buildServer } from './server';
@@ -42,6 +44,24 @@ describe('apiUrl', () => {
     expect(apiUrl(BASE, '/deals/..%2Ftasks%2FT1%3F')).toBe('http://test/api/v1/deals/..%2Ftasks%2FT1%3F');
     expect(apiUrl(BASE, '/search?q=caf%C3%A9&limit=5')).toBe('http://test/api/v1/search?q=caf%C3%A9&limit=5');
     expect(apiUrl(`${BASE}/`, '/tasks?')).toBe('http://test/api/v1/tasks?');
+  });
+
+  it('follows no redirect, and says the URL is the thing to fix', async () => {
+    let followed = false;
+    const server = createServer((req, res) => {
+      if (req.url?.startsWith('/elsewhere')) { followed = true; res.end('{}'); return; }
+      res.writeHead(302, { location: '/elsewhere' }).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const client = new OrdiClient({ baseUrl: base, token: 't' });
+      await expect(client.get('/projects')).rejects.toThrow(`ORDI_URL redirects (${base}); use the final URL.`);
+      await expect(client.postForm('/attachments', new FormData())).rejects.toThrow(/ORDI_URL redirects/);
+      expect(followed).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('is what the client sends: a refused path makes no request', async () => {

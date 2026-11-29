@@ -94,7 +94,13 @@ RUN cd apps/api && (pnpm exec tsx src/check-codex-cli.ts || echo "warning: see t
 COPY --from=webbuild /app/apps/web/dist apps/web/dist
 
 ENV NODE_ENV=production
+# Every Node process of the api and agent-worker services – sh, pnpm, the tsx
+# CLI and the node it starts – inherits this, so none of them opens the
+# inspector on SIGUSR1: an agent's shell must not attach a debugger to a
+# process that holds the API's or the worker's secrets. Kept with any value
+# the base image sets; one set at run time must keep the flag.
+ENV NODE_OPTIONS="--disable-sigusr1${NODE_OPTIONS:+ $NODE_OPTIONS}"
 EXPOSE 3000
 
 # Entrypoint: run migrations (additive, separate step) then start server+workers.
-CMD ["sh", "-c", "pnpm --filter @ordi/db migrate && pnpm --filter @ordi/api exec tsx --disable-sigusr1 src/server.ts"]
+CMD ["sh", "-c", "pnpm --filter @ordi/db migrate && pnpm --filter @ordi/api exec tsx src/server.ts"]

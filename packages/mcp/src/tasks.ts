@@ -352,17 +352,6 @@ interface WriteArgs {
 export const taskIdArg = () => z.string().describe('Task id, or its ref such as ORD-12');
 
 /** A task id or ref as a path segment. */
-/**
- * The task an upsert_task call would update, found as the tool finds it:
- * the project by id, key or name, the task by the key's exact value. Null
- * when the call would create one. Approval holds a proposed upsert to it.
- */
-export async function upsertTarget(client: OrdiClient, args: { project: string; key: string; keyField?: string }): Promise<string | null> {
-  const projectId = await resolveProjectId(client, args.project);
-  const existing = await findByKey(client, projectId, args.keyField ?? DEFAULT_KEY_FIELD, args.key);
-  return existing ? String(existing.id) : null;
-}
-
 export const taskPath = (idOrRef: string) => `/tasks/${encodeURIComponent(idOrRef.trim())}`;
 
 /** Where a write lands: the project names resolve in, and the task itself once it exists. */
@@ -414,7 +403,33 @@ const writeSchema = {
   milestone: z.string().nullable().optional().describe('Milestone id or name (see get_project_schema) – the stage of the project this task delivers; null takes it out'),
 };
 
-export function registerTaskTools(server: McpServer, client: OrdiClient, confirm?: ConfirmPolicy): void {
+/**
+ * The upsert_task arguments its fingerprint covers (title, text, date and
+ * status) and the ones that only find the task. An update setting nothing
+ * else changes only what the fingerprint can vouch was the agent's own.
+ */
+const FINGERPRINTED_UPSERT_ARGS = new Set(['project', 'key', 'title', 'text', 'status', 'dueDate', 'keyField', 'ifExists']);
+
+/** True when the call sets no field outside the fingerprint: no assignees, labels, priority, milestone, links, or custom field but the key. */
+function onlyFingerprinted(input: Record<string, unknown>, keyField: string): boolean {
+  return Object.entries(input).every(([k, v]) => v === undefined
+    || FINGERPRINTED_UPSERT_ARGS.has(k)
+    || (k === 'force' && !v)
+    || (k === 'customFields' && !!v && typeof v === 'object' && Object.keys(v).every((f) => f === keyField)));
+}
+
+export interface TaskToolOptions {
+  /** The token's confirm policy `irreversible` (proposals.ts). */
+  confirm?: ConfirmPolicy;
+  /**
+   * An approved upsert_task: the task its key named when it was proposed.
+   * The call refuses when its own lookup finds another task (or none).
+   */
+  pinnedUpsertTarget?: string | null;
+}
+
+export function registerTaskTools(server: McpServer, client: OrdiClient, options: TaskToolOptions = {}): void {
+  const { confirm, pinnedUpsertTarget } = options;
   // Bodies cross the tool boundary with image markers resolved to fetchable
   // urls, and come back relative before anything is stored or fingerprinted –
   // fingerprints always compare the stored (relative) form.
@@ -926,10 +941,14 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, confirm
     const vocab = vocabLoader(client, project);
     const field = keyField ?? DEFAULT_KEY_FIELD;
 
-    if (externalKey) {
-      const dupe = await findByKey(client, project, field, externalKey);
+    // The key however it is set: externalKey, or the key field among the
+    // custom fields – either files a second task under a key that exists.
+    const keyed = args.customFields?.[field];
+    const key = externalKey ?? (typeof keyed === 'string' && keyed !== '' ? keyed : undefined);
+    if (key) {
+      const dupe = await findByKey(client, project, field, key);
       if (dupe) {
-        throw new Error(`Task with ${field}="${externalKey}" already exists: ${dupe.ref ?? dupe.id} "${dupe.title}" (id ${dupe.id}). Update it with update_task, or use upsert_task to make this call repeatable.`);
+        throw new Error(`Task with ${field}="${key}" already exists: ${dupe.ref ?? dupe.id} "${dupe.title}" (id ${dupe.id}). Update it with update_task, or use upsert_task to make this call repeatable.`);
       }
     }
 
@@ -1019,19 +1038,26 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, confirm
     const vocab = vocabLoader(client, projectId);
     const field = keyField ?? DEFAULT_KEY_FIELD;
     const existing = await findByKey(client, projectId, field, key);
+    if (pinnedUpsertTarget !== undefined && (existing ? String(existing.id) : null) !== pinnedUpsertTarget) {
+      throw new Error('Not run: the key now names a different task (or none) than when this was proposed. Nothing was changed; the agent can propose it again.');
+    }
 
     // Under the confirm policy `irreversible`, updating a task that exists
-    // is the rewrite update_task proposes – its title, body, assignees,
-    // labels and fields, which the fingerprint covers only in part – so it
-    // waits the same way: stored as it was asked, with the task the key
-    // found, and run on approval. An edit in ordi without force is refused
-    // first, as without the policy; creating and skipping run at once.
+    // is the rewrite update_task proposes, and waits the same way – stored
+    // as asked, with the task the key found, run on approval – unless it is
+    // the agent refreshing its own untouched content: a stored fingerprint
+    // that still matches, no force, and nothing set outside the fingerprint.
+    // An edit in ordi without force is refused first, as without the
+    // policy; creating and skipping run at once.
     if (confirm && existing && ifExists !== 'skip') {
       const storedHash = existing.customFields?.[HASH_FIELD];
-      if (storedHash && storedHash !== taskFingerprint(existing) && !force) {
+      const untouched = !!storedHash && storedHash === taskFingerprint(existing);
+      if (storedHash && !untouched && !force) {
         throw new Error(`${existing.ref ?? existing.id} was edited in ordi after the last upsert (title, text, date or status differs from what was written then). Read it with get_task and merge your change into it with update_task, or call again with force: true to replace it.`);
       }
-      return proposeCall(confirm, { tool: 'upsert_task', arguments: input as Record<string, unknown>, target: String(existing.id) });
+      if (!(untouched && !force && onlyFingerprinted(input as Record<string, unknown>, field))) {
+        return proposeCall(confirm, { tool: 'upsert_task', arguments: input as Record<string, unknown>, target: String(existing.id) });
+      }
     }
 
     const body = await writeBody(args, vocab, { client, projectId, taskId: existing?.id });

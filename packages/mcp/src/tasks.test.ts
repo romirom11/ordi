@@ -11,7 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { buildServer, textToDoc, docToText, upsertTarget, type ConfirmPolicy, type ProposedCall } from './server';
+import { buildServer, textToDoc, docToText, type ConfirmPolicy, type ProposedCall } from './server';
 import { OrdiClient, OrdiApiError } from './client';
 
 type Row = Record<string, any>;
@@ -506,49 +506,54 @@ describe('upsert_task under the confirm policy irreversible', () => {
     project: 'CONTENT', key: '2026-08-10-linkedin-agents', title: 'Agents in production',
     text: 'Hook line.\n\nBody paragraph.', status: 'Scheduled', dueDate: '2026-08-10',
   };
-  async function confirming(api: OrdiClient) {
-    const proposed: ProposedCall[] = [];
-    const confirm: ConfirmPolicy = { propose: async (call) => { proposed.push(call); return { proposalId: `p${proposed.length}`, waitingOn: 'Olena' }; } };
-    const server = buildServer(api, { confirm });
+  async function serve(api: OrdiClient, options: Parameters<typeof buildServer>[1]) {
+    const server = buildServer(api, options);
     const client = new Client({ name: 'test', version: '0' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     await client.connect(clientTransport);
-    return { client, proposed };
+    return client;
+  }
+  async function confirming(api: OrdiClient) {
+    const proposed: ProposedCall[] = [];
+    const confirm: ConfirmPolicy = { propose: async (call) => { proposed.push(call); return { proposalId: `p${proposed.length}`, waitingOn: 'Olena' }; } };
+    return { client: await serve(api, { confirm }), proposed };
   }
 
-  it('creates at once; any update of the task it made waits, with the task the key found', async () => {
+  it('creates at once, and re-runs its own untouched content at once', async () => {
     const api = fakeOrdi();
     const { client, proposed } = await confirming(api.client);
     expect(body(await client.callTool({ name: 'upsert_task', arguments: args })).action).toBe('created');
-    expect(proposed).toEqual([]);
-    const patches = api.patches.length;
-    // Untouched since, but an update all the same: assignees, labels and
-    // fields are outside the fingerprint, so who touched them is unknown.
-    const res = body(await client.callTool({ name: 'upsert_task', arguments: { ...args, dueDate: '2026-08-12' } }));
-    expect(res.proposed).toBe(true);
-    expect(proposed).toEqual([{ tool: 'upsert_task', arguments: { ...args, dueDate: '2026-08-12' }, target: api.tasks[0]!.id }]);
+    expect(body(await client.callTool({ name: 'upsert_task', arguments: { ...args, dueDate: '2026-08-12', text: 'New body.' } })).action).toBe('updated');
+    // The key field alone among the custom fields still counts as untouched.
+    expect(body(await client.callTool({ name: 'upsert_task', arguments: { ...args, customFields: { external_key: args.key }, force: false } })).action).toBe('updated');
     expect(api.tasks[0]!.dueDate).toBe('2026-08-10');
-    expect(api.patches.length).toBe(patches);
+    expect(proposed).toEqual([]);
   });
 
-  it('finds the task the way the tool does, for approval to hold the call to', async () => {
-    const api = fakeOrdi();
-    const client = await connect(api.client);
-    await client.callTool({ name: 'upsert_task', arguments: args });
-    expect(await upsertTarget(api.client, { project: 'CONTENT', key: args.key })).toBe(api.tasks[0]!.id);
-    // The key exactly as given: a space around it names no task.
-    expect(await upsertTarget(api.client, { project: 'CONTENT', key: ` ${args.key}` })).toBeNull();
+  it('waits when it sets anything outside the fingerprint', async () => {
+    for (const extra of [
+      { assigneeIds: ['u1'] }, { labels: ['LinkedIn'] }, { priority: 'high' }, { milestone: 'Launch' },
+      { customFields: { platform: 'linkedin' } }, { links: [{ url: 'https://example.test/post' }] },
+    ]) {
+      const api = fakeOrdi();
+      const { client, proposed } = await confirming(api.client);
+      await client.callTool({ name: 'upsert_task', arguments: args });
+      const patches = api.patches.length;
+      const res = body(await client.callTool({ name: 'upsert_task', arguments: { ...args, ...extra } }));
+      expect(res.proposed, JSON.stringify(extra)).toBe(true);
+      expect(proposed, JSON.stringify(extra)).toEqual([{ tool: 'upsert_task', arguments: { ...args, ...extra }, target: api.tasks[0]!.id }]);
+      expect(api.patches.length, JSON.stringify(extra)).toBe(patches);
+    }
   });
 
-  it('forced over a person\'s edit, it is a proposal of the same call and writes nothing', async () => {
+  it('forced over a person\'s edit, it is a proposal of the same call and writes nothing; not forced, refused', async () => {
     const api = fakeOrdi();
     const { client, proposed } = await confirming(api.client);
     await client.callTool({ name: 'upsert_task', arguments: args });
     api.tasks[0]!.title = 'Edited by hand';
     api.tasks[0]!.version += 1;
     const patchesBefore = api.patches.length;
-    // Not forced: refused as before, nothing proposed.
     expect((await client.callTool({ name: 'upsert_task', arguments: args })).isError).toBe(true);
     expect(proposed).toEqual([]);
     const res = body(await client.callTool({ name: 'upsert_task', arguments: { ...args, force: true } }));
@@ -558,20 +563,42 @@ describe('upsert_task under the confirm policy irreversible', () => {
     expect(api.patches.length).toBe(patchesBefore);
   });
 
-  it('on a task it never fingerprinted (a person set the key), it is a proposal, forced or not', async () => {
+  it('forced on its own untouched content, it still waits', async () => {
+    const api = fakeOrdi();
+    const { client, proposed } = await confirming(api.client);
+    await client.callTool({ name: 'upsert_task', arguments: args });
+    expect(body(await client.callTool({ name: 'upsert_task', arguments: { ...args, force: true } })).proposed).toBe(true);
+    expect(proposed).toHaveLength(1);
+  });
+
+  it('on a task it never fingerprinted (a person set the key), it is a proposal', async () => {
     const api = fakeOrdi({ tasks: [{
       id: 't9', number: 9, projectId: PROJECT.id, title: 'Written by a person', statusId: 'st-idea', priority: 'none',
       labelIds: [], customFields: { external_key: args.key }, version: 3,
     }] });
     const { client, proposed } = await confirming(api.client);
-    const res = body(await client.callTool({ name: 'upsert_task', arguments: args }));
-    expect(res.proposed).toBe(true);
-    expect(proposed.map((p) => p.tool)).toEqual(['upsert_task']);
+    expect(body(await client.callTool({ name: 'upsert_task', arguments: args })).proposed).toBe(true);
+    expect(proposed.map((p) => [p.tool, p.target])).toEqual([['upsert_task', 't9']]);
     expect(api.tasks[0]!.title).toBe('Written by a person');
     expect(api.patches).toEqual([]);
     // ifExists: skip still only reads.
     expect(body(await client.callTool({ name: 'upsert_task', arguments: { ...args, ifExists: 'skip' } })).action).toBe('skipped');
     expect(proposed).toHaveLength(1);
+  });
+
+  it('approved, it runs only on the task it was pinned to, in the same lookup', async () => {
+    const api = fakeOrdi({ tasks: [{
+      id: 't9', number: 9, projectId: PROJECT.id, title: 'Written by a person', statusId: 'st-idea', priority: 'none',
+      labelIds: [], customFields: { external_key: args.key }, version: 3,
+    }] });
+    const elsewhere = await serve(api.client, { pinnedUpsertTarget: 't8' });
+    const refused = await elsewhere.callTool({ name: 'upsert_task', arguments: args });
+    expect(refused.isError).toBe(true);
+    expect(errorText(refused)).toMatch(/key now names a different task/);
+    expect(api.patches).toEqual([]);
+    const pinned = await serve(api.client, { pinnedUpsertTarget: 't9' });
+    expect(body(await pinned.callTool({ name: 'upsert_task', arguments: args })).action).toBe('updated');
+    expect(api.tasks[0]!.title).toBe('Agents in production');
   });
 
   it('without the policy the same calls write, as before', async () => {
@@ -582,6 +609,23 @@ describe('upsert_task under the confirm policy irreversible', () => {
     const client = await connect(api.client);
     expect(body(await client.callTool({ name: 'upsert_task', arguments: args })).action).toBe('updated');
     expect(api.tasks[0]!.title).toBe('Agents in production');
+  });
+});
+
+describe('create_task with a key', () => {
+  it('refuses a second task under a key that exists, however the key is set', async () => {
+    const api = fakeOrdi({ tasks: [{
+      id: 't9', number: 9, projectId: PROJECT.id, title: 'Existing', statusId: 'st-idea', priority: 'none',
+      labelIds: [], customFields: { external_key: 'k-1' }, version: 1,
+    }] });
+    const client = await connect(api.client);
+    for (const extra of [{ externalKey: 'k-1' }, { customFields: { external_key: 'k-1' } }]) {
+      const res = await client.callTool({ name: 'create_task', arguments: { projectId: 'CONTENT', title: 'Duplicate', ...extra } });
+      expect(res.isError, JSON.stringify(extra)).toBe(true);
+      expect(errorText(res)).toMatch(/already exists: CONTENT-9|already exists/);
+    }
+    expect(api.tasks).toHaveLength(1);
+    expect(body(await client.callTool({ name: 'create_task', arguments: { projectId: 'CONTENT', title: 'New', customFields: { external_key: 'k-2' } } })).action).toBe('created');
   });
 });
 

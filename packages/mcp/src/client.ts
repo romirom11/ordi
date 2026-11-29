@@ -79,13 +79,29 @@ export function apiUrl(baseUrl: string, path: string): string {
 export class OrdiClient {
   constructor(private cfg: OrdiClientConfig) {}
 
+  /**
+   * fetch, with a refused redirect said plainly: the token is never sent on
+   * to where a redirect points, and the cure is the URL, not a retry.
+   */
+  private async send(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetch(url, init);
+    } catch (e) {
+      const cause = (e as { cause?: unknown }).cause;
+      if (e instanceof TypeError && /redirect/i.test(`${e.message} ${cause instanceof Error ? cause.message : String(cause ?? '')}`)) {
+        throw new Error(`ORDI_URL redirects (${this.cfg.baseUrl}); use the final URL.`);
+      }
+      throw e;
+    }
+  }
+
   /** The origin an agent's embedded file links resolve against. */
   get publicUrl(): string {
     return (this.cfg.publicUrl ?? this.cfg.baseUrl).replace(/\/+$/, '');
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const res = await fetch(apiUrl(this.cfg.baseUrl, path), {
+    const res = await this.send(apiUrl(this.cfg.baseUrl, path), {
       method,
       // A redirect would take the token somewhere this path does not name.
       redirect: 'error',
@@ -117,7 +133,7 @@ export class OrdiClient {
 
   /** Multipart upload for /attachments – FormData with a File/Blob, no JSON Content-Type. */
   async postForm<T>(path: string, form: FormData): Promise<T> {
-    const res = await fetch(apiUrl(this.cfg.baseUrl, path), {
+    const res = await this.send(apiUrl(this.cfg.baseUrl, path), {
       method: 'POST',
       redirect: 'error',
       headers: {

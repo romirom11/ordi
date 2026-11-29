@@ -214,8 +214,12 @@ export function mcpApprovalTools(): McpToolName[] {
 }
 
 /**
- * Write tools some of whose calls wait as well under that policy: upsert_task
- * when it would overwrite a task with force or one it never fingerprinted –
- * the rewrite update_task proposes (packages/mcp/src/tasks.ts).
+ * Write tools some of whose calls wait as well under that policy:
+ * upsert_task, whenever it would update a task that exists – the rewrite
+ * update_task proposes – unless it is the agent re-running its own untouched
+ * content: the stored fingerprint still matches (no person changed title,
+ * text, date or status since), no force, and no field set outside the
+ * fingerprint (assignees, labels, priority, milestone, links, custom fields
+ * but the key). Creating and skipping never wait (packages/mcp/src/tasks.ts).
  */
 export const MCP_SOMETIMES_APPROVAL_TOOLS = ['upsert_task'] as const satisfies readonly McpToolName[];

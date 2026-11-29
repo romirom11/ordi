@@ -23,7 +23,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import { buildServer, upsertTarget, type ConfirmPolicy, type ProposedCall, type StoredProposal } from '@ordi/mcp/server';
+import { buildServer, type ConfirmPolicy, type ProposedCall, type StoredProposal } from '@ordi/mcp/server';
 import { OrdiClient } from '@ordi/mcp/client';
 import { getDb, schema, eq, and, desc, sql, inArray, lte, lt, isNull, or, asc } from '@ordi/db';
 import { ulid } from 'ulid';
@@ -356,8 +356,10 @@ function resultText(res: unknown): string {
   return content.map((b: any) => (b?.type === 'text' ? String(b.text) : `[${b?.type ?? 'content'}]`)).join('\n');
 }
 
-/** How long an approved call may take before its outcome is recorded as unknown: the approver token's life. */
+/** How long an approved call may take before its outcome is recorded as unknown. */
 let approvalTimeoutMs = APPROVAL_TOKEN_MS;
+/** The approver's token outlives the call's timeout by this much, so expiry never decides a call near the limit. */
+const APPROVAL_TOKEN_MARGIN_MS = 60_000;
 
 /** For tests: a shorter wait for a slow approved call. Returns the restore. */
 export function setApprovalTimeoutForTests(ms: number): () => void {
@@ -368,74 +370,79 @@ export function setApprovalTimeoutForTests(ms: number): () => void {
 
 type Outcome = { ok: boolean; text: string; unknown?: true };
 
+/** The outcome a tools/call answer carries: its result, or the protocol error. */
+function outcomeOf(answer: { result?: unknown; error?: { message?: string } }): Outcome {
+  if (answer.error) return { ok: false, text: answer.error.message ?? 'The call failed' };
+  const result = answer.result as { isError?: boolean } | undefined;
+  return { ok: result?.isError !== true, text: resultText(result ?? {}) };
+}
+
 /**
- * Runs one call of the catalog as the approver: a token of theirs for five
- * minutes, the same buildServer an MCP client gets (no confirm policy: the
- * person is the confirmation), over an in-memory transport.
+ * Runs one call of the catalog as the approver: a token of theirs, the same
+ * buildServer an MCP client gets (no confirm policy: the person is the
+ * confirmation), over an in-memory transport. A proposed upsert_task is
+ * pinned to the task its key found, so the tool itself refuses once the key
+ * names another one – in the same lookup it writes by.
  *
- * A call that does not answer within the token's life has an unknown
- * outcome: it may still be running. Its token is revoked only once the
- * handler has finished (or the server closed under it), never while it is
- * half-way through a call of several requests; it expires on its own anyway.
+ * A call that does not answer within the timeout has an unknown outcome: it
+ * may still be running. Its token is revoked only once the handler has
+ * answered – and that late answer is handed to `late`, to replace the
+ * unknown with what happened – or once the token has expired anyway.
  */
-async function runAsApprover(actor: Actor, proposal: Pick<ProposalRow, 'id' | 'tool' | 'arguments' | 'targetId'>): Promise<Outcome> {
+async function runAsApprover(
+  actor: Actor,
+  proposal: Pick<ProposalRow, 'id' | 'tool' | 'arguments' | 'targetId'>,
+  late: (outcome: Outcome) => Promise<void>,
+): Promise<Outcome> {
   const { db } = getDb();
   const args = proposal.arguments as Record<string, unknown>;
   const [me] = await db.select({ roleId: users.roleId }).from(users).where(eq(users.id, actor.userId));
   if (!me) throw err.notFound('User not found');
+  const timeout = approvalTimeoutMs;
   const raw = `ordi_${generateToken(24)}`;
   const tokenId = ulid();
+  const expiresAt = new Date(Date.now() + timeout + APPROVAL_TOKEN_MARGIN_MS);
   await db.insert(apiTokens).values({
     id: tokenId, userId: actor.userId, name: `approved proposal ${proposal.id}`, hash: sha256(raw), prefix: raw.slice(0, 12),
     scopes: [...(await loadRolePermissions(me.roleId))], readOnly: actor.readOnly,
-    purpose: 'approval', confirmPolicy: 'none', expiresAt: new Date(Date.now() + APPROVAL_TOKEN_MS),
+    purpose: 'approval', confirmPolicy: 'none', expiresAt,
   });
   const revoke = () => db.update(apiTokens).set({ revokedAt: new Date() }).where(eq(apiTokens.id, tokenId)).then(() => {}, () => {});
   const api = new OrdiClient({ baseUrl: `http://localhost:${env.port}`, token: raw, publicUrl: env.appUrl });
-
-  // A proposed upsert_task was found to change one task; approval runs it
-  // only while its key still names that task.
-  if (proposal.tool === 'upsert_task') {
-    try {
-      const now = await upsertTarget(api, args as { project: string; key: string; keyField?: string });
-      if (now !== proposal.targetId) {
-        await revoke();
-        return { ok: false, text: 'Not run: the key now names a different task (or none) than when this was proposed. Nothing was changed; the agent can propose it again.' };
-      }
-    } catch (e) {
-      await revoke();
-      return { ok: false, text: e instanceof Error ? e.message : String(e) };
-    }
-  }
-
-  const server = buildServer(api);
+  const server = buildServer(api, proposal.tool === 'upsert_task' ? { pinnedUpsertTarget: proposal.targetId } : {});
   const client = new Client({ name: 'ordi-approval', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   // The handler is done when the server answers the tools/call request. On
   // a timeout the client would cancel it, and a cancelled request is never
   // answered – the handler runs on regardless – so that one cancellation is
-  // not passed on: the answer then still marks the end.
+  // not passed on: the answer then still arrives, and is kept.
   let callId: string | number | undefined;
-  let handlerDone!: () => void;
-  const finished = new Promise<void>((resolve) => { handlerDone = resolve; });
+  let answered!: (answer: { result?: unknown; error?: { message?: string } }) => void;
+  const finished = new Promise<{ result?: unknown; error?: { message?: string } }>((resolve) => { answered = resolve; });
   const sendRequest = clientTransport.send.bind(clientTransport);
   clientTransport.send = (message, options) => {
     if ('method' in message && message.method === 'tools/call' && 'id' in message) callId = message.id;
     if ('method' in message && message.method === 'notifications/cancelled' && (message.params as { requestId?: unknown } | undefined)?.requestId === callId) return Promise.resolve();
     return sendRequest(message, options);
   };
-  // The late answer is for a request the client gave up on: not an error.
-  client.onerror = () => {};
   const sendAnswer = serverTransport.send.bind(serverTransport);
   serverTransport.send = (message, options) => {
-    if ('id' in message && message.id === callId && ('result' in message || 'error' in message)) handlerDone();
+    if ('id' in message && message.id === callId && ('result' in message || 'error' in message)) {
+      answered(message as { result?: unknown; error?: { message?: string } });
+    }
     return sendAnswer(message, options);
+  };
+  // The late answer is for a request the client gave up on: not an error.
+  client.onerror = () => {};
+  const close = async () => {
+    await client.close().catch(() => {});
+    await server.close().catch(() => {});
   };
   let timedOut = false;
   try {
     await server.connect(serverTransport);
     await client.connect(clientTransport);
-    const res = await client.callTool({ name: proposal.tool, arguments: args }, undefined, { timeout: approvalTimeoutMs });
+    const res = await client.callTool({ name: proposal.tool, arguments: args }, undefined, { timeout });
     return { ok: res.isError !== true, text: resultText(res) };
   } catch (e) {
     if (e instanceof McpError && e.code === ErrorCode.RequestTimeout) {
@@ -444,20 +451,45 @@ async function runAsApprover(actor: Actor, proposal: Pick<ProposalRow, 'id' | 't
     }
     return { ok: false, text: e instanceof Error ? e.message : String(e) };
   } finally {
-    const close = async () => {
-      await client.close().catch(() => {});
-      await server.close().catch(() => {});
-    };
     if (timedOut) {
-      // Still running: the token goes when the handler finishes, or once it
-      // has expired anyway, whichever is first.
-      const expired = new Promise<void>((resolve) => setTimeout(resolve, APPROVAL_TOKEN_MS).unref());
-      void Promise.race([finished, expired]).then(revoke).then(close);
+      // Still running: wait for its answer, or for the token to expire.
+      let timer: NodeJS.Timeout | undefined;
+      const expired = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, expiresAt.getTime() - Date.now())); timer.unref(); });
+      void Promise.race([finished, expired]).then(async (answer) => {
+        clearTimeout(timer);
+        if (answer) await late(outcomeOf(answer)).catch(() => {});
+        await revoke();
+        await close();
+      });
     } else {
       await close();
       await revoke();
     }
   }
+}
+
+/**
+ * A timed-out call answered after all: what it did replaces "outcome
+ * unknown", unless the row has moved on since.
+ */
+async function recordLateOutcome(actor: Actor, row: ProposalRow, outcome: Outcome): Promise<void> {
+  const text = outcome.text.length > RESULT_MAX ? `${outcome.text.slice(0, RESULT_MAX)}…` : outcome.text;
+  const { db } = getDb();
+  const changed = await db.transaction(async (tx) => {
+    const done = await tx.update(agentProposals)
+      .set(outcome.ok ? { status: 'approved', result: text, error: null, executedAt: new Date() } : { error: text, executedAt: new Date() })
+      .where(and(eq(agentProposals.id, row.id), eq(agentProposals.status, 'failed'), eq(agentProposals.error, OUTCOME_UNKNOWN)))
+      .returning({ id: agentProposals.id });
+    if (!done.length) return false;
+    await writeActivity(tx, {
+      entityType: 'agent_proposal', entityId: row.id, action: outcome.ok ? 'executed' : 'failed', actorId: actor.userId, actorType: actor.actorType,
+      diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId, late: true },
+    });
+    return true;
+  });
+  if (!changed) return;
+  if (row.runId) await recordRunEvent(row.runId, 'log', { message: `Proposal ${row.id} (${row.tool}) answered late: it ${outcome.ok ? 'ran' : 'failed'}.` }).catch(() => {});
+  broadcastProposal(row, await projectOf(row.taskId));
 }
 
 async function projectOf(taskId: string | null): Promise<string | null> {
@@ -469,7 +501,8 @@ async function projectOf(taskId: string | null): Promise<string | null> {
 export async function approveProposal(actor: Actor, id: string): Promise<ProposalView> {
   const row = await decide(actor, id, 'approved');
   // Whatever stops the call before it runs is its outcome: the row never stays approved for the sweep to guess at.
-  const outcome: Outcome = await runAsApprover(actor, row).catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }));
+  const outcome: Outcome = await runAsApprover(actor, row, (lateOutcome) => recordLateOutcome(actor, row, lateOutcome))
+    .catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }));
   const text = outcome.text.length > RESULT_MAX ? `${outcome.text.slice(0, RESULT_MAX)}…` : outcome.text;
   const { db } = getDb();
   await db.transaction(async (tx) => {

@@ -203,7 +203,10 @@ describe('approving', () => {
       .where(and(eq(schema.apiTokens.userId, ws.users.member!.userId), eq(schema.apiTokens.purpose, 'approval')));
     expect(approvalTokens).toHaveLength(1);
     expect(approvalTokens[0]!.revokedAt).not.toBeNull();
-    expect(approvalTokens[0]!.expiresAt!.getTime() - approvalTokens[0]!.createdAt.getTime()).toBeLessThanOrEqual(5 * 60_000 + 1000);
+    // The call's five minutes, and a minute more so expiry never decides a call near the limit.
+    const life = approvalTokens[0]!.expiresAt!.getTime() - approvalTokens[0]!.createdAt.getTime();
+    expect(life).toBeGreaterThan(5 * 60_000 + 59_000);
+    expect(life).toBeLessThanOrEqual(6 * 60_000 + 1000);
     const listed = await json(reqAs(ws.users.member!.cookie).get('/auth/tokens'));
     expect(listed.data.map((t: any) => t.id)).not.toContain(approvalTokens[0]!.id);
     // Another reader of the task sees the outcome, not the result the approver's rights produced.
@@ -429,7 +432,9 @@ describe('upsert_task over an existing task', () => {
     const owner = reqAs(ws.users.owner!.cookie);
     const other = await json(owner.post('/tasks', { projectId: ws.projectId, title: 'Another task', statusId: ws.todoStatusId }));
     const fields = async (id: string) => ((await db.select({ customFields: schema.tasks.customFields }).from(schema.tasks).where(eq(schema.tasks.id, id)))[0]!.customFields ?? {}) as Record<string, unknown>;
-    await db.update(schema.tasks).set({ customFields: { ...(await fields(ws.taskId)), external_key: 'moving-key' } }).where(eq(schema.tasks.id, ws.taskId));
+    // A key a person set: no fingerprint of an earlier upsert, so updating it waits.
+    const { mcp_content_hash: _hash, ...unhashed } = await fields(ws.taskId);
+    await db.update(schema.tasks).set({ customFields: { ...unhashed, external_key: 'moving-key' } }).where(eq(schema.tasks.id, ws.taskId));
     const before = await taskTitle();
     const { res } = await agentCalls('upsert_task', { project: 'agt', key: 'moving-key', title: 'Meant for AGT-1' });
     const { proposalId } = JSON.parse(textOf(res));
@@ -486,32 +491,72 @@ describe('ids that would reach another record (review 2)', () => {
 });
 
 describe('a slow approved call', () => {
-  it('times out as outcome unknown, and its token goes only once the handler has finished', async () => {
+  /** An API that holds every request until released, in place of this one for the approved call. */
+  async function hangingApi() {
+    const held: ServerResponse[] = [];
+    const server = createServer((_req, response) => { held.push(response); });
+    await new Promise<void>((resolve) => server.listen(0, () => resolve()));
+    const realPort = env.port;
+    env.port = (server.address() as AddressInfo).port;
+    const restore = setApprovalTimeoutForTests(300);
+    return {
+      held,
+      release: (status: number, body: string) => { for (const r of held) if (!r.writableEnded) r.writeHead(status, { 'content-type': 'application/json' }).end(body); },
+      close: async () => {
+        restore();
+        env.port = realPort;
+        for (const r of held) if (!r.writableEnded) r.end();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      },
+    };
+  }
+  const tokenOf = async (proposalId: string) => (await getDb().db.select().from(schema.apiTokens).where(eq(schema.apiTokens.name, `approved proposal ${proposalId}`)))[0]!;
+  const until = async (done: () => Promise<boolean>) => { for (let i = 0; i < 60 && !(await done()); i++) await new Promise((r) => setTimeout(r, 50)); };
+
+  it('times out as outcome unknown; the late failure replaces it, and only then the token goes', async () => {
     const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Slow write' });
     const { proposalId } = JSON.parse(textOf(res));
-    // The API the approved call reaches hangs until released.
-    const held: ServerResponse[] = [];
-    const hanging = createServer((_req, response) => { held.push(response); });
-    await new Promise<void>((resolve) => hanging.listen(0, () => resolve()));
-    const realPort = env.port;
-    env.port = (hanging.address() as AddressInfo).port;
-    const restore = setApprovalTimeoutForTests(300);
+    const api = await hangingApi();
     try {
       const decided = await json(reqAs(ws.users.member!.cookie).post(`/agent-proposals/${proposalId}/approve`));
       expect(decided).toMatchObject({ status: 'failed', error: OUTCOME_UNKNOWN });
       expect((await proposalRow(proposalId)).executedAt).not.toBeNull();
-      const token = async () => (await getDb().db.select().from(schema.apiTokens).where(eq(schema.apiTokens.name, `approved proposal ${proposalId}`)))[0]!;
-      expect((await token()).revokedAt).toBeNull();
-      // The handler finishes: then its token is revoked.
-      for (const response of held) response.writeHead(503, { 'content-type': 'application/json' }).end('{}');
-      for (let i = 0; i < 50 && !(await token()).revokedAt; i++) await new Promise((r) => setTimeout(r, 50));
-      expect((await token()).revokedAt).not.toBeNull();
+      const token = await tokenOf(proposalId);
+      expect(token.revokedAt).toBeNull();
+      // The token outlives the call's timeout by a minute.
+      expect(token.expiresAt!.getTime() - token.createdAt.getTime()).toBeGreaterThan(300 + 59_000);
+      // The handler answers late, with a failure: it replaces the unknown, then the token goes.
+      api.release(503, '{}');
+      await until(async () => !!(await tokenOf(proposalId)).revokedAt);
+      expect((await tokenOf(proposalId)).revokedAt).not.toBeNull();
+      const row = await proposalRow(proposalId);
+      expect(row.status).toBe('failed');
+      expect(row.error).not.toBe(OUTCOME_UNKNOWN);
+      expect(row.error).toMatch(/503|http_error/);
+      expect((await activity(proposalId)).at(-1)).toMatchObject({ action: 'failed', actorId: ws.users.member!.userId, diff: { late: true } });
       expect(await taskTitle()).not.toBe('Slow write');
     } finally {
-      restore();
-      env.port = realPort;
-      for (const response of held) if (!response.writableEnded) response.end();
-      await new Promise<void>((resolve) => hanging.close(() => resolve()));
+      await api.close();
+    }
+  });
+
+  it('a late success turns the proposal approved, with its result', async () => {
+    const { res } = await agentCalls('remove_project_resource', { resourceId: 'res-slow' });
+    const { proposalId } = JSON.parse(textOf(res));
+    const api = await hangingApi();
+    try {
+      const decided = await json(reqAs(ws.users.member!.cookie).post(`/agent-proposals/${proposalId}/approve`));
+      expect(decided).toMatchObject({ status: 'failed', error: OUTCOME_UNKNOWN });
+      api.release(200, '{}');
+      await until(async () => (await proposalRow(proposalId)).status === 'approved');
+      const row = await proposalRow(proposalId);
+      expect(row).toMatchObject({ status: 'approved', error: null });
+      expect(row.result).toContain('removed');
+      expect((await activity(proposalId)).at(-1)).toMatchObject({ action: 'executed', diff: { late: true } });
+      await until(async () => !!(await tokenOf(proposalId)).revokedAt);
+      expect((await tokenOf(proposalId)).revokedAt).not.toBeNull();
+    } finally {
+      await api.close();
     }
   });
 });

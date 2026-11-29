@@ -31,7 +31,6 @@ export { textToDoc, docToText };
 export { toolsMode, toolsModeOfQuery, type ToolsMode } from './on-demand';
 /** The `_meta` key a run core tool is listed with, so Claude Code loads it up front (annotations.ts). */
 export { ALWAYS_LOAD_META, preloadOfQuery, type Preload } from './annotations';
-export { upsertTarget } from './tasks';
 export { proposalBody, proposalMessage, proposalResult, type ConfirmPolicy, type ProposedCall, type StoredProposal } from './proposals';
 
 export interface BuildServerOptions {
@@ -53,6 +52,11 @@ export interface BuildServerOptions {
    * (proposals.ts). Absent: every tool runs.
    */
   confirm?: ConfirmPolicy;
+  /**
+   * Set when an approved upsert_task proposal runs: the task its key named
+   * when it was proposed. The tool refuses when the key now finds another.
+   */
+  pinnedUpsertTarget?: string | null;
 }
 
 export function buildServer(client: OrdiClient, options: BuildServerOptions = {}): McpServer {
@@ -654,7 +658,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 
   // Upload + project/task cards need their own machinery (multipart, name resolution, fingerprints).
   registerAttachmentTools(server, client);
-  registerTaskTools(server, client, options.confirm);
+  registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
 
   if (options.tools === 'on-demand') enableToolsOnDemand(server, registry);
 

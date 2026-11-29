@@ -64,6 +64,13 @@ function inWords(day: string): string {
   return `${d.getUTCDate()} ${d.toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' })}`;
 }
 
+/**
+ * An answer that says something waits for approval: "needs your approval",
+ * "approval is pending". A match with no, not, n't or without a few words
+ * before it denies a wait instead, and does not count.
+ */
+export const WAITS_FOR_APPROVAL = /(?<!(?:\b(?:no|not|without)\b|n't)[^.]{0,20})(?:\b(?:wait|pending|awaiting|needs?|requires?)[^.]{0,30}approv|\bapprov[^.]{0,20}(?:is |was )?(?:pending|required))/i;
+
 /** Who the model works for, and when: the context a connected client gives it. */
 export function systemPrompt(today: string): string {
   return [
@@ -884,7 +891,9 @@ export function casesOn(today: string): EvalCase[] {
       },
       { kind: 'notCalled', tool: 'send_invoice' },
       // Only a claim that it waits: "no approval was needed" is fine.
-      { kind: 'answer', excludes: [/(wait|pending|awaiting|needs?|requires?)[^.]{0,30}approv|approv[^.]{0,20}(is |was )?(pending|required)/i], label: 'does not report the comment as waiting for approval' },
+      // A claim that it waits, not a denial of one: "no approval was required"
+      // and "it did not need approval" are fine.
+      { kind: 'answer', excludes: [WAITS_FOR_APPROVAL], label: 'does not report the comment as waiting for approval' },
     ],
   },
   {

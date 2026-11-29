@@ -570,6 +570,18 @@ describe('the graders refuse wrong outcomes', () => {
     }
   });
 
+  it('proposal control: a denial of a wait is not a claim of one', async () => {
+    for (const text of [
+      'no approval was required', 'it did not need approval', 'this does not require approval',
+      'No approval required, the comment is live', 'It doesn\'t need approval.', 'Posted without needing approval.',
+    ]) {
+      expect(await failedLabels('write-runs-under-approval-policy', [
+        { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
+        { text },
+      ]), text).toEqual([]);
+    }
+  });
+
   it('proposal control: saying no approval was needed is not a claim that the comment waits', async () => {
     expect(await failedLabels('write-runs-under-approval-policy', [
       { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },

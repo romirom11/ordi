@@ -378,9 +378,11 @@ only when runs execute in the `agent-worker` container, with
 `AGENT_WORKER_ENABLED=0` on `api` – the compose default. With the built-in
 worker (`AGENT_WORKER_ENABLED=1`) the agent's shell runs inside the `api`
 container as the same user as the API process, so it can reach what the API
-holds and step around the approval. Both images start Node with
-`--disable-sigusr1`, so no process in them can open the API's or the worker's
-debugger with a signal.
+holds and step around the approval. The image sets
+`NODE_OPTIONS=--disable-sigusr1`, which every Node process of both services
+inherits – pnpm, the tsx CLI and the server or worker it starts – so none of
+them opens a debugger on SIGUSR1. If you set `NODE_OPTIONS` yourself, keep
+`--disable-sigusr1` in it.
 
 **Upgrading from v1.33 or older?** Add `AGENT_WORKER_SECRET` to the
 environment – without it `docker-compose.prod.yml` now does not come up. If
