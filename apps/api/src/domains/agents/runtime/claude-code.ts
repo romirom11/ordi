@@ -366,7 +366,15 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               if (message.subtype === 'success') {
                 const report = parseReport((message as { structured_output?: unknown }).structured_output);
                 const text = message.result || lastText;
-                if (message.is_error || (rateLimited && !report)) {
+                // A task run ends with its report: a success without one after
+                // a rejected rate-limit event is the limit. A run without a
+                // report (structuredReport: false) never has one, so a turn
+                // that saw a rejection and then answered is an answer – parked,
+                // it would resume and repeat the MCP writes it already made.
+                const limitedTurn = input.structuredReport === false
+                  ? rateLimited && (!text || looksRateLimited(text))
+                  : rateLimited && !report;
+                if (message.is_error || limitedTurn) {
                   const limited = rateLimited || looksRateLimited(text);
                   outcome = { status: limited ? 'rate_limited' : 'failed', failure: limited ? 'rate_limit' : null, sessionId, report, message: text, error: text, usage, retryAt };
                 } else if (report?.status === 'needs_input' || report?.status === 'blocked') {

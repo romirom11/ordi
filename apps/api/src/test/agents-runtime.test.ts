@@ -135,6 +135,18 @@ describe('claude adapter', () => {
     expect(await callHook(task.options!.hooks!.PreToolUse!, 'Bash')).toBe('none');
   });
 
+  it('a run without a report that saw a rejected rate limit and then answered succeeded; a task run so ended is rate-limited', async () => {
+    const rejected = msg({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_900_000_000, rateLimitType: 'five_hour' } } as never);
+    const answered = resultOk({ result: 'Logged 2h on SUB-1.' });
+    const free = await createClaudeCodeAdapter(scripted([rejected, answered])).run(input({ builtInTools: false, structuredReport: false }));
+    expect(free).toMatchObject({ status: 'succeeded', message: 'Logged 2h on SUB-1.', report: null });
+    // With no text, or with the limit's own words, it is still the limit.
+    const silent = await createClaudeCodeAdapter(scripted([rejected, resultOk({ result: '' })])).run(input({ builtInTools: false, structuredReport: false }));
+    expect(silent.status).toBe('rate_limited');
+    const task = await createClaudeCodeAdapter(scripted([rejected, answered])).run(input());
+    expect(task).toMatchObject({ status: 'rate_limited', failure: 'rate_limit' });
+  });
+
   it('a subagent the run starts gets the run rules through a SubagentStart hook', async () => {
     const seen: { options?: Options; prompt?: string } = {};
     const adapter = createClaudeCodeAdapter(scripted([resultOk()], seen));
