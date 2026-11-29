@@ -264,6 +264,24 @@ describe('a turn', () => {
     expect(detail.messages[1].text).toContain('Moved the four overdue tasks');
   });
 
+  it('spends only a Claude credential: a Codex one in the chain is passed over', async () => {
+    await clearQueue();
+    const { db } = getDb();
+    // Codex as the workspace primary, Claude as the fallback.
+    await db.update(schema.agentCredentials).set({ slot: 'fallback' }).where(eq(schema.agentCredentials.provider, 'anthropic'));
+    const codex = await addCredential(users, { provider: 'openai', label: 'Codex', secret: 'sk-openai-assistant-test-key', slot: 'primary' });
+    try {
+      const seen = playing(async () => 'Hello.');
+      await json(as('member').post('/assistant/conversations', { text: 'Hi' }));
+      await runNextTurn();
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.credential).toMatchObject({ provider: 'anthropic', kind: 'api_key', secret: 'sk-ant-assistant-primary-key' });
+    } finally {
+      await db.delete(schema.agentCredentials).where(eq(schema.agentCredentials.id, codex.id));
+      await db.update(schema.agentCredentials).set({ slot: 'primary' }).where(eq(schema.agentCredentials.provider, 'anthropic'));
+    }
+  });
+
   it('AE2: carries the page the person is on, so "here" is the record they opened', async () => {
     await clearQueue();
     const seen = playing(async (input, mcp) => {
