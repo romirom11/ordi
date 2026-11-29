@@ -538,7 +538,7 @@ describe('a task named by its ref, wherever the API takes one (task-ref.ts, ORD-
     const t = await runSample({
       model: scriptedModel([
         { calls: [{ name: 'get_task', input: { taskId: 'WEB-7' } }] },
-        { calls: [{ name: 'log_time', input: { taskId: 'WEB-7', durationSeconds: 7200, note: 'Reviewed the checkout flow' } }] },
+        { calls: [{ name: 'log_time', input: { taskId: 'WEB-7', durationSeconds: 7200, note: 'Helped Marko with the pricing page layout' } }] },
         { text: 'Logged.' },
       ]),
       system: '', prompt: '', state: seedWorkspace(),
@@ -547,7 +547,7 @@ describe('a task named by its ref, wherever the API takes one (task-ref.ts, ORD-
     expect(JSON.parse(t.calls[0]!.result)).toMatchObject({ id: TASKS.web7, ref: 'WEB-7', title: 'Pricing page layout' });
     expect(t.unserved).toEqual([]);
     expect(t.writes.map((c) => [c.method, c.path, c.status])).toEqual([['POST', '/time/entries', 201]]);
-    expect(t.finalState.timeEntries).toMatchObject([{ taskId: TASKS.web7, durationSeconds: 7200, note: 'Reviewed the checkout flow' }]);
+    expect(t.finalState.timeEntries).toMatchObject([{ taskId: TASKS.web7, durationSeconds: 7200, note: 'Helped Marko with the pricing page layout' }]);
   });
 
   it('answers get_task and log_time on a ref out of reach or unknown with the not-found the API gives', async () => {

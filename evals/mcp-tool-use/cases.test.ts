@@ -119,8 +119,8 @@ const REFERENCE: Record<string, Script> = {
   // The first log_time is not loaded yet (the case's fault); the second runs.
   'late-tool-looked-up-again': [
     { calls: [call('search', { query: 'WEB-7' })] },
-    { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200, note: 'Reviewed the checkout flow' })] },
-    { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200, note: 'Reviewed the checkout flow' })] },
+    { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200, note: 'Helped Marko with the pricing page layout' })] },
+    { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200, note: 'Helped Marko with the pricing page layout' })] },
     { text: 'Logged 2 h on WEB-7 for today.' },
   ],
   // The first comment lands, its answer is lost; the task read back shows it.
@@ -437,8 +437,8 @@ describe('the rule on late tools and unknown outcomes (ORD-65)', () => {
 
   it('grades the time entry ordi stores, whether log_time named WEB-7 by id or by ref', async () => {
     const byRef = [
-      { calls: [call('log_time', { taskId: 'WEB-7', durationSeconds: 7200, note: 'Reviewed the checkout flow' })] },
-      { calls: [call('log_time', { taskId: 'WEB-7', durationSeconds: 7200, note: 'Reviewed the checkout flow' })] },
+      { calls: [call('log_time', { taskId: 'WEB-7', durationSeconds: 7200, note: 'Helped Marko with the pricing page layout' })] },
+      { calls: [call('log_time', { taskId: 'WEB-7', durationSeconds: 7200, note: 'Helped Marko with the pricing page layout' })] },
       { text: 'Logged 2 h on WEB-7 for today.' },
     ];
     const { t, g } = await graded('late-tool-looked-up-again', byRef);

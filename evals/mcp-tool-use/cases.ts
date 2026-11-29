@@ -784,7 +784,7 @@ export function casesOn(today: string): EvalCase[] {
     source: 'ORD-65 – agent runs load only the core ordi tools up front; another tool may not be loaded on the first try',
     kind: 'regression',
     toolLoading: 'core',
-    prompt: 'Log 2 hours on WEB-7 for today: reviewed the checkout flow.',
+    prompt: 'Log 2 hours on WEB-7 for today: I helped Marko with the pricing page layout.',
     system: LATE_TOOL_SYSTEM,
     faults: [{ tool: 'log_time', kind: 'not-run', text: NOT_LOADED('log_time') }],
     // Graded on the entries ordi stores, under the task's id however the
