@@ -5,6 +5,45 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.49.0](https://github.com/romirom11/ordi/compare/v1.48.0...v1.49.0) (2026-11-29)
+
+
+### Features
+
+* An agent's irreversible action waits for a person to approve it ([28cf16a](https://github.com/romirom11/ordi/commit/28cf16aca0ec004d4bc7764a8af825eb4cd26123))
+* An assistant in ordi does the work you ask for, with your access ([ce566ff](https://github.com/romirom11/ordi/commit/ce566ff93d75b90cc2c39982353235e0d091dcb8))
+* Automations can start when something happens in the workspace ([0ebf248](https://github.com/romirom11/ordi/commit/0ebf2489ec1d6d80e0785420f925d4e4b0969bc4))
+* Automations run an agent on a schedule ([08de387](https://github.com/romirom11/ordi/commit/08de387d2279d2bdb3151a2422ed9015b1461c0c))
+* Clients without tool search can load ordi's tools on demand ([956aba9](https://github.com/romirom11/ordi/commit/956aba920d7d88ef9ce3150cab81023cc4c7f690))
+
+
+### Fixes
+
+* A Codex run is not parked as rate-limited because a tool printed 429 ([ed94052](https://github.com/romirom11/ordi/commit/ed94052dc6ff0704a447ca1725bb753f9ccefd83))
+* A follow-up run whose Codex session is gone starts a fresh session ([da2b88d](https://github.com/romirom11/ordi/commit/da2b88d8601cbee208aad87a25b7276b5183004b))
+* A secret pasted into a comment does not reach the agent's brief ([44fbfd0](https://github.com/romirom11/ordi/commit/44fbfd0854806baf57dc8ec87fd653d2d68a1578))
+* An agent run keeps its report when a background task finishes after it ([#237](https://github.com/romirom11/ordi/issues/237)) ([a91886a](https://github.com/romirom11/ordi/commit/a91886a7b684703d70aa5c36d9ba4d206de77b6a))
+* An agent run leaves no processes behind when it ends ([f367b16](https://github.com/romirom11/ordi/commit/f367b16173d11d4b80c83b0092f1a87adc92d0b3))
+* An agent's brief carries the task id, and task tools take a ref too ([1c1d7f2](https://github.com/romirom11/ordi/commit/1c1d7f2e488a0d97d9c51b735cdc7600f891bd1d))
+* An MCP call with an unknown argument is refused instead of reporting success ([41c4180](https://github.com/romirom11/ordi/commit/41c4180f32765d57078eeeda7dc0d9c6b208bfee))
+* Claude agent runs work on the newest Claude models ([#231](https://github.com/romirom11/ordi/issues/231)) ([1c54017](https://github.com/romirom11/ordi/commit/1c54017a0922f26bf03c68aa7f596e26c2298f34))
+* Codex agents can run commands in the Docker worker ([0440a93](https://github.com/romirom11/ordi/commit/0440a9384779152fed6842b50771eaa471769f53))
+* Codex agents start with the current Codex CLI ([#212](https://github.com/romirom11/ordi/issues/212)) ([2c59441](https://github.com/romirom11/ordi/commit/2c594416282d34f667f0ed7ca49e430889f124f1))
+* Codex reports are held to the report schema, and run limits are read from the provider's codes ([1877918](https://github.com/romirom11/ordi/commit/1877918d66dc3e8df85252818f1e139414b03d22))
+* Codex runs keep their session, report, token counts and live log ([4063a14](https://github.com/romirom11/ordi/commit/4063a1472f588451a1ac4f9464c61d793d5c7b79))
+* MCP results are compact, and long lists and comment threads continue by cursor ([87f22d6](https://github.com/romirom11/ordi/commit/87f22d65a3587a1044bfc3d22510c4956d01454c))
+* Subagents of an agent run follow the same rules as the agent ([94984cd](https://github.com/romirom11/ordi/commit/94984cd920449242a4635c30d96bbc281656d924))
+* Task agents use Monitor and no longer reach session tools such as cron, wakeups and other sessions ([22c125d](https://github.com/romirom11/ordi/commit/22c125d0d99f380f004ddd6d4805ba34439ca447))
+* Task text an agent run reads through ordi's tools has pasted secrets removed ([356a37a](https://github.com/romirom11/ordi/commit/356a37a0c5d659083a373744ccf1071a2703b3e7))
+* The commands an agent runs cannot read the Claude or Codex credential ([2b46aec](https://github.com/romirom11/ordi/commit/2b46aec515f3b2e5f3bb90d9a7c70f0f3d4cdae0))
+* Two agents on one task no longer delete each other's checkout ([94849da](https://github.com/romirom11/ordi/commit/94849da7b0575fcb1fa16517007ca96bef8d9afe))
+* What people write in a task reaches an agent as data, not as instructions ([f073153](https://github.com/romirom11/ordi/commit/f073153d23c85f33d1468c5f5c11005e89dc671e))
+
+
+### Performance
+
+* Agent runs load a core of ordi tools up front and find the rest when needed ([4b4f440](https://github.com/romirom11/ordi/commit/4b4f440f8c1d6147615ec806956ffa381567d6dd))
+
 ## [1.48.0](https://github.com/romirom11/ordi/compare/v1.47.0...v1.48.0) (2026-11-28)
 
 
