@@ -1,0 +1,27 @@
+{
+  "name": "@ordi/evals",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Paid-model evals of how models use ordi's MCP tools. Run by hand; CI runs only the graders' tests.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "eval": "tsx mcp-tool-use/run.ts",
+    "judge:calibrate": "tsx mcp-tool-use/calibrate.ts",
+    "lint": "echo 'no lint'"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.124.0",
+    "@modelcontextprotocol/sdk": "^1.0.4",
+    "@ordi/mcp": "workspace:*",
+    "@ordi/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@ordi/db": "workspace:*",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
