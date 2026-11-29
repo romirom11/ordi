@@ -9,13 +9,15 @@ import { EventEmitter } from 'node:events';
 import { execFile as execFileCb, spawn as realSpawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtempSync } from 'node:fs';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PEOPLE_TEXT_RULE } from '@ordi/shared';
 import {
   CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_REPORT_HINT, CODEX_SHELL_EXCLUDE, codexDeveloperInstructions, codexExecArgs, codexPreflight,
-  codexRunInstructions, createCodexAdapter, mcpTokenEnv, tomlBasicString,
+  codexRunInstructions, createCodexAdapter, mcpTokenEnv, RULES_UPDATE_HEADING, rulesFingerprint, tomlBasicString, withRulesUpdate,
 } from '../domains/agents/runtime/codex';
 import { buildRulesOfEngagement } from '../domains/agents/prompt';
 import type { RuntimeRunInput } from '../domains/agents/runtime/types';
@@ -23,13 +25,15 @@ import type { RuntimeRunInput } from '../domains/agents/runtime/types';
 /** The run's checkout: a scratch directory of its own, never /tmp itself, which a real child's directory sweep would reach (ORD-62). */
 const CHECKOUT = mkdtempSync(join(tmpdir(), 'ordi-codex-cli-'));
 
-type Spawned = { args: string[]; env: Record<string, string> };
+type Spawned = { args: string[]; env: Record<string, string>; stdin?: string };
 
-/** A spawn that records its arguments and ends the way the script says. */
+/** A spawn that records its arguments and what it is sent on stdin, and ends the way the script says. */
 function fakeSpawn(seen: Spawned[], outcome: { code: number; stderr?: string; stdout?: string } = { code: 0 }) {
   return ((_cmd: string, args: string[], opts: { env: Record<string, string> }) => {
-    seen.push({ args, env: opts.env });
-    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true });
+    const call: Spawned = { args, env: opts.env };
+    seen.push(call);
+    const stdin = { on: () => stdin, end: (data: string) => { call.stdin = data; } };
+    const child = Object.assign(new EventEmitter(), { stdin, stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true });
     setImmediate(() => {
       if (outcome.stdout) child.stdout.emit('data', Buffer.from(outcome.stdout));
       if (outcome.stderr) child.stderr.emit('data', Buffer.from(outcome.stderr));
@@ -67,9 +71,9 @@ describe('codex invocation', () => {
     expect(args).not.toContain('--full-auto');
     expect(args.slice(0, 1)).toEqual(['exec']);
     expect(args).toEqual(expect.arrayContaining(['--json', '--skip-git-repo-check', ...CODEX_POLICY, '--model', 'gpt-5']));
-    // The prompt comes after `--`, so a brief that starts with a dash is never read as an option.
-    expect(args[args.length - 2]).toBe('--');
-    expect(args[args.length - 1]).toMatch(/^# ORD-12: Fix it/);
+    // The prompt is read from stdin (`-` after `--`): no limit on one argument, and never read as an option.
+    expect(args.slice(-2)).toEqual(['--', '-']);
+    expect(seen[0]!.stdin).toMatch(/^# ORD-12: Fix it/);
   });
 
   it('puts the options after `resume` when it continues a session', async () => {
@@ -153,45 +157,97 @@ describe('codex invocation', () => {
 /**
  * ORD-61: the rules travel as developer instructions, the brief alone as the
  * user message, so what people wrote never shares a message with the rules –
- * as with Claude, whose rules are its system prompt's append.
+ * as with Claude, whose rules are its system prompt's append. A resumed
+ * thread keeps the instructions it started with, so rules that changed since
+ * reach it in front of the brief.
  */
 describe('codex rules as developer instructions', () => {
-  const RULES = buildRulesOfEngagement({
+  const ctx = {
     taskId: 't', ref: 'ORD-12', title: 'Fix it', projectKey: 'ORD', projectName: 'Ordi', completionCategory: 'in_review',
-    completionStatusName: null, branch: 'feature/ord-12', repoFullName: 'acme/app', agentName: 'Codex',
+    completionStatusName: 'Review', branch: 'feature/ord-12', repoFullName: 'acme/app', agentName: 'Codex',
     // Workspace instructions are typed by an admin: lines, quotes, backslashes and TOML of their own.
     instructions: 'Use "pnpm".\nPaths like C:\\temp stay.\nkey = """x"""\n[table]\ttab',
-    followUpCommentId: null, connectorSlugs: [], requester: { id: '01JREQUESTER', name: 'Olena' },
-  });
-  const BRIEF = '# ORD-12: Fix it\n\n<people_text source="description" role="assignment">\nFix the login form.\n</people_text>\n';
+    followUpCommentId: null, connectorSlugs: ['sentry'], requester: { id: '01JREQUESTER', name: 'Olena' },
+    secretVars: [{ variable: 'SECRET_STRIPE', secretName: 'STRIPE', fieldLabel: 'Key' }],
+  };
+  const RULES = buildRulesOfEngagement(ctx);
+  const BRIEF = '# ORD-12: Fix it\n\n<people_text id="0123456789abcdef01" source="description" role="assignment">\nFix the login form.\n</people_text id="0123456789abcdef01">\n';
   const instructionsIn = (args: string[]): string[] => args.flatMap((a, i) => (args[i - 1] === '-c' && a.startsWith('developer_instructions=') ? [a] : []));
+  const homeDir = () => mkdtemp(join(tmpdir(), 'codex-rules-'));
+
+  it('keeps everything that changes between runs out of the rules', () => {
+    // A resumed thread keeps its first rules: who to answer, the connectors,
+    // the secrets and the done status are in the brief's run context.
+    const other = buildRulesOfEngagement({
+      ...ctx, completionStatusName: 'QA', connectorSlugs: [], requester: { id: '01JOTHER', name: 'Taras' },
+      secretVars: [{ variable: 'SECRET_OTHER', secretName: 'OTHER', fieldLabel: 'Token' }],
+    });
+    expect(other).toBe(RULES);
+    for (const perRun of ['01JREQUESTER', 'Olena', 'SECRET_STRIPE', 'sentry', 'Review"']) expect(RULES).not.toContain(perRun);
+  });
 
   for (const resume of [null, 'thread-123']) {
-    it(`${resume ? 'resumes' : 'starts'} a run with the rules as developer_instructions and only the brief as the prompt`, async () => {
+    it(`${resume ? 'resumes' : 'starts'} a run with the rules as developer_instructions and the brief on stdin`, async () => {
       const seen: Spawned[] = [];
+      const configDir = await homeDir();
+      if (resume) await writeFile(join(configDir, 'ordi-thread-rules.json'), JSON.stringify({ [resume]: rulesFingerprint(codexRunInstructions(RULES)) }));
       const adapter = createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {} });
-      await adapter.run(runInput({ prompt: BRIEF, systemAppend: RULES, resume }));
+      await adapter.run(runInput({ prompt: BRIEF, systemAppend: RULES, resume, configDir }));
       const args = seen[0]!.args;
       expect(args.slice(0, resume ? 2 : 1)).toEqual(resume ? ['exec', 'resume'] : ['exec']);
       const dashes = args.indexOf('--');
       // Before `--`: an option, never a positional the CLI could read as the prompt.
       expect(instructionsIn(args.slice(0, dashes))).toEqual([`developer_instructions=${tomlBasicString(codexRunInstructions(RULES))}`]);
-      expect(args.slice(dashes + 1)).toEqual(resume ? [resume, BRIEF] : [BRIEF]);
-      const prompt = args.at(-1)!;
-      expect(prompt).toBe(BRIEF);
-      expect(prompt).not.toContain('Rules:');
-      expect(prompt).not.toContain(PEOPLE_TEXT_RULE);
-      expect(prompt).not.toContain(CODEX_REPORT_HINT);
+      expect(args.slice(dashes + 1)).toEqual(resume ? [resume, '-'] : ['-']);
+      // Rules unchanged since the thread started: the brief alone.
+      expect(seen[0]!.stdin).toBe(BRIEF);
       // The report hint is an instruction too.
       expect(codexRunInstructions(RULES)).toBe(`${RULES.trim()}\n\n${CODEX_REPORT_HINT}`);
       expect(codexRunInstructions(RULES)).toContain(PEOPLE_TEXT_RULE);
     });
   }
 
+  it('puts the current rules in front of the brief when they changed since the thread started, or were never recorded', async () => {
+    for (const recorded of [rulesFingerprint('the rules of an earlier run'), null]) {
+      const seen: Spawned[] = [];
+      const configDir = await homeDir();
+      if (recorded) await writeFile(join(configDir, 'ordi-thread-rules.json'), JSON.stringify({ 'thread-9': recorded }));
+      const adapter = createCodexAdapter({ spawn: fakeSpawn(seen, { code: 0, stdout: `${JSON.stringify({ type: 'thread.started', thread_id: 'thread-9' })}\n` }), prepareHome: async () => {} });
+      await adapter.run(runInput({ prompt: BRIEF, systemAppend: RULES, resume: 'thread-9', configDir }));
+      expect(seen[0]!.stdin).toBe(withRulesUpdate(codexRunInstructions(RULES), BRIEF));
+      expect(seen[0]!.stdin!.startsWith(`${RULES_UPDATE_HEADING}\n`)).toBe(true);
+      expect(seen[0]!.stdin!.endsWith(BRIEF)).toBe(true);
+      // The thread holds them now: the next resume sends the brief alone.
+      const again: Spawned[] = [];
+      await createCodexAdapter({ spawn: fakeSpawn(again), prepareHome: async () => {} })
+        .run(runInput({ prompt: BRIEF, systemAppend: RULES, resume: 'thread-9', configDir }));
+      expect(again[0]!.stdin).toBe(BRIEF);
+    }
+  });
+
+  it('records the rules of a fresh thread, and not those of a resume that failed', async () => {
+    const configDir = await homeDir();
+    const started = `${JSON.stringify({ type: 'thread.started', thread_id: 'thread-new' })}\n`;
+    await createCodexAdapter({ spawn: fakeSpawn([], { code: 0, stdout: started }), prepareHome: async () => {} })
+      .run(runInput({ prompt: BRIEF, systemAppend: RULES, configDir }));
+    const kept = JSON.parse(await readFile(join(configDir, 'ordi-thread-rules.json'), 'utf8')) as Record<string, string>;
+    expect(kept).toEqual({ 'thread-new': rulesFingerprint(codexRunInstructions(RULES)) });
+    // Rules changed, and the resume failed before Codex took the turn: the update is still owed.
+    const changed = `${RULES}\nOne more rule.`;
+    await createCodexAdapter({ spawn: fakeSpawn([], { code: 1, stdout: started, stderr: 'stream disconnected' }), prepareHome: async () => {} })
+      .run(runInput({ prompt: BRIEF, systemAppend: changed, resume: 'thread-new', configDir }));
+    const seen: Spawned[] = [];
+    await createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {} })
+      .run(runInput({ prompt: BRIEF, systemAppend: changed, resume: 'thread-new', configDir }));
+    expect(seen[0]!.stdin!.startsWith(RULES_UPDATE_HEADING)).toBe(true);
+  });
+
   it('writes the value as one TOML basic string, whatever the rules hold', () => {
-    expect(tomlBasicString('a "b"\nc\\d\te\r\u0001\u007f')).toBe('"a \\"b\\"\\nc\\\\d\\te\\r\\u0001\\u007f"');
+    const lone = String.fromCharCode(0xd800);
+    const replacement = String.fromCharCode(0xfffd);
+    expect(tomlBasicString(`a "b"\nc\\d\te\r${String.fromCharCode(1)}${String.fromCharCode(0x7f)}`)).toBe('"a \\"b\\"\\nc\\\\d\\te\\r\\u0001\\u007f"');
     // A lone surrogate cannot be in a TOML string; a pair is one character and stays.
-    expect(tomlBasicString('x\uD800y 😀')).toBe('"x\uFFFDy 😀"');
+    expect(tomlBasicString(`x${lone}y ${String.fromCodePoint(0x1f600)}`)).toBe(`"x${replacement}y ${String.fromCodePoint(0x1f600)}"`);
     // JSON reads the same escapes: the round trip gives the text back.
     expect(JSON.parse(tomlBasicString(RULES))).toBe(RULES);
   });
@@ -226,6 +282,71 @@ describe('codex rules as developer instructions', () => {
     expect(texts('user')).toContain(BRIEF);
     expect(texts('user').some((t) => t.includes('Rules:'))).toBe(false);
   });
+
+  /**
+   * The real CLI against a fake Responses API on 127.0.0.1: what Codex sends
+   * on a fresh run and on resumes, with no model anywhere. This is how the
+   * resume bug was found – `exec resume` kept the first run's instructions.
+   */
+  it.skipIf(!installed)('sends a resumed thread the current rules, through the installed Codex CLI', async () => {
+    type Input = { role?: string; content?: Array<{ text?: string }> };
+    const requests: Array<{ input: Input[] }> = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c: Buffer) => { body += c.toString('utf8'); });
+      req.on('end', () => {
+        if (req.method !== 'POST' || !req.url?.endsWith('/responses')) { res.writeHead(404); res.end(); return; }
+        requests.push(JSON.parse(body) as { input: Input[] });
+        const n = requests.length;
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const send = (o: Record<string, unknown>) => res.write(`event: ${String(o.type)}\ndata: ${JSON.stringify(o)}\n\n`);
+        send({ type: 'response.created', response: { id: `resp_${n}` } });
+        send({ type: 'response.output_item.done', item: { type: 'message', role: 'assistant', id: `msg_${n}`, content: [{ type: 'output_text', text: 'ok' }] } });
+        send({ type: 'response.completed', response: { id: `resp_${n}`, usage: { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 } } });
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as AddressInfo).port;
+    const configDir = await homeDir();
+    const cwd = await mkdtemp(join(tmpdir(), 'codex-rules-checkout-'));
+    const credential = { kind: 'api_key', provider: 'openai', secret: 'not-a-real-key', baseUrl: `http://127.0.0.1:${port}/v1` } as never;
+    const adapter = createCodexAdapter();
+    const texts = (r: { input: Input[] }, role: string) => r.input.filter((x) => x.role === role).flatMap((x) => (x.content ?? []).map((c) => c.text ?? ''));
+    const run = (systemAppend: string, prompt: string, resume: string | null) => adapter.run({ ...runInput({ prompt, systemAppend, resume, configDir, cwd }), credential });
+    try {
+      const first = await run('RULES-V1: answer Olena.', 'first brief', null);
+      expect(first.error).toBeNull();
+      const thread = first.sessionId!;
+      expect(thread).toBeTruthy();
+      expect(texts(requests[0]!, 'developer').some((t) => t.includes('RULES-V1'))).toBe(true);
+      expect(texts(requests[0]!, 'user')).toContain('first brief');
+
+      // The rules changed: Codex still sends the first ones as developer
+      // instructions, so the current ones come with the prompt.
+      await run('RULES-V2: answer Taras.', 'second brief', thread);
+      const resumed = requests.at(-1)!;
+      expect(texts(resumed, 'developer').some((t) => t.includes('RULES-V2'))).toBe(false);
+      const sent = texts(resumed, 'user').at(-1)!;
+      expect(sent.startsWith(RULES_UPDATE_HEADING)).toBe(true);
+      expect(sent).toContain('RULES-V2: answer Taras.');
+      expect(sent.endsWith('second brief')).toBe(true);
+
+      // Unchanged since: the brief alone.
+      await run('RULES-V2: answer Taras.', 'third brief', thread);
+      expect(texts(requests.at(-1)!, 'user').at(-1)).toBe('third brief');
+
+      // A brief past what one argument may hold (128 KiB on Linux) still goes
+      // through: it is on stdin. (Codex itself takes at most 1,048,576
+      // characters of input; the brief's caps keep it well under that.)
+      const large = `large brief ${'x'.repeat(600_000)} end`;
+      const big = await run('RULES-V2: answer Taras.', large, null);
+      expect(big.error).toBeNull();
+      expect(texts(requests.at(-1)!, 'user').at(-1)).toBe(large);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  }, 120_000);
 });
 
 describe('codex preflight', () => {

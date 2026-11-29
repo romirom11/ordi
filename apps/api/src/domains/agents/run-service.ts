@@ -255,6 +255,9 @@ export async function start(runId: string, input: StartInput): Promise<RunStart 
     completionCategory: profile.completionCategory, completionStatusName: status?.name ?? null,
     branch: input.branch, repoFullName: input.repoFullName, agentName: agent.name, instructions: profile.instructions,
     followUpCommentId: started.run.trigger === 'comment' ? started.run.commentId : null,
+    // Whatever the trigger: a mention on a task with no session yet starts an
+    // `assigned` run that still answers that comment.
+    startedByCommentId: started.run.commentId ?? null,
     requester: await requesterOf(started.run.requestedBy),
     resumedAfterStop: started.run.trigger === 'retry' && Boolean(started.run.sessionId),
     connectorSlugs: connectors.map((c) => c.slug),

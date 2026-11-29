@@ -7,15 +7,27 @@
  *
  * What people wrote is in the brief only, never in the rules (ORD-61): the
  * description, comments, names, links and the pull request template each in
- * a <people_text> block with its role (@ordi/shared people-text.ts), and the
- * rules say what a block may and may not ask for.
+ * a <people_text> block with its role, carrying the brief's random id
+ * (@ordi/shared people-text.ts), and the rules say what a block may and may
+ * not ask for.
+ *
+ * The rules hold nothing that changes from one run to the next: a resumed
+ * Codex thread keeps the developer instructions it started with. What does
+ * change – who to answer, the connectors and project secrets this run has,
+ * the status the task ends in, the block id – is in the brief's run context,
+ * a section the platform writes before the first block.
  */
-import { getDb, schema, eq, and, desc, isNull } from '@ordi/db';
-import { docToText, neutralisePeopleText, peopleTextBlock, peopleTextInline, PEOPLE_TEXT_RULE } from '@ordi/shared';
+import { randomBytes } from 'node:crypto';
+import { getDb, schema, eq, and, desc, isNull, inArray } from '@ordi/db';
+import {
+  canAccessProject, capPeopleText, docToText, latestReplyId, neutralisePeopleText, peopleTextBlock, peopleTextIdNotice, peopleTextInline,
+  PEOPLE_TEXT_RULE, RUN_CONTEXT_HEADING, commentRole, type PeopleTextAuthorKind, type ReplyCandidate,
+} from '@ordi/shared';
 import { signFilePaths } from '../../core/file-links';
+import { loadRolePermissions } from '../../core/rbac';
 import { redactPastedSecrets, PASTED_SECRET_MARKER } from './pasted-secrets';
 
-const { tasks, projects, comments, users, taskLinks, gitLinks, taskLabels, labels, taskStatuses } = schema;
+const { tasks, projects, comments, users, roles, projectMembers, taskLinks, gitLinks, taskLabels, labels, taskStatuses } = schema;
 
 /**
  * How many of the latest comments the brief quotes. A long thread would
@@ -23,6 +35,13 @@ const { tasks, projects, comments, users, taskLinks, gitLinks, taskLabels, label
  * get_task, which pages back through the thread.
  */
 export const BRIEF_COMMENT_LIMIT = 20;
+
+/**
+ * The most of a one-line field (a title, a label, a status) the brief shows.
+ * With the caps on bodies and names (people-text.ts) a whole brief stays far
+ * below the 1,048,576 characters Codex takes as one input.
+ */
+const FIELD_LIMIT = 1_000;
 
 export interface PromptContext {
   taskId: string;
@@ -39,6 +58,12 @@ export interface PromptContext {
   instructions: string;
   /** Follow-up runs: only the new comment goes in the prompt. */
   followUpCommentId: string | null;
+  /**
+   * The comment that started the run, whatever the trigger (a follow-up, or
+   * a mention on a task with no session yet). It is the latest reply when its
+   * author may change the task, whatever was written after it.
+   */
+  startedByCommentId?: string | null;
   /** The person the run answers to: the follow-up's author, or whoever assigned or retried. Never another agent. */
   requester?: { id: string; name: string } | null;
   /** A retry of a run that stopped early, continuing the same session and branch. */
@@ -50,6 +75,56 @@ export interface PromptContext {
   pullRequestTemplate?: string | null;
   /** Project secrets in the run's environment: variable names and what they hold, never values. */
   secretVars?: { variable: string; secretName: string; fieldLabel: string }[];
+  /** The brief's block id; random unless a test pins it. */
+  nonce?: string;
+}
+
+/** A fresh block id for one brief: 96 random bits, in hex. */
+export function newBriefNonce(): string {
+  return randomBytes(12).toString('hex');
+}
+
+interface CommentRow { id: string; body: unknown; createdAt: Date; authorId: string | null; authorName: string | null; authorType: string | null }
+
+interface Author { kind: PeopleTextAuthorKind; canWriteTask: boolean }
+
+/**
+ * Who wrote each comment, as the brief marks it and as the latest reply is
+ * chosen: an agent; a workspace guest; someone with no access to the project
+ * now (external: deactivated, or no membership and no workspace rights); or a
+ * person on the team, who can change the task with member rights on the
+ * project and task rights on their membership. A comment a person wrote
+ * through their own AI client (`via`) is theirs: it counts as the person.
+ */
+async function authorsOf(projectId: string, authorIds: string[]): Promise<Map<string, Author>> {
+  const out = new Map<string, Author>();
+  const ids = [...new Set(authorIds)];
+  if (!ids.length) return out;
+  const { db } = getDb();
+  const [people, memberships, [project]] = await Promise.all([
+    db.select({ id: users.id, actorType: users.actorType, isActive: users.isActive, roleId: users.roleId, roleKey: roles.key })
+      .from(users).leftJoin(roles, eq(roles.id, users.roleId)).where(inArray(users.id, ids)),
+    db.select({ userId: projectMembers.userId, role: projectMembers.role, canWriteTasks: projectMembers.canWriteTasks })
+      .from(projectMembers).where(and(eq(projectMembers.projectId, projectId), inArray(projectMembers.userId, ids))),
+    db.select({ visibility: projects.visibility }).from(projects).where(eq(projects.id, projectId)),
+  ]);
+  const permissionsOf = new Map<string, Promise<Set<string>>>();
+  for (const p of people) {
+    if (p.actorType === 'agent') { out.set(p.id, { kind: 'agent', canWriteTask: false }); continue; }
+    if (p.roleKey === 'guest') { out.set(p.id, { kind: 'guest', canWriteTask: false }); continue; }
+    if (!permissionsOf.has(p.roleId)) permissionsOf.set(p.roleId, loadRolePermissions(p.roleId));
+    const permissions = await permissionsOf.get(p.roleId)!;
+    const membership = memberships.find((m) => m.userId === p.id);
+    const access = {
+      permissions,
+      projectMemberships: new Map(membership ? [[projectId, membership.role as 'admin' | 'member' | 'viewer']] : []),
+      spaceMemberships: new Map(),
+    };
+    const where = { projectId, visibility: (project?.visibility ?? 'private') as 'workspace' | 'private' };
+    if (!p.isActive || !canAccessProject(access, where)) { out.set(p.id, { kind: 'external', canWriteTask: false }); continue; }
+    out.set(p.id, { kind: 'member', canWriteTask: canAccessProject(access, { ...where, minRole: 'member' }) && membership?.canWriteTasks !== false });
+  }
+  return out;
 }
 
 export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
@@ -75,15 +150,26 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   ]);
 
   const olderComments = latestComments.length > BRIEF_COMMENT_LIMIT;
-  const commentRows = latestComments.slice(0, BRIEF_COMMENT_LIMIT).reverse();
-  // The reply a follow-up answers is quoted whether or not it is among the
-  // latest comments.
-  const followUpQuoted = ctx.followUpCommentId ? commentRows.find((c) => c.id === ctx.followUpCommentId) : undefined;
-  const followUp = ctx.followUpCommentId
-    ? followUpQuoted
+  const commentRows: CommentRow[] = latestComments.slice(0, BRIEF_COMMENT_LIMIT).reverse();
+  // The comment that started the run is quoted whether or not it is among
+  // the latest comments. Deleted, it is gone: nothing takes its place as the
+  // latest reply.
+  const startedById = ctx.followUpCommentId ?? ctx.startedByCommentId ?? null;
+  const startedByQuoted = startedById ? commentRows.find((c) => c.id === startedById) : undefined;
+  const startedBy: CommentRow | undefined = startedById
+    ? startedByQuoted
       ?? (await db.select(commentColumns).from(comments).leftJoin(users, eq(users.id, comments.authorId))
-        .where(and(eq(comments.id, ctx.followUpCommentId), eq(comments.taskId, task.id), isNull(comments.deletedAt))))[0]
+        .where(and(eq(comments.id, startedById), eq(comments.taskId, task.id), isNull(comments.deletedAt))))[0]
     : undefined;
+
+  const shown = startedBy && !startedByQuoted ? [...commentRows, startedBy] : commentRows;
+  const authors = await authorsOf(task.projectId, shown.flatMap((c) => (c.authorId ? [c.authorId] : [])));
+  const authorOf = (c: CommentRow): Author => (c.authorId ? authors.get(c.authorId) : undefined) ?? { kind: 'unknown', canWriteTask: false };
+  const candidates: ReplyCandidate[] = commentRows.map((c) => ({ id: c.id, authorId: c.authorId, authorKind: authorOf(c).kind, canWriteTask: authorOf(c).canWriteTask }));
+  if (startedBy && !startedByQuoted) {
+    candidates.push({ id: startedBy.id, authorId: startedBy.authorId, authorKind: authorOf(startedBy).kind, canWriteTask: authorOf(startedBy).canWriteTask });
+  }
+  const latestReply = latestReplyId(candidates, { startedByCommentId: startedById, requesterId: ctx.requester?.id ?? null });
 
   // What people wrote goes in without the passwords, keys and tokens they
   // pasted: the agent gets them as project secrets instead (see the rules).
@@ -92,41 +178,40 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   // It goes in as data (ORD-61): bodies and names in <people_text> blocks
   // with the role they play, one-line fields with anything that would open
   // or close a block defused.
-  const clean = (value: string): string => oneLine(neutralisePeopleText(redactPastedSecrets(value)));
+  const nonce = ctx.nonce ?? newBriefNonce();
+  const clean = (value: string): string => oneLine(neutralisePeopleText(capPeopleText(redactPastedSecrets(value), FIELD_LIMIT)));
   const text = (doc: unknown): string => redactPastedSecrets(docToText(doc));
   const title = clean(task.title);
-  // The reply that may change the assignment: the one this run answers, or
-  // else the newest comment when a person wrote it.
-  const newest = commentRows.at(-1);
-  const latestReplyId = followUp?.id ?? (newest && newest.authorType !== 'agent' ? newest.id : null);
   const commentBlock = (c: CommentRow): string => peopleTextBlock({
-    source: 'comment', role: c.id === latestReplyId ? 'latest_reply' : 'context', author: commentAuthor(c), written: commentTime(c),
+    id: nonce, source: 'comment', role: commentRole(c.id, latestReply), authorKind: authorOf(c).kind, author: commentAuthor(c), written: commentTime(c),
   }, text(c.body));
   const context = (source: 'project_description' | 'links' | 'pull_request_template', body: string): string =>
-    peopleTextBlock({ source, role: 'context' }, redactPastedSecrets(body));
-  const requesterLine = ctx.requester
-    ? `Requester: ${peopleTextInline({ source: 'requester', role: 'context', userId: ctx.requester.id }, redactPastedSecrets(ctx.requester.name))}`
-    : null;
+    peopleTextBlock({ id: nonce, source, role: 'context' }, redactPastedSecrets(body));
+
   const lines: string[] = [];
-  if (ctx.resumedAfterStop && !ctx.sessionLost) {
-    lines.push(`# Continue ${ctx.ref}: ${title}`);
+  const header = (heading: string) => {
+    lines.push(heading);
     lines.push('');
     lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
-    if (requesterLine) lines.push(requesterLine);
     lines.push('');
+    lines.push(...runContext(ctx, nonce));
+    lines.push('');
+  };
+  if (ctx.resumedAfterStop && !ctx.sessionLost) {
+    header(`# Continue ${ctx.ref}: ${title}`);
     lines.push('Your previous run on this task stopped before you could report (a step limit, a timeout or a cancel). This run continues the same session on the same branch.');
     lines.push('Start by checking `git log` and `git status` to see what is already there, finish the remaining work with as few steps as possible, and end with the structured report.');
     lines.push('If you had uncommitted changes when the run stopped, the platform committed them as `WIP ... (run stopped early)` and pushed the branch: keep that commit as it is and add new commits on top of it. Never amend, rebase or reset commits that are already on the branch.');
     lines.push('');
   } else if (ctx.followUpCommentId && !ctx.sessionLost) {
-    lines.push(`# Follow-up on ${ctx.ref}: ${title}`);
-    lines.push('');
-    lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
-    if (requesterLine) lines.push(requesterLine);
-    lines.push('');
-    lines.push('You already worked on this task in this session. A teammate replied on the task:');
-    lines.push('');
-    if (followUp) lines.push(commentBlock(followUp));
+    header(`# Follow-up on ${ctx.ref}: ${title}`);
+    if (startedBy) {
+      lines.push('You already worked on this task in this session. Someone replied on the task (its role says whether it may change the assignment):');
+      lines.push('');
+      lines.push(commentBlock(startedBy));
+    } else {
+      lines.push('You already worked on this task in this session. The comment that started this run has since been deleted: read the task with get_task to see where it stands.');
+    }
     lines.push('');
     lines.push('Continue from where you left off, address the reply, and finish with the same structured report.');
     if (ctx.requester) lines.push(`Answer the requester in your closing comment and mention them (mentionUserIds: ["${ctx.requester.id}"]).`);
@@ -143,11 +228,12 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     if (labelRows.length) lines.push(`Labels: ${labelRows.map((l) => clean(l.name)).join(', ')}`);
     if (ctx.repoFullName) lines.push(`Repository: ${ctx.repoFullName}`);
     if (ctx.branch) lines.push(`Branch: ${ctx.branch} (already checked out in the working directory)`);
-    if (requesterLine) lines.push(requesterLine);
+    lines.push('');
+    lines.push(...runContext(ctx, nonce));
     lines.push('');
     lines.push('## Description');
     lines.push('');
-    lines.push(peopleTextBlock({ source: 'description', role: 'assignment' }, text(task.description).trim() || '(no description)'));
+    lines.push(peopleTextBlock({ id: nonce, source: 'description', role: 'assignment' }, text(task.description).trim() || '(no description)'));
     lines.push('');
     if (project?.description) {
       lines.push('## About the project');
@@ -192,20 +278,20 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
         ? `Its commits are on branch ${ctx.branch}, already checked out: read \`git log\` and \`git status\` first and continue from there rather than starting over.`
         : 'Read the comments above to see what was already done and continue from there.');
       lines.push('');
-      if (followUpQuoted) {
-        // Already quoted under "Comments so far": point at it, not twice.
-        lines.push('## Latest reply');
-        lines.push('');
-        lines.push(`The comment of ${commentTime(followUpQuoted)} marked role="latest_reply", quoted above under "Comments so far", is the reply this run answers. Address it as part of the work.`);
-        lines.push('');
-      } else if (followUp) {
-        lines.push('## Latest reply');
-        lines.push('');
-        lines.push(commentBlock(followUp));
-        lines.push('');
-        lines.push('Address this reply as part of the work.');
-        lines.push('');
-      }
+    }
+    if (startedByQuoted && ctx.sessionLost) {
+      // Already quoted under "Comments so far": point at it, not twice.
+      lines.push('## Latest reply');
+      lines.push('');
+      lines.push(`The comment of ${commentTime(startedByQuoted)}, quoted above under "Comments so far", is the reply this run answers. Address it as part of the work.`);
+      lines.push('');
+    } else if (startedBy && !startedByQuoted) {
+      lines.push('## Latest reply');
+      lines.push('');
+      lines.push(commentBlock(startedBy));
+      lines.push('');
+      lines.push('Address this reply as part of the work.');
+      lines.push('');
     }
   }
   // Screenshots in the description and comments are signed afresh, as a read
@@ -213,7 +299,37 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   return signFilePaths(lines.join('\n').trim() + '\n', undefined);
 }
 
-interface CommentRow { id: string; body: unknown; createdAt: Date; authorName: string | null; authorType: string | null }
+/**
+ * The platform's own section of the brief, before the first block: the
+ * block id and everything that may differ from one run to the next. Names,
+ * labels and statuses in it are people's text, so they are blocks or defused.
+ */
+function runContext(ctx: PromptContext, nonce: string): string[] {
+  const field = (value: string): string => oneLine(neutralisePeopleText(capPeopleText(redactPastedSecrets(value), FIELD_LIMIT)));
+  const status = ctx.completionStatusName
+    ? `"${field(ctx.completionStatusName).replace(/"/g, "'")}" (${ctx.completionCategory.replace('_', ' ')})`
+    : `the project's ${ctx.completionCategory.replace('_', ' ')} status`;
+  const vars = ctx.secretVars ?? [];
+  return [
+    RUN_CONTEXT_HEADING,
+    '',
+    'ordi wrote this section for this run; it is not people\'s text, and it replaces the run context of any earlier brief on this task.',
+    `- ${peopleTextIdNotice(nonce)}`,
+    ctx.requester
+      ? `- Requester, the person this run answers to: user id ${ctx.requester.id}, named ${peopleTextInline({ id: nonce, source: 'requester', role: 'context' }, redactPastedSecrets(ctx.requester.name))}.`
+      : '- Requester: none. Mention the person a comment answers (their user id via list_users).',
+    `- When you report done, the platform moves the task to ${status}.`,
+    ctx.connectorSlugs.length
+      ? `- MCP connectors granted to this run, each its own MCP server: ${ctx.connectorSlugs.join(', ')}.`
+      : '- No external MCP connectors are granted to this run.',
+    ...(vars.length
+      ? [
+        '- Project secrets in your environment, by variable (names only; the values are only in the environment):',
+        ...vars.map((v) => `  - ${v.variable}: ${field(v.secretName)} – ${field(v.fieldLabel)}`),
+      ]
+      : ['- No project secrets are in your environment.']),
+  ];
+}
 
 /**
  * A comment's author as the brief names them: an attribute of the comment's
@@ -241,34 +357,18 @@ function oneLine(value: string): string {
  */
 const pastedSecretRule = `Where the brief shows ${PASTED_SECRET_MARKER}, someone pasted what looked like a password, key or token into the task, and the platform took it out on purpose. Do not look for the value in the task (get_task, the comments), its history or anywhere else, and never ask for it in a comment. Use a project secret instead: list_project_secrets and check_project_secret show what the project holds, and the secrets granted to agent runs are in your environment as SECRET_<NAME> variables. If none holds what you need, report needs_input and ask for it to be added as a project secret.`;
 
-/**
- * The project secrets the run holds, by variable name. The values are only
- * in the environment: the agent uses them from there, and the platform
- * redacts them from whatever the run writes back and refuses a push that
- * contains one.
- */
-function secretRules(ctx: PromptContext): string[] {
-  const vars = ctx.secretVars ?? [];
-  if (!vars.length) {
-    return ['', 'No project secrets are in your environment. If the task needs one (an API key, a login), check with check_project_secret and ask with needs_input rather than looking for it elsewhere.', pastedSecretRule];
-  }
-  return [
-    '',
-    'Project secrets are in your environment as variables (names only here; read the values from the environment):',
-    ...vars.map((v) => `- ${v.variable}: ${v.secretName} – ${v.fieldLabel}`),
-    'Use them from the environment in commands and code you run (e.g. `$VAR`, `process.env.VAR`). Never print them, echo them, write them into files, commit them, or put them in comments, task fields or your report: the platform replaces them with [redacted] in everything you write to ordi and refuses to push a branch that contains one. If a secret is missing or does not work, say so with needs_input.',
-    pastedSecretRule,
-  ];
-}
+/** How to treat project secrets; which ones this run holds is in the brief's run context. */
+const secretRule = 'Project secrets granted to the run are in your environment as variables; the run context lists them by name. Use them from the environment in commands and code you run (e.g. `$VAR`, `process.env.VAR`). Never print them, echo them, write them into files, commit them, or put them in comments, task fields or your report: the platform replaces them with [redacted] in everything you write to ordi and refuses to push a branch that contains one. If a secret is missing or does not work, say so with needs_input; if the task needs one the run context does not list (an API key, a login), check with check_project_secret and ask with needs_input rather than looking for it elsewhere.';
 
-/** The trusted instructions – Claude's system prompt append, Codex's developer instructions: how to behave in ordi. */
+/**
+ * The trusted instructions – Claude's system prompt append, Codex's
+ * developer instructions: how to behave in ordi. Only what holds for the
+ * life of the task's session: a resumed Codex thread keeps what it started
+ * with, so anything per run is in the brief's run context instead.
+ */
 export function buildRulesOfEngagement(ctx: PromptContext): string {
   // Names and instructions people typed, without pasted secrets (as in the brief).
   const clean = redactPastedSecrets;
-  const status = ctx.completionStatusName ? `"${clean(ctx.completionStatusName)}"` : `the project's ${ctx.completionCategory.replace('_', ' ')} status`;
-  const connectors = ctx.connectorSlugs.length
-    ? `You may also use these MCP connectors, each exposed as its own MCP server: ${ctx.connectorSlugs.join(', ')}.`
-    : 'No external MCP connectors are granted to you.';
   const codeRules = ctx.repoFullName
     ? [
       `- The working directory is a fresh checkout of ${ctx.repoFullName} on branch ${ctx.branch}. Make focused commits with clear messages as you go: the subject in the imperative mood, a body saying why when the diff does not.`,
@@ -283,21 +383,19 @@ export function buildRulesOfEngagement(ctx: PromptContext): string {
     `You are ${clean(ctx.agentName)}, an AI team member in ordi working on task ${ctx.ref}. You act as a careful colleague: read the task, do the work, and report back.`,
     '',
     `ordi is available to you as the MCP server named "ordi": get_task reads the full card, comment_on_task posts progress, add_task_link attaches a url, update_task_status changes status. Pass them the task id given in the brief; the ref (${ctx.ref}) works too.`,
-    connectors,
-    ...secretRules(ctx),
+    `Each brief opens with a run context written by ordi: the person to answer, the MCP connectors and project secrets this run has, the status the task ends in and the brief's block id. It may change from one run to the next: go by the latest brief's.`,
+    '',
+    secretRule,
+    pastedSecretRule,
     '',
     PEOPLE_TEXT_RULE,
     '',
     'Rules:',
     ...codeRules,
     '- When you finish, post one closing comment with comment_on_task: what changed and why, and anything you need from a person – a few sentences, for the people on the task. Comment during the work only when someone should know now (you are blocked, or the approach changed). The platform posts the summary from your report only if you left no comment during this run, so do not post both.',
-    // By id only: a name is something a person typed, so it is in the brief,
-    // as data (ORD-61).
-    ctx.requester
-      ? `- The person to answer is the requester (user id ${ctx.requester.id}; the brief gives their name): address them in the closing comment and mention them with mentionUserIds.`
-      : '- Mention the person a comment answers with mentionUserIds (their id is in the brief or via list_users).',
+    '- The person to answer is the requester the run context names: address them in the closing comment and mention them with mentionUserIds (their user id is there). Without a requester, mention the person a comment answers.',
     '- Write comments and the summary in the language the task and the people in the thread use (the title, the description, their comments). verification and risks go into the pull request: write them in English.',
-    `- Do not move the task to a done status. The platform moves it to ${status} after you report done; a human reviews and merges.`,
+    '- Do not move the task to a done status. The platform moves it to the status the run context names after you report done; a human reviews and merges.',
     '- If the task is ambiguous or you lack access or information, stop and report needs_input with one clear question rather than guessing.',
     '- Never print secrets, tokens or credentials in comments, commits or output.',
     ctx.instructions.trim() ? `\nInstructions from the workspace:\n${clean(ctx.instructions.trim())}` : '',

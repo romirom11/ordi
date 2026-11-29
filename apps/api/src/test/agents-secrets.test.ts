@@ -114,8 +114,10 @@ describe('a run gets its secrets in the environment, by name', () => {
     expect(seen!.extraEnv).toEqual({
       SECRET_STRIPE_TEST: KEY, SECRET_ADMIN_PANEL__LOGIN: 'ops@acme.test', SECRET_ADMIN_PANEL__PASSWORD: PASSWORD,
     });
-    expect(seen!.systemAppend).toContain('SECRET_STRIPE_TEST: STRIPE_TEST – Secret key');
-    expect(seen!.systemAppend).toContain('SECRET_ADMIN_PANEL__PASSWORD');
+    // Which secrets this run holds is in the brief's run context: the rules stay the same from run to run.
+    expect(seen!.prompt).toContain('SECRET_STRIPE_TEST: STRIPE_TEST – Secret key');
+    expect(seen!.prompt).toContain('SECRET_ADMIN_PANEL__PASSWORD');
+    expect(seen!.systemAppend).not.toContain('SECRET_STRIPE_TEST');
     for (const value of [KEY, PASSWORD]) {
       expect(seen!.systemAppend).not.toContain(value);
       expect(seen!.prompt).not.toContain(value);
@@ -173,6 +175,7 @@ describe('a run gets its secrets in the environment, by name', () => {
     const byMember = await runTask('Migrate the database', 'member');
     expect(Object.keys(seen!.extraEnv ?? {})).not.toContain('SECRET_PROD_DB');
     expect(seen!.systemAppend).not.toContain('PROD_DB');
+    expect(seen!.prompt).not.toContain('PROD_DB');
     const memberLog = JSON.stringify(await eventsForRun(byMember.runId));
     expect(memberLog).toContain('1 restricted project secret(s) left out');
     expect(memberLog).not.toContain('PROD_DB');

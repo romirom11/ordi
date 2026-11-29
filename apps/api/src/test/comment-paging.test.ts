@@ -218,7 +218,7 @@ describe('the agent brief', () => {
 
   it('still quotes the reply a follow-up answers when it is older than the latest comments', async () => {
     const brief = await buildTaskBrief({ ...ctx(), followUpCommentId: written[0]! });
-    expect(brief).toMatch(/<people_text source="comment" role="latest_reply"[^>]*>\nComment 1\n<\/people_text>/);
+    expect(brief).toMatch(/<people_text id="\w+" source="comment" role="latest_reply"[^>]*>\nComment 1\n<\/people_text id="\w+">/);
   });
 
   it('with a lost session, quotes a reply among the latest comments once and points at it', async () => {
@@ -226,17 +226,17 @@ describe('the agent brief', () => {
     const brief = await buildTaskBrief({ ...ctx(), followUpCommentId: latest, sessionLost: true });
     expect(brief.match(new RegExp(`^Comment ${TOTAL + 1}$`, 'gm'))).toHaveLength(1);
     // Marked where it is quoted, among the comments; the others are context.
-    const marked = [...brief.matchAll(/<people_text source="comment" role="latest_reply"[^>]*>\n(.*)\n/g)].map((m) => m[1]);
+    const marked = [...brief.matchAll(/<people_text id="\w+" source="comment" role="latest_reply"[^>]*>\n(.*)\n/g)].map((m) => m[1]);
     expect(marked).toEqual([`Comment ${TOTAL + 1}`]);
     const reply = brief.slice(brief.indexOf('## Latest reply'));
-    expect(reply).toContain('marked role="latest_reply", quoted above under "Comments so far", is the reply this run answers');
+    expect(reply).toContain(', quoted above under "Comments so far", is the reply this run answers');
     expect(reply).not.toContain('<people_text');
   });
 
   it('with a lost session, quotes a reply older than the latest comments under the latest reply', async () => {
     const brief = await buildTaskBrief({ ...ctx(), followUpCommentId: written[0]!, sessionLost: true });
     expect(brief.match(/^Comment 1$/gm)).toHaveLength(1);
-    expect(brief.slice(brief.indexOf('## Latest reply'))).toMatch(/<people_text source="comment" role="latest_reply"[^>]*>\nComment 1\n<\/people_text>/);
+    expect(brief.slice(brief.indexOf('## Latest reply'))).toMatch(/<people_text id="\w+" source="comment" role="latest_reply"[^>]*>\nComment 1\n<\/people_text id="\w+">/);
     expect(brief.slice(0, brief.indexOf('## Latest reply'))).not.toContain('role="latest_reply"');
   });
 });
