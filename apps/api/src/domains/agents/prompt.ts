@@ -21,7 +21,7 @@ import { randomBytes } from 'node:crypto';
 import { getDb, schema, eq, and, desc, isNull, inArray } from '@ordi/db';
 import {
   canAccessProject, capPeopleText, docToText, latestReplyId, neutralisePeopleText, peopleTextBlock, peopleTextIdNotice, peopleTextInline,
-  PEOPLE_TEXT_RULE, RUN_CONTEXT_HEADING, commentRole, type PeopleTextAuthorKind, type ReplyCandidate,
+  PEOPLE_TEXT_RULE, RUN_CONTEXT_HEADING, NO_REPOSITORY_RULE, RUN_CONTEXT_RULE, CLOSING_COMMENT_RULE, REQUESTER_RULE, COMPLETION_RULE, commentRole, type PeopleTextAuthorKind, type ReplyCandidate,
 } from '@ordi/shared';
 import { signFilePaths } from '../../core/file-links';
 import { loadRolePermissions } from '../../core/rbac';
@@ -381,12 +381,12 @@ export function buildRulesOfEngagement(ctx: PromptContext): string {
       '- Do not run destructive git commands (reset --hard, force pushes, branch deletion) and do not rewrite history (commit --amend, rebase, reset to an earlier commit): commits already on the branch may be pushed, and a rewritten one cannot be pushed again. Use `git restore --staged` to unstage.',
       '- Run the project\'s own checks (tests, lint, typecheck) before you report done.',
     ]
-    : ['- This task has no linked repository. Work through the ordi tools and the working directory only.'];
+    : [NO_REPOSITORY_RULE];
   return [
     `You are ${clean(ctx.agentName)}, an AI team member in ordi working on task ${ctx.ref}. You act as a careful colleague: read the task, do the work, and report back.`,
     '',
     `ordi is available to you as the MCP server named "ordi": get_task reads the full card, comment_on_task posts progress, add_task_link attaches a url, update_task_status changes status. Pass them the task id given in the brief; the ref (${ctx.ref}) works too.`,
-    `Each brief opens with a run context written by ordi: the person to answer, the MCP connectors and project secrets this run has, the status the task ends in and the brief's block id. It may change from one run to the next: go by the latest brief's.`,
+    RUN_CONTEXT_RULE,
     '',
     secretRule,
     pastedSecretRule,
@@ -395,10 +395,10 @@ export function buildRulesOfEngagement(ctx: PromptContext): string {
     '',
     'Rules:',
     ...codeRules,
-    '- When you finish, post one closing comment with comment_on_task: what changed and why, and anything you need from a person – a few sentences, for the people on the task. Comment during the work only when someone should know now (you are blocked, or the approach changed). The platform posts the summary from your report only if you left no comment during this run, so do not post both.',
-    '- The person to answer is the requester the run context names: address them in the closing comment and mention them with mentionUserIds (their user id is there). Without a requester, mention the person a comment answers.',
+    CLOSING_COMMENT_RULE,
+    REQUESTER_RULE,
     '- Write comments and the summary in the language the task and the people in the thread use (the title, the description, their comments). verification and risks go into the pull request: write them in English.',
-    '- Do not move the task to a done status. The platform moves it to the status the run context names after you report done; a human reviews and merges.',
+    COMPLETION_RULE,
     '- If the task is ambiguous or you lack access or information, stop and report needs_input with one clear question rather than guessing.',
     '- Never print secrets, tokens or credentials in comments, commits or output.',
     ctx.instructions.trim() ? `\nInstructions from the workspace:\n${clean(ctx.instructions.trim())}` : '',

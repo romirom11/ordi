@@ -21,6 +21,7 @@ export * from './schemas/secrets';
 export * from './mcp-library';
 export * from './mcp-tools';
 export * from './people-text';
+export * from './agent-rules';
 
 // Pure business calc (single source of truth, unit-tested)
 export * from './calc/money';
