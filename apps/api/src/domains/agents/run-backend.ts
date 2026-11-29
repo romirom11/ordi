@@ -183,4 +183,9 @@ export interface RunBackend {
   finish(runId: string, report: RunReport): Promise<void>;
   /** The run crashed before it could report. */
   fail(runId: string, error: string): Promise<void>;
+  /**
+   * Stores a credential the runtime rotated during this run – a Codex
+   * subscription's refreshed tokens (ORD-70) – in place of the old secret.
+   */
+  saveCredential(runId: string, credentialId: string, secret: string): Promise<void>;
 }

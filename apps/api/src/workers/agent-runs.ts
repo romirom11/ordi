@@ -8,19 +8,20 @@
  * model wrote, so it holds only what the run in front of it needs.
  */
 import { hostname } from 'node:os';
-import { sep } from 'node:path';
+import { join, sep } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { MCP_PRELOAD_PARAM, MCP_PRELOAD_RUN } from '@ordi/shared';
 import { env } from '../env';
 import { logger } from '../lib/logger';
 import { SERVER_VERSION } from '../version';
 import {
-  runSubjectOf, SUPPORTED_RUN_SUBJECTS, type ClaimedRun, type ClaimOptions, type PublishOutcome, type RunBackend,
+  runSubjectOf, SUPPORTED_RUN_SUBJECTS, type ClaimedRun, type ClaimOptions, type PublishOutcome, type RunBackend, type RunBundle,
 } from '../domains/agents/run-backend';
 import { runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type RuntimeMcpServer, type RuntimeOutcome } from '../domains/agents/runtime';
 import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
 import { redactPastedSecrets } from '../domains/agents/pasted-secrets';
 import { holdCheckout } from '../domains/agents/runtime/process-group';
+import { sweepCodexCredentials } from '../domains/agents/runtime/codex';
 
 /** A value replaced with [redacted] in every string of a report (the brief's block id). */
 function withoutValue<T>(value: T, secret: string): T {
@@ -170,6 +171,21 @@ async function waitForTurn(place: Place, runId: string): Promise<boolean> {
   }
 }
 
+/**
+ * A credential of the run's bundle as the runtime takes it. A credential the
+ * runtime rotated (a Codex subscription's refreshed tokens, ORD-70) replaces
+ * the bundle's, for the rest of this run, and the stored one, for the runs after.
+ */
+function runtimeCredentialOf(backend: RunBackend, runId: string, cred: RunBundle['credentials'][number]): RuntimeCredential {
+  return {
+    provider: cred.provider as RuntimeCredential['provider'], kind: cred.kind, secret: cred.secret, baseUrl: cred.baseUrl ?? null,
+    onRotated: async (secret) => {
+      cred.secret = secret;
+      await backend.saveCredential(runId, cred.id, secret);
+    },
+  };
+}
+
 /** Execute one claimed run end to end. Exported for tests, which inject a runtime adapter and a git runner. */
 export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Promise<void> {
   const runId = claimed.id;
@@ -261,7 +277,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         const firstCred = credentials[0]!;
         suggestedSlug = await runtime.suggestBranchSlug({
           title, description: redactPastedSecrets(task.description).slice(0, 1500),
-          credential: { provider: (firstCred as { provider?: string }).provider as RuntimeCredential['provider'], kind: firstCred.kind, secret: firstCred.secret, baseUrl: (firstCred as { baseUrl?: string | null }).baseUrl ?? null }, configDir,
+          credential: runtimeCredentialOf(backend, runId, firstCred), configDir,
         }).catch(() => null);
       }
       ws = await prepareWorkspace({
@@ -321,7 +337,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         usedCredentialId = cred.id;
         await log(`Starting ${bundle.runtime} with credential ${cred.id === credentials[0]!.id ? '(primary)' : '(fallback)'}`);
         last = await runtime.run({
-          prompt, systemAppend: started.systemAppend, cwd: workspace.dir, configDir, credential: { provider: (cred as { provider?: string }).provider as RuntimeCredential['provider'], kind: cred.kind, secret: cred.secret, baseUrl: (cred as { baseUrl?: string | null }).baseUrl ?? null },
+          prompt, systemAppend: started.systemAppend, cwd: workspace.dir, configDir, credential: runtimeCredentialOf(backend, runId, cred),
           extraEnv: secretEnv,
           model: profile.model, mcpServers, maxTurns: profile.maxTurns,
           maxBudgetUsd: cred.kind === 'api_key' && profile.maxBudgetUsd != null ? profile.maxBudgetUsd : null,
@@ -508,6 +524,11 @@ export function startAgentRunsWorker(backend: RunBackend): () => void {
     if (!b.ok) logger.warn({ error: b.error }, 'codex runtime unavailable');
   });
   void mkdir(env.agentWorkDir, { recursive: true }).catch((e) => logger.warn({ err: e, dir: env.agentWorkDir }, 'agent work dir unavailable'));
+  // A worker that went down mid-call (a redeploy) left the Codex credential
+  // in that call's harness home (ORD-70).
+  void sweepCodexCredentials(join(env.agentWorkDir, 'tasks'))
+    .then((n) => { if (n) logger.info({ removed: n }, 'removed Codex credentials left by a stopped worker'); })
+    .catch((e) => logger.warn({ err: e }, 'codex credential sweep failed'));
   const stop = new AbortController();
   void claimLoop(backend, stop.signal);
   const heartbeat = setInterval(() => { if (!stopped) beat().catch((e) => logger.warn({ err: e }, 'agent worker heartbeat failed')); }, HEARTBEAT_MS);

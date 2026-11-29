@@ -387,7 +387,7 @@ describe('the worker', () => {
     const backend: RunBackend = {
       apiBase: () => 'http://127.0.0.1:1/api/v1',
       heartbeat: async () => {}, claim: async () => [], touch: async () => {}, progress: async () => {}, event: async () => {},
-      repository: async () => null, prunableAgentDirs: async (dirs) => dirs.map(() => false),
+      repository: async () => null, prunableAgentDirs: async (dirs) => dirs.map(() => false), saveCredential: async () => {},
       cancelRequested: async (id) => opts.cancelled?.has(id) ?? false,
       prepare: async (id) => {
         calls.push(`prepare ${id}`);

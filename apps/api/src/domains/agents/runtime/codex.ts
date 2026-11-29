@@ -16,7 +16,8 @@
  * removeCodexCredential.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rename, writeFile, rm } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rename, stat, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -80,7 +81,8 @@ export async function prepareCodexHome(
       throw new Error('Subscription secret must be valid JSON (the content of ~/.codex/auth.json)');
     }
     if (!parsed || typeof parsed !== 'object') throw new Error('Subscription secret must be a JSON object');
-    await writeFile(join(configDir, CODEX_AUTH_FILE), JSON.stringify(parsed), { encoding: 'utf8', mode: 0o600 });
+    await writePrivateFile(join(configDir, CODEX_AUTH_FILE), JSON.stringify(parsed));
+    credentialHomes.add(configDir);
     // Force file-based store so codex reads the file we just wrote.
     await writeFile(join(configDir, 'config.toml'), 'cli_auth_credentials_store = "file"\n', 'utf8');
     return;
@@ -114,12 +116,55 @@ export async function prepareCodexHome(
 /** The subscription credential's file in CODEX_HOME. */
 export const CODEX_AUTH_FILE = 'auth.json';
 
+/** The harness homes this process wrote a credential into and has not removed it from yet. */
+const credentialHomes = new Set<string>();
+
+/**
+ * Writes `content` readable by its owner alone: to a new 0600 file beside
+ * `path`, renamed over it, so a file already there never keeps a wider mode.
+ */
+export async function writePrivateFile(path: string, content: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmp, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await rename(tmp, path);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+/** A JSON value with its object keys sorted: what is the same credential however Codex orders it. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * The auth.json Codex left, when it is not the credential it was given: it
+ * refreshed the tokens and wrote the new ones back. Null when it is the same,
+ * or not a credential at all.
+ */
+export function rotatedCodexCredential(given: string, left: string): string | null {
+  let now: unknown;
+  try { now = JSON.parse(left); } catch { return null; }
+  if (!now || typeof now !== 'object' || Array.isArray(now)) return null;
+  let before: unknown = null;
+  try { before = JSON.parse(given); } catch { /* not JSON: anything valid is new */ }
+  return canonicalJson(now) === canonicalJson(before) ? null : JSON.stringify(now);
+}
+
 /**
  * Removes a subscription's auth.json from CODEX_HOME once the call that
  * needed it is over – a run, however it ended, a verify or a branch name –
  * so a later command in that harness home, or anything that reads the volume,
  * finds no credential there (ORD-70). Every call writes it afresh from the
- * stored credential (prepareCodexHome).
+ * stored credential (prepareCodexHome); tokens Codex refreshed during the
+ * call are handed to `credential.onRotated` first, so the stored one is
+ * current.
  *
  * Not sooner: Codex reads it again before it refreshes a token (it reloads
  * the stored auth and refuses the refresh when it is gone, as for a sign-out)
@@ -128,10 +173,65 @@ export const CODEX_AUTH_FILE = 'auth.json';
  * the file: only Codex's sandbox could deny them a path, and in the worker's
  * container that sandbox does not start (bubblewrap gets no user namespace).
  */
-export async function removeCodexCredential(configDir: string): Promise<void> {
-  await rm(join(configDir, CODEX_AUTH_FILE), { force: true }).catch((e) => {
+export async function removeCodexCredential(configDir: string, credential?: RuntimeCredential): Promise<void> {
+  const path = join(configDir, CODEX_AUTH_FILE);
+  // A refresh during the call rotated the tokens: the stored credential
+  // gets the new ones first, or the next call replays a spent refresh token.
+  if (credential?.kind === 'subscription' && credential.onRotated) {
+    const left = await readFile(path, 'utf8').catch(() => null);
+    const rotated = left === null ? null : rotatedCodexCredential(credential.secret, left);
+    if (rotated) {
+      await credential.onRotated(rotated).catch((e) => {
+        logger.warn({ err: e, configDir }, 'codex rotated its subscription tokens and they could not be saved; the next call may need the credential reconnected');
+      });
+    }
+  }
+  await rm(path, { force: true }).then(() => { credentialHomes.delete(configDir); }, (e) => {
     logger.warn({ err: e, configDir }, 'codex credential not removed');
   });
+}
+
+/**
+ * At once, for a worker that is going down: every credential this process
+ * wrote and a call has not removed yet. Runs still going lose theirs; the
+ * process is exiting with them.
+ */
+export function removeCodexCredentialsNow(): void {
+  for (const dir of credentialHomes) {
+    try { rmSync(join(dir, CODEX_AUTH_FILE), { force: true }); } catch { /* the start sweep has it */ }
+  }
+  credentialHomes.clear();
+}
+
+/**
+ * How old an auth.json under the work dir must be before a worker starting
+ * up removes it: past the longest run a profile allows (maxRunMinutes, at
+ * most 24 h) and a margin. A younger one may be a live run's on another
+ * worker that shares the volume.
+ */
+export const CODEX_CREDENTIAL_SWEEP_AGE_MS = (24 * 60 + 60) * 60_000;
+
+/**
+ * Removes the auth.json files a worker that went down mid-call left in the
+ * harness homes under `tasksRoot` (ORD-70): each agent's on a task
+ * (tasks/<id>/agents/<agent>/harness) and the one every agent shared before
+ * ORD-75 (tasks/<id>/harness). Only files older than `olderThanMs`: every
+ * call writes its own afresh. Returns how many went.
+ */
+export async function sweepCodexCredentials(tasksRoot: string, olderThanMs = CODEX_CREDENTIAL_SWEEP_AGE_MS, now = Date.now()): Promise<number> {
+  const names = (dir: string) => readdir(dir).catch(() => [] as string[]);
+  let removed = 0;
+  for (const task of await names(tasksRoot)) {
+    const agents = join(tasksRoot, task, 'agents');
+    const homes = [join(tasksRoot, task, 'harness'), ...(await names(agents)).map((a) => join(agents, a, 'harness'))];
+    for (const home of homes) {
+      const path = join(home, CODEX_AUTH_FILE);
+      const info = await stat(path).catch(() => null);
+      if (!info?.isFile() || info.mtimeMs > now - olderThanMs) continue;
+      await rm(path, { force: true }).then(() => { removed += 1; }, (e) => logger.warn({ err: e, path }, 'codex credential not swept'));
+    }
+  }
+  return removed;
 }
 
 function tomlString(value: string): string {
@@ -566,7 +666,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       } catch (e) {
         return { ok: false, error: (e as Error).message, model: null };
       } finally {
-        await removeCodexCredential(configDir);
+        await removeCodexCredential(configDir, credential);
       }
     },
 
@@ -589,7 +689,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         return null;
       } finally {
         clearTimeout(timer);
-        await removeCodexCredential(input.configDir);
+        await removeCodexCredential(input.configDir, input.credential);
       }
     },
 
@@ -599,7 +699,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       try {
         return await runCodex(input);
       } finally {
-        await removeCodexCredential(input.configDir);
+        await removeCodexCredential(input.configDir, input.credential);
       }
     },
   };

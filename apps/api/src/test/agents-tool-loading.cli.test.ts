@@ -618,8 +618,10 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     const look = (out: string) => [
       `{ env; echo "--- fd"; cat <&${CREDENTIAL_FD}; cat /dev/fd/${CREDENTIAL_FD};`,
       `echo "--- ps"; ps -ww -o args= -p "$CLAUDE_PID"; ps eww -o command= -p "$CLAUDE_PID"; cat /proc/"$CLAUDE_PID"/environ /proc/"$CLAUDE_PID"/cmdline;`,
-      // The values are spelled apart, so the command (which the transcript records) does not hold them.
-      `echo "--- home"; k=${KEY.slice(0, 6)}; b=${BEARER.slice(0, 3)}; grep -r -l -e "$k${KEY.slice(6)}" -e "$b${BEARER.slice(3)}" "$HOME" .; } > ${out} 2>&1; true`,
+      `} > ${out} 2>&1;`,
+      // The files that hold either value, by path: the list must be empty. The values are spelled
+      // apart, so the command (which the transcript records) does not hold them.
+      `k=${KEY.slice(0, 6)}; b=${BEARER.slice(0, 3)}; grep -r -l --exclude='matches-*' -e "$k${KEY.slice(6)}" -e "$b${BEARER.slice(3)}" "$HOME" . > matches-${out} 2>/dev/null; true`,
     ].join(' ');
     const { events, outcome, configDir, cwd, messages } = await run(`credential-${credential.kind}`, servers(), [
       call('toolu_env', 'Bash', { command: look('command-saw.txt'), description: 'Look for the credential' }),
@@ -654,9 +656,11 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     const hookSaw = await readFile(join(cwd, 'hook-saw.txt'), 'utf8');
     expect(hookSaw).not.toContain(KEY);
     expect(hookSaw).not.toContain(BEARER);
+    // No file under the harness home or the checkout held either value while the command and the hook ran.
+    for (const out of ['command-saw.txt', 'hook-saw.txt']) expect((await readFile(join(cwd, `matches-${out}`), 'utf8')).trim(), out).toBe('');
     // The project secrets still reach the commands.
     expect(result('toolu_secret')!.text).toContain('secret=sk_test_project_secret');
-    // After the run, nothing under the harness home holds the key.
-    expect(await filesHolding(configDir, KEY)).toEqual([]);
+    // After the run, no file under the harness home or the checkout holds the key or the bearer.
+    for (const dir of [configDir, cwd]) for (const value of [KEY, BEARER]) expect(await filesHolding(dir, value), `${value} in ${dir}`).toEqual([]);
   }, 90_000);
 });

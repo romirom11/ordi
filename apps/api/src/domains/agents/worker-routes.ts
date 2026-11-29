@@ -45,6 +45,8 @@ const progressInput = z.object({ sessionId: z.string().nullable().optional(), br
 const eventInput = z.object({ type: z.string().min(1), payload: z.record(z.unknown()) });
 const parkInput = z.object({ retryAt: z.string().datetime(), reason: z.string(), sessionId: z.string().nullable(), branch: z.string().nullable() });
 const failInput = z.object({ error: z.string() });
+/** A rotated credential: a Codex auth.json is a few kilobytes. */
+const credentialInput = z.object({ secret: z.string().min(2).max(64 * 1024) });
 /** The report is the runtime's own shape; the fields the platform reads are checked, the rest passes. */
 const reportInput = z.object({
   outcome: z.object({
@@ -129,6 +131,12 @@ export function agentWorkerRoutes() {
 
   app.post('/runs/:id/finish', async (c) => {
     await service.finish(c.req.param('id'), reportInput.parse(await c.req.json()) as unknown as RunReport);
+    return c.json({ ok: true });
+  });
+
+  app.post('/runs/:id/credentials/:credentialId', async (c) => {
+    const { secret } = credentialInput.parse(await c.req.json());
+    await service.localRunBackend.saveCredential(c.req.param('id'), c.req.param('credentialId'), secret);
     return c.json({ ok: true });
   });
 

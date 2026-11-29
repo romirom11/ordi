@@ -290,8 +290,12 @@ request and the task in review.
   minus the provider key and the MCP bearers (`shell_environment_policy.exclude`);
   the bearers are named in `config.toml` by `bearer_token_env_var`, never
   written there, because a command may read the whole filesystem. A
-  subscription's `auth.json` is written for each call and removed from
-  `CODEX_HOME` when it ends, however it ends (ORD-70); during a run it stays,
+  subscription's `auth.json` is written for each call (0600, renamed into
+  place) and removed from `CODEX_HOME` when it ends, however it ends (ORD-70).
+  Tokens Codex refreshed meanwhile are stored first, encrypted, in place of the
+  spent ones, and a worker that starts up removes any left by one that went
+  down mid-call, once they are older than the longest run allowed. During a
+  run it stays,
   because Codex reads it again to refresh a token and writes the new one back,
   and its own commands can read it then: only Codex's sandbox could deny them
   the path, and that sandbox (bubblewrap) gets no user namespace in the

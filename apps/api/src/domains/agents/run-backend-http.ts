@@ -77,5 +77,7 @@ export function createHttpRunBackend(options: HttpRunBackendOptions): RunBackend
     park: (runId, input: ParkInput) => withRetries(() => call<void>(`/runs/${runId}/park`, input)),
     finish: (runId, report: RunReport) => withRetries(() => call<void>(`/runs/${runId}/finish`, report)),
     fail: (runId, error) => withRetries(() => call<void>(`/runs/${runId}/fail`, { error })),
+    // Retried: a lost save leaves the stored credential with a spent refresh token.
+    saveCredential: (runId, credentialId, secret) => withRetries(() => call<void>(`/runs/${runId}/credentials/${encodeURIComponent(credentialId)}`, { secret })),
   };
 }
