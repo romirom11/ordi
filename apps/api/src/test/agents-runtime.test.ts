@@ -181,6 +181,128 @@ describe('claude adapter', () => {
     expect((seen.options!.systemPrompt as { append: string }).append).toBe(rules);
   });
 
+  describe('a turn after the report (a background command, Monitor event or subagent finished)', () => {
+    const report = { status: 'done', summary: 'Fixed the retry', prUrl: null, branch: null, question: null };
+    const budget = msg({
+      type: 'result', subtype: 'error_max_budget_usd', is_error: true, num_turns: 1, duration_ms: 50, duration_api_ms: 40,
+      total_cost_usd: 5.2, usage: { input_tokens: 7, output_tokens: 3 }, modelUsage: {}, permission_denials: [], stop_reason: null, errors: ['Reached maximum budget ($5)'],
+    } as never);
+
+    it('keeps the report, and what the late turn said follows the summary', async () => {
+      const ev = input();
+      const outcome = await createClaudeCodeAdapter(scripted([
+        resultOk({ structured_output: report, result: 'Reported.' }),
+        resultOk({ result: 'The build finished green.', num_turns: 1, total_cost_usd: 0.5, usage: { input_tokens: 20, output_tokens: 5, cache_read_input_tokens: 1 } }),
+      ])).run(ev);
+      expect(outcome).toMatchObject({ status: 'succeeded', error: null, report: { status: 'done', summary: 'Fixed the retry\n\nAfter the report: The build finished green.' } });
+      expect(outcome.message).toBe('Reported.\n\nAfter the report: The build finished green.');
+      // Turns and tokens add up across the results; the cost is the session's total, from the last one.
+      expect(outcome.usage).toMatchObject({ turns: 4, inputTokens: 120, outputTokens: 55, cacheReadInputTokens: 11, costUsd: 0.5, durationMs: 2400 });
+    });
+
+    it('a later turn that makes a report of its own replaces the first', async () => {
+      const asked = await createClaudeCodeAdapter(scripted([
+        resultOk({ structured_output: report }),
+        resultOk({ structured_output: { ...report, status: 'needs_input', question: 'v1 or v2?' } }),
+      ])).run(input());
+      expect(asked).toMatchObject({ status: 'needs_input', report: { question: 'v1 or v2?', summary: 'Fixed the retry' } });
+    });
+
+    it('an error result after the report (the budget) ends the run with the report, and says so', async () => {
+      const ev = input();
+      const outcome = await createClaudeCodeAdapter(scripted([resultOk({ structured_output: report }), budget])).run(ev);
+      expect(outcome).toMatchObject({ status: 'succeeded', error: null, report: { status: 'done' } });
+      expect(outcome.report!.summary).toBe('Fixed the retry\n\nA background step failed after the report: error_max_budget_usd: Reached maximum budget ($5)');
+      expect(outcome.usage).toMatchObject({ turns: 4, costUsd: 5.2 });
+      expect(ev.events).toContainEqual({ type: 'log', message: 'A turn after the report failed: error_max_budget_usd: Reached maximum budget ($5)' });
+      // A needs_input report stays needs_input.
+      const asked = await createClaudeCodeAdapter(scripted([resultOk({ structured_output: { ...report, status: 'needs_input', question: 'v1?' } }), budget])).run(input());
+      expect(asked).toMatchObject({ status: 'needs_input', report: { question: 'v1?' } });
+    });
+
+    it('a rate limit or a raise after the report ends the run with the report, not parked or failed', async () => {
+      const limited = await createClaudeCodeAdapter(scripted([
+        resultOk({ structured_output: report }),
+        msg({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000, rateLimitType: 'five_hour' } } as never),
+        resultOk({ result: "You've hit your 5-hour limit", is_error: true, num_turns: 1 }),
+      ])).run(input());
+      expect(limited).toMatchObject({ status: 'succeeded', error: null, retryAt: null, report: { status: 'done' } });
+      expect(limited.report!.summary).toContain("A background step failed after the report: You've hit your 5-hour limit");
+      const raised = await createClaudeCodeAdapter(() => (async function* () {
+        yield resultOk({ structured_output: report });
+        throw new Error('API Error: 400 prompt is too long');
+      })()).run(input());
+      expect(raised).toMatchObject({ status: 'succeeded', error: null, report: { status: 'done' } });
+      expect(raised.report!.summary).toContain('A background step failed after the report: API Error: 400 prompt is too long');
+      // Without a report the same errors still fail or park the run.
+      expect(await createClaudeCodeAdapter(scripted([resultOk(), budget])).run(input())).toMatchObject({ status: 'failed', failure: 'max_budget' });
+    });
+
+    /** A query that yields these messages and then stays open, as the CLI does while a background command runs, until it is aborted. */
+    const lingering = (messages: SDKMessage[]): QueryFn => ({ options }) => (async function* () {
+      for (const m of messages) yield m;
+      const signal = options!.abortController!.signal;
+      await new Promise<void>((resolve) => { if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true }); });
+      throw new Error('Claude Code process aborted by user');
+    })();
+
+    it('stops a run that is still going a grace period after its report, and ends with the report', async () => {
+      const ev = input({ reportGraceMs: 50 });
+      const started = Date.now();
+      const outcome = await createClaudeCodeAdapter(lingering([resultOk({ structured_output: report })])).run(ev);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(outcome).toMatchObject({ status: 'succeeded', error: null, report: { status: 'done' } });
+      expect(outcome.report!.summary).toBe('Fixed the retry\n\nA background step was still running 0 s after the report and was stopped.');
+      expect(ev.events).toContainEqual({ type: 'log', message: 'Stopped the run 0 s after its report: a background step was still running' });
+      // A needs_input report stays needs_input.
+      const asked = await createClaudeCodeAdapter(lingering([resultOk({ structured_output: { ...report, status: 'needs_input', question: 'v1?' } })])).run(input({ reportGraceMs: 50 }));
+      expect(asked).toMatchObject({ status: 'needs_input', report: { question: 'v1?' } });
+    });
+
+    it('the worker\'s own stop is not the grace: a cancel after the report, or a run with no report, ends as the worker stopped it', async () => {
+      const cancel = new AbortController();
+      const cancelled = createClaudeCodeAdapter(lingering([resultOk({ structured_output: report })])).run(input({ signal: cancel.signal, reportGraceMs: 60_000 }));
+      setTimeout(() => cancel.abort(), 20);
+      expect(await cancelled).toMatchObject({ status: 'failed', report: null, error: expect.stringContaining('aborted') });
+      // No report, no grace: the run stays open until the worker stops it (here at once).
+      const timeout = new AbortController();
+      const noReport = createClaudeCodeAdapter(lingering([])).run(input({ signal: timeout.signal, reportGraceMs: 10 }));
+      setTimeout(() => timeout.abort(), 100);
+      expect(await noReport).toMatchObject({ status: 'failed', report: null });
+    });
+
+    it('a rate limit seen before the report does not turn a later turn\'s plain text into a failure', async () => {
+      const outcome = await createClaudeCodeAdapter(scripted([
+        msg({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000, rateLimitType: 'five_hour' } } as never),
+        resultOk({ structured_output: report }),
+        resultOk({ result: 'Noted the build.', num_turns: 1 }),
+      ])).run(input());
+      expect(outcome).toMatchObject({ status: 'succeeded', error: null, report: { summary: 'Fixed the retry\n\nAfter the report: Noted the build.' } });
+    });
+
+    it('a raise after an error result adds nothing the result did not say; a different raise is added', async () => {
+      const raising = (error: string): QueryFn => () => (async function* () {
+        yield resultOk({ structured_output: report });
+        yield budget;
+        throw new Error(error);
+      })();
+      const same = await createClaudeCodeAdapter(raising('Claude Code returned an error result: Reached maximum budget ($5)')).run(input());
+      expect(same.report!.summary.match(/A background step failed/g)).toHaveLength(1);
+      const other = await createClaudeCodeAdapter(raising('socket hang up')).run(input());
+      expect(other.report!.summary).toContain('A background step failed after the report: error_max_budget_usd: Reached maximum budget ($5)');
+      expect(other.report!.summary).toContain('A background step failed after the report: socket hang up');
+    });
+
+    it('keeps what turns after the report add to the summary bounded', async () => {
+      const outcome = await createClaudeCodeAdapter(scripted([
+        resultOk({ structured_output: report }),
+        ...Array.from({ length: 5 }, (_, i) => resultOk({ result: `${i}`.repeat(1000), num_turns: 1 })),
+      ])).run(input());
+      expect(outcome.report!.summary.length).toBeLessThanOrEqual('Fixed the retry\n\n'.length + 1500);
+      expect(outcome.report!.summary.endsWith('…')).toBe(true);
+    });
+  });
+
   it('a needs_input report ends the run as needs_input with the question', async () => {
     const adapter = createClaudeCodeAdapter(scripted([
       resultOk({ structured_output: { status: 'needs_input', summary: 'Which API?', prUrl: null, branch: null, question: 'v1 or v2?' } }),
