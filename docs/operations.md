@@ -123,21 +123,43 @@ the run finishes, fails or is cancelled. Next to it,
 (`HOME` / `CLAUDE_CONFIG_DIR` of the Claude Code process) with the session
 transcripts; it stays, because a follow-up comment or a Retry resumes that
 session. Both are per agent: two agents on one task never share a checkout
-or a session. The worker deletes a task's directories untouched for 30 days,
-and inside a task still in use, an agent's directories once its last run there
-is 30 days old. Directories from before this layout (`tasks/<taskId>/checkout`
-and `tasks/<taskId>/harness`) are no longer used and go the same way; a
-checkout kept there after a refused push is taken over by the next run that
-continues its branch.
+or a session. The worker prunes an agent's directories on a task once the
+database says that agent's last run there is 30 days old and none is active,
+never while a run of that worker holds them, and never with a checkout that
+holds unpushed work. A task's directory goes only once it is empty.
+
+Directories from before this layout (`tasks/<taskId>/checkout` and
+`tasks/<taskId>/harness`) are no longer used: no run reads, reuses or deletes
+them. When the old checkout holds commits that are not on origin, every run
+on the task says so in its log ("The old shared checkout at … has commits not
+on origin; recover them by hand"). The worker deletes the old harness, and
+the old checkout if it holds no unpushed work, once the task has had no run
+for 30 days.
+
 Size the volume for the *peak*: `AGENT_WORKER_CONCURRENCY` × repository size
 (× replicas, if more than one container claims runs), plus headroom for build
 output the agent produces inside the checkout; transcripts are megabytes per
 task. A container that died mid-run leaves a checkout behind; the agent's next
-run of the task recreates it, and it is safe to delete any `checkout`
-directory whose agent has no `running` run on the task. Deleting a `harness`
-directory is safe too: the next run logs "Session … is not on this worker"
-and starts a fresh session on the task's branch instead of failing. Workers on different hosts must share the
-volume for the same reason.
+run of the task clones afresh next to it. Deleting a `harness` directory is
+safe: the next run logs "Session … is not on this worker" and starts a fresh
+session on the task's branch instead of failing. Workers on different hosts
+must share the volume for the same reason.
+
+**Before deleting a checkout by hand.** A checkout, per agent or the old
+shared one, may hold the only copy of an agent's work: a run whose push was
+refused keeps its commits there. Delete one only when its agent has no
+`running` run on the task and both of these print nothing:
+
+```sh
+cd /data/agent-work/tasks/<taskId>/agents/<agentUserId>/checkout   # or tasks/<taskId>/checkout
+git log --branches --not --remotes --oneline   # commits on no remote
+git status --porcelain && git stash list       # uncommitted or stashed changes
+```
+
+If either prints something, recover it first: push the branch from there
+(`git push origin <branch>`, with a token that can write), or save everything
+the remote lacks to a file with `git bundle create /tmp/recovered.bundle
+--branches --not --remotes` and take it from the volume.
 
 **What gets committed.** When a run ends (done, or stopped early), the worker
 stages tracked edits (`git add -u`) and new files that pass a junk filter –

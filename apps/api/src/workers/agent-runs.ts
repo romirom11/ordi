@@ -8,6 +8,7 @@
  * model wrote, so it holds only what the run in front of it needs.
  */
 import { hostname } from 'node:os';
+import { sep } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { MCP_PRELOAD_PARAM, MCP_PRELOAD_RUN } from '@ordi/shared';
 import { env } from '../env';
@@ -31,8 +32,8 @@ function withoutValue<T>(value: T, secret: string): T {
   return value;
 }
 import {
-  agentBranchHandle, cleanupWorkspace, explainPushError, prepareScratch, prepareWorkspace, pruneTaskDirs, publishWorkspace, readPullRequestTemplate,
-  runDirs, SESSION_RETENTION_DAYS, touchSubjectDir, type RunSubjectRef, type Workspace,
+  agentBranchHandle, cleanupWorkspace, explainPushError, legacyCheckoutWarning, prepareScratch, prepareWorkspace, pruneTaskDirs, publishWorkspace,
+  readPullRequestTemplate, runDirs, SESSION_RETENTION_DAYS, touchSubjectDir, type PruneGuards, type RunSubjectRef, type Workspace,
 } from '../domains/agents/workspace';
 
 const POLL_MS = 3_000;
@@ -114,6 +115,28 @@ function takePlace(key: string, runId: string): Place {
   void tail.then(() => { if (heldDirs.get(key)?.tail === tail) heldDirs.delete(key); });
   return { ready, before: previous?.holder ?? null, release };
 }
+
+/** The holder the pruner's place carries: no run has this id. */
+const PRUNER = 'the pruner';
+
+/**
+ * The pruner's side of the queue: it takes a directory's place only when no
+ * run is in or waiting for it, at once and with no await between the check
+ * and the take, so a run that comes meanwhile waits until the pruner is done.
+ */
+const pruneGuards = (backend: Pick<RunBackend, 'prunableAgentDirs'>, olderThan: Date): PruneGuards => ({
+  agentDirsPrunable: (dirs) => backend.prunableAgentDirs(dirs, olderThan.toISOString()),
+  whileHeld: async (workDir, fn) => {
+    if (heldDirs.has(workDir)) return undefined;
+    const place = takePlace(workDir, PRUNER);
+    try {
+      return await fn();
+    } finally {
+      place.release();
+    }
+  },
+  holdsUnder: (dir) => [...heldDirs.keys()].some((key) => key.startsWith(dir + sep)),
+});
 
 /** How long a run waits for the previous run's hold on its directory before it gives up. */
 const HOLD_WAIT_MS = 2 * 60_000;
@@ -248,6 +271,9 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         branchHandle: bundle.otherAgentsOnTask ? agentBranchHandle(agent) : null,
       });
       await log(ws.repo ? `${ws.reused ? 'Continuing the previous run\'s unpushed checkout of' : 'Checked out'} ${ws.repo.fullName} on ${ws.branch}` : 'No repository linked; working in a scratch directory');
+      // The task's checkout from before ORD-75 is left as it is; work in it is recovered by hand.
+      const legacy = await legacyCheckoutWarning(task.id).catch(() => null);
+      if (legacy) await backend.event(runId, 'error', { message: legacy });
     }
 
     const started = await backend.start(runId, {
@@ -485,9 +511,9 @@ export function startAgentRunsWorker(backend: RunBackend): () => void {
   const stop = new AbortController();
   void claimLoop(backend, stop.signal);
   const heartbeat = setInterval(() => { if (!stopped) beat().catch((e) => logger.warn({ err: e }, 'agent worker heartbeat failed')); }, HEARTBEAT_MS);
-  const prune = setInterval(() => { if (!stopped) pruneSessions().catch(() => {}); }, PRUNE_MS);
+  const prune = setInterval(() => { if (!stopped) pruneSessions(backend).catch(() => {}); }, PRUNE_MS);
   void beat().catch((e) => logger.warn({ err: e }, 'agent worker heartbeat failed'));
-  void pruneSessions().catch(() => {});
+  void pruneSessions(backend).catch(() => {});
   logger.info({ workerId, concurrency: env.agentWorkerConcurrency, api: backend.apiBase() }, 'agent run worker started');
   return () => {
     stopped = true;
@@ -497,9 +523,14 @@ export function startAgentRunsWorker(backend: RunBackend): () => void {
   };
 }
 
-/** Task and agent directories (checkout leftovers and session transcripts) untouched for SESSION_RETENTION_DAYS go. */
-export async function pruneSessions(): Promise<number> {
-  const removed = await pruneTaskDirs(new Date(Date.now() - SESSION_RETENTION_DAYS * 86_400_000));
+/**
+ * Directories (checkout leftovers and session transcripts) whose last run is
+ * SESSION_RETENTION_DAYS old go, on the database's word and never with
+ * unpushed work (pruneTaskDirs).
+ */
+export async function pruneSessions(backend: Pick<RunBackend, 'prunableAgentDirs'>): Promise<number> {
+  const olderThan = new Date(Date.now() - SESSION_RETENTION_DAYS * 86_400_000);
+  const removed = await pruneTaskDirs(olderThan, pruneGuards(backend, olderThan));
   if (removed) logger.info({ removed }, 'agent task dirs pruned');
   return removed;
 }

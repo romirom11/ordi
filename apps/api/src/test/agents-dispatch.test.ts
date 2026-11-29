@@ -15,13 +15,13 @@ import {
   setupWorkspace, createAgent, addProjectMember, addCredential, drainOutbox, runsForTask, eventsForRun, type Workspace,
 } from './agents-helpers';
 import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
-import { setGitRunner, agentBranchHandle, checkoutDir, harnessDir, taskDir, pruneTaskDirs, type GitRunner } from '../domains/agents/workspace';
-import { executeRun, setWorkerTestHooks } from '../workers/agent-runs';
+import { setGitRunner, agentBranchHandle, checkoutDir, harnessDir, legacyCheckoutDir, taskAgentDir, taskDir, type GitRunner } from '../domains/agents/workspace';
+import { executeRun, pruneSessions, setWorkerTestHooks } from '../workers/agent-runs';
 import { PASTED_SECRET_MARKER } from '../domains/agents/pasted-secrets';
 import { completionStatus, agentActor, localRunBackend, toClaimedRun, listWorkers } from '../domains/agents/run-service';
 import { createHttpRunBackend } from '../domains/agents/run-backend-http';
 import { app } from './helpers';
-import { claimRuns, requeueStaleRuns, listRuns, cancelRun } from '../domains/agents/runs';
+import { claimRuns, requeueStaleRuns, listRuns, cancelRun, queueRun } from '../domains/agents/runs';
 import { env } from '../env';
 
 let ws: Workspace;
@@ -491,14 +491,72 @@ describe('the worker end to end', () => {
     await expect(stat(checkoutDir({ taskId: task.id, agentUserId: agentId }))).rejects.toBeTruthy();
     expect(await readFile(`${harnessDir({ taskId: task.id, agentUserId: agentId })}/transcript.jsonl`, 'utf8')).toBe('hello');
 
-    // Retention: a task dir last touched before the cutoff is pruned, a fresh one stays.
+    // Retention: an old task directory is not enough; the agent's last run
+    // on the task, in the database, is what makes its directory go.
     const old = new Date(Date.now() - 40 * 86_400_000);
     await utimes(taskDir(task.id), old, old);
-    const other = await newTask('Keep me');
-    await mkdir(harnessDir({ taskId: other.id, agentUserId: agentId }), { recursive: true });
-    expect(await pruneTaskDirs(new Date(Date.now() - 30 * 86_400_000))).toBe(1);
+    await pruneSessions(localRunBackend);
+    await expect(stat(harnessDir({ taskId: task.id, agentUserId: agentId }))).resolves.toBeTruthy();
+    const { db } = getDb();
+    await db.update(schema.agentRuns).set({ createdAt: old, claimedAt: old, finishedAt: old }).where(eq(schema.agentRuns.taskId, task.id));
+    expect(await pruneSessions(localRunBackend)).toBeGreaterThanOrEqual(1);
+    // The agent's directory went, and the task's with it once it was empty.
     await expect(stat(taskDir(task.id))).rejects.toBeTruthy();
-    await expect(stat(taskDir(other.id))).resolves.toBeTruthy();
+  });
+
+  it('a prune while a second agent starts on a task whose directory is old keeps that agent\'s checkout (ORD-75)', async () => {
+    const task = await newTask('Old task, new agent');
+    await assign(task.id, [agentId]);
+    restoreAdapter = setRuntimeAdapter(adapter(async () => done()));
+    expect((await runToEnd(task.id)).status).toBe('succeeded');
+    // The first agent's last run was 31 days ago, and so was the task directory's last change.
+    const old = new Date(Date.now() - 31 * 86_400_000);
+    const { db } = getDb();
+    await db.update(schema.agentRuns).set({ createdAt: old, claimedAt: old, finishedAt: old }).where(eq(schema.agentRuns.taskId, task.id));
+    await utimes(taskDir(task.id), old, old);
+    const second = await createAgent(ws.users, { name: 'Latecomer' });
+    await addProjectMember(ws.users, ws.projectId, second.id);
+    const theirs = { taskId: task.id, agentUserId: second.id };
+    let pruned = -1;
+    let checkoutDuringRun = false;
+    restoreAdapter();
+    restoreAdapter = setRuntimeAdapter(adapter(async (input) => {
+      await writeFile(`${input.cwd}/work.txt`, 'mine');
+      pruned = await pruneSessions(localRunBackend);
+      checkoutDuringRun = (await readFile(`${input.cwd}/work.txt`, 'utf8').catch(() => null)) === 'mine';
+      return done();
+    }));
+    try {
+      const runId = await queueRun({ agentUserId: second.id, taskId: task.id, projectId: ws.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
+      const [claimed] = await claimRuns('late-worker', 1);
+      expect(claimed?.id).toBe(runId);
+      await executeRun(localRunBackend, toClaimedRun(claimed!));
+      expect(pruned).toBeGreaterThanOrEqual(1);
+      expect(checkoutDuringRun).toBe(true);
+      // The first agent's old directory went; the second's harness home is still there after its run.
+      await expect(stat(taskAgentDir({ taskId: task.id, agentUserId: agentId }))).rejects.toBeTruthy();
+      await expect(stat(harnessDir(theirs))).resolves.toBeTruthy();
+      expect((await db.select().from(schema.agentRuns).where(eq(schema.agentRuns.id, runId!)))[0]!.status).toBe('succeeded');
+    } finally {
+      await db.update(schema.agentProfiles).set({ enabled: false }).where(eq(schema.agentProfiles.userId, second.id));
+    }
+  });
+
+  it('a run leaves the task\'s old shared checkout alone and warns in its log when it holds unpushed commits (ORD-75)', async () => {
+    const task = await newTask('Old checkout');
+    await assign(task.id, [agentId]);
+    // The fake git counts one commit on no remote in any checkout with a .git.
+    await mkdir(`${legacyCheckoutDir(task.id)}/.git`, { recursive: true });
+    await writeFile(`${legacyCheckoutDir(task.id)}/kept.txt`, 'kept');
+    restoreAdapter = setRuntimeAdapter(adapter(async (input) => {
+      expect(input.cwd).toBe(checkoutDir({ taskId: task.id, agentUserId: agentId }));
+      return done();
+    }));
+    const run = await runToEnd(task.id);
+    expect(run.status).toBe('succeeded');
+    expect(await readFile(`${legacyCheckoutDir(task.id)}/kept.txt`, 'utf8')).toBe('kept');
+    const warnings = (await eventsForRun(run.id)).filter((e) => e.type === 'error').map((e) => (e.payload as { message: string }).message);
+    expect(warnings).toEqual([`The old shared checkout at ${legacyCheckoutDir(task.id)} has commits not on origin; recover them by hand, see docs/operations.md`]);
   });
 
   it('a retry whose session is gone starts a fresh one on the same branch instead of failing', async () => {

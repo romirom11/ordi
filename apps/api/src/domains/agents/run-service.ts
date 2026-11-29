@@ -26,7 +26,7 @@ import { forgetRunScope, forgetRunSecrets, recordRunEvent, registerRunScope, reg
 import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
 import { redactPastedSecrets } from './pasted-secrets';
 import {
-  cancelRequested, claimRuns, finishRun, loadRun, newestHumanCommentSince, parkRunForQuota, queueRun,
+  cancelRequested, claimRuns, finishRun, loadRun, newestHumanCommentSince, parkRunForQuota, prunableAgentDirs, queueRun,
   recordRunProgress, requeueStaleRuns, RUN_QUEUED_WAKE, startRun, touchRun, unclaimRuns, type RunRow,
 } from './runs';
 import type {
@@ -621,6 +621,7 @@ export const localRunBackend: RunBackend = {
   progress: (runId, input) => recordRunProgress(runId, input),
   touch: (runId) => touchRun(runId),
   event: (runId, type, payload) => recordRunEvent(runId, type, payload),
+  prunableAgentDirs: (dirs, olderThan) => prunableAgentDirs(dirs, new Date(olderThan)),
   cancelRequested: (runId) => cancelRequested(runId),
   repository,
   park,

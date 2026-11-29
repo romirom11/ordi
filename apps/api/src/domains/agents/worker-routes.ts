@@ -60,6 +60,11 @@ const reportInput = z.object({
   branch: z.string().nullable(),
 });
 
+const prunableInput = z.object({
+  dirs: z.array(z.object({ taskId: z.string().min(1).max(64), agentUserId: z.string().min(1).max(64) })).max(500),
+  olderThan: z.string().datetime(),
+});
+
 export function agentWorkerRoutes() {
   const app = new Hono<AppEnv>();
 
@@ -100,6 +105,11 @@ export function agentWorkerRoutes() {
   app.post('/runs/:id/touch', async (c) => {
     await service.localRunBackend.touch(c.req.param('id'));
     return c.json({ ok: true });
+  });
+
+  app.post('/dirs/prunable', async (c) => {
+    const { dirs, olderThan } = prunableInput.parse(await c.req.json());
+    return c.json({ prunable: await service.localRunBackend.prunableAgentDirs(dirs, olderThan) });
   });
 
   app.post('/runs/:id/events', async (c) => {

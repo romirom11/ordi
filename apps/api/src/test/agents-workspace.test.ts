@@ -15,7 +15,8 @@ import { resetDb, seedRolesAndUsers } from './helpers';
 import { setupWorkspace, type Workspace } from './agents-helpers';
 import {
   prepareWorkspace, publishWorkspace, cleanupWorkspace, setGitRunner, checkoutDir, redactGitError, explainPushError,
-  pullRequestTitle, buildPullRequestBody, readPullRequestTemplate, agentBranchHandle, harnessDir, legacyCheckoutDir, pruneTaskDirs, taskDir,
+  pullRequestTitle, buildPullRequestBody, readPullRequestTemplate, agentBranchHandle, harnessDir, legacyCheckoutDir, legacyCheckoutWarning,
+  pruneTaskDirs, taskAgentDir, taskDir, type PruneGuards,
 } from '../domains/agents/workspace';
 import { MCP_TOOLS, mcpRunCoreTools } from '@ordi/shared';
 import { buildTaskBrief, buildRulesOfEngagement } from '../domains/agents/prompt';
@@ -306,50 +307,113 @@ describe('workspace with real git', () => {
     await cleanupWorkspace(mine);
   }, 30_000);
 
-  it('a checkout kept under the task\'s shared path before ORD-75 is taken over by the run that continues its branch', async () => {
+  it('a run leaves the task\'s old shared checkout as it is and clones its branch afresh; the warning names the unpushed work (ORD-75)', async () => {
     const repo = await resolveRepository(ws.projectId);
     const base = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 8, taskTitle: 'Old layout', repo, agentName: 'Claude', agentEmail: 'claude@test.local' };
-    // An old release's run left its checkout at tasks/<id>/checkout, a commit unpushed.
+    // An old release's run pushed its branch, then left a commit unpushed in tasks/<id>/checkout.
     const old = await prepareWorkspace({ ...base, agentUserId: OTHER });
+    await writeFile(join(old.dir, 'pushed.txt'), 'pushed\n');
+    await publishWorkspace(old, { ref: 'WSG-8', title: 'Old layout', summary: '', existingPrUrl: null, openPullRequest: false });
     await writeFile(join(old.dir, 'kept.txt'), 'kept\n');
     await git(['add', 'kept.txt'], old.dir);
     await git(['commit', '-m', 'WSG-8: kept'], old.dir);
-    await rename(old.dir, legacyCheckoutDir(ws.taskId));
+    const legacy = legacyCheckoutDir(ws.taskId);
+    await rename(old.dir, legacy);
+    expect(await legacyCheckoutWarning(ws.taskId)).toBe(`The old shared checkout at ${legacy} has commits not on origin; recover them by hand, see docs/operations.md`);
 
-    // A run on another branch leaves it alone.
-    const elsewhere = await prepareWorkspace({ ...base, agentUserId: OTHER, existingBranch: 'feature/wsg-8-something-else' });
-    expect(elsewhere.reused).toBeUndefined();
-    await expect(stat(join(legacyCheckoutDir(ws.taskId), 'kept.txt'))).resolves.toBeTruthy();
-    await cleanupWorkspace({ taskId: ws.taskId, agentUserId: OTHER });
-
-    const taken = await prepareWorkspace({ ...base, agentUserId: AGENT, existingBranch: old.branch });
-    expect(taken).toMatchObject({ dir: checkoutDir(mine), branch: old.branch, reused: true });
-    expect(await readFile(join(taken.dir, 'kept.txt'), 'utf8')).toBe('kept\n');
-    await expect(stat(legacyCheckoutDir(ws.taskId))).rejects.toBeTruthy();
+    const again = await prepareWorkspace({ ...base, agentUserId: AGENT, existingBranch: old.branch });
+    expect(again.reused).toBeUndefined();
+    expect(again).toMatchObject({ dir: checkoutDir(mine), branch: old.branch });
+    expect(await readFile(join(again.dir, 'pushed.txt'), 'utf8')).toBe('pushed\n');
+    await expect(stat(join(again.dir, 'kept.txt'))).rejects.toBeTruthy();
     await cleanupWorkspace(mine);
+    // The old checkout is untouched: its commit is still there to recover.
+    expect((await git(['log', '-1', '--format=%s'], legacy)).trim()).toBe('WSG-8: kept');
+
+    // Uncommitted work is named too; a clean checkout gets no warning.
+    await git(['reset', '--hard', `origin/${old.branch}`], legacy);
+    await writeFile(join(legacy, 'draft.txt'), 'draft\n');
+    expect(await legacyCheckoutWarning(ws.taskId)).toContain('has uncommitted changes');
+    await rm(join(legacy, 'draft.txt'));
+    expect(await legacyCheckoutWarning(ws.taskId)).toBeNull();
+    await rm(legacy, { recursive: true, force: true });
   }, 30_000);
 
-  it('pruning takes an agent\'s directories once its last run on the task is old, and the old shared ones, while the task is still in use', async () => {
+  it('pruning goes by the database, keeps unpushed work and held directories, and never deletes a task directory that is not empty (ORD-75)', async () => {
+    const repo = await resolveRepository(ws.projectId);
     const task = 'wsg-prune-task';
-    const stale = { taskId: task, agentUserId: OTHER };
-    const fresh = { taskId: task, agentUserId: AGENT };
-    await mkdir(harnessDir(stale), { recursive: true });
-    await mkdir(harnessDir(fresh), { recursive: true });
+    const base = { taskId: task, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 9, taskTitle: 'Prune', repo, agentName: 'Claude', agentEmail: 'claude@test.local' };
+    const THIRD = '01JWSGTHIRD00000000000000C';
+    const HELD = '01JWSGHELD000000000000000D';
+    const keeper = { taskId: task, agentUserId: OTHER };
+    const recent = { taskId: task, agentUserId: AGENT };
+    const held = { taskId: task, agentUserId: HELD };
+    // The old shared checkout, with a commit on no remote.
+    const legacyWs = await prepareWorkspace({ ...base, agentUserId: THIRD });
+    await writeFile(join(legacyWs.dir, 'legacy.txt'), 'legacy\n');
+    await git(['add', 'legacy.txt'], legacyWs.dir);
+    await git(['commit', '-m', 'WSG-9: legacy'], legacyWs.dir);
+    const legacy = legacyCheckoutDir(task);
+    await rename(legacyWs.dir, legacy);
+    await rm(taskAgentDir({ taskId: task, agentUserId: THIRD }), { recursive: true });
     await mkdir(join(taskDir(task), 'harness'), { recursive: true });
-    await mkdir(legacyCheckoutDir(task), { recursive: true });
+    // An agent whose run is long over, its checkout kept with a commit on no remote (a refused push).
+    const kept = await prepareWorkspace({ ...base, agentUserId: OTHER });
+    await writeFile(join(kept.dir, 'kept.txt'), 'kept\n');
+    await git(['add', 'kept.txt'], kept.dir);
+    await git(['commit', '-m', 'WSG-9: kept'], kept.dir);
+    await mkdir(harnessDir(recent), { recursive: true });
+    await mkdir(harnessDir(held), { recursive: true });
+
     const old = new Date(Date.now() - 40 * 86_400_000);
-    await utimes(join(taskDir(task), 'agents', OTHER), old, old);
-    await utimes(join(taskDir(task), 'harness'), old, old);
-    await utimes(legacyCheckoutDir(task), old, old);
-    expect(await pruneTaskDirs(new Date(Date.now() - 30 * 86_400_000))).toBe(3);
-    await expect(stat(join(taskDir(task), 'agents', OTHER))).rejects.toBeTruthy();
+    const age = async () => { for (const path of [taskDir(task), legacy, join(legacy, '.git')]) await utimes(path, old, old); };
+    const cutoff = new Date(Date.now() - 30 * 86_400_000);
+    let holding = true;
+    let recentIsOld = false;
+    const guards: PruneGuards = {
+      // The database: the recent agent ran lately (until it did not), the others long ago.
+      agentDirsPrunable: async (dirs) => dirs.map((d) => d.taskId === task && (d.agentUserId !== AGENT || recentIsOld)),
+      whileHeld: async (dir, fn) => (holding && dir === checkoutDir(held) ? undefined : fn()),
+      holdsUnder: () => false,
+    };
+
+    await age();
+    // Only the old shared harness goes: the rest holds work, is held, or ran lately.
+    expect(await pruneTaskDirs(cutoff, guards)).toBe(1);
     await expect(stat(join(taskDir(task), 'harness'))).rejects.toBeTruthy();
-    await expect(stat(legacyCheckoutDir(task))).rejects.toBeTruthy();
-    await expect(stat(harnessDir(fresh))).resolves.toBeTruthy();
-    // The whole task goes once its last run is old.
-    await utimes(taskDir(task), old, old);
-    expect(await pruneTaskDirs(new Date(Date.now() - 30 * 86_400_000))).toBe(1);
+    expect((await git(['log', '-1', '--format=%s'], legacy)).trim()).toBe('WSG-9: legacy');
+    expect((await git(['log', '-1', '--format=%s'], kept.dir)).trim()).toBe('WSG-9: kept');
+    await expect(stat(harnessDir(held))).resolves.toBeTruthy();
+    await expect(stat(harnessDir(recent))).resolves.toBeTruthy();
+
+    // The work is recovered and the hold let go: those go, the recent agent stays, and so does the task.
+    await git(['reset', '--hard', 'origin/main'], legacy);
+    await cleanupWorkspace(keeper);
+    holding = false;
+    await age();
+    expect(await pruneTaskDirs(cutoff, guards)).toBe(3);
+    await expect(stat(legacy)).rejects.toBeTruthy();
+    await expect(stat(taskAgentDir(keeper))).rejects.toBeTruthy();
+    await expect(stat(taskAgentDir(held))).rejects.toBeTruthy();
+    await expect(stat(harnessDir(recent))).resolves.toBeTruthy();
+
+    // Once the last agent's directory goes, the empty task directory goes too.
+    recentIsOld = true;
+    expect(await pruneTaskDirs(cutoff, guards)).toBe(1);
     await expect(stat(taskDir(task))).rejects.toBeTruthy();
+  }, 30_000);
+
+  it('pruning deletes no agent directory when the database cannot be asked', async () => {
+    const ref = { taskId: 'wsg-unasked-task', agentUserId: AGENT };
+    await mkdir(harnessDir(ref), { recursive: true });
+    const guards: PruneGuards = {
+      agentDirsPrunable: async () => { throw new Error('404 from an API before ORD-75'); },
+      whileHeld: async (_dir, fn) => fn(),
+      holdsUnder: () => false,
+    };
+    expect(await pruneTaskDirs(new Date(Date.now() + 86_400_000), guards)).toBe(0);
+    await expect(stat(harnessDir(ref))).resolves.toBeTruthy();
+    await rm(taskDir(ref.taskId), { recursive: true });
   });
 
   it('an agent id that is not one plain path segment names no directory', () => {

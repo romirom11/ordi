@@ -13,8 +13,8 @@ import { ulid } from 'ulid';
 import { resetDb, seedRolesAndUsers, app } from './helpers';
 import { setupWorkspace, createAgent, addProjectMember, addCredential, drainOutbox, eventsForRun, type Workspace } from './agents-helpers';
 import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
-import { cleanupWorkspace, pruneTaskDirs, setGitRunner, scratchDir, subjectDir, subjectHarnessDir, taskDir, type GitRunner } from '../domains/agents/workspace';
-import { executeRun, inFlightRunIds, setWorkerTestHooks } from '../workers/agent-runs';
+import { cleanupWorkspace, setGitRunner, scratchDir, subjectDir, subjectHarnessDir, taskDir, type GitRunner } from '../domains/agents/workspace';
+import { executeRun, inFlightRunIds, pruneSessions, setWorkerTestHooks } from '../workers/agent-runs';
 import { agentActor, claim as serviceClaim, localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { createHttpRunBackend } from '../domains/agents/run-backend-http';
 import { SUPPORTED_RUN_SUBJECTS, type ClaimedRun, type RunBackend } from '../domains/agents/run-backend';
@@ -387,7 +387,7 @@ describe('the worker', () => {
     const backend: RunBackend = {
       apiBase: () => 'http://127.0.0.1:1/api/v1',
       heartbeat: async () => {}, claim: async () => [], touch: async () => {}, progress: async () => {}, event: async () => {},
-      repository: async () => null,
+      repository: async () => null, prunableAgentDirs: async (dirs) => dirs.map(() => false),
       cancelRequested: async (id) => opts.cancelled?.has(id) ?? false,
       prepare: async (id) => {
         calls.push(`prepare ${id}`);
@@ -512,11 +512,12 @@ describe('the worker', () => {
 
   it('prunes old conversation and automation directories with the task ones', async () => {
     const old = new Date(Date.now() - 40 * 86_400_000);
+    // A task directory with only the old shared harness in it: the harness goes, then the empty directory.
     const dirs = [taskDir(ulid()), subjectDir({ kind: 'conversation', id: ulid() }), subjectDir({ kind: 'automation', id: ulid() })];
     const fresh = subjectDir({ kind: 'conversation', id: ulid() });
     for (const dir of [...dirs, fresh]) await mkdir(join(dir, 'harness'), { recursive: true });
     for (const dir of dirs) await utimes(dir, old, old);
-    expect(await pruneTaskDirs(new Date(Date.now() - 30 * 86_400_000))).toBeGreaterThanOrEqual(3);
+    expect(await pruneSessions(localRunBackend)).toBeGreaterThanOrEqual(3);
     for (const dir of dirs) await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await stat(fresh)).isDirectory()).toBe(true);
   });

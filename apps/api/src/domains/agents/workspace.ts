@@ -16,12 +16,20 @@
  * `scratch` directory to start the runtime in and the same `harness` home.
  *
  * Before ORD-75 a task's checkout and harness were `tasks/<taskId>/checkout`
- * and `tasks/<taskId>/harness`, shared by every agent on the task. Nothing
- * uses those any more: a checkout kept there after a failed push is taken
- * over by the run that continues its branch (adoptLegacyCheckout), and the
- * rest is pruned once SESSION_RETENTION_DAYS pass without a change to it. A
- * session in the old harness is not resumed: the next run starts a fresh
- * session on the same branch, as it does for a session lost any other way.
+ * and `tasks/<taskId>/harness`, shared by every agent on the task. No run
+ * reads, reuses or deletes them any more: they are recovery copies. A run on
+ * the task warns in its log when the old checkout holds work no remote has
+ * (legacyCheckoutWarning), and the pruner deletes it only once the task has
+ * been idle for SESSION_RETENTION_DAYS and it holds no such work. A session
+ * in the old harness is not resumed: the agent's next run clones its branch
+ * afresh and starts a fresh session, as it does for a session lost any other
+ * way.
+ *
+ * Pruning (pruneTaskDirs) never deletes a task's directory as a whole: an
+ * agent's directories go only when the database says its last run on the
+ * task is old and none is active, while this worker holds the directory, and
+ * never with a checkout that holds unpushed work; the task's directory goes
+ * once it is empty.
  *
  * Git and the filesystem only. The repository binding - which repository,
  * with what token - arrives from the run backend (`repository.ts` resolves it
@@ -29,7 +37,7 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { appendFile, mkdir, readdir, readFile, rename, rm, stat, utimes } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, rm, rmdir, stat, utimes } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { buildBranchName, slugifyTitle } from '@ordi/shared';
 import { env } from '../../env';
@@ -221,11 +229,46 @@ export function legacyCheckoutDir(taskId: string): string {
   return join(taskDir(taskId), 'checkout');
 }
 
-/** Retention of an agent's directories counts from its last run on the task; the task's from the last run of any agent. */
-async function touchTaskAgentDir(ref: TaskAgentRef): Promise<void> {
-  const now = new Date();
-  await utimes(taskAgentDir(ref), now, now).catch(() => {});
-  await touchSubjectDir({ kind: 'task', id: ref.taskId });
+/** What a checkout holds that no remote has. */
+export interface LocalWork {
+  /** Commits on a local branch that no remote-tracking ref has. */
+  commits: number;
+  stashed: boolean;
+  /** Uncommitted changes: modified, staged or untracked (not ignored) files. */
+  dirty: boolean;
+  /** Git could not tell: everything is taken to be there. */
+  unknown?: boolean;
+}
+
+/** The local-only work in a checkout; null when it is not a git checkout. */
+export async function localWork(dir: string): Promise<LocalWork | null> {
+  try { await stat(join(dir, '.git')); } catch { return null; }
+  try {
+    const commits = await git(['rev-list', '--count', '--branches', '--not', '--remotes'], { cwd: dir });
+    const stash = await git(['for-each-ref', '--format=%(refname)', 'refs/stash'], { cwd: dir });
+    const status = await git(['status', '--porcelain', '--untracked-files=normal'], { cwd: dir });
+    return { commits: Number(commits.stdout.trim() || 0), stashed: Boolean(stash.stdout.trim()), dirty: Boolean(status.stdout.trim()) };
+  } catch {
+    return { commits: 0, stashed: false, dirty: false, unknown: true };
+  }
+}
+
+/** True when deleting the checkout would lose work no remote has. */
+export function holdsWork(work: LocalWork | null): boolean {
+  return Boolean(work && (work.unknown || work.commits > 0 || work.stashed || work.dirty));
+}
+
+/**
+ * A warning for the run log when the task's old shared checkout holds work no
+ * remote has, or null. Nothing touches that checkout; a person recovers the
+ * work from it by hand.
+ */
+export async function legacyCheckoutWarning(taskId: string): Promise<string | null> {
+  const dir = legacyCheckoutDir(taskId);
+  const work = await localWork(dir);
+  if (!work || !holdsWork(work)) return null;
+  const what = work.commits > 0 || work.unknown ? 'has commits not on origin' : 'has uncommitted changes';
+  return `The old shared checkout at ${dir} ${what}; recover them by hand, see docs/operations.md`;
 }
 
 /**
@@ -310,32 +353,6 @@ async function excludeHarnessDirs(dir: string): Promise<void> {
   await appendFile(file, `${current && !current.endsWith('\n') ? '\n' : ''}# ordi: the agent harness's own directories\n${missing.join('\n')}\n`);
 }
 
-/**
- * A checkout kept under the task's shared path before ORD-75 (its push
- * failed) holds commits nobody else has. The run that continues its branch
- * takes it over into its agent's own directory. The checks only read, and the
- * move is one rename: of two agents' runs, only one can take it.
- */
-async function adoptLegacyCheckout(taskId: string, dir: string, branch: string): Promise<void> {
-  const legacy = legacyCheckoutDir(taskId);
-  try {
-    await stat(join(dir, '.git'));
-    return; // the agent has a checkout of its own already
-  } catch { /* none: look at the old one */ }
-  try {
-    await stat(join(legacy, '.git'));
-    await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: legacy });
-    const unpushed = await git(['rev-list', '--count', branch, '--not', '--remotes=origin'], { cwd: legacy });
-    if (Number(unpushed.stdout.trim() || 0) === 0) return;
-    await rm(dir, { recursive: true, force: true });
-    await mkdir(dirname(dir), { recursive: true });
-    await rename(legacy, dir);
-    logger.info({ taskId, dir, branch }, 'took over the checkout kept under the task\'s shared path');
-  } catch {
-    // Not there, on another branch, nothing unpushed, or another run took it first.
-  }
-}
-
 /** R26: fresh clone (or an empty scratch dir) with the task branch checked out. */
 export async function prepareWorkspace(input: PrepareInput): Promise<Workspace> {
   const ref = { taskId: input.taskId, agentUserId: input.agentUserId };
@@ -347,7 +364,6 @@ export async function prepareWorkspace(input: PrepareInput): Promise<Workspace> 
   const titleForBranch = redactPastedSecrets(input.taskTitle).split(PASTED_SECRET_MARKER).join(' ');
   const baseName = buildBranchName({ key: input.projectKey, number: input.taskNumber, title: input.suggestedSlug || titleForBranch });
   const freshName = input.branchHandle ? `${baseName}-${input.branchHandle}` : baseName;
-  if (repo && input.existingBranch) await adoptLegacyCheckout(input.taskId, dir, input.existingBranch);
   if (repo && input.existingBranch && await reuseCheckout(dir, input.existingBranch, repo)) {
     await excludeHarnessDirs(dir);
     return { dir, repo, branch: input.existingBranch, projectId: input.projectId, reused: true };
@@ -635,45 +651,138 @@ export async function cleanupWorkspace(ref: TaskAgentRef, opts: { keepCheckout?:
     try { await stat(dir); } catch { return; }
     await rm(dir, { recursive: true, force: true }).catch((e) => logger.warn({ err: e, dir }, 'workspace cleanup failed'));
   }
-  await touchTaskAgentDir(ref);
+  // The old shared directories' retention counts from the task's last run.
+  await touchSubjectDir({ kind: 'task', id: ref.taskId });
 }
 
-/** Deletes `dir` when it is a directory last changed before the cutoff. True when it went. */
-async function pruneIfOld(dir: string, olderThan: Date): Promise<boolean> {
-  try {
-    const info = await stat(dir);
-    if (!info.isDirectory() || info.mtime >= olderThan) return false;
-    await rm(dir, { recursive: true, force: true });
-    return true;
-  } catch (e) {
-    if ((e as { code?: string }).code !== 'ENOENT') logger.warn({ err: e, dir }, 'agent subject dir prune failed');
-    return false;
-  }
+/** What the pruner needs from the worker that runs it. */
+export interface PruneGuards {
+  /**
+   * The database's word on agents' directories, in order: true when the
+   * agent has no active run on the task and its last run there is older than
+   * the cutoff. Throws when it cannot say; nothing of an agent is pruned then.
+   */
+  agentDirsPrunable(dirs: TaskAgentRef[]): Promise<boolean[]>;
+  /**
+   * Runs `fn` while this worker holds `workDir` for it, so no run of the
+   * worker takes the directory meanwhile; undefined, without running it,
+   * when a run holds it already.
+   */
+  whileHeld<T>(workDir: string, fn: () => Promise<T>): Promise<T | undefined>;
+  /** True when a run of this worker holds a directory under `dir`. */
+  holdsUnder(dir: string): boolean;
+}
+
+const isSegment = (name: string): boolean => /^[A-Za-z0-9_-]{1,64}$/.test(name);
+
+async function mtimeOf(path: string): Promise<Date | null> {
+  try { return (await stat(path)).mtime; } catch { return null; }
+}
+
+/** Removes an empty directory; anything else (not empty, gone) leaves it as it is. */
+async function removeIfEmpty(dir: string): Promise<void> {
+  await rmdir(dir).catch(() => {});
 }
 
 /**
- * Delete subject directories (task, conversation and automation sessions
- * included) whose last run is older than the cutoff. Inside a task that is
- * still in use, an agent's directories go once that agent's last run there is
- * older than the cutoff, and so do the shared checkout and harness from
- * before ORD-75, which nothing changes any more. Returns how many went.
+ * Prune the work directory. Returns how many directories went (agents'
+ * directories, old shared entries, conversations and automations).
+ *
+ * - An agent's directory on a task goes only when the database says so
+ *   (guards.agentDirsPrunable), asked again while this worker holds it, and
+ *   not when its checkout holds unpushed work. A worker elsewhere on the same
+ *   volume holds no hold here: its run is active in the database, so the
+ *   answer is no.
+ * - The old shared checkout and harness go once the task has been idle for
+ *   the retention period (its directory's time, as before ORD-75), the
+ *   checkout only when it holds no work no remote has.
+ * - A task's directory is never deleted as a whole: it goes once it is empty.
+ * - A conversation's or an automation's directory goes when its last run is
+ *   older than the cutoff and no run of this worker holds it.
  */
-export async function pruneTaskDirs(olderThan: Date): Promise<number> {
+export async function pruneTaskDirs(olderThan: Date, guards: PruneGuards): Promise<number> {
   let removed = 0;
-  for (const [kind, rootName] of Object.entries(SUBJECT_ROOTS)) {
-    const root = join(env.agentWorkDir, rootName);
+  for (const kind of ['conversation', 'automation'] as const) {
+    const root = join(env.agentWorkDir, SUBJECT_ROOTS[kind]);
     let entries: string[];
     try { entries = await readdir(root); } catch { continue; }
     for (const name of entries) {
-      const dir = join(root, name);
-      if (await pruneIfOld(dir, olderThan)) { removed += 1; continue; }
-      if (kind !== 'task') continue;
-      for (const legacy of ['checkout', 'harness']) if (await pruneIfOld(join(dir, legacy), olderThan)) removed += 1;
-      const agentsRoot = join(dir, TASK_AGENTS);
-      let agents: string[];
-      try { agents = await readdir(agentsRoot); } catch { continue; }
-      for (const agent of agents) if (await pruneIfOld(join(agentsRoot, agent), olderThan)) removed += 1;
+      let scratch: string;
+      try { scratch = scratchDir({ kind, id: name }); } catch { continue; }
+      const dir = dirname(scratch);
+      const mtime = await mtimeOf(dir);
+      if (!mtime || mtime >= olderThan) continue;
+      const went = await guards.whileHeld(scratch, async () => {
+        await rm(dir, { recursive: true, force: true });
+        return true;
+      }).catch((e) => { logger.warn({ err: e, dir }, 'agent subject dir prune failed'); return false; });
+      if (went) removed += 1;
     }
+  }
+
+  const root = join(env.agentWorkDir, SUBJECT_ROOTS.task);
+  let taskNames: string[];
+  try { taskNames = await readdir(root); } catch { return removed; }
+  const tasks: { id: string; dir: string; agents: string[] }[] = [];
+  for (const id of taskNames) {
+    const dir = join(root, id);
+    const agents = await readdir(join(dir, TASK_AGENTS)).catch(() => [] as string[]);
+    tasks.push({ id, dir, agents: agents.filter(isSegment) });
+  }
+
+  // The database's first word, in batches; asked again for each before it goes.
+  const refs = tasks.flatMap((t) => t.agents.map((agentUserId) => ({ taskId: t.id, agentUserId })));
+  const prunable = new Set<string>();
+  const keyOf = (r: TaskAgentRef) => `${r.taskId}/${r.agentUserId}`;
+  try {
+    for (let i = 0; i < refs.length; i += 200) {
+      const batch = refs.slice(i, i + 200);
+      const answers = await guards.agentDirsPrunable(batch);
+      batch.forEach((r, j) => { if (answers[j] === true) prunable.add(keyOf(r)); });
+    }
+  } catch (e) {
+    logger.warn({ err: e }, 'could not ask which agent directories may be pruned; none are');
+    prunable.clear();
+  }
+
+  for (const task of tasks) {
+    for (const agentUserId of task.agents) {
+      const ref = { taskId: task.id, agentUserId };
+      if (!prunable.has(keyOf(ref))) continue;
+      const went = await guards.whileHeld(checkoutDir(ref), async () => {
+        const [still] = await guards.agentDirsPrunable([ref]);
+        if (still !== true) return false;
+        if (holdsWork(await localWork(checkoutDir(ref)))) {
+          logger.warn({ dir: checkoutDir(ref) }, 'agent checkout holds unpushed work; not pruned');
+          return false;
+        }
+        await rm(taskAgentDir(ref), { recursive: true, force: true });
+        return true;
+      }).catch((e) => { logger.warn({ err: e, dir: taskAgentDir(ref) }, 'agent dir prune failed'); return false; });
+      if (went) removed += 1;
+    }
+    // An empty directory goes, unless a run of this worker is about to fill it.
+    if (!guards.holdsUnder(task.dir)) await removeIfEmpty(join(task.dir, TASK_AGENTS));
+
+    const taskTime = await mtimeOf(task.dir);
+    if (taskTime && taskTime < olderThan) {
+      const legacyHarness = join(task.dir, 'harness');
+      if (await mtimeOf(legacyHarness)) {
+        await rm(legacyHarness, { recursive: true, force: true }).then(() => { removed += 1; }, (e) => logger.warn({ err: e, dir: legacyHarness }, 'agent dir prune failed'));
+      }
+      const legacy = legacyCheckoutDir(task.id);
+      const checkoutTime = await mtimeOf(legacy);
+      // The checkout's own time too: a checkout something cloned of late is not left over.
+      const gitTime = await mtimeOf(join(legacy, '.git'));
+      if (checkoutTime && checkoutTime < olderThan && (!gitTime || gitTime < olderThan)) {
+        if (holdsWork(await localWork(legacy))) {
+          logger.warn({ dir: legacy }, 'old shared checkout holds unpushed work; not pruned');
+        } else {
+          await rm(legacy, { recursive: true, force: true }).then(() => { removed += 1; }, (e) => logger.warn({ err: e, dir: legacy }, 'agent dir prune failed'));
+        }
+      }
+    }
+    if (!guards.holdsUnder(task.dir)) await removeIfEmpty(task.dir);
   }
   return removed;
 }
