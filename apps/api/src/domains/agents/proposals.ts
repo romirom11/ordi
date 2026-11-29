@@ -245,15 +245,26 @@ async function loadProposal(id: string): Promise<ProposalRow> {
   return row;
 }
 
-/** A proposal on a task the reader cannot open does not exist for them; one on no task, for anyone but its decider. */
-async function assertReadable(actor: Actor, row: ProposalRow): Promise<void> {
+type Reader = Pick<ReturnType<typeof getDb>['db'], 'select'>;
+
+/**
+ * A proposal on a task the reader cannot open does not exist for them; one
+ * on no task, for anyone but its decider. Reads through `reader` only, with
+ * the projects the reader can open loaded beforehand: inside a transaction
+ * holding a row lock it takes no other connection, so decisions at once
+ * cannot exhaust the pool waiting on each other.
+ */
+async function assertReadableVia(reader: Reader, actor: Actor, row: ProposalRow, projectIds: readonly string[]): Promise<void> {
   if (row.taskId) {
-    const [t] = await getDb().db.select({ projectId: tasks.projectId }).from(tasks).where(and(eq(tasks.id, row.taskId), isNull(tasks.deletedAt)));
-    if (!t) throw err.notFound('Proposal not found');
-    await assertProject(actor, t.projectId, 'viewer').catch(() => { throw err.notFound('Proposal not found'); });
+    const [t] = await reader.select({ projectId: tasks.projectId }).from(tasks).where(and(eq(tasks.id, row.taskId), isNull(tasks.deletedAt)));
+    if (!t || !projectIds.includes(t.projectId)) throw err.notFound('Proposal not found');
     return;
   }
   if (row.waitingOn !== actor.userId && !actor.access.permissions.has('agents.manage')) throw err.notFound('Proposal not found');
+}
+
+async function assertReadable(actor: Actor, row: ProposalRow): Promise<void> {
+  await assertReadableVia(getDb().db, actor, row, await accessibleProjectIds(actor));
 }
 
 export async function getProposal(actor: Actor, id: string): Promise<ProposalView> {
@@ -313,10 +324,12 @@ export async function countPendingProposalsFor(actor: Actor): Promise<number> {
 async function decide(actor: Actor, id: string, to: 'approved' | 'declined', reason?: string): Promise<ProposalRow> {
   if (actor.actorType !== 'user') throw err.forbidden('Only a person decides on a proposal');
   const { db } = getDb();
+  // Loaded before the lock is taken: inside the transaction every read goes through it.
+  const projectIds = await accessibleProjectIds(actor);
   const outcome = await db.transaction(async (tx) => {
     const [row] = await tx.select().from(agentProposals).where(eq(agentProposals.id, id)).for('update');
     if (!row) throw err.notFound('Proposal not found');
-    await assertReadable(actor, row);
+    await assertReadableVia(tx, actor, row, projectIds);
     if (!mayDecide(actor, row, true)) throw err.forbidden('This proposal waits on someone else');
     if (row.status === 'pending' && row.expiresAt <= new Date()) {
       await tx.update(agentProposals).set({ status: 'expired' }).where(eq(agentProposals.id, id));

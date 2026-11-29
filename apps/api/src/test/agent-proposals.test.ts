@@ -22,7 +22,8 @@ import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { setupWorkspace, createAgent, addProjectMember, addCredential, type Workspace } from './agents-helpers';
 import { SUPPORTED_RUN_SUBJECTS } from '../domains/agents/run-backend';
 import { claimRuns, finishRun, queueRun, startRun } from '../domains/agents/runs';
-import { OUTCOME_UNKNOWN, setApprovalTimeoutForTests, sweepAgentProposals } from '../domains/agents/proposals';
+import { OUTCOME_UNKNOWN, declineProposal, setApprovalTimeoutForTests, sweepAgentProposals } from '../domains/agents/proposals';
+import { agentActor } from '../domains/agents/run-service';
 import { SUMMARY_TOOLS } from '../domains/agents/proposal-summary';
 import { generateToken, sha256 } from '../lib/crypto';
 import { env } from '../env';
@@ -277,6 +278,26 @@ describe('who decides', () => {
     expect((await json(owner.get(`/agent-proposals/${proposalId}`))).canDecide).toBe(true);
     expect((await json(owner.post(`/agent-proposals/${proposalId}/decline`, { reason: 'Not now' }))).status).toBe('declined');
   });
+});
+
+describe('a decision holding its lock', () => {
+  it('takes no second connection: with one connection of the pool free, it still goes straight through', async () => {
+    const { proposalId } = JSON.parse(textOf((await agentCalls('update_task', { taskId: 'AGT-1', title: 'Pool' })).res));
+    const member = await agentActor(ws.users.member!.userId);
+    // Hold nine of the pool's ten connections (postgres.js runs a query only
+    // once it is awaited: then() starts each now).
+    const { sql } = getDb();
+    const busy = Array.from({ length: 9 }, () => sql`select pg_sleep(3)`.then(() => {}));
+    await new Promise((r) => setTimeout(r, 200));
+    const started = Date.now();
+    const declined = await declineProposal(member, proposalId);
+    const took = Date.now() - started;
+    await Promise.all(busy);
+    expect(declined.status).toBe('declined');
+    // A decision that asked the pool for another connection while holding
+    // the row lock would have waited for the sleeps to end.
+    expect(took).toBeLessThan(2000);
+  }, 20_000);
 });
 
 describe('declining and expiry', () => {

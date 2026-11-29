@@ -613,12 +613,26 @@ describe('upsert_task under the confirm policy irreversible', () => {
 });
 
 describe('create_task with a key', () => {
-  it('refuses a second task under a key that exists, however the key is set', async () => {
-    const api = fakeOrdi({ tasks: [{
-      id: 't9', number: 9, projectId: PROJECT.id, title: 'Existing', statusId: 'st-idea', priority: 'none',
-      labelIds: [], customFields: { external_key: 'k-1' }, version: 1,
-    }] });
+  const existing = () => fakeOrdi({ tasks: [{
+    id: 't9', number: 9, projectId: PROJECT.id, title: 'Existing', statusId: 'st-idea', priority: 'none',
+    labelIds: [], customFields: { external_key: 'k-1' }, version: 1,
+  }] });
+
+  it('without the policy checks externalKey only, as before', async () => {
+    const api = existing();
     const client = await connect(api.client);
+    expect((await client.callTool({ name: 'create_task', arguments: { projectId: 'CONTENT', title: 'Duplicate', externalKey: 'k-1' } })).isError).toBe(true);
+    expect(body(await client.callTool({ name: 'create_task', arguments: { projectId: 'CONTENT', title: 'By custom field', customFields: { external_key: 'k-1' } } })).action).toBe('created');
+    expect(api.tasks).toHaveLength(2);
+  });
+
+  it('under the policy refuses a second task under a key that exists, however the key is set', async () => {
+    const api = existing();
+    const server = buildServer(api.client, { confirm: { propose: async () => ({ proposalId: 'p1', waitingOn: 'Olena' }) } });
+    const client = new Client({ name: 'test', version: '0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
     for (const extra of [{ externalKey: 'k-1' }, { customFields: { external_key: 'k-1' } }]) {
       const res = await client.callTool({ name: 'create_task', arguments: { projectId: 'CONTENT', title: 'Duplicate', ...extra } });
       expect(res.isError, JSON.stringify(extra)).toBe(true);

@@ -10,6 +10,10 @@
  * agent), and the auth middleware refuses such a token on any request that
  * lacks it. The connector gateway checks the run token itself and is not
  * behind the middleware; file links are signed and need no token.
+ *
+ * A guardrail against an agent's mistakes, not a sandbox: runs in one
+ * worker container share an OS user, so a shell can still read a sibling
+ * run's token (ORD-72; docs/deployment.md §3b).
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 

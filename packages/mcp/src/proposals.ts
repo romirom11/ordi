@@ -11,7 +11,9 @@
  *
  * The rule sits on the tool's registered handler (annotateTools swaps it),
  * so it holds for a direct call and for tool_call alike, for every runtime,
- * and a model cannot step around it. Without a policy nothing changes.
+ * and no call through ordi's tools steps around it. It is a guardrail
+ * against mistakes, not a sandbox (docs/deployment.md §3b). Without a policy
+ * nothing changes.
  */
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { toolErrorText } from './format';

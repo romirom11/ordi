@@ -941,9 +941,11 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     const vocab = vocabLoader(client, project);
     const field = keyField ?? DEFAULT_KEY_FIELD;
 
-    // The key however it is set: externalKey, or the key field among the
-    // custom fields – either files a second task under a key that exists.
-    const keyed = args.customFields?.[field];
+    // The key however it is set: externalKey, or – on a connection that asks
+    // before irreversible actions, where a second task under an existing key
+    // would slip past upsert_task's approval – the key field among the
+    // custom fields. Without the policy only externalKey is checked, as before.
+    const keyed = confirm ? args.customFields?.[field] : undefined;
     const key = externalKey ?? (typeof keyed === 'string' && keyed !== '' ? keyed : undefined);
     if (key) {
       const dupe = await findByKey(client, project, field, key);
