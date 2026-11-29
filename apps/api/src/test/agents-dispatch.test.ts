@@ -445,7 +445,7 @@ describe('the worker end to end', () => {
     restoreAdapter();
     restoreAdapter = setRuntimeAdapter(adapter(async (input) => {
       inputs.push(input);
-      if (input.resume) return { status: 'failed', sessionId: input.resume, message: '', error: `No conversation found with session ID: ${input.resume}`, usage: { ...usage, turns: 0 }, retryAt: null, report: null };
+      if (input.resume) return { status: 'failed', failure: 'session_lost', sessionId: input.resume, message: '', error: `No conversation found with session ID: ${input.resume}`, usage: { ...usage, turns: 0 }, retryAt: null, report: null };
       return { ...done(), sessionId: 'fresh-2' };
     }));
     const [claimed] = await claimRuns('w', 1);

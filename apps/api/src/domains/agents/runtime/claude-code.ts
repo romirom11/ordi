@@ -10,7 +10,7 @@
 import { USAGE_LIMIT_ERROR_PREFIXES, query as sdkQuery, type Options, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../../../lib/logger';
 import {
-  AGENT_REPORT_SCHEMA, parseReport, withExtraEnv,
+  AGENT_REPORT_SCHEMA, parseReport, withExtraEnv, type RuntimeFailure,
   type RuntimeAdapter, type RuntimeCredential, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage,
 } from './types';
 
@@ -41,6 +41,17 @@ export function buildRuntimeEnv(credential: RuntimeCredential, configDir: string
 }
 
 const RATE_LIMIT_PATTERNS = [/rate limit/i, /usage limit/i, /out of usage/i, /too many requests/i, /429/];
+
+/** Claude Code's words for a session it cannot resume. */
+const SESSION_LOST = /no conversation found/i;
+
+/** The reason behind an error result's subtype. */
+function failureOfSubtype(subtype: string, detail: string): RuntimeFailure | null {
+  if (subtype === 'error_max_turns') return 'max_turns';
+  if (subtype === 'error_max_budget_usd') return 'max_budget';
+  if (SESSION_LOST.test(detail)) return 'session_lost';
+  return null;
+}
 
 function looksRateLimited(text: string): boolean {
   if (USAGE_LIMIT_ERROR_PREFIXES.some((p) => text.startsWith(p))) return true;
@@ -256,7 +267,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                 const text = message.result || lastText;
                 if (message.is_error || (rateLimited && !report)) {
                   const limited = rateLimited || looksRateLimited(text);
-                  outcome = { status: limited ? 'rate_limited' : 'failed', sessionId, report, message: text, error: text, usage, retryAt };
+                  outcome = { status: limited ? 'rate_limited' : 'failed', failure: limited ? 'rate_limit' : null, sessionId, report, message: text, error: text, usage, retryAt };
                 } else if (report?.status === 'needs_input' || report?.status === 'blocked') {
                   outcome = { status: 'needs_input', sessionId, report, message: text, error: null, usage, retryAt: null };
                 } else {
@@ -270,7 +281,9 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                 const detail = Array.isArray(errors) ? errors.filter((x): x is string => typeof x === 'string' && x.trim() !== '').join('\n') : '';
                 const reason = detail ? `${message.subtype}: ${detail}` : message.subtype;
                 outcome = {
-                  status: rateLimited ? 'rate_limited' : 'failed', sessionId, report: null,
+                  status: rateLimited ? 'rate_limited' : 'failed',
+                  failure: rateLimited ? 'rate_limit' : failureOfSubtype(message.subtype, detail),
+                  sessionId, report: null,
                   message: lastText, error: reason, usage, retryAt,
                 };
               }
@@ -285,7 +298,9 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         logger.warn({ err: e }, 'claude runtime raised');
         usage.durationMs = Date.now() - startedAt;
         const limited = rateLimited || looksRateLimited(msg);
-        return { status: limited ? 'rate_limited' : 'failed', sessionId, report: null, message: lastText, error: msg, usage, retryAt };
+        // The SDK raises after an error result: keep the reason the result gave.
+        const failure = outcome?.failure ?? (limited ? 'rate_limit' : SESSION_LOST.test(msg) ? 'session_lost' : null);
+        return { status: limited ? 'rate_limited' : 'failed', failure, sessionId, report: null, message: lastText, error: msg, usage, retryAt };
       }
       if (!outcome) {
         usage.durationMs = Date.now() - startedAt;

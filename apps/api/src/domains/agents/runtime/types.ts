@@ -95,8 +95,18 @@ export interface RuntimeReport {
   question: string | null;
 }
 
+/**
+ * Why a run stopped, read from the provider's own codes rather than its
+ * wording (ORD-60): Claude's result subtypes, Codex's errors.
+ */
+export type RuntimeFailure = 'max_turns' | 'max_budget' | 'rate_limit' | 'session_lost';
+
+export const RUNTIME_FAILURES: readonly RuntimeFailure[] = ['max_turns', 'max_budget', 'rate_limit', 'session_lost'];
+
 export interface RuntimeOutcome {
   status: 'succeeded' | 'failed' | 'rate_limited' | 'needs_input';
+  /** The provider's reason when it gave one; absent or null when it did not (an unknown error). */
+  failure?: RuntimeFailure | null;
   sessionId: string | null;
   report: RuntimeReport | null;
   /** Free text: the final assistant message or the error. */
