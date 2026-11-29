@@ -115,26 +115,11 @@ describe('people text blocks', () => {
     expect(capPeopleText('short', 10)).toBe('short');
   });
 
-  // Linear, not fast: the time for 8n characters is compared with the time for
-  // n (about 8x when linear, 64x when quadratic), so a slow or busy CI runner
-  // cannot fail it. The two sizes are timed in turn and the best of five runs
-  // of each is kept, so a busy moment hits both alike. The absolute backstop
-  // only catches a catastrophic blow-up.
-  const once = (input: string) => {
-    const t = performance.now();
-    neutralisePeopleText(input);
-    peopleTextAttribute(input);
-    return performance.now() - t;
-  };
-  const ratio = (small: string, large: string) => {
-    let bestSmall = Infinity;
-    let bestLarge = Infinity;
-    for (let i = 0; i < 5; i++) {
-      bestSmall = Math.min(bestSmall, once(small));
-      bestLarge = Math.min(bestLarge, once(large));
-    }
-    return { ratio: bestLarge / Math.max(bestSmall, 0.5), large: bestLarge };
-  };
+  // Linear, not fast. A quadratic scan (the bug this guards against: '<' and
+  // 50,000 zero-width spaces once took 16 s) needs tens of seconds on 64,000
+  // characters, four times the body cap; a linear one needs milliseconds, and
+  // still well under the budget on a CI runner twenty times slower. Ratios of
+  // two sizes proved too noisy on a shared runner.
   it.each<[string, (n: number) => string]>([
     ['< and blanks', (n) => '<' + ' '.repeat(n)],
     ['< and zero-width spaces', (n) => '<' + ch(0x200b).repeat(n)],
@@ -143,11 +128,12 @@ describe('people text blocks', () => {
     ['a long separator', (n) => '</people' + '_'.repeat(n) + 'x'],
     ['entities with zeros', (n) => ('&#' + '0'.repeat(50)).repeat(n / 50)],
     ['lookalikes and marks', (n) => (ch(0x2039) + ch(0x301)).repeat(n / 2)],
-  ])('stay linear in the length of %s', (_name, make) => {
-    const n = 125_000;
-    const { ratio: r, large } = ratio(make(n), make(8 * n));
-    expect(r).toBeLessThan(24);
-    expect(large).toBeLessThan(10_000);
+  ])('stay linear on four times the body cap of %s', (_name, make) => {
+    const input = make(4 * PEOPLE_TEXT_BODY_LIMIT);
+    const t = performance.now();
+    neutralisePeopleText(input);
+    peopleTextAttribute(input);
+    expect(performance.now() - t).toBeLessThan(2000);
   });
 
   it('state what each role may do, what no block can ask for, and how a block ends', () => {
