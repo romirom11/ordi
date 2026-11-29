@@ -209,10 +209,21 @@ export async function assertProject(
     .from(schema.projects)
     .where(and(eq(schema.projects.id, projectId), isNull(schema.projects.deletedAt)));
   if (!project) throw err.notFound('Project not found');
-  const rank = projectAccessRank(actor.access, {
-    visibility: project.visibility as 'workspace' | 'private',
-    projectId,
-  });
+  assertProjectRank(actor, { id: projectId, visibility: project.visibility as 'workspace' | 'private' }, minRole);
+  return { ...project, visibility: project.visibility as 'workspace' | 'private' };
+}
+
+/**
+ * assertProject's decision on a live project already read – the same rule and
+ * the same 404-vs-403 split, without a query, for callers that fetched the
+ * project's visibility along with the row they came for.
+ */
+export function assertProjectRank(
+  actor: Actor,
+  project: { id: string; visibility: 'workspace' | 'private' },
+  minRole: 'viewer' | 'member' | 'admin' = 'viewer',
+): void {
+  const rank = projectAccessRank(actor.access, { visibility: project.visibility, projectId: project.id });
   if (rank < PROJECT_RANK[minRole]) {
     if (rank < PROJECT_RANK.viewer) throw err.notFound('Project not found');
     throw err.forbidden(
@@ -220,7 +231,6 @@ export async function assertProject(
       'projects.write',
     );
   }
-  return { ...project, visibility: project.visibility as 'workspace' | 'private' };
 }
 
 /**

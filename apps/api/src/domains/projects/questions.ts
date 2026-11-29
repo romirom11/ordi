@@ -12,10 +12,11 @@
 import { getDb, schema, eq, and, inArray, isNull, gt, asc, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import type { Actor } from '../../context';
-import { ApiException, err } from '../../lib/errors';
+import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
 import { publishEvent } from '../../core/events';
-import { accessibleProjectIds, assertProject, effectiveProjectRole, userCanOpenProject } from '../../core/access';
+import { accessibleProjectIds, effectiveProjectRole, userCanOpenProject } from '../../core/access';
+import { loadVisibleTask } from './task-ref';
 
 const { taskQuestions, tasks, projects, taskAssignees, users, externalAgents } = schema;
 
@@ -31,24 +32,6 @@ export interface OpenQuestionView {
   /** What the reader may do with it – decided here, so the page does not guess. */
   canMarkAnswered: boolean;
   canWithdraw: boolean;
-}
-
-/**
- * A live task by id or by its ref ("ORD-12"), so an agent can name the task
- * the way people do. Visibility is checked by the caller (assertProject): a
- * ref into a project closed to them reads as not found, like an id does.
- */
-async function loadLiveTask(idOrRef: string) {
-  const { db } = getDb();
-  const ref = /^([A-Za-z][A-Za-z0-9]*)-(\d{1,9})$/.exec(idOrRef.trim());
-  const [task] = ref
-    ? await db.select({ task: tasks }).from(tasks)
-      .innerJoin(projects, and(eq(projects.id, tasks.projectId), isNull(projects.deletedAt)))
-      .where(and(sql`upper(${projects.key}) = ${ref[1]!.toUpperCase()}`, eq(tasks.number, Number(ref[2])), isNull(tasks.deletedAt)))
-      .then((rows) => rows.map((r) => r.task))
-    : await db.select().from(tasks).where(and(eq(tasks.id, idOrRef), isNull(tasks.deletedAt)));
-  if (!task) throw err.notFound('Task not found');
-  return task;
 }
 
 async function refOfTask(task: { projectId: string; number: number }): Promise<string> {
@@ -71,19 +54,6 @@ async function personalOwnerOf(userId: string): Promise<string | null> {
   const [row] = await db.select({ ownerUserId: externalAgents.ownerUserId, kind: externalAgents.kind })
     .from(externalAgents).where(eq(externalAgents.userId, userId));
   return row?.kind === 'personal' ? row.ownerUserId : null;
-}
-
-/**
- * The task's project at the given role, read as the task: someone outside a
- * private project learns nothing from a ref, not even that the task exists.
- */
-async function assertTaskProject(actor: Actor, task: { projectId: string }, role: 'viewer' | 'member'): Promise<void> {
-  try {
-    await assertProject(actor, task.projectId, role);
-  } catch (e) {
-    if (e instanceof ApiException && e.code === 'not_found') throw err.notFound('Task not found');
-    throw e;
-  }
 }
 
 /** An active human account: the only kind of user a question can wait on. */
@@ -233,9 +203,8 @@ export async function askForInput(
   taskRef: string,
   input: { question: string; addresseeId?: string | null },
 ): Promise<{ id: string; taskId: string; ref: string; addressee: { id: string; name: string }; replaced: string | null }> {
-  const task = await loadLiveTask(taskRef);
+  const task = await loadVisibleTask(actor, taskRef, 'member');
   const taskId = task.id;
-  await assertTaskProject(actor, task, 'member');
   const addresseeId = await resolveAddressee(actor, task, input.addresseeId);
   const ref = await refOfTask(task);
   const { db } = getDb();
@@ -319,9 +288,8 @@ export async function closeQuestion(
   how: 'answered' | 'withdrawn',
   questionId?: string | null,
 ): Promise<{ ok: true; questionId: string }> {
-  const task = await loadLiveTask(taskRef);
+  const task = await loadVisibleTask(actor, taskRef, 'viewer');
   const taskId = task.id;
-  await assertTaskProject(actor, task, 'viewer');
   const ref = await refOfTask(task);
   const { db } = getDb();
   const closedId = await db.transaction(async (tx) => {

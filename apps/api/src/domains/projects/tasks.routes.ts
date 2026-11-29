@@ -17,6 +17,12 @@ import { assertProject } from '../../core/access';
 import { parseCustomFieldFilters } from '../../core/customfields';
 import * as svc from './service';
 import * as questions from './questions';
+import { resolveTaskId } from './task-ref';
+
+/** The task a /tasks/:id route names, by id or by ref ("ORD-12"), as its canonical id. */
+function taskId(c: any): Promise<string> {
+  return resolveTaskId(currentActor(c), c.req.param('id'));
+}
 
 function parseCfFilters(c: any): CustomFieldFilter[] {
   return parseCustomFieldFilters(c.req.query('cf'));
@@ -53,10 +59,14 @@ export function tasksRoutes() {
     // The list minted a `nextCursor` long before it read one back, so every
     // caller silently saw the newest page and nothing behind it.
     const { limit, cursor } = idPage(c, 50, 200);
-    return c.json(await svc.listTasks(currentActor(c), {
+    const actor = currentActor(c);
+    // The parent is named like any task, by id or by ref (ORD-12); the filter
+    // compares ids, so a ref is read as its task's id first.
+    const parentId = c.req.query('parentId') ? await resolveTaskId(actor, c.req.query('parentId')!) : undefined;
+    return c.json(await svc.listTasks(actor, {
       projectId: c.req.query('projectId'), status: c.req.query('status'), priority: c.req.query('priority'),
       assignee: c.req.query('assignee'), cycleId: c.req.query('cycleId'), type: c.req.query('type'),
-      parentId: c.req.query('parentId'), milestoneId: c.req.query('milestoneId'),
+      parentId, milestoneId: c.req.query('milestoneId'),
       // `label` takes one id or a comma-separated set; a set means all of them.
       labels: (c.req.query('label') ?? '').split(',').map((s) => s.trim()).filter(Boolean),
       q: c.req.query('q'), dueFrom: c.req.query('dueFrom'), dueTo: c.req.query('dueTo'),
@@ -78,27 +88,27 @@ export function tasksRoutes() {
 
   app.get('/tasks/:id', async (c) => {
     const include = (c.req.query('include') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    return c.json(await svc.getTask(currentActor(c), c.req.param('id'), include));
+    return c.json(await svc.getTask(currentActor(c), await taskId(c), include));
   });
 
   app.patch('/tasks/:id', async (c) => {
     const body = taskUpdateSchema.parse(await c.req.json());
-    return c.json(await svc.updateTask(currentActor(c), c.req.param('id'), body));
+    return c.json(await svc.updateTask(currentActor(c), await taskId(c), body));
   });
 
   app.delete('/tasks/:id', async (c) => {
-    await svc.softDeleteTask(currentActor(c), c.req.param('id'));
+    await svc.softDeleteTask(currentActor(c), await taskId(c));
     return c.json({ ok: true });
   });
 
   app.post('/tasks/:id/move', async (c) => {
     const body = taskMoveSchema.parse(await c.req.json());
-    return c.json(await svc.moveTask(currentActor(c), c.req.param('id'), body.targetProjectId));
+    return c.json(await svc.moveTask(currentActor(c), await taskId(c), body.targetProjectId));
   });
 
-  app.post('/tasks/:id/duplicate', async (c) => c.json(await svc.duplicateTask(currentActor(c), c.req.param('id')), 201));
+  app.post('/tasks/:id/duplicate', async (c) => c.json(await svc.duplicateTask(currentActor(c), await taskId(c)), 201));
 
-  app.get('/tasks/:id/branch-name', async (c) => c.json(await svc.branchName(currentActor(c), c.req.param('id'))));
+  app.get('/tasks/:id/branch-name', async (c) => c.json(await svc.branchName(currentActor(c), await taskId(c))));
 
   // ── Waiting on: a question put to one person (questions.ts) ──
   app.post('/tasks/:id/question', async (c) => {
@@ -126,27 +136,27 @@ export function tasksRoutes() {
   // ── Relations ──
   app.post('/tasks/:id/relations', async (c) => {
     const body = taskRelationSchema.parse(await c.req.json());
-    return c.json(await svc.addRelation(currentActor(c), c.req.param('id'), body), 201);
+    return c.json(await svc.addRelation(currentActor(c), await taskId(c), body), 201);
   });
 
   app.delete('/tasks/:id/relations/:relId', async (c) =>
-    c.json(await svc.deleteRelation(currentActor(c), c.req.param('id'), c.req.param('relId'))));
+    c.json(await svc.deleteRelation(currentActor(c), await taskId(c), c.req.param('relId'))));
 
   // ── External links ──
   app.post('/tasks/:id/links', async (c) => {
     const body = taskLinkSchema.parse(await c.req.json());
-    return c.json(await svc.addLink(currentActor(c), c.req.param('id'), body), 201);
+    return c.json(await svc.addLink(currentActor(c), await taskId(c), body), 201);
   });
 
   app.delete('/tasks/:id/links/:linkId', async (c) =>
-    c.json(await svc.deleteLink(currentActor(c), c.req.param('id'), c.req.param('linkId'))));
+    c.json(await svc.deleteLink(currentActor(c), await taskId(c), c.req.param('linkId'))));
 
   // ── Comments ──
-  app.get('/tasks/:id/comments', async (c) => c.json({ data: await svc.listComments(currentActor(c), c.req.param('id')) }));
+  app.get('/tasks/:id/comments', async (c) => c.json({ data: await svc.listComments(currentActor(c), await taskId(c)) }));
 
   app.post('/tasks/:id/comments', async (c) => {
     const body = commentInputSchema.parse(await c.req.json());
-    return c.json(await svc.addComment(currentActor(c), c.req.param('id'), body), 201);
+    return c.json(await svc.addComment(currentActor(c), await taskId(c), body), 201);
   });
 
   app.patch('/comments/:id', async (c) => {

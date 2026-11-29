@@ -58,12 +58,16 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   if (ctx.resumedAfterStop && !ctx.sessionLost) {
     lines.push(`# Continue ${ctx.ref}: ${task.title}`);
     lines.push('');
+    lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
+    lines.push('');
     lines.push('Your previous run on this task stopped before you could report (a step limit, a timeout or a cancel). This run continues the same session on the same branch.');
     lines.push('Start by checking `git log` and `git status` to see what is already there, finish the remaining work with as few steps as possible, and end with the structured report.');
     lines.push('If you had uncommitted changes when the run stopped, the platform committed them as `WIP ... (run stopped early)` and pushed the branch: keep that commit as it is and add new commits on top of it. Never amend, rebase or reset commits that are already on the branch.');
     lines.push('');
   } else if (ctx.followUpCommentId && !ctx.sessionLost) {
     lines.push(`# Follow-up on ${ctx.ref}: ${task.title}`);
+    lines.push('');
+    lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
     lines.push('');
     lines.push('You already worked on this task in this session. A teammate replied on the task:');
     lines.push('');
@@ -79,6 +83,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   } else {
     lines.push(`# ${ctx.ref}: ${task.title}`);
     lines.push('');
+    lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
     lines.push(`Project: ${ctx.projectKey} – ${ctx.projectName}`);
     if (statusRow[0]?.name) lines.push(`Current status: ${statusRow[0].name}`);
     if (task.priority && task.priority !== 'none') lines.push(`Priority: ${task.priority}`);
@@ -188,7 +193,7 @@ export function buildRulesOfEngagement(ctx: PromptContext): string {
   return [
     `You are ${ctx.agentName}, an AI team member in ordi working on task ${ctx.ref}. You act as a careful colleague: read the task, do the work, and report back.`,
     '',
-    'ordi is available to you as the MCP server named "ordi": get_task reads the full card, comment_on_task posts progress, add_task_link attaches a url, update_task_status changes status. Use the task id given in the brief.',
+    `ordi is available to you as the MCP server named "ordi": get_task reads the full card, comment_on_task posts progress, add_task_link attaches a url, update_task_status changes status. Pass them the task id given in the brief; the ref (${ctx.ref}) works too.`,
     connectors,
     ...secretRules(ctx),
     '',

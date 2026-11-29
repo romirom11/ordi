@@ -15,6 +15,18 @@ import { fileSrc } from '../../lib/file-tokens';
 import { vetFilePaths } from '../../core/file-links';
 import { err } from '../../lib/errors';
 import { appendFileResource } from '../projects/resources.routes';
+import { resolveTaskId } from '../projects/task-ref';
+
+/**
+ * The record a request names, with a task named by its ref ("ORD-12") read as
+ * its id – the way every /tasks/:id route takes it, and with the same answer
+ * ("Task not found") for a ref the caller cannot open as for one that does not
+ * exist. Files are stored and listed under the task's id.
+ */
+async function entityIdOf(actor: Actor, entityType: string | null | undefined, entityId: string | null | undefined) {
+  if (entityType === 'task' && entityId) return resolveTaskId(actor, entityId);
+  return entityId ?? null;
+}
 
 /**
  * Who may rename or delete a file that already exists.
@@ -58,8 +70,9 @@ export function attachmentsRoutes() {
   app.get('/', async (c) => {
     const actor = currentActor(c);
     const entityType = c.req.query('entityType');
-    const entityId = c.req.query('entityId');
-    if (!entityType || !entityId) throw err.validation('entityType and entityId required');
+    const named = c.req.query('entityId');
+    if (!entityType || !named) throw err.validation('entityType and entityId required');
+    const entityId = (await entityIdOf(actor, entityType, named))!;
     requireEntityPerm(actor.access.permissions, READ_PERM, entityType);
     await assertEntityAccess(actor, entityType, entityId, 'viewer');
     const { db } = getDb();
@@ -91,7 +104,7 @@ export function attachmentsRoutes() {
     // one in a document (multipart bodies are not, core/file-links).
     const filename = await vetFilePaths(file.name, actor);
     const entityType = typeof form['entityType'] === 'string' && form['entityType'] ? form['entityType'] : null;
-    const entityId = typeof form['entityId'] === 'string' && form['entityId'] ? form['entityId'] : null;
+    const entityId = await entityIdOf(actor, entityType, typeof form['entityId'] === 'string' && form['entityId'] ? form['entityId'] : null);
     // A type with no id would hang the file off nothing: only the permission
     // would ever guard it, never the record.
     if (entityType && !entityId) throw err.validation('entityId required with entityType');

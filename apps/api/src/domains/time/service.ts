@@ -13,6 +13,7 @@ import { publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { assertProject, assertLiveProject, accessibleProjectIds, notInDeletedProject, userCanOpenProject } from '../../core/access';
 import { hasPerm } from '../../core/rbac';
+import { resolveTaskId } from '../projects/task-ref';
 
 /** Inclusive upper bound for a plain date (`YYYY-MM-DD` → end of that day). */
 function upperBound(to?: string): string | undefined {
@@ -246,8 +247,10 @@ export async function taskTime(actor: Actor, taskId: string, canReadAll: boolean
   };
 }
 
-export async function createEntry(actor: Actor, input: any): Promise<string> {
+export async function createEntry(actor: Actor, actorInput: any): Promise<string> {
   const { db } = getDb();
+  // log_time may name the task by its ref ("ORD-12"); the entry stores the id.
+  const input = { ...actorInput, taskId: await resolveTaskId(actor, actorInput.taskId) };
   const { projectId, settings } = await taskProject(actor, input.taskId);
   const billable = await resolveBillable(db, settings, input.billable);
   const hourlyRate = await snapshotHourlyRate(db, projectId, actor.userId);

@@ -13,7 +13,7 @@ import {
 import { OrdiClient } from './client';
 import { absolutizeImageSrcs, decodeEntities, projectDescriptionText, relativizeImageSrcs, scrub, text, wrap } from './format';
 import { registerAttachmentTools } from './attachments';
-import { registerTaskTools } from './tasks';
+import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { annotateTools } from './annotations';
 import { refuseUnknownArguments } from './arguments';
 
@@ -294,18 +294,18 @@ export function buildServer(client: OrdiClient): McpServer {
 
 // ── Action tools (no delete/cancel) ──
 // create_task, update_task, upsert_task and add_task_link live in tasks.ts.
-  server.tool('update_task_status', 'Change a task status (statusId from get_project_schema); update_task changes the status together with the rest of the card', { taskId: z.string(), statusId: z.string() },
-  ({ taskId, statusId }) => wrap(() => client.patch(`/tasks/${taskId}`, { statusId })));
+  server.tool('update_task_status', 'Change a task status (statusId from get_project_schema); update_task changes the status together with the rest of the card', { taskId: taskIdArg(), statusId: z.string() },
+  ({ taskId, statusId }) => wrap(() => client.patch(taskPath(taskId), { statusId })));
 
-  server.tool('assign_task', 'Set who a task is assigned to. assigneeIds replaces the current assignees (ids from list_users); send an empty list to unassign everyone.', { taskId: z.string(), assigneeIds: z.array(z.string()) },
-  ({ taskId, assigneeIds }) => wrap(() => client.patch(`/tasks/${taskId}`, { assigneeIds })));
+  server.tool('assign_task', 'Set who a task is assigned to. assigneeIds replaces the current assignees (ids from list_users); send an empty list to unassign everyone.', { taskId: taskIdArg(), assigneeIds: z.array(z.string()) },
+  ({ taskId, assigneeIds }) => wrap(() => client.patch(taskPath(taskId), { assigneeIds })));
 
   server.tool('comment_on_task', 'Comment on a task (line breaks are preserved). To address people, pass their user ids in mentionUserIds (see list_users) and write @Their Name in the text where the mention belongs; a mentioned person the text does not name is put at the start. If you are blocked until a person answers, use ask_for_input instead: it leaves the task waiting on them and list_answered tells you when they replied.', {
-    taskId: z.string(), text: z.string(),
+    taskId: taskIdArg(), text: z.string(),
     mentionUserIds: z.array(z.string()).optional().describe('Users to mention and notify, by id'),
   }, ({ taskId, text: body, mentionUserIds }) => wrap(async () => {
     const mentions = await mentionsFor(mentionUserIds ?? []);
-    return client.post(`/tasks/${taskId}/comments`, { body: textToDoc(fromAgent(body), { mentions }), mentions: mentions.map((m) => m.id) });
+    return client.post(`${taskPath(taskId)}/comments`, { body: textToDoc(fromAgent(body), { mentions }), mentions: mentions.map((m) => m.id) });
   }));
 
   server.tool('ask_for_input', 'Leave a task waiting on one person\'s answer, without changing its status. Use it when you cannot go on until a person decides or tells you something – a missing requirement, a choice between options, access you lack. Never ask anyone to paste a secret (a password, an API key) in their answer: comments are read by the whole project. Ask them to add it as a project secret, or to grant access, instead. The person gets a notification and sees the question at the top of the task and in their Inbox; their first comment on the task answers it. Then stop working on this task and pick it back up after list_answered shows the answer. For anything that does not block you – progress, a note, an FYI – use comment_on_task instead. Without addressee the question goes to the task\'s assignee, else its reporter, else your owner (a personal agent asks its owner on its owner\'s tasks); agents are never asked. If the task already waits on a question you asked, the new one replaces it; if it waits on someone else\'s question, the call is refused – comment instead. Returns who it went to.', {
@@ -314,7 +314,7 @@ export function buildServer(client: OrdiClient): McpServer {
     addressee: z.string().optional().describe('The person to ask, by user id (see list_users). It must be a person who can open the project; naming anyone else is refused, not redirected'),
   }, ({ task, question, addressee }) => wrap(async () => {
     const res = await client.post<{ id: string; taskId: string; ref: string; addressee: { id: string; name: string }; replaced: string | null }>(
-      `/tasks/${encodeURIComponent(task)}/question`, { question, ...(addressee ? { addresseeId: addressee } : {}) },
+      `${taskPath(task)}/question`, { question, ...(addressee ? { addresseeId: addressee } : {}) },
     );
     return { questionId: res.id, taskId: res.taskId, ref: res.ref, waitingOn: res.addressee, replacedQuestionId: res.replaced };
   }));
@@ -334,7 +334,7 @@ export function buildServer(client: OrdiClient): McpServer {
     })) };
   }));
 
-  server.tool('log_time', 'Log time spent on a task, as the token owner', { taskId: z.string(), durationSeconds: z.number(), note: z.string().optional(), startedAt: z.string().optional() },
+  server.tool('log_time', 'Log time spent on a task, as the token owner', { taskId: taskIdArg(), durationSeconds: z.number(), note: z.string().optional(), startedAt: z.string().optional() },
   ({ taskId, durationSeconds, note, startedAt }) => wrap(() => client.post('/time/entries', { taskId, durationSeconds, note: note ?? '', startedAt: startedAt ?? new Date().toISOString() })));
 
   server.tool('create_invoice_from_time', 'Create a draft invoice from unbilled time', {
