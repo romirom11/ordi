@@ -104,3 +104,28 @@ describe('codex live log', () => {
     expect(outcome.sessionId).toBe('t-6');
   });
 });
+
+describe('codex rate limits', () => {
+  const commandPrinting = (output: string) => line({ type: 'item.completed', item: { id: 'item_0', type: 'command_execution', command: 'npm test', aggregated_output: output, exit_code: 1, status: 'failed' } });
+
+  it('a tool that prints 429 or "rate limit" does not park the run', async () => {
+    const stdout = line({ type: 'thread.started', thread_id: 't-4' })
+      + commandPrinting('listening on port 4290\n✗ returns 429 when the rate limit is hit')
+      + line({ type: 'turn.failed', error: { message: 'stream disconnected before completion' } });
+    const outcome = await createCodexAdapter({ spawn: spawnPrinting(stdout, 1), prepareHome: async () => {} }).run(runInput());
+    expect(outcome.status).toBe('failed');
+  });
+
+  it('Codex reporting a usage limit parks the run', async () => {
+    const stdout = line({ type: 'thread.started', thread_id: 't-5' })
+      + line({ type: 'turn.failed', error: { message: "You've hit your usage limit. Try again in 2 hours." } });
+    const outcome = await createCodexAdapter({ spawn: spawnPrinting(stdout, 1), prepareHome: async () => {} }).run(runInput());
+    expect(outcome.status).toBe('rate_limited');
+    expect(outcome.sessionId).toBe('t-5');
+  });
+
+  it('a 429 on stderr parks the run', async () => {
+    const outcome = await createCodexAdapter({ spawn: spawnPrinting('', 1, 'Error: exceeded retry limit, last status: 429 Too Many Requests'), prepareHome: async () => {} }).run(runInput());
+    expect(outcome.status).toBe('rate_limited');
+  });
+});
