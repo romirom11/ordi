@@ -5,9 +5,9 @@
  * them again. Hand-written frames are for what a recording cannot produce on
  * demand, and they live in agents-runtime.test.ts.
  *
- * `it.fails` marks what an adapter gets wrong today, each with the task that
- * fixes it: the case passes while the bug is there, and the fix turns it into
- * a plain `it`.
+ * When an adapter gets something wrong, mark the case `it.fails` with the
+ * task that fixes it: it passes while the bug is there, and the fix turns it
+ * into a plain `it`.
  */
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -81,11 +81,20 @@ describe('Claude Agent SDK 0.3.261, replayed', () => {
 
   it('a lost session is recognised, so the worker starts a fresh one', async () => {
     // The SDK yields an error_during_execution result whose errors[] names the
-    // missing session, then raises the same text. The adapter keeps only the
-    // result's subtype, so this works because of the raise alone (ORD-52).
+    // missing session, then raises the same text.
     const { outcome } = await runClaude('claude-0.3.261-lost.jsonl', { resume: '00000000-0000-0000-0000-000000000000' });
     expect(outcome.status).toBe('failed');
     expect(outcome.error).toMatch(/No conversation found with session ID/);
+    expect(sessionLost(outcome)).toBe(true);
+  });
+
+  it('a lost session is recognised from the result alone, without the raise after it', async () => {
+    const withoutRaise: QueryFn = () => (async function* () {
+      for (const m of lines('claude-0.3.261-lost.jsonl')) if (!('thrown' in m)) yield m as unknown as SDKMessage;
+    })();
+    const input = runInput({ resume: '00000000-0000-0000-0000-000000000000' });
+    const outcome = await createClaudeCodeAdapter(withoutRaise).run(input);
+    expect(outcome.error).toMatch(/^error_during_execution: No conversation found with session ID/);
     expect(sessionLost(outcome)).toBe(true);
   });
 });
@@ -169,9 +178,7 @@ describe('codex-cli 0.172.0, replayed', () => {
     expect(outcome.error).toMatch(/no rollout found for thread id/);
   });
 
-  // sessionLost() knows only Claude's wording, so a lost Codex thread is a
-  // failed run instead of a fresh start on the same branch.
-  it.fails('a lost thread is recognised, so the worker starts a fresh one (ORD-52)', async () => {
+  it('a lost thread is recognised, so the worker starts a fresh one', async () => {
     const { outcome } = await runCodex('codex-0.172.0-lost', 1, { resume: '00000000-0000-0000-0000-000000000000' });
     expect(sessionLost(outcome)).toBe(true);
   });

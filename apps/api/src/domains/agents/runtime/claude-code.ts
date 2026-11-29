@@ -263,7 +263,12 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                   outcome = { status: 'succeeded', sessionId, report, message: text, error: null, usage, retryAt: null };
                 }
               } else {
-                const reason = message.subtype;
+                // The subtype first (finalization reads limits from it), then
+                // the SDK's own words for it: a missing session is named only
+                // there (ORD-52).
+                const errors = (message as { errors?: unknown }).errors;
+                const detail = Array.isArray(errors) ? errors.filter((x): x is string => typeof x === 'string' && x.trim() !== '').join('\n') : '';
+                const reason = detail ? `${message.subtype}: ${detail}` : message.subtype;
                 outcome = {
                   status: rateLimited ? 'rate_limited' : 'failed', sessionId, report: null,
                   message: lastText, error: reason, usage, retryAt,
