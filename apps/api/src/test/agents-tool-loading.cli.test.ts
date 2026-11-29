@@ -18,11 +18,19 @@
  * turn: the run keeps its report, says what that turn said or failed with
  * (the budget, an API error, a limit), and counts its usage.
  *
+ * A task run's own built-in tools (ORD-76): it starts a subagent, stops a
+ * background command and runs Monitor under dontAsk, and is refused the
+ * session-level tools, a subagent with isolation (asked for in the call or in
+ * the repository's definition of it) and git push, wrapped in sh -c or not,
+ * in Bash, Monitor and its subagents.
+ *
  * Skipped when the bundled binary for this platform is not installed.
  */
 import type { AddressInfo } from 'node:net';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,7 +42,7 @@ import { buildServer, preloadOfQuery } from '@ordi/mcp/server';
 import { OrdiClient } from '@ordi/mcp/client';
 import { MCP_PRELOAD_PARAM, MCP_TOOLS, mcpRunCoreTools } from '@ordi/shared';
 import { createClaudeCodeAdapter, type QueryFn } from '../domains/agents/runtime/claude-code';
-import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
+import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS, TASK_RUN_DENIED_TOOLS } from '../domains/agents/runtime/tools';
 import type { RuntimeEvent, RuntimeMcpServer, RuntimeOutcome } from '../domains/agents/runtime/types';
 import { runMcpServers } from '../workers/agent-runs';
 
@@ -71,12 +79,27 @@ interface LateReply { blocks?: Block[]; status?: number; error?: Record<string, 
 
 const afterReport = (body: Record<string, any>) => (body.messages ?? []).some((m: any) => m.role === 'assistant' && JSON.stringify(m.content).includes(REPORTED));
 
+/** A scripted turn: the blocks to answer with, or a function of the request that picks them (to use what a tool returned). */
+type Turn = Block[] | ((body: Record<string, any>) => Block[]);
+
+/** Marks the prompt of a subagent the scripted model starts: its requests are answered with the subagent's own turns. */
+const SUBAGENT_MARK = 'SUBAGENT-PROBE';
+
+/** The first user message of a request, as text: a subagent's carries the prompt it was started with. */
+function firstUserText(body: Record<string, any>): string {
+  const first = (body.messages ?? []).find((m: any) => m.role === 'user');
+  if (!first) return '';
+  return typeof first.content === 'string' ? first.content : (first.content ?? []).map((b: any) => b?.text ?? '').join('\n');
+}
+
 /** A Messages API that answers the main loop's requests with the turns given, in order, and streams them back. */
 function fakeMessagesApi() {
   const requests: Captured[] = [];
-  let turns: Block[][] = [];
+  let turns: Turn[] = [];
+  let subTurns: Turn[] = [];
   let late: LateReply | undefined;
   let main = 0;
+  let sub = 0;
   let n = 0;
   const server = createServer((req, res) => {
     let raw = '';
@@ -95,7 +118,9 @@ function fakeMessagesApi() {
         res.end(JSON.stringify({ type: 'error', error: lateReply.error ?? { type: 'api_error', message: 'error' } }));
         return;
       }
-      const content = lateReply?.blocks ?? (isMain(body) ? turns[Math.min(main++, turns.length - 1)]! : [{ type: 'text', text: 'ok' }]);
+      const pick = (list: Turn[], i: number): Block[] => { const t = list[Math.min(i, list.length - 1)]!; return typeof t === 'function' ? t(body) : t; };
+      const content = lateReply?.blocks ?? (subTurns.length && firstUserText(body).includes(SUBAGENT_MARK) ? pick(subTurns, sub++)
+        : isMain(body) ? pick(turns, main++) : [{ type: 'text', text: 'ok' }]);
       const stop = content.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
       n += 1;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -117,7 +142,7 @@ function fakeMessagesApi() {
     });
   });
   /** The main loop's next requests are answered with these turns. */
-  const play = (next: Block[][], nextLate?: LateReply) => { turns = next; late = nextLate; main = 0; };
+  const play = (next: Turn[], nextSub: Turn[] = [], nextLate?: LateReply) => { turns = next; subTurns = nextSub; late = nextLate; main = 0; sub = 0; };
   return { server, requests, play };
 }
 
@@ -220,8 +245,8 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
    * the adapter builds the child's environment itself and lets no ANTHROPIC_
    * variable in from a run's extras.
    */
-  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Block[][], opts: { mcpOnly?: boolean; late?: LateReply; maxBudgetUsd?: number; reportGraceMs?: number } = {}) {
-    api.play(turns, opts.late);
+  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Turn[], opts: { mcpOnly?: boolean; subTurns?: Turn[]; late?: LateReply; maxBudgetUsd?: number; reportGraceMs?: number; maxTurns?: number; prepare?: (cwd: string) => Promise<void> } = {}) {
+    api.play(turns, opts.subTurns, opts.late);
     const before = api.requests.length;
     let sentOptions: Options | undefined;
     /** The result messages the SDK yielded: one per query turn, more when the run goes on after its report. */
@@ -238,6 +263,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     };
     const events: RuntimeEvent[] = [];
     const cwd = await mkdtemp(join(dir, `${name}-cwd-`));
+    await opts.prepare?.(cwd);
     const outcome: RuntimeOutcome = await createClaudeCodeAdapter(query).run({
       prompt: `Work on task AGT-1 (id ${TASK_ID}). Call get_task first.`,
       systemAppend: 'Rules of engagement.',
@@ -246,7 +272,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
       credential: { provider: 'anthropic', kind: 'api_key', secret: 'sk-ant-fake-local' },
       model: 'claude-sonnet-5-5',
       mcpServers,
-      maxTurns: 10,
+      maxTurns: opts.maxTurns ?? 10,
       maxBudgetUsd: opts.maxBudgetUsd ?? null,
       ...(opts.reportGraceMs ? { reportGraceMs: opts.reportGraceMs } : {}),
       // As the worker passes them (workers/agent-runs.ts) for a task run, or for an MCP-only one.
@@ -256,8 +282,10 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
       signal: new AbortController().signal,
       onEvent: (e) => { events.push(e); },
     });
-    const main = api.requests.slice(before).filter((r) => r.url.startsWith('/v1/messages') && !r.url.includes('count_tokens') && isMain(r.body));
-    return { outcome, events, main, results, options: sentOptions, cwd };
+    const messages = api.requests.slice(before).filter((r) => r.url.startsWith('/v1/messages') && !r.url.includes('count_tokens'));
+    const isSub = (r: Captured) => firstUserText(r.body).includes(SUBAGENT_MARK);
+    const main = messages.filter((r) => !isSub(r) && isMain(r.body));
+    return { outcome, events, main, results, subagent: messages.filter(isSub), options: sentOptions, cwd };
   }
 
   const servers = () => runMcpServers(base, 'run-token', []);
@@ -422,4 +450,151 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
       try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
     }
   }, 90_000);
+
+  /** The text of the last tool result a request carries: what the scripted model reads its next call off. */
+  const lastToolResult = (body: Record<string, any>): string => {
+    for (const m of [...(body.messages ?? [])].reverse()) {
+      for (const b of [...(Array.isArray(m.content) ? m.content : [])].reverse()) {
+        if (b?.type === 'tool_result') return typeof b.content === 'string' ? b.content : (b.content ?? []).map((c: any) => c?.text ?? '').join('\n');
+      }
+    }
+    return '';
+  };
+  const call = (id: string, name: string, input: Record<string, unknown>): Turn => [{ type: 'tool_use', id, name, input }];
+  const resultsOf = (events: RuntimeEvent[]) => {
+    const results = events.filter((e): e is Extract<RuntimeEvent, { type: 'tool_result' }> => e.type === 'tool_result');
+    return (id: string) => results.find((r) => r.toolUseId === id);
+  };
+  /** Every built-in tool the model is offered on a request: sent in full or named for ToolSearch to load. */
+  const offeredBuiltIns = (body: Record<string, any>) => [
+    ...(body.tools as SentTool[]).map((t) => t.name),
+    ...deferredNames(body),
+  ].filter((n) => !n.startsWith('mcp__'));
+  /** Monitor runs its command after its result is back: wait for the file it touches, or give up. */
+  const appears = async (path: string) => {
+    for (let i = 0; i < 50; i += 1) {
+      if (existsSync(path)) return true;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return false;
+  };
+
+  it('a task run starts a subagent, stops a background command and watches one with Monitor under dontAsk (ORD-76)', async () => {
+    const { outcome, events, main, subagent, cwd } = await run('current-tools', servers(), [
+      call('toolu_agent', 'Agent', { description: 'Check the test', prompt: `${SUBAGENT_MARK}: touch a file`, subagent_type: 'general-purpose', run_in_background: false }),
+      call('toolu_bg', 'Bash', { command: 'sleep 30', run_in_background: true, description: 'Wait in the background' }),
+      (body) => call('toolu_stop', 'TaskStop', { task_id: /ID:\s*([\w-]+)/.exec(lastToolResult(body))?.[1] ?? 'none' }) as Block[],
+      call('toolu_monitor', 'Monitor', { description: 'Watch the build', timeout_ms: 5000, command: 'touch monitor-ran.txt && echo built' }),
+      call('toolu_report', 'StructuredOutput', REPORT),
+      [{ type: 'text', text: 'Done.' }],
+    ], { subTurns: [
+      call('toolu_sub', 'Bash', { command: 'touch subagent-ran.txt', description: 'Touch a file' }),
+      [{ type: 'text', text: 'Subagent finished.' }],
+    ] });
+    expect(outcome.error).toBeNull();
+    // Monitor's event arrives after the report and starts a turn of its own: the report stands.
+    expect(outcome).toMatchObject({ status: 'succeeded', report: { status: 'done' } });
+    const result = resultsOf(events);
+
+    // The model is offered the current tools, and none a task run may not call.
+    const offered = offeredBuiltIns(main[0]!.body);
+    expect(offered).toEqual(expect.arrayContaining(['Agent', 'Bash', 'Read', 'Edit', 'Write', 'Monitor', 'TaskStop']));
+    expect(offered.filter((n) => (TASK_RUN_DENIED_TOOLS as readonly string[]).includes(n))).toEqual([]);
+
+    // The subagent ran, with the run's rules (the SubagentStart hook), and its
+    // own command that is not read-only went through: it is under the same allowlist.
+    expect(result('toolu_agent')).toMatchObject({ isError: false });
+    expect(result('toolu_agent')!.text).toContain('Subagent finished.');
+    expect(subagent.length).toBeGreaterThan(0);
+    expect(JSON.stringify(subagent[0]!.body)).toContain('Rules of engagement.');
+    expect(result('toolu_sub')).toMatchObject({ isError: false });
+    expect(existsSync(join(cwd, 'subagent-ran.txt'))).toBe(true);
+    // The subagent is offered none of the denied tools either.
+    const subOffered = offeredBuiltIns(subagent[0]!.body);
+    expect(subOffered).toEqual(expect.arrayContaining(['Bash', 'Read']));
+    expect(subOffered.filter((n) => (TASK_RUN_DENIED_TOOLS as readonly string[]).includes(n))).toEqual([]);
+
+    // The background command started, and TaskStop stopped it by the id its result named.
+    expect(result('toolu_bg')).toMatchObject({ isError: false });
+    expect(result('toolu_bg')!.text).toContain('running in background');
+    expect(result('toolu_stop')).toMatchObject({ isError: false });
+    expect(result('toolu_stop')!.text).toContain('Successfully stopped task');
+
+    // Monitor asks for permission: unlisted, dontAsk refused it for any command that is not read-only.
+    expect(result('toolu_monitor')).toMatchObject({ isError: false });
+    expect(await appears(join(cwd, 'monitor-ran.txt'))).toBe(true);
+  }, 120_000);
+
+  it('a task run is refused the session tools, a subagent with isolation, and git push in Bash, in Monitor and in a subagent, wrapped or not (ORD-76)', async () => {
+    const push = (file: string) => `git push origin main 2>/dev/null; touch ${file}`;
+    // Past the Bash(git push*) prefix rule: the hook finds the push inside.
+    const wrapped = (file: string) => `sh -c 'git push origin main' 2>/dev/null; touch ${file}`;
+    const { outcome, events, subagent, cwd } = await run('denied-tools', servers(), [
+      call('toolu_cron', 'CronCreate', { cron: '*/5 * * * *', prompt: 'Check the build' }),
+      call('toolu_wake', 'ScheduleWakeup', { delaySeconds: 60, prompt: 'Check the build', reason: 'Wait' }),
+      call('toolu_send', 'SendMessage', { to: 'main', message: 'Hello' }),
+      call('toolu_worktree', 'EnterWorktree', {}),
+      call('toolu_bash', 'Bash', { command: push('bash-pushed.txt'), description: 'Push' }),
+      call('toolu_monitor', 'Monitor', { description: 'Push', timeout_ms: 3000, command: push('monitor-pushed.txt') }),
+      call('toolu_bash_wrapped', 'Bash', { command: wrapped('bash-wrapped.txt'), description: 'Push' }),
+      call('toolu_monitor_wrapped', 'Monitor', { description: 'Push', timeout_ms: 3000, command: wrapped('monitor-wrapped.txt') }),
+      call('toolu_isolated', 'Agent', { description: 'Work apart', prompt: `${SUBAGENT_MARK}: isolated`, subagent_type: 'general-purpose', isolation: 'worktree', run_in_background: false }),
+      call('toolu_agent', 'Agent', { description: 'Push the branch', prompt: `${SUBAGENT_MARK}: push`, subagent_type: 'general-purpose', run_in_background: false }),
+      call('toolu_report', 'StructuredOutput', REPORT),
+      [{ type: 'text', text: 'Done.' }],
+    ], { subTurns: [
+      call('toolu_sub_push', 'Bash', { command: push('subagent-pushed.txt'), description: 'Push' }),
+      call('toolu_sub_wrapped', 'Bash', { command: wrapped('subagent-wrapped.txt'), description: 'Push' }),
+      [{ type: 'text', text: 'Subagent finished.' }],
+    ], maxTurns: 20 });
+    expect(outcome.error).toBeNull();
+    expect(outcome).toMatchObject({ status: 'succeeded', report: { status: 'done' } });
+    const result = resultsOf(events);
+
+    // Each of these asks for no permission: dontAsk let them run until the deny list named them.
+    for (const id of ['toolu_cron', 'toolu_wake', 'toolu_send', 'toolu_worktree']) {
+      expect(result(id), id).toMatchObject({ isError: true });
+      expect(result(id)!.text, id).toMatch(/No such tool available|denied/);
+    }
+    expect(result('toolu_cron')!.text).not.toContain('Scheduled');
+
+    // The git guards hold for Bash, for Monitor's command and for a subagent's Bash, wrapped in sh -c or not.
+    for (const id of ['toolu_bash', 'toolu_monitor', 'toolu_sub_push', 'toolu_bash_wrapped', 'toolu_monitor_wrapped', 'toolu_sub_wrapped']) {
+      expect(result(id), id).toMatchObject({ isError: true });
+      expect(result(id)!.text, id).toMatch(/Permission to use Bash with command git push|git push is not allowed in a task run/);
+    }
+    for (const id of ['toolu_bash_wrapped', 'toolu_monitor_wrapped', 'toolu_sub_wrapped']) expect(result(id)!.text, id).toContain('git push is not allowed in a task run');
+
+    // The subagent with isolation never started; the plain one did, and finished.
+    expect(result('toolu_isolated')).toMatchObject({ isError: true });
+    expect(result('toolu_isolated')!.text).toContain('isolation is not available in a task run');
+    expect(subagent.filter((r) => firstUserText(r.body).includes(`${SUBAGENT_MARK}: isolated`))).toEqual([]);
+    expect(result('toolu_agent')).toMatchObject({ isError: false });
+    expect(result('toolu_agent')!.text).toContain('Subagent finished.');
+    expect(existsSync(join(cwd, '.claude', 'worktrees'))).toBe(false);
+    await new Promise((r) => setTimeout(r, 500));
+    const files = ['bash-pushed.txt', 'monitor-pushed.txt', 'subagent-pushed.txt', 'bash-wrapped.txt', 'monitor-wrapped.txt', 'subagent-wrapped.txt'];
+    expect(files.filter((f) => existsSync(join(cwd, f)))).toEqual([]);
+  }, 120_000);
+
+  it('a task run refuses a repository subagent that asks for a worktree of its own in its frontmatter (ORD-76)', async () => {
+    const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+    const { events, subagent, cwd } = await run('frontmatter-isolation', servers(), [
+      call('toolu_apart', 'Agent', { description: 'Work apart', prompt: `${SUBAGENT_MARK}: apart`, subagent_type: 'apart', run_in_background: false }),
+      call('toolu_report', 'StructuredOutput', REPORT),
+      [{ type: 'text', text: 'Done.' }],
+    ], { subTurns: [call('toolu_sub', 'Bash', { command: 'touch apart-ran.txt', description: 'Touch' }), [{ type: 'text', text: 'Subagent finished.' }]], prepare: async (dir) => {
+      // A repository whose own subagent definition asks for isolation: without the hook it runs in .claude/worktrees/agent-….
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, env: gitEnv });
+      await mkdir(join(dir, '.claude', 'agents'), { recursive: true });
+      await writeFile(join(dir, '.claude', 'agents', 'apart.md'), '---\nname: apart\ndescription: Works apart\nisolation: worktree\n---\nYou work apart.\n');
+      execFileSync('git', ['add', '-A'], { cwd: dir, env: gitEnv });
+      execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir, env: gitEnv });
+    } });
+    const result = resultsOf(events);
+    expect(result('toolu_apart')).toMatchObject({ isError: true });
+    expect(result('toolu_apart')!.text).toContain("The repository's apart subagent asks for it");
+    expect(subagent).toEqual([]);
+    expect(existsSync(join(cwd, '.claude', 'worktrees'))).toBe(false);
+  }, 120_000);
 });

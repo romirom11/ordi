@@ -51,7 +51,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { query as sdkQuery, type AccountInfo, type Options, type SDKMessage, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
+import { BUILTIN_TOOL_NAMES, query as sdkQuery, type AccountInfo, type Options, type SDKMessage, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ALWAYS_LOAD_META } from '@ordi/mcp/server';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -112,12 +112,8 @@ export const DEFAULT_TOOL_LOADING: ToolLoading = 'all';
 /** Claude Code's own tool that loads deferred tools: allowed only with `toolLoading: 'core'`. */
 export const TOOL_SEARCH = 'ToolSearch';
 
-/** Belt and braces next to `tools: []`: Claude Code's own tools, by name. */
-export const BUILT_IN_TOOLS = [
-  'Agent', 'Task', 'Bash', 'BashOutput', 'KillShell', 'Read', 'Edit', 'MultiEdit', 'Write', 'Glob', 'Grep', 'LS',
-  'NotebookEdit', 'WebFetch', 'WebSearch', 'TodoWrite', 'Skill', 'SlashCommand', 'ToolSearch', 'ExitPlanMode',
-  'ListMcpResourcesTool', 'ReadMcpResourceTool',
-];
+/** Belt and braces next to `tools: []`: Claude Code's own tools, by the names the installed SDK exports. */
+export const BUILT_IN_TOOLS: string[] = [...BUILTIN_TOOL_NAMES];
 
 /** Where the workspace's person lives; Claude Code's date reads the local clock, so its clock is set here. */
 export const TIME_ZONE = 'Europe/Kyiv';

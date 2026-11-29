@@ -11,6 +11,7 @@ import { spawn } from 'node:child_process';
 import { USAGE_LIMIT_ERROR_PREFIXES, query as sdkQuery, type Options, type SDKMessage, type SpawnOptions, type SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../../../lib/logger';
 import { newRunMarker, trackGroup, withRunMarker, type ProcessGroup } from './process-group';
+import { taskRunRefusal } from './tools';
 import {
   AGENT_REPORT_SCHEMA, parseReport, withExtraEnv, type RuntimeFailure,
   type RuntimeAdapter, type RuntimeCredential, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage,
@@ -291,32 +292,35 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               if (hookInput.hook_event_name !== 'PreToolUse') return { continue: true };
               // An MCP-only run refuses every other tool by its name's shape,
               // whatever the harness calls its tools this release: `tools: []`
-              // and the deny list name them, this does not need to. Decided
-              // before the log line, which may fail without changing it.
-              const deny = mcpOnly && !mcpOnlyMayCall(hookInput.tool_name);
+              // and the deny list name them, this does not need to. A task run
+              // refuses what its deny rules cannot express (taskRunRefusal):
+              // a wrapped git push, a subagent with isolation. Subagents' calls
+              // come through here too. Decided before the log line, which may
+              // fail without changing it.
+              const refusal = mcpOnly
+                ? (mcpOnlyMayCall(hookInput.tool_name) ? null : `${hookInput.tool_name} is not available in this run: only the MCP tools are.`)
+                : await taskRunRefusal(hookInput.tool_name, hookInput.tool_input, input.cwd);
               try {
                 await input.onEvent({ type: 'tool_use', toolUseId: hookInput.tool_use_id, name: hookInput.tool_name, input: hookInput.tool_input });
               } catch (e) {
                 logger.warn({ err: e, tool: hookInput.tool_name }, 'tool_use event not recorded');
               }
-              if (deny) {
+              if (refusal) {
                 return {
                   continue: true,
-                  hookSpecificOutput: {
-                    hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
-                    permissionDecisionReason: `${hookInput.tool_name} is not available in this run: only the MCP tools are.`,
-                  },
+                  hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: refusal },
                 };
               }
               return { continue: true };
             }],
           }],
-          // A subagent started with the Task tool begins from its own prompt,
-          // not from systemPrompt.append, so it would not know the commit
-          // convention, that it must not push or rewrite history, or the rules
-          // on secrets. It gets the whole append rather than a cut of it: the
-          // rules are one text built per run (code rules, secret rules, the
-          // workspace's instructions), and a cut made here would drift from it.
+          // A subagent started with the Agent tool (Task before) begins from
+          // its own prompt, not from systemPrompt.append, so it would not know
+          // the commit convention, that it must not push or rewrite history,
+          // or the rules on secrets. It gets the whole append rather than a
+          // cut of it: the rules are one text built per run (code rules,
+          // secret rules, the workspace's instructions), and a cut made here
+          // would drift from it.
           // The header keeps the parts that belong to the run as a whole (the
           // closing comment, the structured report) with the agent that
           // started it.
