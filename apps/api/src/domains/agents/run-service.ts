@@ -23,6 +23,7 @@ import { buildRulesOfEngagement, buildTaskBrief, type PromptContext } from './pr
 import { resolveRepository } from './repository';
 import { forgetRunScope, forgetRunSecrets, recordRunEvent, registerRunScope, registerRunSecrets } from './run-events';
 import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
+import { redactPastedSecrets } from './pasted-secrets';
 import {
   cancelRequested, claimRuns, finishRun, loadRun, newestHumanCommentSince, parkRunForQuota, queueRun,
   recordRunProgress, requeueStaleRuns, startRun, touchRun, type RunRow,
@@ -227,7 +228,9 @@ export async function prepare(runId: string): Promise<RunBundle> {
       completionCategory: profile.completionCategory, instructions: profile.instructions,
     },
     agent: { id: agent.id, name: agent.name, email: agent.email },
-    task: { id: task.id, number: task.number, title: task.title, description: docToText(task.description) },
+    // The description serves only the branch-name model: it leaves the API
+    // without pasted secrets (the worker redacts the title and again the description).
+    task: { id: task.id, number: task.number, title: task.title, description: redactPastedSecrets(docToText(task.description)) },
     project: { id: project.id, key: project.key, name: project.name },
     connectors: setup.connectors.map((c) => c.slug),
     credentials,

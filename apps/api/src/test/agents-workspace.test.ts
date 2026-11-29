@@ -10,14 +10,15 @@ import { promisify } from 'node:util';
 import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getDb, schema } from '@ordi/db';
+import { getDb, schema, eq } from '@ordi/db';
 import { resetDb, seedRolesAndUsers } from './helpers';
 import { setupWorkspace, type Workspace } from './agents-helpers';
 import {
   prepareWorkspace, publishWorkspace, cleanupWorkspace, setGitRunner, checkoutDir, redactGitError, explainPushError,
   pullRequestTitle, buildPullRequestBody, readPullRequestTemplate,
 } from '../domains/agents/workspace';
-import { buildTaskBrief } from '../domains/agents/prompt';
+import { buildTaskBrief, buildRulesOfEngagement } from '../domains/agents/prompt';
+import { PASTED_SECRET_MARKER } from '../domains/agents/pasted-secrets';
 import { resolveRepository } from '../domains/agents/repository';
 import { encrypt } from '../lib/crypto';
 import { env } from '../env';
@@ -304,5 +305,119 @@ describe('the repository pull request template', () => {
     });
     expect(plain).not.toContain('Pull request template');
     await rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe('secrets pasted into the task', () => {
+  it('stay out of the branch named from the title, the commit subject and the pull request title', async () => {
+    const title = 'Login fails, password: FakePass42';
+    expect(pullRequestTitle('WSG-5', title)).toBe(`WSG-5: Login fails, password: ${PASTED_SECRET_MARKER}`);
+    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 5, taskTitle: title, agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const w = await prepareWorkspace(input);
+    // The marker's own words do not land in the branch name either.
+    expect(w.branch).toBe('feature/wsg-5-login-fails-password');
+    await writeFile(join(w.dir, 'login.ts'), 'export const fixed = true;\n');
+    const kept = await publishWorkspace(w, { ref: 'WSG-5', title, summary: '', existingPrUrl: null, openPullRequest: false });
+    expect(kept).toMatchObject({ pushed: true, commits: 1 });
+    const subject = (await git(['log', '-1', '--format=%s', w.branch!], bare)).trim();
+    expect(subject).toBe(`WIP WSG-5: Login fails, password: ${PASTED_SECRET_MARKER} (run stopped early)`);
+    const refs = await git(['for-each-ref', '--format=%(refname)'], bare);
+    expect(`${refs}${subject}`.toLowerCase()).not.toContain('fakepass42');
+    await cleanupWorkspace(ws.taskId);
+  }, 30_000);
+
+  it('stay out of the brief: the comment and the description carry the marker, and the rules say what it means', async () => {
+    const { db } = getDb();
+    // Fake values with the shape of real ones.
+    const key = ['sk-ant-', 'api03-FAKEFAKEFAKEFAKE0000000000000000-FAKE'].join(''); // joined so secret scanners do not flag the source
+    const password = 'Fake-Staging-Pw-42';
+    const doc = (...paragraphs: string[]) => ({ type: 'doc', content: paragraphs.map((t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] })) });
+    const [comment] = await db.insert(schema.comments).values({
+      taskId: ws.taskId, authorId: ws.users.member!.userId,
+      body: doc(`Here is the key for the import: ${key}`, 'Ping me on ORD-12 when it is done.'),
+    }).returning();
+    await db.update(schema.tasks).set({ description: doc('Log in to staging as admin.', `password: ${password}`) }).where(eq(schema.tasks.id, ws.taskId));
+    const ctx = {
+      taskId: ws.taskId, ref: 'WSG-1', title: 'Real git', projectKey: 'WSG', projectName: 'Workspace',
+      completionCategory: 'in_review', completionStatusName: null, branch: 'feature/wsg-1', repoFullName: 'acme/real',
+      agentName: 'Claude', instructions: '', followUpCommentId: null, connectorSlugs: [],
+    };
+    try {
+      const brief = await buildTaskBrief(ctx);
+      expect(brief).not.toContain(key);
+      expect(brief).not.toContain('FAKEFAKE');
+      expect(brief).not.toContain(password);
+      expect(brief).toContain(`> Here is the key for the import: ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain('> Ping me on ORD-12 when it is done.');
+      expect(brief).toContain(`password: ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain('Log in to staging as admin.');
+
+      // A follow-up on that comment quotes it the same way.
+      const followUp = await buildTaskBrief({ ...ctx, followUpCommentId: comment!.id });
+      expect(followUp).not.toContain(key);
+      expect(followUp).toContain(PASTED_SECRET_MARKER);
+
+      for (const rules of [buildRulesOfEngagement(ctx), buildRulesOfEngagement({ ...ctx, secretVars: [{ variable: 'SECRET_IMPORT_KEY', secretName: 'IMPORT_KEY', fieldLabel: 'API key' }] })]) {
+        expect(rules).toContain(`Where the brief shows ${PASTED_SECRET_MARKER}`);
+        expect(rules).toContain('list_project_secrets and check_project_secret');
+        expect(rules).toContain('SECRET_<NAME>');
+      }
+    } finally {
+      await db.delete(schema.comments).where(eq(schema.comments.id, comment!.id));
+      await db.update(schema.tasks).set({ description: null }).where(eq(schema.tasks.id, ws.taskId));
+    }
+  });
+
+  it('stay out of every field a person typed: project, template, status, labels, authors, requester, instructions', async () => {
+    const { db } = getDb();
+    const key = ['sk-ant-', 'api03-FAKEFAKEFAKEFAKE0000000000000000-FAKE'].join(''); // joined so secret scanners do not flag the source
+    const pw = (n: number) => `password: Fake-Field-Pw-${n}`;
+    const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, ws.taskId));
+    const [status] = await db.select().from(schema.taskStatuses).where(eq(schema.taskStatuses.id, task!.statusId!));
+    // A label rule, not a provider key: the provider rules would catch a key anywhere.
+    const [label] = await db.insert(schema.labels).values({ name: `ops ${pw(8)}` }).returning();
+    await db.insert(schema.taskLabels).values({ taskId: ws.taskId, labelId: label!.id });
+    await db.update(schema.taskStatuses).set({ name: `Todo ${pw(1)}` }).where(eq(schema.taskStatuses.id, status!.id));
+    const [user] = await db.select().from(schema.users).where(eq(schema.users.id, ws.users.member!.userId));
+    await db.update(schema.users).set({ name: `Olena ${pw(2)}` }).where(eq(schema.users.id, user!.id));
+    const doc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Looks good.' }] }] };
+    const [comment] = await db.insert(schema.comments).values({ taskId: ws.taskId, authorId: user!.id, body: doc }).returning();
+    const ctx = {
+      taskId: ws.taskId, ref: 'WSG-1', title: 'Real git', projectKey: 'WSG', projectName: `Workspace ${pw(3)}`,
+      completionCategory: 'in_review', completionStatusName: `Review ${pw(4)}`, branch: 'feature/wsg-1', repoFullName: 'acme/real',
+      agentName: `Claude ${pw(5)}`, instructions: `Deploy with ${key}`, followUpCommentId: null, connectorSlugs: [],
+      requester: { id: user!.id, name: `Olena ${pw(6)}` },
+      pullRequestTemplate: `## Checklist\n- [ ] tested\n${pw(7)}`,
+    };
+    try {
+      const brief = await buildTaskBrief(ctx);
+      const followUp = await buildTaskBrief({ ...ctx, followUpCommentId: comment!.id });
+      const lost = await buildTaskBrief({ ...ctx, followUpCommentId: comment!.id, sessionLost: true });
+      const rules = buildRulesOfEngagement(ctx);
+      for (const out of [brief, followUp, lost, rules]) {
+        expect(out).not.toContain(key);
+        expect(out).not.toContain('Fake-Field-Pw');
+      }
+      expect(brief).toContain(`Project: WSG – Workspace password: ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain(`Current status: Todo password: ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain(`Labels: ops password: ${PASTED_SECRET_MARKER}`);
+      expect(brief).toContain(`**Olena password: ${PASTED_SECRET_MARKER}**`);
+      expect(brief).toContain(`> - [ ] tested\n> password: ${PASTED_SECRET_MARKER}`);
+      expect(followUp).toContain(`Answer Olena password: ${PASTED_SECRET_MARKER} in your closing comment`);
+      // Refs, ids and tool names stay as they are.
+      expect(brief).toContain('# WSG-1: ');
+      expect(followUp).toContain(`mentionUserIds: ["${user!.id}"]`);
+      expect(rules).toContain(`user id ${user!.id}`);
+      expect(rules).toContain('working on task WSG-1');
+      expect(rules).toContain('comment_on_task');
+      expect(rules).toContain(`Instructions from the workspace:\nDeploy with ${PASTED_SECRET_MARKER}`);
+      expect(rules).toContain(`"Review password: ${PASTED_SECRET_MARKER}"`);
+    } finally {
+      await db.delete(schema.comments).where(eq(schema.comments.id, comment!.id));
+      await db.delete(schema.taskLabels).where(eq(schema.taskLabels.labelId, label!.id));
+      await db.delete(schema.labels).where(eq(schema.labels.id, label!.id));
+      await db.update(schema.taskStatuses).set({ name: status!.name }).where(eq(schema.taskStatuses.id, status!.id));
+      await db.update(schema.users).set({ name: user!.name }).where(eq(schema.users.id, user!.id));
+    }
   });
 });

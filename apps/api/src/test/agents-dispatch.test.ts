@@ -17,6 +17,7 @@ import {
 import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
 import { setGitRunner, harnessDir, taskDir, pruneTaskDirs, type GitRunner } from '../domains/agents/workspace';
 import { executeRun } from '../workers/agent-runs';
+import { PASTED_SECRET_MARKER } from '../domains/agents/pasted-secrets';
 import { completionStatus, agentActor, localRunBackend, toClaimedRun, listWorkers } from '../domains/agents/run-service';
 import { createHttpRunBackend } from '../domains/agents/run-backend-http';
 import { app } from './helpers';
@@ -503,6 +504,44 @@ describe('the worker end to end', () => {
     expect(run.branch).toMatch(/^feature\/dsp-\d+-zvit-po-vidpustkakh$/);
   });
 
+  it('a secret pasted into the title stays out of the fallback branch, the commit subject and the pull request title', async () => {
+    const task = await newTask('Login fails, password: FakePass42');
+    await assign(task.id, [agentId]);
+    let seen: RuntimeRunInput | null = null;
+    // No suggestion: the branch falls back to the title.
+    restoreAdapter = setRuntimeAdapter(adapter(async (input) => { seen = input; return done(); }));
+    const gitLog: string[][] = [];
+    const base = fakeGit(gitLog);
+    // Something is staged, so the leftovers get a commit of their own.
+    setGitRunner(async (args, opts) => (args[0] === 'diff' && args[1] === '--cached' ? { stdout: 'fix.txt\n', stderr: '' } : base(args, opts)));
+    const opened: { title: string }[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).includes('/pulls')) return realFetch(url, init);
+      if (init?.method !== 'POST') return new Response('[]', { status: 200 });
+      opened.push(JSON.parse(String(init.body)) as { title: string });
+      return new Response(JSON.stringify({ html_url: 'https://github.com/acme/app/pull/1' }), { status: 201 });
+    }) as typeof fetch;
+    let run;
+    try {
+      run = await runToEnd(task.id);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(run.status).toBe('succeeded');
+    expect(run.branch).toMatch(/^feature\/dsp-\d+-login-fails-password$/);
+    const [, number] = /dsp-(\d+)-/.exec(run.branch!)!;
+    const subject = `DSP-${number}: Login fails, password: ${PASTED_SECRET_MARKER}`;
+    expect(gitLog.find((a) => a[0] === 'commit')).toEqual(['commit', '-m', subject]);
+    expect(opened.map((p) => p.title)).toEqual([subject]);
+    expect(run.prUrl).toBe('https://github.com/acme/app/pull/1');
+    expect(seen!.prompt).toContain(run.branch!);
+    for (const out of [run.branch!, seen!.prompt, ...gitLog.flat(), ...opened.map((p) => p.title)]) {
+      expect(out.toLowerCase()).not.toContain('fakepass42');
+    }
+    expect(run.branch).not.toContain('secret-removed');
+  });
+
   it('a push refused with 403 keeps the checkout and tells the user what to fix', async () => {
     const owner = reqAs(ws.users.owner!.cookie);
     const task = await newTask('Denied');
@@ -676,6 +715,34 @@ describe('the worker end to end', () => {
   it('resolves the review status by name, else the last in-progress status', async () => {
     const status = await completionStatus(ws.projectId, 'in_review');
     expect(status?.id).toBe(ws.reviewStatusId);
+  });
+
+  it('secrets pasted into the task stay out of what the branch-name model reads: the title and the description are redacted before the cut', async () => {
+    // Fake values, joined so secret scanners do not take the source for a leak.
+    const key = ['gh', 'p_', 'FAKEfake0000000000000000000000000000'].join('');
+    const task = await newTask(`Rotate the deploy key ${key}`);
+    // The password starts 5 characters before the 1500-character cut of the description.
+    const filler = 'word '.repeat(297);
+    const { db } = getDb();
+    await db.update(schema.tasks).set({
+      description: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `${filler}password: FakePass42` }] }] },
+    }).where(eq(schema.tasks.id, task.id));
+    await assign(task.id, [agentId]);
+    let slugInput: { title: string; description: string } | null = null;
+    restoreAdapter = setRuntimeAdapter({
+      ...adapter(async () => done()),
+      suggestBranchSlug: async (input) => { slugInput = { title: input.title, description: input.description }; return 'rotate-deploy-key'; },
+    });
+    const run = await runToEnd(task.id);
+    expect(run.status).toBe('succeeded');
+    const seen = slugInput!;
+    expect(seen.title).toBe(`Rotate the deploy key ${PASTED_SECRET_MARKER}`);
+    expect(seen.description).toBe(`${filler}password: ${PASTED_SECRET_MARKER}`.slice(0, 1500));
+    for (const leak of [key, 'FAKEfake', 'FakeP']) {
+      expect(seen.title).not.toContain(leak);
+      expect(seen.description).not.toContain(leak);
+    }
+    expect(run.branch).toMatch(/rotate-deploy-key$/);
   });
 
   it('a run without any credential fails with a clear reason', async () => {
