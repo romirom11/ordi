@@ -369,6 +369,24 @@ GitHub and Anthropic), and eventually its own virtual machine – the API does
 not know about any of this. The worker's state is visible in
 **Settings → Agents** (heartbeat every 15 seconds).
 
+**Approval of irreversible actions is a guardrail, not a sandbox.** With
+"Ask before irreversible actions" (on by default), an agent's call to send an
+invoice, delete a status or rewrite a task, page, note or project through
+ordi's own tools waits for a person to approve it, and its run token is
+refused on the REST API outside ordi's MCP server. That catches an agent's
+mistakes. It does not contain an agent that sets out to get around it with
+its shell: concurrent runs in one `agent-worker` container share an OS user,
+so a run's shell can read a sibling run's token, which may carry no such
+policy (separate users per run are ORD-72). With the built-in worker
+(`AGENT_WORKER_ENABLED=1`) the shell runs as the API process's own user in
+the `api` container and reaches what the API holds, so keep runs in the
+`agent-worker` container (`AGENT_WORKER_ENABLED=0` on `api`, the compose
+default). Connector tools are not covered at all. The image sets
+`NODE_OPTIONS=--disable-sigusr1`, which every Node process of both services
+inherits – pnpm, the tsx CLI and the server or worker it starts – so none of
+them opens a debugger on SIGUSR1. If you set `NODE_OPTIONS` yourself, keep
+`--disable-sigusr1` in it.
+
 **Upgrading from v1.33 or older?** Add `AGENT_WORKER_SECRET` to the
 environment – without it `docker-compose.prod.yml` now does not come up. If
 you had already uncommented `agent-worker` yourself, remove your copy: the

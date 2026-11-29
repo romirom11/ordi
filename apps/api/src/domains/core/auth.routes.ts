@@ -195,7 +195,9 @@ export function authRoutes() {
       oauthClient: schema.oauthClients.name, forClient: schema.apiTokens.forClient,
     }).from(schema.apiTokens)
       .leftJoin(schema.oauthClients, eq(schema.oauthClients.id, schema.apiTokens.oauthClientId))
-      .where(eq(schema.apiTokens.userId, actor.userId));
+      // A person's own and their clients' tokens; not the five-minute one an
+      // approved proposal ran with.
+      .where(and(eq(schema.apiTokens.userId, actor.userId), eq(schema.apiTokens.purpose, 'personal')));
     return c.json({
       data: rows.map(({ oauthClient, forClient, ...row }) => ({
         ...row,

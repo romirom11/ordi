@@ -152,6 +152,8 @@ extendDict({
     'agents.connectorsNoAccess': 'Managing connectors needs the “Manage integrations” permission.',
     'agents.agentEnabled': 'Enabled',
     'agents.agentEnabledHint': 'A disabled agent keeps its settings but is never dispatched.',
+    'agents.confirmIrreversible': 'Ask before irreversible actions',
+    'agents.confirmIrreversibleHint': 'A guardrail against mistakes in ordi\'s own actions, not connector tools: sending an invoice, deleting a status or rewriting a task, page, note or project waits for a person to approve it in their Inbox.',
     // Workers
     'agents.workers': 'Workers',
     'agents.workersDesc': 'The processes that execute runs, and whether the runtime is installed next to them.',
@@ -286,6 +288,8 @@ extendDict({
     'agents.connectorsNoAccess': 'Керування конекторами потребує дозволу «Керування інтеграціями».',
     'agents.agentEnabled': 'Увімкнений',
     'agents.agentEnabledHint': 'Вимкнений агент зберігає налаштування, але задачі йому не надсилаються.',
+    'agents.confirmIrreversible': 'Питати перед незворотними діями',
+    'agents.confirmIrreversibleHint': 'Запобіжник від помилок у власних діях ordi, а не в інструментах конекторів: надсилання рахунку, видалення статусу чи переписування задачі, сторінки, нотатки або проєкту чекає, поки людина погодить це у своїх Вхідних.',
     // Workers
     'agents.workers': 'Виконавці',
     'agents.workersDesc': 'Процеси, які виконують запуски, та наявність середовища поруч із ними.',
@@ -636,6 +640,7 @@ interface AgentDraft {
   fallbackCredentialId: string;
   connectorIds: string[];
   enabled: boolean;
+  confirmIrreversible: boolean;
 }
 
 function draftOf(agent: AgentLookup | null, defaultRoleId: string): AgentDraft {
@@ -655,6 +660,7 @@ function draftOf(agent: AgentLookup | null, defaultRoleId: string): AgentDraft {
     connectorIds: agent?.connectorIds ?? [],
     // Switched off is either flag: the list calls such an agent Disabled too.
     enabled: agent ? agent.enabled && agent.isActive : true,
+    confirmIrreversible: agent?.confirmIrreversible ?? true,
   };
 }
 
@@ -703,6 +709,7 @@ function AgentDialog({ open, onClose, agent, roles, credentials }: {
     fallbackCredentialId: draft.fallbackCredentialId || null,
     connectorIds: draft.connectorIds,
     enabled: draft.enabled,
+    confirmIrreversible: draft.confirmIrreversible,
   });
 
   // Switching an existing agent on or off goes through its own endpoint, which
@@ -851,6 +858,14 @@ function AgentDialog({ open, onClose, agent, roles, credentials }: {
           {!can('integrations.manage')
             ? <p className="mt-1 text-[11px] text-faint">{t('agents.connectorsNoAccess')}</p>
             : connectors.length === 0 ? <p className="mt-1 text-[11px] text-faint">{t('agents.connectorsEmpty')}</p> : null}
+        </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-border pt-3">
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium">{t('agents.confirmIrreversible')}</div>
+            <div className="mt-0.5 text-xs text-muted-foreground">{t('agents.confirmIrreversibleHint')}</div>
+          </div>
+          <Switch checked={draft.confirmIrreversible} onChange={(v) => set('confirmIrreversible', v)} label={t('agents.confirmIrreversible')} />
         </div>
 
         <div className="flex items-center justify-between gap-4 border-t border-border pt-3">

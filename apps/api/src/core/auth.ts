@@ -11,6 +11,7 @@ import { sha256 } from '../lib/crypto';
 import { PERSONAL_AGENT_PERMISSIONS } from '@ordi/shared';
 import { effectivePermissions, loadRolePermissions } from './rbac';
 import { buildAccessContext, buildPersonalAgentAccess } from './access';
+import { isMcpInternal, MCP_INTERNAL_HEADER } from './mcp-internal';
 
 export const SESSION_COOKIE = 'ordi_session';
 
@@ -40,6 +41,11 @@ export async function resolveActor(
     if (token) {
       if (token.revokedAt) return null;
       if (token.expiresAt && token.expiresAt <= new Date()) return null;
+      // A token that asks before irreversible actions is ordi's MCP
+      // endpoint's to use, not a REST credential (core/mcp-internal.ts).
+      if (token.confirmPolicy === 'irreversible' && !isMcpInternal(c.req.header(MCP_INTERNAL_HEADER))) {
+        throw err.forbidden('This token works only through ordi\'s MCP server: call the ordi tools, where an irreversible action waits for a person to approve it.');
+      }
       userId = token.userId;
       tokenScopes = (token.scopes as string[]) ?? [];
       readOnly = token.readOnly;

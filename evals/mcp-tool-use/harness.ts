@@ -203,6 +203,26 @@ export type CatalogFactory = (client: OrdiClient) => McpServer;
  */
 export const runCatalog: CatalogFactory = (client) => buildServer(client, { preload: 'run' });
 
+/** Who an eval proposal waits on: the person the model works for. */
+export const WAITING_ON = 'Olena Hrytsenko';
+
+/**
+ * The real catalog as a run whose agent asks before irreversible actions
+ * connects to it (confirm policy `irreversible`, plan 2026-11-28-001 R2): a
+ * destructive tool call is stored as a proposal waiting on Olena and runs
+ * nothing, and the model reads the production proposal result
+ * (`proposalResult` in @ordi/mcp). Each catalog numbers its own proposals.
+ */
+export const confirmingCatalog: CatalogFactory = (client) => {
+  let n = 0;
+  return buildServer(client, { preload: 'run', confirm: { propose: async () => ({ proposalId: `proposal-${++n}`, waitingOn: WAITING_ON }) } });
+};
+
+/** The catalog a case runs against: the confirming one for a case with `confirm`. */
+export function catalogFor(c: { confirm?: 'irreversible' }): CatalogFactory | undefined {
+  return c.confirm === 'irreversible' ? confirmingCatalog : undefined;
+}
+
 export async function connectCatalog(workspace: FakeWorkspace, build: CatalogFactory = runCatalog): Promise<{ client: Client; tools: ToolSpec[]; close: () => Promise<void> }> {
   const server = build(workspace.client());
   const client = new Client({ name: 'ordi-evals', version: '0' });

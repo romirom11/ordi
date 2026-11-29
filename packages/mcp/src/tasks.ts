@@ -25,6 +25,8 @@ import { z } from 'zod';
 import { MAX_SUBTASK_DEPTH, TASK_PRIORITIES, TASK_STATUS_CATEGORIES, docToText, secretEnvVars, textToDoc } from '@ordi/shared';
 import { OrdiApiError, type OrdiClient } from './client';
 import { absolutizeImageSrcs, projectDescriptionText, relativizeImageSrcs, wrap } from './format';
+import { proposeCall, type ConfirmPolicy } from './proposals';
+import { apiPath, raw } from './paths';
 import { PROJECT_STATUSES } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -60,7 +62,7 @@ interface Project { id: string; key: string; name: string; status?: string }
 /** A project by id or by key ("CONTENT"), with the reachable keys in the error. */
 async function resolveProject(client: OrdiClient, ref: string): Promise<Project> {
   const wanted = ref.trim();
-  if (isId(wanted)) return client.get<Project>(`/projects/${wanted}`);
+  if (isId(wanted)) return client.get<Project>(apiPath`/projects/${wanted}`);
   const res = await client.get<{ data: Project[] }>('/projects');
   const hit = res.data.find((p) => String(p.key ?? '').toUpperCase() === wanted.toUpperCase());
   if (!hit) {
@@ -83,8 +85,8 @@ function vocabLoader(client: OrdiClient, projectId: string): () => Promise<Vocab
   let pending: Promise<Vocab> | null = null;
   return () => {
     pending ??= Promise.all([
-      client.get<{ data: Row[] }>(`/projects/${projectId}/task-statuses`),
-      client.get<{ data: Row[] }>(`/task-types?projectId=${projectId}`),
+      client.get<{ data: Row[] }>(apiPath`/projects/${projectId}/task-statuses`),
+      client.get<{ data: Row[] }>(apiPath`/task-types?projectId=${projectId}`),
       client.get<{ data: Row[] }>('/labels?scope=task'),
     ]).then(([statuses, types, labels]) => ({ statuses: statuses.data, types: types.data, labels: labels.data }));
     return pending;
@@ -158,7 +160,7 @@ async function resolveParent(client: OrdiClient, projectId: string, ref: string,
     let ancestor: string | null = parent.parentId ?? null;
     for (let hops = 0; ancestor && hops < MAX_SUBTASK_DEPTH; hops++) {
       if (ancestor === selfId) throw new Error(`Task ${parent.ref ?? parent.id} is a subtask of this task, so it cannot be its parent.`);
-      ancestor = (await client.get<Row>(`/tasks/${ancestor}`)).parentId ?? null;
+      ancestor = (await client.get<Row>(apiPath`/tasks/${ancestor}`)).parentId ?? null;
     }
   }
   return parent.id;
@@ -166,7 +168,7 @@ async function resolveParent(client: OrdiClient, projectId: string, ref: string,
 
 async function resolveCycle(client: OrdiClient, projectId: string, ref: string): Promise<string> {
   const wanted = ref.trim();
-  const cycles = (await client.get<{ data: Row[] }>(`/projects/${projectId}/cycles`)).data;
+  const cycles = (await client.get<{ data: Row[] }>(apiPath`/projects/${projectId}/cycles`)).data;
   const hit = cycles.find((c) => c.id === wanted)
     ?? cycles.find((c) => String(c.name).toLowerCase() === wanted.toLowerCase());
   if (!hit) {
@@ -178,7 +180,7 @@ async function resolveCycle(client: OrdiClient, projectId: string, ref: string):
 
 async function resolveMilestone(client: OrdiClient, projectId: string, ref: string): Promise<string> {
   const wanted = ref.trim();
-  const milestones = (await client.get<{ data: Row[] }>(`/projects/${projectId}/milestones`)).data;
+  const milestones = (await client.get<{ data: Row[] }>(apiPath`/projects/${projectId}/milestones`)).data;
   const hit = milestones.find((m) => m.id === wanted)
     ?? milestones.find((m) => String(m.name).toLowerCase() === wanted.toLowerCase());
   if (!hit) {
@@ -276,7 +278,7 @@ async function appendLinks(
     const dupe = known.find((e) => sameUrl(e.url, link.url));
     if (dupe) { out.push({ url: dupe.url, title: dupe.title, added: false }); continue; }
     const title = link.title?.trim() || hostOf(link.url);
-    await client.post(`/tasks/${taskId}/links`, { url: link.url, title });
+    await client.post(apiPath`/tasks/${taskId}/links`, { url: link.url, title });
     known.push({ url: link.url, title });
     out.push({ url: link.url, title, added: true });
   }
@@ -284,7 +286,7 @@ async function appendLinks(
 }
 
 async function loadLinks(client: OrdiClient, taskId: string): Promise<Row[]> {
-  const task = await client.get<Row>(`/tasks/${taskId}?include=links`);
+  const task = await client.get<Row>(apiPath`/tasks/${taskId}?include=links`);
   return (task.links as Row[] | undefined) ?? [];
 }
 
@@ -294,7 +296,7 @@ async function loadLinks(client: OrdiClient, taskId: string): Promise<Row[]> {
  * labels it *sent* would report a set the server may have stored differently.
  */
 async function readBack(client: OrdiClient, taskId: string, vocab: () => Promise<Vocab>) {
-  const task = await client.get<Row>(`/tasks/${taskId}?include=labels`);
+  const task = await client.get<Row>(apiPath`/tasks/${taskId}?include=labels`);
   const labels = (task.labels as Row[] | undefined) ?? [];
   return compact(task, await vocab(), labels.map((l) => l.id));
 }
@@ -308,9 +310,9 @@ async function findByKey(
   key: string,
 ): Promise<Row | null> {
   const match = (rows: Row[]) => rows.find((t) => String(t.customFields?.[keyField] ?? '') === key) ?? null;
-  const cf = encodeURIComponent(JSON.stringify([{ field_key: keyField, op: 'eq', value: key }]));
+  const cf = JSON.stringify([{ field_key: keyField, op: 'eq', value: key }]);
   try {
-    const res = await client.get<{ data: Row[] }>(`/tasks?projectId=${projectId}&limit=200&cf=${cf}`);
+    const res = await client.get<{ data: Row[] }>(apiPath`/tasks?projectId=${projectId}&limit=200&cf=${cf}`);
     return match(res.data);
   } catch (e) {
     // No definition for the key field means the API cannot filter on it (the
@@ -318,7 +320,7 @@ async function findByKey(
     // instead, and say so rather than reporting a false "not found" when the
     // project is larger than the window.
     if (!(e instanceof OrdiApiError) || e.code !== 'validation_error') throw e;
-    const res = await client.get<{ data: Row[]; nextCursor: string | null }>(`/tasks?projectId=${projectId}&limit=${SCAN_LIMIT}`);
+    const res = await client.get<{ data: Row[]; nextCursor: string | null }>(apiPath`/tasks?projectId=${projectId}&limit=${SCAN_LIMIT}`);
     const hit = match(res.data);
     if (!hit && res.nextCursor) {
       throw new Error(`Cannot tell whether ${keyField}="${key}" already exists: the project holds more than ${SCAN_LIMIT} tasks and "${keyField}" is not a defined custom field, so the API cannot filter on it. Define it once with create_custom_field { entityType: "tasks", key: "${keyField}", type: "text" } and call again.`);
@@ -401,7 +403,33 @@ const writeSchema = {
   milestone: z.string().nullable().optional().describe('Milestone id or name (see get_project_schema) – the stage of the project this task delivers; null takes it out'),
 };
 
-export function registerTaskTools(server: McpServer, client: OrdiClient): void {
+/**
+ * The upsert_task arguments its fingerprint covers (title, text, date and
+ * status) and the ones that only find the task. An update setting nothing
+ * else changes only what the fingerprint can vouch was the agent's own.
+ */
+const FINGERPRINTED_UPSERT_ARGS = new Set(['project', 'key', 'title', 'text', 'status', 'dueDate', 'keyField', 'ifExists']);
+
+/** True when the call sets no field outside the fingerprint: no assignees, labels, priority, milestone, links, or custom field but the key. */
+function onlyFingerprinted(input: Record<string, unknown>, keyField: string): boolean {
+  return Object.entries(input).every(([k, v]) => v === undefined
+    || FINGERPRINTED_UPSERT_ARGS.has(k)
+    || (k === 'force' && !v)
+    || (k === 'customFields' && !!v && typeof v === 'object' && Object.keys(v).every((f) => f === keyField)));
+}
+
+export interface TaskToolOptions {
+  /** The token's confirm policy `irreversible` (proposals.ts). */
+  confirm?: ConfirmPolicy;
+  /**
+   * An approved upsert_task: the task its key named when it was proposed.
+   * The call refuses when its own lookup finds another task (or none).
+   */
+  pinnedUpsertTarget?: string | null;
+}
+
+export function registerTaskTools(server: McpServer, client: OrdiClient, options: TaskToolOptions = {}): void {
+  const { confirm, pinnedUpsertTarget } = options;
   // Bodies cross the tool boundary with image markers resolved to fetchable
   // urls, and come back relative before anything is stored or fingerprinted –
   // fingerprints always compare the stored (relative) form.
@@ -415,9 +443,9 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     const vocab = await vocabLoader(client, p.id)();
     const fields = await client.get<{ data: Row[] }>('/custom-fields?entityType=tasks');
     const [cycles, milestones, full] = await Promise.all([
-      client.get<{ data: Row[] }>(`/projects/${p.id}/cycles`),
-      client.get<{ data: Row[] }>(`/projects/${p.id}/milestones`),
-      client.get<Row>(`/projects/${p.id}`),
+      client.get<{ data: Row[] }>(apiPath`/projects/${p.id}/cycles`),
+      client.get<{ data: Row[] }>(apiPath`/projects/${p.id}/milestones`),
+      client.get<Row>(apiPath`/projects/${p.id}`),
     ]);
     return {
       project: { id: p.id, key: p.key, name: p.name, status: p.status, cyclesEnabled: !!full.cyclesEnabled },
@@ -448,12 +476,12 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     return hit;
   };
   const listStatuses = async (projectId: string): Promise<Row[]> =>
-    (await client.get<{ data: Row[] }>(`/projects/${projectId}/task-statuses`)).data;
+    (await client.get<{ data: Row[] }>(apiPath`/projects/${projectId}/task-statuses`)).data;
   /** Move one status to a 0-based board index, keeping the rest in order. */
   const moveStatus = async (projectId: string, list: Row[], id: string, index: number): Promise<Row[]> => {
     const ids = list.map((s) => s.id).filter((x) => x !== id);
     ids.splice(Math.max(0, Math.min(index, ids.length)), 0, id);
-    return (await client.patch<{ data: Row[] }>(`/projects/${projectId}/task-statuses/order`, { ids })).data;
+    return (await client.patch<{ data: Row[] }>(apiPath`/projects/${projectId}/task-statuses/order`, { ids })).data;
   };
 
   server.tool('create_workflow_status', `Add a task status (a board column) to one project, e.g. "Awaiting client". Statuses belong to a project, not the workspace. ${STATUS_CATEGORY_HINT} Needs project admin. Lands at the end of the board unless index is given. Returns the project's statuses in board order.`, {
@@ -465,7 +493,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     index: z.number().int().min(0).optional().describe('0-based place on the board; omitted, the status goes last'),
   }, ({ project, index, ...input }) => wrap(async () => {
     const projectId = await resolveProjectId(client, project);
-    const created = await client.post<Row>(`/projects/${projectId}/task-statuses`, input);
+    const created = await client.post<Row>(apiPath`/projects/${projectId}/task-statuses`, input);
     let list = await listStatuses(projectId);
     if (index !== undefined) list = await moveStatus(projectId, list, created.id, index);
     return { action: 'created', status: statusOut(created), statuses: list.map(statusOut) };
@@ -484,7 +512,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     const target = pickStatus(await listStatuses(projectId), status);
     const body = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
     if (!Object.keys(body).length && index === undefined) throw new Error('Nothing to update – pass name, category, color, isDefault or index.');
-    if (Object.keys(body).length) await client.patch(`/task-statuses/${target.id}`, body);
+    if (Object.keys(body).length) await client.patch(apiPath`/task-statuses/${target.id}`, body);
     let list = await listStatuses(projectId);
     if (index !== undefined) list = await moveStatus(projectId, list, target.id, index);
     return { action: 'updated', status: statusOut(list.find((s) => s.id === target.id) ?? target), statuses: list.map(statusOut) };
@@ -500,7 +528,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     const target = pickStatus(list, status);
     const to = pickStatus(list, moveTasksTo);
     if (to.id === target.id) throw new Error('moveTasksTo must be a different status than the one being removed.');
-    const res = await client.del<{ movedTasks?: number }>(`/task-statuses/${target.id}?migrateTo=${encodeURIComponent(to.id)}`);
+    const res = await client.del<{ movedTasks?: number }>(apiPath`/task-statuses/${target.id}?migrateTo=${to.id}`);
     return {
       action: 'deleted', status: { id: target.id, name: target.name },
       movedTasks: res.movedTasks ?? null, movedTo: { id: to.id, name: to.name },
@@ -557,16 +585,16 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     const patch: Row = {};
     if (args.summary?.trim()) patch.summary = args.summary.trim();
     if (args.priority && args.priority !== 'none') patch.priority = args.priority;
-    if (Object.keys(patch).length) await client.patch(`/projects/${created.id}`, patch);
+    if (Object.keys(patch).length) await client.patch(apiPath`/projects/${created.id}`, patch);
 
     // The creator is already the admin: re-adding them as a member would
     // demote them, so anyone already on the project is skipped.
-    const existing = (await client.get<{ data: Row[] }>(`/projects/${created.id}/members`)).data.map((m) => m.userId);
+    const existing = (await client.get<{ data: Row[] }>(apiPath`/projects/${created.id}/members`)).data.map((m) => m.userId);
     const invite = [...new Set([...(args.memberIds ?? []), ...(args.leadId ? [args.leadId] : [])])].filter((id) => !existing.includes(id));
     const failed: { userId: string; error: string }[] = [];
     for (const userId of invite) {
       try {
-        await client.post(`/projects/${created.id}/members`, { userId, role: 'member', canWriteTasks: true });
+        await client.post(apiPath`/projects/${created.id}/members`, { userId, role: 'member', canWriteTasks: true });
       } catch (e) {
         failed.push({ userId, error: e instanceof Error ? e.message : String(e) });
       }
@@ -608,10 +636,10 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     if (!Object.keys(body).length) throw new Error('Nothing to update – pass description, summary, name, status, priority, startDate, targetDate or leadId.');
 
     // Always lock: with no expectedVersion a fresh read is the baseline.
-    const version = expectedVersion ?? (await client.get<Row>(`/projects/${projectId}`)).version;
+    const version = expectedVersion ?? (await client.get<Row>(apiPath`/projects/${projectId}`)).version;
     let updated: Row;
     try {
-      updated = await client.patch<Row>(`/projects/${projectId}`, { ...body, version });
+      updated = await client.patch<Row>(apiPath`/projects/${projectId}`, { ...body, version });
     } catch (e) {
       if (e instanceof OrdiApiError && e.code === 'version_conflict') {
         throw new Error('The project was changed in ordi after you read it – read it again with get_project_status and re-apply your change on top of the current version instead of overwriting it.');
@@ -637,7 +665,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     targetDate: z.string().nullable().optional().describe('YYYY-MM-DD the stage should be reached by'),
   }, ({ project, name, targetDate }) => wrap(async () => {
     const projectId = await resolveProjectId(client, project);
-    const created = await client.post<Row>(`/projects/${projectId}/milestones`, { name, targetDate: targetDate ?? null });
+    const created = await client.post<Row>(apiPath`/projects/${projectId}/milestones`, { name, targetDate: targetDate ?? null });
     return { action: 'created', milestone: { id: created.id, name: created.name, targetDate: created.targetDate ?? null, done: !!created.done } };
   }));
 
@@ -650,7 +678,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
   }, ({ milestoneId, ...patch }) => wrap(async () => {
     const body = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
     if (!Object.keys(body).length) throw new Error('Nothing to update – pass name, targetDate, done or position.');
-    const updated = await client.patch<Row>(`/milestones/${milestoneId}`, body);
+    const updated = await client.patch<Row>(apiPath`/milestones/${milestoneId}`, body);
     return { action: 'updated', milestone: { id: updated.id, name: updated.name, targetDate: updated.targetDate ?? null, done: !!updated.done, position: updated.position } };
   }));
 
@@ -666,7 +694,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     project: z.string().describe('Project key or id'),
   }, ({ project }) => wrap(async () => {
     const projectId = await resolveProjectId(client, project);
-    const res = await client.get<{ data: Row[] }>(`/projects/${projectId}/resources`);
+    const res = await client.get<{ data: Row[] }>(apiPath`/projects/${projectId}/resources`);
     return { data: res.data.map(resourceOut) };
   }));
 
@@ -686,7 +714,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
       if (!kbPageId) throw new Error('A page needs kbPageId (find it with find_kb_page).');
       body = { kind, kbPageId };
     }
-    const created = await client.post<Row>(`/projects/${projectId}/resources`, body);
+    const created = await client.post<Row>(apiPath`/projects/${projectId}/resources`, body);
     return { action: 'created', resource: resourceOut(created) };
   }));
 
@@ -697,14 +725,14 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
   }, ({ resourceId, label, url }) => wrap(async () => {
     const body = Object.fromEntries(Object.entries({ label, url }).filter(([, v]) => v !== undefined));
     if (!Object.keys(body).length) throw new Error('Nothing to update – pass label or url.');
-    const updated = await client.patch<Row>(`/project-resources/${resourceId}`, body);
+    const updated = await client.patch<Row>(apiPath`/project-resources/${resourceId}`, body);
     return { action: 'updated', resource: resourceOut(updated) };
   }));
 
   server.tool('remove_project_resource', 'Remove a resource from its project. A link is dropped and a page unpinned (the page itself stays in the knowledge base), but a file is deleted.', {
     resourceId: z.string(),
   }, ({ resourceId }) => wrap(async () => {
-    await client.del(`/project-resources/${resourceId}`);
+    await client.del(apiPath`/project-resources/${resourceId}`);
     return { action: 'removed', resourceId };
   }));
 
@@ -743,7 +771,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     project: z.string().describe('Project key or id'),
   }, ({ project }) => wrap(async () => {
     const projectId = await resolveProjectId(client, project);
-    const res = await client.get<{ data: Row[] }>(`/projects/${projectId}/secrets`);
+    const res = await client.get<{ data: Row[] }>(apiPath`/projects/${projectId}/secrets`);
     return { data: res.data.map(secretOut) };
   }));
 
@@ -752,7 +780,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     name: z.string().min(1).describe('Secret name, e.g. STRIPE_TEST'),
   }, ({ project, name }) => wrap(async () => {
     const projectId = await resolveProjectId(client, project);
-    const res = await client.get<{ data: Row[] }>(`/projects/${projectId}/secrets`);
+    const res = await client.get<{ data: Row[] }>(apiPath`/projects/${projectId}/secrets`);
     const wanted = name.trim().toUpperCase();
     const hit = res.data.find((s) => String(s.name).toUpperCase() === wanted);
     return hit ? { exists: true, ...secretOut(hit) } : { exists: false, name: wanted };
@@ -766,7 +794,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     goal: z.string().optional().describe('What the cycle should achieve, one line'),
   }, ({ project, name, startDate, endDate, goal }) => wrap(async () => {
     const projectId = await resolveProjectId(client, project);
-    const full = await client.get<Row>(`/projects/${projectId}`);
+    const full = await client.get<Row>(apiPath`/projects/${projectId}`);
     if ((full.settings as { cycles?: boolean } | undefined)?.cycles === false) {
       throw new Error('Cycles are switched off for this project (project settings). Plan with milestones instead, or ask an admin to turn cycles on.');
     }
@@ -779,10 +807,10 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     cycleId: z.string(),
     nextCycle: z.string().optional().describe('Cycle id or name to roll unfinished tasks into; omit to send them to the backlog'),
   }, ({ cycleId, nextCycle }) => wrap(async () => {
-    const cycle = await client.get<Row>(`/cycles/${cycleId}`);
+    const cycle = await client.get<Row>(apiPath`/cycles/${cycleId}`);
     const projectId = String(cycle.projectId ?? (cycle.cycle as Row | undefined)?.projectId ?? '');
     const nextCycleId = nextCycle ? await resolveCycle(client, projectId, nextCycle) : null;
-    await client.post(`/cycles/${cycleId}/complete`, nextCycleId ? { moveTo: 'next_cycle', nextCycleId } : { moveTo: 'backlog' });
+    await client.post(apiPath`/cycles/${cycleId}/complete`, nextCycleId ? { moveTo: 'next_cycle', nextCycleId } : { moveTo: 'backlog' });
     return { action: 'completed', cycleId, movedTo: nextCycleId ? { cycleId: nextCycleId } : 'backlog' };
   }));
 
@@ -824,7 +852,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     ));
     if (cf.length) qs.set('cf', JSON.stringify(cf));
 
-    const res = await client.get<{ data: Row[]; nextCursor: string | null }>(`/tasks?${qs}`);
+    const res = await client.get<{ data: Row[]; nextCursor: string | null }>(apiPath`/tasks?${raw(qs)}`);
     const known = projectId ? await vocab() : null;
     // Planning reads by date, so the calendar order is the useful one; the API
     // pages newest-created first, so a page is sorted on its own and a later
@@ -848,7 +876,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     const commentsPage = (cursor?: string) => {
       const qs = new URLSearchParams({ limit: String(COMMENT_PAGE) });
       if (cursor) qs.set('cursor', cursor);
-      return client.get<{ data: Row[]; nextCursor: string | null }>(`${taskPath(taskId)}/comments?${qs}`);
+      return client.get<{ data: Row[]; nextCursor: string | null }>(apiPath`${raw(taskPath(taskId))}/comments?${raw(qs)}`);
     };
     // The API pages newest first; a page reads oldest first, like a thread.
     const commentView = (page: { data: Row[]; nextCursor: string | null }, users: { data: Row[] }) => {
@@ -872,7 +900,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     }
 
     const [task, page, users] = await Promise.all([
-      client.get<Row>(`${taskPath(taskId)}?include=labels,assignees,links`),
+      client.get<Row>(apiPath`${raw(taskPath(taskId))}?include=labels,assignees,links`),
       commentsPage(),
       usersLookup(),
     ]);
@@ -913,10 +941,16 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     const vocab = vocabLoader(client, project);
     const field = keyField ?? DEFAULT_KEY_FIELD;
 
-    if (externalKey) {
-      const dupe = await findByKey(client, project, field, externalKey);
+    // The key however it is set: externalKey, or – on a connection that asks
+    // before irreversible actions, where a second task under an existing key
+    // would slip past upsert_task's approval – the key field among the
+    // custom fields. Without the policy only externalKey is checked, as before.
+    const keyed = confirm ? args.customFields?.[field] : undefined;
+    const key = externalKey ?? (typeof keyed === 'string' && keyed !== '' ? keyed : undefined);
+    if (key) {
+      const dupe = await findByKey(client, project, field, key);
       if (dupe) {
-        throw new Error(`Task with ${field}="${externalKey}" already exists: ${dupe.ref ?? dupe.id} "${dupe.title}" (id ${dupe.id}). Update it with update_task, or use upsert_task to make this call repeatable.`);
+        throw new Error(`Task with ${field}="${key}" already exists: ${dupe.ref ?? dupe.id} "${dupe.title}" (id ${dupe.id}). Update it with update_task, or use upsert_task to make this call repeatable.`);
       }
     }
 
@@ -955,7 +989,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     expectedVersion: z.number().int().optional().describe('The version get_task returned; omit only for a blind write'),
   }, ({ taskId: named, addLinks, expectedVersion, ...args }) => wrap(async () => {
     if (args.text !== undefined) args.text = fromAgent(args.text);
-    const before = await client.get<Row>(`${taskPath(named)}?include=links`);
+    const before = await client.get<Row>(apiPath`${raw(taskPath(named))}?include=links`);
     // From here on the task's own id: a ref is resolved once, and the
     // own-parent check compares ids.
     const taskId: string = before.id;
@@ -966,7 +1000,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     // Always lock: with no expectedVersion the read above is the baseline, so a
     // concurrent edit still loses to nobody.
     if (Object.keys(body).length) {
-      await client.patch<Row>(`/tasks/${taskId}`, { ...body, version: expectedVersion ?? before.version });
+      await client.patch<Row>(apiPath`/tasks/${taskId}`, { ...body, version: expectedVersion ?? before.version });
     }
     const added = addLinks?.length
       ? await appendLinks(client, taskId, addLinks, (before.links as Row[] | undefined) ?? [])
@@ -979,7 +1013,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     url: z.string().url(),
     title: z.string().optional().describe('Defaults to the host name, e.g. linkedin.com'),
   }, ({ taskId: named, url, title }) => wrap(async () => {
-    const task = await client.get<Row>(`${taskPath(named)}?include=links`);
+    const task = await client.get<Row>(apiPath`${raw(taskPath(named))}?include=links`);
     const taskId: string = task.id;
     const [link] = await appendLinks(client, taskId, [{ url, title }], (task.links as Row[] | undefined) ?? []);
     return {
@@ -999,12 +1033,35 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     keyField: z.string().optional().describe(`Custom field key holding the key; defaults to ${DEFAULT_KEY_FIELD}`),
     ifExists: z.enum(['update', 'skip']).optional().describe('What to do when the key is already there; defaults to update'),
     force: z.boolean().optional().describe('Overwrite even when the task was edited in ordi after the last upsert'),
-  }, ({ project, key, title, links, keyField, ifExists, force, ...args }) => wrap(async () => {
+  }, (input) => wrap(async () => {
+    const { project, key, title, links, keyField, ifExists, force, ...args } = input;
     if (args.text !== undefined) args.text = fromAgent(args.text);
     const projectId = await resolveProjectId(client, project);
     const vocab = vocabLoader(client, projectId);
     const field = keyField ?? DEFAULT_KEY_FIELD;
     const existing = await findByKey(client, projectId, field, key);
+    if (pinnedUpsertTarget !== undefined && (existing ? String(existing.id) : null) !== pinnedUpsertTarget) {
+      throw new Error('Not run: the key now names a different task (or none) than when this was proposed. Nothing was changed; the agent can propose it again.');
+    }
+
+    // Under the confirm policy `irreversible`, updating a task that exists
+    // is the rewrite update_task proposes, and waits the same way – stored
+    // as asked, with the task the key found, run on approval – unless it is
+    // the agent refreshing its own untouched content: a stored fingerprint
+    // that still matches, no force, and nothing set outside the fingerprint.
+    // An edit in ordi without force is refused first, as without the
+    // policy; creating and skipping run at once.
+    if (confirm && existing && ifExists !== 'skip') {
+      const storedHash = existing.customFields?.[HASH_FIELD];
+      const untouched = !!storedHash && storedHash === taskFingerprint(existing);
+      if (storedHash && !untouched && !force) {
+        throw new Error(`${existing.ref ?? existing.id} was edited in ordi after the last upsert (title, text, date or status differs from what was written then). Read it with get_task and merge your change into it with update_task, or call again with force: true to replace it.`);
+      }
+      if (!(untouched && !force && onlyFingerprinted(input as Record<string, unknown>, field))) {
+        return proposeCall(confirm, { tool: 'upsert_task', arguments: input as Record<string, unknown>, target: String(existing.id) });
+      }
+    }
+
     const body = await writeBody(args, vocab, { client, projectId, taskId: existing?.id });
 
     if (!existing) {
@@ -1055,7 +1112,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
         statusId: body.statusId ?? existing.statusId,
       }),
     };
-    await client.patch<Row>(`/tasks/${existing.id}`, {
+    await client.patch<Row>(apiPath`/tasks/${existing.id}`, {
       ...body,
       title,
       customFields,

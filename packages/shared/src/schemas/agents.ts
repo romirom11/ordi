@@ -30,6 +30,8 @@ export const agentProfileFieldsSchema = z.object({
   fallbackCredentialId: idSchema.nullable().optional(),
   connectorIds: z.array(idSchema).default([]),
   enabled: z.boolean().default(true),
+  /** "Ask before irreversible actions" (KD5): its destructive tool calls wait for a person's approval. */
+  confirmIrreversible: z.boolean().default(true),
 });
 
 export const createAgentSchema = agentProfileFieldsSchema.extend({
@@ -136,6 +138,16 @@ export const updateMcpConnectorSchema = z.object({
 
 export const agentRunStatusSchema = z.enum(AGENT_RUN_STATUSES);
 export const agentRunTriggerSchema = z.enum(AGENT_RUN_TRIGGERS);
+
+export const listAgentProposalsQuerySchema = z.object({
+  taskId: idSchema,
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+export const declineAgentProposalSchema = z.object({
+  reason: z.string().trim().max(2000).optional(),
+});
+export type DeclineAgentProposalInput = z.infer<typeof declineAgentProposalSchema>;
 
 export const listAgentRunsQuerySchema = z.object({
   taskId: idSchema.optional(),

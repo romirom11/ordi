@@ -275,7 +275,7 @@ export async function unclaimRuns(workerId: string, ids: string[]): Promise<void
   for (const id of ids) wakeRunWorkers(id);
 }
 
-/** Mint the per-run identity (R27, KTD4): scope = the agent's role at run start. */
+/** Mint the per-run identity (R27, KTD4): scope = the agent's role at run start, confirm policy = the profile's (KD5). */
 export async function startRun(runId: string): Promise<{ run: RunRow; token: string } | null> {
   const { db } = getDb();
   const [run] = await db.select().from(agentRuns).where(eq(agentRuns.id, runId));
@@ -285,10 +285,14 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
   const [agent] = await db.select().from(users).where(eq(users.id, run.agentUserId));
   if (!agent) throw err.notFound('Agent not found');
   const scopes = [...(await loadRolePermissions(agent.roleId))];
+  // "Ask before irreversible actions" (KD5): the run's destructive tool calls
+  // wait for a person's approval. A missing profile asks too.
+  const [profile] = await db.select({ confirmIrreversible: agentProfiles.confirmIrreversible }).from(agentProfiles).where(eq(agentProfiles.userId, agent.id));
   const raw = `ordi_${generateToken(24)}`;
   const tokenId = ulid();
   await db.insert(apiTokens).values({
     id: tokenId, userId: agent.id, name: runTokenName(runId), hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
+    purpose: 'run', confirmPolicy: profile?.confirmIrreversible === false ? 'none' : 'irreversible',
   });
   await db.update(agentRuns).set({ status: 'running', startedAt: new Date(), tokenId }).where(eq(agentRuns.id, runId));
   await recordRunEvent(runId, 'status', { status: 'running' });

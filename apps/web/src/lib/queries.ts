@@ -9,6 +9,7 @@
 import { useMemo } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, qs } from './api';
+import type { AgentProposal } from './inbox';
 
 export interface UserLookup {
   id: string;
@@ -234,6 +235,8 @@ export interface AgentLookup {
   credentialId: string | null;
   fallbackCredentialId: string | null;
   enabled: boolean;
+  /** "Ask before irreversible actions": destructive tool calls wait for a person's approval. */
+  confirmIrreversible: boolean;
   connectorIds: string[];
   projectIds: string[];
   /** False while no active credential resolves for the agent. */
@@ -253,6 +256,19 @@ export function useAgents(enabled = true): UseQueryResult<AgentLookup[]> {
     queryKey: ['agents'],
     queryFn: () => api.get<{ data: AgentLookup[] }>('/agents').then((r) => r.data),
     enabled,
+  });
+}
+
+/**
+ * The agents' proposals on one task, newest first (the runs block). Pending
+ * ones refresh over the live stream (`agent.proposal`) and once a minute, so
+ * one that expires leaves the block too.
+ */
+export function useTaskProposals(taskId: string): UseQueryResult<AgentProposal[]> {
+  return useQuery({
+    queryKey: ['agent-proposals', taskId],
+    queryFn: () => api.get<{ data: AgentProposal[] }>(`/agent-proposals?taskId=${encodeURIComponent(taskId)}`).then((r) => r.data),
+    refetchInterval: (query) => ((query.state.data ?? []).some((p) => p.status === 'pending') ? 60_000 : false),
   });
 }
 

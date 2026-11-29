@@ -54,6 +54,12 @@ export const agentProfiles = pgTable('agent_profiles', {
   credentialId: text('credential_id').references(() => agentCredentials.id, { onDelete: 'set null' }),
   fallbackCredentialId: text('fallback_credential_id').references(() => agentCredentials.id, { onDelete: 'set null' }),
   enabled: boolean('enabled').notNull().default(true),
+  /**
+   * "Ask before irreversible actions" (plan 2026-11-28-001, KD5, R9): the
+   * agent's run tokens carry the confirm policy `irreversible`, so a
+   * destructive tool call waits for a person's approval.
+   */
+  confirmIrreversible: boolean('confirm_irreversible').notNull().default(true),
   createdBy: createdBy(),
   ...timestamps,
   version: version(),
@@ -227,3 +233,55 @@ export const agentWorkers = pgTable('agent_workers', {
   // `'1.33.0' + 1` made every heartbeat after the first fail.
   appVersion: text('app_version').notNull().default(''),
 });
+
+/**
+ * A destructive tool call an agent made under the confirm policy
+ * `irreversible`, stored instead of run (plan 2026-11-28-001, R1-R8). It
+ * waits on one person; approving runs the stored call as the approver, with
+ * the approver's rights, and a proposal nobody decides expires.
+ *
+ * The arguments are the validated ones, cleaned of the run's secret values.
+ * No summary text is stored: it is resolved for each reader from the
+ * records the arguments name, so a name the reader cannot open never
+ * reaches them.
+ */
+export const agentProposals = pgTable('agent_proposals', {
+  id: pk(),
+  /** The run that proposed it; null when the run is gone or the token had none. */
+  runId: text('run_id').references(() => agentRuns.id, { onDelete: 'set null' }),
+  agentUserId: text('agent_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  /** The run's subject: task | conversation | automation, null without a run. */
+  subject: text('subject'),
+  taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
+  conversationId: text('conversation_id'),
+  automationId: text('automation_id'),
+  tool: text('tool').notNull(),
+  arguments: jsonb('arguments').notNull().default({}),
+  /**
+   * The record the call was found to change when it was proposed, where the
+   * arguments do not name it by id (upsert_task names a task by its key):
+   * what the card shows, and what approval holds the call to.
+   */
+  targetId: text('target_id'),
+  status: text('status').notNull().default('pending'), // AGENT_PROPOSAL_STATUSES
+  waitingOn: text('waiting_on').references(() => users.id, { onDelete: 'set null' }),
+  decidedBy: text('decided_by').references(() => users.id, { onDelete: 'set null' }),
+  decidedAt: timestamp('decided_at', { withTimezone: true }),
+  declineReason: text('decline_reason'),
+  /** What the call returned when it ran, as the tool's text. */
+  result: text('result'),
+  error: text('error'),
+  /**
+   * When the approved call's outcome was recorded. An approved row without
+   * one is a call whose approver's process went away mid-way; the hourly
+   * sweep marks it failed, outcome unknown.
+   */
+  executedAt: timestamp('executed_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  ...timestamps,
+}, (t) => ({
+  waitingIdx: index('agent_proposals_waiting_idx').on(t.waitingOn, t.createdAt).where(sql`status = 'pending'`),
+  taskIdx: index('agent_proposals_task_idx').on(t.taskId, t.createdAt).where(sql`task_id is not null`),
+  pendingExpiryIdx: index('agent_proposals_pending_expiry_idx').on(t.expiresAt).where(sql`status = 'pending'`),
+  unfinishedIdx: index('agent_proposals_unfinished_idx').on(t.decidedAt).where(sql`status = 'approved' and executed_at is null`),
+}));

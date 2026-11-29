@@ -37,6 +37,8 @@ export interface AgentView {
   credentialId: string | null;
   fallbackCredentialId: string | null;
   enabled: boolean;
+  /** "Ask before irreversible actions" (KD5). */
+  confirmIrreversible: boolean;
   connectorIds: string[];
   projectIds: string[];
   /** False when no active credential resolves for this agent (R9). */
@@ -75,7 +77,7 @@ async function loadViews(userIds: string[] | null): Promise<AgentView[]> {
       maxRunMinutes: p.maxRunMinutes, maxTurns: p.maxTurns,
       maxBudgetUsd: p.maxBudgetUsd != null ? Number(p.maxBudgetUsd) : null,
       concurrency: p.concurrency, credentialId: p.credentialId, fallbackCredentialId: p.fallbackCredentialId,
-      enabled: p.enabled,
+      enabled: p.enabled, confirmIrreversible: p.confirmIrreversible,
       connectorIds: grants.filter((g) => g.agentUserId === row.user.id).map((g) => g.connectorId),
       projectIds: memberships.filter((m) => m.userId === row.user.id).map((m) => m.projectId),
       dispatchable: p.enabled && row.user.isActive && chain.length > 0,
@@ -144,7 +146,7 @@ export async function createAgent(actor: Actor, input: CreateAgentInput): Promis
       maxRunMinutes: input.maxRunMinutes, maxTurns: input.maxTurns,
       maxBudgetUsd: input.maxBudgetUsd != null ? String(input.maxBudgetUsd) : null,
       concurrency: input.concurrency, credentialId: input.credentialId ?? null,
-      fallbackCredentialId: input.fallbackCredentialId ?? null, enabled: input.enabled, createdBy: actor.userId,
+      fallbackCredentialId: input.fallbackCredentialId ?? null, enabled: input.enabled, confirmIrreversible: input.confirmIrreversible, createdBy: actor.userId,
     });
     if (input.connectorIds.length) {
       await tx.insert(agentConnectors).values(input.connectorIds.map((connectorId) => ({ agentUserId: id, connectorId })));
@@ -176,7 +178,7 @@ export async function updateAgent(actor: Actor, id: string, input: UpdateAgentIn
     userPatch.roleId = input.roleId;
   }
   const profilePatch: Partial<typeof agentProfiles.$inferInsert> = {};
-  for (const k of ['runtime', 'model', 'instructions', 'completionCategory', 'assignPolicy', 'maxRunMinutes', 'maxTurns', 'concurrency', 'credentialId', 'fallbackCredentialId', 'enabled'] as const) {
+  for (const k of ['runtime', 'model', 'instructions', 'completionCategory', 'assignPolicy', 'maxRunMinutes', 'maxTurns', 'concurrency', 'credentialId', 'fallbackCredentialId', 'enabled', 'confirmIrreversible'] as const) {
     if (input[k] !== undefined) (profilePatch as Record<string, unknown>)[k] = input[k];
   }
   if (input.maxBudgetUsd !== undefined) profilePatch.maxBudgetUsd = input.maxBudgetUsd != null ? String(input.maxBudgetUsd) : null;

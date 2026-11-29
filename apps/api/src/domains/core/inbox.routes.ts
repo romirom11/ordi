@@ -7,7 +7,9 @@
  *   quota, on tasks they are assigned to or reported, or by agents they own;
  * - mentions – their recent @-mention notifications, on tasks and KB pages;
  * - approvals – leave requests waiting on their decision, the same set the
- *   People page lists under "approvals" (approver = them, still pending).
+ *   People page lists under "approvals" (approver = them, still pending);
+ * - proposals – agents' irreversible actions waiting for their approval
+ *   (domains/agents/proposals.ts), each summary resolved for them.
  *
  * Every row is checked against what the person can open *now*: a project
  * they were removed from, a private one, a deleted task or a page closed to
@@ -22,6 +24,7 @@ import { moduleEnabled } from '../../core/modules';
 import { err } from '../../lib/errors';
 import { employeeOfUser, listLeaveRequests } from '../people/service';
 import { visibleToCaller } from './notifications.routes';
+import { countPendingProposalsFor, pendingProposalsFor } from '../agents/proposals';
 
 const { taskQuestions, tasks, projects, users, agentRuns, taskAssignees, externalAgents, notifications } = schema;
 
@@ -194,18 +197,20 @@ async function approvals(actor: Actor) {
 
 export async function inbox(actor: Actor) {
   const projectIds = await accessibleProjectIds(actor);
-  const [w, s, m, a, waitingTotal] = await Promise.all([
+  const [w, s, m, a, waitingTotal, p, proposalsTotal] = await Promise.all([
     waitingOnYou(actor, projectIds),
     agentStopped(actor, projectIds),
     mentions(actor, projectIds),
     approvals(actor),
     countWaiting(actor, projectIds),
+    pendingProposalsFor(actor, LIMIT),
+    countPendingProposalsFor(actor),
   ]);
   // Approvals are decided on the approver's own employee card (its leave
   // card lists them with Approve / Reject); without one, on People → Leave.
   const me = a.length ? await employeeOfUser(actor.userId) : null;
   // The list shows the newest LIMIT; the header counts them all.
-  return { waitingOnYou: w, agentStopped: s, mentions: m, approvals: a, approverEmployeeId: me?.id ?? null, totals: { waitingOnYou: waitingTotal } };
+  return { waitingOnYou: w, agentStopped: s, mentions: m, approvals: a, proposals: p, approverEmployeeId: me?.id ?? null, totals: { waitingOnYou: waitingTotal, proposals: proposalsTotal } };
 }
 
 /** Open questions waiting on the person, in projects they can open now. */
@@ -222,14 +227,15 @@ async function countWaiting(actor: Actor, projectIds: string[]): Promise<number>
   return Number(q?.n ?? 0);
 }
 
-/** The nav badge: what needs the person to act – questions and approvals. */
+/** The nav badge: what needs the person to act – questions, approvals and agents' proposals. */
 export async function inboxCount(actor: Actor) {
   const projectIds = await accessibleProjectIds(actor);
-  const [waiting, approvalsCount] = await Promise.all([
+  const [waiting, approvalsCount, proposalsCount] = await Promise.all([
     countWaiting(actor, projectIds),
     approvals(actor).then((a) => a.length),
+    countPendingProposalsFor(actor),
   ]);
-  return { waitingOnYou: waiting, approvals: approvalsCount, total: waiting + approvalsCount };
+  return { waitingOnYou: waiting, approvals: approvalsCount, proposals: proposalsCount, total: waiting + approvalsCount + proposalsCount };
 }
 
 export function inboxRoutes() {

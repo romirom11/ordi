@@ -142,6 +142,13 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
       inv(['inbox']); // parked for a quota, or failed: "Agent stopped"
     }
     return; // a log line is never a notification – skip the refetch below
+  } else if (type === 'agent.proposal') {
+    // Proposed, approved, declined: the task's cards and the Inbox. The frame
+    // carries ids only; what a card says is read for this reader.
+    inv(['agent-proposals']);
+    inv(['inbox']);
+    if (data?.taskId) inv(['task', data.taskId]);
+    return;
   } else if (type.startsWith('agent.')) {
     // Run lifecycle – the runs list on the task, and the task itself, because
     // the agent comments and moves the status as it works.
@@ -232,7 +239,7 @@ export function useRealtime(): { reconnecting: boolean } {
         'employee.onboarded', 'employee.exited', 'leave.requested', 'leave.decided',
         'applicant.hired', 'role.updated',
         'agent.run_queued', 'agent.run_started', 'agent.run_finished', 'agent.needs_input',
-        'agent.run_event',
+        'agent.run_event', 'agent.proposal',
     ]);
 
     const onEvent = (type: string, raw: string) => {
