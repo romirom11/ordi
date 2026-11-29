@@ -6,11 +6,17 @@
  */
 import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { z } from 'zod';
 import { MCP_TOOLS, mcpCoreTools } from '@ordi/shared';
 import { buildServer, type ToolsMode } from './server';
 import { OrdiApiError, OrdiClient } from './client';
-import { SEARCH_BUDGET_BYTES, SEARCH_LIMIT, SEARCH_NEXT, toolsMode, words } from './on-demand';
+import { annotateTools } from './annotations';
+import {
+  NAME_MAX, QUERY_MAX, QUERY_WORDS_MAX, SEARCH_BUDGET_BYTES, SEARCH_LIMIT, SEARCH_NEXT,
+  closeMatches, enableToolsOnDemand, rankTools, toolsMode, toolsModeOfQuery, words,
+} from './on-demand';
 
 /** An API that answers every request with the same refusal, so any tool's outcome is deterministic. */
 function refusingApi(code = 'forbidden', status = 403): OrdiClient {
@@ -35,11 +41,36 @@ async function connect(tools: ToolsMode, api: OrdiClient = refusingApi()) {
 const textOf = (res: any): string => res.content[0].text;
 const bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
 
+/** Every catalog name registered on a bare server with one optional argument: a registry the size of the real one. */
+function catalogServer() {
+  const server = new McpServer({ name: 'test', version: '0' });
+  const registry = annotateTools(server);
+  for (const name of Object.keys(MCP_TOOLS)) {
+    server.tool(name, `${MCP_TOOLS[name as keyof typeof MCP_TOOLS].title}.`, { note: z.string().optional() }, () => ({ content: [{ type: 'text', text: `ran ${name}` }] }));
+  }
+  return { server, registry };
+}
+
+async function connectTo(server: McpServer) {
+  const client = new Client({ name: 'test', version: '0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  return client;
+}
+
 describe('the tools option', () => {
-  it('is on demand only for tools=on-demand', () => {
+  it('ORDI_MCP_TOOLS is on demand for on-demand in any case, spaces around it', () => {
     expect(toolsMode('on-demand')).toBe('on-demand');
     expect(toolsMode(' On-Demand ')).toBe('on-demand');
     for (const other of [undefined, null, '', 'all', 'lazy', 'on_demand']) expect(toolsMode(other)).toBe('all');
+  });
+
+  it('the URL query is on demand only for exactly tools=on-demand, the text the resource metadata repeats', () => {
+    expect(toolsModeOfQuery('on-demand')).toBe('on-demand');
+    for (const other of [undefined, null, '', 'all', 'On-Demand', 'ON-DEMAND', ' on-demand', 'on-demand ', 'on_demand']) {
+      expect(toolsModeOfQuery(other), String(other)).toBe('all');
+    }
   });
 });
 
@@ -114,6 +145,31 @@ describe('tool_search', () => {
     expect(omitted).toBeGreaterThan(0);
   });
 
+  it('refuses a query past its bound before scoring it', async () => {
+    const client = await connect('on-demand');
+    const started = performance.now();
+    const res = await client.callTool({ name: 'tool_search', arguments: { query: 'milestone '.repeat(100_000) } });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toContain(`at most ${QUERY_MAX} character`);
+    expect((await search(client, 'm'.repeat(QUERY_MAX))).tools).toEqual([]);
+  });
+
+  it('scores at most 32 distinct words, so a huge query costs no more than a short one', () => {
+    const { registry } = catalogServer();
+    // A million characters of distinct words: before the cap this took seconds.
+    const huge = Array.from({ length: 100_000 }, (_, i) => `w${i}x`).join(' ');
+    const started = performance.now();
+    expect(rankTools(registry, huge)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(500);
+    // Repeats count once: "milestone" said 10,000 times is "milestone".
+    expect(rankTools(registry, 'milestone '.repeat(10_000))).toEqual(rankTools(registry, 'milestone'));
+    // Past the first 32 distinct words nothing is read.
+    const filler = Array.from({ length: QUERY_WORDS_MAX }, (_, i) => `filler${i}x`).join(' ');
+    expect(rankTools(registry, `${filler} milestone`)).toEqual([]);
+    expect(rankTools(registry, `${filler.split(' ').slice(1).join(' ')} milestone`)[0]).toMatch(/milestone/);
+  });
+
   it('offers every tool name when nothing matches', async () => {
     const found = await search(await connect('on-demand'), 'qwertyuiop');
     expect(found.tools).toEqual([]);
@@ -172,6 +228,60 @@ describe('tool_call', () => {
     expect(textOf(res)).toContain('Unknown tool "create_milstone"');
     expect(textOf(res)).toContain('Close matches: create_milestone');
     expect(textOf(res)).toContain('tool_search');
+  });
+
+  it('takes arguments left out as no arguments, as a direct call with {} gets them', async () => {
+    const direct = await connect('all');
+    const proxied = await connect('on-demand');
+    for (const name of Object.keys(MCP_TOOLS)) {
+      const viaDirect = await direct.callTool({ name, arguments: {} });
+      const viaProxy = await proxied.callTool({ name: 'tool_call', arguments: { name } });
+      expect(viaProxy, name).toEqual(viaDirect);
+    }
+    const res = await proxied.callTool({ name: 'tool_call', arguments: { name: 'create_milestone' } });
+    expect(textOf(res)).toContain('project: Required; name: Required');
+  });
+
+  it('refuses a name past its bound, and suggests no spelling for a name no catalog name is near', async () => {
+    const client = await connect('on-demand');
+    const res = await client.callTool({ name: 'tool_call', arguments: { name: 'x'.repeat(NAME_MAX + 1) } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toContain(`at most ${NAME_MAX} character`);
+    const { registry } = catalogServer();
+    // 65 characters: no edit distance is worked out, only the word matches are offered.
+    expect(closeMatches(registry, `create_milestone_${'q'.repeat(48)}`)).toEqual(rankTools(registry, `create_milestone_${'q'.repeat(48)}`).slice(0, 5));
+    expect(closeMatches(registry, 'create_milstone')).toEqual(['create_milestone']);
+  });
+
+  it('keeps a tool disabled or removed elsewhere out of reach, with the SDK\'s own refusal', async () => {
+    const { server, registry } = catalogServer();
+    const tools = Object.fromEntries(registry);
+    // Disabled before the switch, disabled after it, and removed: none is one of the tools on-demand hides.
+    tools.list_deals!.disable();
+    enableToolsOnDemand(server, registry);
+    tools.get_lead!.disable();
+    tools.create_quote!.remove();
+    expect(registry.has('create_quote')).toBe(false);
+
+    const client = await connectTo(server);
+    for (const name of ['list_deals', 'get_lead']) {
+      const res = await client.callTool({ name: 'tool_call', arguments: { name, arguments: {} } });
+      expect(res.isError, name).toBe(true);
+      expect(textOf(res), name).toBe(`MCP error -32602: Tool ${name} disabled`);
+      // A direct call is refused in the same words.
+      expect(await client.callTool({ name, arguments: {} }), name).toEqual(res);
+    }
+    const removed = await client.callTool({ name: 'tool_call', arguments: { name: 'create_quote', arguments: {} } });
+    expect(textOf(removed)).toContain('Unknown tool "create_quote"');
+    expect(textOf(removed)).not.toContain('Close matches: create_quote');
+
+    // The tools on-demand hid still run, and a search shows only what can run.
+    expect(textOf(await client.callTool({ name: 'tool_call', arguments: { name: 'create_milestone', arguments: {} } }))).toBe('ran create_milestone');
+    const found = JSON.parse(textOf(await client.callTool({ name: 'tool_search', arguments: { query: 'deal lead quote' } })));
+    const names = found.tools.map((t: { name: string }) => t.name);
+    expect(names.length).toBeGreaterThan(0);
+    for (const gone of ['list_deals', 'get_lead', 'create_quote']) expect(names, gone).not.toContain(gone);
+    expect([...JSON.parse(textOf(await client.callTool({ name: 'tool_search', arguments: { query: 'qwertyuiop' } }))).available]).not.toContain('list_deals');
   });
 
   it('does not run the proxies through themselves', async () => {

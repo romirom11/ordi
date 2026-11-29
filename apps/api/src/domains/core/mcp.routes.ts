@@ -20,7 +20,7 @@ import { Hono, type Context } from 'hono';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { buildServer, toolsMode } from '@ordi/mcp/server';
+import { buildServer, toolsModeOfQuery } from '@ordi/mcp/server';
 import { MCP_TOOLS_ON_DEMAND, MCP_TOOLS_PARAM } from '@ordi/shared';
 import { OrdiClient } from '@ordi/mcp/client';
 import { getDb, schema, eq, and, isNull } from '@ordi/db';
@@ -79,9 +79,14 @@ function publicProto(c: Context, host: string): string {
   try { return new URL(c.req.url).protocol.replace(':', ''); } catch { return 'http'; }
 }
 
-/** `?tools=on-demand` when this request asked for tools on demand, else nothing: what the MCP URL and its metadata carry along. */
+/**
+ * `?tools=on-demand` when this request asked for tools on demand, else
+ * nothing: what the MCP URL and its metadata carry along. Only the exact
+ * `tools=on-demand` counts (toolsModeOfQuery), so the mode a URL gets and the
+ * resource advertised for it always agree.
+ */
 export function toolsModeQuery(c: Context): string {
-  return toolsMode(c.req.query(MCP_TOOLS_PARAM)) === 'on-demand' ? `?${MCP_TOOLS_PARAM}=${MCP_TOOLS_ON_DEMAND}` : '';
+  return toolsModeOfQuery(c.req.query(MCP_TOOLS_PARAM)) === 'on-demand' ? `?${MCP_TOOLS_PARAM}=${MCP_TOOLS_ON_DEMAND}` : '';
 }
 
 function resourceMetadataUrl(c: Context): string {
@@ -138,7 +143,7 @@ export function mcpRoutes() {
     // publicUrl: image links handed to the agent must resolve on the app
     // origin – the localhost baseUrl only exists inside this process.
     const client = new OrdiClient({ baseUrl: `http://localhost:${env.port}`, token: raw, publicUrl: env.appUrl });
-    const server = buildServer(client, { tools: toolsMode(c.req.query(MCP_TOOLS_PARAM)) });
+    const server = buildServer(client, { tools: toolsModeOfQuery(c.req.query(MCP_TOOLS_PARAM)) });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true,

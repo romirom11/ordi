@@ -99,6 +99,29 @@ describe('the on-demand option through OAuth', () => {
     expect(((await (await fetch(`${origin}/.well-known/oauth-protected-resource`)).json()) as any).resource).toBe(`${origin}/api/v1/mcp`);
   });
 
+  it('the metadata URL the 401 names answers with the on-demand resource', async () => {
+    const res = await fetch(`${origin}/api/v1/mcp?tools=on-demand`, { method: 'POST', body: '{}' });
+    expect(res.status).toBe(401);
+    const named = /resource_metadata="([^"]+)"/.exec(res.headers.get('www-authenticate') ?? '')?.[1];
+    expect(named).toBe(`${origin}/api/v1/.well-known/oauth-protected-resource?tools=on-demand`);
+    const metadata = await fetch(named!);
+    expect(metadata.status).toBe(200);
+    expect(((await metadata.json()) as any).resource).toBe(`${origin}/api/v1/mcp?tools=on-demand`);
+  });
+
+  it('only exactly tools=on-demand turns the mode on, so the mode and the advertised resource agree', async () => {
+    const provider = await signIn(`${origin}/api/v1/mcp`);
+    for (const value of ['On-Demand', 'ON-DEMAND', '%20on-demand', 'on-demand%20', 'all']) {
+      const url = `${origin}/api/v1/mcp?tools=${value}`;
+      const res = await fetch(url, { method: 'POST', body: '{}' });
+      expect(res.headers.get('www-authenticate'), value).toContain(`resource_metadata="${origin}/api/v1/.well-known/oauth-protected-resource"`);
+      const pr = await (await fetch(`${origin}/.well-known/oauth-protected-resource/api/v1/mcp?tools=${value}`)).json() as any;
+      expect(pr.resource, value).toBe(`${origin}/api/v1/mcp`);
+      // No option in the resource, no option in the mode: every tool is listed.
+      expect(await listOverHttp(url, provider), value).toEqual(Object.keys(MCP_TOOLS).sort());
+    }
+  });
+
   it('a client that signs in on the on-demand URL keeps getting the on-demand list', async () => {
     const mcpUrl = `${origin}/api/v1/mcp?tools=on-demand`;
     const provider = await signIn(mcpUrl);

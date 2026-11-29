@@ -22,7 +22,7 @@ export function toolAnnotations(meta: McpToolMeta): ToolAnnotations {
   };
 }
 
-/** The catalog's tools as they registered, by name: what tool_search reads and tool_call runs (on-demand.ts). */
+/** The catalog's tools as they registered, by name, until removed: what tool_search reads and tool_call runs (on-demand.ts). */
 export type ToolRegistry = ReadonlyMap<string, RegisteredTool>;
 
 /**
@@ -43,6 +43,14 @@ export function annotateTools(server: McpServer): ToolRegistry {
     const tool = register(name, ...rest);
     tool.update({ title: meta.title, annotations: toolAnnotations(meta) });
     registry.set(name, tool);
+    // remove() is update({ name: null }): a tool removed (or renamed away from
+    // its catalog name) leaves the registry too, so tool_call cannot reach
+    // what the SDK no longer serves.
+    const update = tool.update.bind(tool);
+    tool.update = (updates) => {
+      if ('name' in updates && updates.name !== name && registry.get(name) === tool) registry.delete(name);
+      update(updates);
+    };
     return tool;
   }) as McpServer['tool'];
   return registry;

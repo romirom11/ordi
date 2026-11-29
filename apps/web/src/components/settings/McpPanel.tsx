@@ -22,6 +22,7 @@ import { useLocale, useT, extendDict } from '../../lib/i18n';
 import { MyAgentSection, useMyAgent } from './MyAgentSection';
 import { buildConnections, connectionLine, connectionRows, connectionsView, pluralKey, scriptTokens, showIssued, type ActsAs, type ConnectionRow as Row, type IssuedToken, type OwnToken } from './connections';
 import { CLIENT_NAMES, MCP_CLIENTS, mcpUrlFor, signInSetup, tokenSetup, type McpClient } from './mcpClients';
+import { OnDemandOption } from './OnDemandOption';
 
 extendDict({
   en: {
@@ -41,8 +42,6 @@ extendDict({
     'mcp.step.otherToken': 'Add ordi as a remote MCP server that sends this header:',
     'mcp.step.stdio': 'No remote MCP support? Run ordi’s MCP server from the root of a copy of the ordi repository:',
     'mcp.signInChoice': 'The client opens your browser so you can sign in. If your agent is switched on, you choose at sign-in whether the client works as your agent or as you.',
-    'mcp.onDemand': 'Load tools on demand',
-    'mcp.onDemandHint': 'For clients that list every tool up front, such as Codex and Cursor; Claude Code and claude.ai already load tools on demand, so connect them without it.',
     'mcp.copied': 'Copied to clipboard.',
     'mcp.checkNotApi': 'Your proxy answers /.well-known/ with the web app, not the API',
     'mcp.checkNotApiFix': 'MCP clients look for {url} at the root of this domain. Route /.well-known/ to the API, the same place /api/ goes.',
@@ -137,8 +136,6 @@ extendDict({
     'mcp.step.otherToken': 'Додайте ordi як віддалений MCP-сервер із таким заголовком:',
     'mcp.step.stdio': 'Клієнт без віддаленого MCP? Запустіть MCP-сервер ordi з кореня копії репозиторію ordi:',
     'mcp.signInChoice': 'Клієнт відкриє браузер, щоб ви увійшли. Якщо ваш агент увімкнений, під час входу ви оберете, чи працюватиме клієнт як ваш агент, чи як ви.',
-    'mcp.onDemand': 'Завантажувати інструменти на вимогу',
-    'mcp.onDemandHint': 'Для клієнтів, які одразу отримують усі інструменти, як-от Codex і Cursor; Claude Code і claude.ai уже завантажують інструменти на вимогу, тож підключайте їх без цього.',
     'mcp.copied': 'Скопійовано в буфер обміну.',
     'mcp.checkNotApi': 'Ваш проксі віддає на /.well-known/ вебзастосунок, а не API',
     'mcp.checkNotApiFix': 'MCP-клієнти шукають {url} у корені цього домену. Спрямуйте /.well-known/ в API, туди ж, куди йде /api/.',
@@ -265,13 +262,7 @@ function ConnectSection() {
       <p className="mt-3 text-[13px] text-muted-foreground">{t(setup.step)}</p>
       <Snippet value={setup.snippet} primary className="mt-1.5" />
       <p className="mt-2 text-xs text-muted-foreground">{t('mcp.signInChoice')}</p>
-      <label className="mt-3 flex cursor-pointer items-start gap-2 text-[13px]">
-        <span className="mt-0.5"><Checkbox checked={onDemand} onChange={setOnDemand} /></span>
-        <span>
-          <span className="block">{t('mcp.onDemand')}</span>
-          <span className="mt-0.5 block text-xs text-muted-foreground">{t('mcp.onDemandHint')}</span>
-        </span>
-      </label>
+      <OnDemandOption checked={onDemand} onChange={setOnDemand} className="mt-3" />
       <DiscoveryCheck />
       <Disclosure label={t('mcp.tokenToggle')} className="mt-4">
         <TokenConnect client={client} mcpUrl={mcpUrl} onDemand={onDemand} />

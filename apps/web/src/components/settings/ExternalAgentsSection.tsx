@@ -18,6 +18,8 @@ import { useMe } from '../../lib/auth';
 import { Button, Input, Select, Spinner, Switch, cn, fmtDate, fmtRelative } from '../ui';
 import { ConfirmDialog, Dialog, toast } from '../overlays';
 import { Field } from './primitives';
+import { mcpUrlFor, tokenSetup } from './mcpClients';
+import { OnDemandOption } from './OnDemandOption';
 import { useT, extendDict } from '../../lib/i18n';
 
 extendDict({
@@ -304,9 +306,10 @@ function ManageDialog({ agent, onClose }: { agent: ExternalAgent; onClose: () =>
 /** The token once, with the two ways to plug it in. */
 export function IssuedToken({ token }: { token: string }) {
   const t = useT();
-  const url = `${appOrigin()}/api/v1/mcp`;
-  const claudeCode = `claude mcp add --transport http ordi ${url} --header "Authorization: Bearer ${token}"`;
-  const json = JSON.stringify({ mcpServers: { ordi: { type: 'http', url, headers: { Authorization: `Bearer ${token}` } } } }, null, 2);
+  const [onDemand, setOnDemand] = useState(false);
+  const url = mcpUrlFor(appOrigin(), onDemand);
+  const claudeCode = tokenSetup('claude-code', url, appOrigin(), token, onDemand).main.snippet;
+  const json = tokenSetup('other', url, appOrigin(), token, onDemand).main.snippet;
   return (
     <div className="anim-pop-in mb-3 space-y-2.5 rounded-lg border border-warning/40 bg-warning/5 p-3">
       <div className="flex items-center gap-1.5 text-xs font-medium text-warning"><TriangleAlert size={13} /> {t('extAgents.tokenOnce')}</div>
@@ -320,6 +323,7 @@ export function IssuedToken({ token }: { token: string }) {
         <div className="mb-1 text-xs text-muted-foreground">{t('extAgents.otherClients')}</div>
         <Snippet value={json} mono block />
       </div>
+      <OnDemandOption checked={onDemand} onChange={setOnDemand} />
     </div>
   );
 }

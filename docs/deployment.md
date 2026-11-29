@@ -504,8 +504,10 @@ and do the same.
     `https://ordi.example.com/api/v1/mcp?tools=on-demand`. The client then
     gets the most used tools plus `tool_search` and `tool_call`, which reach
     the rest, instead of every schema on every turn. Claude Code and claude.ai
-    already load tools on demand: connect them without it. The stdio server
-    takes `ORDI_MCP_TOOLS=on-demand`.
+    already load tools on demand: connect them without it. Write the option
+    exactly so, in lower case: any other spelling lists every tool. In a
+    shell command, quote the URL (`'…/mcp?tools=on-demand'`), or zsh takes
+    the `?` for a glob. The stdio server takes `ORDI_MCP_TOOLS=on-demand`.
 
   **Connections.** Each sign-in is a connection of its own: someone running
   Claude Code on a laptop and on a server keeps both, and signing in again

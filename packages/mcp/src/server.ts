@@ -26,7 +26,7 @@ export { decodeEntities, scrub };
  * and a stored body comes back as text instead of a node tree.
  */
 export { textToDoc, docToText };
-export { toolsMode, type ToolsMode } from './on-demand';
+export { toolsMode, toolsModeOfQuery, type ToolsMode } from './on-demand';
 
 export interface BuildServerOptions {
   /**

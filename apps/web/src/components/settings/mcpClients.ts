@@ -31,6 +31,15 @@ export interface Setup {
   snippet: string;
 }
 
+/**
+ * One shell word, single-quoted: the address carries a `?` once tools on
+ * demand is on, and zsh takes an unquoted `?` for a glob and refuses the
+ * command ("no matches found").
+ */
+export function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 /** ordi's MCP address, with the tools-on-demand option when asked for. */
 export function mcpUrlFor(origin: string, onDemand: boolean): string {
   const url = `${origin}/api/v1/mcp`;
@@ -41,7 +50,7 @@ export function mcpUrlFor(origin: string, onDemand: boolean): string {
 export function signInSetup(client: McpClient, mcpUrl: string): Setup {
   switch (client) {
     case 'claude-code':
-      return { step: 'mcp.step.terminal', snippet: `claude mcp add --transport http ordi ${mcpUrl}` };
+      return { step: 'mcp.step.terminal', snippet: `claude mcp add --transport http ordi ${shellQuote(mcpUrl)}` };
     case 'claude-desktop':
       return { step: 'mcp.step.desktop', snippet: mcpUrl };
     case 'cursor':
@@ -66,8 +75,8 @@ export function tokenSetup(client: McpClient, mcpUrl: string, origin: string, to
   switch (client) {
     case 'claude-code':
       return {
-        main: { step: 'mcp.step.terminal', snippet: `claude mcp add --transport http ordi ${mcpUrl} --header "Authorization: ${auth}"` },
-        stdio: { step: 'mcp.step.stdio', snippet: `claude mcp add ordi ${Object.entries(stdioEnv).map(([k, v]) => `-e ${k}=${v}`).join(' ')} -- npx tsx packages/mcp/src/index.ts` },
+        main: { step: 'mcp.step.terminal', snippet: `claude mcp add --transport http ordi ${shellQuote(mcpUrl)} --header "Authorization: ${auth}"` },
+        stdio: { step: 'mcp.step.stdio', snippet: `claude mcp add ordi ${Object.entries(stdioEnv).map(([k, v]) => `-e ${shellQuote(`${k}=${v}`)}`).join(' ')} -- npx tsx packages/mcp/src/index.ts` },
       };
     case 'claude-desktop':
       // Its config file takes local (stdio) servers only.

@@ -18,8 +18,10 @@
  * in the registry annotateTools captured, validates the arguments with the
  * tool's own (strict) input schema, and calls the tool's registered handler,
  * so access checks, scrubbing and any wrapper on a tool apply exactly as for a
- * direct call, and every failure reads the same. Scoring is plain token
- * matching over names, titles and descriptions: no embedding store.
+ * direct call, and every failure reads the same. Only the tools this mode
+ * hid are reached that way: one disabled or removed anywhere else is refused
+ * as a direct call refuses it. Scoring is plain token matching over names,
+ * titles and descriptions: no embedding store, and a bounded query.
  */
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { normalizeObjectSchema, safeParseAsync, getParseErrorMessage } from '@modelcontextprotocol/sdk/server/zod-compat.js';
@@ -33,15 +35,38 @@ import { strictInputSchema } from './arguments';
 /** How a connection lists its tools: every tool, or the core set plus tool_search and tool_call. */
 export type ToolsMode = 'all' | 'on-demand';
 
-/** The mode a connection asked for: `?tools=on-demand` (or ORDI_MCP_TOOLS for stdio). Anything else lists every tool. */
+/**
+ * The mode ORDI_MCP_TOOLS asks the stdio server for: on-demand, in any case
+ * and with spaces around it. Anything else lists every tool.
+ */
 export function toolsMode(value: string | null | undefined): ToolsMode {
   return value?.trim().toLowerCase() === MCP_TOOLS_ON_DEMAND ? 'on-demand' : 'all';
+}
+
+/**
+ * The mode the `tools` query parameter of the hosted URL asks for: only
+ * exactly `tools=on-demand`. The protected-resource metadata repeats the
+ * option back as that exact text, and a client compares the advertised
+ * resource with its own URL (RFC 9728), so a looser match – `On-Demand`,
+ * ` on-demand` – would turn the mode on under a resource the client's URL
+ * does not equal.
+ */
+export function toolsModeOfQuery(value: string | null | undefined): ToolsMode {
+  return value === MCP_TOOLS_ON_DEMAND ? 'on-demand' : 'all';
 }
 
 /** At most this many tools per search. */
 export const SEARCH_LIMIT = 10;
 /** The whole tool_search result stays within this many bytes of JSON (~3K tokens). */
 export const SEARCH_BUDGET_BYTES = 12_000;
+/** The longest query tool_search takes, in characters. */
+export const QUERY_MAX = 500;
+/** The longest tool name tool_call takes; no catalog name comes near it. */
+export const NAME_MAX = 100;
+/** At most this many distinct query words are scored, so the cost of a search has a ceiling whatever it is given. */
+export const QUERY_WORDS_MAX = 32;
+/** A name longer than this is no misspelling of a catalog name: the edit-distance check is skipped. */
+const SPELLING_MAX = 64;
 
 export const SEARCH_NEXT = 'Call tool_call with name and arguments.';
 const SCHEMA_LEFT_OUT = 'A tool with schemaOmitted did not fit this answer: call tool_search with its exact name to get its schema.';
@@ -81,7 +106,7 @@ function hit(word: string, set: Set<string>): number {
 function score(query: string, queryWords: string[], tool: Indexed, rarity: (word: string) => number): number {
   if (query.trim().toLowerCase() === tool.name) return 1000;
   let total = 0;
-  for (const w of new Set(queryWords)) {
+  for (const w of queryWords) {
     total += rarity(w) * Math.max(3 * hit(w, tool.nameWords), 2 * hit(w, tool.titleWords), hit(w, tool.descWords));
   }
   return total;
@@ -101,7 +126,7 @@ function index(registry: ToolRegistry): Indexed[] {
 
 /** The registered tools that best match the query, best first. */
 export function rankTools(registry: ToolRegistry, query: string): string[] {
-  const queryWords = words(query.replace(/_/g, ' '));
+  const queryWords = [...new Set(words(query.replace(/_/g, ' ')))].slice(0, QUERY_WORDS_MAX);
   const tools = index(registry);
   const rarities = new Map(queryWords.map((w) => {
     const df = tools.filter((t) => hit(w, t.nameWords) || hit(w, t.titleWords) || hit(w, t.descWords)).length;
@@ -181,7 +206,7 @@ function distance(a: string, b: string): number {
 /** Up to five known names close to an unknown one: near-misspellings, or else the names sharing its words. */
 export function closeMatches(registry: ToolRegistry, name: string): string[] {
   const wanted = name.trim().toLowerCase();
-  const spelled = [...registry.keys()]
+  const spelled = wanted.length > SPELLING_MAX ? [] : [...registry.keys()]
     .map((known) => ({ known, d: distance(wanted, known) }))
     .filter(({ d }) => d <= Math.max(2, Math.floor(wanted.length / 4)))
     .sort((a, b) => a.d - b.d)
@@ -201,7 +226,7 @@ function errorResult(message: string): CallToolResult {
 async function runTool(name: string, tool: RegisteredTool, args: unknown, extra: unknown): Promise<CallToolResult> {
   if (!tool.inputSchema) return await (tool.handler as (extra: unknown) => CallToolResult | Promise<CallToolResult>)(extra);
   const schema = normalizeObjectSchema(tool.inputSchema) ?? tool.inputSchema;
-  const parsed = await safeParseAsync(schema, args ?? {});
+  const parsed = await safeParseAsync(schema, args);
   if (!parsed.success) {
     // Thrown, not returned: the SDK turns it into the error result a direct
     // call with the same arguments gets, word for word.
@@ -219,24 +244,39 @@ async function runTool(name: string, tool: RegisteredTool, args: unknown, extra:
  * arguments are the target tool's to check.
  */
 export function enableToolsOnDemand(server: McpServer, registry: ToolRegistry): void {
+  // The tools hidden here are the ones tool_search and tool_call exist to
+  // reach. A tool disabled anywhere else stays out of reach through them too.
+  const hidden = new Set<string>();
   for (const [name, tool] of registry) {
-    if (!(MCP_TOOLS as Record<string, McpToolMeta>)[name]?.core) tool.disable();
+    if ((MCP_TOOLS as Record<string, McpToolMeta>)[name]?.core || !tool.enabled) continue;
+    tool.disable();
+    hidden.add(name);
+    // From now on its switch is someone else's: disabled again, it is out of
+    // reach like any tool disabled elsewhere; enabled, it is listed again.
+    const update = tool.update.bind(tool);
+    tool.update = (updates) => {
+      if ('enabled' in updates) hidden.delete(name);
+      update(updates);
+    };
   }
+  const reachable = (name: string, tool: RegisteredTool): boolean => tool.enabled || hidden.has(name);
+  /** The registry as tool_search and tool_call see it: without the tools disabled elsewhere. */
+  const live = (): ToolRegistry => new Map([...registry].filter(([name, tool]) => reachable(name, tool)));
 
   server.registerTool('tool_search', {
     title: 'Find an ordi tool',
     description: 'This connection lists only the most used ordi tools; tool_search finds the rest – CRM, deals, invoices, milestones, cycles, knowledge base, time, leave and more. Describe what you want to do in a few words (e.g. "create milestone", "overdue invoices", "log time"). Returns up to 10 matching tools, best first, each with its inputSchema and its kind (read, write, or destructive: deletes, overwrites or sends something that cannot be called back). Then run one with tool_call.',
     inputSchema: strictInputSchema(z.object({
-      query: z.string().min(1).describe('What you want to do, or a tool name'),
+      query: z.string().min(1).max(QUERY_MAX).describe('What you want to do, or a tool name'),
     })),
     annotations: { title: 'Find an ordi tool', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, ({ query }) => ({ content: [{ type: 'text', text: JSON.stringify(searchTools(registry, query)) }] }));
+  }, ({ query }) => ({ content: [{ type: 'text', text: JSON.stringify(searchTools(live(), query)) }] }));
 
   server.registerTool('tool_call', {
     title: 'Run an ordi tool',
     description: 'Run an ordi tool found with tool_search, or any tool listed here: name is the tool\'s name, arguments its arguments as its inputSchema describes. It behaves exactly as calling the tool directly – the same checks, permissions, results and errors. Before a destructive one, confirm with the person as you would for the tool itself.',
     inputSchema: strictInputSchema(z.object({
-      name: z.string().describe('The tool name, e.g. create_milestone'),
+      name: z.string().max(NAME_MAX).describe('The tool name, e.g. create_milestone'),
       arguments: z.record(z.unknown()).optional().describe('The tool\'s arguments as one object; omit for a tool without arguments'),
     })),
     // It can run any tool, the destructive ones included.
@@ -244,9 +284,13 @@ export function enableToolsOnDemand(server: McpServer, registry: ToolRegistry): 
   }, async ({ name, arguments: args }, extra) => {
     const tool = registry.get(name);
     if (!tool) {
-      const close = closeMatches(registry, name);
+      const close = closeMatches(live(), name);
       return errorResult(`Unknown tool "${name}".${close.length ? ` Close matches: ${close.join(', ')}.` : ''} Call tool_search to find a tool by what it does.`);
     }
-    return runTool(name, tool, args, extra);
+    // The SDK's own refusal of a disabled tool, word for word.
+    if (!reachable(name, tool)) throw new McpError(ErrorCode.InvalidParams, `Tool ${name} disabled`);
+    // Arguments left out are no arguments, {}: what "omit for a tool without
+    // arguments" promises. A required field still fails with "Required".
+    return runTool(name, tool, args ?? {}, extra);
   });
 }
