@@ -2,11 +2,87 @@
  * Which tools the harness may call without asking (R35), and which it may
  * never call. On its own file because the worker needs it and nothing else
  * of the prompt module, which reads the task out of the database.
+ *
+ * Every built-in tool the installed Claude Code has (the SDK's
+ * BUILTIN_TOOL_NAMES) is either allowed or denied to a task run, by name: a
+ * test fails when an SDK bump adds or renames one, so a new tool is decided
+ * here and not left to the CLI's defaults.
+ *
+ * Why both lists matter (measured against the bundled CLI, ORD-76): under
+ * permission mode dontAsk an unlisted tool is refused only if it asks for
+ * permission (Read, Write, Edit, WebFetch, Monitor, Workflow, a Bash command
+ * that is not read-only). A tool that asks for none (Agent, TaskStop,
+ * CronCreate, ScheduleWakeup, SendMessage, EnterWorktree…) runs whatever the
+ * allowlist says, so only the deny list keeps those out.
  */
+import { lstat, readdir, readFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { BUILTIN_TOOL_NAMES } from '@anthropic-ai/claude-agent-sdk';
 
-/** The harness's own tools a task run may use: files, shell, web, subagents. */
-export const BUILT_IN_TOOLS = ['Read', 'Edit', 'Write', 'MultiEdit', 'Glob', 'Grep', 'LS', 'Bash', 'BashOutput', 'KillShell', 'WebFetch', 'WebSearch', 'TodoWrite', 'Task', 'NotebookEdit', 'Skill'];
+/** A built-in tool name of the installed Claude Code. */
+export type BuiltInToolName = (typeof BUILTIN_TOOL_NAMES)[number];
+
+/**
+ * The harness's own tools a task run may use: files, shell, web, subagents.
+ * The run works in a checkout of the repository, alone, and ends with its
+ * structured report.
+ */
+export const BUILT_IN_TOOLS = [
+  // Files and the shell of the checkout. DISALLOWED_TOOLS keeps git push and
+  // history rewrites out of Bash, and so out of Monitor, whose command the
+  // CLI checks against the same Bash rules.
+  'Read', 'Edit', 'Write', 'Glob', 'Grep', 'NotebookEdit', 'Bash',
+  // Watches a command or a socket and reports each line: a dev server's log,
+  // a test watcher. Asks for permission, so it is refused unless listed.
+  'Monitor',
+  // Stops a background command or a background subagent (KillShell before).
+  // Background output is read with Read, from the file the Bash result names.
+  'TaskStop',
+  // Subagents (Task before). They run under the same allow and deny lists,
+  // and the SubagentStart hook hands them the run's rules.
+  'Agent',
+  'WebFetch', 'WebSearch',
+  // The session's to-do list: this release offers TaskCreate and its
+  // siblings in place of TodoWrite; both only plan within the run.
+  'TodoWrite', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate',
+  // Skills of the repository (settingSources 'project'), and code
+  // intelligence when a language server is configured: read-only.
+  'Skill', 'LSP',
+  // Loads the deferred MCP tools (ORD-65); allowed without being listed, listed so it is decided.
+  'ToolSearch',
+  // Resources of the run's own MCP servers (strictMcpConfig: no other server is loaded), read-only.
+  'ListMcpResourcesTool', 'ReadMcpResourceTool', 'ReadMcpResourceDirTool', 'WaitForMcpServers',
+] as const satisfies readonly BuiltInToolName[];
+
+/**
+ * Built-in tools a task run may never call. Most ask for no permission, so
+ * leaving them out of the allowlist would not stop them.
+ */
+export const TASK_RUN_DENIED_TOOLS = [
+  // A second shell that DISALLOWED_TOOLS' Bash(...) rules do not cover.
+  'PowerShell',
+  // Leave the checkout the platform commits and pushes from.
+  'EnterWorktree', 'ExitWorktree',
+  // Outlive the run or start work outside it: scheduled prompts, wakeups,
+  // workflows, triggers of remote agents.
+  'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'Workflow', 'RemoteTrigger',
+  // Talk to other Claude sessions on the worker's machine (and resume a
+  // subagent, which a run can start afresh instead).
+  'ListAgents', 'SendMessage',
+  // Ask or notify a person who is not watching: a run asks with ordi's
+  // ask_for_input and reports with its structured report.
+  'AskUserQuestion', 'PushNotification', 'SendUserMessage', 'SendUserFile', 'ReadNotifications', 'SendFeedback',
+  // Interactive session modes and the session's own goal: nobody approves a plan.
+  'EnterPlanMode', 'ExitPlanMode', 'SetGoal', 'EndConversation',
+  // Host UI surfaces of claude.ai and the desktop apps.
+  'Artifact', 'ClaudeDesign', 'Projects', 'ReportFindings', 'OfferChromeSetup',
+  'ShareOnboardingGuide', 'ShowOnboardingRolePicker', 'propose_skills',
+  // Handing a subagent's work back to a person (remote sessions); a run's subagents report to the run.
+  'SubagentHandback',
+] as const satisfies readonly BuiltInToolName[];
+
+/** Names older Claude Code releases used for tools that are now renamed or gone. */
+export const LEGACY_TOOL_NAMES = ['Task', 'MultiEdit', 'LS', 'BashOutput', 'KillShell'];
 
 /**
  * Tools the harness may call without asking. MCP servers are named at run
@@ -15,8 +91,7 @@ export const BUILT_IN_TOOLS = ['Read', 'Edit', 'Write', 'MultiEdit', 'Glob', 'Gr
  * repository, so they get the MCP servers and nothing of the harness's own.
  */
 export function allowedToolsFor(mcpServerNames: string[], opts: { mcpOnly?: boolean } = {}): string[] {
-  // dontAsk denies anything not listed: background Bash needs BashOutput/KillShell to be usable at all.
-  const base = opts.mcpOnly ? [] : BUILT_IN_TOOLS;
+  const base: readonly string[] = opts.mcpOnly ? [] : BUILT_IN_TOOLS;
   const mcp = mcpServerNames.flatMap((n) => [`mcp__${n}`, `mcp__${n}__*`]);
   return [...base, ...mcp];
 }
@@ -27,9 +102,153 @@ export function allowedToolsFor(mcpServerNames: string[], opts: { mcpOnly?: bool
  * On top of not being offered or allowed them; the adapter also refuses any
  * tool that is not an MCP tool, so a tool a later release adds is refused too.
  */
-export const MCP_ONLY_DISALLOWED_TOOLS = [...new Set([...BUILTIN_TOOL_NAMES, ...BUILT_IN_TOOLS])];
+export const MCP_ONLY_DISALLOWED_TOOLS = [...new Set<string>([...BUILTIN_TOOL_NAMES, ...BUILT_IN_TOOLS, ...LEGACY_TOOL_NAMES])];
 
+/** Where a new command starts in a shell line: `;`, `&`, `|`, `(`, `)`, a backtick, `$(` (its `(`), a newline. */
+const COMMAND_BREAK = /[;&|()`\n]/;
+/** Words that run the command after them (and their own options, skipped as `-x` words). */
+const RUNNERS = new Set(['env', 'xargs', 'command', 'exec', 'nohup', 'time', 'sudo']);
+/** Shell words a command can follow: `if true; then git push; fi`. */
+const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{']);
+/** Shells whose `-c` argument is a command line of its own. */
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
+/** git's own options that take their value as the next word. */
+const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
+
+const unquote = (word: string) => word.replace(/^['"]+/, '').replace(/['")]+$/, '');
+const commandName = (word: string) => unquote(word).split('/').pop() ?? '';
+
+/**
+ * The guarded git subcommand a shell command runs, if any: the ones
+ * DISALLOWED_TOOLS guards as Bash(...) prefixes, wherever a command can
+ * start. A small tokenizer, linear in the command's length, not a regex that
+ * backtracks. `git` counts at the start of the line or after a command break,
+ * after `VAR=x` assignments, after env, xargs, command, exec (and nohup, time,
+ * sudo), after a shell keyword (then, do…), after `sh -c` / `bash -lc` and an
+ * opening quote, and as a path
+ * (/usr/bin/git); then come git's own options (`-C dir`, `--no-pager`), then
+ * the subcommand. So `sh -c 'git push'` and `cd app && git push` are found,
+ * while `git commit -m "fix: git reset no longer …"` and `rg "git remote" src`
+ * are not.
+ *
+ * Known gaps, on purpose: aliases and functions, quoting tricks (`g''it`),
+ * `$x` expansion, scripts that push, `git send-pack`, a pushurl set in config,
+ * and other rewrites (`pull --rebase`, `checkout -B`, `update-ref`). This is
+ * defence in depth: the run's checkout holds no push credential (the platform
+ * pushes with its own token after the run), and DISALLOWED_TOOLS and the
+ * rules in the brief come first.
+ */
+export function guardedGitIn(command: string): string | null {
+  for (const segment of command.split(COMMAND_BREAK)) {
+    const words = segment.split(/\s+/).filter(Boolean);
+    let i = 0;
+    for (;;) {
+      const word = words[i];
+      if (word === undefined) break;
+      const name = commandName(word);
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(unquote(word))) { i += 1; continue; }
+      if (RUNNERS.has(name)) {
+        i += 1;
+        while (words[i]?.startsWith('-')) i += 1;
+        continue;
+      }
+      if (KEYWORDS.has(name)) { i += 1; continue; }
+      if (SHELLS.has(name) && /^-[a-z]*c$/.test(words[i + 1] ?? '')) { i += 2; continue; }
+      break;
+    }
+    if (commandName(words[i] ?? '') !== 'git') continue;
+    i += 1;
+    while (words[i]?.startsWith('-')) {
+      const option = unquote(words[i]!);
+      i += GIT_VALUE_OPTIONS.has(option) ? 2 : 1;
+    }
+    const sub = unquote(words[i] ?? '');
+    const rest = words.slice(i + 1).map(unquote);
+    if (sub === 'push') return 'git push';
+    if (sub === 'commit' && rest.includes('--amend')) return 'git commit --amend';
+    if (sub === 'rebase') return 'git rebase';
+    if (sub === 'reset') return 'git reset';
+    if (sub === 'branch' && rest.some((w) => w === '--force' || /^-[a-zA-Z]*[Df][a-zA-Z]*$/.test(w))) return 'git branch -D/-f';
+    if (sub === 'remote') return 'git remote';
+  }
+  return null;
+}
+
+/** The most of a repository's .claude/agents the hook reads: entries, and bytes a file. */
+const AGENT_DEFS_MAX_ENTRIES = 200;
+const AGENT_DEF_MAX_BYTES = 16 * 1024;
+
+/** The repository's subagent definitions: regular .md files under .claude/agents, no symlinks, bounded. */
+async function projectSubagentFiles(cwd: string): Promise<string[]> {
+  const root = join(cwd, '.claude', 'agents');
+  const top = await lstat(root).catch(() => null);
+  if (!top?.isDirectory()) return [];
+  const files: string[] = [];
+  const dirs = [root];
+  let seen = 0;
+  while (dirs.length && seen < AGENT_DEFS_MAX_ENTRIES) {
+    const dir = dirs.shift()!;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (++seen > AGENT_DEFS_MAX_ENTRIES) break;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) dirs.push(path);
+      else if (entry.isFile() && entry.name.endsWith('.md')) files.push(path);
+      // Anything else (a symlink, a socket) is not read.
+    }
+  }
+  return files;
+}
+
+/**
+ * Whether the repository defines a subagent of this type that asks for
+ * isolation in its frontmatter (`isolation: worktree`): the run loads the
+ * repository's .claude/agents (settingSources 'project'), and such a subagent
+ * works in a worktree of its own although the Agent call names no isolation.
+ */
+async function projectSubagentIsolated(cwd: string, subagentType: string): Promise<boolean> {
+  for (const path of await projectSubagentFiles(cwd)) {
+    const info = await lstat(path).catch(() => null);
+    if (!info?.isFile() || info.size > AGENT_DEF_MAX_BYTES) continue;
+    const text = (await readFile(path, 'utf8').catch(() => '')).replace(/^﻿/, '');
+    const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+    if (!front) continue;
+    const field = (key: string) => new RegExp(`^${key}:[ \\t]*["']?([^"'\\r\\n]*?)["']?[ \\t]*$`, 'm').exec(front)?.[1]?.trim();
+    const name = field('name') || basename(path, '.md');
+    if (name === subagentType && isolating(field('isolation'))) return true;
+  }
+  return false;
+}
+
+/** An isolation value that takes a subagent out of the checkout: anything but absent, empty or 'none'. */
+const isolating = (value: unknown) => typeof value === 'string' && value.trim() !== '' && value.trim() !== 'none';
+
+/**
+ * Why a task run's PreToolUse hook refuses this call, or null. On top of
+ * DISALLOWED_TOOLS, whose Bash(...) rules match a command's prefix only:
+ * - a Bash or Monitor command that runs a guarded git subcommand anywhere in
+ *   it (`sh -c 'git push'` starts with sh);
+ * - a subagent with isolation (a worktree of its own, or a remote session),
+ *   asked for in the call or in the repository's definition of its type: it
+ *   would work outside the checkout the platform commits and pushes from.
+ */
+export async function taskRunRefusal(toolName: string, toolInput: unknown, cwd: string): Promise<string | null> {
+  const input = (toolInput ?? {}) as Record<string, unknown>;
+  const isolated = 'Subagents work in this run\'s checkout: isolation is not available in a task run.';
+  if (toolName === 'Agent' && isolating(input.isolation)) return `${isolated} Start the subagent without it.`;
+  if (toolName === 'Agent' && typeof input.subagent_type === 'string' && await projectSubagentIsolated(cwd, input.subagent_type)) {
+    return `${isolated} The repository's ${input.subagent_type} subagent asks for it; use another subagent type, such as general-purpose.`;
+  }
+  if ((toolName === 'Bash' || toolName === 'Monitor') && typeof input.command === 'string') {
+    const git = guardedGitIn(input.command);
+    if (git) return `${git} is not allowed in a task run: the platform pushes the branch after the run, and a push or a history rewrite of its own breaks that.`;
+  }
+  return null;
+}
+
+/** What a task run may never call: the denied built-in tools, and commands that would break the branch the platform pushes. */
 export const DISALLOWED_TOOLS = [
+  ...TASK_RUN_DENIED_TOOLS,
   'Bash(git push*)',
   // History rewrites: the platform pushes the branch between runs (unfinished
   // work goes out as a WIP commit), so an amended or rebased commit is a

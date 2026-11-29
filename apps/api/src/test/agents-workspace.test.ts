@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getDb, schema, eq, and } from '@ordi/db';
@@ -121,6 +121,24 @@ describe('workspace with real git', () => {
     await cleanupWorkspace(ws.taskId);
   }, 30_000);
 
+  it('a subagent worktree under .claude/worktrees never rides into a commit, the platform\'s or the agent\'s own (ORD-76)', async () => {
+    const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 3, taskTitle: 'Nested worktree', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
+    const w = await prepareWorkspace(input);
+    expect(await readFile(join(w.dir, '.git', 'info', 'exclude'), 'utf8')).toContain('\n.claude/worktrees/\n');
+    // What Claude Code makes for a subagent with isolation: a worktree inside the checkout.
+    await git(['worktree', 'add', '-q', join(w.dir, '.claude', 'worktrees', 'agent-1'), '-b', 'agent-1'], w.dir);
+    await writeFile(join(w.dir, '.claude', 'worktrees', 'agent-1', 'side.txt'), 'side work\n');
+    await writeFile(join(w.dir, 'real.txt'), 'real work\n');
+    expect(await git(['status', '--porcelain', '--untracked-files=all'], w.dir)).not.toContain('.claude/worktrees');
+    // The agent's own `git add -A` leaves it out too.
+    await git(['add', '-A'], w.dir);
+    expect((await git(['diff', '--cached', '--name-only'], w.dir)).trim().split('\n')).toEqual(['real.txt']);
+    const published = await publishWorkspace(w, { ref: 'WSG-3', title: 'Nested worktree', summary: '', existingPrUrl: null });
+    expect(published).toMatchObject({ pushed: true, commits: 1 });
+    expect((await git(['ls-tree', '-r', '--name-only', w.branch!], bare)).trim().split('\n').sort()).toEqual(['.gitignore', 'README.md', 'real.txt']);
+    await cleanupWorkspace(ws.taskId);
+  }, 30_000);
+
   it('a refused push keeps the checkout, leaks no token, and the next run continues in it', async () => {
     const input = { taskId: ws.taskId, projectId: ws.projectId, projectKey: 'WSG', taskNumber: 2, taskTitle: 'Refused push', agentName: 'Claude', agentEmail: 'claude@test.local', repo: await resolveRepository(ws.projectId) };
     const w = await prepareWorkspace(input);
@@ -147,6 +165,8 @@ describe('workspace with real git', () => {
     await expect(stat(join(w.dir, '.git'))).resolves.toBeTruthy();
     const again = await prepareWorkspace({ ...input, existingBranch: w.branch });
     expect(again.reused).toBe(true);
+    // The reused checkout keeps the harness exclude, once.
+    expect((await readFile(join(again.dir, '.git', 'info', 'exclude'), 'utf8')).split('\n').filter((l) => l === '.claude/worktrees/')).toHaveLength(1);
     expect((await git(['log', '-1', '--format=%s'], again.dir)).trim()).toBe('WSG-2: Refused push');
     // Access fixed: the same commits go out.
     await rm(hook);

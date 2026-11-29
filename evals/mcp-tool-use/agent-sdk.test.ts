@@ -238,7 +238,7 @@ describe('the agent-sdk model', () => {
     expect(typeof options.systemPrompt).toBe('string');
     expect(Object.keys(options.mcpServers!)).toEqual(['ordi']);
     expect(options.mcpServers!.ordi).toMatchObject({ type: 'sdk', name: 'ordi' });
-    for (const t of ['Bash', 'Read', 'Edit', 'Write', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Skill', 'ToolSearch']) expect(options.disallowedTools).toContain(t);
+    for (const t of ['Bash', 'Read', 'Edit', 'Write', 'WebFetch', 'WebSearch', 'Agent', 'Skill', 'ToolSearch']) expect(options.disallowedTools).toContain(t);
     expect(options.disallowedTools).toEqual(BUILT_IN_TOOLS);
     expect(options.env).toMatchObject({
       ENABLE_TOOL_SEARCH: 'false',

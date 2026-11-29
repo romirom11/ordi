@@ -19,8 +19,8 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readdir, readFile, rm, stat, utimes } from 'node:fs/promises';
-import { join } from 'node:path';
+import { appendFile, mkdir, readdir, readFile, rm, stat, utimes } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { buildBranchName } from '@ordi/shared';
 import { env } from '../../env';
 import { logger } from '../../lib/logger';
@@ -221,6 +221,27 @@ async function reuseCheckout(dir: string, branch: string, repo: RepoBinding): Pr
   }
 }
 
+/**
+ * What Claude Code may create inside a checkout that is never the run's work:
+ * a subagent's own worktree (Agent with isolation, which a task run's hook
+ * refuses, or a repository's subagent definition that asks for one). In the
+ * checkout's .git/info/exclude rather than in UNWANTED_UNTRACKED: git itself
+ * then leaves it out, so neither the platform's commit nor the agent's own
+ * `git add -A` takes a nested worktree in as a submodule-like gitlink.
+ */
+const HARNESS_EXCLUDES = ['.claude/worktrees/'];
+
+/** Adds HARNESS_EXCLUDES to the checkout's .git/info/exclude, once. */
+async function excludeHarnessDirs(dir: string): Promise<void> {
+  const file = join(dir, '.git', 'info', 'exclude');
+  const current = await readFile(file, 'utf8').catch(() => '');
+  const lines = current.split('\n').map((l) => l.trim());
+  const missing = HARNESS_EXCLUDES.filter((l) => !lines.includes(l));
+  if (!missing.length) return;
+  await mkdir(dirname(file), { recursive: true });
+  await appendFile(file, `${current && !current.endsWith('\n') ? '\n' : ''}# ordi: the agent harness's own directories\n${missing.join('\n')}\n`);
+}
+
 /** R26: fresh clone (or an empty scratch dir) with the task branch checked out. */
 export async function prepareWorkspace(input: PrepareInput): Promise<Workspace> {
   const dir = checkoutDir(input.taskId);
@@ -231,6 +252,7 @@ export async function prepareWorkspace(input: PrepareInput): Promise<Workspace> 
   const titleForBranch = redactPastedSecrets(input.taskTitle).split(PASTED_SECRET_MARKER).join(' ');
   const freshName = buildBranchName({ key: input.projectKey, number: input.taskNumber, title: input.suggestedSlug || titleForBranch });
   if (repo && input.existingBranch && await reuseCheckout(dir, input.existingBranch, repo)) {
+    await excludeHarnessDirs(dir);
     return { dir, repo, branch: input.existingBranch, projectId: input.projectId, reused: true };
   }
   await rm(dir, { recursive: true, force: true });
@@ -240,6 +262,7 @@ export async function prepareWorkspace(input: PrepareInput): Promise<Workspace> 
   await git(['clone', '--depth', '50', '--no-single-branch', '--branch', repo.defaultBranch, cloneUrl(repo), dir], { cwd: env.agentWorkDir, repo });
   await git(['config', 'user.name', input.agentName], { cwd: dir });
   await git(['config', 'user.email', input.agentEmail], { cwd: dir });
+  await excludeHarnessDirs(dir);
   // Continue a branch that already exists on origin (follow-up, retry). A
   // name from a run that never pushed is not worth keeping: the branch is
   // named afresh, which also drops names left broken by an older release.
