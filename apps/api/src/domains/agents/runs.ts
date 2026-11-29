@@ -10,12 +10,13 @@ import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { generateToken, sha256 } from '../../lib/crypto';
 import { writeActivity } from '../../core/activity';
-import { emit } from '../../core/events';
+import { broadcaster, emit } from '../../core/events';
 import { loadRolePermissions } from '../../core/rbac';
 import { accessibleProjectIds, assertProject, effectiveProjectRole } from '../../core/access';
 import { assertCanAssignAgents } from './profiles';
 import { recordRunEvent, listRunEvents, runTokenName } from './run-events';
 import type { RuntimeUsage } from './runtime';
+import type { RunSubject } from './run-backend';
 
 const { agentRuns, agentProfiles, apiTokens, users, tasks, comments } = schema;
 
@@ -25,8 +26,9 @@ export interface RunView {
   id: string;
   agentUserId: string;
   agentName: string;
-  taskId: string;
-  projectId: string;
+  subject: RunSubject;
+  taskId: string | null;
+  projectId: string | null;
   trigger: string;
   status: string;
   runtime: string;
@@ -51,7 +53,7 @@ export interface RunView {
 
 function toView(row: RunRow & { agentName?: string | null }): RunView {
   return {
-    id: row.id, agentUserId: row.agentUserId, agentName: row.agentName ?? '', taskId: row.taskId, projectId: row.projectId,
+    id: row.id, agentUserId: row.agentUserId, agentName: row.agentName ?? '', subject: row.subject as RunSubject, taskId: row.taskId, projectId: row.projectId,
     trigger: row.trigger, status: row.status, runtime: row.runtime, sessionId: row.sessionId, parentRunId: row.parentRunId,
     requestedBy: row.requestedBy, commentId: row.commentId, attempts: row.attempts,
     nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null, branch: row.branch, prUrl: row.prUrl,
@@ -75,6 +77,18 @@ export interface QueueRunInput {
   /** Branch of the previous run, so a renamed task does not start a second one. */
   branch?: string | null;
   actorType?: 'user' | 'agent' | 'system' | 'integration';
+}
+
+/**
+ * The broadcaster message that wakes the agent workers when a run is queued
+ * (plan 2026-11-28-001, KTD9): the in-process worker's claim and a
+ * standalone worker's long poll wait on it. It carries no scope, so the SSE
+ * stream delivers it to nobody.
+ */
+export const RUN_QUEUED_WAKE = 'agent.worker_wake';
+
+export function wakeRunWorkers(runId: string): void {
+  broadcaster.broadcast({ event: RUN_QUEUED_WAKE, data: { runId } });
 }
 
 /**
@@ -106,6 +120,7 @@ export async function queueRun(input: QueueRunInput): Promise<string | null> {
     throw e;
   }
   await recordRunEvent(id, 'status', { status: 'queued', trigger: input.trigger });
+  wakeRunWorkers(id);
   await emit({
     type: 'agent.run_queued', aggregateType: 'agent_run', aggregateId: id,
     payload: { runId: id, taskId: input.taskId, projectId: input.projectId, agentUserId: input.agentUserId, trigger: input.trigger, requestedBy: input.requestedBy },
@@ -115,6 +130,50 @@ export async function queueRun(input: QueueRunInput): Promise<string | null> {
     entityType: 'task', entityId: input.taskId, action: 'agent_run_queued',
     actorId: input.requestedBy, actorType: input.actorType ?? 'system', diff: { runId: id, agentUserId: input.agentUserId, trigger: input.trigger },
   });
+  return id;
+}
+
+export interface QueueSubjectRunInput {
+  subject: Exclude<RunSubject, 'task'>;
+  /** The conversation's or the automation's id. */
+  subjectId: string;
+  agentUserId: string;
+  /** What the run is asked: the person's message or the automation's instruction. */
+  prompt: string;
+  trigger: 'message' | 'schedule' | 'event' | 'manual';
+  requestedBy: string | null;
+  parentRunId?: string | null;
+  /** The conversation's runtime session, resumed by this turn. */
+  sessionId?: string | null;
+}
+
+/**
+ * Queue a run that belongs to a conversation or an automation (plan
+ * 2026-11-28-001, R10-R12): no task, no project, no repository. Returns
+ * null when the conversation already has an active turn (R11), which the
+ * caller queues behind it. Announcing the run is the caller's: nothing of a
+ * task's run (its outbox events, the task's activity) applies.
+ */
+export async function queueSubjectRun(input: QueueSubjectRunInput): Promise<string | null> {
+  const { db } = getDb();
+  const [profile] = await db.select().from(agentProfiles).where(eq(agentProfiles.userId, input.agentUserId));
+  if (!profile) return null;
+  const id = ulid();
+  try {
+    await db.insert(agentRuns).values({
+      id, agentUserId: input.agentUserId, subject: input.subject,
+      conversationId: input.subject === 'conversation' ? input.subjectId : null,
+      automationId: input.subject === 'automation' ? input.subjectId : null,
+      trigger: input.trigger, status: 'queued', runtime: profile.runtime, prompt: input.prompt,
+      requestedBy: input.requestedBy, parentRunId: input.parentRunId ?? null, sessionId: input.sessionId ?? null,
+    });
+  } catch (e) {
+    // The partial unique index refuses a second active turn per conversation.
+    if ((e as { code?: string }).code === '23505') return null;
+    throw e;
+  }
+  await recordRunEvent(id, 'status', { status: 'queued', trigger: input.trigger });
+  wakeRunWorkers(id);
   return id;
 }
 
@@ -173,7 +232,9 @@ async function claimOne(workerId: string): Promise<RunRow[]> {
           or (r.status = 'waiting_quota' and r.next_attempt_at is not null and r.next_attempt_at <= now())
         )
         and (select count(*) from agent_runs a where a.agent_user_id = r.agent_user_id and a.status in ('claimed', 'running')) < p.concurrency
-      order by r.created_at asc
+      -- A conversation turn has a person waiting on it (R16): it goes before
+      -- task and automation runs, which are oldest first.
+      order by (r.subject = 'conversation') desc, r.created_at asc
       for update of r skip locked
       limit 1
     )
@@ -205,7 +266,7 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
   });
   await db.update(agentRuns).set({ status: 'running', startedAt: new Date(), tokenId }).where(eq(agentRuns.id, runId));
   await recordRunEvent(runId, 'status', { status: 'running' });
-  await emit({
+  if (run.subject === 'task') await emit({
     type: 'agent.run_started', aggregateType: 'agent_run', aggregateId: runId,
     payload: { runId, taskId: run.taskId, projectId: run.projectId, agentUserId: run.agentUserId },
     actorId: run.agentUserId, actorType: 'agent',
@@ -248,19 +309,24 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
   }).where(eq(agentRuns.id, runId));
   await revokeRunToken(run);
   await recordRunEvent(runId, 'status', { status: input.status, error: input.error ?? null });
-  await emit({
-    type: input.status === 'needs_input' ? 'agent.needs_input' : 'agent.run_finished',
-    aggregateType: 'agent_run', aggregateId: runId,
-    payload: {
-      runId, taskId: run.taskId, projectId: run.projectId, agentUserId: run.agentUserId, status: input.status,
-      requestedBy: run.requestedBy, prUrl: input.prUrl ?? run.prUrl, error: input.error ?? null, summary: input.summary ?? null,
-    },
-    actorId: run.agentUserId, actorType: 'agent',
-  });
-  await writeActivity(db, {
-    entityType: 'task', entityId: run.taskId, action: `agent_run_${input.status}`,
-    actorId: run.agentUserId, actorType: 'agent', diff: { runId, prUrl: input.prUrl ?? null, error: input.error ?? null },
-  });
+  // A task run's end is news on the task: its notifications and its activity.
+  // A conversation's or an automation's is told by the assistant or the
+  // automation itself.
+  if (run.taskId) {
+    await emit({
+      type: input.status === 'needs_input' ? 'agent.needs_input' : 'agent.run_finished',
+      aggregateType: 'agent_run', aggregateId: runId,
+      payload: {
+        runId, taskId: run.taskId, projectId: run.projectId, agentUserId: run.agentUserId, status: input.status,
+        requestedBy: run.requestedBy, prUrl: input.prUrl ?? run.prUrl, error: input.error ?? null, summary: input.summary ?? null,
+      },
+      actorId: run.agentUserId, actorType: 'agent',
+    });
+    await writeActivity(db, {
+      entityType: 'task', entityId: run.taskId, action: `agent_run_${input.status}`,
+      actorId: run.agentUserId, actorType: 'agent', diff: { runId, prUrl: input.prUrl ?? null, error: input.error ?? null },
+    });
+  }
   const [after] = await db.select().from(agentRuns).where(eq(agentRuns.id, runId));
   return after!;
 }
@@ -305,6 +371,16 @@ export async function loadRun(id: string): Promise<RunRow> {
   return row;
 }
 
+/**
+ * The project a run is read and managed through. Only a task's run has one;
+ * a conversation's or an automation's is not reachable from these routes
+ * (the assistant and automations bring their own, scoped to their owner).
+ */
+function runProjectId(run: RunRow): string {
+  if (!run.projectId || run.subject !== 'task') throw err.notFound('Run not found');
+  return run.projectId;
+}
+
 export async function listRuns(actor: Actor, filter: { taskId?: string; agentUserId?: string; status?: string; limit: number }): Promise<RunView[]> {
   const { db } = getDb();
   const conds = [] as ReturnType<typeof eq>[];
@@ -335,25 +411,26 @@ export async function listRuns(actor: Actor, filter: { taskId?: string; agentUse
 export async function getRun(actor: Actor, id: string): Promise<RunView & { events: Awaited<ReturnType<typeof listRunEvents>> }> {
   const { db } = getDb();
   const run = await loadRun(id);
-  await assertProject(actor, run.projectId, 'viewer');
+  await assertProject(actor, runProjectId(run), 'viewer');
   const [agent] = await db.select({ name: users.name }).from(users).where(eq(users.id, run.agentUserId));
   return { ...toView({ ...run, agentName: agent?.name }), events: await listRunEvents(id) };
 }
 
 export async function getRunEvents(actor: Actor, id: string, afterSeq: number) {
   const run = await loadRun(id);
-  await assertProject(actor, run.projectId, 'viewer');
+  await assertProject(actor, runProjectId(run), 'viewer');
   return listRunEvents(id, afterSeq);
 }
 
 /** R50: cancel needs task write on the project or agents.manage; never an agent's own run token. */
 async function assertRunWrite(actor: Actor, run: RunRow): Promise<void> {
   if (actor.actorType === 'agent') throw err.forbidden('Agents cannot manage runs');
+  const projectId = runProjectId(run);
   if (actor.access.permissions.has('agents.manage')) {
-    await assertProject(actor, run.projectId, 'viewer');
+    await assertProject(actor, projectId, 'viewer');
     return;
   }
-  await assertProject(actor, run.projectId, 'member');
+  await assertProject(actor, projectId, 'member');
 }
 
 export async function cancelRun(actor: Actor, id: string): Promise<RunView> {
@@ -376,17 +453,19 @@ export async function retryRun(actor: Actor, id: string): Promise<RunView> {
   const run = await loadRun(id);
   await assertRunWrite(actor, run);
   if ((AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(run.status)) throw err.domain('The run is still active');
+  const projectId = runProjectId(run);
+  const taskId = run.taskId!;
   const { db } = getDb();
   const [member] = await db.select({ userId: schema.projectMembers.userId }).from(schema.projectMembers)
-    .where(and(eq(schema.projectMembers.projectId, run.projectId), eq(schema.projectMembers.userId, run.agentUserId)));
+    .where(and(eq(schema.projectMembers.projectId, projectId), eq(schema.projectMembers.userId, run.agentUserId)));
   if (!member) throw err.domain('The agent is no longer a member of this project; add it back under project members to retry');
   // A retry spends another run, so it is held to the agent's assign policy
   // (R49) whether or not the agent is on the task – the same rule as
   // assigning or mentioning it. Cancelling stays open to project writers.
-  const project = await assertProject(actor, run.projectId, 'viewer');
-  await assertCanAssignAgents(actor, run.projectId, [run.agentUserId], effectiveProjectRole(actor, project));
+  const project = await assertProject(actor, projectId, 'viewer');
+  await assertCanAssignAgents(actor, projectId, [run.agentUserId], effectiveProjectRole(actor, project));
   const newId = await queueRun({
-    agentUserId: run.agentUserId, taskId: run.taskId, projectId: run.projectId, trigger: 'retry',
+    agentUserId: run.agentUserId, taskId, projectId, trigger: 'retry',
     requestedBy: actor.userId, parentRunId: run.id, sessionId: run.sessionId, branch: run.branch, actorType: actor.actorType,
   });
   if (!newId) throw err.domain('The task already has an active run');

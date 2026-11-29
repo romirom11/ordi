@@ -238,6 +238,8 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         permissionMode: 'dontAsk',
         allowedTools: input.allowedTools,
         disallowedTools: input.disallowedTools,
+        // An empty list takes the built-in tools out of the model's context altogether.
+        ...(input.builtInTools === false ? { tools: [] } : {}),
         maxTurns: input.maxTurns,
         maxBudgetUsd: input.maxBudgetUsd ?? undefined,
         resume: input.resume ?? undefined,

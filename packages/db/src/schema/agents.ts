@@ -9,7 +9,7 @@
  * the worker – never returned by a route.
  */
 import { sql } from 'drizzle-orm';
-import { pgTable, text, timestamp, integer, boolean, jsonb, numeric, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, integer, boolean, jsonb, numeric, index, uniqueIndex, primaryKey, check } from 'drizzle-orm/pg-core';
 import { pk, timestamps, version, createdBy } from './_shared';
 import { users } from './core';
 import { tasks, projects } from './projects';
@@ -133,12 +133,27 @@ export const agentConnectors = pgTable('agent_connectors', {
   pk: primaryKey({ columns: [t.agentUserId, t.connectorId] }),
 }));
 
-/** One execution of an agent against a task. */
+/**
+ * One execution of an agent. A run belongs to one subject (plan
+ * 2026-11-28-001, R10, KTD1): a task (the agent works in the task's
+ * repository), a conversation with the assistant, or an automation. The
+ * last two have no repository and no project; the check constraint holds
+ * exactly the subject's own id.
+ */
 export const agentRuns = pgTable('agent_runs', {
   id: pk(),
   agentUserId: text('agent_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
-  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  subject: text('subject').notNull().default('task'), // task | conversation | automation
+  taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
+  /** Set for task runs only (the task's project). */
+  projectId: text('project_id').references(() => projects.id, { onDelete: 'cascade' }),
+  /**
+   * The conversation or the automation the run belongs to. Plain ids for
+   * now: their tables arrive with the assistant and automations (U5, U6),
+   * which add the foreign keys.
+   */
+  conversationId: text('conversation_id'),
+  automationId: text('automation_id'),
   trigger: text('trigger').notNull(), // assigned | comment | retry | manual
   status: text('status').notNull().default('queued'),
   runtime: text('runtime').notNull(),
@@ -173,6 +188,14 @@ export const agentRuns = pgTable('agent_runs', {
   statusIdx: index('agent_runs_status_idx').on(t.status, t.nextAttemptAt),
   agentIdx: index('agent_runs_agent_idx').on(t.agentUserId, t.createdAt),
   taskIdx: index('agent_runs_task_idx').on(t.taskId, t.createdAt),
+  /** At most one active turn per conversation (R11): the next message waits for it. */
+  conversationActiveIdx: uniqueIndex('agent_runs_conversation_active_idx').on(t.conversationId)
+    .where(sql`conversation_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
+  automationIdx: index('agent_runs_automation_idx').on(t.automationId, t.createdAt),
+  subjectCheck: check('agent_runs_subject_check', sql`
+    (${t.subject} = 'task' and ${t.taskId} is not null and ${t.projectId} is not null and ${t.conversationId} is null and ${t.automationId} is null)
+    or (${t.subject} = 'conversation' and ${t.conversationId} is not null and ${t.taskId} is null and ${t.automationId} is null)
+    or (${t.subject} = 'automation' and ${t.automationId} is not null and ${t.taskId} is null and ${t.conversationId} is null)`),
 }));
 
 /** Live log of a run: SDK messages, connector calls and lifecycle changes. */

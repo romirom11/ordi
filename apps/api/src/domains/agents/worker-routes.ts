@@ -32,6 +32,8 @@ const workerInfo = z.object({
   runtimeAvailable: z.boolean(), version: z.string(),
 });
 const claimInput = z.object({ workerId: z.string().min(1), limit: z.number().int().min(1).max(50) });
+/** Seconds; capped below the proxies' and the worker's own request timeouts. */
+const claimWait = z.coerce.number().int().min(0).max(30);
 const startInput = z.object({
   branch: z.string().nullable(), reused: z.boolean(), repoFullName: z.string().nullable(), pullRequestTemplate: z.string().nullable(),
 });
@@ -69,9 +71,14 @@ export function agentWorkerRoutes() {
     return c.json({ ok: true });
   });
 
+  // `?wait=N` is a long poll (plan 2026-11-28-001, R16): with nothing due the
+  // answer waits up to N seconds for a run to be queued, so a standalone
+  // worker picks a conversation turn up at once without polling hard.
   app.post('/claim', async (c) => {
     const { workerId, limit } = claimInput.parse(await c.req.json());
-    return c.json({ data: await service.claim(workerId, limit) });
+    const wait = claimWait.parse(c.req.query('wait') ?? 0);
+    // A worker that hung up while the claim waited gets nothing claimed for it.
+    return c.json({ data: await service.claim(workerId, limit, { waitSeconds: wait, signal: c.req.raw.signal }) });
   });
 
   app.post('/runs/:id/prepare', async (c) => c.json(await service.prepare(c.req.param('id'))));

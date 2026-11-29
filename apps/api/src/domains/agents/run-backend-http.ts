@@ -32,9 +32,9 @@ export function createHttpRunBackend(options: HttpRunBackendOptions): RunBackend
   const origin = options.apiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
   const doFetch: FetchLike = options.fetch ?? ((url, init) => fetch(url, init));
 
-  async function call<T>(path: string, body?: unknown, method: 'POST' | 'GET' = 'POST'): Promise<T> {
+  async function call<T>(path: string, body?: unknown, method: 'POST' | 'GET' = 'POST', signal?: AbortSignal): Promise<T> {
     const response = await doFetch(`${origin}/api/v1/agent-worker${path}`, {
-      method,
+      method, signal,
       headers: { authorization: `Bearer ${options.secret}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
@@ -61,7 +61,10 @@ export function createHttpRunBackend(options: HttpRunBackendOptions): RunBackend
   return {
     apiBase: () => `${origin}/api/v1`,
     heartbeat: (info: WorkerInfo) => call<void>('/heartbeat', info),
-    claim: async (workerId, limit) => (await call<{ data: ClaimedRun[] }>('/claim', { workerId, limit })).data,
+    claim: async (workerId, limit, opts) => {
+      const wait = opts?.waitSeconds ? `?wait=${Math.max(0, Math.floor(opts.waitSeconds))}` : '';
+      return (await call<{ data: ClaimedRun[] }>(`/claim${wait}`, { workerId, limit }, 'POST', opts?.signal)).data;
+    },
     prepare: (runId) => call<RunBundle>(`/runs/${runId}/prepare`, {}),
     start: async (runId, input: StartInput) => (await call<{ started: RunStart | null }>(`/runs/${runId}/start`, input)).started,
     progress: (runId, input) => call<void>(`/runs/${runId}/progress`, input),

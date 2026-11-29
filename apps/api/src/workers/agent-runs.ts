@@ -13,9 +13,9 @@ import { MCP_PRELOAD_PARAM, MCP_PRELOAD_RUN } from '@ordi/shared';
 import { env } from '../env';
 import { logger } from '../lib/logger';
 import { SERVER_VERSION } from '../version';
-import type { ClaimedRun, PublishOutcome, RunBackend } from '../domains/agents/run-backend';
+import { runSubjectOf, type ClaimedRun, type ClaimOptions, type PublishOutcome, type RunBackend } from '../domains/agents/run-backend';
 import { runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type RuntimeMcpServer, type RuntimeOutcome } from '../domains/agents/runtime';
-import { allowedToolsFor, DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
+import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
 import { redactPastedSecrets } from '../domains/agents/pasted-secrets';
 import { holdCheckout } from '../domains/agents/runtime/process-group';
 
@@ -29,17 +29,25 @@ function withoutValue<T>(value: T, secret: string): T {
   return value;
 }
 import {
-  checkoutDir, cleanupWorkspace, explainPushError, harnessDir, prepareWorkspace, pruneTaskDirs, publishWorkspace, readPullRequestTemplate,
-  SESSION_RETENTION_DAYS, type Workspace,
+  checkoutDir, cleanupWorkspace, explainPushError, prepareScratch, prepareWorkspace, pruneTaskDirs, publishWorkspace, readPullRequestTemplate,
+  scratchDir, SESSION_RETENTION_DAYS, subjectHarnessDir, touchSubjectDir, type Workspace,
 } from '../domains/agents/workspace';
 
 const POLL_MS = 3_000;
+/**
+ * How long one claim waits for a run to be queued (plan 2026-11-28-001,
+ * KTD9): the in-process worker is woken through the broadcaster, a
+ * standalone one long-polls the claim endpoint.
+ */
+const CLAIM_WAIT_SECONDS = 25;
 const HEARTBEAT_MS = 15_000;
 const QUOTA_RETRY_DEFAULT_MS = 30 * 60_000;
 const PRUNE_MS = 6 * 60 * 60_000;
 
 export const workerId = `${hostname()}:${process.pid}`;
 const inFlight = new Set<string>();
+/** Woken when a run ends, so a worker at its concurrency claims again at once. */
+const slotWaiters = new Set<() => void>();
 
 /**
  * The MCP servers a run connects to: ordi, and the connector gateway for each
@@ -71,10 +79,15 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   let ws: Workspace | null = null;
   // A checkout whose push failed holds commits nobody else has: keep it for the retry.
   let keepCheckout = false;
+  // A conversation's or an automation's run (plan 2026-11-28-001, R12, R13)
+  // has no repository: it starts in a scratch directory of its own, with the
+  // ordi MCP server and its connectors as its only tools, and publishes nothing.
+  const subject = runSubjectOf(claimed);
+  const mcpOnly = subject.kind !== 'task';
   // Outside the checkout, so nothing of it ends up in the agent's commits,
-  // and per task rather than per run: the session transcript written here
-  // is what a follow-up or a retry resumes.
-  const configDir = harnessDir(claimed.taskId);
+  // and per subject rather than per run: the session transcript written
+  // here is what a follow-up, a retry or a conversation's next turn resumes.
+  const configDir = subjectHarnessDir(subject);
   // Liveness from claim to finish: a slow clone or push must not look like a
   // dead worker to the stale-run sweep.
   const liveness = setInterval(() => { void backend.touch(runId).catch(() => {}); }, 30_000);
@@ -82,7 +95,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   // The checkout is per task, and two agents may run on one task: while this
   // run holds it (prepare, harness, publish, cleanup), the end of the other
   // run does not end processes by their directory in it (ORD-62).
-  const releaseCheckout = holdCheckout(checkoutDir(claimed.taskId));
+  const releaseCheckout = holdCheckout(mcpOnly ? scratchDir(subject) : checkoutDir(subject.id));
   try {
     const bundle = await backend.prepare(runId);
     const { profile, agent, task, project, credentials } = bundle;
@@ -95,27 +108,38 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     }
 
     const runtime = runtimeAdapter(bundle.runtime);
-    // A new branch gets an English name from the cheapest model, whatever
-    // language the task is written in; transliteration is the fallback. The
-    // model gets the task without pasted secrets, as the run's brief does:
-    // redacted before the cut, so a secret across it leaves no part behind.
-    // The same title names the fallback branch, the commit and the pull
-    // request, which are pushed and read back from `git log`.
-    const title = redactPastedSecrets(task.title);
-    let suggestedSlug: string | null = null;
-    if (!claimed.branch) {
-      await mkdir(configDir, { recursive: true });
-      const firstCred = credentials[0]!;
-      suggestedSlug = await runtime.suggestBranchSlug({
-        title, description: redactPastedSecrets(task.description).slice(0, 1500),
-        credential: { provider: (firstCred as { provider?: string }).provider as RuntimeCredential['provider'], kind: firstCred.kind, secret: firstCred.secret, baseUrl: (firstCred as { baseUrl?: string | null }).baseUrl ?? null }, configDir,
-      }).catch(() => null);
+    // Codex cannot be held to MCP alone: its shell is always there.
+    if (mcpOnly && bundle.runtime !== 'claude_code') {
+      await backend.fail(runId, `A ${subject.kind} run needs the Claude Code runtime; switch the agent's runtime under Settings → Agents`);
+      return;
     }
-    ws = await prepareWorkspace({
-      taskId: task.id, projectId: project.id, projectKey: project.key, taskNumber: task.number, taskTitle: title,
-      existingBranch: claimed.branch ?? null, suggestedSlug, agentName: agent.name, agentEmail: agent.email, repo: bundle.repo,
-    });
-    await log(ws.repo ? `${ws.reused ? 'Continuing the previous run\'s unpushed checkout of' : 'Checked out'} ${ws.repo.fullName} on ${ws.branch}` : 'No repository linked; working in a scratch directory');
+    let title = '';
+    if (mcpOnly || !task || !project) {
+      if (!mcpOnly) throw new Error('The run came without its task');
+      ws = { dir: await prepareScratch(subject), repo: null, branch: null, projectId: '' };
+    } else {
+      // A new branch gets an English name from the cheapest model, whatever
+      // language the task is written in; transliteration is the fallback. The
+      // model gets the task without pasted secrets, as the run's brief does:
+      // redacted before the cut, so a secret across it leaves no part behind.
+      // The same title names the fallback branch, the commit and the pull
+      // request, which are pushed and read back from `git log`.
+      title = redactPastedSecrets(task.title);
+      let suggestedSlug: string | null = null;
+      if (!claimed.branch) {
+        await mkdir(configDir, { recursive: true });
+        const firstCred = credentials[0]!;
+        suggestedSlug = await runtime.suggestBranchSlug({
+          title, description: redactPastedSecrets(task.description).slice(0, 1500),
+          credential: { provider: (firstCred as { provider?: string }).provider as RuntimeCredential['provider'], kind: firstCred.kind, secret: firstCred.secret, baseUrl: (firstCred as { baseUrl?: string | null }).baseUrl ?? null }, configDir,
+        }).catch(() => null);
+      }
+      ws = await prepareWorkspace({
+        taskId: task.id, projectId: project.id, projectKey: project.key, taskNumber: task.number, taskTitle: title,
+        existingBranch: claimed.branch ?? null, suggestedSlug, agentName: agent.name, agentEmail: agent.email, repo: bundle.repo,
+      });
+      await log(ws.repo ? `${ws.reused ? 'Continuing the previous run\'s unpushed checkout of' : 'Checked out'} ${ws.repo.fullName} on ${ws.branch}` : 'No repository linked; working in a scratch directory');
+    }
 
     const started = await backend.start(runId, {
       branch: ws.branch, reused: Boolean(ws.reused), repoFullName: ws.repo?.fullName ?? null,
@@ -127,7 +151,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // value, and a branch whose commits carry one is not pushed.
     const blockIds = started.blockIds ?? [];
     const forbiddenValues = [...secretValues, ...blockIds.map((value) => ({ variable: 'the brief\'s block id', value }))];
-    const ref = `${project.key}-${task.number}`;
+    const ref = task && project ? `${project.key}-${task.number}` : '';
     const base = backend.apiBase();
     const mcpServers = runMcpServers(base, token, bundle.connectors);
     const controller = new AbortController();
@@ -166,7 +190,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
           extraEnv: secretEnv,
           model: profile.model, mcpServers, maxTurns: profile.maxTurns,
           maxBudgetUsd: cred.kind === 'api_key' && profile.maxBudgetUsd != null ? profile.maxBudgetUsd : null,
-          resume, allowedTools: allowedToolsFor(Object.keys(mcpServers)), disallowedTools: DISALLOWED_TOOLS,
+          resume, allowedTools: allowedToolsFor(Object.keys(mcpServers), { mcpOnly }),
+          disallowedTools: mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS, ...(mcpOnly ? { builtInTools: false } : {}),
           // A failed log write (a DB blip, a payload Postgres rejects, the
           // API unreachable for a moment) must not end the agent's session:
           // the line is lost, the run goes on.
@@ -226,7 +251,9 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
       : null;
 
     let publish: PublishOutcome | null = null;
-    if (aborted || outcome.status !== 'succeeded') {
+    if (mcpOnly) {
+      // Nothing to publish: the run had no checkout.
+    } else if (aborted || outcome.status !== 'succeeded') {
       publish = await preserveWork();
     } else {
       const summary = outcome.report?.summary?.trim() || outcome.message?.trim() || 'Done.';
@@ -263,7 +290,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   } finally {
     clearInterval(liveness);
     inFlight.delete(runId);
-    await cleanupWorkspace(claimed.taskId, { keepCheckout }).catch(() => {});
+    for (const wake of slotWaiters) wake();
+    await (mcpOnly ? touchSubjectDir(subject) : cleanupWorkspace(subject.id, { keepCheckout })).catch(() => {});
     releaseCheckout();
   }
 }
@@ -285,13 +313,47 @@ function truncate(value: unknown): unknown {
   return { truncated: text.slice(0, 2000) };
 }
 
-/** One poll: claim what fits, start it in the background. */
-export async function pollOnce(backend: RunBackend): Promise<number> {
+/** One poll: claim what fits, start it in the background. With `waitSeconds`, the claim waits for a run to be queued. */
+export async function pollOnce(backend: RunBackend, opts: ClaimOptions = {}): Promise<number> {
   const free = env.agentWorkerConcurrency - inFlight.size;
   if (free <= 0) return 0;
-  const claimed = await backend.claim(workerId, free);
+  const claimed = await backend.claim(workerId, free, opts);
   for (const run of claimed) void executeRun(backend, run);
   return claimed.length;
+}
+
+/** Resolves after `ms`, when a run ends, or when the signal aborts – whichever comes first. */
+function pause(ms: number, signal: AbortSignal, untilSlot = false): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); slotWaiters.delete(done); signal.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    if (untilSlot) slotWaiters.add(done);
+    signal.addEventListener('abort', done);
+  });
+}
+
+/**
+ * Claim, run, claim again. Each claim waits up to CLAIM_WAIT_SECONDS for a
+ * run to be queued, so a queued conversation turn starts within a moment
+ * without a tight poll. An API from before the long poll answers at once:
+ * the loop then keeps the old pace.
+ */
+async function claimLoop(backend: RunBackend, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted) {
+    if (env.agentWorkerConcurrency - inFlight.size <= 0) {
+      await pause(POLL_MS, signal, true);
+      continue;
+    }
+    const began = Date.now();
+    try {
+      const claimed = await pollOnce(backend, { waitSeconds: CLAIM_WAIT_SECONDS, signal });
+      if (!claimed && Date.now() - began < 1_000) await pause(POLL_MS, signal);
+    } catch (e) {
+      if (signal.aborted) return;
+      logger.error({ err: e }, 'agent worker poll failed');
+      await pause(POLL_MS, signal);
+    }
+  }
 }
 
 export function startAgentRunsWorker(backend: RunBackend): () => void {
@@ -306,7 +368,8 @@ export function startAgentRunsWorker(backend: RunBackend): () => void {
     if (!b.ok) logger.warn({ error: b.error }, 'codex runtime unavailable');
   });
   void mkdir(env.agentWorkDir, { recursive: true }).catch((e) => logger.warn({ err: e, dir: env.agentWorkDir }, 'agent work dir unavailable'));
-  const poll = setInterval(() => { if (!stopped) pollOnce(backend).catch((e) => logger.error({ err: e }, 'agent worker poll failed')); }, POLL_MS);
+  const stop = new AbortController();
+  void claimLoop(backend, stop.signal);
   const heartbeat = setInterval(() => { if (!stopped) beat().catch((e) => logger.warn({ err: e }, 'agent worker heartbeat failed')); }, HEARTBEAT_MS);
   const prune = setInterval(() => { if (!stopped) pruneSessions().catch(() => {}); }, PRUNE_MS);
   void beat().catch((e) => logger.warn({ err: e }, 'agent worker heartbeat failed'));
@@ -314,7 +377,7 @@ export function startAgentRunsWorker(backend: RunBackend): () => void {
   logger.info({ workerId, concurrency: env.agentWorkerConcurrency, api: backend.apiBase() }, 'agent run worker started');
   return () => {
     stopped = true;
-    clearInterval(poll);
+    stop.abort();
     clearInterval(heartbeat);
     clearInterval(prune);
   };
