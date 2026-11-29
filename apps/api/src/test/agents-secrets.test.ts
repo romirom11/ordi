@@ -18,7 +18,7 @@ import { setGitRunner, type GitRunner } from '../domains/agents/workspace';
 import { executeRun } from '../workers/agent-runs';
 import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { claimRuns } from '../domains/agents/runs';
-import { runBriefNonces } from '../domains/agents/run-events';
+import { recordRunEvent, runBriefNonces, sessionBriefNonces } from '../domains/agents/run-events';
 import { env } from '../env';
 
 const KEY = 'sk_test_51SuperSecretStripeKey';
@@ -366,6 +366,65 @@ describe('what the run writes back', () => {
       expect(x.promptIfSessionLost).toContain(`carry id="${x.blockIds![1]}"`);
       expect(x.promptIfSessionLost).not.toContain(x.blockIds![0]);
     }
+  });
+
+  it('redacts the block ids of every start the session may continue from: a re-claim\'s earlier ones, and a follow-up\'s parents', async () => {
+    restore = setRuntimeAdapter(adapter(async () => done));
+    const starts: Array<{ blockIds?: string[] }> = [];
+    const backend = { ...localRunBackend, start: async (...a: Parameters<typeof localRunBackend.start>) => {
+      const r = await localRunBackend.start(...a);
+      if (r) starts.push(r);
+      return r;
+    } };
+    const owner = reqAs(ws.users.owner!.cookie);
+    const { db } = getDb();
+    await drainOutbox();
+    await db.update(schema.agentRuns).set({ status: 'cancelled' }).where(and(eq(schema.agentRuns.agentUserId, agentId), eq(schema.agentRuns.status, 'queued')));
+    const task = await json(owner.post('/tasks', { projectId: ws.projectId, title: 'Keep the session', statusId: ws.todoStatusId }));
+    const t = await json(owner.get(`/tasks/${task.id}`));
+    await owner.patch(`/tasks/${task.id}`, { version: t.version, assigneeIds: [agentId] });
+    await drainOutbox();
+    const [run] = await runsForTask(task.id);
+    const [claimed] = await claimRuns('secrets-worker', 1);
+    await executeRun(backend, toClaimedRun(claimed!));
+    const first = starts[0]!.blockIds!.slice(0, 2);
+    expect(first).toHaveLength(2);
+    expect(await sessionBriefNonces(run!.id)).toEqual(expect.arrayContaining(first));
+
+    // A re-claim: the run starts again with a new token, so new ids – and the
+    // first start's stay redacted, with no wait for a cache to expire.
+    await db.update(schema.agentRuns).set({ status: 'claimed' }).where(eq(schema.agentRuns.id, run!.id));
+    const again = await localRunBackend.start(run!.id, { branch: null, reused: false, repoFullName: null, pullRequestTemplate: null });
+    const second = again!.blockIds!.slice(0, 2);
+    expect(second.some((id) => first.includes(id))).toBe(false);
+    expect(again!.blockIds).toEqual(expect.arrayContaining([...first, ...second]));
+    expect(await sessionBriefNonces(run!.id)).toEqual(expect.arrayContaining([...first, ...second]));
+    // The model, resumed, repeats an id from the first start: in the log and in a comment.
+    await recordRunEvent(run!.id, 'log', { message: `earlier id ${first[0]}` });
+    const res = await app.request(`/api/v1/tasks/${task.id}/comments`, {
+      method: 'POST', headers: { authorization: `Bearer ${again!.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `ids ${first[0]} ${second[0]}` }] }] } }),
+    });
+    expect(res.status).toBe(201);
+    const comments = JSON.stringify(await json(owner.get(`/tasks/${task.id}/comments`)));
+    for (const id of [...first, ...second]) expect(comments).not.toContain(id);
+    const events = JSON.stringify(await eventsForRun(run!.id));
+    expect(events).toContain('earlier id [redacted]');
+    for (const id of first) expect(events).not.toContain(id);
+    await localRunBackend.finish(run!.id, { outcome: done, usedCredentialId: null, aborted: null, publish: null, branch: null } as never);
+
+    // A follow-up continues the session: its parents' ids are redacted too.
+    starts.length = 0;
+    await db.update(schema.agentRuns).set({ sessionId: 'thread-kept' }).where(eq(schema.agentRuns.id, run!.id));
+    const follow = await db.insert(schema.agentRuns).values({
+      id: '01JFOLLOWUPCHAIN0000000000', agentUserId: agentId, taskId: task.id, projectId: ws.projectId, trigger: 'comment', status: 'claimed',
+      runtime: 'claude_code', requestedBy: ws.users.owner!.userId, parentRunId: run!.id, sessionId: 'thread-kept',
+    }).returning();
+    const followStart = await localRunBackend.start(follow[0]!.id, { branch: null, reused: false, repoFullName: null, pullRequestTemplate: null });
+    expect(followStart!.blockIds).toEqual(expect.arrayContaining([...first, ...second]));
+    await recordRunEvent(follow[0]!.id, 'log', { message: `parent id ${first[1]}` });
+    expect(JSON.stringify(await eventsForRun(follow[0]!.id))).toContain('parent id [redacted]');
+    await localRunBackend.finish(follow[0]!.id, { outcome: done, usedCredentialId: null, aborted: null, publish: null, branch: null } as never);
   });
 
   it('derives a start\'s block ids from its run and its token: a re-claim, with a new token, gets new ones', () => {
