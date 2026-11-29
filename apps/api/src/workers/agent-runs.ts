@@ -47,7 +47,8 @@ const QUOTA_RETRY_DEFAULT_MS = 30 * 60_000;
 const PRUNE_MS = 6 * 60 * 60_000;
 
 export const workerId = `${hostname()}:${process.pid}`;
-const inFlight = new Set<string>();
+/** Run id → its execution: a run re-claimed while its last execution still cleans up is a second entry's owner. */
+const inFlight = new Map<string, symbol>();
 /** Woken when a run ends, so a worker at its concurrency claims again at once. */
 const slotWaiters = new Set<() => void>();
 
@@ -75,36 +76,66 @@ export function runMcpServers(base: string, token: string, connectors: readonly 
 }
 
 /**
- * Checkouts (and scratch directories) a run that is ending still cleans up.
- * The end of a run can queue the next one on the same task (a follow-up)
- * and wakes the workers, so that run may be claimed while this one still
- * deletes the checkout: it waits here before it prepares its own.
+ * Directories a run holds from the moment it takes them until it has cleaned
+ * them up, by directory and agent. The end of a run can queue the next one on
+ * the same task (a follow-up, a retry after a cancel) and wakes the workers,
+ * so that run may be claimed while this one is still preparing or deleting the
+ * checkout: it waits here before it takes the directory. Two agents on one
+ * task share a checkout and do not wait for each other (ORD-75).
  */
-const cleaningDirs = new Map<string, Promise<void>>();
+const heldDirs = new Map<string, Promise<void>>();
 
-function holdCleanup(dir: string): () => void {
+const holdKey = (dir: string, agentUserId: string): string => `${dir}\u0000${agentUserId}`;
+
+/** Hold a directory; the release resolves this hold only, and the entry goes once every overlapping hold has. */
+function holdDir(key: string): () => void {
   let done!: () => void;
   const mine = new Promise<void>((resolve) => { done = resolve; });
-  const before = cleaningDirs.get(dir);
+  const before = heldDirs.get(key);
   const all = before ? Promise.all([before, mine]).then(() => {}) : mine;
-  cleaningDirs.set(dir, all);
-  return () => {
-    done();
-    if (cleaningDirs.get(dir) === all) cleaningDirs.delete(dir);
-  };
+  heldDirs.set(key, all);
+  void all.then(() => { if (heldDirs.get(key) === all) heldDirs.delete(key); });
+  return done;
 }
 
-let cleanWorkspace = cleanupWorkspace;
+/** How long a run waits for the previous run's hold on its directory before it gives up. */
+const HOLD_WAIT_MS = 2 * 60_000;
 
-/** Test seam: a cleanup the test controls. */
-export function setWorkspaceCleanup(next: typeof cleanupWorkspace | null): void {
-  cleanWorkspace = next ?? cleanupWorkspace;
+interface WorkerTestHooks {
+  /** Replaces cleanupWorkspace. */
+  cleanup: typeof cleanupWorkspace;
+  holdWaitMs: number;
+  /** Called when a run starts waiting for the previous run's hold. */
+  waiting: (runId: string) => void;
+}
+
+const defaultHooks: WorkerTestHooks = { cleanup: cleanupWorkspace, holdWaitMs: HOLD_WAIT_MS, waiting: () => {} };
+let hooks: WorkerTestHooks = defaultHooks;
+
+/** Test seam: a cleanup, a wait limit and a wait observer the test controls. */
+export function setWorkerTestHooks(next: Partial<WorkerTestHooks> | null): void {
+  hooks = { ...defaultHooks, ...(next ?? {}) };
+}
+
+/** True when the previous hold was released in time. */
+async function waitForHold(key: string, runId: string): Promise<boolean> {
+  const previous = heldDirs.get(key);
+  if (!previous) return true;
+  hooks.waiting(runId);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), hooks.holdWaitMs); });
+  try {
+    return await Promise.race([previous.then(() => true as const), late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Execute one claimed run end to end. Exported for tests, which inject a runtime adapter and a git runner. */
 export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Promise<void> {
   const runId = claimed.id;
-  inFlight.add(runId);
+  const execution = Symbol(runId);
+  inFlight.set(runId, execution);
   let ws: Workspace | null = null;
   // A checkout whose push failed holds commits nobody else has: keep it for the retry.
   let keepCheckout = false;
@@ -113,19 +144,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   let subject: RunSubjectRef | null = null;
   let mcpOnly = false;
   let releaseCheckout = (): void => {};
-  // From the moment the run reports its end (which may queue and wake the
-  // next run here) until its directory is cleaned up, a run about to prepare
-  // the same directory waits.
-  let workDir: string | null = null;
-  const cleanup: { done: (() => void) | null } = { done: null };
-  const ending = () => { if (workDir && !cleanup.done) cleanup.done = holdCleanup(workDir); };
-  const platform = backend;
-  backend = {
-    ...platform,
-    finish: (id, report) => { ending(); return platform.finish(id, report); },
-    park: (id, input) => { ending(); return platform.park(id, input); },
-    fail: (id, error) => { ending(); return platform.fail(id, error); },
-  };
+  // Set once the run has taken its directory: only then does it clean it up.
+  let releaseDir: (() => void) | null = null;
   // Liveness from claim to finish: a slow clone or push must not look like a
   // dead worker to the stale-run sweep.
   const liveness = setInterval(() => { void backend.touch(runId).catch(() => {}); }, 30_000);
@@ -143,7 +163,14 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // The checkout is per task, and two agents may run on one task: while this
     // run holds it (prepare, harness, publish, cleanup), the end of the other
     // run does not end processes by their directory in it (ORD-62).
-    workDir = mcpOnly ? scratchDir(subject) : checkoutDir(subject.id);
+    const workDir = mcpOnly ? scratchDir(subject) : checkoutDir(subject.id);
+    // The previous run of this agent here may still be preparing or deleting it.
+    const key = holdKey(workDir, claimed.agentUserId);
+    if (!await waitForHold(key, runId)) {
+      await backend.fail(runId, `The previous run's checkout cleanup did not finish within ${Math.round(hooks.holdWaitMs / 1000)} seconds; retry the run`);
+      return;
+    }
+    releaseDir = holdDir(key);
     releaseCheckout = holdCheckout(workDir);
     const bundle = await backend.prepare(runId);
     const { profile, agent, task, project, credentials } = bundle;
@@ -161,8 +188,6 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
       await backend.fail(runId, `A ${subject.kind} run needs the Claude Code runtime; switch the agent's runtime under Settings → Agents`);
       return;
     }
-    // The previous run in this directory may still be deleting it.
-    await cleaningDirs.get(workDir);
     let title = '';
     if (mcpOnly || !task || !project) {
       if (!mcpOnly) throw new Error('The run came without its task');
@@ -339,13 +364,12 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     await backend.fail(runId, (e as Error).message).catch((err) => logger.error({ err, runId }, 'could not report the crashed run'));
   } finally {
     clearInterval(liveness);
-    ending();
     // Cleaned up before anything learns the run is over: the next run in
     // this directory, and a worker waiting for a free slot.
-    if (subject) await (mcpOnly ? touchSubjectDir(subject) : cleanWorkspace(subject.id, { keepCheckout })).catch(() => {});
-    cleanup.done?.();
+    if (subject && releaseDir) await (mcpOnly ? touchSubjectDir(subject) : hooks.cleanup(subject.id, { keepCheckout })).catch(() => {});
+    releaseDir?.();
     releaseCheckout();
-    inFlight.delete(runId);
+    if (inFlight.get(runId) === execution) inFlight.delete(runId);
     for (const wake of slotWaiters) wake();
   }
 }
@@ -446,5 +470,5 @@ export async function pruneSessions(): Promise<number> {
 
 /** For tests and the status endpoint. */
 export function inFlightRunIds(): string[] {
-  return [...inFlight];
+  return [...inFlight.keys()];
 }

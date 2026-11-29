@@ -14,12 +14,12 @@ import { resetDb, seedRolesAndUsers, app } from './helpers';
 import { setupWorkspace, createAgent, addProjectMember, addCredential, drainOutbox, eventsForRun, type Workspace } from './agents-helpers';
 import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
 import { cleanupWorkspace, pruneTaskDirs, setGitRunner, scratchDir, subjectDir, subjectHarnessDir, taskDir, type GitRunner } from '../domains/agents/workspace';
-import { executeRun, inFlightRunIds, setWorkspaceCleanup } from '../workers/agent-runs';
-import { claim as serviceClaim, localRunBackend, toClaimedRun } from '../domains/agents/run-service';
+import { executeRun, inFlightRunIds, setWorkerTestHooks } from '../workers/agent-runs';
+import { agentActor, claim as serviceClaim, localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { createHttpRunBackend } from '../domains/agents/run-backend-http';
 import { SUPPORTED_RUN_SUBJECTS, type ClaimedRun, type RunBackend } from '../domains/agents/run-backend';
 import * as runsModule from '../domains/agents/runs';
-import { claimRuns, loadRun, queueRun, queueSubjectRun } from '../domains/agents/runs';
+import { cancelRun, claimRuns, loadRun, queueRun, queueSubjectRun, retryRun } from '../domains/agents/runs';
 import { env } from '../env';
 
 let ws: Workspace;
@@ -77,7 +77,7 @@ beforeAll(async () => {
   setGitRunner(recordingGit);
 });
 
-afterEach(() => { restoreAdapter?.(); restoreAdapter = null; gitCalls.length = 0; vi.restoreAllMocks(); setWorkspaceCleanup(null); setGitRunner(recordingGit); });
+afterEach(() => { restoreAdapter?.(); restoreAdapter = null; gitCalls.length = 0; vi.restoreAllMocks(); setWorkerTestHooks(null); setGitRunner(recordingGit); });
 
 afterAll(async () => { await rm(workDir, { recursive: true, force: true }); });
 
@@ -234,41 +234,148 @@ describe('the worker', () => {
     expect(inFlightRunIds()).not.toContain('broken-run');
   });
 
-  it('a run queued while the previous run cleans up the checkout waits for the cleanup before it prepares', async () => {
-    await clearQueue();
+  /** A project of its own with a repository, so preparing a run clones into the checkout. */
+  let repoProject: Workspace | null = null;
+  async function projectWithRepository(): Promise<Workspace> {
+    if (repoProject) return repoProject;
     const { db } = getDb();
     const { encrypt } = await import('../lib/crypto');
-    // A project of its own with a repository, so preparing the next run clones into the checkout.
     const other = await setupWorkspace(ws.users, 'CLN');
     await addProjectMember(ws.users, other.projectId, agentId);
-    await db.insert(schema.gitConnections).values({ id: '01JCONNCLEANUP000000000000', provider: 'github', credentials: encrypt(JSON.stringify({ token: 'ghp_cleanup_token_secret' })), webhookSecret: 'w', status: 'connected' });
-    await db.insert(schema.gitRepositories).values({ id: '01JREPOCLEANUP000000000000', connectionId: '01JCONNCLEANUP000000000000', externalId: '2', fullName: 'acme/cleanup', defaultBranch: 'main' });
-    await db.insert(schema.projectRepositories).values({ projectId: other.projectId, repositoryId: '01JREPOCLEANUP000000000000' });
+    await db.insert(schema.gitConnections).values({ id: '01JCNNC1EANVP000000000000A', provider: 'github', credentials: encrypt(JSON.stringify({ token: 'ghp_cleanup_token_secret' })), webhookSecret: 'w', status: 'connected' });
+    await db.insert(schema.gitRepositories).values({ id: '01JREP0C1EANVP00000000000A', connectionId: '01JCNNC1EANVP000000000000A', externalId: '2', fullName: 'acme/cleanup', defaultBranch: 'main' });
+    await db.insert(schema.projectRepositories).values({ projectId: other.projectId, repositoryId: '01JREP0C1EANVP00000000000A' });
+    repoProject = other;
+    return other;
+  }
 
+  /** A promise and the function that settles it. */
+  function gate<T = void>() {
+    let open!: (value: T) => void;
+    const opened = new Promise<T>((resolve) => { open = resolve; });
+    return { opened, open };
+  }
+
+  it('a run queued while the previous run cleans up the checkout waits for the cleanup before it prepares', async () => {
+    await clearQueue();
+    const project = await projectWithRepository();
     const order: string[] = [];
+    const problems: unknown[] = [];
+    const nextCloned = gate();
+    let cleanupStarted = false;
     setGitRunner(async (args) => {
-      if (args[0] === 'clone') order.push('clone');
+      if (args[0] === 'clone') {
+        order.push('clone');
+        if (cleanupStarted) nextCloned.open();
+      }
       return { stdout: '', stderr: '' };
     });
     restoreAdapter = setRuntimeAdapter(adapter(async () => answered('cleanup-session', 'Done.')));
+    const nextWaiting = gate();
+    let nextRunId: string | null = null;
     let next: Promise<void> | null = null;
-    setWorkspaceCleanup(async (taskId, opts) => {
-      if (next) return cleanupWorkspace(taskId, opts);
-      order.push('cleanup started');
-      // The next run on the task is queued and claimed while this one is still cleaning up.
-      const queued = await queueRun({ agentUserId: agentId, taskId: other.taskId, projectId: other.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
-      const [claimed] = await claimRuns('cleanup-worker', 1, SUPPORTED_RUN_SUBJECTS);
-      expect(claimed?.id).toBe(queued);
-      next = executeRun(localRunBackend, toClaimedRun(claimed!));
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      await cleanupWorkspace(taskId, opts);
-      order.push('cleanup done');
+    setWorkerTestHooks({
+      waiting: (runId) => { if (runId === nextRunId) { order.push('next waits'); nextWaiting.open(); } },
+      cleanup: async (taskId, opts) => {
+        if (next) return cleanupWorkspace(taskId, opts);
+        cleanupStarted = true;
+        order.push('cleanup started');
+        try {
+          // The next run on the task is queued and claimed while this one is still cleaning up.
+          nextRunId = await queueRun({ agentUserId: agentId, taskId: project.taskId, projectId: project.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
+          const [claimed] = await claimRuns('cleanup-worker', 1, SUPPORTED_RUN_SUBJECTS);
+          if (claimed?.id !== nextRunId) problems.push(`claimed ${claimed?.id}, not ${nextRunId}`);
+          next = executeRun(localRunBackend, toClaimedRun(claimed!));
+          // Until the next run either waits or (without the wait) clones.
+          await Promise.race([nextWaiting.opened, nextCloned.opened]);
+        } catch (e) {
+          problems.push(e);
+        }
+        await cleanupWorkspace(taskId, opts);
+        order.push('cleanup done');
+      },
     });
 
-    const first = await queueRun({ agentUserId: agentId, taskId: other.taskId, projectId: other.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
+    const first = await queueRun({ agentUserId: agentId, taskId: project.taskId, projectId: project.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
     await runToEnd(first!);
     await next;
-    expect(order).toEqual(['clone', 'cleanup started', 'cleanup done', 'clone']);
+    expect(problems).toEqual([]);
+    expect(order).toEqual(['clone', 'cleanup started', 'next waits', 'cleanup done', 'clone']);
+  });
+
+  it('a retry after a cancel during a slow prepare waits until the cancelled run has cleaned up', async () => {
+    await clearQueue();
+    const project = await projectWithRepository();
+    const order: string[] = [];
+    let retryId: string | null = null;
+    const retryCloned = gate();
+    setGitRunner(async (args) => {
+      if (args[0] === 'clone') {
+        order.push('clone');
+        if (retryId && order.includes('retry waits') === false) retryCloned.open();
+      }
+      return { stdout: '', stderr: '' };
+    });
+    restoreAdapter = setRuntimeAdapter(adapter(async () => answered('retry-session', 'Done.')));
+    const retryWaiting = gate();
+    setWorkerTestHooks({
+      waiting: (runId) => { if (runId === retryId) { order.push('retry waits'); retryWaiting.open(); } },
+      cleanup: async (taskId, opts) => { await cleanupWorkspace(taskId, opts); order.push('cleanup'); },
+    });
+    const preparing = gate();
+    const release = gate();
+    const firstId = await queueRun({ agentUserId: agentId, taskId: project.taskId, projectId: project.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
+    const slowPrepare: RunBackend = {
+      ...localRunBackend,
+      prepare: async (id) => {
+        if (id === firstId) { preparing.open(); await release.opened; }
+        return localRunBackend.prepare(id);
+      },
+    };
+    const [claimed] = await claimRuns('cancel-worker', 1, SUPPORTED_RUN_SUBJECTS);
+    expect(claimed?.id).toBe(firstId);
+    const first = executeRun(slowPrepare, toClaimedRun(claimed!));
+    await preparing.opened;
+    // Cancelled while it prepares: the run ends in the database at once, and a retry is queued.
+    const owner = await agentActor(ws.users.owner!.userId);
+    await cancelRun(owner, firstId!);
+    retryId = (await retryRun(owner, firstId!)).id;
+    const [again] = await claimRuns('cancel-worker', 1, SUPPORTED_RUN_SUBJECTS);
+    expect(again?.id).toBe(retryId);
+    const retry = executeRun(localRunBackend, toClaimedRun(again!));
+    await Promise.race([retryWaiting.opened, retryCloned.opened]);
+    release.open();
+    await first;
+    await retry;
+    // The cancelled run still prepares its checkout and cleans it up; only then does the retry clone.
+    expect(order).toEqual(['retry waits', 'clone', 'cleanup', 'clone', 'cleanup']);
+    expect((await loadRun(retryId!)).status).toBe('succeeded');
+  });
+
+  it('a run whose predecessor never finishes cleaning up fails with the reason', async () => {
+    await clearQueue();
+    const project = await projectWithRepository();
+    restoreAdapter = setRuntimeAdapter(adapter(async () => answered('hung-session', 'Done.')));
+    const stuck = gate();
+    let next: Promise<void> | null = null;
+    let nextId: string | null = null;
+    setWorkerTestHooks({
+      holdWaitMs: 200,
+      cleanup: async (taskId, opts) => {
+        if (next) return cleanupWorkspace(taskId, opts);
+        nextId = await queueRun({ agentUserId: agentId, taskId: project.taskId, projectId: project.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
+        const [claimed] = await claimRuns('hung-worker', 1, SUPPORTED_RUN_SUBJECTS);
+        next = executeRun(localRunBackend, toClaimedRun(claimed!));
+        await next;
+        stuck.open();
+      },
+    });
+    const first = await queueRun({ agentUserId: agentId, taskId: project.taskId, projectId: project.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
+    await runToEnd(first!);
+    await stuck.opened;
+    const failed = await loadRun(nextId!);
+    expect(failed.status).toBe('failed');
+    expect(failed.error).toMatch(/previous run's checkout cleanup did not finish/);
   });
 
   it('prunes old conversation and automation directories with the task ones', async () => {
