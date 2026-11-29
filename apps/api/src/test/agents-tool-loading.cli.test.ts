@@ -14,6 +14,10 @@
  * ToolSearch with every other built-in tool: Claude Code then turns tool
  * search off and sends every ordi tool in full.
  *
+ * A background command that finishes after the run's report starts another
+ * turn: the run keeps its report, says what that turn said or failed with
+ * (the budget, an API error, a limit), and counts its usage.
+ *
  * Skipped when the bundled binary for this platform is not installed.
  */
 import type { AddressInfo } from 'node:net';
@@ -24,7 +28,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { query as sdkQuery, type Options } from '@anthropic-ai/claude-agent-sdk';
+import { query as sdkQuery, type Options, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { buildServer, preloadOfQuery } from '@ordi/mcp/server';
 import { OrdiClient } from '@ordi/mcp/client';
@@ -59,10 +63,19 @@ const REPORT = { status: 'done', summary: 'Read the task and the open deals.', v
  */
 const isMain = (body: Record<string, any>) => (body.tools ?? []).some((t: SentTool) => t.name === 'StructuredOutput' || t.name.startsWith(PREFIX));
 
+/** The text a scripted run ends its report's turn with: a main-loop request whose history holds it comes after the report. */
+const REPORTED = 'Reported.';
+
+/** How the fake answers a request that comes after the report: an HTTP error, or these blocks, optionally with a usage that costs a lot. */
+interface LateReply { blocks?: Block[]; status?: number; error?: Record<string, unknown>; headers?: Record<string, string>; inputTokens?: number }
+
+const afterReport = (body: Record<string, any>) => (body.messages ?? []).some((m: any) => m.role === 'assistant' && JSON.stringify(m.content).includes(REPORTED));
+
 /** A Messages API that answers the main loop's requests with the turns given, in order, and streams them back. */
 function fakeMessagesApi() {
   const requests: Captured[] = [];
   let turns: Block[][] = [];
+  let late: LateReply | undefined;
   let main = 0;
   let n = 0;
   const server = createServer((req, res) => {
@@ -76,12 +89,18 @@ function fakeMessagesApi() {
         res.end(JSON.stringify({ input_tokens: 10 }));
         return;
       }
-      const content = isMain(body) ? turns[Math.min(main++, turns.length - 1)]! : [{ type: 'text', text: 'ok' }];
+      const lateReply = late && isMain(body) && afterReport(body) ? late : undefined;
+      if (lateReply?.status) {
+        res.writeHead(lateReply.status, { 'content-type': 'application/json', ...lateReply.headers });
+        res.end(JSON.stringify({ type: 'error', error: lateReply.error ?? { type: 'api_error', message: 'error' } }));
+        return;
+      }
+      const content = lateReply?.blocks ?? (isMain(body) ? turns[Math.min(main++, turns.length - 1)]! : [{ type: 'text', text: 'ok' }]);
       const stop = content.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
       n += 1;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      send('message_start', { type: 'message_start', message: { id: `msg_${n}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
+      send('message_start', { type: 'message_start', message: { id: `msg_${n}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: lateReply?.inputTokens ?? 100, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
       content.forEach((block, index) => {
         if (block.type === 'text') {
           send('content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } });
@@ -98,7 +117,7 @@ function fakeMessagesApi() {
     });
   });
   /** The main loop's next requests are answered with these turns. */
-  const play = (next: Block[][]) => { turns = next; main = 0; };
+  const play = (next: Block[][], nextLate?: LateReply) => { turns = next; late = nextLate; main = 0; };
   return { server, requests, play };
 }
 
@@ -201,13 +220,21 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
    * the adapter builds the child's environment itself and lets no ANTHROPIC_
    * variable in from a run's extras.
    */
-  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Block[][], opts: { mcpOnly?: boolean } = {}) {
-    api.play(turns);
+  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Block[][], opts: { mcpOnly?: boolean; late?: LateReply; maxBudgetUsd?: number } = {}) {
+    api.play(turns, opts.late);
     const before = api.requests.length;
     let sentOptions: Options | undefined;
+    /** The result messages the SDK yielded: one per query turn, more when the run goes on after its report. */
+    const results: SDKResultMessage[] = [];
     const query: QueryFn = ({ prompt, options }) => {
       sentOptions = options;
-      return sdkQuery({ prompt, options: { ...options, env: { ...options!.env, ANTHROPIC_BASE_URL: apiUrl } } });
+      const stream = sdkQuery({ prompt, options: { ...options, env: { ...options!.env, ANTHROPIC_BASE_URL: apiUrl } } });
+      return (async function* () {
+        for await (const m of stream) {
+          if (m.type === 'result') results.push(m);
+          yield m;
+        }
+      })();
     };
     const events: RuntimeEvent[] = [];
     const cwd = await mkdtemp(join(dir, `${name}-cwd-`));
@@ -220,6 +247,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
       model: 'claude-sonnet-5-5',
       mcpServers,
       maxTurns: 10,
+      maxBudgetUsd: opts.maxBudgetUsd ?? null,
       // As the worker passes them (workers/agent-runs.ts) for a task run, or for an MCP-only one.
       allowedTools: allowedToolsFor(Object.keys(mcpServers), { mcpOnly: opts.mcpOnly }),
       disallowedTools: opts.mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS,
@@ -228,7 +256,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
       onEvent: (e) => { events.push(e); },
     });
     const main = api.requests.slice(before).filter((r) => r.url.startsWith('/v1/messages') && !r.url.includes('count_tokens') && isMain(r.body));
-    return { outcome, events, main, options: sentOptions };
+    return { outcome, events, main, results, options: sentOptions };
   }
 
   const servers = () => runMcpServers(base, 'run-token', []);
@@ -318,5 +346,48 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     expect(before.ordiNames).toBe(0);
     expect(after.ordi + after.ordiNames).toBeLessThan(before.ordi / 4);
     expect(after.all).toBeLessThan(before.all);
+  }, 90_000);
+
+  const lateRun = (name: string, late?: LateReply, maxBudgetUsd?: number) => run(name, servers(), [
+    [{ type: 'tool_use', id: 'toolu_bg', name: 'Bash', input: { command: 'sleep 1 && echo built', run_in_background: true, description: 'Build in the background' } }],
+    [{ type: 'tool_use', id: 'toolu_report', name: 'StructuredOutput', input: REPORT }],
+    [{ type: 'text', text: REPORTED }],
+  ], { late, maxBudgetUsd });
+
+  /** The run went on after its report: a second result, and the first one carried the report. */
+  const wentOnAfterReport = (results: SDKResultMessage[]) => {
+    expect(results).toHaveLength(2);
+    expect((results[0] as { structured_output?: unknown }).structured_output).toMatchObject({ status: 'done' });
+    expect((results[1] as { structured_output?: unknown }).structured_output).toBeUndefined();
+  };
+
+  it('keeps the report when a background command finishes after it, adds what the late turn said, and sums the usage', async () => {
+    const { outcome, events, results } = await lateRun('late-text', { blocks: [{ type: 'text', text: 'The build finished green.' }] });
+    expect(events.find((e) => e.type === 'tool_result' && e.toolUseId === 'toolu_bg')).toMatchObject({ isError: false });
+    wentOnAfterReport(results);
+    expect(outcome.error).toBeNull();
+    expect(outcome).toMatchObject({ status: 'succeeded', report: { status: 'done', summary: `${REPORT.summary}\n\nAfter the report: The build finished green.` } });
+    // Turns and tokens of both results; the cost is the session's total, from the last one.
+    expect(outcome.usage).toMatchObject({
+      turns: results[0]!.num_turns + results[1]!.num_turns,
+      inputTokens: results[0]!.usage.input_tokens + results[1]!.usage.input_tokens,
+      costUsd: results[1]!.total_cost_usd,
+    });
+  }, 90_000);
+
+  it.each([
+    ['past the budget', { blocks: [{ type: 'text', text: 'Checked the build.' }], inputTokens: 5_000_000 }, 5, 'error_max_budget_usd: Reached maximum budget ($5)'],
+    ['an API 400', { status: 400, error: { type: 'invalid_request_error', message: 'prompt is too long: 300000 tokens > 200000 maximum' } }, undefined, 'Prompt is too long'],
+    ['a 429', { status: 429, error: { type: 'rate_limit_error', message: 'Rate limited' }, headers: { 'x-should-retry': 'false' } }, undefined, 'API Error: Request rejected (429)'],
+  ] as Array<[string, LateReply, number | undefined, string]>)('a late turn that fails (%s) ends the run with its report, and says so', async (name, late, budget, reason) => {
+    const { outcome, events, results } = await lateRun(`late-${name.replace(/\W+/g, '-')}`, late, budget);
+    wentOnAfterReport(results);
+    expect(results[1]!.is_error).toBe(true);
+    expect(outcome).toMatchObject({ status: 'succeeded', error: null, retryAt: null, report: { status: 'done' } });
+    expect(outcome.report!.summary.startsWith(`${REPORT.summary}\n\nA background step failed after the report: `)).toBe(true);
+    expect(outcome.report!.summary).toContain(reason);
+    expect(events.filter((e) => e.type === 'log' && e.message.startsWith('A turn after the report failed: ') && e.message.includes(reason))).toHaveLength(1);
+    expect(outcome.usage.costUsd).toBe(results[1]!.total_cost_usd);
+    if (budget) expect(outcome.usage.costUsd).toBeGreaterThan(budget);
   }, 90_000);
 });

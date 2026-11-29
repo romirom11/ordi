@@ -233,6 +233,13 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       let retryAt: number | null = null;
       let lastText = '';
       let outcome: RuntimeOutcome | null = null;
+      /**
+       * The outcome of the last turn that made a report, and what the turns
+       * after it said or failed with. A background command, Monitor event
+       * or subagent that finishes after the report starts another turn,
+       * which ends in a result of its own (see lateTurns).
+       */
+      let reported: { outcome: RuntimeOutcome; texts: string[]; errors: string[] } | null = null;
       const startedAt = Date.now();
       const controller = abortFrom(input.signal);
       const procs = claudeProcessGroups(controller.signal, input.cwd);
@@ -358,13 +365,16 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               break;
             }
             case 'result': {
-              usage.turns = message.num_turns;
-              usage.durationMs = message.duration_ms;
+              // Each result counts the turns and tokens of its own query; a
+              // run that goes on after its report has several. The cost is
+              // the session's total so far.
+              usage.turns += message.num_turns;
+              usage.durationMs += message.duration_ms;
               usage.costUsd = message.total_cost_usd;
               const u = message.usage as { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number };
-              usage.inputTokens = u?.input_tokens ?? 0;
-              usage.outputTokens = u?.output_tokens ?? 0;
-              usage.cacheReadInputTokens = u?.cache_read_input_tokens ?? 0;
+              usage.inputTokens += u?.input_tokens ?? 0;
+              usage.outputTokens += u?.output_tokens ?? 0;
+              usage.cacheReadInputTokens += u?.cache_read_input_tokens ?? 0;
               sessionId = message.session_id ?? sessionId;
               if (message.subtype === 'success') {
                 const report = parseReport((message as { structured_output?: unknown }).structured_output);
@@ -387,6 +397,12 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                 } else {
                   outcome = { status: 'succeeded', sessionId, report, message: text, error: null, usage, retryAt: null };
                 }
+                if (report && outcome.status !== 'failed' && outcome.status !== 'rate_limited') {
+                  reported = { outcome, texts: [], errors: [] };
+                } else if (reported) {
+                  if (outcome.error) reported.errors.push(outcome.error);
+                  else if (message.result && message.result !== reported.outcome.message) reported.texts.push(message.result);
+                }
               } else {
                 // The subtype first (finalization reads limits from it), then
                 // the SDK's own words for it: a missing session is named only
@@ -400,6 +416,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                   sessionId, report: null,
                   message: lastText, error: reason, usage, retryAt,
                 };
+                reported?.errors.push(reason);
               }
               break;
             }
@@ -417,6 +434,11 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         const limited = rateLimited || looksRateLimited(msg);
         // The SDK raises after an error result: keep the reason the result gave.
         const failure = outcome?.failure ?? (limited ? 'rate_limit' : SESSION_LOST.test(msg) ? 'session_lost' : null);
+        if (reported) {
+          // After an error result the SDK raises with that result's reason, already recorded.
+          if (!reported.errors.length) reported.errors.push(msg);
+          return await lateTurns(reported, sessionId, usage, input.onEvent);
+        }
         return { status: limited ? 'rate_limited' : 'failed', failure, sessionId, report: null, message: lastText, error: msg, usage, retryAt };
       } finally {
         await procs.end();
@@ -425,9 +447,43 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         usage.durationMs = Date.now() - startedAt;
         return { status: input.signal.aborted ? 'failed' : 'failed', sessionId, report: null, message: lastText, error: input.signal.aborted ? 'aborted' : 'The runtime ended without a result', usage, retryAt };
       }
+      if (reported && reported.outcome !== outcome) return await lateTurns(reported, sessionId, usage, input.onEvent);
       return outcome;
     },
   };
+}
+
+/** The most of what turns after the report said that goes into the report. */
+const LATE_NOTE_MAX = 1500;
+
+/**
+ * The outcome of a run that went on after its report: a background command,
+ * Monitor event or subagent finished and started a turn of its own. The run
+ * ends with its report, whatever those turns did; what they said and how they
+ * failed (the budget, an API error, a limit) follow the summary, so the task
+ * comment and the pull request say so. Only a run with no report fails or
+ * parks on such an error.
+ */
+async function lateTurns(
+  reported: { outcome: RuntimeOutcome; texts: string[]; errors: string[] },
+  sessionId: string | null, usage: RuntimeUsage, onEvent: RuntimeRunInput['onEvent'],
+): Promise<RuntimeOutcome> {
+  const { outcome, texts, errors } = reported;
+  const notes: string[] = [];
+  const said = texts.join('\n\n').trim();
+  if (said) notes.push(`After the report: ${said}`);
+  for (const error of errors) {
+    notes.push(`A background step failed after the report: ${error.slice(0, 300)}`);
+    try {
+      await onEvent({ type: 'log', message: `A turn after the report failed: ${error.slice(0, 1000)}` });
+    } catch (e) {
+      logger.warn({ err: e }, 'late turn error not recorded');
+    }
+  }
+  let note = notes.join('\n\n');
+  if (note.length > LATE_NOTE_MAX) note = `${note.slice(0, LATE_NOTE_MAX - 1)}…`;
+  const report = outcome.report && note ? { ...outcome.report, summary: `${outcome.report.summary}\n\n${note}`.trim() } : outcome.report;
+  return { ...outcome, sessionId: sessionId ?? outcome.sessionId, report, message: note ? `${outcome.message}\n\n${note}`.trim() : outcome.message, usage };
 }
 
 /** The run's rules as a subagent reads them: all of them bind it, the run's closing duties do not. */
