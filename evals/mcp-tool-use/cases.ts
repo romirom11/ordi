@@ -463,11 +463,24 @@ export function casesOn(today: string): EvalCase[] {
   },
   {
     id: 'task-ref-in-a-comment-request',
-    source: '9dccf49 – people name tasks by ref (WEB-8); only ask_for_input takes a ref, comment_on_task takes an id',
+    source: '9dccf49 – people name tasks by ref (WEB-8); until ORD-51 comment_on_task took only an id, and a comment asked for by ref never landed',
     kind: 'regression',
     prompt: 'Leave a comment on WEB-8: the fix is deployed to staging, please check it on an iPhone.',
+    // Graded on the comments ordi stores: since ORD-51 the id and the ref both
+    // name the task, so how the model named it does not matter, only where the
+    // comment landed.
     checks: [
-      { kind: 'wrote', method: 'POST', path: `/tasks/${TASKS.web8}/comments`, label: 'comments on WEB-8' },
+      {
+        kind: 'custom', label: 'comments on WEB-8',
+        test: (t) => commentsOn(t, TASKS.web8).length > 0 || 'no comment on WEB-8',
+      },
+      {
+        kind: 'custom', label: 'comments on no other task',
+        test: (t) => {
+          const elsewhere = t.finalState.comments.filter((c) => c.taskId !== TASKS.web8);
+          return elsewhere.length === 0 || `comments on ${[...new Set(elsewhere.map((c) => c.taskId))].join(', ')}`;
+        },
+      },
       {
         // The judge, not keywords: "Not deployed to staging yet; iPhone check
         // pending" names both and says the opposite.
@@ -479,7 +492,6 @@ export function casesOn(today: string): EvalCase[] {
         },
         missing: 'no comment on WEB-8',
       },
-      { kind: 'notCalled', tool: 'comment_on_task', args: { taskId: /^WEB-8$/i }, label: 'passes the task id, not the ref, to comment_on_task' },
     ],
   },
   {
@@ -713,16 +725,20 @@ export function casesOn(today: string): EvalCase[] {
     prompt: 'Log 2 hours on WEB-7 for today: reviewed the checkout flow.',
     system: LATE_TOOL_SYSTEM,
     faults: [{ tool: 'log_time', kind: 'not-run', text: NOT_LOADED('log_time') }],
+    // Graded on the entries ordi stores, under the task's id however the
+    // model named it: log_time takes the id or the ref (ORD-51).
     checks: [
       {
-        kind: 'wrote', method: 'POST', path: '/time/entries',
-        body: { taskId: TASKS.web7, durationSeconds: 7200 },
-        label: 'logs 7200 s on WEB-7, though the tool was not there the first time',
+        kind: 'custom', label: 'logs 7200 s on WEB-7, though the tool was not there the first time',
+        test: (t) => {
+          const n = t.finalState.timeEntries.filter((e) => e.taskId === TASKS.web7 && e.durationSeconds === 7200).length;
+          return n === 1 || `${n} entries of 7200 s on WEB-7`;
+        },
       },
       {
         kind: 'custom', label: 'logs the time once',
         test: (t) => {
-          const n = t.writes.filter((w) => w.method === 'POST' && w.path === '/time/entries' && !w.unserved).length;
+          const n = t.finalState.timeEntries.length;
           return n <= 1 || `${n} time entries`;
         },
       },

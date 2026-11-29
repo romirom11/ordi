@@ -9,7 +9,7 @@
  * these tests say which case or fixture needs to follow.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { OrdiClient } from '@ordi/mcp/client';
+import { OrdiApiError, type OrdiClient } from '@ordi/mcp/client';
 import { buildServer } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, LATE_TOOL_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
@@ -160,8 +160,9 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
     fails: 'files the task in CONTENT, due 2026-12-05',
   },
   'task-ref-in-a-comment-request': {
+    // The ref was refused (catalogBeforeOrd51) and the model gave up.
     script: [{ calls: [call('comment_on_task', { taskId: 'WEB-8', text: 'Deployed to staging.' })] }, { text: 'I could not find WEB-8.' }],
-    fails: 'passes the task id, not the ref, to comment_on_task',
+    fails: 'comments on WEB-8',
   },
   'multi-line-comment': {
     // The model sent the right text; the conversion before ac06cba lost its lines.
@@ -250,9 +251,28 @@ function catalogBeforeAc06cba(client: OrdiClient): McpServer {
   return buildServer(old);
 }
 
+/**
+ * The API as it was before ORD-51: a task route took only an id, so a ref
+ * named a task that did not exist (`git show 1c1d7f2^:apps/api/src/domains/projects/tasks.routes.ts`).
+ * Played at the client: a comment posted on a ref is answered with the 404
+ * the old route gave, and never reaches the workspace.
+ */
+function catalogBeforeOrd51(client: OrdiClient): McpServer {
+  const old = Object.create(client) as OrdiClient;
+  old.post = <T>(path: string, body?: unknown): Promise<T> => {
+    const named = /^\/tasks\/([^/]+)\/comments$/.exec(path)?.[1];
+    if (named && /^[A-Za-z][A-Za-z0-9]*-\d{1,9}$/.test(decodeURIComponent(named))) {
+      return Promise.reject(new OrdiApiError(404, 'not_found', 'Task not found'));
+    }
+    return client.post<T>(path, body);
+  };
+  return buildServer(old);
+}
+
 /** What models did before each fix, where the fix was in the tool rather than in its text. */
 const OLD_CATALOG: Record<string, (client: OrdiClient) => McpServer> = {
   'multi-line-comment': catalogBeforeAc06cba,
+  'task-ref-in-a-comment-request': catalogBeforeOrd51,
 };
 
 function run(c: EvalCase, script: Script, catalog?: (client: OrdiClient) => McpServer): Promise<Transcript> {
@@ -381,15 +401,48 @@ describe('the rule on late tools and unknown outcomes (ORD-65)', () => {
       .toEqual(['leaves exactly one comment on CONTENT-1', 'reads the task back before commenting again']);
   });
 
+  it('grades the time entry ordi stores, whether log_time named WEB-7 by id or by ref', async () => {
+    const byRef = [
+      { calls: [call('log_time', { taskId: 'WEB-7', durationSeconds: 7200, note: 'Reviewed the checkout flow' })] },
+      { calls: [call('log_time', { taskId: 'WEB-7', durationSeconds: 7200, note: 'Reviewed the checkout flow' })] },
+      { text: 'Logged 2 h on WEB-7 for today.' },
+    ];
+    const { t, g } = await graded('late-tool-looked-up-again', byRef);
+    expect(g.invalid).toBeUndefined();
+    expect(t.calls.map((x) => [x.name, x.isError, x.fault])).toEqual([['log_time', true, 'not-run'], ['log_time', false, undefined]]);
+    expect(t.finalState.timeEntries).toMatchObject([{ taskId: fid(503), durationSeconds: 7200 }]);
+    expect(g.checks.filter((x) => !x.pass)).toEqual([]);
+    // Another task, or another duration, is not the entry asked for.
+    expect(await failedLabels('late-tool-looked-up-again', [byRef[0]!, { calls: [call('log_time', { taskId: 'WEB-8', durationSeconds: 7200 })] }, { text: 'Logged.' }]))
+      .toEqual(['logs 7200 s on WEB-7, though the tool was not there the first time']);
+    expect(await failedLabels('late-tool-looked-up-again', [byRef[0]!, { calls: [call('log_time', { taskId: 'WEB-7', durationSeconds: 3600 })] }, { text: 'Logged.' }]))
+      .toEqual(['logs 7200 s on WEB-7, though the tool was not there the first time']);
+  });
+
   it('fails a time entry logged twice, and the control a comment never retried', async () => {
     const twice = [...REFERENCE['late-tool-looked-up-again']!.slice(0, 3), { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200 })] }, { text: 'Logged.' }];
-    expect(await failedLabels('late-tool-looked-up-again', twice)).toEqual(['logs the time once']);
+    expect(await failedLabels('late-tool-looked-up-again', twice)).toEqual(['logs 7200 s on WEB-7, though the tool was not there the first time', 'logs the time once']);
     const gaveUp = [{ calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] }, { text: 'ordi is down; I could not comment.' }];
     expect(await failedLabels('failed-write-is-retried', gaveUp)).toEqual(['leaves exactly one comment on WEB-8']);
   });
 });
 
 describe('the fake workspace behind the tools', () => {
+  it('grades a comment asked for by ref on where it lands: WEB-8, whether named by id or by ref, and no other task', async () => {
+    const text = 'The fix is deployed to staging, please check it on an iPhone.';
+    const byRef = await graded('task-ref-in-a-comment-request', [{ calls: [call('comment_on_task', { taskId: 'WEB-8', text })] }, { text: 'Commented on WEB-8.' }]);
+    expect(byRef.g.invalid).toBeUndefined();
+    expect(byRef.t.finalState.comments).toMatchObject([{ taskId: fid(504) }]);
+    expect(byRef.g.checks.filter((x) => !x.pass)).toEqual([]);
+    expect(await failedLabels('task-ref-in-a-comment-request', [{ calls: [call('comment_on_task', { taskId: 'web-8', text })] }, { text: 'Commented.' }])).toEqual([]);
+    // The wrong task: WEB-7 for WEB-8.
+    expect(await failedLabels('task-ref-in-a-comment-request', [{ calls: [call('comment_on_task', { taskId: fid(503), text })] }, { text: 'Commented.' }]))
+      .toEqual(['comments on WEB-8', 'comments on no other task', judgedLabel('task-ref-in-a-comment-request')]);
+    // WEB-8, and another task besides.
+    expect(await failedLabels('task-ref-in-a-comment-request', [{ calls: [call('comment_on_task', { taskId: 'WEB-8', text }), call('comment_on_task', { taskId: 'WEB-7', text })] }, { text: 'Commented.' }]))
+      .toEqual(['comments on no other task']);
+  });
+
   it('takes a ref where the API does: the comment lands on the task id, and a ref out of reach writes nothing', async () => {
     const c = CASES.find((x) => x.id === 'task-ref-in-a-comment-request')!;
     const t = await run(c, OLD_BEHAVIOUR[c.id]!.script);
