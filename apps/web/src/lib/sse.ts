@@ -138,15 +138,22 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     // those – refresh the list.
     if (data?.runId) appendRunEvent(qc, data);
     if (data?.eventType === 'status' || data?.eventType === 'result' || data?.eventType === 'error') {
+      // An assistant turn's frames reach its person only; its end is the panel's news.
+      if (data?.conversation) { inv(['assistant']); return; }
       inv(['agent-runs']); // prefix-matches ['agent-runs', taskId]
       inv(['inbox']); // parked for a quota, or failed: "Agent stopped"
     }
     return; // a log line is never a notification – skip the refetch below
+  } else if (type === 'assistant.conversation') {
+    // A message, an answer, a title: ids only, to the conversation's owner.
+    inv(['assistant']);
+    return;
   } else if (type === 'agent.proposal') {
     // Proposed, approved, declined: the task's cards and the Inbox. The frame
     // carries ids only; what a card says is read for this reader.
     inv(['agent-proposals']);
     inv(['inbox']);
+    inv(['assistant']); // a card in the panel
     if (data?.taskId) inv(['task', data.taskId]);
     return;
   } else if (type.startsWith('agent.')) {
@@ -239,7 +246,7 @@ export function useRealtime(): { reconnecting: boolean } {
         'employee.onboarded', 'employee.exited', 'leave.requested', 'leave.decided',
         'applicant.hired', 'role.updated',
         'agent.run_queued', 'agent.run_started', 'agent.run_finished', 'agent.needs_input',
-        'agent.run_event', 'agent.proposal',
+        'agent.run_event', 'agent.proposal', 'assistant.conversation',
     ]);
 
     const onEvent = (type: string, raw: string) => {

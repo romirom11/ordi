@@ -201,25 +201,51 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
 }
 
 /**
- * Whether a call to this tool waits for a person's approval on a connection
- * with the confirm policy `irreversible`: exactly the destructive tools.
+ * Destructive or write tools only some of whose calls wait for approval
+ * under the confirm policy `irreversible`:
+ * - update_task, when the call replaces the task's text or its title
+ *   (UPDATE_TASK_REWRITE_FIELDS). Moving it – status, cycle, milestone,
+ *   dates, priority, labels, assignees, custom fields, parent, links – runs
+ *   at once (ORD-47: the assistant's bulk "move these to the next cycle").
+ *   Its kind stays `destructive`: a call can still rewrite the body, and
+ *   the hint a client reads says so.
+ * - upsert_task, whenever it would update a task that exists – the rewrite
+ *   update_task proposes – unless it is the agent re-running its own
+ *   untouched content: the stored fingerprint still matches (no person
+ *   changed title, text, date or status since), no force, and no field set
+ *   outside the fingerprint (assignees, labels, priority, milestone, links,
+ *   custom fields but the key). Creating and skipping never wait; the tool
+ *   decides that itself (packages/mcp/src/tasks.ts).
+ */
+export const MCP_SOMETIMES_APPROVAL_TOOLS = ['upsert_task', 'update_task'] as const satisfies readonly McpToolName[];
+
+/** The update_task arguments that replace what people wrote: a call that sets one of them waits for approval. */
+export const UPDATE_TASK_REWRITE_FIELDS = ['title', 'text'] as const;
+
+const SOMETIMES = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
+
+/**
+ * Whether every call to this tool waits for a person's approval on a
+ * connection with the confirm policy `irreversible`: the destructive tools
+ * but those that wait only sometimes.
  */
 export function mcpToolNeedsApproval(name: string): boolean {
-  return (MCP_TOOLS as Record<string, McpToolMeta>)[name]?.kind === 'destructive';
+  return (MCP_TOOLS as Record<string, McpToolMeta>)[name]?.kind === 'destructive' && !SOMETIMES.has(name);
 }
 
-/** The tools whose calls wait for approval under that policy, in catalog order. */
+/** The tools whose every call waits for approval under that policy, in catalog order. */
 export function mcpApprovalTools(): McpToolName[] {
   return (Object.keys(MCP_TOOLS) as McpToolName[]).filter(mcpToolNeedsApproval);
 }
 
 /**
- * Write tools some of whose calls wait as well under that policy:
- * upsert_task, whenever it would update a task that exists – the rewrite
- * update_task proposes – unless it is the agent re-running its own untouched
- * content: the stored fingerprint still matches (no person changed title,
- * text, date or status since), no force, and no field set outside the
- * fingerprint (assignees, labels, priority, milestone, links, custom fields
- * but the key). Creating and skipping never wait (packages/mcp/src/tasks.ts).
+ * Whether this call, with these validated arguments, waits for approval
+ * under that policy before it runs. upsert_task answers false here: whether
+ * it overwrites a task is known only once its handler has looked the key up,
+ * and it proposes by itself then.
  */
-export const MCP_SOMETIMES_APPROVAL_TOOLS = ['upsert_task'] as const satisfies readonly McpToolName[];
+export function mcpCallNeedsApproval(name: string, args: Record<string, unknown> | undefined): boolean {
+  if (mcpToolNeedsApproval(name)) return true;
+  if (name === 'update_task') return UPDATE_TASK_REWRITE_FIELDS.some((f) => args?.[f] !== undefined);
+  return false;
+}

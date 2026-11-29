@@ -159,7 +159,49 @@ export function claudeProcessGroups(credential: string, signal?: AbortSignal, ch
   };
 }
 
+/** How often a streaming run sends on the text written so far. */
+export const PARTIAL_FLUSH_MS = 200;
+
 export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown as QueryFn): RuntimeAdapter {
+  /**
+   * One answer of the cheapest model, with no tools: a branch slug, a
+   * conversation title. Null when it fails or takes over 30 seconds; the
+   * caller has a fallback.
+   */
+  const cheapAnswer = async (
+    input: { credential: RuntimeCredential; configDir: string; signal?: AbortSignal }, prompt: string, system: string,
+  ): Promise<string | null> => {
+    const env = buildRuntimeEnv(input.credential, input.configDir);
+    const controller = abortFrom(input.signal);
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    const procs = claudeProcessGroups(input.credential.secret, controller.signal);
+    try {
+      for await (const message of queryFn({
+        prompt,
+        options: {
+          env, cwd: input.configDir,
+          // The cheapest model does this well; the alias follows whatever the plan maps it to.
+          model: 'haiku', maxTurns: 1, tools: [], mcpServers: {}, strictMcpConfig: true,
+          spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
+          permissionMode: 'dontAsk', settingSources: [],
+          systemPrompt: { type: 'custom', prompt: system },
+          abortController: controller,
+        },
+      })) {
+        if (message.type === 'result') {
+          if (message.is_error || message.subtype !== 'success') return null;
+          return message.result;
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      await procs.end();
+    }
+  };
+
   return {
     runtime: 'claude_code',
 
@@ -212,39 +254,17 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
     },
 
     async suggestBranchSlug(input) {
-      const env = buildRuntimeEnv(input.credential, input.configDir);
-      const controller = abortFrom(input.signal);
-      const timer = setTimeout(() => controller.abort(), 30_000);
-      const procs = claudeProcessGroups(input.credential.secret, controller.signal);
-      try {
-        const brief = `Title: ${input.title.slice(0, 300)}\n${input.description ? `Description: ${input.description.slice(0, 1500)}` : ''}`;
-        for await (const message of queryFn({
-          prompt: brief,
-          options: {
-            env, cwd: input.configDir,
-            // The cheapest model does this well; the alias follows whatever the plan maps it to.
-            model: 'haiku', maxTurns: 1, tools: [], mcpServers: {}, strictMcpConfig: true,
-            spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
-            permissionMode: 'dontAsk', settingSources: [],
-            systemPrompt: {
-              type: 'custom',
-              prompt: 'You name git branches. Answer with one English kebab-case slug of 3 to 6 words that says what the task does (lowercase a-z, digits and dashes only), nothing else. Translate if the task is not in English.',
-            },
-            abortController: controller,
-          },
-        })) {
-          if (message.type === 'result') {
-            if (message.is_error || message.subtype !== 'success') return null;
-            return extractSlug(message.result);
-          }
-        }
-        return null;
-      } catch {
-        return null;
-      } finally {
-        clearTimeout(timer);
-        await procs.end();
-      }
+      const brief = `Title: ${input.title.slice(0, 300)}\n${input.description ? `Description: ${input.description.slice(0, 1500)}` : ''}`;
+      const answer = await cheapAnswer(input, brief,
+        'You name git branches. Answer with one English kebab-case slug of 3 to 6 words that says what the task does (lowercase a-z, digits and dashes only), nothing else. Translate if the task is not in English.');
+      return answer === null ? null : extractSlug(answer);
+    },
+
+    async suggestConversationTitle(input) {
+      const brief = `Person: ${input.message.slice(0, 1500)}\n\nAssistant: ${input.answer.slice(0, 1500)}`;
+      const answer = await cheapAnswer(input, brief,
+        'You name conversations. Answer with a title of 2 to 6 words for what the person wants, in the language the person wrote in, with no quotes and no full stop, nothing else.');
+      return answer === null ? null : extractTitle(answer);
     },
 
     async run(input): Promise<RuntimeOutcome> {
@@ -256,6 +276,9 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       let lastAssistantLimited = false;
       let retryAt: number | null = null;
       let lastText = '';
+      // streamText: the message being written, sent on at most every PARTIAL_FLUSH_MS.
+      let partial = '';
+      let partialSentAt = 0;
       let outcome: RuntimeOutcome | null = null;
       /**
        * The outcome of the last turn that made a report, and what the turns
@@ -311,6 +334,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         // for the comment and the pull request). Without it the run ends with
         // free text; the assistant (U5) and automations (U6) define theirs.
         ...(input.structuredReport === false ? {} : { outputFormat: { type: 'json_schema' as const, schema: AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> } }),
+        ...(input.streamText ? { includePartialMessages: true } : {}),
         abortController: controller,
         spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
         hooks: {
@@ -374,7 +398,22 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               }
               break;
             }
+            case 'stream_event': {
+              // Only with streamText: the text deltas of the message being
+              // written, coalesced so the run log takes a line per flush, not per token.
+              const event = (message as { event?: { type?: string; delta?: { type?: string; text?: string } } }).event;
+              if (event?.type === 'message_start') partial = '';
+              if (input.streamText && event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
+                partial += event.delta.text;
+                if (Date.now() - partialSentAt >= PARTIAL_FLUSH_MS) {
+                  partialSentAt = Date.now();
+                  await input.onEvent({ type: 'partial', text: partial });
+                }
+              }
+              break;
+            }
             case 'assistant': {
+              partial = '';
               sessionId = message.session_id ?? sessionId;
               const content = (message.message as { content?: unknown }).content;
               const text = textOf(content);
@@ -586,6 +625,12 @@ export function extractSlug(text: string): string | null {
   const slug = line.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50).replace(/-+$/, '');
   if (slug.length < 3 || !/[a-z]/.test(slug)) return null;
   return slug;
+}
+
+/** A conversation title from the cheap model's answer: its first line, without quotes, at most 80 characters. */
+export function extractTitle(text: string): string | null {
+  const line = text.trim().split('\n').map((l) => l.trim().replace(/^[`"'*#\-\s«“]+|[`"'*.\s»”]+$/g, '')).find(Boolean) ?? '';
+  return line ? line.slice(0, 80) : null;
 }
 
 function abortFrom(signal?: AbortSignal): AbortController {

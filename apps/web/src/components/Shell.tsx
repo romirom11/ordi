@@ -11,6 +11,7 @@ import { Link, usePathname, useNavigate } from '../lib/router';
 import { useMe, useCan } from '../lib/auth';
 import { appOrigin, api, setSessionToken } from '../lib/api';
 import { useRealtime } from '../lib/sse';
+import { useAssistantStatus } from '../lib/queries';
 import { useT, extendDict } from '../lib/i18n';
 import { useTheme, type StylePref, type ThemePref } from '../lib/theme';
 import { initDesktop, isTauri, isMacDesktop } from '../lib/desktop';
@@ -18,6 +19,8 @@ import { TabsProvider, useTabs } from '../lib/tabs';
 import { Avatar, cn, Kbd, Tooltip, IconButton } from './ui';
 import { ContextMenu, DropdownMenu, MenuItem, MenuSeparator, MenuLabel, Toaster, toast, type ContextMenuEntry } from './overlays';
 import { CommandPalette } from './CommandPalette';
+import { AssistantProvider, useAssistant } from './assistant/AssistantContext';
+import { AssistantPanel } from './assistant/AssistantPanel';
 import { TimerIndicator } from './TimerIndicator';
 import { NotificationsBell } from './NotificationsBell';
 import { QuickCreateTask } from './QuickCreateTask';
@@ -168,7 +171,9 @@ interface WorkspaceSettings {
 export function Shell({ children }: { children: ReactNode }) {
   return (
     <TabsProvider>
-      <ShellInner>{children}</ShellInner>
+      <AssistantProvider>
+        <ShellInner>{children}</ShellInner>
+      </AssistantProvider>
     </TabsProvider>
   );
 }
@@ -186,6 +191,10 @@ function ShellInner({ children }: { children: ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [keysOpen, setKeysOpen] = useState(false);
+  const assistant = useAssistant();
+  const canAsk = can('assistant.use');
+  // The palette offers "Ask the assistant" only while it is on for the workspace.
+  const assistantOn = useAssistantStatus(canAsk).data?.enabled === true;
   /* ── Sidebar visibility ──
    * Desktop: shown unless the user hid it (⌘\ or the strip's toggle); the
    * choice persists. Compact: a modal drawer, closed by default, that closes
@@ -258,6 +267,8 @@ function ShellInner({ children }: { children: ReactNode }) {
     const onKey = (e: KeyboardEvent) => {
       const hit = (id: string) => SHORTCUTS.find((s) => s.id === id)?.match?.(e) ?? false;
       if (hit('palette')) { e.preventDefault(); setPaletteOpen((o) => !o); return; }
+      // ⌘J opens and closes the assistant (plan 2026-11-28-001, R26).
+      if (hit('assistant') && canAsk) { e.preventDefault(); assistant?.toggle(); return; }
       // ⌘\ shows/hides the sidebar, ⌘, opens personal preferences (the
       // profile page holds language, theme, date format and notifications).
       if (hit('sidebar')) { e.preventDefault(); toggleSidebar(); return; }
@@ -289,7 +300,7 @@ function ShellInner({ children }: { children: ReactNode }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [navigate, toggleSidebar, can, activeTimer.data, activeTimer.isError, stopTimer.mutate, stopTimer.isPending, t]);
+  }, [navigate, toggleSidebar, can, activeTimer.data, activeTimer.isError, stopTimer.mutate, stopTimer.isPending, t, canAsk, assistant?.toggle]);
 
   // The drawer belongs to the page it was opened on, and to compact mode.
   useEffect(() => { setDrawerOpen(false); }, [path, compact]);
@@ -799,7 +810,8 @@ function ShellInner({ children }: { children: ReactNode }) {
         </div>
       </main>
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onAsk={canAsk && assistantOn && assistant ? assistant.open : undefined} />
+      <AssistantPanel />
       <QuickCreateTask open={quickOpen} onClose={() => setQuickOpen(false)} />
       <ShortcutsDialog open={keysOpen} onClose={() => setKeysOpen(false)} />
       <Toaster />

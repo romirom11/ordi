@@ -31,6 +31,7 @@ import { WaitingOnBanner } from '../components/task/WaitingOn';
 import type { TaskDetail, TaskPatch, UserLite } from '../components/task/types';
 import { useT, extendDict } from '../lib/i18n';
 import '../components/task/task.css';
+import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 
 extendDict({
   en: {
@@ -264,6 +265,7 @@ function TaskPageView({ projectId, taskId }: { projectId: string; taskId: string
             onSave={() => { void text.save(); }}
             onDiscard={text.discard}
           />
+          {task && <AskAssistantButton page={{ entityType: 'task', entityId: taskId, label: `${refLabel} ${task.title}` }} />}
           <Tooltip label={t('task.copyRef')}>
             <IconButton size="sm" aria-label={t('task.copyRef')} onClick={copyRef}><Copy size={13} /></IconButton>
           </Tooltip>

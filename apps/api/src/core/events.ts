@@ -48,6 +48,11 @@ export interface SSEMessage {
   /** user ids this message targets; empty => any authorized. */
   userScope?: string[];
   /**
+   * Only for a signed-in session of those users, never an API or OAuth token
+   * of theirs: an assistant conversation is read in ordi alone (ORD-47).
+   */
+  sessionOnly?: boolean;
+  /**
    * Workspace news that belongs to no project (deals, finance, people): only an
    * actor holding one of these permissions hears it – or one of involvedUsers,
    * the people it is about.

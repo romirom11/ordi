@@ -99,6 +99,7 @@ export const GO_TO: readonly { key: string; to: string; labelKey: string }[] = [
 export const SHORTCUTS: readonly Shortcut[] = [
   /* General */
   { id: 'palette', group: 'general', keys: [MOD, 'K'], labelKey: 'keys.palette', match: (e) => isMod(e, 'KeyK') },
+  { id: 'assistant', group: 'general', keys: [MOD, 'J'], labelKey: 'keys.assistant', match: (e) => isMod(e, 'KeyJ') },
   { id: 'sidebar', group: 'general', keys: [MOD, '\\'], labelKey: 'keys.sidebar', match: (e) => isMod(e, 'Backslash') },
   { id: 'preferences', group: 'general', keys: [MOD, ','], labelKey: 'keys.preferences', match: (e) => isMod(e, 'Comma') },
   { id: 'quickAdd', group: 'general', keys: ['C'], labelKey: 'keys.quickAdd' },

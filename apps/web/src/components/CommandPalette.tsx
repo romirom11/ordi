@@ -4,7 +4,7 @@
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Building2, FileText, Receipt, Search, SquareCheck } from 'lucide-react';
+import { ArrowRight, Building2, FileText, Receipt, Search, Sparkles, SquareCheck } from 'lucide-react';
 import type { ModuleKey } from '@ordi/shared';
 import { api, qs } from '../lib/api';
 import { useModules } from './ModuleGate';
@@ -23,6 +23,7 @@ extendDict({
     'search.kind.invoice': 'Invoice',
     'search.kind.page': 'Page',
     'search.goto': 'Go to',
+    'search.ask': 'Ask the assistant',
   },
   uk: {
     'search.hintNavigate': 'навігація',
@@ -34,6 +35,7 @@ extendDict({
     'search.kind.invoice': 'Рахунок',
     'search.kind.page': 'Сторінка',
     'search.goto': 'Перейти',
+    'search.ask': 'Запитати асистента',
   },
 });
 
@@ -72,8 +74,10 @@ const KIND_ICON: Record<string, ReactNode> = {
   page: <FileText size={15} className="text-muted-foreground" />,
 };
 
-export function CommandPalette({ open, onClose, onNavigate }: {
+export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
   open: boolean; onClose: () => void; onNavigate: (to: string) => void;
+  /** "Ask the assistant" with what was typed (R26); absent unless the assistant is on and the person has `assistant.use`. */
+  onAsk?: (text: string) => void;
 }) {
   const t = useT();
   const { enabled } = useModules();
@@ -95,7 +99,12 @@ export function CommandPalette({ open, onClose, onNavigate }: {
     ? NAV_COMMANDS.filter((c) => (!c.module || enabled(c.module))
       && t(c.labelKey).toLowerCase().includes(q.trim().toLowerCase()))
     : [];
-  const totalCount = navMatches.length + results.length;
+  // The last row, whatever was typed: hand it to the assistant. Last, so
+  // Enter still opens the best match, and the row is the default only when
+  // nothing else matched.
+  const askRows = onAsk && q.trim().length > 0 ? 1 : 0;
+  const askIdx = navMatches.length + results.length;
+  const totalCount = navMatches.length + results.length + askRows;
   const selected = Math.min(active, Math.max(0, totalCount - 1));
 
   useEffect(() => {
@@ -104,6 +113,11 @@ export function CommandPalette({ open, onClose, onNavigate }: {
   useEffect(() => { setActive(0); }, [q]);
 
   const pick = (idx: number) => {
+    if (askRows && idx === askIdx) {
+      onClose();
+      onAsk?.(q.trim());
+      return;
+    }
     if (idx < navMatches.length) {
       const cmd = navMatches[idx]!;
       onNavigate(cmd.to);
@@ -129,7 +143,7 @@ export function CommandPalette({ open, onClose, onNavigate }: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, navMatches.length, results, active, onClose]);
+  }, [open, navMatches.length, results, active, onClose, askRows, q]);
 
   // Keep the active row in view while arrowing through results.
   useEffect(() => {
@@ -169,31 +183,33 @@ export function CommandPalette({ open, onClose, onNavigate }: {
               <p className="text-[13px] text-muted-foreground">{t('search.startTyping')}</p>
             </div>
           )}
-          {q.length > 1 && totalCount === 0 && !isFetching && (
+          {q.length > 1 && totalCount - askRows === 0 && !isFetching && (
             <div className="py-8 text-center text-[13px] text-muted-foreground">{t('search.noResults')}</div>
           )}
-          {navMatches.map((c, i) => (
-            <button
-              key={c.to}
-              id={`${listId}-${i}`}
-              role="option"
-              aria-selected={i === selected}
-              tabIndex={-1}
-              type="button"
-              data-idx={i}
-              onClick={() => pick(i)}
-              onMouseMove={() => setActive(i)}
-              className={cn(
-                'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors duration-150',
-                i === selected ? 'bg-muted text-foreground' : 'text-foreground/90',
-              )}
-            >
-              <span className="shrink-0"><ArrowRight size={15} className="text-muted-foreground" /></span>
-              <span className="min-w-0 flex-1 truncate">{t(c.labelKey)}</span>
-              <span className="shrink-0 text-[11px] text-faint">{t('search.goto')}</span>
-              {i === selected && <Kbd>↵</Kbd>}
-            </button>
-          ))}
+          {navMatches.map((c, i) => {
+            return (
+              <button
+                key={c.to}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === selected}
+                tabIndex={-1}
+                type="button"
+                data-idx={i}
+                onClick={() => pick(i)}
+                onMouseMove={() => setActive(i)}
+                className={cn(
+                  'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors duration-150',
+                  i === selected ? 'bg-muted text-foreground' : 'text-foreground/90',
+                )}
+              >
+                <span className="shrink-0"><ArrowRight size={15} className="text-muted-foreground" /></span>
+                <span className="min-w-0 flex-1 truncate">{t(c.labelKey)}</span>
+                <span className="shrink-0 text-[11px] text-faint">{t('search.goto')}</span>
+                {i === selected && <Kbd>↵</Kbd>}
+              </button>
+            );
+          })}
           {results.map((r, i) => {
             const idx = navMatches.length + i;
             return (
@@ -219,6 +235,27 @@ export function CommandPalette({ open, onClose, onNavigate }: {
               </button>
             );
           })}
+          {askRows > 0 && (
+            <button
+              id={`${listId}-${askIdx}`}
+              role="option"
+              aria-selected={selected === askIdx}
+              tabIndex={-1}
+              type="button"
+              data-idx={askIdx}
+              onClick={() => pick(askIdx)}
+              onMouseMove={() => setActive(askIdx)}
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors duration-150',
+                selected === askIdx ? 'bg-muted text-foreground' : 'text-foreground/90',
+              )}
+            >
+              <span className="shrink-0"><Sparkles size={15} className="text-primary" /></span>
+              <span className="min-w-0 flex-1 truncate">{q.trim()}</span>
+              <span className="shrink-0 text-[11px] text-faint">{t('search.ask')}</span>
+              {selected === askIdx && <Kbd>↵</Kbd>}
+            </button>
+          )}
         </div>
 
         {/* Footer hints */}

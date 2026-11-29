@@ -310,3 +310,90 @@ export function useMcpConnectors(enabled = true): UseQueryResult<McpConnectorLoo
     enabled,
   });
 }
+
+/* ── The ordi assistant (plan 2026-11-28-001, U5) ── */
+
+export interface AssistantPageRef { entityType: string; entityId: string; label?: string | null }
+
+/** Why a turn cannot start now, as the API names it (R23, R43). */
+export interface AssistantRefusal { reason: 'assistant_off' | 'no_credential' | 'turn_limit' | 'cost_limit' | 'no_permission'; message: string; limit?: number; used?: number }
+
+export interface AssistantStatus {
+  enabled: boolean;
+  refusal: AssistantRefusal | null;
+  usage: { turns: number; costUsd: number };
+  limits: { monthlyTurnLimit: number | null; monthlyCostLimitUsd: number | null };
+}
+
+export interface AssistantConversation {
+  id: string;
+  title: string;
+  preview: string;
+  archived: boolean;
+  lastMessageAt: string;
+  createdAt: string;
+  activeRun: { id: string; status: string } | null;
+  version: number;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'notice';
+  text: string;
+  status: string;
+  runId: string | null;
+  page: AssistantPageRef | null;
+  /** A decided proposal's { proposalId, status }; or kind 'not_started': the next turn was refused, with the reason. */
+  meta: { proposalId?: string; status?: string; kind?: 'not_started'; reason?: AssistantRefusal['reason']; limit?: number };
+  error: string | null;
+  createdAt: string;
+}
+
+export interface AssistantConversationDetail {
+  conversation: AssistantConversation;
+  messages: AssistantMessage[];
+  proposals: AgentProposal[];
+}
+
+/** One row of a run's live log, as ['agent-run-events', runId] stores it everywhere (lib/sse.ts appends to it). */
+export interface RunEventRow { id: string; seq: number; type: string; payload: Record<string, unknown>; createdAt: string }
+
+export function useAssistantStatus(enabled = true): UseQueryResult<AssistantStatus> {
+  return useQuery({
+    queryKey: ['assistant', 'status'],
+    queryFn: () => api.get<AssistantStatus>('/assistant'),
+    enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useAssistantConversations(archived: boolean, enabled = true): UseQueryResult<AssistantConversation[]> {
+  return useQuery({
+    queryKey: ['assistant', 'conversations', archived ? 'archived' : 'active'],
+    queryFn: () => api.get<{ data: AssistantConversation[] }>(`/assistant/conversations${archived ? '?archived=1' : ''}`).then((r) => r.data),
+    enabled,
+  });
+}
+
+/**
+ * One conversation with its messages and proposals. While a turn is active it
+ * also polls, the fallback for a dropped stream.
+ */
+export function useAssistantConversation(id: string | null): UseQueryResult<AssistantConversationDetail> {
+  return useQuery({
+    queryKey: ['assistant', 'conversation', id],
+    queryFn: () => api.get<AssistantConversationDetail>(`/assistant/conversations/${id}`),
+    enabled: !!id,
+    refetchInterval: (query) => (query.state.data?.conversation.activeRun ? 5000 : false),
+  });
+}
+
+/** The live log of a turn, in the same cache the stream appends every frame to. */
+export function useAssistantTurnEvents(conversationId: string, runId: string | null): UseQueryResult<RunEventRow[]> {
+  return useQuery({
+    queryKey: ['agent-run-events', runId],
+    queryFn: () => api.get<{ data: RunEventRow[] }>(`/assistant/conversations/${conversationId}/runs/${runId}/events`).then((r) => r.data),
+    enabled: !!runId,
+    refetchInterval: 5000,
+  });
+}

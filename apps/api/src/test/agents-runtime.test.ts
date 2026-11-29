@@ -145,6 +145,27 @@ describe('claude adapter', () => {
     expect(await callHook(task.options!.hooks!.PreToolUse!, 'Bash')).toBe('none');
   });
 
+  it('streams a conversation\'s answer as it is written, coalesced, and only when asked to', async () => {
+    const delta = (text: string) => msg({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } } as never);
+    const start = msg({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: {} } } as never);
+    const whole = msg({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'Moved four tasks.' }] } } as never);
+    const script = () => [start, delta('Moved'), delta(' four'), delta(' tasks.'), whole, resultOk({ result: 'Moved four tasks.' })];
+
+    const streaming: { options?: Options; prompt?: string } = {};
+    const inp = input({ builtInTools: false, structuredReport: false, streamText: true });
+    await createClaudeCodeAdapter(scripted(script(), streaming)).run(inp);
+    expect(streaming.options!.includePartialMessages).toBe(true);
+    // The deltas of one flush window are one event; the whole message follows.
+    expect(inp.events.filter((e) => e.type === 'partial')).toEqual([{ type: 'partial', text: 'Moved' }]);
+    expect(inp.events.at(-1)).toMatchObject({ type: 'assistant', text: 'Moved four tasks.' });
+
+    const plain: { options?: Options; prompt?: string } = {};
+    const quiet = input({ builtInTools: false, structuredReport: false });
+    await createClaudeCodeAdapter(scripted(script(), plain)).run(quiet);
+    expect('includePartialMessages' in plain.options!).toBe(false);
+    expect(quiet.events.some((e) => e.type === 'partial')).toBe(false);
+  });
+
   it('a run without a report that saw a rejected rate limit and then answered succeeded; a task run so ended is rate-limited', async () => {
     const rejected = msg({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_900_000_000, rateLimitType: 'five_hour' } } as never);
     const answered = resultOk({ result: 'Logged 2h on SUB-1.' });

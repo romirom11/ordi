@@ -27,7 +27,7 @@ import { buildServer, type ConfirmPolicy, type ProposedCall, type StoredProposal
 import { OrdiClient } from '@ordi/mcp/client';
 import { getDb, schema, eq, and, desc, sql, inArray, lte, lt, isNull, or, asc } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AGENT_PROPOSAL_TTL_DAYS, type AgentProposalStatus } from '@ordi/shared';
+import { AGENT_PROPOSAL_TTL_DAYS, ASSISTANT_CLIENT_LABEL, type AgentProposalStatus } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { generateToken, sha256 } from '../../lib/crypto';
@@ -42,6 +42,7 @@ import { env } from '../../env';
 import { recordRunEvent } from './run-events';
 import { agentActor } from './run-service';
 import { describeProposal, readerScope, type ProposalTarget, type ReaderScope } from './proposal-summary';
+import { assistantHooks } from './assistant-hooks';
 
 const { agentProposals, agentRuns, agentProfiles, apiTokens, users, tasks, projects, externalAgents, rolePermissions } = schema;
 
@@ -130,6 +131,8 @@ async function canOpen(userId: string, projectId: string | null): Promise<boolea
  */
 async function waitingOnFor(agentUserId: string, run: typeof agentRuns.$inferSelect | null): Promise<Person | null> {
   const { db } = getDb();
+  // A conversation's proposal is its person's alone (ORD-47): nobody else decides it.
+  if (run?.subject === 'conversation') return (await activePeople([run.requestedBy]))[0] ?? null;
   const [task] = run?.taskId
     ? await db.select({ reporterId: tasks.reporterId, createdBy: tasks.createdBy }).from(tasks).where(eq(tasks.id, run.taskId))
     : [];
@@ -205,11 +208,21 @@ async function readableTask(scope: ReaderScope, taskId: string | null) {
 }
 
 /**
+ * A proposal made in an assistant conversation is as private as the
+ * conversation (ORD-47): only its person reads or decides it, and only from
+ * a signed-in session – not agents.manage, not a narrower token of theirs.
+ */
+function ownConversationProposal(actor: Actor, row: Pick<ProposalRow, 'waitingOn'>): boolean {
+  return actor.actorType === 'user' && actor.tokenScopes === null && row.waitingOn === actor.userId;
+}
+
+/**
  * Who may decide: a signed-in person, the one it waits on or a holder of
- * agents.manage, who can open the task it is on.
+ * agents.manage, who can open the task it is on. A conversation's: its person only.
  */
 function mayDecide(actor: Actor, row: ProposalRow, taskReadable: boolean): boolean {
   if (actor.actorType !== 'user') return false;
+  if (row.conversationId) return ownConversationProposal(actor, row);
   if (row.taskId && !taskReadable) return false;
   return row.waitingOn === actor.userId || actor.access.permissions.has('agents.manage');
 }
@@ -232,7 +245,8 @@ async function toViews(actor: Actor, rows: ProposalRow[]): Promise<ProposalView[
     views.push({
       id: row.id, status, tool: row.tool, title: described.title, summary: described.summary, target: described.target,
       arguments: described.visible ? row.arguments as Record<string, unknown> : null,
-      agent: person(row.agentUserId)!, runId: row.runId, subject: row.subject, taskId: task ? row.taskId : null, task,
+      // A conversation's proposal is the ordi assistant's, made with the person's own token.
+      agent: row.subject === 'conversation' ? { id: row.agentUserId, name: ASSISTANT_CLIENT_LABEL } : person(row.agentUserId)!, runId: row.runId, subject: row.subject, taskId: task ? row.taskId : null, task,
       waitingOn: person(row.waitingOn), decidedBy: person(row.decidedBy), decidedAt: row.decidedAt?.toISOString() ?? null,
       declineReason: row.declineReason,
       result: mine ? row.result : null, error: mine ? row.error : null,
@@ -260,6 +274,10 @@ type Reader = Pick<ReturnType<typeof getDb>['db'], 'select'>;
  * cannot exhaust the pool waiting on each other.
  */
 async function assertReadableVia(reader: Reader, actor: Actor, row: ProposalRow, projectIds: readonly string[]): Promise<void> {
+  if (row.conversationId) {
+    if (!ownConversationProposal(actor, row)) throw err.notFound('Proposal not found');
+    return;
+  }
   if (row.taskId) {
     const [t] = await reader.select({ projectId: tasks.projectId }).from(tasks).where(and(eq(tasks.id, row.taskId), isNull(tasks.deletedAt)));
     if (!t || !projectIds.includes(t.projectId)) throw err.notFound('Proposal not found');
@@ -290,6 +308,16 @@ export async function listTaskProposals(actor: Actor, taskId: string, limit: num
 }
 
 /**
+ * The proposals made in one conversation, oldest first: the panel's cards.
+ * The caller has checked the conversation is the reader's own.
+ */
+export async function listConversationProposals(actor: Actor, conversationId: string, limit = 100): Promise<ProposalView[]> {
+  const rows = await getDb().db.select().from(agentProposals).where(eq(agentProposals.conversationId, conversationId))
+    .orderBy(asc(agentProposals.createdAt)).limit(limit);
+  return toViews(actor, rows);
+}
+
+/**
  * Pending, unexpired proposals waiting on this person (the Inbox). One on a
  * task drops out once they can no longer open its project, as every Inbox
  * row does.
@@ -305,7 +333,9 @@ async function pendingFor(actor: Actor) {
   const onReadableTask = projectIds.length
     ? sql`(${agentProposals.taskId} is null or exists (select 1 from ${tasks} t where t.id = ${agentProposals.taskId} and t.deleted_at is null and t.project_id = any(${sql.param(projectIds)}::text[])))`
     : sql`${agentProposals.taskId} is null`;
-  return and(eq(agentProposals.waitingOn, actor.userId), eq(agentProposals.status, 'pending'), sql`${agentProposals.expiresAt} > now()`, onReadableTask);
+  // A conversation's proposals are for its person's signed-in session only.
+  const conversations = actor.tokenScopes === null ? sql`true` : isNull(agentProposals.conversationId);
+  return and(eq(agentProposals.waitingOn, actor.userId), eq(agentProposals.status, 'pending'), sql`${agentProposals.expiresAt} > now()`, onReadableTask, conversations);
 }
 
 async function pendingRowsFor(actor: Actor, limit: number): Promise<ProposalRow[]> {
@@ -348,7 +378,8 @@ async function decide(actor: Actor, id: string, to: 'approved' | 'declined', rea
       .where(eq(agentProposals.id, id));
     await writeActivity(tx, {
       entityType: 'agent_proposal', entityId: id, action: to, actorId: actor.userId, actorType: actor.actorType,
-      diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId, ...(to === 'declined' && reason ? { reason } : {}) },
+      // A conversation's decline reason stays in the conversation, out of the audit trail.
+      diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId, ...(to === 'declined' && reason && !row.conversationId ? { reason } : {}) },
     });
     return { row: { ...row, status: to, decidedBy: actor.userId, decidedAt: now }, refused: null };
   });
@@ -536,6 +567,7 @@ export async function approveProposal(actor: Actor, id: string): Promise<Proposa
   });
   if (row.runId) await recordRunEvent(row.runId, 'log', { message: `Proposal ${id} (${row.tool}) was approved and ${outcome.ok ? 'ran' : outcome.unknown ? 'did not answer in time; it may or may not have run' : 'failed'}.` }).catch(() => {});
   broadcastProposal(row, await projectOf(row.taskId));
+  await tellConversation(row);
   return getProposal(actor, id);
 }
 
@@ -543,7 +575,14 @@ export async function declineProposal(actor: Actor, id: string, reason?: string)
   const row = await decide(actor, id, 'declined', reason);
   if (row.runId) await recordRunEvent(row.runId, 'log', { message: `Proposal ${id} (${row.tool}) was declined.` }).catch(() => {});
   broadcastProposal(row, await projectOf(row.taskId));
+  await tellConversation(row);
   return getProposal(actor, id);
+}
+
+/** R5: a conversation's proposal, once decided, is posted back as its next turn, so the assistant goes on from it. */
+async function tellConversation(row: Pick<ProposalRow, 'id' | 'conversationId'>): Promise<void> {
+  if (!row.conversationId) return;
+  await assistantHooks()?.proposalDecided(row.id).catch(() => {});
 }
 
 /**

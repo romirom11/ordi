@@ -12,13 +12,20 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { Avatar, Skeleton, fmtRelative } from './ui';
-import { useT } from '../lib/i18n';
+import { useT, extendDict } from '../lib/i18n';
+
+extendDict({
+  en: { 'activity.via': 'via {client}' },
+  uk: { 'activity.via': 'через {client}' },
+});
 
 export interface ActivityUser { id: string; name: string; avatar?: string | null }
 
 interface AuditEntry {
   id: string; action: string; actorId?: string | null; createdAt: string;
   diff?: Record<string, unknown>;
+  /** The client the actor worked through: "ordi assistant". */
+  via?: string | null;
 }
 
 const ACTION_ICON: Record<string, LucideIcon> = {
@@ -103,6 +110,7 @@ export function EntityActivity({ entityType, entityId, users, title, labelFor, q
                 <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                   <span className="font-medium text-foreground/80">{actor?.name ?? t('common.someone')}</span>{' '}
                   {labelFor(e.action)}
+                  {e.via && <span className="text-faint"> {t('activity.via').replace('{client}', e.via)}</span>}
                   <span className="text-faint"> · {fmtRelative(e.createdAt)}</span>
                 </p>
               </div>

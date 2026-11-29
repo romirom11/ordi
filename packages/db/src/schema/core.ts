@@ -250,6 +250,8 @@ export const activityLog = pgTable('activity_log', {
   action: text('action').notNull(),
   diff: jsonb('diff').notNull().default({}),
   sensitivity: text('sensitivity').notNull().default('normal'),
+  /** The client the actor worked through, when its token names one: "ordi assistant" (plan 2026-11-28-001, R19). */
+  via: text('via'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   entityIdx: index('activity_entity_idx').on(t.entityType, t.entityId),

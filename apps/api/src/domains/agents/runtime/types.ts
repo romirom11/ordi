@@ -71,6 +71,12 @@ export interface RuntimeRunInput {
    */
   structuredReport?: boolean;
   /**
+   * True: the text the model is writing streams as `partial` events while
+   * it writes (an assistant conversation, where a person watches the answer
+   * come). Absent: only whole messages.
+   */
+  streamText?: boolean;
+  /**
    * How long the run may go on after its report before the adapter stops it
    * and ends with the report: a background command or a re-armed Monitor
    * keeps the session open until it ends. Default REPORT_GRACE_MS.
@@ -99,6 +105,8 @@ export function withExtraEnv(base: Record<string, string>, extra: Record<string,
 export type RuntimeEvent =
   | { type: 'init'; sessionId: string; model: string; mcpServers: { name: string; status: string }[] }
   | { type: 'assistant'; text: string; toolUses: { id: string; name: string; input: unknown }[] }
+  /** The message being written so far (streamText), at most every PARTIAL_FLUSH_MS; the whole message follows as `assistant`. */
+  | { type: 'partial'; text: string }
   | { type: 'tool_use'; toolUseId: string; name: string; input: unknown }
   | { type: 'tool_result'; toolUseId: string | null; text: string; isError: boolean }
   | { type: 'rate_limit'; status: string; resetsAt: number | null; limitType: string | null }
@@ -162,6 +170,13 @@ export interface RuntimeAdapter {
    * runtime cannot answer; the caller falls back to transliteration.
    */
   suggestBranchSlug(input: { title: string; description: string; credential: RuntimeCredential; configDir: string; signal?: AbortSignal }): Promise<string | null>;
+  /**
+   * A short title for an assistant conversation from its first exchange, in
+   * the language it is written in (plan 2026-11-28-001, R21). Optional: a
+   * runtime without it leaves conversations untitled, and the panel shows
+   * the first message instead.
+   */
+  suggestConversationTitle?(input: { message: string; answer: string; credential: RuntimeCredential; configDir: string; signal?: AbortSignal }): Promise<string | null>;
 }
 
 export class RuntimeUnavailableError extends Error {

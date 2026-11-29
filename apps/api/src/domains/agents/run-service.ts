@@ -33,6 +33,7 @@ import type {
   ClaimedRun, ClaimOptions, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo,
 } from './run-backend';
 import * as tasksSvc from '../projects/service';
+import { assistantHooks, isAssistantTurn } from './assistant-hooks';
 
 const { agentProfiles, agentWorkers, users, tasks, projects, taskStatuses, agentConnectors, mcpConnectors, comments } = schema;
 
@@ -144,9 +145,11 @@ export function toClaimedRun(row: RunRow): ClaimedRun {
   };
 }
 
+type ProfileRow = typeof agentProfiles.$inferSelect;
+
 interface AgentSetup {
   run: RunRow;
-  profile: typeof agentProfiles.$inferSelect;
+  profile: ProfileRow;
   agent: typeof users.$inferSelect;
   connectors: { id: string; slug: string; secrets: string | null; status: string }[];
 }
@@ -156,12 +159,37 @@ interface RunSetup extends AgentSetup {
   project: typeof projects.$inferSelect;
 }
 
+/**
+ * An assistant turn's profile: the person has none, so its limits are the
+ * assistant's (assistant-hooks.ts) and its credentials the workspace chain
+ * (R23) – no override of a profile's.
+ */
+function assistantProfile(userId: string): ProfileRow | null {
+  const hooks = assistantHooks();
+  if (!hooks) return null;
+  const limits = hooks.profile();
+  const now = new Date();
+  return {
+    userId, runtime: 'claude_code', model: limits.model, instructions: '', completionCategory: 'in_review', assignPolicy: 'agents_managers',
+    maxRunMinutes: limits.maxRunMinutes, maxTurns: limits.maxTurns, maxBudgetUsd: null, concurrency: 1,
+    credentialId: null, fallbackCredentialId: null, enabled: true, confirmIrreversible: true,
+    createdBy: null, createdAt: now, updatedAt: now, version: 1,
+  };
+}
+
 /** What every run starts from, whatever it belongs to: the agent, its profile and its connectors. */
 async function loadAgentSetup(run: RunRow): Promise<AgentSetup | null> {
   const { db } = getDb();
-  const [profile] = await db.select().from(agentProfiles).where(eq(agentProfiles.userId, run.agentUserId));
+  const [found] = await db.select().from(agentProfiles).where(eq(agentProfiles.userId, run.agentUserId));
   const [agent] = await db.select().from(users).where(eq(users.id, run.agentUserId));
-  if (!profile || !agent) return null;
+  if (!agent) return null;
+  // The ordi assistant: the person's own turn, with no connectors of an agent's.
+  if (!found && isAssistantTurn(run, false) && agent.actorType === 'user') {
+    const profile = assistantProfile(agent.id);
+    return profile ? { run, profile, agent, connectors: [] } : null;
+  }
+  const profile = found;
+  if (!profile) return null;
   const grants = await db.select({ id: mcpConnectors.id, slug: mcpConnectors.slug, secrets: mcpConnectors.secrets, status: mcpConnectors.status })
     .from(agentConnectors).innerJoin(mcpConnectors, eq(mcpConnectors.id, agentConnectors.connectorId))
     .where(eq(agentConnectors.agentUserId, run.agentUserId));
@@ -343,8 +371,10 @@ async function prepareSubjectRun(run: RunRow): Promise<RunBundle> {
   const setup = await loadAgentSetup(run);
   if (!setup) throw new Error('Run setup is incomplete (agent missing)');
   const { profile, agent } = setup;
-  registerRunScope(run.id, { projectId: null, taskId: null });
-  const credentials = await runCredentials(profile);
+  registerRunScope(run.id, { projectId: null, taskId: null, userId: run.subject === 'conversation' ? run.requestedBy : null });
+  // The assistant runs Claude Code: a Codex credential in the chain is not one it can use.
+  const assistant = agent.actorType === 'user' && isAssistantTurn(run, false);
+  const credentials = (await runCredentials(profile)).filter((c) => !assistant || c.provider === 'anthropic');
   secretsPending.set(run.id, [...credentials.map((c) => c.secret), ...setup.connectors.flatMap((c) => secretValues(c))]);
   return {
     run: toClaimedRun(run),
@@ -373,12 +403,17 @@ export async function start(runId: string, input: StartInput): Promise<RunStart 
   if (started.run.subject !== 'task') {
     // The prompt was written when the run was queued (the person's message,
     // the automation's instruction); there is no task brief to build.
-    // TODO(U5): build `promptIfSessionLost` from the conversation's stored
-    // messages. The harness home holding the session is local to one worker;
-    // a turn another worker picks up (or one after a rebuilt volume) starts a
-    // fresh session, and with this prompt alone it loses the conversation.
     registerRunSecrets(runId, [...(secretsPending.get(runId) ?? []), started.token]);
     secretsPending.delete(runId);
+    const hooks = assistantHooks();
+    const [profile] = await getDb().db.select({ userId: agentProfiles.userId }).from(agentProfiles).where(eq(agentProfiles.userId, started.run.agentUserId));
+    if (hooks && isAssistantTurn(started.run, Boolean(profile))) {
+      // The assistant's turn: its rules, and the conversation so far from the
+      // stored messages for a session this worker cannot resume (the harness
+      // home is local to the worker that held it, or the volume was rebuilt).
+      const turn = await hooks.start(started.run);
+      return { token: started.token, prompt: turn.prompt, promptIfSessionLost: turn.promptIfSessionLost, systemAppend: turn.systemAppend, blockIds: [], titleSource: turn.titleSource };
+    }
     return { token: started.token, prompt: started.run.prompt, promptIfSessionLost: started.run.prompt, systemAppend: '', blockIds: [] };
   }
   const { profile, agent, task, project, connectors } = await loadSetup(started.run);
@@ -578,7 +613,8 @@ async function finalizeSubjectRun(run: RunRow, report: RunReport): Promise<void>
   if (aborted) {
     const [profile] = await getDb().db.select({ maxRunMinutes: agentProfiles.maxRunMinutes }).from(agentProfiles).where(eq(agentProfiles.userId, run.agentUserId));
     const timedOut = aborted === 'timeout';
-    const reason = timedOut ? `Stopped after ${profile?.maxRunMinutes ?? '?'} minutes` : 'Cancelled';
+    const minutes = profile?.maxRunMinutes ?? (isAssistantTurn(run, false) ? assistantHooks()?.profile().maxRunMinutes : null);
+    const reason = timedOut ? `Stopped after ${minutes ?? '?'} minutes` : 'Cancelled';
     await finishRun(run.id, { status: timedOut ? 'failed' : 'cancelled', error: reason, sessionId: outcome.sessionId, usage });
     return;
   }
@@ -592,7 +628,7 @@ async function finalizeSubjectRun(run: RunRow, report: RunReport): Promise<void>
     return;
   }
   const summary = outcome.report?.summary?.trim() || outcome.message?.trim() || null;
-  await finishRun(run.id, { status: outcome.status === 'needs_input' ? 'needs_input' : 'succeeded', summary, sessionId: outcome.sessionId, usage });
+  await finishRun(run.id, { status: outcome.status === 'needs_input' ? 'needs_input' : 'succeeded', summary, sessionId: outcome.sessionId, usage, title: report.title ?? null });
 }
 
 /** R13/R30: a human comment written during the run becomes the next run's prompt. */

@@ -68,6 +68,9 @@ export const PERMISSIONS = [
   'integrations.manage',
 
   'agents.manage',
+  // the ordi assistant (plan 2026-11-28-001, R17): it works with the person's
+  // own access, so this switches it on or off per role and grants nothing else.
+  'assistant.use',
   // secrets (plan 2026-11-05-001, R43): the workspace layer of secret access;
   // project role and each secret's audience still decide (calc/rbac secretAccess).
   'secrets.read',
@@ -127,6 +130,7 @@ export const PERMISSION_META: Record<Permission, { domain: PermissionDomain; lab
   'people.recruit': { domain: 'people', label: 'Openings, applicants, interviews' },
   'integrations.manage': { domain: 'integrations', label: 'Manage git, webhooks & MCP connectors' },
   'agents.manage': { domain: 'agents', label: 'Connect Claude, create AI agents, grant them connectors' },
+  'assistant.use': { domain: 'agents', label: 'Use the ordi assistant, with your own access' },
   'secrets.read': { domain: 'secrets', label: 'See project secrets (names and fields, never values)' },
   'secrets.reveal': { domain: 'secrets', label: 'Reveal and copy values of secrets shared with you' },
   'secrets.write': { domain: 'secrets', label: 'Add secrets, edit those shared with you' },

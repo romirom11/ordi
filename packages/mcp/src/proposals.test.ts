@@ -1,12 +1,13 @@
 /**
  * Under the confirm policy `irreversible`, a destructive tool stores its call
- * as a proposal and runs nothing, directly and through tool_call alike; every
+ * as a proposal and runs nothing (update_task only when it rewrites the
+ * task's text or title), directly and through tool_call alike; every
  * other tool, and every tool without the policy, runs as before.
  */
 import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { MCP_TOOLS, mcpApprovalTools, mcpToolNeedsApproval } from '@ordi/shared';
+import { MCP_SOMETIMES_APPROVAL_TOOLS, MCP_TOOLS, mcpApprovalTools, mcpCallNeedsApproval, mcpToolNeedsApproval } from '@ordi/shared';
 import { buildServer, type BuildServerOptions, type ConfirmPolicy, type ProposedCall } from './server';
 import { OrdiClient } from './client';
 import { proposalMessage } from './proposals';
@@ -44,14 +45,29 @@ async function connect(api: OrdiClient, options: BuildServerOptions) {
 const textOf = (res: any): string => res.content[0].text;
 
 describe('which tools wait for approval', () => {
-  it('exactly the destructive ones, and openWorld alone is not enough', () => {
+  it('every call: exactly the destructive ones but those that wait only sometimes, and openWorld alone is not enough', () => {
     expect(mcpApprovalTools()).toEqual([
-      'update_project', 'delete_workflow_status', 'remove_project_resource', 'update_task',
+      'update_project', 'delete_workflow_status', 'remove_project_resource',
       'update_note', 'update_kb_page', 'send_invoice',
     ]);
-    for (const [name, meta] of Object.entries(MCP_TOOLS)) expect(mcpToolNeedsApproval(name), name).toBe(meta.kind === 'destructive');
+    const sometimes = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
+    for (const [name, meta] of Object.entries(MCP_TOOLS)) expect(mcpToolNeedsApproval(name), name).toBe(meta.kind === 'destructive' && !sometimes.has(name));
     expect(mcpToolNeedsApproval('upload_attachment')).toBe(false);
     expect(mcpToolNeedsApproval('no_such_tool')).toBe(false);
+  });
+
+  it('update_task: a rewrite of its text or title, not a move (ORD-47)', () => {
+    // Still destructive to a client: a call can replace the body.
+    expect(MCP_TOOLS.update_task.kind).toBe('destructive');
+    expect(mcpCallNeedsApproval('update_task', { taskId: 't1', title: 'X' })).toBe(true);
+    expect(mcpCallNeedsApproval('update_task', { taskId: 't1', text: '' })).toBe(true);
+    expect(mcpCallNeedsApproval('update_task', { taskId: 't1', title: 'X', cycle: 'Next' })).toBe(true);
+    for (const move of [{ cycle: 'Next' }, { cycle: null }, { status: 'Done' }, { milestone: 'M1' }, { dueDate: '2026-12-01' }, { priority: 'high' }, { labels: ['a'] }, { assigneeIds: ['u1'] }, { parentId: null }, { customFields: { a: 1 } }, { addLinks: [{ url: 'https://x.test' }] }]) {
+      expect(mcpCallNeedsApproval('update_task', { taskId: 't1', ...move }), JSON.stringify(move)).toBe(false);
+    }
+    expect(mcpCallNeedsApproval('send_invoice', { invoiceId: 'i1' })).toBe(true);
+    // upsert_task decides in its handler, once it has looked the key up.
+    expect(mcpCallNeedsApproval('upsert_task', { project: 'P', key: 'k', title: 'X' })).toBe(false);
   });
 });
 
@@ -85,7 +101,6 @@ describe('a destructive call under the confirm policy', () => {
       update_project: { project: 'CONTENT', name: 'X' },
       delete_workflow_status: { project: 'CONTENT', status: 'Done', moveTasksTo: 'Todo' },
       remove_project_resource: { resourceId: 'r1' },
-      update_task: { taskId: 'CONTENT-1', title: 'X' },
       update_note: { noteId: 'n1', text: 'X' },
       update_kb_page: { pageId: 'pg1', text: 'X' },
       send_invoice: { invoiceId: 'inv1' },
@@ -96,6 +111,36 @@ describe('a destructive call under the confirm policy', () => {
     }
     expect(proposed.map((p) => p.tool)).toEqual(mcpApprovalTools());
     expect(api.requests).toEqual([]);
+  });
+
+  it('update_task rewriting the text or the title is proposed; moving the task runs at once', async () => {
+    const requests: string[] = [];
+    const api = new OrdiClient({ baseUrl: 'http://test', token: 't' });
+    // A task, and empty lists for whatever the handler reads back after the write.
+    api.get = async (path: string): Promise<any> => {
+      requests.push(`GET ${path}`);
+      return /^\/tasks\/[^/?]+(\?|$)/.test(path) ? { id: 't1', projectId: 'p1', version: 3, links: [], assignees: [], labels: [] } : { data: [] };
+    };
+    api.patch = async (path: string, body?: unknown): Promise<any> => { requests.push(`PATCH ${path} ${JSON.stringify(body)}`); return { id: 't1', version: 4 }; };
+    const { policy, proposed } = recordingPolicy();
+    const client = await connect(api, { confirm: policy });
+    for (const args of [{ taskId: 'CONTENT-1', title: 'X' }, { taskId: 'CONTENT-1', text: 'New body' }, { taskId: 'CONTENT-1', title: 'X', priority: 'high' }]) {
+      expect(JSON.parse(textOf(await client.callTool({ name: 'update_task', arguments: args }))).proposed, JSON.stringify(args)).toBe(true);
+    }
+    expect(proposed.map((p) => p.arguments)).toEqual([{ taskId: 'CONTENT-1', title: 'X' }, { taskId: 'CONTENT-1', text: 'New body' }, { taskId: 'CONTENT-1', title: 'X', priority: 'high' }]);
+    expect(requests).toEqual([]);
+
+    // Only a move: no proposal, the patch goes through.
+    const moved = await client.callTool({ name: 'update_task', arguments: { taskId: 'CONTENT-1', priority: 'high', dueDate: '2026-12-01' } });
+    expect(moved.isError, textOf(moved)).toBeFalsy();
+    expect(textOf(moved)).not.toContain('proposed');
+    expect(proposed).toHaveLength(3);
+    expect(requests).toContainEqual('PATCH /tasks/t1 {"priority":"high","dueDate":"2026-12-01","version":3}');
+    // The same through tool_call.
+    const viaProxy = await connect(api, { confirm: policy, tools: 'on-demand' });
+    const proxied = await viaProxy.callTool({ name: 'tool_call', arguments: { name: 'update_task', arguments: { taskId: 'CONTENT-1', title: 'Y' } } });
+    expect(JSON.parse(textOf(proxied)).proposed).toBe(true);
+    expect(proposed).toHaveLength(4);
   });
 
   it('is refused before anything is proposed when its arguments are wrong', async () => {

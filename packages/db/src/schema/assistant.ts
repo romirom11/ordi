@@ -1,0 +1,67 @@
+/**
+ * The ordi assistant (plan 2026-11-28-001, R17-R28, KTD8). A conversation
+ * belongs to one person and nobody else reads it; each turn is an agent run
+ * of the conversation (agent_runs.subject = 'conversation') whose token acts
+ * as that person. Messages are rows written as the turn is queued and as it
+ * ends, so the conversation list never replays a run's event log.
+ */
+import { sql } from 'drizzle-orm';
+import { pgTable, text, timestamp, integer, boolean, jsonb, numeric, index } from 'drizzle-orm/pg-core';
+import { pk, timestamps, version } from './_shared';
+import { users } from './core';
+
+export const assistantConversations = pgTable('assistant_conversations', {
+  id: pk(),
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  title: text('title').notNull().default(''),
+  /** 'auto' until the person renames it: the cheap model's title never replaces theirs. */
+  titleSource: text('title_source').notNull().default('auto'),
+  /** The runtime session each turn resumes (R21). */
+  sessionId: text('session_id'),
+  lastMessageAt: timestamp('last_message_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+  ...timestamps,
+  version: version(),
+}, (t) => ({
+  ownerIdx: index('assistant_conversations_owner_idx').on(t.ownerId, t.lastMessageAt),
+}));
+
+export const assistantMessages = pgTable('assistant_messages', {
+  id: pk(),
+  conversationId: text('conversation_id').notNull().references(() => assistantConversations.id, { onDelete: 'cascade' }),
+  /** user | assistant | notice (ordi's note of a decided proposal, which the next turn reads). */
+  role: text('role').notNull(),
+  text: text('text').notNull().default(''),
+  /**
+   * user and notice: queued (waiting for the turn running now), sent (part of
+   * a turn) or cancelled (Stop came first). assistant: sent, failed or cancelled.
+   */
+  status: text('status').notNull().default('sent'),
+  /** The turn that read it, or that answered it. */
+  runId: text('run_id'),
+  /** The page a message was sent from (R22): { entityType, entityId, label }. */
+  page: jsonb('page'),
+  /** A notice's proposal and decision: { proposalId, status }. */
+  meta: jsonb('meta').notNull().default({}),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  conversationIdx: index('assistant_messages_conversation_idx').on(t.conversationId, t.createdAt),
+  queuedIdx: index('assistant_messages_queued_idx').on(t.conversationId).where(sql`status = 'queued'`),
+}));
+
+/**
+ * The workspace's assistant (R24, R25): one row, id 'workspace'. Off until a
+ * holder of agents.manage turns it on, since every turn spends the
+ * workspace's Claude credential.
+ */
+export const assistantSettings = pgTable('assistant_settings', {
+  id: text('id').primaryKey().default('workspace'),
+  enabled: boolean('enabled').notNull().default(false),
+  /** Per person and calendar month (UTC); null = no limit. */
+  monthlyTurnLimit: integer('monthly_turn_limit'),
+  monthlyCostLimitUsd: numeric('monthly_cost_limit_usd', { precision: 10, scale: 2 }),
+  updatedBy: text('updated_by'),
+  ...timestamps,
+  version: version(),
+});

@@ -371,6 +371,7 @@ export function ActivityFeed({ taskId, comments, users, projectRole }: {
               <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                 <span className="font-medium text-foreground/80">{nameOf(item.entry.actorId)}</span>{' '}
                 {t(`task.activity.${item.entry.action}`, item.entry.action)}
+                {item.entry.via && <span className="text-faint"> {t('task.via').replace('{client}', item.entry.via)}</span>}
                 <span className="text-faint"> · {fmtRelative(item.entry.createdAt)}</span>
               </p>
             </div>

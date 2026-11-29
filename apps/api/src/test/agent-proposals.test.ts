@@ -173,6 +173,24 @@ describe('a destructive call under the policy', () => {
     expect(await count()).toBe(before);
   });
 
+  it('update_task runs at once when it moves the task, and waits when it rewrites the text or the title (ORD-47)', async () => {
+    const { db } = getDb();
+    // A task of its own: the other scenarios read AGT-1's trail.
+    const other = await json(reqAs(ws.users.owner!.cookie).post('/tasks', { projectId: ws.projectId, title: 'Move me', statusId: ws.todoStatusId }));
+    const moved = await agentCalls('update_task', { taskId: other.id, priority: 'high', status: 'In review' });
+    expect(moved.res.isError, textOf(moved.res)).toBeFalsy();
+    expect(JSON.parse(textOf(moved.res)).proposed).toBeUndefined();
+    const read = async () => (await db.select({ title: schema.tasks.title, priority: schema.tasks.priority, statusId: schema.tasks.statusId }).from(schema.tasks).where(eq(schema.tasks.id, other.id)))[0];
+    expect(await read()).toEqual({ title: 'Move me', priority: 'high', statusId: ws.reviewStatusId });
+    expect(await db.select().from(schema.agentProposals).where(eq(schema.agentProposals.runId, moved.runId))).toEqual([]);
+
+    for (const args of [{ taskId: other.id, text: 'A new body' }, { taskId: other.id, title: 'A new title', priority: 'low' }]) {
+      const { res } = await agentCalls('update_task', args);
+      expect(JSON.parse(textOf(res)).proposed, JSON.stringify(args)).toBe(true);
+    }
+    expect(await read()).toEqual({ title: 'Move me', priority: 'high', statusId: ws.reviewStatusId });
+  });
+
   it('a write the agent makes in the same run still runs', async () => {
     const { res } = await agentCalls('comment_on_task', { taskId: 'AGT-1', text: 'Working on it' });
     expect(res.isError).toBeFalsy();

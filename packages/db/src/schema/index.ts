@@ -10,3 +10,4 @@ export * from './integrations';
 export * from './agents';
 export * from './resources';
 export * from './secrets';
+export * from './assistant';

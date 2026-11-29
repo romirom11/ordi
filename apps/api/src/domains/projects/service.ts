@@ -1515,7 +1515,7 @@ export async function addComment(actor: Actor, taskId: string, input: any): Prom
   // event announces a comment that was not saved, and none is missing for
   // one that was.
   await db.transaction(async (tx) => {
-    await tx.insert(schema.comments).values({ id, taskId, authorId: actor.userId, via: actor.agentKind === 'personal' ? actor.clientLabel ?? null : null, body: input.body ?? {} });
+    await tx.insert(schema.comments).values({ id, taskId, authorId: actor.userId, via: actor.clientLabel ?? null, body: input.body ?? {} });
     // The addressee's first comment after a question answers it.
     await answerByComment(tx, actor, task, ref, id);
     if (mentions.length) {

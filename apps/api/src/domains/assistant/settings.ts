@@ -1,0 +1,131 @@
+/**
+ * The workspace's assistant (plan 2026-11-28-001, R23-R25, R43): on or off,
+ * the monthly limit per person, this month's usage, and whether a Claude
+ * credential is there to spend. Lives next to the credential on Settings →
+ * Agents; nothing is added to the credential model.
+ */
+import { getDb, schema, eq, and, sql } from '@ordi/db';
+import type { AssistantSettingsInput } from '@ordi/shared';
+import type { Actor } from '../../context';
+import { err } from '../../lib/errors';
+import { writeActivity } from '../../core/activity';
+import { ENV_CREDENTIAL_ID, ENV_OPENAI_CREDENTIAL_ID, resolveCredentialChain } from '../agents/credentials';
+
+const { assistantSettings, agentRuns, agentCredentials, users } = schema;
+const ROW_ID = 'workspace';
+
+export interface AssistantSettingsView {
+  enabled: boolean;
+  monthlyTurnLimit: number | null;
+  monthlyCostLimitUsd: number | null;
+  /** 0 before anyone saved the settings. */
+  version: number;
+}
+
+export async function loadSettings(): Promise<AssistantSettingsView> {
+  const { db } = getDb();
+  const [row] = await db.select().from(assistantSettings).where(eq(assistantSettings.id, ROW_ID));
+  return {
+    enabled: row?.enabled ?? false,
+    monthlyTurnLimit: row?.monthlyTurnLimit ?? null,
+    monthlyCostLimitUsd: row?.monthlyCostLimitUsd != null ? Number(row.monthlyCostLimitUsd) : null,
+    version: row?.version ?? 0,
+  };
+}
+
+export async function updateSettings(actor: Actor, input: AssistantSettingsInput): Promise<AssistantSettingsView> {
+  const { db } = getDb();
+  const before = await loadSettings();
+  if (input.version !== undefined && input.version !== before.version) throw err.conflict('The assistant settings changed meanwhile', before);
+  const set = {
+    ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+    ...(input.monthlyTurnLimit !== undefined ? { monthlyTurnLimit: input.monthlyTurnLimit } : {}),
+    ...(input.monthlyCostLimitUsd !== undefined ? { monthlyCostLimitUsd: input.monthlyCostLimitUsd === null ? null : String(input.monthlyCostLimitUsd) } : {}),
+    updatedBy: actor.userId,
+  };
+  await db.insert(assistantSettings).values({ id: ROW_ID, ...set })
+    .onConflictDoUpdate({ target: assistantSettings.id, set: { ...set, updatedAt: new Date() } });
+  const after = await loadSettings();
+  await writeActivity(db, {
+    entityType: 'assistant_settings', entityId: ROW_ID, action: 'updated', actorId: actor.userId, actorType: actor.actorType,
+    before: { enabled: before.enabled, monthlyTurnLimit: before.monthlyTurnLimit, monthlyCostLimitUsd: before.monthlyCostLimitUsd },
+    after: { enabled: after.enabled, monthlyTurnLimit: after.monthlyTurnLimit, monthlyCostLimitUsd: after.monthlyCostLimitUsd },
+  });
+  return after;
+}
+
+/**
+ * The kind of the Claude credential a turn would spend first (R23: the
+ * workspace primary, then the fallback, then the environment's key), or null
+ * when there is none. A Codex credential is not one the assistant can use.
+ */
+export async function assistantCredentialKind(): Promise<'api_key' | 'subscription' | null> {
+  const { db } = getDb();
+  for (const id of await resolveCredentialChain({ credentialId: null, fallbackCredentialId: null })) {
+    if (id === ENV_OPENAI_CREDENTIAL_ID) continue;
+    if (id === ENV_CREDENTIAL_ID) return 'api_key';
+    const [cred] = await db.select({ provider: agentCredentials.provider, kind: agentCredentials.kind }).from(agentCredentials).where(eq(agentCredentials.id, id));
+    if (cred?.provider === 'anthropic') return cred.kind === 'subscription' ? 'subscription' : 'api_key';
+  }
+  return null;
+}
+
+/** An assistant turn this month: a person's own conversation run that was not called off before it started. */
+const monthTurns = and(
+  eq(agentRuns.subject, 'conversation'),
+  sql`${agentRuns.createdAt} >= date_trunc('month', now())`,
+  sql`(${agentRuns.status} <> 'cancelled' or ${agentRuns.startedAt} is not null)`,
+);
+
+const costOf = sql<string>`coalesce(sum((${agentRuns.usage} ->> 'costUsd')::numeric), 0)`;
+
+export interface Usage { turns: number; costUsd: number }
+
+export async function monthUsage(userId: string): Promise<Usage> {
+  const { db } = getDb();
+  const [row] = await db.select({ turns: sql<number>`count(*)::int`, cost: costOf }).from(agentRuns)
+    .where(and(monthTurns, eq(agentRuns.agentUserId, userId)));
+  return { turns: Number(row?.turns ?? 0), costUsd: Number(row?.cost ?? 0) };
+}
+
+/** This month's usage by person, for the Assistant card (R25, AE11): busiest first. */
+export async function usageByPerson(): Promise<Array<Usage & { userId: string; name: string }>> {
+  const { db } = getDb();
+  const rows = await db.select({ userId: agentRuns.agentUserId, name: users.name, turns: sql<number>`count(*)::int`, cost: costOf })
+    .from(agentRuns).innerJoin(users, and(eq(users.id, agentRuns.agentUserId), eq(users.actorType, 'user')))
+    .where(monthTurns).groupBy(agentRuns.agentUserId, users.name)
+    .orderBy(sql`count(*) desc`);
+  return rows.map((r) => ({ userId: r.userId, name: r.name, turns: Number(r.turns), costUsd: Number(r.cost) }));
+}
+
+export interface TurnRefusal {
+  reason: 'assistant_off' | 'no_credential' | 'turn_limit' | 'cost_limit' | 'no_permission';
+  message: string;
+  limit?: number;
+  used?: number;
+}
+
+/**
+ * Why this person cannot start a turn now, or null (R23, R43, AE11): the
+ * assistant is off, there is no Claude credential, or a monthly limit is
+ * reached – each named, so the panel can say which.
+ */
+export async function turnRefusal(userId: string): Promise<TurnRefusal | null> {
+  const settings = await loadSettings();
+  if (!settings.enabled) return { reason: 'assistant_off', message: 'The assistant is off in this workspace. Someone who manages agents turns it on in Settings → Agents → Assistant.' };
+  if (!await assistantCredentialKind()) return { reason: 'no_credential', message: 'No Claude credential is connected. Someone who manages agents connects Claude in Settings → Agents.' };
+  const usage = await monthUsage(userId);
+  if (settings.monthlyTurnLimit != null && usage.turns >= settings.monthlyTurnLimit) {
+    return {
+      reason: 'turn_limit', limit: settings.monthlyTurnLimit, used: usage.turns,
+      message: `You have used your ${settings.monthlyTurnLimit} assistant turns for this month (the monthly limit per person in Settings → Agents → Assistant).`,
+    };
+  }
+  if (settings.monthlyCostLimitUsd != null && usage.costUsd >= settings.monthlyCostLimitUsd) {
+    return {
+      reason: 'cost_limit', limit: settings.monthlyCostLimitUsd, used: Math.round(usage.costUsd * 100) / 100,
+      message: `You have used your $${settings.monthlyCostLimitUsd.toFixed(2)} of assistant spend for this month (the monthly limit per person in Settings → Agents → Assistant).`,
+    };
+  }
+  return null;
+}

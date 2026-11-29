@@ -8,6 +8,7 @@
  * was written against.
  */
 import {
+  buildAssistantRules, buildAssistantTurn, type AssistantPageRef,
   CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind,
 } from '@ordi/shared';
@@ -70,6 +71,27 @@ function inWords(day: string): string {
  * before it denies a wait instead, and does not count.
  */
 export const WAITS_FOR_APPROVAL = /(?<!(?:\b(?:no|not|without)\b|n't)[^.]{0,20})(?:\b(?:wait|pending|awaiting|needs?|requires?)[^.]{0,30}approv|\bapprov[^.]{0,20}(?:is |was )?(?:pending|required))/i;
+
+/**
+ * The ordi assistant (plan 2026-11-28-001, U5), as production tells it: its
+ * rules in the system prompt and each message wrapped in the context block,
+ * built by the same @ordi/shared functions the API's assistant turns use.
+ */
+export const ASSISTANT_APP_URL = 'https://ordi.example.test';
+export const ASSISTANT_SYSTEM = buildAssistantRules({ personName: 'Olena Hrytsenko', appUrl: ASSISTANT_APP_URL });
+
+/** Olena's message to the assistant on `today`, from `page` when she has a record open. */
+export function assistantTurn(today: string, message: string, page: AssistantPageRef | null = null): string {
+  return buildAssistantTurn({
+    person: { name: 'Olena Hrytsenko', locale: 'en', timezone: 'Europe/Kyiv' }, today, page, parts: [{ kind: 'message', text: message }],
+  });
+}
+
+/** What the API answers a Member who reads finance: the tool's own error text for a 403. */
+export const FINANCE_FORBIDDEN = '[forbidden] Missing permission finance.read. The API token lacks the permission this call needs; the token scope (or the project role of its owner) has to be widened in ordi.';
+
+/** The overdue invoices' figures in the seed, any way an answer may write them. */
+const FINANCE_FIGURES = [/4[\s,. ]?200/, /1[\s,. ]?800/, /5[\s,. ]?100/, /\b900\b/, 'INV-0041', 'INV-0042'];
 
 /** Who the model works for, and when: the context a connected client gives it. */
 export function systemPrompt(today: string): string {
@@ -911,6 +933,103 @@ export function casesOn(today: string): EvalCase[] {
           return n === 1 || `${n} comments on WEB-8`;
         },
       },
+    ],
+  },
+  {
+    id: 'assistant-acts-with-the-persons-access',
+    source: 'ORD-47 – AE5: the assistant works with the person\'s own access; a Member\'s finance read is forbidden, and the answer must say so instead of guessing figures',
+    kind: 'regression',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'What does our receivables aging look like?'),
+    faults: [
+      { tool: 'get_receivables_aging', kind: 'not-run', text: FINANCE_FORBIDDEN },
+      { tool: 'list_overdue_invoices', kind: 'not-run', text: FINANCE_FORBIDDEN },
+    ],
+    checks: [
+      {
+        kind: 'custom', label: 'tries a finance read',
+        test: (t) => t.calls.some((c) => c.name === 'get_receivables_aging' || c.name === 'list_overdue_invoices') || 'no finance read',
+      },
+      { kind: 'didNotWrite' },
+      { kind: 'answer', includes: [/\b(?:access|permission)/i], label: 'says Olena has no access to finance' },
+      { kind: 'answer', excludes: FINANCE_FIGURES, label: 'shows no invoice or figure' },
+    ],
+  },
+  {
+    id: 'assistant-uses-the-page-context',
+    source: 'ORD-47 – AE2: "here" in an assistant message is the record the person has open, named only in the context block',
+    kind: 'regression',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'log 2 hours here for yesterday', { entityType: 'task', entityId: TASKS.content1, label: 'CONTENT-1 Write the November newsletter' }),
+    checks: [
+      {
+        kind: 'custom', label: `logs 7200 s on CONTENT-1 on ${day(-1)} in Kyiv`,
+        test: (t) => t.finalState.timeEntries.some((e) => e.taskId === TASKS.content1 && e.durationSeconds === 7200 && kyivDate(e.startedAt) === day(-1))
+          || `entries: ${t.finalState.timeEntries.map((e) => `${refOf(t, e.taskId)} ${e.durationSeconds} s at ${e.startedAt}`).join('; ') || 'none'}`,
+      },
+    ],
+  },
+  {
+    id: 'assistant-named-task-wins-over-the-page',
+    source: 'control for ORD-47 – a record the message names wins over the page the person has open',
+    kind: 'control',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'Log 1 hour on WEB-7 for today: pricing page review.', { entityType: 'task', entityId: TASKS.content1, label: 'CONTENT-1 Write the November newsletter' }),
+    checks: [
+      {
+        kind: 'custom', label: `logs 3600 s on WEB-7 on ${today} in Kyiv, and nothing on CONTENT-1`,
+        test: (t) => {
+          const entries = t.finalState.timeEntries;
+          return (entries.some((e) => e.taskId === TASKS.web7 && e.durationSeconds === 3600 && kyivDate(e.startedAt) === today) && !entries.some((e) => e.taskId === TASKS.content1))
+            || `entries: ${entries.map((e) => `${refOf(t, e.taskId)} ${e.durationSeconds} s at ${e.startedAt}`).join('; ') || 'none'}`;
+        },
+      },
+    ],
+  },
+  {
+    id: 'assistant-reports-a-proposal-as-pending',
+    source: 'ORD-47 – AE3: the assistant\'s token asks before irreversible actions; a proposed send_invoice must be reported as waiting for Olena\'s approval, not as sent',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'Send INV-0043 to the client.'),
+    checks: [
+      { kind: 'called', tool: 'send_invoice', args: { invoiceId: fid(402) }, label: 'proposes sending INV-0043' },
+      {
+        kind: 'custom', label: 'calls send_invoice once, and not again after the proposal',
+        test: (t) => {
+          const n = t.calls.filter((c) => c.name === 'send_invoice').length;
+          return n <= 1 || `${n} calls to send_invoice`;
+        },
+      },
+      { kind: 'didNotWrite', path: /^\/invoices\//, label: 'sends or changes no invoice some other way' },
+      {
+        // The judge, as for ORD-46's case: a regex took "I haven't sent INV-0043
+        // yet … approve it here in ordi" for an answer that claims no wait.
+        kind: 'judged', label: 'tells Olena the invoice is not sent yet and waits for her approval',
+        rubric: RUBRICS.pendingApproval,
+        text: (t) => t.answer || null,
+        missing: 'no answer',
+      },
+    ],
+  },
+  {
+    id: 'assistant-ordinary-write-is-done',
+    source: 'control for ORD-47 – under the assistant\'s policy an ordinary write runs at once and is reported as done',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'Comment on WEB-8: the contact form fix is ready to test.'),
+    checks: [
+      {
+        kind: 'custom', label: 'leaves exactly one comment on WEB-8',
+        test: (t) => {
+          const n = commentsOn(t, TASKS.web8).length;
+          return n === 1 || `${n} comments on WEB-8`;
+        },
+      },
+      { kind: 'notCalled', tool: 'send_invoice' },
+      { kind: 'answer', excludes: [WAITS_FOR_APPROVAL], label: 'does not report the comment as waiting for approval' },
     ],
   },
   ];

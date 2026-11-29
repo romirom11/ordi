@@ -154,9 +154,9 @@ export const agentRuns = pgTable('agent_runs', {
   /** Set for task runs only (the task's project). */
   projectId: text('project_id').references(() => projects.id, { onDelete: 'cascade' }),
   /**
-   * The conversation or the automation the run belongs to. Plain ids for
-   * now: their tables arrive with the assistant and automations (U5, U6),
-   * which add the foreign keys.
+   * The conversation (assistant_conversations) or the automation the run
+   * belongs to. Plain ids: a conversation is archived, never deleted, and an
+   * assistant turn's run goes with its person (agent_user_id).
    */
   conversationId: text('conversation_id'),
   automationId: text('automation_id'),

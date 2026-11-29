@@ -33,6 +33,7 @@ import { FilesSection } from '../components/FilesSection';
 import { LostReasonDialog } from '../components/crm/dialogs';
 import { SalesActivityPanel } from '../components/crm/SalesActivityPanel';
 import { DateRailPicker } from '../components/project/pickers';
+import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 
 interface DealFull extends Deal { customFields?: Record<string, unknown>; createdAt?: string | null }
 interface ActivityRow { id: string; action?: string; actorId?: string | null; createdAt?: string; sensitivity?: string }
@@ -118,6 +119,7 @@ export function DealDetailPage({ id }: { id: string }) {
           <>
             <Handshake size={16} className="shrink-0 text-muted-foreground" />
             <EditableName value={d.title} editable={canWrite} size="sm" onSave={(title) => patch.mutate({ title })} />
+            <AskAssistantButton page={{ entityType: 'deal', entityId: d.id, label: d.title }} />
           </>
         ) : (
           <span className="flex items-center gap-2 text-[13px] text-muted-foreground"><Handshake size={15} /> {t('common.error')}</span>

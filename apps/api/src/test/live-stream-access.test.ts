@@ -147,6 +147,26 @@ describe('a connection follows the caller\'s access', () => {
   });
 });
 
+describe('an assistant conversation (ORD-47)', () => {
+  it('streams to its person\'s signed-in session only, never to a token of theirs', async () => {
+    const person = await customRole('Talker', ['projects.read', 'assistant.use']);
+    const created = await json(person.as.post('/auth/tokens', { name: 'script', scopes: ['projects.read', 'assistant.use'] }));
+    const session = await openStream({ cookie: person.cookie });
+    const token = await openStream({ authorization: `Bearer ${created.token}` });
+    try {
+      broadcaster.broadcast({ event: 'assistant.conversation', data: { conversationId: 'c1' }, userScope: [person.userId], sessionOnly: true });
+      // The same person's news that is not a conversation's reaches both.
+      broadcaster.broadcast({ event: 'notification.created', data: { id: 'n1' }, userScope: [person.userId] });
+      await vi.waitFor(() => expect(token.events()).toContain('notification.created'), WAIT);
+      await vi.waitFor(() => expect(session.events()).toContain('assistant.conversation'), WAIT);
+      expect(token.events()).not.toContain('assistant.conversation');
+    } finally {
+      session.close();
+      token.close();
+    }
+  });
+});
+
 describe('news without a project or a space', () => {
   it('a private project\'s creation and completion reach its members, not everyone', async () => {
     const outsider = await customRole('Outsider', ['projects.read']);

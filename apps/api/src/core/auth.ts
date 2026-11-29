@@ -12,6 +12,7 @@ import { PERSONAL_AGENT_PERMISSIONS } from '@ordi/shared';
 import { effectivePermissions, loadRolePermissions } from './rbac';
 import { buildAccessContext, buildPersonalAgentAccess } from './access';
 import { isMcpInternal, MCP_INTERNAL_HEADER } from './mcp-internal';
+import { runWithClient } from './request-client';
 
 export const SESSION_COOKIE = 'ordi_session';
 
@@ -34,6 +35,7 @@ export async function resolveActor(
   let readOnly = false;
   let apiTokenId: string | null = null;
   let tokenName: string | null = null;
+  let tokenPurpose: string | null = null;
 
   if (authHeader?.startsWith('Bearer ')) {
     const raw = authHeader.slice(7).trim();
@@ -51,6 +53,7 @@ export async function resolveActor(
       readOnly = token.readOnly;
       apiTokenId = token.id;
       tokenName = token.name.replace(/\s*\(OAuth\)$/, '');
+      tokenPurpose = token.purpose;
       // Never stamped on a token revoked since it was read (the OAuth clean-up
       // may have just taken it): a revoked row keeps its last real use.
       if (opts.touch !== false) db.update(schema.apiTokens).set({ lastUsedAt: new Date() }).where(and(eq(schema.apiTokens.id, token.id), isNull(schema.apiTokens.revokedAt))).catch(() => {});
@@ -122,6 +125,9 @@ export async function resolveActor(
     readOnly,
     tokenScopes,
     apiTokenId,
+    // An assistant turn's token works as the person and names its client,
+    // "ordi assistant": what they change through it reads "via ordi assistant" (R19).
+    ...(tokenPurpose === 'assistant' ? { clientLabel: tokenName } : {}),
     access,
   };
 }
@@ -130,7 +136,8 @@ export async function resolveActor(
 export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   const actor = await resolveActor(c);
   if (actor) c.set('actor', actor);
-  await next();
+  // The activity this request writes as the actor carries its client (core/request-client.ts).
+  await runWithClient(actor?.clientLabel && actor.agentKind !== 'personal' ? { actorId: actor.userId, label: actor.clientLabel } : null, next);
 };
 
 /** Requires an authenticated actor (used before guards on protected routers). */

@@ -8,6 +8,7 @@ import { buildRedactedDiff, canSeePage, type Permission } from '@ordi/shared';
 import { ulid } from 'ulid';
 import type { Actor } from '../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds, effectiveProjectRole } from './access';
+import { clientVia } from './request-client';
 
 /**
  * Cross-entity feeds (home dashboard): the permission required to see activity
@@ -451,6 +452,7 @@ export async function writeActivity(dbOrTx: any, input: ActivityInput): Promise<
     action: input.action,
     diff,
     sensitivity,
+    via: clientVia(input.actorId),
   });
 }
 

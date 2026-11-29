@@ -18,10 +18,12 @@ export * from './schemas/integrations';
 export * from './schemas/settings';
 export * from './schemas/agents';
 export * from './schemas/secrets';
+export * from './schemas/assistant';
 export * from './mcp-library';
 export * from './mcp-tools';
 export * from './people-text';
 export * from './agent-rules';
+export * from './assistant-prompt';
 
 // Pure business calc (single source of truth, unit-tested)
 export * from './calc/money';

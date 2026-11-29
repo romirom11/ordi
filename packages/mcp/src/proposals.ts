@@ -4,7 +4,8 @@
  * A connection whose token carries the confirm policy `irreversible` – an
  * agent run with "Ask before irreversible actions" – is built with a
  * ConfirmPolicy. Then a call to a destructive tool (mcpToolNeedsApproval:
- * its MCP_TOOLS kind) does not run: its validated arguments go to
+ * its MCP_TOOLS kind), or one that waits only sometimes and does this time
+ * (mcpCallNeedsApproval: update_task rewriting a task's text or title), does not run: its validated arguments go to
  * `propose`, which stores them as a proposal, and the agent is told that
  * the action waits for a person's approval. The person approves it in ordi,
  * and the stored call runs then, as them.

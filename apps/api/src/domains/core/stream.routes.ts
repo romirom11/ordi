@@ -114,6 +114,7 @@ export function streamRoutes() {
       };
       const unsub = broadcaster.subscribe((msg) => {
         if (msg.userScope?.length && !msg.userScope.includes(actor.userId)) return;
+        if (msg.sessionOnly && actor.tokenScopes !== null) return;
         if (!personalAgentHears(msg)) return;
         if (msg.permissionScope?.length && !holdsPermission(msg)) return;
         if (msg.projectScope?.length) {

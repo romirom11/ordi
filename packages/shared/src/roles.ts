@@ -30,6 +30,7 @@ const MANAGER: Permission[] = [
   'time.track', 'time.read_all', 'time.manage',
   'finance.read', 'finance.write', 'finance.send',
   'secrets.read', 'secrets.reveal', 'secrets.write',
+  'assistant.use',
 ];
 
 /**
@@ -45,6 +46,7 @@ const SALES: Permission[] = [
   'kb.read',
   'time.track',
   'finance.read',
+  'assistant.use',
 ];
 
 const MEMBER: Permission[] = [
@@ -54,6 +56,7 @@ const MEMBER: Permission[] = [
   'kb.read', 'kb.write',
   'time.track',
   'secrets.read', 'secrets.reveal',
+  'assistant.use',
 ];
 
 const FINANCE: Permission[] = [
@@ -62,12 +65,14 @@ const FINANCE: Permission[] = [
   'finance.delete', 'finance.settings', 'finance.export', 'finance.read_costs',
   'projects.read',
   'time.read_all',
+  'assistant.use',
 ];
 
 const HR: Permission[] = [
   'people.read', 'people.read_sensitive', 'people.read_documents', 'people.write',
   'people.manage_leave', 'people.approve_leave', 'people.recruit',
   'projects.read',
+  'assistant.use',
 ];
 
 /**
