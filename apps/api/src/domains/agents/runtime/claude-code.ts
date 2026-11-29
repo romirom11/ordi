@@ -228,6 +228,8 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       const usage = emptyUsage();
       let sessionId: string | null = input.resume ?? null;
       let rateLimited = false;
+      /** The last assistant message was the SDK's own rate-limit error. */
+      let lastAssistantLimited = false;
       let retryAt: number | null = null;
       let lastText = '';
       let outcome: RuntimeOutcome | null = null;
@@ -329,6 +331,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                 : [];
               if (text) lastText = text;
               if (message.error === 'rate_limit') rateLimited = true;
+              lastAssistantLimited = message.error === 'rate_limit';
               await input.onEvent({ type: 'assistant', text, toolUses });
               break;
             }
@@ -371,11 +374,13 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                 // report (structuredReport: false) never has one, so a turn
                 // that saw a rejection and then answered is an answer – parked,
                 // it would resume and repeat the MCP writes it already made.
+                // Only the SDK's own signs count there, never patterns in the
+                // answer ("Sent invoice INV-1429" is not a 429, ORD-54).
                 const limitedTurn = input.structuredReport === false
-                  ? rateLimited && (!text || looksRateLimited(text))
+                  ? (rateLimited && !text) || USAGE_LIMIT_ERROR_PREFIXES.some((p) => text.startsWith(p)) || lastAssistantLimited
                   : rateLimited && !report;
                 if (message.is_error || limitedTurn) {
-                  const limited = rateLimited || looksRateLimited(text);
+                  const limited = limitedTurn || rateLimited || looksRateLimited(text);
                   outcome = { status: limited ? 'rate_limited' : 'failed', failure: limited ? 'rate_limit' : null, sessionId, report, message: text, error: text, usage, retryAt };
                 } else if (report?.status === 'needs_input' || report?.status === 'blocked') {
                   outcome = { status: 'needs_input', sessionId, report, message: text, error: null, usage, retryAt: null };

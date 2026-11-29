@@ -140,6 +140,15 @@ describe('claude adapter', () => {
     const answered = resultOk({ result: 'Logged 2h on SUB-1.' });
     const free = await createClaudeCodeAdapter(scripted([rejected, answered])).run(input({ builtInTools: false, structuredReport: false }));
     expect(free).toMatchObject({ status: 'succeeded', message: 'Logged 2h on SUB-1.', report: null });
+    // An answer that happens to hold a 429 or a dollar amount is an answer (ORD-54).
+    for (const answer of ['Sent invoice INV-1429.', 'Recorded the payment of $4,290.']) {
+      const sent = await createClaudeCodeAdapter(scripted([rejected, resultOk({ result: answer })])).run(input({ builtInTools: false, structuredReport: false }));
+      expect(sent).toMatchObject({ status: 'succeeded', message: answer });
+    }
+    // The SDK's own rate-limit error on the last assistant message is the limit.
+    const sdkError = msg({ type: 'assistant', parent_tool_use_id: null, error: 'rate_limit', message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: Rate limit reached' }] } } as never);
+    const erred = await createClaudeCodeAdapter(scripted([sdkError, resultOk({ result: 'API Error: Rate limit reached' })])).run(input({ builtInTools: false, structuredReport: false }));
+    expect(erred.status).toBe('rate_limited');
     // With no text, or with the limit's own words, it is still the limit.
     const silent = await createClaudeCodeAdapter(scripted([rejected, resultOk({ result: '' })])).run(input({ builtInTools: false, structuredReport: false }));
     expect(silent.status).toBe('rate_limited');
