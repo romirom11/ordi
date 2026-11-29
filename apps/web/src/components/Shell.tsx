@@ -11,6 +11,7 @@ import { Link, usePathname, useNavigate } from '../lib/router';
 import { useMe, useCan } from '../lib/auth';
 import { appOrigin, api, setSessionToken } from '../lib/api';
 import { useRealtime } from '../lib/sse';
+import { useAssistantStatus } from '../lib/queries';
 import { useT, extendDict } from '../lib/i18n';
 import { useTheme, type StylePref, type ThemePref } from '../lib/theme';
 import { initDesktop, isTauri, isMacDesktop } from '../lib/desktop';
@@ -192,6 +193,8 @@ function ShellInner({ children }: { children: ReactNode }) {
   const [keysOpen, setKeysOpen] = useState(false);
   const assistant = useAssistant();
   const canAsk = can('assistant.use');
+  // The palette offers "Ask the assistant" only while it is on for the workspace.
+  const assistantOn = useAssistantStatus(canAsk).data?.enabled === true;
   /* ── Sidebar visibility ──
    * Desktop: shown unless the user hid it (⌘\ or the strip's toggle); the
    * choice persists. Compact: a modal drawer, closed by default, that closes
@@ -807,7 +810,7 @@ function ShellInner({ children }: { children: ReactNode }) {
         </div>
       </main>
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onAsk={canAsk && assistant ? assistant.open : undefined} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onAsk={canAsk && assistantOn && assistant ? assistant.open : undefined} />
       <AssistantPanel />
       <QuickCreateTask open={quickOpen} onClose={() => setQuickOpen(false)} />
       <ShortcutsDialog open={keysOpen} onClose={() => setKeysOpen(false)} />

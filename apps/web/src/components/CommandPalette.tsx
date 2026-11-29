@@ -76,7 +76,7 @@ const KIND_ICON: Record<string, ReactNode> = {
 
 export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
   open: boolean; onClose: () => void; onNavigate: (to: string) => void;
-  /** "Ask the assistant" with what was typed (R26); absent without `assistant.use`. */
+  /** "Ask the assistant" with what was typed (R26); absent unless the assistant is on and the person has `assistant.use`. */
   onAsk?: (text: string) => void;
 }) {
   const t = useT();
@@ -99,9 +99,12 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
     ? NAV_COMMANDS.filter((c) => (!c.module || enabled(c.module))
       && t(c.labelKey).toLowerCase().includes(q.trim().toLowerCase()))
     : [];
-  // The first row, whatever was typed: hand it to the assistant.
+  // The last row, whatever was typed: hand it to the assistant. Last, so
+  // Enter still opens the best match, and the row is the default only when
+  // nothing else matched.
   const askRows = onAsk && q.trim().length > 0 ? 1 : 0;
-  const totalCount = askRows + navMatches.length + results.length;
+  const askIdx = navMatches.length + results.length;
+  const totalCount = navMatches.length + results.length + askRows;
   const selected = Math.min(active, Math.max(0, totalCount - 1));
 
   useEffect(() => {
@@ -110,17 +113,16 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
   useEffect(() => { setActive(0); }, [q]);
 
   const pick = (idx: number) => {
-    if (idx < askRows) {
+    if (askRows && idx === askIdx) {
       onClose();
       onAsk?.(q.trim());
       return;
     }
-    const at = idx - askRows;
-    if (at < navMatches.length) {
-      const cmd = navMatches[at]!;
+    if (idx < navMatches.length) {
+      const cmd = navMatches[idx]!;
       onNavigate(cmd.to);
     } else {
-      const r = results[at - navMatches.length];
+      const r = results[idx - navMatches.length];
       if (!r) return;
       onNavigate(r.url);
     }
@@ -184,29 +186,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
           {q.length > 1 && totalCount - askRows === 0 && !isFetching && (
             <div className="py-8 text-center text-[13px] text-muted-foreground">{t('search.noResults')}</div>
           )}
-          {askRows > 0 && (
-            <button
-              id={`${listId}-0`}
-              role="option"
-              aria-selected={selected === 0}
-              tabIndex={-1}
-              type="button"
-              data-idx={0}
-              onClick={() => pick(0)}
-              onMouseMove={() => setActive(0)}
-              className={cn(
-                'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors duration-150',
-                selected === 0 ? 'bg-muted text-foreground' : 'text-foreground/90',
-              )}
-            >
-              <span className="shrink-0"><Sparkles size={15} className="text-primary" /></span>
-              <span className="min-w-0 flex-1 truncate">{q.trim()}</span>
-              <span className="shrink-0 text-[11px] text-faint">{t('search.ask')}</span>
-              {selected === 0 && <Kbd>↵</Kbd>}
-            </button>
-          )}
-          {navMatches.map((c, n) => {
-            const i = askRows + n;
+          {navMatches.map((c, i) => {
             return (
               <button
                 key={c.to}
@@ -231,7 +211,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
             );
           })}
           {results.map((r, i) => {
-            const idx = askRows + navMatches.length + i;
+            const idx = navMatches.length + i;
             return (
               <button
                 key={r.kind + r.id}
@@ -255,6 +235,27 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
               </button>
             );
           })}
+          {askRows > 0 && (
+            <button
+              id={`${listId}-${askIdx}`}
+              role="option"
+              aria-selected={selected === askIdx}
+              tabIndex={-1}
+              type="button"
+              data-idx={askIdx}
+              onClick={() => pick(askIdx)}
+              onMouseMove={() => setActive(askIdx)}
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors duration-150',
+                selected === askIdx ? 'bg-muted text-foreground' : 'text-foreground/90',
+              )}
+            >
+              <span className="shrink-0"><Sparkles size={15} className="text-primary" /></span>
+              <span className="min-w-0 flex-1 truncate">{q.trim()}</span>
+              <span className="shrink-0 text-[11px] text-faint">{t('search.ask')}</span>
+              {selected === askIdx && <Kbd>↵</Kbd>}
+            </button>
+          )}
         </div>
 
         {/* Footer hints */}

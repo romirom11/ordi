@@ -33,3 +33,28 @@ test('the shortcut opens the assistant, and a message gets its answer', async ({
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
 });
+
+test('in the command palette, Enter still opens the best match; asking the assistant is the last row', async ({ page }) => {
+  await login(page);
+  await api(page, 'patch', '/assistant/settings', { enabled: true });
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: 'Projects', exact: true })).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+k');
+  const box = page.getByRole('combobox', { name: 'Search' });
+  await box.fill('Projects');
+  const options = page.getByRole('option');
+  await expect(options.last()).toContainText('Ask the assistant');
+  await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+  await expect(options.first()).toContainText('Projects');
+  await box.press('Enter');
+  await expect(page).toHaveURL(/\/projects$/);
+  await expect(page.getByRole('complementary', { name: 'Assistant' })).toHaveCount(0);
+
+  // With nothing else matching, the Ask row is the one Enter takes.
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.getByRole('combobox', { name: 'Search' }).fill('zz');
+  await expect(page.getByRole('option')).toHaveCount(1);
+  await page.getByRole('combobox', { name: 'Search' }).press('Enter');
+  await expect(page.getByRole('complementary', { name: 'Assistant' })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Assistant' }).getByRole('textbox', { name: 'Assistant' })).toHaveValue('zz');
+});

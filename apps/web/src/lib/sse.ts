@@ -246,7 +246,7 @@ export function useRealtime(): { reconnecting: boolean } {
         'employee.onboarded', 'employee.exited', 'leave.requested', 'leave.decided',
         'applicant.hired', 'role.updated',
         'agent.run_queued', 'agent.run_started', 'agent.run_finished', 'agent.needs_input',
-        'agent.run_event', 'agent.proposal',
+        'agent.run_event', 'agent.proposal', 'assistant.conversation',
     ]);
 
     const onEvent = (type: string, raw: string) => {
