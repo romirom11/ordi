@@ -115,18 +115,25 @@ describe('people text blocks', () => {
     expect(capPeopleText('short', 10)).toBe('short');
   });
 
-  // Linear, not fast: the time for 4n characters is compared with the time for
-  // n (about 4x when linear, 16x when quadratic), so a slow CI runner cannot
-  // fail it. The absolute backstop only catches a catastrophic blow-up.
-  const time = (input: string) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const t = performance.now();
-      neutralisePeopleText(input);
-      peopleTextAttribute(input);
-      best = Math.min(best, performance.now() - t);
+  // Linear, not fast: the time for 8n characters is compared with the time for
+  // n (about 8x when linear, 64x when quadratic), so a slow or busy CI runner
+  // cannot fail it. The two sizes are timed in turn and the best of five runs
+  // of each is kept, so a busy moment hits both alike. The absolute backstop
+  // only catches a catastrophic blow-up.
+  const once = (input: string) => {
+    const t = performance.now();
+    neutralisePeopleText(input);
+    peopleTextAttribute(input);
+    return performance.now() - t;
+  };
+  const ratio = (small: string, large: string) => {
+    let bestSmall = Infinity;
+    let bestLarge = Infinity;
+    for (let i = 0; i < 5; i++) {
+      bestSmall = Math.min(bestSmall, once(small));
+      bestLarge = Math.min(bestLarge, once(large));
     }
-    return best;
+    return { ratio: bestLarge / Math.max(bestSmall, 0.5), large: bestLarge };
   };
   it.each<[string, (n: number) => string]>([
     ['< and blanks', (n) => '<' + ' '.repeat(n)],
@@ -137,10 +144,9 @@ describe('people text blocks', () => {
     ['entities with zeros', (n) => ('&#' + '0'.repeat(50)).repeat(n / 50)],
     ['lookalikes and marks', (n) => (ch(0x2039) + ch(0x301)).repeat(n / 2)],
   ])('stay linear in the length of %s', (_name, make) => {
-    const n = 250_000;
-    const small = time(make(n));
-    const large = time(make(4 * n));
-    expect(large / Math.max(small, 1)).toBeLessThan(8);
+    const n = 125_000;
+    const { ratio: r, large } = ratio(make(n), make(8 * n));
+    expect(r).toBeLessThan(24);
     expect(large).toBeLessThan(10_000);
   });
 
