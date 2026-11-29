@@ -6,6 +6,7 @@
 import { getDb, schema } from '@ordi/db';
 import type { EventType, AggregateType } from '@ordi/shared';
 import { ulid } from 'ulid';
+import { originRunId } from './request-client';
 
 export interface PublishInput {
   type: EventType;
@@ -16,7 +17,11 @@ export interface PublishInput {
   actorType?: 'user' | 'agent' | 'system' | 'integration';
 }
 
-/** Insert an event into the outbox. Pass a tx to keep it atomic with the change. */
+/**
+ * Insert an event into the outbox. Pass a tx to keep it atomic with the
+ * change. An event written by a request with an agent run's token records
+ * that run as its origin (R41, KTD4): it starts no automation.
+ */
 export async function publishEvent(dbOrTx: any, input: PublishInput): Promise<string> {
   const id = ulid();
   await dbOrTx.insert(schema.events).values({
@@ -27,6 +32,7 @@ export async function publishEvent(dbOrTx: any, input: PublishInput): Promise<st
     payload: input.payload ?? {},
     actorId: input.actorId ?? null,
     actorType: input.actorType ?? 'system',
+    originRunId: originRunId(),
   });
   return id;
 }

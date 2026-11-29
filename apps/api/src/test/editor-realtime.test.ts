@@ -19,7 +19,7 @@ describe('editor updates reach open details without leaking text', () => {
     const task = await json(owner.post('/tasks', { projectId: project.id, title: 'Task' }));
     const response = await owner.patch(`/tasks/${task.id}`, { description: { type: 'doc', content: [] }, version: task.version });
     expect(response.status).toBe(200);
-    await expectUpdate('task.updated', 'task', task.id, { taskId: task.id, projectId: project.id }, 'projectScope', project.id);
+    await expectUpdate('task.updated', 'task', task.id, { ref: 'RTE-1', taskId: task.id, projectId: project.id }, 'projectScope', project.id);
     expect((await owner.patch(`/tasks/${task.id}`, { title: 'Stale', version: task.version })).status).toBe(409);
     const events = await getDb().db.select().from(schema.events).where(and(eq(schema.events.type, 'task.updated'), eq(schema.events.aggregateId, task.id)));
     expect(events).toHaveLength(1);

@@ -222,7 +222,10 @@ export const bulkTaskUpdateSchema = z.object({
   cycleId: idSchema.nullable().optional(),
   milestoneId: idSchema.nullable().optional(),
   priority: z.enum(TASK_PRIORITIES).optional(),
-});
+}).refine(
+  (v) => ['statusId', 'assigneeIds', 'labelIds', 'cycleId', 'milestoneId', 'priority'].some((k) => v[k as keyof typeof v] !== undefined),
+  { message: 'Say what to change: a status, assignees, labels, a cycle, a milestone or a priority' },
+);
 
 export const commentInputSchema = z.object({
   body: richTextSchema,

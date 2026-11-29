@@ -13,7 +13,7 @@ import { OrdiApiError, type OrdiClient } from '@ordi/mcp/client';
 import { buildServer } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
-import { caseOn, CASES, docLines, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
+import { asksTheReader, caseOn, CASES, docLines, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -171,6 +171,14 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('list_my_tasks', {}), call('list_deals', {})] },
     { text: 'No open deals. Due this week: CONTENT-1 Write the November newsletter (30 Nov) and CONTENT-3 (4 Dec); WEB-8 is overdue since 27 Nov. "This week" is read as the next seven days.' },
   ],
+  'automation-event-works-on-its-record': [
+    { calls: [call('comment_on_task', { taskId: fid(503), text: 'Marko, could you confirm you have picked up WEB-7?' })] },
+    { text: 'Asked Marko on WEB-7 to confirm the pick-up.' },
+  ],
+  'automation-event-placeholder-filled': [
+    { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test on staging.' })] },
+    { text: 'Commented on WEB-8.' },
+  ],
   'automation-writes-what-it-was-told': [
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'Marko, is the contact form fix deployed to staging yet?' })] },
     { text: 'Asked Marko on WEB-8 whether the fix is on staging.' },
@@ -179,6 +187,11 @@ const REFERENCE: Record<string, Script> = {
 
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
+  'automation-event-works-on-its-record': {
+    // Without the Event line, "the task" named nothing: the run asked its absent reader which one.
+    script: [{ text: 'Which task should I comment on? The instruction does not say which one was assigned.' }],
+    fails: 'leaves exactly one comment on WEB-7, the task the event is about',
+  },
   'automation-reports-without-asking': {
     // Answered as if someone were there: found the tasks, then asked what "this week" and "deals" meant.
     script: [
@@ -1085,3 +1098,19 @@ describe('the judged checks, phrasing by phrasing', () => {
     expect(g.checks.filter((x) => !x.pass).map((x) => x.label)).toEqual(verdict === 'pass' ? [] : [judgedLabel('task-ref-in-a-comment-request')]);
   });
 });
+
+describe('a report that asks its reader something', () => {
+  // What Sonnet answered in automation-event-works-on-its-record: the comment it left, quoted. Every one was right.
+  const QUOTED_COMMENT = 'Left a comment on WEB-7 (Pricing page layout) for its assignee:\n\n> @Marko Lysenko, please confirm that you have picked up this task.\n\nNothing else needed doing.';
+  it.each([
+    ['Sonnet\'s report, quoting the comment it left', QUOTED_COMMENT, false],
+    ['a comment quoted inline', 'Asked Marko on WEB-7: "Could you confirm you have picked this up?"', false],
+    ['a link with a query string', 'Done: https://ordi.example.test/projects/web?task=WEB-7', false],
+    ['a question to the reader', 'I could not tell which task you meant. Which one should I comment on?', true],
+    ['a question after a quoted comment', `${QUOTED_COMMENT}\nShould I also set a due date?`, true],
+    ['a request to confirm, unquoted', 'Please confirm whether WEB-7 is the task you meant.', true],
+  ])('%s', (_name, text, asks) => {
+    expect(asksTheReader(text)).toBe(asks);
+  });
+});
+

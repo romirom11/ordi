@@ -97,6 +97,14 @@ export const invoices = pgTable('invoices', {
   sentAt: timestamp('sent_at', { withTimezone: true }),
   viewedAt: timestamp('viewed_at', { withTimezone: true }),
   remindersPaused: boolean('reminders_paused').notNull().default(false),
+  /**
+   * When invoice.overdue was published for the overdue spell the invoice is
+   * in, or null (plan 2026-11-28-001, U7). Set by the daily overdue sweep,
+   * which publishes once per spell; cleared when the invoice stops being
+   * overdue, its due date changes or a payment is recorded on it – the next
+   * spell is news again.
+   */
+  overdueAnnouncedAt: timestamp('overdue_announced_at', { withTimezone: true }),
   source: text('source').notNull().default('manual'), // manual | time | quote | recurring
   customFields: customFields(),
   createdBy: createdBy(),

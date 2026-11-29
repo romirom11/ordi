@@ -161,6 +161,8 @@ export interface QueueSubjectRunInput {
   sessionId?: string | null;
   /** When it was queued, by the caller's clock: the automation ticker counts its hourly runs by it. Default now. */
   createdAt?: Date;
+  /** The event an automation's run was started by (trigger = 'event'). */
+  eventId?: string | null;
 }
 
 /**
@@ -196,7 +198,7 @@ export async function insertSubjectRun(db: DbOrTx, input: QueueSubjectRunInput):
     await db.transaction((sp) => sp.insert(agentRuns).values({
       id, agentUserId: input.agentUserId, subject: input.subject,
       conversationId: input.subject === 'conversation' ? input.subjectId : null,
-      automationId: input.subject === 'automation' ? input.subjectId : null,
+      automationId: input.subject === 'automation' ? input.subjectId : null, eventId: input.eventId ?? null,
       trigger: input.trigger, status: 'queued', runtime, prompt: input.prompt,
       requestedBy: input.requestedBy, parentRunId: input.parentRunId ?? null, sessionId: input.sessionId ?? null,
       ...(input.createdAt ? { createdAt: input.createdAt } : {}),
@@ -365,11 +367,11 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
   await db.insert(apiTokens).values(assistant
     ? {
       id: tokenId, userId: agent.id, name: ASSISTANT_CLIENT_LABEL, hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
-      purpose: 'assistant', confirmPolicy: 'irreversible', expiresAt: new Date(Date.now() + tokenMs),
+      purpose: 'assistant', confirmPolicy: 'irreversible', expiresAt: new Date(Date.now() + tokenMs), runId,
     }
     : {
       id: tokenId, userId: agent.id, name: runTokenName(runId), hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
-      purpose: 'run', confirmPolicy: profile?.confirmIrreversible === false ? 'none' : 'irreversible',
+      purpose: 'run', confirmPolicy: profile?.confirmIrreversible === false ? 'none' : 'irreversible', runId,
     });
   await db.update(agentRuns).set({ status: 'running', startedAt: new Date(), tokenId }).where(eq(agentRuns.id, runId));
   await recordRunEvent(runId, 'status', { status: 'running' });

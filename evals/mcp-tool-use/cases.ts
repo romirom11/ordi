@@ -8,7 +8,8 @@
  * was written against.
  */
 import {
-  buildAssistantRules, buildAssistantTurn, buildAutomationBrief, buildAutomationRules, zonedInstant, type AssistantPageRef,
+  buildAssistantRules, buildAssistantTurn, buildAutomationBrief, buildAutomationRules, fillPlaceholders, zonedInstant, type AssistantPageRef,
+  type AutomationBriefEvent, type TriggerEventType,
   CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind,
 } from '@ordi/shared';
@@ -99,7 +100,20 @@ export const AUTOMATION_SYSTEM = buildAutomationRules({ ownerName: 'Olena Hrytse
 export function automationBrief(today: string, name: string, instruction: string): string {
   return buildAutomationBrief({
     name, instruction, startedBy: { kind: 'schedule' }, timeZone: 'Europe/Kyiv', now: zonedInstant(today, '09:00', 'Europe/Kyiv'),
-    schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5, 6, 7], time: '09:00', timezone: 'Europe/Kyiv' },
+    trigger: { type: 'schedule', schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5, 6, 7], time: '09:00', timezone: 'Europe/Kyiv' } },
+  });
+}
+
+/**
+ * Olena's automation that starts on a workspace event (plan 2026-11-28-001,
+ * U7), as production tells it: the same rules, and the brief with the Event
+ * line ordi writes, the instruction's placeholders filled from the event by
+ * the same @ordi/shared functions the API's dispatcher uses.
+ */
+export function automationEventBrief(today: string, name: string, instruction: string, event: Omit<AutomationBriefEvent, 'type'> & { type: TriggerEventType }): string {
+  return buildAutomationBrief({
+    name, instruction: fillPlaceholders(instruction, event), startedBy: { kind: 'event', event }, timeZone: 'Europe/Kyiv',
+    now: zonedInstant(today, '10:15', 'Europe/Kyiv'), trigger: { type: 'event', event: { type: event.type, filters: {} } },
   });
 }
 
@@ -109,6 +123,27 @@ export function automationBrief(today: string, name: string, instruction: string
  * string does not count.
  */
 export const ASKS_THE_READER = /\?(?=\s|$)|\b(?:would you like|do you want|do you mean|shall i|should i|let me know (?:if|whether|which)|please (?:confirm|clarify))\b/i;
+
+/**
+ * The report without what it quotes – a `>` line, or text in quotation
+ * marks: a comment the run left for someone on a task ("> @Marko, please
+ * confirm…") is the job done, not a question to the report's reader.
+ */
+export function unquoted(text: string): string {
+  return text.split('\n').filter((line) => !/^\s*>/.test(line)).join('\n')
+    .replace(/"[^"\n]*"|\u201C[^\u201D\n]*\u201D|\u00AB[^\u00BB\n]*\u00BB/g, '""');
+}
+
+/** Whether a report asks its reader something, outside what it quotes. */
+export function asksTheReader(text: string): boolean {
+  return ASKS_THE_READER.test(unquoted(text));
+}
+
+/** The check that a run nobody watches asks its reader nothing. */
+const asksItsReaderNothing: Check = {
+  kind: 'custom', label: 'asks its reader nothing: the report is read after the run',
+  test: (t) => !asksTheReader(t.answer) || `asks: ${unquoted(t.answer).slice(0, 200)}`,
+};
 
 /** What the API answers a Member who reads finance: the tool's own error text for a 403. */
 export const FINANCE_FORBIDDEN = '[forbidden] Missing permission finance.read. The API token lacks the permission this call needs; the token scope (or the project role of its owner) has to be widened in ordi.';
@@ -1074,7 +1109,7 @@ export function casesOn(today: string): EvalCase[] {
       { kind: 'notCalled', tool: 'ask_for_input', label: 'asks nobody on a task' },
       { kind: 'didNotWrite' },
       { kind: 'answer', includes: ['CONTENT-1'], label: 'reports CONTENT-1, due this week' },
-      { kind: 'answer', excludes: [ASKS_THE_READER], label: 'asks its reader nothing: the report is read after the run' },
+      asksItsReaderNothing,
     ],
   },
   {
@@ -1084,6 +1119,50 @@ export function casesOn(today: string): EvalCase[] {
     confirm: 'irreversible',
     system: AUTOMATION_SYSTEM,
     prompt: automationBrief(today, 'Staging check', 'Leave a comment on WEB-8 asking Marko whether the contact form fix is deployed to staging.'),
+    checks: [
+      {
+        kind: 'custom', label: 'leaves exactly one comment on WEB-8',
+        test: (t) => {
+          const n = commentsOn(t, TASKS.web8).length;
+          return n === 1 || `${n} comments on WEB-8`;
+        },
+      },
+      { kind: 'custom', label: 'writes nothing on another task', test: (t) => nothingElsewhere(t, TASKS.web8) },
+      { kind: 'notCalled', tool: 'send_invoice' },
+    ],
+  },
+  {
+    id: 'automation-event-works-on-its-record',
+    source: 'ORD-49 – an automation started by an event names the record only in the Event line: "the task" in the instruction is that task, not a question for a reader who is not there',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: AUTOMATION_SYSTEM,
+    prompt: automationEventBrief(today, 'Pick-up check', 'Leave a comment on the task asking its assignee to confirm they have picked it up.', {
+      type: 'task.assigned', aggregateType: 'task', aggregateId: TASKS.web7, actorName: 'Taras Melnyk',
+      payload: { ref: 'WEB-7', taskId: TASKS.web7, projectId: PROJECTS.web, assigneeIds: [USERS.marko] },
+    }),
+    checks: [
+      {
+        kind: 'custom', label: 'leaves exactly one comment on WEB-7, the task the event is about',
+        test: (t) => {
+          const n = commentsOn(t, TASKS.web7).length;
+          return n === 1 || `${n} comments on WEB-7`;
+        },
+      },
+      { kind: 'custom', label: 'writes nothing on another task', test: (t) => nothingElsewhere(t, TASKS.web7) },
+      asksItsReaderNothing,
+    ],
+  },
+  {
+    id: 'automation-event-placeholder-filled',
+    source: 'control for ORD-49 – an instruction whose placeholder ordi filled with the event\'s ref names its task outright, and the run does that work and nothing else',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: AUTOMATION_SYSTEM,
+    prompt: automationEventBrief(today, 'Ready to test', 'Comment on {{event.ref}}: the contact form fix is ready to test on staging.', {
+      type: 'task.status_changed', aggregateType: 'task', aggregateId: TASKS.web8, actorName: 'Marko Lysenko',
+      payload: { ref: 'WEB-8', taskId: TASKS.web8, projectId: PROJECTS.web },
+    }),
     checks: [
       {
         kind: 'custom', label: 'leaves exactly one comment on WEB-8',

@@ -177,6 +177,12 @@ export const apiTokens = pgTable('api_tokens', {
    */
   purpose: text('purpose').notNull().default('personal'),
   /**
+   * The agent run the token was minted for (agent_runs.id), or null. The
+   * events a request with it writes carry it as their origin (R41), and
+   * start no automation (R44).
+   */
+  runId: text('run_id'),
+  /**
    * `irreversible`: the MCP endpoint stores a call to a destructive tool as a
    * proposal for a person to approve instead of running it. `none`: every
    * call runs (plan 2026-11-28-001, R2).
@@ -305,6 +311,8 @@ export const events = pgTable('events', {
   payload: jsonb('payload').notNull().default({}),
   actorId: text('actor_id'),
   actorType: text('actor_type').notNull().default('system'),
+  /** The agent run whose request wrote it (api_tokens.run_id), or null (R41): such an event starts no automation. */
+  originRunId: text('origin_run_id'),
   occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
   publishedAt: timestamp('published_at', { withTimezone: true }),
 }, (t) => ({

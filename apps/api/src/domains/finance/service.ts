@@ -378,7 +378,9 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
     }
   }
 
-  await db.update(schema.invoices).set(patch).where(and(eq(schema.invoices.id, id), eq(schema.invoices.version, before.version)));
+  // A new due date ends the overdue spell announced for the old one (scheduled.ts runOverdueInvoices).
+  const overdueReset = 'dueDate' in patch && patch.dueDate !== before.dueDate ? { overdueAnnouncedAt: null } : {};
+  await db.update(schema.invoices).set({ ...patch, ...overdueReset }).where(and(eq(schema.invoices.id, id), eq(schema.invoices.version, before.version)));
   await writeActivity(db, { entityType: 'invoice', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
   return getInvoice(id);
 }
@@ -696,6 +698,8 @@ export async function recordPayment(actor: Actor, invoiceId: string, input: any)
     method: input.method, reference: input.reference ?? '', notes: input.notes ?? '', createdBy: actor.userId,
   });
   const rec = await reconcileInvoice(invoiceId);
+  // A payment ends the overdue spell: one still owed past its due date is overdue anew.
+  await db.update(schema.invoices).set({ overdueAnnouncedAt: null }).where(eq(schema.invoices.id, invoiceId));
   // Ledger mirror: cash in → debit Bank / credit Accounts receivable.
   await ledger.postPayment(actor, { id, amount: input.amount, currency: input.currency, date: input.date }, inv);
   await writeActivity(db, { entityType: 'invoice', entityId: invoiceId, action: 'payment_recorded', after: { paymentId: id, amount: input.amount, status: rec.status }, actorId: actor.userId, actorType: actor.actorType });

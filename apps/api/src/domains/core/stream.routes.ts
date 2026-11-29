@@ -1,19 +1,10 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { canSeePage } from '@ordi/shared';
 import type { AppEnv, Actor } from '../../context';
 import { requireAuth, currentActor, resolveActor } from '../../core/auth';
 import { broadcaster, type SSEMessage } from '../../core/events';
 import { accessibleProjectIds, spaceAccessSets } from '../../core/access';
-import { isWritePermission } from '../../core/rbac';
-
-/**
- * What a person's own agent hears: the work it does – tasks, their comments
- * and cycles, knowledge-base pages, runs – and only news that names the
- * project or space it is about. Anything else (an invoice paid, a project
- * created, a time entry logged) is not its business, whatever its owner sees.
- */
-const PERSONAL_AGENT_NEWS = /^(?:task|comment|cycle|page)\.|^agent\.run_/;
+import { audienceGate, pageVisible } from '../../core/event-audience';
 
 /** How often the stream pings – and re-checks the caller's access. Tests shorten it. */
 export const streamTiming = { pingMs: 15_000 };
@@ -80,10 +71,6 @@ export function streamRoutes() {
       return false;
     };
 
-    /** A page inside a visible space: drafts for its editors, a private page for its author too. */
-    const canSeePageOf = (msg: SSEMessage): boolean =>
-      !msg.page || canSeePage(msg.page, actor.userId, !!msg.spaceScope?.some((s) => editorSpaceIds.has(s)));
-
     /** The caller again, as a new request would see it, with its project and space sets. */
     const refreshed = async (userId: string) => {
       // Not a use of the token: an idle stream must not keep "last used" at now.
@@ -92,43 +79,24 @@ export function streamRoutes() {
       return { actor: fresh, ...(await accessOf(fresh)) };
     };
 
-    /** Everyone else hears what they did before; a personal agent, PERSONAL_AGENT_NEWS. */
-    const personalAgentHears = (msg: SSEMessage): boolean => {
-      if (actor.agentKind !== 'personal') return true;
-      if (msg.userScope?.includes(actor.userId)) return true;
-      return PERSONAL_AGENT_NEWS.test(msg.event) && !!(msg.projectScope?.length || msg.spaceScope?.length);
-    };
-
-    /**
-     * Workspace news outside projects goes to those who may read it – by the
-     * caller's permissions now, which the refresh below keeps current – and to
-     * the people it is about.
-     */
-    const holdsPermission = (msg: SSEMessage): boolean =>
-      msg.permissionScope!.some((p) => actor.access.permissions.has(p) && !(actor.readOnly && isWritePermission(p)))
-      || !!msg.involvedUsers?.includes(actor.userId);
-
     return streamSSE(c, async (stream) => {
       const send = (msg: SSEMessage) => {
         stream.writeSSE({ event: msg.event, data: JSON.stringify(msg.data) }).catch(() => {});
       };
+      // Who hears what is one rule with the automations consumer's
+      // (core/event-audience.ts); only the project and space sets are this
+      // connection's own snapshot, re-read on a miss.
       const unsub = broadcaster.subscribe((msg) => {
-        if (msg.userScope?.length && !msg.userScope.includes(actor.userId)) return;
-        if (msg.sessionOnly && actor.tokenScopes !== null) return;
-        if (!personalAgentHears(msg)) return;
-        if (msg.permissionScope?.length && !holdsPermission(msg)) return;
-        if (msg.projectScope?.length) {
-          void canSee(msg.projectScope).then((ok) => { if (ok) send(msg); }).catch(() => {});
+        const gate = audienceGate(msg, actor);
+        if (gate === true) send(msg);
+        if (typeof gate === 'boolean') return;
+        if ('projectScope' in gate) {
+          void canSee(gate.projectScope).then((ok) => { if (ok) send(msg); }).catch(() => {});
           return;
         }
-        if (msg.spaceScope?.length) {
-          void canSeeSpace(msg.spaceScope).then((ok) => { if (ok && canSeePageOf(msg)) send(msg); }).catch(() => {});
-          return;
-        }
-        // Nothing scoped it: deliver only what was meant for everyone. A page
-        // event with no space is never "everyone".
-        if (msg.page) return;
-        if (msg.userScope?.length || msg.permissionScope?.length || msg.workspaceWide) send(msg);
+        void canSeeSpace(gate.spaceScope).then((ok) => {
+          if (ok && pageVisible(gate.page, actor.userId, gate.spaceScope.some((s) => editorSpaceIds.has(s)))) send(msg);
+        }).catch(() => {});
       });
       let closed = false;
       // A wait the abort can cut short, so a closed connection holds no timer.

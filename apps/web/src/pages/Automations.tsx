@@ -1,6 +1,7 @@
 /**
- * Automations (plan 2026-11-28-001, U6, R29-R30, R36-R40): saved
- * instructions ordi runs on a schedule – as you, through the assistant (a
+ * Automations (plan 2026-11-28-001, U6-U7, R29-R40): saved
+ * instructions ordi runs on a schedule or when something happens in the
+ * workspace (an event type, filters and placeholders from EVENT_TRIGGERS) – as you, through the assistant (a
  * personal automation), or as a team agent (needs agents.manage). The list,
  * the create/edit form, Run now, and each automation's recent runs with
  * their logs. An Inbox report opens here: ?automation=<id>&run=<runId>.
@@ -9,7 +10,9 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronRight, Pencil, Play, Plus, Repeat, Trash2, User } from 'lucide-react';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, AUTOMATION_DEFAULTS, AUTOMATION_MIN_INTERVAL_MINUTES, timeZoneCity, type AutomationSchedule,
+  AGENT_RUN_ACTIVE_STATUSES, AUTOMATION_DEFAULTS, AUTOMATION_MIN_INTERVAL_MINUTES, TRIGGER_EVENT_TYPES, eventPlaceholders, filterableFields,
+  timeZoneCity, unknownPlaceholderMessage, unknownPlaceholders,
+  type AutomationEvent, type AutomationSchedule, type EventFilterKind, type TriggerEventType,
 } from '@ordi/shared';
 import { api, ApiError } from '../lib/api';
 import { useCan } from '../lib/auth';
@@ -22,10 +25,11 @@ import { Button, EmptyState, Input, PageHeader, Select, Skeleton, Spinner, Switc
 import { ConfirmDialog, SidePanel, toast } from '../components/overlays';
 import { Disclosure, Field } from '../components/settings/primitives';
 import { EventLine } from '../components/task/AgentRunsBlock';
+import { useCompanies, useDealStages, useProjectsLookup } from '../components/crm/shared';
 
 extendDict({
   en: {
-    'auto.subtitle': 'Instructions ordi carries out on a schedule',
+    'auto.subtitle': 'Instructions ordi carries out on a schedule, or when something happens',
     'auto.new': 'New automation',
     'auto.emptyTitle': 'No automations yet',
     'auto.emptyHint': 'Save an instruction – "every Monday at 09:00, summarize my open deals and what is due this week" – and ordi runs it on schedule. The report lands in your Inbox.',
@@ -35,6 +39,7 @@ extendDict({
     'auto.off': 'Off',
     'auto.next': 'Next {when}',
     'auto.nothingScheduled': 'Nothing scheduled',
+    'auto.listening': 'Waits for its event',
     'auto.running': 'Running',
     'auto.stopped.owner_inactive': 'Stopped: its owner is no longer active',
     'auto.stopped.agent_disabled': 'Stopped: its agent is disabled – enable it under Settings → Agents',
@@ -57,6 +62,7 @@ extendDict({
     'auto.actionFailed': 'Could not do that',
     'auto.instruction': 'Instruction',
     'auto.schedule': 'Schedule',
+    'auto.startsOn': 'Starts',
     'auto.runAs': 'Runs as',
     'auto.owner': 'Owner',
     'auto.limits': 'Limits',
@@ -68,6 +74,7 @@ extendDict({
     'auto.noRuns': 'No runs yet. Run it now to see what it reports.',
     'auto.trigger.schedule': 'on schedule',
     'auto.trigger.manual': 'Run now',
+    'auto.trigger.event': 'on its event',
     'auto.noReport': 'No report.',
     'auto.logFailed': 'Could not load the log.',
     'auto.noEvents': 'Nothing logged yet.',
@@ -99,6 +106,34 @@ extendDict({
     'auto.form.create': 'Create',
     'auto.form.cancel': 'Cancel',
     'auto.form.pickDay': 'Pick at least one day',
+    'auto.form.startsOn.schedule': 'On a schedule',
+    'auto.form.startsOn.event': 'When something happens in the workspace',
+    'auto.form.event': 'Event',
+    'auto.form.any': 'Any',
+    'auto.form.filter.project': 'Project',
+    'auto.form.filter.company': 'Company',
+    'auto.form.filter.deal_stage': 'Deal stage',
+    'auto.form.placeholders': 'Placeholders, filled in from the event:',
+    'auto.form.eventHint': 'It runs as whoever it runs as, so it starts only for events they can see. What an automation run does starts no other automation.',
+    // the event in words, after "When"
+    'auto.event.words': 'When {event}',
+    'auto.event.task.created': 'a task is created',
+    'auto.event.task.updated': 'a task is edited',
+    'auto.event.task.status_changed': 'a task changes status',
+    'auto.event.task.assigned': 'a task is assigned',
+    'auto.event.comment.created': 'someone comments on a task',
+    'auto.event.project.created': 'a project is created',
+    'auto.event.lead.created': 'a lead is created',
+    'auto.event.deal.stage_changed': 'a deal moves to another stage',
+    'auto.event.deal.won': 'a deal is won',
+    'auto.event.deal.lost': 'a deal is lost',
+    'auto.event.quote.accepted': 'a client accepts a quote',
+    'auto.event.quote.declined': 'a client declines a quote',
+    'auto.event.invoice.created': 'an invoice is created',
+    'auto.event.invoice.sent': 'an invoice is sent',
+    'auto.event.invoice.overdue': 'an invoice becomes overdue',
+    'auto.event.invoice.paid': 'an invoice is paid',
+    'auto.event.payment.recorded': 'a payment is recorded',
     // the schedule in words
     'auto.sched.weekly': 'Every {days} at {time}, {city} time',
     'auto.sched.daily': 'Every day at {time}, {city} time',
@@ -107,7 +142,7 @@ extendDict({
     'auto.sched.once': 'Once, {date} at {time}, {city} time',
   },
   uk: {
-    'auto.subtitle': 'Інструкції, які ordi виконує за розкладом',
+    'auto.subtitle': 'Інструкції, які ordi виконує за розкладом або коли щось стається',
     'auto.new': 'Нова автоматизація',
     'auto.emptyTitle': 'Автоматизацій ще немає',
     'auto.emptyHint': 'Збережіть інструкцію – «щопонеділка о 09:00 підсумуй мої відкриті угоди та що треба зробити цього тижня» – і ordi виконуватиме її за розкладом. Звіт приходить у Вхідні.',
@@ -117,6 +152,7 @@ extendDict({
     'auto.off': 'Вимкнено',
     'auto.next': 'Наступний запуск {when}',
     'auto.nothingScheduled': 'Нічого не заплановано',
+    'auto.listening': 'Чекає на свою подію',
     'auto.running': 'Виконується',
     'auto.stopped.owner_inactive': 'Зупинено: власник більше не активний',
     'auto.stopped.agent_disabled': 'Зупинено: агента вимкнено – увімкніть його в Налаштуваннях → Агенти',
@@ -139,6 +175,7 @@ extendDict({
     'auto.actionFailed': 'Не вдалося виконати дію',
     'auto.instruction': 'Інструкція',
     'auto.schedule': 'Розклад',
+    'auto.startsOn': 'Запускається',
     'auto.runAs': 'Від чийого імені',
     'auto.owner': 'Власник',
     'auto.limits': 'Ліміти',
@@ -150,6 +187,7 @@ extendDict({
     'auto.noRuns': 'Запусків ще не було. Запустіть зараз, щоб побачити звіт.',
     'auto.trigger.schedule': 'за розкладом',
     'auto.trigger.manual': 'вручну',
+    'auto.trigger.event': 'на подію',
     'auto.noReport': 'Без звіту.',
     'auto.logFailed': 'Не вдалося завантажити журнал.',
     'auto.noEvents': 'Поки що порожньо.',
@@ -180,6 +218,33 @@ extendDict({
     'auto.form.create': 'Створити',
     'auto.form.cancel': 'Скасувати',
     'auto.form.pickDay': 'Оберіть хоча б один день',
+    'auto.form.startsOn.schedule': 'За розкладом',
+    'auto.form.startsOn.event': 'Коли щось стається в робочому просторі',
+    'auto.form.event': 'Подія',
+    'auto.form.any': 'Будь-який',
+    'auto.form.filter.project': 'Проєкт',
+    'auto.form.filter.company': 'Компанія',
+    'auto.form.filter.deal_stage': 'Етап угоди',
+    'auto.form.placeholders': 'Підстановки, які заповнюються з події:',
+    'auto.form.eventHint': 'Вона працює від імені того, кого ви обрали, тож запускається лише на події, які він бачить. Те, що робить запуск автоматизації, не запускає інших автоматизацій.',
+    'auto.event.words': 'Коли {event}',
+    'auto.event.task.created': 'створено задачу',
+    'auto.event.task.updated': 'задачу змінено',
+    'auto.event.task.status_changed': 'задача змінює статус',
+    'auto.event.task.assigned': 'задачу призначено',
+    'auto.event.comment.created': 'хтось коментує задачу',
+    'auto.event.project.created': 'створено проєкт',
+    'auto.event.lead.created': 'створено лід',
+    'auto.event.deal.stage_changed': 'угода переходить на інший етап',
+    'auto.event.deal.won': 'угоду виграно',
+    'auto.event.deal.lost': 'угоду програно',
+    'auto.event.quote.accepted': 'клієнт приймає комерційну пропозицію',
+    'auto.event.quote.declined': 'клієнт відхиляє комерційну пропозицію',
+    'auto.event.invoice.created': 'створено рахунок',
+    'auto.event.invoice.sent': 'рахунок надіслано',
+    'auto.event.invoice.overdue': 'рахунок прострочено',
+    'auto.event.invoice.paid': 'рахунок оплачено',
+    'auto.event.payment.recorded': 'записано оплату',
     'auto.sched.weekly': '{days} о {time} (час: {city})',
     'auto.sched.daily': 'Щодня о {time} (час: {city})',
     'auto.sched.minutes': 'Кожні {n} хв',
@@ -219,6 +284,13 @@ function useScheduleWords(): (s: AutomationSchedule) => string {
     const words = fill(t('auto.sched.weekly'), { days, time: s.time, city });
     return words.charAt(0).toUpperCase() + words.slice(1);
   };
+}
+
+/** What starts it, in words: its schedule, or "When a task is created". */
+function useTriggerWords(): (a: Pick<Automation, 'schedule' | 'event'>) => string {
+  const t = useT();
+  const schedule = useScheduleWords();
+  return (a) => (a.event ? fill(t('auto.event.words'), { event: t(`auto.event.${a.event.type}`, a.event.type) }) : a.schedule ? schedule(a.schedule) : '');
 }
 
 function errorText(e: unknown, fallback: string): string {
@@ -264,12 +336,13 @@ function StateLine({ a }: { a: Automation }) {
   if (a.stoppedReason) return <span className="text-warning">{t(`auto.stopped.${a.stoppedReason}`)}</span>;
   if (a.activeRun) return <span className="text-primary">{t('auto.running')}</span>;
   if (!a.enabled) return <span className="text-faint">{t('auto.off')}</span>;
+  if (a.event) return <span>{t('auto.listening')}</span>;
   return <span>{a.nextRunAt ? fill(t('auto.next'), { when: fmtRelative(a.nextRunAt) }) : t('auto.nothingScheduled')}</span>;
 }
 
 function AutomationRow({ a, onOpen }: { a: Automation; onOpen: () => void }) {
   const t = useT();
-  const words = useScheduleWords();
+  const words = useTriggerWords();
   const { runNow, toggle } = useAutomationActions(a);
   return (
     <li className="flex items-center gap-3 px-3 py-2.5 text-[13px] transition-colors duration-150 hover:bg-muted/60">
@@ -281,13 +354,15 @@ function AutomationRow({ a, onOpen }: { a: Automation; onOpen: () => void }) {
             {a.lastRun && <StatusPill status={a.lastRun.status} />}
           </div>
           <p className="mt-0.5 truncate text-muted-foreground">
-            {words(a.schedule)} · {a.runAs === 'me' ? t('auto.asMe') : fill(t('auto.asAgent'), { name: a.agent?.name ?? '' })} · <StateLine a={a} />
+            {words(a)} · {a.runAs === 'me' ? t('auto.asMe') : fill(t('auto.asAgent'), { name: a.agent?.name ?? '' })} · <StateLine a={a} />
           </p>
         </div>
       </button>
-      <Button size="sm" variant="ghost" onClick={() => runNow.mutate()} disabled={runNow.isPending || !!a.activeRun || !!a.stoppedReason}>
-        <Play size={13} /> {t('auto.runNow')}
-      </Button>
+      {!a.event && (
+        <Button size="sm" variant="ghost" onClick={() => runNow.mutate()} disabled={runNow.isPending || !!a.activeRun || !!a.stoppedReason}>
+          <Play size={13} /> {t('auto.runNow')}
+        </Button>
+      )}
       <Switch checked={a.enabled} onChange={(v) => toggle.mutate(v)} disabled={toggle.isPending} label={t('auto.form.enabled')} />
     </li>
   );
@@ -351,7 +426,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 
 function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; initialRun: string | null; onEdit: () => void; onClose: () => void }) {
   const t = useT();
-  const words = useScheduleWords();
+  const words = useTriggerWords();
   const runs = useAutomationRuns(a.id);
   // An Inbox report may link to a run older than the newest page: fetched on its own.
   const pastPage = !!initialRun && !!runs.data && !runs.data.some((r) => r.id === initialRun);
@@ -371,14 +446,19 @@ function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; i
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" onClick={() => runNow.mutate()} disabled={runNow.isPending || !!a.activeRun || !!a.stoppedReason}>
-          <Play size={13} /> {t('auto.runNow')}
-        </Button>
+        {!a.event && (
+          <Button size="sm" variant="primary" onClick={() => runNow.mutate()} disabled={runNow.isPending || !!a.activeRun || !!a.stoppedReason}>
+            <Play size={13} /> {t('auto.runNow')}
+          </Button>
+        )}
         <Button size="sm" onClick={onEdit}><Pencil size={13} /> {t('auto.edit')}</Button>
         <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(true)}><Trash2 size={13} /> {t('auto.delete')}</Button>
       </div>
       <div>
-        <Fact label={t('auto.schedule')}>{words(a.schedule)} · <StateLine a={a} /></Fact>
+        <Fact label={a.event ? t('auto.startsOn') : t('auto.schedule')}>{words(a)} · <StateLine a={a} /></Fact>
+        {a.event && filterableFields(a.event.type).filter((fd) => a.event!.filters[fd.key]).map((fd) => (
+          <Fact key={fd.key} label={t(`auto.form.filter.${fd.filter}`)}><FilterName kind={fd.filter!} id={a.event!.filters[fd.key]!} /></Fact>
+        ))}
         <Fact label={t('auto.runAs')}>{a.runAs === 'me' ? t('auto.asMe') : fill(t('auto.asAgent'), { name: a.agent?.name ?? '' })}</Fact>
         {a.runAs === 'agent' && <Fact label={t('auto.owner')}>{a.owner.name}</Fact>}
         <Fact label={t('auto.notify')}>{t(`auto.notify.${a.notify}`)}</Fact>
@@ -409,11 +489,44 @@ function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; i
   );
 }
 
+/** The name of a filter's project, company or deal stage, once the list has loaded. */
+function FilterName({ kind, id }: { kind: EventFilterKind; id: string }) {
+  const options = useFilterOptions(kind);
+  return <>{options.find((o) => o.id === id)?.name ?? '…'}</>;
+}
+
+/** What a filter of `kind` picks from. Each list is the one the CRM and project pages already load. */
+function useFilterOptions(kind: EventFilterKind): { id: string; name: string }[] {
+  const projects = useProjectsLookup();
+  const companies = useCompanies();
+  const stages = useDealStages();
+  if (kind === 'project') return (projects.data ?? []).map((p) => ({ id: p.id, name: p.key ? `${p.key} – ${p.name}` : p.name }));
+  if (kind === 'company') return (companies.data ?? []).map((c) => ({ id: c.id, name: c.name }));
+  return (stages.data ?? []).map((st) => ({ id: st.id, name: st.name }));
+}
+
+function FilterField({ kind, value, onChange }: { kind: EventFilterKind; value: string; onChange: (v: string) => void }) {
+  const t = useT();
+  const options = useFilterOptions(kind);
+  return (
+    <Field label={t(`auto.form.filter.${kind}`)}>
+      <Select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{t('auto.form.any')}</option>
+        {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+      </Select>
+    </Field>
+  );
+}
+
 interface FormState {
   name: string;
   instruction: string;
   runAs: 'me' | 'agent';
   agentUserId: string;
+  startsOn: 'schedule' | 'event';
+  eventType: TriggerEventType;
+  /** Filter values by field key; empty is "any". */
+  filters: Record<string, string>;
   kind: AutomationSchedule['kind'];
   days: number[];
   time: string;
@@ -431,11 +544,18 @@ function initialForm(a: Automation | null, canPersonal: boolean): FormState {
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
   return {
     name: a?.name ?? '', instruction: a?.instruction ?? '', runAs: a?.runAs ?? (canPersonal ? 'me' : 'agent'), agentUserId: a?.agent?.id ?? '',
+    startsOn: a?.event ? 'event' : 'schedule', eventType: a?.event?.type ?? 'task.created', filters: a?.event?.filters ?? {},
     kind: s?.kind ?? 'weekly', days: s?.kind === 'weekly' ? s.days : [1], time: s && s.kind !== 'interval' ? s.time : '09:00',
     date: s?.kind === 'once' ? s.date : tomorrow, minutes: s?.kind === 'interval' ? s.minutes : 60,
     enabled: a?.enabled ?? true, maxTurns: a?.maxTurns ?? AUTOMATION_DEFAULTS.maxTurns, maxRunMinutes: a?.maxRunMinutes ?? AUTOMATION_DEFAULTS.maxRunMinutes,
     maxRunsPerHour: a?.maxRunsPerHour ?? AUTOMATION_DEFAULTS.maxRunsPerHour, notify: a?.notify ?? 'always',
   };
+}
+
+/** The event part of the form, with the filters its type declares and that are set. */
+function eventOf(f: FormState): AutomationEvent {
+  const keys = new Set(filterableFields(f.eventType).map((fd) => fd.key));
+  return { type: f.eventType, filters: Object.fromEntries(Object.entries(f.filters).filter(([k, v]) => keys.has(k) && v)) };
 }
 
 function scheduleOf(f: FormState, zone: string | undefined): AutomationSchedule {
@@ -456,12 +576,13 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setF((prev) => ({ ...prev, [k]: v }));
   // An edit keeps the zone it was saved in; a new schedule gets the workspace's from the API.
-  const zone = a && a.schedule.kind !== 'interval' ? a.schedule.timezone : undefined;
+  const zone = a?.schedule && a.schedule.kind !== 'interval' ? a.schedule.timezone : undefined;
   const workspaceZone = useWorkspaceTimeZone();
   const save = useMutation({
     mutationFn: () => {
       const body = {
-        name: f.name, instruction: f.instruction, schedule: scheduleOf(f, zone), enabled: f.enabled,
+        name: f.name, instruction: f.instruction, enabled: f.enabled,
+        ...(f.startsOn === 'event' ? { event: eventOf(f) } : { schedule: scheduleOf(f, zone) }),
         maxTurns: f.maxTurns, maxRunMinutes: f.maxRunMinutes, maxRunsPerHour: f.maxRunsPerHour, notify: f.notify,
       };
       return a
@@ -478,7 +599,10 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (f.kind === 'weekly' && !f.days.length) { setError(t('auto.form.pickDay')); return; }
+    if (f.startsOn === 'schedule' && f.kind === 'weekly' && !f.days.length) { setError(t('auto.form.pickDay')); return; }
+    // The API refuses the same (R32); said before the round trip.
+    const unknown = unknownPlaceholders(f.instruction, f.startsOn === 'event' ? f.eventType : null);
+    if (unknown.length) { setError(unknownPlaceholderMessage(unknown)); return; }
     save.mutate();
   };
   const toggleDay = (d: number) => set('days', f.days.includes(d) ? f.days.filter((x) => x !== d) : [...f.days, d].sort((x, y) => x - y));
@@ -509,49 +633,84 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
       <Field label={t('auto.instruction')}>
         <Textarea value={f.instruction} onChange={(e) => set('instruction', e.target.value)} placeholder={t('auto.form.instructionPlaceholder')} rows={5} required maxLength={8000} />
         <span className="mt-1 block text-xs text-faint">{t('auto.form.instructionHint')}</span>
-      </Field>
-      <Field label={t('auto.schedule')}>
-        <Select value={f.kind} onChange={(e) => set('kind', e.target.value as FormState['kind'])}>
-          <option value="weekly">{t('auto.form.kind.weekly')}</option>
-          <option value="interval">{t('auto.form.kind.interval')}</option>
-          <option value="once">{t('auto.form.kind.once')}</option>
-        </Select>
-      </Field>
-      {f.kind === 'weekly' && (
-        <div>
-          <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('auto.form.days')}</span>
-          <div className="flex flex-wrap gap-1.5">
-            {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+        {f.startsOn === 'event' && (
+          <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-faint">
+            {t('auto.form.placeholders')}
+            {eventPlaceholders(f.eventType).map((p) => (
               <button
-                key={d} type="button" onClick={() => toggleDay(d)} aria-pressed={f.days.includes(d)}
-                className={cn('rounded-md border px-2 py-1 text-xs', f.days.includes(d) ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-muted/60')}
+                key={p} type="button" onClick={() => set('instruction', `${f.instruction}{{${p}}}`)}
+                className="rounded border border-border px-1 font-mono text-[11px] text-muted-foreground hover:bg-muted/60"
               >
-                {weekdayName(d, locale, 'short')}
+                {`{{${p}}}`}
               </button>
             ))}
-            <button type="button" onClick={() => set('days', [1, 2, 3, 4, 5, 6, 7])} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted/60">
-              {t('auto.form.everyDay')}
-            </button>
-          </div>
-        </div>
-      )}
-      {f.kind === 'interval' ? (
-        <Field label={fill(t('auto.form.minutes'), { min: AUTOMATION_MIN_INTERVAL_MINUTES })}>
-          <Input type="number" min={AUTOMATION_MIN_INTERVAL_MINUTES} step={5} value={f.minutes} onChange={(e) => set('minutes', num(e.target.value, AUTOMATION_MIN_INTERVAL_MINUTES))} />
-        </Field>
-      ) : (
-        <div className="flex gap-3">
-          {f.kind === 'once' && (
-            <Field label={t('auto.form.date')} className="flex-1">
-              <Input type="date" value={f.date} onChange={(e) => set('date', e.target.value)} required />
-            </Field>
-          )}
-          <Field label={t('auto.form.time')} className="flex-1">
-            <Input type="time" value={f.time} onChange={(e) => set('time', e.target.value)} required />
+          </span>
+        )}
+      </Field>
+      <Field label={t('auto.startsOn')}>
+        <Select value={f.startsOn} onChange={(e) => set('startsOn', e.target.value as FormState['startsOn'])}>
+          <option value="schedule">{t('auto.form.startsOn.schedule')}</option>
+          <option value="event">{t('auto.form.startsOn.event')}</option>
+        </Select>
+      </Field>
+      {f.startsOn === 'event' ? (
+        <>
+          <Field label={t('auto.form.event')}>
+            <Select value={f.eventType} onChange={(e) => set('eventType', e.target.value as TriggerEventType)}>
+              {TRIGGER_EVENT_TYPES.map((type) => <option key={type} value={type}>{fill(t('auto.event.words'), { event: t(`auto.event.${type}`, type) })}</option>)}
+            </Select>
           </Field>
-        </div>
+          {filterableFields(f.eventType).map((fd) => (
+            <FilterField key={fd.key} kind={fd.filter!} value={f.filters[fd.key] ?? ''} onChange={(v) => set('filters', { ...f.filters, [fd.key]: v })} />
+          ))}
+          <p className="text-xs text-faint">{t('auto.form.eventHint')}</p>
+        </>
+      ) : (
+        <>
+        <Field label={t('auto.schedule')}>
+          <Select value={f.kind} onChange={(e) => set('kind', e.target.value as FormState['kind'])}>
+            <option value="weekly">{t('auto.form.kind.weekly')}</option>
+            <option value="interval">{t('auto.form.kind.interval')}</option>
+            <option value="once">{t('auto.form.kind.once')}</option>
+          </Select>
+        </Field>
+        {f.kind === 'weekly' && (
+          <div>
+            <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('auto.form.days')}</span>
+            <div className="flex flex-wrap gap-1.5">
+              {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                <button
+                  key={d} type="button" onClick={() => toggleDay(d)} aria-pressed={f.days.includes(d)}
+                  className={cn('rounded-md border px-2 py-1 text-xs', f.days.includes(d) ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-muted/60')}
+                >
+                  {weekdayName(d, locale, 'short')}
+                </button>
+              ))}
+              <button type="button" onClick={() => set('days', [1, 2, 3, 4, 5, 6, 7])} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted/60">
+                {t('auto.form.everyDay')}
+              </button>
+            </div>
+          </div>
+        )}
+        {f.kind === 'interval' ? (
+          <Field label={fill(t('auto.form.minutes'), { min: AUTOMATION_MIN_INTERVAL_MINUTES })}>
+            <Input type="number" min={AUTOMATION_MIN_INTERVAL_MINUTES} step={5} value={f.minutes} onChange={(e) => set('minutes', num(e.target.value, AUTOMATION_MIN_INTERVAL_MINUTES))} />
+          </Field>
+        ) : (
+          <div className="flex gap-3">
+            {f.kind === 'once' && (
+              <Field label={t('auto.form.date')} className="flex-1">
+                <Input type="date" value={f.date} onChange={(e) => set('date', e.target.value)} required />
+              </Field>
+            )}
+            <Field label={t('auto.form.time')} className="flex-1">
+              <Input type="time" value={f.time} onChange={(e) => set('time', e.target.value)} required />
+            </Field>
+          </div>
+        )}
+        {f.kind !== 'interval' && <p className="text-xs text-faint">{fill(t('auto.form.zone'), { city: cityOf(zone ?? workspaceZone, locale) })}</p>}
+        </>
       )}
-      {f.kind !== 'interval' && <p className="text-xs text-faint">{fill(t('auto.form.zone'), { city: cityOf(zone ?? workspaceZone, locale) })}</p>}
       <Field label={t('auto.notify')}>
         <Select value={f.notify} onChange={(e) => set('notify', e.target.value as FormState['notify'])}>
           <option value="always">{t('auto.notify.always')}</option>

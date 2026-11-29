@@ -33,6 +33,7 @@ import type {
   ClaimedRun, ClaimOptions, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo,
 } from './run-backend';
 import * as tasksSvc from '../projects/service';
+import { withRunOrigin } from '../../core/request-client';
 import { assistantHooks, isAssistantTurn, isPersonRun } from './assistant-hooks';
 import { automationHooks } from './automation-hooks';
 
@@ -141,7 +142,7 @@ async function agentCommentedSince(taskId: string, agentUserId: string, since: D
 export function toClaimedRun(row: RunRow): ClaimedRun {
   return {
     id: row.id, subject: row.subject as RunSubject, taskId: row.taskId, projectId: row.projectId,
-    conversationId: row.conversationId, automationId: row.automationId, agentUserId: row.agentUserId, trigger: row.trigger,
+    conversationId: row.conversationId, automationId: row.automationId, eventId: row.eventId, agentUserId: row.agentUserId, trigger: row.trigger,
     sessionId: row.sessionId, branch: row.branch, prUrl: row.prUrl, commentId: row.commentId,
   };
 }
@@ -305,7 +306,11 @@ export async function claim(workerId: string, limit: number, opts: ClaimOptions 
   }
 }
 
-export async function prepare(runId: string): Promise<RunBundle> {
+export function prepare(runId: string): Promise<RunBundle> {
+  return withRunOrigin(runId, () => prepareRun(runId));
+}
+
+async function prepareRun(runId: string): Promise<RunBundle> {
   const run = await loadRun(runId);
   if (run.subject !== 'task') return prepareSubjectRun(run);
   const setup = await loadSetup(run);
@@ -401,7 +406,11 @@ async function prepareSubjectRun(run: RunRow): Promise<RunBundle> {
   };
 }
 
-export async function start(runId: string, input: StartInput): Promise<RunStart | null> {
+export function start(runId: string, input: StartInput): Promise<RunStart | null> {
+  return withRunOrigin(runId, () => startPrepared(runId, input));
+}
+
+async function startPrepared(runId: string, input: StartInput): Promise<RunStart | null> {
   // Written now, not at the end: a worker lost mid-run leaves a row the re-queued run continues from.
   await recordRunProgress(runId, { branch: input.branch });
   const started = await startRun(runId);
@@ -488,12 +497,28 @@ async function release(runId: string): Promise<void> {
   await closeRunConnections(runId).catch(() => {});
 }
 
+/*
+ * The worker's calls for a run – the in-process one's and the remote one's
+ * through worker-routes.ts alike – run with the run as the origin of what
+ * they publish (core/request-client.ts): the end of a run, its comment on
+ * the task and its status move start no automation, as the run's own tool
+ * calls do not (R44).
+ */
+
 export async function park(runId: string, input: ParkInput): Promise<void> {
+  await withRunOrigin(runId, () => parkRun(runId, input));
+}
+
+async function parkRun(runId: string, input: ParkInput): Promise<void> {
   await parkRunForQuota(runId, new Date(input.retryAt), input.reason, { sessionId: input.sessionId, branch: input.branch });
   await release(runId);
 }
 
 export async function fail(runId: string, error: string): Promise<void> {
+  await withRunOrigin(runId, () => failRun(runId, error));
+}
+
+async function failRun(runId: string, error: string): Promise<void> {
   await recordRunEvent(runId, 'error', { message: error }).catch(() => {});
   await finishRun(runId, { status: 'failed', error }).catch((e) => logger.warn({ err: e, runId }, 'could not record the failed run'));
   await release(runId);
@@ -505,6 +530,10 @@ export async function fail(runId: string, error: string): Promise<void> {
  * meanwhile. The worker only reports; the platform decides.
  */
 export async function finish(runId: string, report: RunReport): Promise<void> {
+  await withRunOrigin(runId, () => finishReported(runId, report));
+}
+
+async function finishReported(runId: string, report: RunReport): Promise<void> {
   try {
     await finalize(runId, report);
   } catch (e) {

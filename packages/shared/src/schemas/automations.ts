@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { idSchema } from './common';
+import { EVENT_TRIGGERS, TRIGGER_EVENT_TYPES, filterableFields, type TriggerEventType } from '../events';
 
 /** "09:00": a time of day on the 24-hour clock. */
 const timeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM, 24-hour');
@@ -39,8 +40,31 @@ export const automationScheduleSchema = z.discriminatedUnion('kind', [
 ]);
 export type AutomationSchedule = z.infer<typeof automationScheduleSchema>;
 
-/** What an automation is started by. Event triggers come with U7. */
-export type AutomationTrigger = { type: 'schedule'; schedule: AutomationSchedule };
+/**
+ * An event an automation starts on (R31): its type, and optional filters on
+ * the fields that type declares filterable (EVENT_TRIGGERS) – the project,
+ * the company, the deal stage – each equal to one id.
+ */
+export const automationEventSchema = z.object({
+  type: z.enum(TRIGGER_EVENT_TYPES as [TriggerEventType, ...TriggerEventType[]]),
+  filters: z.record(idSchema).default({}),
+}).superRefine((v, ctx) => {
+  const allowed = new Set(filterableFields(v.type).map((f) => f.key));
+  for (const key of Object.keys(v.filters)) {
+    if (!allowed.has(key)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['filters', key], message: `${EVENT_TRIGGERS[v.type].words} has no ${key} to filter on` });
+  }
+});
+export type AutomationEvent = z.infer<typeof automationEventSchema>;
+
+/** What an automation is started by: its schedule, or an event in the workspace (U7). */
+export type AutomationTrigger =
+  | { type: 'schedule'; schedule: AutomationSchedule }
+  | { type: 'event'; event: AutomationEvent };
+
+/** The message the API and the form refuse unknown placeholders with (R32: unknownPlaceholders in events.ts). */
+export function unknownPlaceholderMessage(unknown: string[]): string {
+  return `Unknown placeholder${unknown.length > 1 ? 's' : ''}: ${unknown.map((p) => `{{${p}}}`).join(', ')}`;
+}
 
 export const AUTOMATION_RUN_AS = ['me', 'agent'] as const;
 export type AutomationRunAs = (typeof AUTOMATION_RUN_AS)[number];
@@ -54,6 +78,7 @@ const fields = {
   name: z.string().trim().min(1).max(120),
   instruction: z.string().trim().min(1).max(8000),
   schedule: automationScheduleSchema,
+  event: automationEventSchema,
   enabled: z.boolean(),
   maxTurns: z.number().int().min(1).max(200),
   maxRunMinutes: z.number().int().min(1).max(120),
@@ -61,8 +86,13 @@ const fields = {
   notify: z.enum(AUTOMATION_NOTIFY),
 };
 
+/** Exactly one trigger: a schedule or an event. */
+const oneTrigger = (v: { schedule?: unknown; event?: unknown }) => (v.schedule ? 1 : 0) + (v.event ? 1 : 0) === 1;
+
 export const automationInputSchema = z.object({
   ...fields,
+  schedule: fields.schedule.optional(),
+  event: fields.event.optional(),
   enabled: fields.enabled.default(true),
   maxTurns: fields.maxTurns.default(AUTOMATION_DEFAULTS.maxTurns),
   maxRunMinutes: fields.maxRunMinutes.default(AUTOMATION_DEFAULTS.maxRunMinutes),
@@ -71,7 +101,8 @@ export const automationInputSchema = z.object({
   runAs: z.enum(AUTOMATION_RUN_AS),
   /** The team agent, for runAs = 'agent'. */
   agentUserId: idSchema.nullable().optional(),
-}).refine((v) => v.runAs !== 'agent' || !!v.agentUserId, { message: 'Choose the agent a team automation runs as', path: ['agentUserId'] });
+}).refine((v) => v.runAs !== 'agent' || !!v.agentUserId, { message: 'Choose the agent a team automation runs as', path: ['agentUserId'] })
+  .refine(oneTrigger, { message: 'Give the automation a schedule or an event to start on', path: ['schedule'] });
 export type AutomationInput = z.infer<typeof automationInputSchema>;
 
 /** An edit. Who it runs as is fixed once it exists: a new owner or agent is a new automation. */
@@ -79,11 +110,12 @@ export const automationPatchSchema = z.object({
   name: fields.name.optional(),
   instruction: fields.instruction.optional(),
   schedule: fields.schedule.optional(),
+  event: fields.event.optional(),
   enabled: fields.enabled.optional(),
   maxTurns: fields.maxTurns.optional(),
   maxRunMinutes: fields.maxRunMinutes.optional(),
   maxRunsPerHour: fields.maxRunsPerHour.optional(),
   notify: fields.notify.optional(),
   version: z.number().int(),
-});
+}).refine((v) => !(v.schedule && v.event), { message: 'Give the automation a schedule or an event to start on, not both', path: ['schedule'] });
 export type AutomationPatch = z.infer<typeof automationPatchSchema>;
