@@ -286,6 +286,29 @@ to the client; the card shows **who connected it** and when, because agent
 runs consume that person's plan. The "Verify" button makes a minimal request
 and records the result.
 
+**Turning the assistant on.** The ordi assistant (a chat panel, ⌘J) is off
+after an install or an upgrade. A holder of `agents.manage` turns it on in
+**Settings → Agents → Assistant** and may set monthly limits per person, in
+turns, in cost or both; the card shows this month's usage by person. It needs
+nothing in the environment, only a Claude credential connected above
+(subscription or API key; a Codex credential is not used for it) and the
+`assistant.use` permission, which every preset role but Guest has. A turn
+acts with the person's own access and asks before anything irreversible
+(below). Turns run in `agent-worker` like task runs, with no repository:
+each conversation keeps only its session transcript under
+`AGENT_WORK_DIR/conversations/<id>`.
+
+**Sizing the worker for chat.** Task runs and assistant turns share the
+worker's slots (`AGENT_WORKER_CONCURRENCY`). A queued turn is claimed before
+queued task runs, and the standalone worker long-polls the API, so with a
+free slot a turn starts within about a second. With every slot busy, a
+person's message waits until a run ends: with the default of 2 and two long
+task runs, that can be many minutes. If people use the assistant while
+agents work tasks, raise `AGENT_WORKER_CONCURRENCY` or add a second
+`agent-worker` replica on the same `agent_work` volume. A turn holds no
+checkout and lasts seconds to minutes, so it costs little memory beside a
+task run; each person runs at most 2 turns at a time.
+
 **GitHub App: new permissions.** The manifest now requests `contents: write`
 and `pull_requests: write` – the agent pushes its branch and opens the PR with
 the installation token. New apps are created with them already; **GitHub does
@@ -370,11 +393,11 @@ not know about any of this. The worker's state is visible in
 **Settings → Agents** (heartbeat every 15 seconds).
 
 **Approval of irreversible actions is a guardrail, not a sandbox.** With
-"Ask before irreversible actions" (on by default), an agent's call to send an
-invoice, delete a status or rewrite a task, page, note or project through
-ordi's own tools waits for a person to approve it, and its run token is
-refused on the REST API outside ordi's MCP server. That catches an agent's
-mistakes. It does not contain an agent that sets out to get around it with
+"Ask before irreversible actions" (on by default, and always for the
+assistant), an agent's call to send an invoice, delete a status, or rewrite a
+task's title or text, a page, a note or a project through ordi's own tools
+waits for a person to approve it, and its run token is refused on the REST
+API outside ordi's MCP server. That catches an agent's mistakes. It does not contain an agent that sets out to get around it with
 its shell: concurrent runs in one `agent-worker` container share an OS user,
 so a run's shell can read a sibling run's token, which may carry no such
 policy (separate users per run are ORD-72). With the built-in worker

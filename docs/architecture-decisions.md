@@ -436,3 +436,69 @@ The asker, the owner of the asking agent, the project's lead or a project
 admin may withdraw it; those and the addressee may mark it answered without a
 comment. A task that moves to another project takes its questions along; an
 open one whose addressee cannot open the target project is withdrawn.
+
+## 14. The assistant and approval of irreversible actions
+
+Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
+(KD1-KD5, U3-U5).
+
+- **The assistant is an agent run, not a second AI stack (KD1).** Calling a
+  model API from the API process would have meant a second credential path,
+  a second tool loop and a second event log. A run already has all of them:
+  the runtime adapters, the workspace credential (subscriptions included),
+  the worker, `agent_run_events` and the live view. So `agent_runs` gained a
+  `subject` (`task`, `conversation`, `automation`) with a nullable `task_id`
+  and a check that exactly one subject id is set (ORD-45), and a turn is a
+  `conversation` run. Such a run gets no repository and no built-in file,
+  shell or web tools: its working directory is a scratch directory, and its
+  only tools are the ordi MCP server. A person is waiting on a turn, so the
+  claim query orders conversation turns first, the standalone worker
+  long-polls `/claim?wait=N`, and the in-process worker is woken directly.
+- **The assistant runs as the person (KD3).** Since the personal agent, a
+  connected client works either *as you* or *as your agent* (§12). The
+  assistant uses *as you* and adds no third mode. The point is to take
+  routine work off people across CRM, finance and time, and the personal
+  agent cannot reach finance, people, settings or secrets. A turn mints the
+  person's own `api_tokens` row (purpose `assistant`, policy `irreversible`,
+  15 minutes, revoked at turn end), so access is evaluated per request as for
+  any token and the assistant never reaches more than the person does at that
+  moment. `agent_runs.agent_user_id` is the person; there is no hidden agent
+  user. The token names its client, so `activity_log.via` and `comments.via`
+  record "ordi assistant", and the person is not notified about their own
+  changes, as with the personal agent's routine work. Rejected: *as your
+  agent*, which keeps "an agent writes under its own name" at the cost of
+  everything outside tasks and the knowledge base. The cost of *as you* is a
+  token with a person's full rights in the worker, which is why a turn has no
+  shell (above) and every irreversible call waits for them (below).
+- **Confirmation lives in the MCP endpoint, not in the harness (KD4).**
+  Claude Code's `canUseTool` callback would have worked for one runtime, kept
+  a process open while a person decides, and left the decision to code the
+  model's own process runs. Instead the token carries `confirm_policy`, and
+  `annotateTools` in `packages/mcp`, which already wraps every registration
+  with its `MCP_TOOLS` entry, swaps the handler for "store a proposal" when
+  the policy applies. That is one place for every tool and every runtime,
+  Codex included. Which calls wait is data in `packages/shared/src/mcp-tools.ts`:
+  the `destructive` kind, except `update_task` and `upsert_task`, which wait
+  only when they overwrite what people wrote (`MCP_SOMETIMES_APPROVAL_TOOLS`).
+  Waiting on every `update_task` would have turned the assistant's bulk
+  "move these to the next cycle" into a stack of cards (ORD-47).
+- **Approval is the tool path, run as the approver.** Approving runs the
+  stored call through an in-memory MCP client on `buildServer` with a
+  short-lived token of the approver, so there is no second implementation of
+  any tool and the approver's own rights apply: approval never grants more
+  than the approver has. The proposal row is locked while it runs, so two
+  approvers produce one execution.
+- **Approval is a guardrail, not a sandbox.** It catches an agent's mistakes
+  made through ordi's tools. A token under the policy works only through
+  ordi's MCP endpoint (a per-process marker header), so an agent that reads
+  its token from the command line cannot call REST around it. It does not
+  contain an agent that sets out to get around it: a task agent has a shell,
+  and concurrent runs in one `agent-worker` container share an OS user, so a
+  run can read a sibling run's token (separate users per run are ORD-72).
+  Connector tools are not covered. This is stated in `docs/deployment.md`
+  §3b rather than implied by the word "approval".
+- **Confirmation applies to task agents too (KD5).** "Ask before
+  irreversible actions" is on by default for every agent ordi runs, so a
+  coding agent cannot send an invoice or delete a status without someone
+  saying yes. External and personal agents keep the policy `none`: offering
+  it to connected clients is a later change.
