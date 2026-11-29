@@ -4,7 +4,7 @@
  * Secrets are AES-GCM at rest and never leave this module except into the
  * runtime adapter's child environment.
  */
-import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
+import { getDb, schema, eq, and, isNull, sql, type Database } from '@ordi/db';
 import { ulid } from 'ulid';
 import type { AgentCredentialInput } from '@ordi/shared';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -197,9 +197,9 @@ export interface CredentialSlots {
 }
 
 /** The workspace's slot assignment and the set of usable credentials, in one query. */
-export async function loadCredentialSlots(now = new Date()): Promise<CredentialSlots> {
-  const { db } = getDb();
-  const rows = await db.select({ id: agentCredentials.id, slot: agentCredentials.slot, expiresAt: agentCredentials.expiresAt })
+/** `reader`: a transaction to read inside, on its own connection (the automation ticker's). */
+export async function loadCredentialSlots(now = new Date(), reader: Pick<Database, 'select'> = getDb().db): Promise<CredentialSlots> {
+  const rows = await reader.select({ id: agentCredentials.id, slot: agentCredentials.slot, expiresAt: agentCredentials.expiresAt })
     .from(agentCredentials)
     .where(and(eq(agentCredentials.status, 'active'), isNull(agentCredentials.revokedAt)));
   const live = rows.filter((r) => !r.expiresAt || r.expiresAt > now);

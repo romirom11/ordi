@@ -102,6 +102,11 @@ function withZone(schedule: AutomationSchedule, timeZone: string): AutomationSch
   return schedule.kind === 'interval' ? schedule : { ...schedule, timezone: schedule.timezone ?? timeZone };
 }
 
+/** A schedule as text with its keys in order: jsonb hands keys back in its own order. */
+function canonical(schedule: AutomationSchedule): string {
+  return JSON.stringify(Object.fromEntries(Object.entries(schedule).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b))));
+}
+
 /** The first run of a schedule saved or switched on now; a `once` in the past is refused. */
 function firstRun(schedule: AutomationSchedule, now: Date): Date {
   const next = nextScheduledRun(schedule, now);
@@ -193,8 +198,14 @@ export async function getAutomation(actor: Actor, id: string): Promise<Automatio
   return (await views([await loadManageable(actor, id)]))[0]!;
 }
 
-/** What the activity log keeps of an automation: everything but its timestamps. */
+/**
+ * What the activity log keeps of an automation. The log is read workspace-
+ * wide (audit.read), and a personal automation is its owner's alone: of
+ * one, only what it is, never its name or what it is told to do. A team
+ * automation is the team's: all of it but its timestamps.
+ */
 function snapshot(row: Pick<AutomationRow, 'name' | 'instruction' | 'trigger' | 'enabled' | 'maxTurns' | 'maxRunMinutes' | 'maxRunsPerHour' | 'notify' | 'runAs' | 'agentUserId'>) {
+  if (row.runAs === 'me') return { runAs: row.runAs, schedule: scheduleOf(row).kind, enabled: row.enabled };
   return {
     name: row.name, instruction: row.instruction, schedule: scheduleOf(row), enabled: row.enabled, runAs: row.runAs, agentUserId: row.agentUserId,
     maxTurns: row.maxTurns, maxRunMinutes: row.maxRunMinutes, maxRunsPerHour: row.maxRunsPerHour, notify: row.notify,
@@ -231,7 +242,15 @@ export async function updateAutomation(actor: Actor, id: string, patch: Automati
   const row = await loadManageable(actor, id);
   if (patch.version !== row.version) throw err.conflict('The automation changed meanwhile', await getAutomation(actor, id));
   const now = new Date();
-  const schedule = patch.schedule ? withZone(patch.schedule, await workspaceTimeZone()) : scheduleOf(row);
+  // The form sends the schedule with every save: only one that differs from
+  // the stored one is a new schedule. A rename moves nothing, and a `once`
+  // that already ran stays editable.
+  // A local time sent without a zone keeps the one it was saved in.
+  const stored = scheduleOf(row);
+  const keptZone = (stored.kind !== 'interval' ? stored.timezone : undefined) ?? await workspaceTimeZone();
+  const proposed = patch.schedule ? withZone(patch.schedule, keptZone) : null;
+  const scheduleChanged = !!proposed && canonical(proposed) !== canonical(stored);
+  const schedule = scheduleChanged ? proposed! : stored;
   const enabled = patch.enabled ?? row.enabled;
   const switchedOn = enabled && !row.enabled;
   if (switchedOn) {
@@ -242,7 +261,7 @@ export async function updateAutomation(actor: Actor, id: string, patch: Automati
   const set: Partial<typeof automations.$inferInsert> = {
     ...(patch.name !== undefined ? { name: patch.name } : {}),
     ...(patch.instruction !== undefined ? { instruction: patch.instruction } : {}),
-    ...(patch.schedule ? { trigger: { type: 'schedule', schedule } satisfies AutomationTrigger } : {}),
+    ...(scheduleChanged ? { trigger: { type: 'schedule', schedule } satisfies AutomationTrigger } : {}),
     ...(patch.maxTurns !== undefined ? { maxTurns: patch.maxTurns } : {}),
     ...(patch.maxRunMinutes !== undefined ? { maxRunMinutes: patch.maxRunMinutes } : {}),
     ...(patch.maxRunsPerHour !== undefined ? { maxRunsPerHour: patch.maxRunsPerHour } : {}),
@@ -250,7 +269,7 @@ export async function updateAutomation(actor: Actor, id: string, patch: Automati
     enabled,
     // A new schedule, or one switched on again, starts from now: no slot
     // passed while it was off runs on catch-up.
-    ...(patch.schedule || switchedOn ? { nextRunAt: firstRun(schedule, now) } : {}),
+    ...(scheduleChanged || switchedOn ? { nextRunAt: firstRun(schedule, now) } : {}),
     ...(switchedOn ? { stoppedReason: null } : {}),
   };
   const { db } = getDb();
@@ -308,10 +327,11 @@ async function admission(db: DbOrTx, row: AutomationRow, now: Date): Promise<Adm
   if (row.runAs === 'me') {
     const [owner] = await db.select({ id: users.id, isActive: users.isActive, roleId: users.roleId }).from(users).where(eq(users.id, row.ownerId));
     if (!owner?.isActive) return { ok: false, stop: 'owner_inactive', message: 'Its owner is no longer active in this workspace' };
-    if (!(await loadRolePermissions(owner.roleId)).has('assistant.use')) {
+    // Every read on the caller's transaction: the ticker holds one connection for its batch.
+    if (!(await loadRolePermissions(owner.roleId, db)).has('assistant.use')) {
       return { ok: false, skip: 'no_permission', message: 'Its owner\'s role no longer lets them use the assistant' };
     }
-    const refusal = await turnRefusal(owner.id);
+    const refusal = await turnRefusal(owner.id, db);
     if (refusal) return { ok: false, skip: refusal.reason, message: refusal.message };
   } else {
     const [agent] = await db.select({ isActive: users.isActive, enabled: agentProfiles.enabled })
@@ -433,6 +453,14 @@ export async function listAutomationRuns(actor: Actor, id: string, limit = 20): 
   return rows.map(runView);
 }
 
+/** One of its runs, however old: an Inbox report may link to one past the newest page. */
+export async function getAutomationRun(actor: Actor, id: string, runId: string): Promise<AutomationRunView> {
+  await loadManageable(actor, id);
+  const [run] = await getDb().db.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.automationId, id)));
+  if (!run) throw err.notFound('Run not found');
+  return runView(run);
+}
+
 /** A run's live log, for whoever manages the automation (R37: the Inbox links here). */
 export async function getAutomationRunEvents(actor: Actor, id: string, runId: string, afterSeq: number) {
   await loadManageable(actor, id);
@@ -468,7 +496,8 @@ async function startAutomationRun(run: RunRow) {
   const instructions = agent?.instructions?.trim();
   return {
     prompt: buildAutomationBrief({
-      name: row.name, schedule: scheduleOf(row), instruction: row.instruction, timeZone: await workspaceTimeZone(), now: new Date(),
+      // The instruction as it was when the run was queued: an edit since is the next run's.
+      name: row.name, schedule: scheduleOf(row), instruction: run.prompt || row.instruction, timeZone: await workspaceTimeZone(), now: new Date(),
       startedBy: requester ? { kind: 'manual', personName: requester.name } : { kind: 'schedule' },
     }),
     systemAppend: instructions ? `${rules}\n\nInstructions for ${agent!.name} from the workspace:\n${instructions}` : rules,

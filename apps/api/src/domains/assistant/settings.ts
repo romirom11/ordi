@@ -4,15 +4,21 @@
  * credential is there to spend. Lives next to the credential on Settings →
  * Agents; nothing is added to the credential model.
  */
-import { getDb, schema, eq, and, sql, inArray } from '@ordi/db';
+import { getDb, schema, eq, and, sql, inArray, type Database } from '@ordi/db';
 import type { AssistantSettingsInput } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
-import { ENV_CREDENTIAL_ID, ENV_OPENAI_CREDENTIAL_ID, resolveCredentialChain } from '../agents/credentials';
+import { ENV_CREDENTIAL_ID, ENV_OPENAI_CREDENTIAL_ID, loadCredentialSlots, resolveCredentialChain } from '../agents/credentials';
 
 const { assistantSettings, agentRuns, agentCredentials, users } = schema;
 const ROW_ID = 'workspace';
+
+/**
+ * Where the reads below go: the database, or a transaction – the automation
+ * ticker checks every owner's turn inside its own, on one connection.
+ */
+type Reader = Pick<Database, 'select'>;
 
 export interface AssistantSettingsView {
   enabled: boolean;
@@ -22,9 +28,8 @@ export interface AssistantSettingsView {
   version: number;
 }
 
-export async function loadSettings(): Promise<AssistantSettingsView> {
-  const { db } = getDb();
-  const [row] = await db.select().from(assistantSettings).where(eq(assistantSettings.id, ROW_ID));
+export async function loadSettings(reader: Reader = getDb().db): Promise<AssistantSettingsView> {
+  const [row] = await reader.select().from(assistantSettings).where(eq(assistantSettings.id, ROW_ID));
   return {
     enabled: row?.enabled ?? false,
     monthlyTurnLimit: row?.monthlyTurnLimit ?? null,
@@ -59,12 +64,12 @@ export async function updateSettings(actor: Actor, input: AssistantSettingsInput
  * workspace primary, then the fallback, then the environment's key), or null
  * when there is none. A Codex credential is not one the assistant can use.
  */
-export async function assistantCredentialKind(): Promise<'api_key' | 'subscription' | null> {
-  const { db } = getDb();
-  for (const id of await resolveCredentialChain({ credentialId: null, fallbackCredentialId: null })) {
+export async function assistantCredentialKind(reader: Reader = getDb().db): Promise<'api_key' | 'subscription' | null> {
+  const slots = await loadCredentialSlots(new Date(), reader);
+  for (const id of await resolveCredentialChain({ credentialId: null, fallbackCredentialId: null }, slots)) {
     if (id === ENV_OPENAI_CREDENTIAL_ID) continue;
     if (id === ENV_CREDENTIAL_ID) return 'api_key';
-    const [cred] = await db.select({ provider: agentCredentials.provider, kind: agentCredentials.kind }).from(agentCredentials).where(eq(agentCredentials.id, id));
+    const [cred] = await reader.select({ provider: agentCredentials.provider, kind: agentCredentials.kind }).from(agentCredentials).where(eq(agentCredentials.id, id));
     if (cred?.provider === 'anthropic') return cred.kind === 'subscription' ? 'subscription' : 'api_key';
   }
   return null;
@@ -85,9 +90,8 @@ const costOf = sql<string>`coalesce(sum((${agentRuns.usage} ->> 'costUsd')::nume
 
 export interface Usage { turns: number; costUsd: number }
 
-export async function monthUsage(userId: string): Promise<Usage> {
-  const { db } = getDb();
-  const [row] = await db.select({ turns: sql<number>`count(*)::int`, cost: costOf }).from(agentRuns)
+export async function monthUsage(userId: string, reader: Reader = getDb().db): Promise<Usage> {
+  const [row] = await reader.select({ turns: sql<number>`count(*)::int`, cost: costOf }).from(agentRuns)
     .where(and(monthTurns, eq(agentRuns.agentUserId, userId)));
   return { turns: Number(row?.turns ?? 0), costUsd: Number(row?.cost ?? 0) };
 }
@@ -114,11 +118,11 @@ export interface TurnRefusal {
  * assistant is off, there is no Claude credential, or a monthly limit is
  * reached – each named, so the panel can say which.
  */
-export async function turnRefusal(userId: string): Promise<TurnRefusal | null> {
-  const settings = await loadSettings();
+export async function turnRefusal(userId: string, reader: Reader = getDb().db): Promise<TurnRefusal | null> {
+  const settings = await loadSettings(reader);
   if (!settings.enabled) return { reason: 'assistant_off', message: 'The assistant is off in this workspace. Someone who manages agents turns it on in Settings → Agents → Assistant.' };
-  if (!await assistantCredentialKind()) return { reason: 'no_credential', message: 'No Claude credential is connected. Someone who manages agents connects Claude in Settings → Agents.' };
-  const usage = await monthUsage(userId);
+  if (!await assistantCredentialKind(reader)) return { reason: 'no_credential', message: 'No Claude credential is connected. Someone who manages agents connects Claude in Settings → Agents.' };
+  const usage = await monthUsage(userId, reader);
   if (settings.monthlyTurnLimit != null && usage.turns >= settings.monthlyTurnLimit) {
     return {
       reason: 'turn_limit', limit: settings.monthlyTurnLimit, used: usage.turns,

@@ -202,10 +202,15 @@ async function approvals(actor: Actor) {
 /**
  * The reports of the person's automations (R37), newest first: news, like
  * mentions, linking to the run's log on the automation's page. An
- * automation is its owner's, so only its owner reads them here.
+ * automation is its owner's, so only its owner reads them here, and only
+ * from a signed-in session: an automation is managed from one alone, and a
+ * narrower token of theirs reads none of it. A team automation's reach the
+ * owner only while they still manage agents.
  */
 async function automationReports(actor: Actor) {
+  if (actor.tokenScopes !== null) return [];
   const { db } = getDb();
+  const team = actor.access.permissions.has('agents.manage') ? sql`true` : sql`${agentAutomations.runAs} = 'me'`;
   const attention = sql`(${agentAutomations.notify} = 'always' or ${agentRuns.status} in ('failed', 'needs_input')
     or exists (select 1 from ${agentProposals} pr where pr.run_id = ${agentRuns.id}))`;
   const rows = await db.select({
@@ -218,6 +223,7 @@ async function automationReports(actor: Actor) {
       eq(agentAutomations.ownerId, actor.userId),
       inArray(agentRuns.status, ['succeeded', 'failed', 'needs_input']),
       gt(agentRuns.finishedAt, recent()),
+      team,
       attention,
     ))
     .orderBy(desc(agentRuns.finishedAt))

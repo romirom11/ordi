@@ -90,6 +90,22 @@ async function execute(runId: string): Promise<void> {
   await executeRun(localRunBackend, toClaimedRun(row));
 }
 
+/** An API token of the person's, as a CLI or a connected client holds one. */
+async function apiToken(key: string, scopes: string[]): Promise<string> {
+  const raw = `ordi_${generateToken(24)}`;
+  await getDb().db.insert(apiTokens).values({
+    id: ulid(), userId: users[key]!.userId, name: 'CLI', hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
+  });
+  return raw;
+}
+
+const withToken = (raw: string, path: string) => app.request(`/api/v1${path}`, { headers: { authorization: `Bearer ${raw}` } });
+
+/** What the activity log holds of a record, as one text. */
+async function audit(entityId: string): Promise<string> {
+  return JSON.stringify(await getDb().db.select().from(activityLog).where(eq(activityLog.entityId, entityId)));
+}
+
 async function automationRow(id: string) {
   const [row] = await getDb().db.select().from(agentAutomations).where(eq(agentAutomations.id, id));
   return row!;
@@ -341,12 +357,23 @@ describe('a personal automation\'s proposal', () => {
     const id = ulid();
     await getDb().db.insert(schema.agentProposals).values({
       id, agentUserId: users.member!.userId, subject: 'automation', automationId: automation.id, tool: 'delete_workflow_status',
-      arguments: { statusId: ulid() }, waitingOn: users.member!.userId, expiresAt: new Date('2026-11-27T10:00:00Z'),
+      arguments: { statusId: ulid() }, waitingOn: users.member!.userId,
+      // Pending by the database's own clock too, which is not frozen.
+      expiresAt: new Date('2099-01-01T00:00:00Z'),
     });
     expect((await as('member').get(`/agent-proposals/${id}`)).status).toBe(200);
     // An agents manager neither reads it nor decides it.
     expect((await as('owner').get(`/agent-proposals/${id}`)).status).toBe(404);
     expect((await as('owner').post(`/agent-proposals/${id}/decline`, {})).status).toBe(404);
+    // Nor does a token of the owner's: neither the list nor the count shows it.
+    const token = await apiToken('member', ['projects.read', 'assistant.use']);
+    const viaToken = await json(withToken(token, '/inbox'));
+    expect(viaToken.proposals.some((x: { id: string }) => x.id === id)).toBe(false);
+    expect((await json(withToken(token, '/inbox/count'))).proposals).toBe(0);
+    expect((await json(as('member').get('/inbox/count'))).proposals).toBe(1);
+    // Declined, its reason stays with its person, out of the workspace's audit trail.
+    expect((await as('member').post(`/agent-proposals/${id}/decline`, { reason: 'the Q3 statuses stay' })).status).toBe(200);
+    expect(await audit(id)).not.toContain('the Q3 statuses stay');
   });
 });
 
@@ -425,5 +452,96 @@ describe('the ticker', () => {
     expect(a.queued.length + b.queued.length).toBe(1);
     expect(await runsOf(automation.id)).toHaveLength(1);
     expect((await automationRow(automation.id)).nextRunAt?.toISOString()).toBe('2026-11-20T11:00:00.000Z');
+  });
+});
+
+describe('the audit trail', () => {
+  it('keeps of a personal automation only what it is, never its name or instruction; of a team one all of it', async () => {
+    at('2026-11-20T10:00:00Z');
+    const mine = await create('member', { name: 'Salary check', instruction: 'Compare my pay with the market rate.' });
+    const renamed = await json(as('member').patch(`/automations/${mine.id}`, { name: 'Pay review', instruction: 'Look at my pay again.', version: mine.version }));
+    await as('member').patch(`/automations/${mine.id}`, { enabled: false, version: renamed.version });
+    const trail = await audit(mine.id);
+    for (const secret of ['Salary check', 'Pay review', 'Compare my pay', 'Look at my pay']) expect(trail).not.toContain(secret);
+    expect(trail).toContain('weekly');
+    const actions = (await getDb().db.select().from(activityLog).where(eq(activityLog.entityId, mine.id))).map((a) => a.action);
+    expect(actions).toEqual(expect.arrayContaining(['created', 'updated', 'disabled']));
+
+    const agent = await createAgent(users, { name: 'Audit Bot' });
+    const team = await create('owner', { name: 'Team digest', instruction: 'Digest the pipeline.', runAs: 'agent', agentUserId: agent.id });
+    expect(await audit(team.id)).toContain('Digest the pipeline.');
+  });
+});
+
+describe('Inbox reports', () => {
+  it('reach the owner\'s signed-in session only, and a team automation\'s only while the owner manages agents', async () => {
+    at('2026-11-20T10:00:00Z');
+    const mine = await create('member', { name: 'Mine', maxRunsPerHour: 5 });
+    playing(async () => report('Personal report.'));
+    await execute((await json(as('member').post(`/automations/${mine.id}/run`))).runId);
+    expect((await json(as('member').get('/inbox'))).automationReports.map((r: { automation: { id: string } }) => r.automation.id)).toContain(mine.id);
+    const token = await apiToken('member', ['projects.read', 'assistant.use']);
+    expect((await json(withToken(token, '/inbox'))).automationReports).toEqual([]);
+
+    const agent = await createAgent(users, { name: 'Digest Bot' });
+    const team = await create('admin', { name: 'Team report', runAs: 'agent', agentUserId: agent.id });
+    playing(async () => report('Team report.'));
+    await execute((await json(as('admin').post(`/automations/${team.id}/run`))).runId);
+    const teamReports = async () => (await json(as('admin').get('/inbox'))).automationReports.filter((r: { automation: { id: string } }) => r.automation.id === team.id);
+    expect(await teamReports()).toHaveLength(1);
+    const { db } = getDb();
+    const [admin] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, users.admin!.userId));
+    const managing = and(eq(schema.rolePermissions.roleId, admin!.roleId), eq(schema.rolePermissions.permission, 'agents.manage'));
+    await db.delete(schema.rolePermissions).where(managing);
+    try {
+      expect(await teamReports()).toEqual([]);
+    } finally {
+      await db.insert(schema.rolePermissions).values({ roleId: admin!.roleId, permission: 'agents.manage' });
+    }
+  });
+});
+
+describe('editing', () => {
+  it('moves the next run only for a new schedule or a switch back on; a rename, or a once that ran, keeps it', async () => {
+    at('2026-11-20T10:00:00Z');
+    const weekly = await create('member', { name: 'Steady' });
+    expect(weekly.nextRunAt).toBe('2026-11-23T07:00:00.000Z');
+    at('2026-11-23T08:00:00Z');
+    // Between its slots, the form sends the same schedule with a new name: nothing moves.
+    await getDb().db.update(agentAutomations).set({ nextRunAt: new Date('2026-11-23T07:00:00Z') }).where(eq(agentAutomations.id, weekly.id));
+    const same = await json(as('member').patch(`/automations/${weekly.id}`, {
+      name: 'Steady, renamed', schedule: { kind: 'weekly', days: [1], time: '09:00', timezone: 'Europe/Kyiv' }, version: (await automationRow(weekly.id)).version,
+    }));
+    expect(same.nextRunAt).toBe('2026-11-23T07:00:00.000Z');
+    // A new time is a new schedule.
+    const moved = await json(as('member').patch(`/automations/${weekly.id}`, { schedule: { kind: 'weekly', days: [1], time: '18:00' }, version: same.version }));
+    expect(moved.nextRunAt).toBe('2026-11-23T16:00:00.000Z');
+
+    at('2026-11-20T10:00:00Z');
+    const once = await create('member', { name: 'One-off', schedule: { kind: 'once', date: '2026-11-21', time: '09:00' } });
+    await runAutomationTicker(at('2026-11-21T07:00:30Z'));
+    expect((await automationRow(once.id)).nextRunAt).toBeNull();
+    const fresh = await json(as('member').get(`/automations/${once.id}`));
+    const edited = await as('member').patch(`/automations/${once.id}`, { name: 'One-off, done', schedule: fresh.schedule, version: fresh.version });
+    expect(edited.status).toBe(200);
+  });
+});
+
+describe('a run\'s instruction', () => {
+  it('is the one it was queued with, whatever the automation says by the time it starts; an old run is read on its own', async () => {
+    at('2026-11-20T10:00:00Z');
+    const automation = await create('member', { name: 'Snapshot', instruction: 'Count my open tasks.' });
+    const { runId } = await json(as('member').post(`/automations/${automation.id}/run`));
+    await as('member').patch(`/automations/${automation.id}`, { instruction: 'Delete every task I own.', version: automation.version });
+    const seen = playing(async () => report('Three open tasks.'));
+    await execute(runId);
+    expect(seen[0]!.prompt.endsWith('Count my open tasks.')).toBe(true);
+    expect(seen[0]!.prompt).not.toContain('Delete every task');
+
+    // Linked from the Inbox, a run is read by its id, past the newest page.
+    expect(await json(as('member').get(`/automations/${automation.id}/runs/${runId}`))).toMatchObject({ id: runId, status: 'succeeded', summary: 'Three open tasks.' });
+    const other = await create('member', { name: 'Other' });
+    expect((await as('member').get(`/automations/${other.id}/runs/${runId}`)).status).toBe(404);
+    expect((await as('owner').get(`/automations/${automation.id}/runs/${runId}`)).status).toBe(404);
   });
 });

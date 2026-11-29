@@ -345,8 +345,9 @@ async function pendingFor(actor: Actor) {
   const onReadableTask = projectIds.length
     ? sql`(${agentProposals.taskId} is null or exists (select 1 from ${tasks} t where t.id = ${agentProposals.taskId} and t.deleted_at is null and t.project_id = any(${sql.param(projectIds)}::text[])))`
     : sql`${agentProposals.taskId} is null`;
-  // A conversation's proposals are for its person's signed-in session only.
-  const conversations = actor.tokenScopes === null ? sql`true` : isNull(agentProposals.conversationId);
+  // A conversation's proposals, and a personal automation's, are for its person's signed-in session only.
+  const conversations = actor.tokenScopes === null ? sql`true`
+    : and(isNull(agentProposals.conversationId), sql`not coalesce(${agentProposals.subject} = 'automation' and ${agentProposals.agentUserId} = ${agentProposals.waitingOn}, false)`);
   return and(eq(agentProposals.waitingOn, actor.userId), eq(agentProposals.status, 'pending'), sql`${agentProposals.expiresAt} > now()`, onReadableTask, conversations);
 }
 
@@ -390,8 +391,8 @@ async function decide(actor: Actor, id: string, to: 'approved' | 'declined', rea
       .where(eq(agentProposals.id, id));
     await writeActivity(tx, {
       entityType: 'agent_proposal', entityId: id, action: to, actorId: actor.userId, actorType: actor.actorType,
-      // A conversation's decline reason stays in the conversation, out of the audit trail.
-      diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId, ...(to === 'declined' && reason && !row.conversationId ? { reason } : {}) },
+      // A conversation's or a personal automation's decline reason stays with its person, out of the audit trail.
+      diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId, ...(to === 'declined' && reason && !personsOwnProposal(row) ? { reason } : {}) },
     });
     return { row: { ...row, status: to, decidedBy: actor.userId, decidedAt: now }, refused: null };
   });

@@ -55,6 +55,8 @@ export function automationsRoutes() {
 
   app.get('/:id/runs', access, requireSession, async (c) => c.json({ data: await service.listAutomationRuns(currentActor(c), c.req.param('id')) }));
 
+  app.get('/:id/runs/:runId', access, requireSession, async (c) => c.json(await service.getAutomationRun(currentActor(c), c.req.param('id'), c.req.param('runId'))));
+
   app.get('/:id/runs/:runId/events', access, requireSession, async (c) => {
     const after = Number(c.req.query('after') ?? 0) || 0;
     return c.json({ data: await service.getAutomationRunEvents(currentActor(c), c.req.param('id'), c.req.param('runId'), after) });
