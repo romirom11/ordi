@@ -4,7 +4,18 @@ import { defineConfig } from 'vitest/config';
 // Point the whole test run at the test database and disable background workers.
 // TEST_DATABASE_URL is the template: global-setup migrates it once and clones
 // one copy per worker (worker-db.ts points each worker at its own copy).
-process.env.ORDI_TEST_TEMPLATE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/ordi_test';
+// There is no default: a fallback to localhost:5432 has twice pointed a test
+// run at another project's database on a developer's machine. The global
+// setup drops and re-creates databases, so the run must name its own.
+if (!process.env.TEST_DATABASE_URL) {
+  throw new Error(
+    'TEST_DATABASE_URL is not set. The API tests drop and re-create databases, so they need a Postgres of their own, '
+    + 'for example: docker run -d --rm --name ordi-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=ordi_test '
+    + '-p 127.0.0.1:55432:5432 postgres:16-alpine, then TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/ordi_test. '
+    + 'See CONTRIBUTING.md.',
+  );
+}
+process.env.ORDI_TEST_TEMPLATE_URL = process.env.TEST_DATABASE_URL;
 process.env.DATABASE_URL = process.env.ORDI_TEST_TEMPLATE_URL;
 process.env.WORKERS_ENABLED = 'false';
 process.env.NODE_ENV = 'test';
