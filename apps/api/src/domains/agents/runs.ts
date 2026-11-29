@@ -359,13 +359,13 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
   return after!;
 }
 
-/** R32: park the run until the provider's window resets; the claim query resumes it. */
 /**
  * The soonest a parked run comes due again: its worker still cleans up after
  * it, and the same run claimed again meanwhile would start beside that.
  */
 const MIN_PARK_MS = 5_000;
 
+/** R32: park the run until the provider's window resets; the claim query resumes it. */
 export async function parkRunForQuota(runId: string, requestedRetryAt: Date, reason: string, progress: { sessionId?: string | null; branch?: string | null } = {}): Promise<void> {
   const retryAt = new Date(Math.max(requestedRetryAt.getTime(), Date.now() + MIN_PARK_MS));
   const { db } = getDb();

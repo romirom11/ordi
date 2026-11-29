@@ -375,7 +375,139 @@ describe('the worker', () => {
     await stuck.opened;
     const failed = await loadRun(nextId!);
     expect(failed.status).toBe('failed');
-    expect(failed.error).toMatch(/previous run's checkout cleanup did not finish/);
+    expect(failed.error).toBe('The previous run in this directory has not finished within 0 seconds; retry the run');
+  });
+
+  /**
+   * A backend with no database behind it: every run is one task's, of one
+   * agent, so they all queue for one checkout. What it is asked is recorded.
+   */
+  function queueBackend(taskId: string, opts: { cancelled?: Set<string> } = {}) {
+    const calls: string[] = [];
+    const backend: RunBackend = {
+      apiBase: () => 'http://127.0.0.1:1/api/v1',
+      heartbeat: async () => {}, claim: async () => [], touch: async () => {}, progress: async () => {}, event: async () => {},
+      repository: async () => null,
+      cancelRequested: async (id) => opts.cancelled?.has(id) ?? false,
+      prepare: async (id) => {
+        calls.push(`prepare ${id}`);
+        return {
+          run: claimedFor(id, taskId), subject: 'task', runtime: 'claude_code',
+          profile: { model: null, maxTurns: 5, maxRunMinutes: 5, maxBudgetUsd: null, completionCategory: 'in_review', instructions: '' },
+          agent: { id: agentId, name: 'Assistant', email: 'a@example.com' },
+          task: { id: taskId, number: 1, title: 'Queue', description: '' }, project: { id: ulid(), key: 'QUE', name: 'Queue' },
+          connectors: [], credentials: [{ id: 'cred', kind: 'api_key', secret: 'sk-ant-queue-secret-value', provider: 'anthropic', baseUrl: null }],
+          secrets: [], repo: null, taskUrl: '',
+        };
+      },
+      start: async () => ({ token: 'ordi_queue_token_value', prompt: 'Go', promptIfSessionLost: 'Go', systemAppend: '', blockIds: [] }),
+      park: async (id) => { calls.push(`park ${id}`); },
+      finish: async (id) => { calls.push(`finish ${id}`); },
+      fail: async (id, error) => { calls.push(`fail ${id}: ${error}`); },
+    };
+    return { backend, calls };
+  }
+
+  function claimedFor(id: string, taskId: string): ClaimedRun {
+    return {
+      id, subject: 'task', taskId, projectId: ulid(), conversationId: null, automationId: null,
+      agentUserId: agentId, trigger: 'manual', sessionId: null, branch: 'queue-branch', prUrl: null, commentId: null,
+    };
+  }
+
+  it('runs waiting for one checkout go one at a time, in the order they came', async () => {
+    const taskId = ulid();
+    const { backend, calls } = queueBackend(taskId);
+    const inRuntime = new Map([['A', gate()], ['B', gate()], ['C', gate()]]);
+    const finishRuntime = new Map([['A', gate()], ['B', gate()], ['C', gate()]]);
+    let current = '';
+    restoreAdapter = setRuntimeAdapter(adapter(async (input) => {
+      const id = input.prompt === 'Go' ? current : '';
+      inRuntime.get(id)!.open();
+      await finishRuntime.get(id)!.opened;
+      return answered(`${id}-session`, 'Done.');
+    }));
+    const waiting = new Map([['B', gate()], ['C', gate()]]);
+    const cleanupOf = new Map([['A', gate()], ['B', gate()], ['C', gate()]]);
+    const order = ['A', 'B', 'C'];
+    let cleaned = 0;
+    setWorkerTestHooks({
+      waiting: (runId) => { calls.push(`waits ${runId}`); waiting.get(runId)?.open(); },
+      cleanup: async () => {
+        const id = order[cleaned++]!;
+        calls.push(`cleanup ${id}`);
+        await cleanupOf.get(id)!.opened;
+        calls.push(`cleaned ${id}`);
+      },
+    });
+    // A takes the checkout and is inside its run.
+    current = 'A';
+    const a = executeRun(backend, claimedFor('A', taskId));
+    await inRuntime.get('A')!.opened;
+    // B, then C, come for the same checkout and wait.
+    const b = executeRun(backend, claimedFor('B', taskId));
+    await waiting.get('B')!.opened;
+    const c = executeRun(backend, claimedFor('C', taskId));
+    await waiting.get('C')!.opened;
+    // A lets go: B prepares and runs; C still waits.
+    current = 'B';
+    finishRuntime.get('A')!.open();
+    cleanupOf.get('A')!.open();
+    await inRuntime.get('B')!.opened;
+    expect(calls).not.toContain('prepare C');
+    finishRuntime.get('B')!.open();
+    // B's cleanup holds the checkout: C still waits until it ends.
+    await vi.waitFor(() => expect(calls).toContain('cleanup B'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(calls).not.toContain('prepare C');
+    current = 'C';
+    cleanupOf.get('B')!.open();
+    await inRuntime.get('C')!.opened;
+    finishRuntime.get('C')!.open();
+    cleanupOf.get('C')!.open();
+    await Promise.all([a, b, c]);
+    expect(calls).toEqual([
+      'prepare A', 'waits B', 'waits C', 'finish A', 'cleanup A', 'cleaned A',
+      'prepare B', 'finish B', 'cleanup B', 'cleaned B',
+      'prepare C', 'finish C', 'cleanup C', 'cleaned C',
+    ]);
+  });
+
+  it('a run cancelled while it waited for the checkout prepares nothing', async () => {
+    const taskId = ulid();
+    const cancelled = new Set<string>();
+    const { backend, calls } = queueBackend(taskId, { cancelled });
+    const release = gate();
+    const inRuntime = gate();
+    restoreAdapter = setRuntimeAdapter(adapter(async () => { inRuntime.open(); await release.opened; return answered('a', 'Done.'); }));
+    const bWaits = gate();
+    setWorkerTestHooks({ waiting: () => bWaits.open(), cleanup: async () => { calls.push('cleanup'); } });
+    const a = executeRun(backend, claimedFor('A', taskId));
+    await inRuntime.opened;
+    const b = executeRun(backend, claimedFor('B', taskId));
+    await bWaits.opened;
+    cancelled.add('B');
+    release.open();
+    await Promise.all([a, b]);
+    expect(calls).toEqual(['prepare A', 'finish A', 'cleanup']);
+    expect(inFlightRunIds()).not.toContain('B');
+  });
+
+  it('a run claimed again while its own earlier execution still holds the checkout is not failed when the wait runs out', async () => {
+    const taskId = ulid();
+    const { backend, calls } = queueBackend(taskId);
+    const release = gate();
+    const inRuntime = gate();
+    restoreAdapter = setRuntimeAdapter(adapter(async () => { inRuntime.open(); await release.opened; return answered('a', 'Done.'); }));
+    setWorkerTestHooks({ holdWaitMs: 100, cleanup: async () => { calls.push('cleanup'); } });
+    const first = executeRun(backend, claimedFor('A', taskId));
+    await inRuntime.opened;
+    // The same run id again: a park that came due, or a re-claim after the sweep.
+    await executeRun(backend, claimedFor('A', taskId));
+    expect(calls).toEqual(['prepare A']);
+    release.open();
+    await first;
+    expect(calls).toEqual(['prepare A', 'finish A', 'cleanup']);
   });
 
   it('prunes old conversation and automation directories with the task ones', async () => {

@@ -82,20 +82,35 @@ export function runMcpServers(base: string, token: string, connectors: readonly 
  * so that run may be claimed while this one is still preparing or deleting the
  * checkout: it waits here before it takes the directory. Two agents on one
  * task share a checkout and do not wait for each other (ORD-75).
+ *
+ * A queue in arrival order: each run takes its place at once, chained after
+ * the one before it, so of two runs waiting on one holder only the first goes
+ * when it lets go. `tail` settles when every place so far has been given up,
+ * in order; `holder` is the run id of the last place.
  */
-const heldDirs = new Map<string, Promise<void>>();
+const heldDirs = new Map<string, { tail: Promise<void>; holder: string }>();
 
 const holdKey = (dir: string, agentUserId: string): string => `${dir}\u0000${agentUserId}`;
 
-/** Hold a directory; the release resolves this hold only, and the entry goes once every overlapping hold has. */
-function holdDir(key: string): () => void {
-  let done!: () => void;
-  const mine = new Promise<void>((resolve) => { done = resolve; });
-  const before = heldDirs.get(key);
-  const all = before ? Promise.all([before, mine]).then(() => {}) : mine;
-  heldDirs.set(key, all);
-  void all.then(() => { if (heldDirs.get(key) === all) heldDirs.delete(key); });
-  return done;
+interface Place {
+  /** Settles when every run before this one has given up its place. */
+  ready: Promise<void>;
+  /** The run id of the place just before this one, if any. */
+  before: string | null;
+  /** Gives this place up: the next run goes once everything before it has gone too. */
+  release: () => void;
+}
+
+/** Take a place in the directory's queue, at once. */
+function takePlace(key: string, runId: string): Place {
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => { release = resolve; });
+  const previous = heldDirs.get(key);
+  const ready = previous?.tail ?? Promise.resolve();
+  const tail = ready.then(() => mine);
+  heldDirs.set(key, { tail, holder: runId });
+  void tail.then(() => { if (heldDirs.get(key)?.tail === tail) heldDirs.delete(key); });
+  return { ready, before: previous?.holder ?? null, release };
 }
 
 /** How long a run waits for the previous run's hold on its directory before it gives up. */
@@ -117,15 +132,14 @@ export function setWorkerTestHooks(next: Partial<WorkerTestHooks> | null): void 
   hooks = { ...defaultHooks, ...(next ?? {}) };
 }
 
-/** True when the previous hold was released in time. */
-async function waitForHold(key: string, runId: string): Promise<boolean> {
-  const previous = heldDirs.get(key);
-  if (!previous) return true;
+/** True when every run before this place let go in time. */
+async function waitForTurn(place: Place, runId: string): Promise<boolean> {
+  if (!place.before) return true;
   hooks.waiting(runId);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), hooks.holdWaitMs); });
   try {
-    return await Promise.race([previous.then(() => true as const), late]);
+    return await Promise.race([place.ready.then(() => true as const), late]);
   } finally {
     clearTimeout(timer);
   }
@@ -144,8 +158,10 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   let subject: RunSubjectRef | null = null;
   let mcpOnly = false;
   let releaseCheckout = (): void => {};
-  // Set once the run has taken its directory: only then does it clean it up.
-  let releaseDir: (() => void) | null = null;
+  // The run's place in its directory's queue, and whether it took the
+  // directory: only then does it clean it up.
+  let place: Place | null = null;
+  let tookDir = false;
   // Liveness from claim to finish: a slow clone or push must not look like a
   // dead worker to the stale-run sweep.
   const liveness = setInterval(() => { void backend.touch(runId).catch(() => {}); }, 30_000);
@@ -165,12 +181,24 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // run does not end processes by their directory in it (ORD-62).
     const workDir = mcpOnly ? scratchDir(subject) : checkoutDir(subject.id);
     // The previous run of this agent here may still be preparing or deleting it.
-    const key = holdKey(workDir, claimed.agentUserId);
-    if (!await waitForHold(key, runId)) {
-      await backend.fail(runId, `The previous run's checkout cleanup did not finish within ${Math.round(hooks.holdWaitMs / 1000)} seconds; retry the run`);
+    place = takePlace(holdKey(workDir, claimed.agentUserId), runId);
+    if (!await waitForTurn(place, runId)) {
+      // Given up at once, so the runs behind it do not wait on this one too.
+      place.release();
+      if (place.before === runId) {
+        // This run's own earlier execution (it was parked or lost and claimed
+        // again) still holds the directory. Failing would end the run that
+        // execution is still finishing: the claim is left as it is, and the
+        // earlier execution's end or the stale-run sweep settles it.
+        await log('This run\'s previous execution on this worker has not let go of its directory; leaving the claim to it');
+        return;
+      }
+      await backend.fail(runId, `The previous run in this directory has not finished within ${Math.round(hooks.holdWaitMs / 1000)} seconds; retry the run`);
       return;
     }
-    releaseDir = holdDir(key);
+    // Cancelled while it waited: nothing to prepare.
+    if (place.before && await backend.cancelRequested(runId).catch(() => false)) return;
+    tookDir = true;
     releaseCheckout = holdCheckout(workDir);
     const bundle = await backend.prepare(runId);
     const { profile, agent, task, project, credentials } = bundle;
@@ -366,8 +394,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     clearInterval(liveness);
     // Cleaned up before anything learns the run is over: the next run in
     // this directory, and a worker waiting for a free slot.
-    if (subject && releaseDir) await (mcpOnly ? touchSubjectDir(subject) : hooks.cleanup(subject.id, { keepCheckout })).catch(() => {});
-    releaseDir?.();
+    if (subject && tookDir) await (mcpOnly ? touchSubjectDir(subject) : hooks.cleanup(subject.id, { keepCheckout })).catch(() => {});
+    place?.release();
     releaseCheckout();
     if (inFlight.get(runId) === execution) inFlight.delete(runId);
     for (const wake of slotWaiters) wake();
