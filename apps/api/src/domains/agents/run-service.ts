@@ -17,7 +17,7 @@ import { broadcaster } from '../../core/events';
 import type { Actor } from '../../context';
 import { buildAccessContext } from '../../core/access';
 import { loadRolePermissions } from '../../core/rbac';
-import { loadRuntimeCredential, resolveCredentialChain } from './credentials';
+import { loadRuntimeCredential, resolveCredentialChain, saveRotatedCredential } from './credentials';
 import { secretValues } from './connectors';
 import { closeRunConnections } from './gateway';
 import { buildRulesOfEngagement, buildTaskBrief, type PromptContext } from './prompt';
@@ -627,4 +627,5 @@ export const localRunBackend: RunBackend = {
   park,
   finish,
   fail,
+  saveCredential: (runId, credentialId, secret) => saveRotatedCredential(credentialId, secret, { runId }),
 };

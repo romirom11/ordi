@@ -23,6 +23,8 @@ import { createHttpRunBackend } from '../domains/agents/run-backend-http';
 import { app } from './helpers';
 import { claimRuns, requeueStaleRuns, listRuns, cancelRun, queueRun } from '../domains/agents/runs';
 import { env } from '../env';
+import { decrypt } from '../lib/crypto';
+import { saveRotatedCredential } from '../domains/agents/credentials';
 
 let ws: Workspace;
 let agentId: string;
@@ -245,8 +247,9 @@ describe('the worker end to end', () => {
     const input = seen!;
     // A credential now also names its provider and any custom base URL; the
     // primary one here is a native Anthropic key, so the URL stays null.
+    // It carries where a rotated one goes back to (ORD-70).
     expect(input.credential).toEqual({
-      provider: 'anthropic', kind: 'api_key', secret: 'sk-ant-primary-secret-value', baseUrl: null,
+      provider: 'anthropic', kind: 'api_key', secret: 'sk-ant-primary-secret-value', baseUrl: null, onRotated: expect.any(Function),
     });
     expect(input.prompt).toContain('DSP-');
     expect(input.prompt).toContain('Fix the retry logic');
@@ -953,5 +956,54 @@ describe('a worker process without the database', () => {
     await expect(wrong.claim('x', 1)).rejects.toThrow(/401/);
     env.agentWorkerSecret = '';
     await expect(backend.claim('x', 1)).rejects.toThrow(/503/);
+  });
+
+  it('stores the tokens a run\'s Codex refreshed, encrypted, and the next run is given them (ORD-70)', async () => {
+    const spent = JSON.stringify({ tokens: { refresh_token: 'rt-spent-ord70-value' } });
+    const rotated = JSON.stringify({ tokens: { refresh_token: 'rt-rotated-ord70-value' }, last_refresh: '2026-11-29T00:00:00Z' });
+    const codex = await addCredential(ws.users, { provider: 'openai', kind: 'subscription', label: 'ChatGPT plan', secret: spent, slot: 'primary' });
+    env.agentWorkerSecret = 'test-worker-secret';
+    const viaApp = async (url: string, init?: RequestInit) => app.request(url, init);
+    const backend = createHttpRunBackend({ apiUrl: 'http://ordi.internal:3000', secret: 'test-worker-secret', fetch: viaApp });
+    setGitRunner(fakeGit([]));
+    const given: string[] = [];
+    // A stand-in for the Codex adapter: it reports the refreshed tokens as removeCodexCredential does, and says them in the log.
+    restoreAdapter = setRuntimeAdapter(adapter(async (input) => {
+      given.push(input.credential.secret);
+      if (input.credential.secret === spent) {
+        await input.credential.onRotated!(rotated);
+        await input.onEvent({ type: 'assistant', text: `auth.json now holds ${rotated}`, toolUses: [] });
+      }
+      return done();
+    }));
+    let finishedRunId = '';
+    try {
+      for (const title of ['Refreshes the tokens', 'Runs on the refreshed tokens']) {
+        const task = await newTask(title);
+        await assign(task.id, [agentId]);
+        const [claimed] = await backend.claim('rotating-worker', 1);
+        expect(claimed?.taskId).toBe(task.id);
+        await executeRun(backend, claimed!);
+        const [run] = await runsForTask(task.id);
+        expect(run!.status).toBe('succeeded');
+        finishedRunId = run!.id;
+        // The log is scrubbed of the new tokens as of the old ones.
+        expect(JSON.stringify(await eventsForRun(run!.id))).not.toContain('rt-rotated-ord70-value');
+      }
+      expect(given).toEqual([spent, rotated]);
+      const { db } = getDb();
+      const [row] = await db.select().from(schema.agentCredentials).where(eq(schema.agentCredentials.id, codex.id));
+      expect(row!.secret).not.toContain('rt-rotated');
+      expect(decrypt(row!.secret)).toBe(rotated);
+
+      // Only an active Codex subscription, only with JSON, and only for a run a worker holds.
+      await expect(backend.saveCredential(finishedRunId, codex.id, rotated)).rejects.toThrow(/4\d\d/);
+      const key = await addCredential(ws.users, { label: 'A key', secret: 'sk-ant-not-rotated-value' });
+      await expect(saveRotatedCredential(key.id, rotated)).rejects.toThrow(/Codex subscription/);
+      await expect(saveRotatedCredential(codex.id, 'not json')).rejects.toThrow(/JSON/);
+      expect(decrypt((await db.select().from(schema.agentCredentials).where(eq(schema.agentCredentials.id, codex.id)))[0]!.secret)).toBe(rotated);
+    } finally {
+      env.agentWorkerSecret = '';
+    }
   });
 });

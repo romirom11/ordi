@@ -11,6 +11,12 @@ export interface RuntimeCredential {
   secret: string;
   /** Custom OpenAI-compatible base URL (Codex). Null/undefined = native provider. */
   baseUrl?: string | null;
+  /**
+   * Called with the new secret when the runtime rotated the credential during
+   * a call – a Codex subscription whose tokens were refreshed (ORD-70). It
+   * must replace the stored secret: the old refresh token is spent.
+   */
+  onRotated?: (secret: string) => Promise<void>;
 }
 
 /** An MCP server the runtime may load – always ordi or the connector gateway. */

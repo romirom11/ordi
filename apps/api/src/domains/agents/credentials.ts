@@ -17,6 +17,7 @@ import { encrypt, decrypt } from '../../lib/crypto';
 import { writeActivity } from '../../core/activity';
 import { assertVersion } from '../../core/locking';
 import { runtimeAdapter, type RuntimeCredential } from './runtime';
+import { registeredRunSecrets, registerRunSecrets } from './run-events';
 
 const { agentCredentials } = schema;
 
@@ -228,6 +229,35 @@ export async function resolveCredentialChain(
   return out;
 }
 
+/** Runs that may still hand back a credential they rotated: the worker holds them. */
+const ROTATING_RUN_STATUSES = new Set(['claimed', 'running', 'cancel_requested']);
+
+/**
+ * Stores the tokens Codex refreshed during a call in place of a subscription's
+ * old ones (ORD-70): its refresh token is spent once used, so the next call
+ * would fail with the stored copy. Encrypted as when it was connected; who
+ * connected it and when stay, as nobody reconnected it. Only an active Codex
+ * subscription, only with a JSON object, and from a worker only for a run it
+ * holds.
+ */
+export async function saveRotatedCredential(id: string, secret: string, opts: { runId?: string } = {}): Promise<void> {
+  const { db } = getDb();
+  if (opts.runId) {
+    const [run] = await db.select({ status: schema.agentRuns.status }).from(schema.agentRuns).where(eq(schema.agentRuns.id, opts.runId));
+    if (!run || !ROTATING_RUN_STATUSES.has(run.status)) throw err.domain('The run is not one a worker holds');
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(secret); } catch { throw err.domain('A rotated subscription must be the JSON of auth.json'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw err.domain('A rotated subscription must be a JSON object');
+  const [row] = await db.select().from(agentCredentials).where(eq(agentCredentials.id, id));
+  if (!row || row.status !== 'active' || row.provider !== 'openai' || row.kind !== 'subscription') {
+    throw err.domain('Only an active Codex subscription is rotated by a run');
+  }
+  await db.update(agentCredentials).set({ secret: encrypt(secret) }).where(eq(agentCredentials.id, id));
+  // The run log is scrubbed of the new tokens as of the old ones.
+  if (opts.runId) registerRunSecrets(opts.runId, [...registeredRunSecrets(opts.runId), secret]);
+}
+
 /** R10: a minimal runtime call proving the credential works. */
 export async function verifyCredential(actor: Actor, id: string): Promise<{ ok: boolean; error: string | null; model: string | null }> {
   const cred = await loadRuntimeCredential(id);
@@ -235,7 +265,10 @@ export async function verifyCredential(actor: Actor, id: string): Promise<{ ok: 
   const adapter = cred.provider === 'openai' ? runtimeAdapter('codex') : runtimeAdapter('claude_code');
   const configDir = await mkdtemp(join(tmpdir(), 'ordi-verify-'));
   try {
-    const result = await adapter.verify({ provider: cred.provider as RuntimeCredential['provider'], kind: cred.kind, secret: cred.secret, baseUrl: cred.baseUrl ?? null }, { configDir });
+    const result = await adapter.verify({
+      provider: cred.provider as RuntimeCredential['provider'], kind: cred.kind, secret: cred.secret, baseUrl: cred.baseUrl ?? null,
+      onRotated: (secret) => saveRotatedCredential(id, secret),
+    }, { configDir });
     if (id !== ENV_CREDENTIAL_ID) {
       const { db } = getDb();
       await db.update(agentCredentials).set({

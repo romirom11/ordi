@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { buildRuntimeEnv, createClaudeCodeAdapter, type QueryFn, extractSlug } from '../domains/agents/runtime/claude-code';
+import { buildRuntimeEnv, CREDENTIAL_FD, createClaudeCodeAdapter, type QueryFn, extractSlug } from '../domains/agents/runtime/claude-code';
 import type { RuntimeEvent, RuntimeRunInput } from '../domains/agents/runtime/types';
 
 /** The run's checkout: a scratch directory of its own, never /tmp itself, which a real child's directory sweep would reach (ORD-62). */
@@ -51,18 +51,25 @@ function input(overrides: Partial<RuntimeRunInput> = {}): RuntimeRunInput & { ev
 }
 
 describe('runtime env', () => {
-  it('carries exactly one credential and none of the API secrets', () => {
+  it('names where to read exactly one credential, and holds neither it nor the API secrets (ORD-71)', () => {
     process.env.DATABASE_URL = 'postgres://secret';
     const sub = buildRuntimeEnv({ kind: 'subscription', secret: 'oat' }, '/cfg');
-    expect(sub.CLAUDE_CODE_OAUTH_TOKEN).toBe('oat');
-    expect(sub.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(sub.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR).toBe(String(CREDENTIAL_FD));
+    expect(sub.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR).toBeUndefined();
     expect(sub.DATABASE_URL).toBeUndefined();
     expect(sub.ENCRYPTION_KEY).toBeUndefined();
     expect(sub.HOME).toBe('/cfg');
     expect(sub.CLAUDE_CONFIG_DIR).toBe('/cfg');
     const key = buildRuntimeEnv({ kind: 'api_key', secret: 'sk' }, '/cfg');
-    expect(key.ANTHROPIC_API_KEY).toBe('sk');
-    expect(key.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(key.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR).toBe(String(CREDENTIAL_FD));
+    expect(key.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR).toBeUndefined();
+    // The CLI passes its environment on to every command the agent runs: the secret is never in it.
+    for (const env of [sub, key]) {
+      expect(Object.values(env)).not.toContain('oat');
+      expect(Object.values(env)).not.toContain('sk');
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    }
   });
 });
 
@@ -90,8 +97,11 @@ describe('claude adapter', () => {
       settingSources: ['project'], allowedTools: ['Read'],
     });
     expect((seen.options!.systemPrompt as { append: string }).append).toBe('rules');
-    expect(seen.options!.env!.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-secret');
+    expect(seen.options!.env!.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR).toBe(String(CREDENTIAL_FD));
+    expect(JSON.stringify(seen.options!.env)).not.toContain('sk-ant-oat01-secret');
     expect((seen.options!.mcpServers as Record<string, unknown>).ordi).toBeDefined();
+    // The servers and their bearer go over stdin, not on the CLI's command line.
+    expect(seen.options!.mcpServersDelivery).toBe('initialize');
   });
 
   it('an MCP-only run is offered no built-in tool and its hook refuses any tool that is not an MCP tool', async () => {
@@ -352,7 +362,7 @@ describe('claude adapter', () => {
     expect(slug).toBe('show-remaining-leave-days');
     expect(seen.options).toMatchObject({ model: 'haiku', maxTurns: 1, tools: [], settingSources: [] });
     expect(seen.prompt).toContain('днів відпустки');
-    expect(seen.options!.env!.CLAUDE_CODE_OAUTH_TOKEN).toBe('s');
+    expect(seen.options!.env!.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR).toBe(String(CREDENTIAL_FD));
     // Garbage, an error result or a throw all mean "no suggestion".
     expect(await createClaudeCodeAdapter(scripted([resultOk({ result: '???' })])).suggestBranchSlug({ title: 't', description: '', credential: { kind: 'api_key', secret: 'k' }, configDir: '/tmp' })).toBeNull();
     expect(await createClaudeCodeAdapter(scripted([resultOk({ is_error: true, result: 'nope' })])).suggestBranchSlug({ title: 't', description: '', credential: { kind: 'api_key', secret: 'k' }, configDir: '/tmp' })).toBeNull();

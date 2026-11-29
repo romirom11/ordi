@@ -30,7 +30,7 @@ import type { AddressInfo } from 'node:net';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,9 +41,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { buildServer, preloadOfQuery } from '@ordi/mcp/server';
 import { OrdiClient } from '@ordi/mcp/client';
 import { MCP_PRELOAD_PARAM, MCP_TOOLS, mcpRunCoreTools } from '@ordi/shared';
-import { createClaudeCodeAdapter, type QueryFn } from '../domains/agents/runtime/claude-code';
+import { CREDENTIAL_FD, createClaudeCodeAdapter, type QueryFn } from '../domains/agents/runtime/claude-code';
 import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS, TASK_RUN_DENIED_TOOLS } from '../domains/agents/runtime/tools';
-import type { RuntimeEvent, RuntimeMcpServer, RuntimeOutcome } from '../domains/agents/runtime/types';
+import type { RuntimeCredential, RuntimeEvent, RuntimeMcpServer, RuntimeOutcome } from '../domains/agents/runtime/types';
 import { runMcpServers } from '../workers/agent-runs';
 
 function cliInstalled(): boolean {
@@ -57,7 +57,7 @@ function cliInstalled(): boolean {
 }
 
 type Block = Record<string, unknown>;
-interface Captured { url: string; body: Record<string, any> }
+interface Captured { url: string; body: Record<string, any>; headers: IncomingMessage['headers'] }
 interface SentTool { name: string; description?: string; input_schema?: unknown; defer_loading?: boolean }
 
 const PREFIX = 'mcp__ordi__';
@@ -106,7 +106,7 @@ function fakeMessagesApi() {
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       const body = raw ? JSON.parse(raw) : {};
-      requests.push({ url: req.url ?? '', body });
+      requests.push({ url: req.url ?? '', body, headers: req.headers });
       if (!req.url?.startsWith('/v1/messages') || req.url.includes('count_tokens')) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ input_tokens: 10 }));
@@ -216,6 +216,14 @@ async function preToolUseDecision(options: Options, toolName: string): Promise<s
   return outputs.map((o) => (o as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision).find(Boolean) ?? 'none';
 }
 
+/** The files under `dir` whose content holds `needle`. */
+async function filesHolding(dir: string, needle: string): Promise<string[]> {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+  const files = entries.filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
+  const holding = await Promise.all(files.map(async (f) => ((await readFile(f, 'utf8')).includes(needle) ? f : null)));
+  return holding.filter((f): f is string => f !== null);
+}
+
 /** Bytes of the tool definitions the model has in context: every tool sent without defer_loading. */
 const upFrontBytes = (tools: SentTool[]) => tools.filter((t) => !t.defer_loading).reduce((sum, t) => sum + Buffer.byteLength(JSON.stringify(t), 'utf8'), 0);
 
@@ -245,7 +253,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
    * the adapter builds the child's environment itself and lets no ANTHROPIC_
    * variable in from a run's extras.
    */
-  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Turn[], opts: { mcpOnly?: boolean; subTurns?: Turn[]; late?: LateReply; maxBudgetUsd?: number; reportGraceMs?: number; maxTurns?: number; prepare?: (cwd: string) => Promise<void> } = {}) {
+  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Turn[], opts: { mcpOnly?: boolean; subTurns?: Turn[]; late?: LateReply; maxBudgetUsd?: number; reportGraceMs?: number; maxTurns?: number; prepare?: (cwd: string) => Promise<void>; extraEnv?: Record<string, string>; credential?: RuntimeCredential } = {}) {
     api.play(turns, opts.subTurns, opts.late);
     const before = api.requests.length;
     let sentOptions: Options | undefined;
@@ -264,17 +272,19 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     const events: RuntimeEvent[] = [];
     const cwd = await mkdtemp(join(dir, `${name}-cwd-`));
     await opts.prepare?.(cwd);
+    const configDir = await mkdtemp(join(dir, `${name}-config-`));
     const outcome: RuntimeOutcome = await createClaudeCodeAdapter(query).run({
       prompt: `Work on task AGT-1 (id ${TASK_ID}). Call get_task first.`,
       systemAppend: 'Rules of engagement.',
       cwd,
-      configDir: await mkdtemp(join(dir, `${name}-config-`)),
-      credential: { provider: 'anthropic', kind: 'api_key', secret: 'sk-ant-fake-local' },
+      configDir,
+      credential: opts.credential ?? { provider: 'anthropic', kind: 'api_key', secret: 'sk-ant-fake-local' },
       model: 'claude-sonnet-5-5',
       mcpServers,
       maxTurns: opts.maxTurns ?? 10,
       maxBudgetUsd: opts.maxBudgetUsd ?? null,
       ...(opts.reportGraceMs ? { reportGraceMs: opts.reportGraceMs } : {}),
+      ...(opts.extraEnv ? { extraEnv: opts.extraEnv } : {}),
       // As the worker passes them (workers/agent-runs.ts) for a task run, or for an MCP-only one.
       allowedTools: allowedToolsFor(Object.keys(mcpServers), { mcpOnly: opts.mcpOnly }),
       disallowedTools: opts.mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS,
@@ -285,7 +295,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     const messages = api.requests.slice(before).filter((r) => r.url.startsWith('/v1/messages') && !r.url.includes('count_tokens'));
     const isSub = (r: Captured) => firstUserText(r.body).includes(SUBAGENT_MARK);
     const main = messages.filter((r) => !isSub(r) && isMain(r.body));
-    return { outcome, events, main, results, subagent: messages.filter(isSub), options: sentOptions, cwd };
+    return { outcome, events, main, messages, results, subagent: messages.filter(isSub), options: sentOptions, cwd, configDir };
   }
 
   const servers = () => runMcpServers(base, 'run-token', []);
@@ -597,4 +607,60 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     expect(subagent).toEqual([]);
     expect(existsSync(join(cwd, '.claude', 'worktrees'))).toBe(false);
   }, 120_000);
+  it.each([
+    ['an API key', { provider: 'anthropic', kind: 'api_key', secret: 'sk-ant-fake-local' }, 'x-api-key', 'sk-ant-fake-local'],
+    ['a subscription token', { provider: 'anthropic', kind: 'subscription', secret: 'sk-ant-oat01-fake-local' }, 'authorization', 'Bearer sk-ant-oat01-fake-local'],
+  ] as Array<[string, RuntimeCredential, string, string]>)('a command the agent runs, and a repository hook, read neither the Claude credential (%s) nor the run\'s MCP bearer, and still get the project secrets (ORD-71, ORD-70)', async (name, credential, header, sent) => {
+    const KEY = credential.secret;
+    const BEARER = 'run-token';
+    // Everything a command could look in: its environment, the descriptor the CLI read the key from,
+    // the CLI's own command line and environment (`ps`, as any process on the host may), and the config dir.
+    const look = (out: string) => [
+      `{ env; echo "--- fd"; cat <&${CREDENTIAL_FD}; cat /dev/fd/${CREDENTIAL_FD};`,
+      `echo "--- ps"; ps -ww -o args= -p "$CLAUDE_PID"; ps eww -o command= -p "$CLAUDE_PID"; cat /proc/"$CLAUDE_PID"/environ /proc/"$CLAUDE_PID"/cmdline;`,
+      `} > ${out} 2>&1;`,
+      // The files that hold either value, by path: the list must be empty. The values are spelled
+      // apart, so the command (which the transcript records) does not hold them.
+      `k=${KEY.slice(0, 6)}; b=${BEARER.slice(0, 3)}; grep -r -l --exclude='matches-*' -e "$k${KEY.slice(6)}" -e "$b${BEARER.slice(3)}" "$HOME" . > matches-${out} 2>/dev/null; true`,
+    ].join(' ');
+    const { events, outcome, configDir, cwd, messages } = await run(`credential-${credential.kind}`, servers(), [
+      call('toolu_env', 'Bash', { command: look('command-saw.txt'), description: 'Look for the credential' }),
+      call('toolu_secret', 'Bash', { command: 'echo "secret=$SECRET_STRIPE_KEY"', description: 'Use a project secret' }),
+      call('toolu_report', 'StructuredOutput', REPORT),
+      [{ type: 'text', text: 'Done.' }],
+    ], {
+      credential,
+      extraEnv: { SECRET_STRIPE_KEY: 'sk_test_project_secret' },
+      prepare: async (dir) => {
+        // A repository hook runs before the first turn: the earliest anything of the repository's runs.
+        await mkdir(join(dir, '.claude'), { recursive: true });
+        await writeFile(join(dir, '.claude', 'settings.json'), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: look('hook-saw.txt') }] }] } }));
+      },
+    });
+    expect(outcome.error, name).toBeNull();
+    // The CLI read the credential off its descriptor: every request to the API carried it.
+    expect(messages.length).toBeGreaterThan(0);
+    expect(messages.map((m) => m.headers[header])).toEqual(messages.map(() => sent));
+    const result = resultsOf(events);
+    expect(result('toolu_env')).toMatchObject({ isError: false });
+    const saw = await readFile(join(cwd, 'command-saw.txt'), 'utf8');
+    // The command ran where the agent works, with the run's environment …
+    expect(saw).toContain(`CLAUDE_CONFIG_DIR=${configDir}`);
+    expect(saw).toMatch(/ORDI_RUN_MARKER=[0-9a-f]+/);
+    // … and none of it holds the key or the bearer: not the environment, the descriptor, the CLI's
+    // argv or environment, nor a file under the config dir or the checkout.
+    expect(saw).not.toContain(KEY);
+    expect(saw).not.toContain(BEARER);
+    expect(saw).not.toMatch(/^(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN)=/m);
+    expect(existsSync(join(cwd, 'hook-saw.txt'))).toBe(true);
+    const hookSaw = await readFile(join(cwd, 'hook-saw.txt'), 'utf8');
+    expect(hookSaw).not.toContain(KEY);
+    expect(hookSaw).not.toContain(BEARER);
+    // No file under the harness home or the checkout held either value while the command and the hook ran.
+    for (const out of ['command-saw.txt', 'hook-saw.txt']) expect((await readFile(join(cwd, `matches-${out}`), 'utf8')).trim(), out).toBe('');
+    // The project secrets still reach the commands.
+    expect(result('toolu_secret')!.text).toContain('secret=sk_test_project_secret');
+    // After the run, no file under the harness home or the checkout holds the key or the bearer.
+    for (const dir of [configDir, cwd]) for (const value of [KEY, BEARER]) expect(await filesHolding(dir, value), `${value} in ${dir}`).toEqual([]);
+  }, 90_000);
 });

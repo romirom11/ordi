@@ -8,15 +8,15 @@ import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { execFile as execFileCb, spawn as realSpawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, mkdtempSync, statSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, readdir, readFile, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PEOPLE_TEXT_RULE } from '@ordi/shared';
 import {
-  CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_REPORT_HINT, CODEX_SHELL_EXCLUDE, codexDeveloperInstructions, codexExecArgs, codexPreflight,
+  CODEX_AUTH_FILE, CODEX_CREDENTIAL_SWEEP_AGE_MS, prepareCodexHome, rotatedCodexCredential, sweepCodexCredentials, CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_REPORT_HINT, CODEX_SHELL_EXCLUDE, codexDeveloperInstructions, codexExecArgs, codexPreflight,
   codexRunInstructions, createCodexAdapter, mcpTokenEnv, needsRulesUpdate, RULES_UPDATE_HEADING, rulesFingerprint, tomlBasicString, withRulesUpdate,
 } from '../domains/agents/runtime/codex';
 import { buildRulesOfEngagement } from '../domains/agents/prompt';
@@ -147,6 +147,149 @@ describe('codex invocation', () => {
       expect(call.cwd).toMatch(/codex-helper-/);
       expect(call.env.CODEX_HOME).toBe('/tmp/codex-home-with-auth');
     }
+  });
+
+  /**
+   * ORD-70. A stand-in `codex`, a real process, plays the run: it reads
+   * auth.json as Codex does at start, and as a command the agent ran could
+   * (Codex re-reads it to refresh a token, so it stays for the run; in the
+   * worker's container Codex's sandbox cannot deny a command the path). What
+   * is tested is the file's life: written for the call, gone from the harness
+   * home once the call is over, however it ended. The real CLI's ChatGPT
+   * sign-in cannot be faked offline, so this is the file lifecycle, not Codex.
+   */
+  describe('a subscription credential in CODEX_HOME', () => {
+    const subscription = { kind: 'subscription', provider: 'openai', secret: JSON.stringify({ tokens: { refresh_token: 'rt-secret-ord70' } }) } as never;
+    /** A stand-in codex: copies auth.json where the test can read it, then runs `body`. */
+    async function standIn(body: string) {
+      const dir = await mkdtemp(join(tmpdir(), 'codex-auth-life-'));
+      const script = join(dir, 'codex');
+      await writeFile(script, ['#!/bin/sh', `cat "$CODEX_HOME/${CODEX_AUTH_FILE}" > '${join(dir, 'seen-during-run')}' 2>&1`, body, ''].join('\n'), 'utf8');
+      await chmod(script, 0o755);
+      const spawn = ((_cmd: string, args: string[], opts: Parameters<typeof realSpawn>[2]) => realSpawn(script, args, opts)) as never;
+      const configDir = join(dir, 'harness');
+      return { dir, configDir, adapter: createCodexAdapter({ spawn }), seenDuringRun: () => readFile(join(dir, 'seen-during-run'), 'utf8') };
+    }
+    /** What a command run in the harness home after the call gets for the credential. */
+    const catAfter = (configDir: string) => spawnSync('cat', [join(configDir, CODEX_AUTH_FILE)], { encoding: 'utf8' });
+    const gone = (configDir: string) => {
+      expect(existsSync(join(configDir, CODEX_AUTH_FILE))).toBe(false);
+      const after = catAfter(configDir);
+      expect(after.status).not.toBe(0);
+      expect(after.stdout).not.toContain('rt-secret-ord70');
+    };
+
+    it.each([
+      ['a report', 'echo \'{"type":"item.completed","item":{"type":"agent_message","text":"{\\"status\\":\\"done\\",\\"summary\\":\\"ok\\"}"}}\'; exit 0', 'succeeded'],
+      ['a failure', 'echo boom >&2; exit 1', 'failed'],
+    ])('is there for Codex while the run goes on and gone after it ends with %s', async (_name, body, status) => {
+      const { configDir, adapter, seenDuringRun } = await standIn(body);
+      const outcome = await adapter.run(runInput({ configDir, credential: subscription }));
+      expect(outcome.status).toBe(status);
+      expect(await seenDuringRun()).toContain('rt-secret-ord70');
+      gone(configDir);
+    });
+
+    it('is gone after a cancelled run', async () => {
+      const { configDir, adapter, seenDuringRun } = await standIn('sleep 30');
+      const controller = new AbortController();
+      const pending = adapter.run(runInput({ configDir, credential: subscription, signal: controller.signal }));
+      for (let i = 0; i < 100 && !existsSync(join(configDir, '..', 'seen-during-run')); i += 1) await new Promise((r) => setTimeout(r, 50));
+      expect(existsSync(join(configDir, CODEX_AUTH_FILE))).toBe(true);
+      controller.abort();
+      expect((await pending).error).toBe('aborted');
+      expect(await seenDuringRun()).toContain('rt-secret-ord70');
+      gone(configDir);
+    });
+
+    it('is gone after a run whose Codex never started', async () => {
+      const configDir = await mkdtemp(join(tmpdir(), 'codex-auth-nostart-'));
+      const spawn = ((_cmd: string, args: string[], opts: Parameters<typeof realSpawn>[2]) => realSpawn(join(configDir, 'no-such-codex'), args, opts)) as never;
+      const outcome = await createCodexAdapter({ spawn }).run(runInput({ configDir, credential: subscription }));
+      expect(outcome.status).toBe('failed');
+      gone(configDir);
+    });
+
+    it('is gone after a credential check and a branch name', async () => {
+      const { configDir, adapter, seenDuringRun } = await standIn('echo ok-slug; exit 0');
+      expect((await adapter.verify(subscription, { configDir })).ok).toBe(true);
+      expect(await seenDuringRun()).toContain('rt-secret-ord70');
+      gone(configDir);
+      await adapter.suggestBranchSlug({ title: 'Fix the login form', description: '', credential: subscription, configDir });
+      gone(configDir);
+    });
+
+    it('hands back tokens Codex refreshed during a call, and the next call is given them', async () => {
+      const rotated = { tokens: { refresh_token: 'rt-rotated-ord70' }, last_refresh: '2026-11-29T00:00:00Z' };
+      // As Codex does after a refresh: the new tokens written back over the file it was given.
+      const { configDir, adapter, seenDuringRun } = await standIn(`printf '%s' '${JSON.stringify(rotated, null, 2)}' > "$CODEX_HOME/${CODEX_AUTH_FILE}"; exit 0`);
+      // As the worker keeps it (runtimeCredentialOf): the bundle's credential follows the rotation.
+      const saved: string[] = [];
+      const cred = { ...subscription as object } as { kind: 'subscription'; provider: 'openai'; secret: string; onRotated?: (s: string) => Promise<void> };
+      cred.onRotated = async (secret) => { saved.push(secret); cred.secret = secret; };
+      await adapter.run(runInput({ configDir, credential: cred }));
+      expect(saved).toHaveLength(1);
+      expect(JSON.parse(saved[0]!)).toEqual(rotated);
+      gone(configDir);
+      // The next call starts from the rotated tokens, not the spent ones.
+      await adapter.run(runInput({ configDir, credential: cred }));
+      expect(JSON.parse(await seenDuringRun())).toEqual(rotated);
+      gone(configDir);
+    });
+
+    it('hands nothing back when Codex left the credential as it was given, in whatever key order', async () => {
+      const { configDir, adapter } = await standIn('exit 0');
+      const saved: string[] = [];
+      await adapter.run(runInput({ configDir, credential: { ...subscription as object, onRotated: async (s: string) => { saved.push(s); } } as never }));
+      expect(saved).toEqual([]);
+      expect(rotatedCodexCredential('{"a":1,"b":{"c":2}}', '{\n  "b": { "c": 2 },\n  "a": 1\n}')).toBeNull();
+      expect(rotatedCodexCredential('{"a":1}', '{"a":2}')).toBe('{"a":2}');
+      // A file Codex left half written is no credential to store.
+      expect(rotatedCodexCredential('{"a":1}', '{"a":')).toBeNull();
+    });
+
+    it('replaces a file already there with one for the owner alone', async () => {
+      const configDir = await mkdtemp(join(tmpdir(), 'codex-auth-mode-'));
+      const path = join(configDir, CODEX_AUTH_FILE);
+      await writeFile(path, '{"old":true}', { mode: 0o644 });
+      await chmod(path, 0o644);
+      expect(statSync(path).mode & 0o777).toBe(0o644);
+      await prepareCodexHome(subscription, configDir);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      expect(await readFile(path, 'utf8')).toContain('rt-secret-ord70');
+      // No temporary file is left beside it.
+      expect((await readdir(configDir)).sort()).toEqual([CODEX_AUTH_FILE, 'config.toml']);
+    });
+
+    it('is written for the owner alone while it is there', async () => {
+      const { configDir, adapter } = await standIn(`stat -c %a "$CODEX_HOME/${CODEX_AUTH_FILE}" > "$CODEX_HOME/../mode" 2>/dev/null || stat -f %Lp "$CODEX_HOME/${CODEX_AUTH_FILE}" > "$CODEX_HOME/../mode"; exit 0`);
+      await adapter.run(runInput({ configDir, credential: subscription }));
+      expect((await readFile(join(configDir, '..', 'mode'), 'utf8')).trim()).toBe('600');
+    });
+  });
+
+  it('a worker starting up removes the credentials a stopped worker left, but not one a live run may hold', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-sweep-'));
+    const home = async (...parts: string[]) => { const dir = join(root, ...parts); await mkdir(dir, { recursive: true }); return dir; };
+    const old = new Date(Date.now() - CODEX_CREDENTIAL_SWEEP_AGE_MS - 60_000);
+    // Each agent's harness home (ORD-75) and the shared one from before it, each left by a worker that went down.
+    const left = [await home('task-1', 'agents', 'agent-a', 'harness'), await home('task-2', 'harness')];
+    for (const dir of left) {
+      await writeFile(join(dir, CODEX_AUTH_FILE), '{"tokens":{}}');
+      await writeFile(join(dir, 'config.toml'), 'x');
+      await utimes(join(dir, CODEX_AUTH_FILE), old, old);
+    }
+    // A live run's, on another worker sharing the volume: written just now.
+    const live = await home('task-1', 'agents', 'agent-b', 'harness');
+    await writeFile(join(live, CODEX_AUTH_FILE), '{"tokens":{}}');
+    expect(await sweepCodexCredentials(root)).toBe(2);
+    for (const dir of left) {
+      expect(existsSync(join(dir, CODEX_AUTH_FILE))).toBe(false);
+      expect(existsSync(join(dir, 'config.toml'))).toBe(true);
+    }
+    expect(existsSync(join(live, CODEX_AUTH_FILE))).toBe(true);
+    // A missing work dir is nothing to sweep.
+    expect(await sweepCodexCredentials(join(root, 'none'))).toBe(0);
   });
 
   it('builds the same arguments for every call', () => {

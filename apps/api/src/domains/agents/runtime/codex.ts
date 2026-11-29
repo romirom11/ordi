@@ -12,9 +12,12 @@
  * Per-run isolation: CODEX_HOME and HOME both point at the agent's harness
  * dir on the task (tasks/<taskId>/agents/<agentUserId>/harness, sibling of
  * its checkout), the same place claude-code.ts uses for CLAUDE_CONFIG_DIR. Never replay env secrets into the agent's commits.
+ * A subscription's auth.json is there only while a call runs (ORD-70): see
+ * removeCodexCredential.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rename, writeFile, rm } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rename, stat, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -51,7 +54,7 @@ export function buildCodexEnv(credential: RuntimeCredential, configDir: string):
 
   if (credential.kind === 'subscription') {
     // Subscription: auth.json is written by prepareCodexHome(); force file store.
-    env.CODEX_AUTH_FILE = join(configDir, 'auth.json');
+    env.CODEX_AUTH_FILE = join(configDir, CODEX_AUTH_FILE);
   } else if (credential.baseUrl) {
     env[CODEX_CUSTOM_TOKEN_ENV] = credential.secret;
   } else {
@@ -78,7 +81,8 @@ export async function prepareCodexHome(
       throw new Error('Subscription secret must be valid JSON (the content of ~/.codex/auth.json)');
     }
     if (!parsed || typeof parsed !== 'object') throw new Error('Subscription secret must be a JSON object');
-    await writeFile(join(configDir, 'auth.json'), JSON.stringify(parsed), 'utf8');
+    await writePrivateFile(join(configDir, CODEX_AUTH_FILE), JSON.stringify(parsed));
+    credentialHomes.add(configDir);
     // Force file-based store so codex reads the file we just wrote.
     await writeFile(join(configDir, 'config.toml'), 'cli_auth_credentials_store = "file"\n', 'utf8');
     return;
@@ -106,7 +110,128 @@ export async function prepareCodexHome(
   // Native OpenAI via OPENAI_API_KEY: no config.toml needed, but ensure no stale
   // custom provider file interferes (a retried run may switch credential).
   await rm(join(configDir, 'config.toml'), { force: true }).catch(() => {});
-  await rm(join(configDir, 'auth.json'), { force: true }).catch(() => {});
+  await rm(join(configDir, CODEX_AUTH_FILE), { force: true }).catch(() => {});
+}
+
+/** The subscription credential's file in CODEX_HOME. */
+export const CODEX_AUTH_FILE = 'auth.json';
+
+/** The harness homes this process wrote a credential into and has not removed it from yet. */
+const credentialHomes = new Set<string>();
+
+/**
+ * Writes `content` readable by its owner alone: to a new 0600 file beside
+ * `path`, renamed over it, so a file already there never keeps a wider mode.
+ */
+export async function writePrivateFile(path: string, content: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmp, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await rename(tmp, path);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+/** A JSON value with its object keys sorted: what is the same credential however Codex orders it. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * The auth.json Codex left, when it is not the credential it was given: it
+ * refreshed the tokens and wrote the new ones back. Null when it is the same,
+ * or not a credential at all.
+ */
+export function rotatedCodexCredential(given: string, left: string): string | null {
+  let now: unknown;
+  try { now = JSON.parse(left); } catch { return null; }
+  if (!now || typeof now !== 'object' || Array.isArray(now)) return null;
+  let before: unknown = null;
+  try { before = JSON.parse(given); } catch { /* not JSON: anything valid is new */ }
+  return canonicalJson(now) === canonicalJson(before) ? null : JSON.stringify(now);
+}
+
+/**
+ * Removes a subscription's auth.json from CODEX_HOME once the call that
+ * needed it is over – a run, however it ended, a verify or a branch name –
+ * so a later command in that harness home, or anything that reads the volume,
+ * finds no credential there (ORD-70). Every call writes it afresh from the
+ * stored credential (prepareCodexHome); tokens Codex refreshed during the
+ * call are handed to `credential.onRotated` first, so the stored one is
+ * current.
+ *
+ * Not sooner: Codex reads it again before it refreshes a token (it reloads
+ * the stored auth and refuses the refresh when it is gone, as for a sign-out)
+ * and writes the new tokens back to it, so a run that outlived its access
+ * token would fail. While the run goes on, its own commands can still read
+ * the file: only Codex's sandbox could deny them a path, and in the worker's
+ * container that sandbox does not start (bubblewrap gets no user namespace).
+ */
+export async function removeCodexCredential(configDir: string, credential?: RuntimeCredential): Promise<void> {
+  const path = join(configDir, CODEX_AUTH_FILE);
+  // A refresh during the call rotated the tokens: the stored credential
+  // gets the new ones first, or the next call replays a spent refresh token.
+  if (credential?.kind === 'subscription' && credential.onRotated) {
+    const left = await readFile(path, 'utf8').catch(() => null);
+    const rotated = left === null ? null : rotatedCodexCredential(credential.secret, left);
+    if (rotated) {
+      await credential.onRotated(rotated).catch((e) => {
+        logger.warn({ err: e, configDir }, 'codex rotated its subscription tokens and they could not be saved; the next call may need the credential reconnected');
+      });
+    }
+  }
+  await rm(path, { force: true }).then(() => { credentialHomes.delete(configDir); }, (e) => {
+    logger.warn({ err: e, configDir }, 'codex credential not removed');
+  });
+}
+
+/**
+ * At once, for a worker that is going down: every credential this process
+ * wrote and a call has not removed yet. Runs still going lose theirs; the
+ * process is exiting with them.
+ */
+export function removeCodexCredentialsNow(): void {
+  for (const dir of credentialHomes) {
+    try { rmSync(join(dir, CODEX_AUTH_FILE), { force: true }); } catch { /* the start sweep has it */ }
+  }
+  credentialHomes.clear();
+}
+
+/**
+ * How old an auth.json under the work dir must be before a worker starting
+ * up removes it: past the longest run a profile allows (maxRunMinutes, at
+ * most 24 h) and a margin. A younger one may be a live run's on another
+ * worker that shares the volume.
+ */
+export const CODEX_CREDENTIAL_SWEEP_AGE_MS = (24 * 60 + 60) * 60_000;
+
+/**
+ * Removes the auth.json files a worker that went down mid-call left in the
+ * harness homes under `tasksRoot` (ORD-70): each agent's on a task
+ * (tasks/<id>/agents/<agent>/harness) and the one every agent shared before
+ * ORD-75 (tasks/<id>/harness). Only files older than `olderThanMs`: every
+ * call writes its own afresh. Returns how many went.
+ */
+export async function sweepCodexCredentials(tasksRoot: string, olderThanMs = CODEX_CREDENTIAL_SWEEP_AGE_MS, now = Date.now()): Promise<number> {
+  const names = (dir: string) => readdir(dir).catch(() => [] as string[]);
+  let removed = 0;
+  for (const task of await names(tasksRoot)) {
+    const agents = join(tasksRoot, task, 'agents');
+    const homes = [join(tasksRoot, task, 'harness'), ...(await names(agents)).map((a) => join(agents, a, 'harness'))];
+    for (const home of homes) {
+      const path = join(home, CODEX_AUTH_FILE);
+      const info = await stat(path).catch(() => null);
+      if (!info?.isFile() || info.mtimeMs > now - olderThanMs) continue;
+      await rm(path, { force: true }).then(() => { removed += 1; }, (e) => logger.warn({ err: e, path }, 'codex credential not swept'));
+    }
+  }
+  return removed;
 }
 
 function tomlString(value: string): string {
@@ -132,7 +257,8 @@ export const CODEX_POLICY: readonly string[] = [
   '-c', 'approval_policy="never"',
   // Writes stay in the checkout. Reads do not: a command may read the whole
   // filesystem, CODEX_HOME included. That is why the MCP bearers are not in
-  // config.toml (appendMcpServers); a subscription's auth.json still is.
+  // config.toml (appendMcpServers); a subscription's auth.json is, for as
+  // long as the run lasts (removeCodexCredential).
   '-c', 'sandbox_mode="workspace-write"',
   // The network, as Claude Code has in the same container: installing
   // dependencies and running the project's checks are part of the work. The
@@ -539,6 +665,8 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         }
       } catch (e) {
         return { ok: false, error: (e as Error).message, model: null };
+      } finally {
+        await removeCodexCredential(configDir, credential);
       }
     },
 
@@ -561,129 +689,140 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         return null;
       } finally {
         clearTimeout(timer);
+        await removeCodexCredential(input.configDir, input.credential);
       }
     },
 
     async run(input): Promise<RuntimeOutcome> {
-      const startedAt = Date.now();
-      const usage = emptyUsage();
-      let sessionId: string | null = input.resume ?? null;
-
-      await d.prepareHome(input.credential, input.configDir, input.model ?? null);
-      // Map MCP servers to codex config: append [mcp_servers.*] stanzas to config.toml.
-      // codex reads them from CODEX_HOME/config.toml as `mcp_servers.<name>`;
-      // their bearers travel in the environment, never in the file.
-      const mcpEnv = await appendMcpServers(input.configDir, input.mcpServers);
-      const env = { ...withExtraEnv(d.buildEnv(input.credential, input.configDir), input.extraEnv), ...mcpEnv };
-
-      // Structured output: --output-schema holds the final answer to the
-      // report schema (fresh and resumed alike); the instructions say what
-      // the fields are for.
-      const outputSchema = await writeReportSchema(input.configDir);
-      // The rules go in as developer instructions and the brief alone as the
-      // user message (ORD-61): what people wrote never shares a message with
-      // the rules, as with Claude's system prompt. A resumed thread keeps the
-      // instructions it started with, so rules that changed since – or a
-      // thread from before ordi kept track – get them in front of the brief.
-      const instructions = codexRunInstructions(input.systemAppend);
-      const fingerprint = rulesFingerprint(instructions);
-      const rulesChanged = Boolean(input.resume) && needsRulesUpdate(await readThreadRules(input.configDir, input.resume!), fingerprint);
-      const prompt = rulesChanged ? withRulesUpdate(instructions, input.prompt) : input.prompt;
-      // The prompt on stdin (`-`): a brief quoting long comments can pass the
-      // limit on one argument (E2BIG).
-      const args = codexExecArgs({ prompt: '-', model: input.model, resume: input.resume, outputSchema, developerInstructions: instructions });
-
-      const controller = abortFrom(input.signal);
-      // The live log in the order Codex printed it: each write waits for the one before.
-      let logged: Promise<void> = Promise.resolve();
-      const reader = createCodexEventReader({
-        model: input.model,
-        onEvent: (event) => { logged = logged.then(() => input.onEvent(event)).catch(() => {}); },
-      });
-      const run = reader.state;
-      // The thread Codex started, or the one resumed until it says otherwise.
-      const thread = () => run.threadId ?? sessionId;
-      // Codex reports the thread's running total, so a resumed run counts
-      // only what it added to the total the run before it saw.
-      const before = input.resume ? await readThreadUsage(input.configDir, input.resume) : null;
-      const fillUsage = () => {
-        const base = before ?? { input: 0, cached: 0, output: 0 };
-        const total = run.usage;
-        // A total below the baseline is a thread Codex started afresh: count it whole.
-        const delta = total.input >= base.input && total.output >= base.output
-          ? { input: total.input - base.input, cached: Math.max(0, total.cached - base.cached), output: total.output - base.output }
-          : total;
-        // Claude's convention: input excludes the cached tokens, counted apart.
-        // Codex reports neither a cost nor a turn count; both stay 0, which
-        // the run view shows as nothing.
-        usage.inputTokens = Math.max(0, delta.input - delta.cached);
-        usage.cacheReadInputTokens = delta.cached;
-        usage.outputTokens = delta.output;
-        usage.durationMs = Date.now() - startedAt;
-      };
-      const saveUsage = async () => {
-        if (run.threadId && run.usage.input + run.usage.output > 0) await writeThreadUsage(input.configDir, run.threadId, run.usage).catch(() => {});
-      };
-      let execResult: { stdout: string; stderr: string; exitCode: number | null };
+      // However the run ends – a report, a failure, a cancel, a throw – the
+      // credential leaves the harness home with it (ORD-70).
       try {
-        execResult = await runCodexExec(d, { args, env, cwd: input.cwd, checkout: input.cwd, signal: controller.signal, reader, stdin: prompt });
-      } catch (e) {
-        const msg = (e as Error).message ?? String(e);
-        logger.warn({ err: e }, 'codex runtime raised');
-        fillUsage();
-        const limited = looksRateLimited(msg);
-        return { status: limited ? 'rate_limited' : 'failed', failure: limited ? 'rate_limit' : null, sessionId: thread(), report: null, message: run.lastAgentMessage, error: msg, usage, retryAt: null };
+        return await runCodex(input);
+      } finally {
+        await removeCodexCredential(input.configDir, input.credential);
       }
-      // Whether the run was stopped is decided by the time Codex exited, not
-      // by what happens while the log drains.
-      const aborted = controller.signal.aborted;
-      // The log may be slow or stuck (a DB blip): wait for it a little, never
-      // past a cancel, and never let it hold the outcome.
-      await drained(logged, LOG_DRAIN_MS, controller.signal);
-      sessionId = thread();
-      fillUsage();
-      await saveUsage();
-      // A fresh thread started with these rules as its developer
-      // instructions. A resume that sent an update records it once Codex took
-      // the turn; a resume that failed sends the update again next time.
-      if (run.threadId && !input.resume) {
-        await writeThreadRules(input.configDir, run.threadId, { started: fingerprint, sent: null }).catch(() => {});
-      } else if (run.threadId && rulesChanged && execResult.exitCode === 0) {
-        await writeThreadRules(input.configDir, run.threadId, { sent: fingerprint }).catch(() => {});
-      }
-
-      // Handle abort
-      if (aborted) {
-        return { status: 'failed', sessionId, report: null, message: run.lastAgentMessage, error: 'aborted', usage, retryAt: null };
-      }
-
-      if (execResult.exitCode !== 0) {
-        // Codex's own words (turn.failed, error, then stderr). stdout is the
-        // agent's commands and their output, so it decides nothing.
-        const why = [run.failure, execResult.stderr.trim()].filter(Boolean).join('\n') || `codex exited with ${execResult.exitCode}`;
-        const limited = looksRateLimited(why);
-        const failure = limited ? 'rate_limit' : SESSION_LOST.test(why) ? 'session_lost' : null;
-        return { status: limited ? 'rate_limited' : 'failed', failure, sessionId, report: null, message: run.lastAgentMessage || why.slice(0, 4000), error: why.slice(0, 1200), usage, retryAt: null };
-      }
-
-      const reply = run.lastAgentMessage || execResult.stdout.slice(-4000);
-      const report = parseReport(jsonFromAnswer(run.lastAgentMessage));
-      if (report?.status === 'needs_input' || report?.status === 'blocked') {
-        return { status: 'needs_input', sessionId, report, message: report.summary || reply, error: null, usage, retryAt: null };
-      }
-      if (report) {
-        return { status: 'succeeded', sessionId, report, message: report.summary || reply, error: null, usage, retryAt: null };
-      }
-      // No structured report but exit 0 => treat as succeeded with synthesized report
-      // The worker's publish step will still push the branch; finalize() will comment with message.
-      return {
-        status: 'succeeded',
-        sessionId, report: null,
-        message: reply.slice(0, 4000),
-        error: null, usage, retryAt: null,
-      };
     },
   };
+
+  async function runCodex(input: RuntimeRunInput): Promise<RuntimeOutcome> {
+    const startedAt = Date.now();
+    const usage = emptyUsage();
+    let sessionId: string | null = input.resume ?? null;
+
+    await d.prepareHome(input.credential, input.configDir, input.model ?? null);
+    // Map MCP servers to codex config: append [mcp_servers.*] stanzas to config.toml.
+    // codex reads them from CODEX_HOME/config.toml as `mcp_servers.<name>`;
+    // their bearers travel in the environment, never in the file.
+    const mcpEnv = await appendMcpServers(input.configDir, input.mcpServers);
+    const env = { ...withExtraEnv(d.buildEnv(input.credential, input.configDir), input.extraEnv), ...mcpEnv };
+
+    // Structured output: --output-schema holds the final answer to the
+    // report schema (fresh and resumed alike); the instructions say what
+    // the fields are for.
+    const outputSchema = await writeReportSchema(input.configDir);
+    // The rules go in as developer instructions and the brief alone as the
+    // user message (ORD-61): what people wrote never shares a message with
+    // the rules, as with Claude's system prompt. A resumed thread keeps the
+    // instructions it started with, so rules that changed since – or a
+    // thread from before ordi kept track – get them in front of the brief.
+    const instructions = codexRunInstructions(input.systemAppend);
+    const fingerprint = rulesFingerprint(instructions);
+    const rulesChanged = Boolean(input.resume) && needsRulesUpdate(await readThreadRules(input.configDir, input.resume!), fingerprint);
+    const prompt = rulesChanged ? withRulesUpdate(instructions, input.prompt) : input.prompt;
+    // The prompt on stdin (`-`): a brief quoting long comments can pass the
+    // limit on one argument (E2BIG).
+    const args = codexExecArgs({ prompt: '-', model: input.model, resume: input.resume, outputSchema, developerInstructions: instructions });
+
+    const controller = abortFrom(input.signal);
+    // The live log in the order Codex printed it: each write waits for the one before.
+    let logged: Promise<void> = Promise.resolve();
+    const reader = createCodexEventReader({
+      model: input.model,
+      onEvent: (event) => { logged = logged.then(() => input.onEvent(event)).catch(() => {}); },
+    });
+    const run = reader.state;
+    // The thread Codex started, or the one resumed until it says otherwise.
+    const thread = () => run.threadId ?? sessionId;
+    // Codex reports the thread's running total, so a resumed run counts
+    // only what it added to the total the run before it saw.
+    const before = input.resume ? await readThreadUsage(input.configDir, input.resume) : null;
+    const fillUsage = () => {
+      const base = before ?? { input: 0, cached: 0, output: 0 };
+      const total = run.usage;
+      // A total below the baseline is a thread Codex started afresh: count it whole.
+      const delta = total.input >= base.input && total.output >= base.output
+        ? { input: total.input - base.input, cached: Math.max(0, total.cached - base.cached), output: total.output - base.output }
+        : total;
+      // Claude's convention: input excludes the cached tokens, counted apart.
+      // Codex reports neither a cost nor a turn count; both stay 0, which
+      // the run view shows as nothing.
+      usage.inputTokens = Math.max(0, delta.input - delta.cached);
+      usage.cacheReadInputTokens = delta.cached;
+      usage.outputTokens = delta.output;
+      usage.durationMs = Date.now() - startedAt;
+    };
+    const saveUsage = async () => {
+      if (run.threadId && run.usage.input + run.usage.output > 0) await writeThreadUsage(input.configDir, run.threadId, run.usage).catch(() => {});
+    };
+    let execResult: { stdout: string; stderr: string; exitCode: number | null };
+    try {
+      execResult = await runCodexExec(d, { args, env, cwd: input.cwd, checkout: input.cwd, signal: controller.signal, reader, stdin: prompt });
+    } catch (e) {
+      const msg = (e as Error).message ?? String(e);
+      logger.warn({ err: e }, 'codex runtime raised');
+      fillUsage();
+      const limited = looksRateLimited(msg);
+      return { status: limited ? 'rate_limited' : 'failed', failure: limited ? 'rate_limit' : null, sessionId: thread(), report: null, message: run.lastAgentMessage, error: msg, usage, retryAt: null };
+    }
+    // Whether the run was stopped is decided by the time Codex exited, not
+    // by what happens while the log drains.
+    const aborted = controller.signal.aborted;
+    // The log may be slow or stuck (a DB blip): wait for it a little, never
+    // past a cancel, and never let it hold the outcome.
+    await drained(logged, LOG_DRAIN_MS, controller.signal);
+    sessionId = thread();
+    fillUsage();
+    await saveUsage();
+    // A fresh thread started with these rules as its developer
+    // instructions. A resume that sent an update records it once Codex took
+    // the turn; a resume that failed sends the update again next time.
+    if (run.threadId && !input.resume) {
+      await writeThreadRules(input.configDir, run.threadId, { started: fingerprint, sent: null }).catch(() => {});
+    } else if (run.threadId && rulesChanged && execResult.exitCode === 0) {
+      await writeThreadRules(input.configDir, run.threadId, { sent: fingerprint }).catch(() => {});
+    }
+
+    // Handle abort
+    if (aborted) {
+      return { status: 'failed', sessionId, report: null, message: run.lastAgentMessage, error: 'aborted', usage, retryAt: null };
+    }
+
+    if (execResult.exitCode !== 0) {
+      // Codex's own words (turn.failed, error, then stderr). stdout is the
+      // agent's commands and their output, so it decides nothing.
+      const why = [run.failure, execResult.stderr.trim()].filter(Boolean).join('\n') || `codex exited with ${execResult.exitCode}`;
+      const limited = looksRateLimited(why);
+      const failure = limited ? 'rate_limit' : SESSION_LOST.test(why) ? 'session_lost' : null;
+      return { status: limited ? 'rate_limited' : 'failed', failure, sessionId, report: null, message: run.lastAgentMessage || why.slice(0, 4000), error: why.slice(0, 1200), usage, retryAt: null };
+    }
+
+    const reply = run.lastAgentMessage || execResult.stdout.slice(-4000);
+    const report = parseReport(jsonFromAnswer(run.lastAgentMessage));
+    if (report?.status === 'needs_input' || report?.status === 'blocked') {
+      return { status: 'needs_input', sessionId, report, message: report.summary || reply, error: null, usage, retryAt: null };
+    }
+    if (report) {
+      return { status: 'succeeded', sessionId, report, message: report.summary || reply, error: null, usage, retryAt: null };
+    }
+    // No structured report but exit 0 => treat as succeeded with synthesized report
+    // The worker's publish step will still push the branch; finalize() will comment with message.
+    return {
+      status: 'succeeded',
+      sessionId, report: null,
+      message: reply.slice(0, 4000),
+      error: null, usage, retryAt: null,
+    };
+  }
 }
 
 /** What the report's fields are for: Claude reads it off the output format, Codex off its instructions. */

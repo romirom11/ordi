@@ -13,6 +13,7 @@ import { logger } from './lib/logger';
 import { installGlobalHandlers } from './lib/sentry';
 import { createHttpRunBackend } from './domains/agents/run-backend-http';
 import { startAgentRunsWorker } from './workers/agent-runs';
+import { removeCodexCredentialsNow } from './domains/agents/runtime/codex';
 
 installGlobalHandlers();
 
@@ -31,7 +32,8 @@ const shutdown = (signal: string) => {
   stop();
   // Runs in flight keep going until they report; the stale sweep re-queues
   // any this process takes down with it.
-  setTimeout(() => process.exit(0), 500).unref();
+  // The Codex credentials of calls still going would outlive the process on the volume (ORD-70).
+  setTimeout(() => { removeCodexCredentialsNow(); process.exit(0); }, 500).unref();
 };
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));

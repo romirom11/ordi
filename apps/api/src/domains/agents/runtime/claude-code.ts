@@ -4,10 +4,12 @@
  * tests drive the adapter without a model.
  *
  * The child process gets a rebuilt environment (R34): PATH, a per-run HOME
- * and CLAUDE_CONFIG_DIR, exactly one credential, and MCP timeouts. Never the
- * API's own secrets.
+ * and CLAUDE_CONFIG_DIR, and MCP timeouts. Never the API's own secrets, and
+ * not the credential either: that comes on a pipe (CREDENTIAL_FD), because
+ * the CLI hands its environment to every command the agent runs (ORD-71).
  */
 import { spawn } from 'node:child_process';
+import type { Writable } from 'node:stream';
 import { USAGE_LIMIT_ERROR_PREFIXES, query as sdkQuery, type Options, type SDKMessage, type SpawnOptions, type SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../../../lib/logger';
 import { newRunMarker, trackGroup, withRunMarker, type ProcessGroup } from './process-group';
@@ -30,7 +32,23 @@ export function mcpOnlyMayCall(toolName: string): boolean {
 /** The harness's own tool for the structured final answer: not a built-in the model can act with. */
 export const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
 
-/** Env for the harness: only what it needs to run and to authenticate (R34). */
+/**
+ * The descriptor the CLI reads its one credential from (ORD-71). Claude Code
+ * passes its environment on to Bash, Monitor and hooks, so a credential there
+ * was one `env` away from every command the agent ran; one read from a pipe is
+ * in neither the CLI's environment nor theirs. The CLI reads it once, keeps
+ * it in memory, and writes no file of it (it persists one only as a remote
+ * session, CLAUDE_CODE_REMOTE, which a run never is).
+ */
+export const CREDENTIAL_FD = 3;
+
+/** The variable that names CREDENTIAL_FD for this kind of credential. */
+export function credentialFdVariable(credential: Pick<RuntimeCredential, 'kind'>): string {
+  // Precedence: an API key outranks the subscription token, so exactly one is set.
+  return credential.kind === 'api_key' ? 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR' : 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR';
+}
+
+/** Env for the harness: only what it needs to run, and where to read its credential (R34). */
 export function buildRuntimeEnv(credential: RuntimeCredential, configDir: string): Record<string, string> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
@@ -48,9 +66,8 @@ export function buildRuntimeEnv(credential: RuntimeCredential, configDir: string
     DISABLE_TELEMETRY: '1',
   };
   if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
-  // Precedence: an API key outranks the subscription token, so exactly one is set.
-  if (credential.kind === 'api_key') env.ANTHROPIC_API_KEY = credential.secret;
-  else env.CLAUDE_CODE_OAUTH_TOKEN = credential.secret;
+  // The secret itself goes down the pipe claudeProcessGroups() opens.
+  env[credentialFdVariable(credential)] = String(CREDENTIAL_FD);
   return env;
 }
 
@@ -94,9 +111,10 @@ const STDERR_TAIL = 2048;
  * exits (the agent's background commands outlive it), at once on an abort,
  * and in end(), which query()'s caller awaits before it returns. `checkout`
  * is the run's checkout: a daemon that erased its environment but still works
- * there is the run's too.
+ * there is the run's too. `credential` is written to the CLI's CREDENTIAL_FD
+ * and the pipe closed: the environment buildRuntimeEnv() made says to read it there.
  */
-export function claudeProcessGroups(signal?: AbortSignal, checkout?: string) {
+export function claudeProcessGroups(credential: string, signal?: AbortSignal, checkout?: string) {
   const groups: ProcessGroup[] = [];
   // The CLI passes its environment on to Bash, which it starts detached, out
   // of the CLI's group: the marker is how those commands are found (ORD-62).
@@ -111,8 +129,13 @@ export function claudeProcessGroups(signal?: AbortSignal, checkout?: string) {
     // What the SDK's own spawn does, plus detached: the CLI leads a new group.
     const child = spawn(o.command, o.args, {
       cwd: o.cwd, env: withRunMarker(o.env, marker), signal: o.signal,
-      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: true,
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe'], windowsHide: true, detached: true,
     });
+    // The credential, once, then end of stream: the CLI reads to the end, and
+    // whatever later inherits the descriptor finds it drained (ORD-71).
+    const credentialPipe = child.stdio[CREDENTIAL_FD] as Writable | null;
+    credentialPipe?.on('error', () => {});
+    credentialPipe?.end(credential, 'utf8');
     const group = trackGroup(child, { marker, checkout });
     groups.push(group);
     if (signal?.aborted) void group.terminate().catch(() => {});
@@ -158,7 +181,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       const env = buildRuntimeEnv(credential, opts.configDir);
       let model: string | null = null;
       const controller = abortFrom(opts.signal);
-      const procs = claudeProcessGroups(controller.signal);
+      const procs = claudeProcessGroups(credential.secret, controller.signal);
       try {
         for await (const message of queryFn({
           prompt: 'Reply with the single word OK.',
@@ -192,7 +215,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       const env = buildRuntimeEnv(input.credential, input.configDir);
       const controller = abortFrom(input.signal);
       const timer = setTimeout(() => controller.abort(), 30_000);
-      const procs = claudeProcessGroups(controller.signal);
+      const procs = claudeProcessGroups(input.credential.secret, controller.signal);
       try {
         const brief = `Title: ${input.title.slice(0, 300)}\n${input.description ? `Description: ${input.description.slice(0, 1500)}` : ''}`;
         for await (const message of queryFn({
@@ -257,7 +280,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         graceTimer = setTimeout(() => { graceStopped = true; controller.abort(); }, graceMs);
         graceTimer.unref?.();
       };
-      const procs = claudeProcessGroups(controller.signal, input.cwd);
+      const procs = claudeProcessGroups(input.credential.secret, controller.signal, input.cwd);
       const mcpOnly = input.builtInTools === false;
 
       const options: Options = {
@@ -266,6 +289,10 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         model: input.model ?? undefined,
         systemPrompt: { type: 'preset', preset: 'claude_code', append: input.systemAppend },
         mcpServers: input.mcpServers,
+        // Over stdin in the initialize request, not in --mcp-config: the
+        // run's bearer in the CLI's argv was readable with `ps` by anything
+        // on the host, the agent's own commands included.
+        mcpServersDelivery: 'initialize',
         strictMcpConfig: true,
         // 'project' loads the repository's CLAUDE.md and .claude/settings.json
         // (its conventions and checks); the worker's own user/local settings
