@@ -14,12 +14,13 @@
  * uses for CLAUDE_CONFIG_DIR. Never replay env secrets into the agent's commits.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { spawn } from 'node:child_process';
 import { logger } from '../../../lib/logger';
+import { createCodexEventReader, jsonFromAnswer, readCodexEvents } from './codex-events';
 import {
   AGENT_REPORT_SCHEMA, parseReport, withExtraEnv,
   type RuntimeAdapter, type RuntimeCredential, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage,
@@ -252,38 +253,47 @@ const preflightByVersion = new Map<string, Promise<string | null>>();
 // ---------------------------------------------------------------------------
 const RATE_LIMIT_PATTERNS = [/rate limit/i, /usage limit/i, /out of usage/i, /too many requests/i, /429/];
 
+/** How long a finished run waits for its live log to be written. */
+const LOG_DRAIN_MS = 10_000;
+
+/** Resolves when `p` settles, after `ms`, or on abort, whichever comes first. */
+function drained(p: Promise<void>, ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    if (signal.aborted) return done();
+    signal.addEventListener('abort', done, { once: true });
+    p.then(done, done);
+  });
+}
+
+type ThreadUsage = { input: number; cached: number; output: number };
+const USAGE_FILE = 'ordi-thread-usage.json';
+
+/** The token totals a thread had at the end of the last run on it (kept in the task's CODEX_HOME). */
+async function readThreadUsage(configDir: string, threadId: string): Promise<ThreadUsage | null> {
+  try {
+    const all = JSON.parse(await readFile(join(configDir, USAGE_FILE), 'utf8')) as Record<string, ThreadUsage>;
+    const u = all[threadId];
+    return u && typeof u.input === 'number' && typeof u.output === 'number' ? { input: u.input, cached: u.cached ?? 0, output: u.output } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeThreadUsage(configDir: string, threadId: string, usage: ThreadUsage): Promise<void> {
+  let all: Record<string, ThreadUsage> = {};
+  try { all = JSON.parse(await readFile(join(configDir, USAGE_FILE), 'utf8')) as Record<string, ThreadUsage>; } catch { /* first run */ }
+  all[threadId] = usage;
+  await writeFile(join(configDir, USAGE_FILE), JSON.stringify(all), 'utf8');
+}
+
 function looksRateLimited(text: string): boolean {
   return RATE_LIMIT_PATTERNS.some((re) => re.test(text));
 }
 
 function emptyUsage(): RuntimeUsage {
   return { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, costUsd: 0, turns: 0, durationMs: 0 };
-}
-
-function extractJsonLines(stdout: string): unknown[] {
-  const out: unknown[] = [];
-  for (const line of stdout.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try { out.push(JSON.parse(trimmed)); } catch { /* not JSON – ignore */ }
-  }
-  return out;
-}
-
-function findReport(events: unknown[]): unknown | null {
-  // Codex exec --json emits NDJSON; structured output (if requested) appears as
-  // an event with type/result/structured_output. Fall back to last assistant text.
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i] as Record<string, unknown>;
-    if (e && typeof e === 'object' && 'structured_output' in e && e.structured_output) return e.structured_output;
-    if (e && typeof e === 'object' && e.type === 'result' && (e as { result?: unknown }).result) {
-      const r = (e as { result: unknown }).result;
-      if (typeof r === 'string') {
-        try { const parsed = JSON.parse(r); if (parsed && typeof parsed === 'object' && 'status' in (parsed as object)) return parsed; } catch { /* not JSON */ }
-      }
-    }
-  }
-  return null;
 }
 
 function abortFrom(signal?: AbortSignal): AbortController {
@@ -371,11 +381,8 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
           env, cwd, signal: controller.signal,
         }));
         if (result.exitCode !== 0) return null;
-        const text = result.stdout.trim().split('\n').pop() ?? '';
-        // Try parse last JSON line, else raw text
-        let candidate = text;
-        try { const obj = JSON.parse(text) as Record<string, unknown>; candidate = String((obj as { result?: unknown }).result ?? (obj as { text?: unknown }).text ?? text); } catch { /* raw */ }
-        return extractSlug(candidate);
+        // The model's answer is its last agent message, not the last line (turn.completed).
+        return extractSlug(readCodexEvents(result.stdout).lastAgentMessage);
       } catch {
         return null;
       } finally {
@@ -387,7 +394,6 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       const startedAt = Date.now();
       const usage = emptyUsage();
       let sessionId: string | null = input.resume ?? null;
-      let lastText = '';
 
       await d.prepareHome(input.credential, input.configDir, input.model ?? null);
       // Map MCP servers to codex config: append [mcp_servers.*] stanzas to config.toml.
@@ -396,31 +402,67 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       const mcpEnv = await appendMcpServers(input.configDir, input.mcpServers);
       const env = { ...withExtraEnv(d.buildEnv(input.credential, input.configDir), input.extraEnv), ...mcpEnv };
 
-      // Structured output: ask codex to emit JSON matching AGENT_REPORT_SCHEMA.
-      // Codex does not have a native json_schema outputFormat; we instruct via prompt suffix.
+      // Structured output: the last agent message is the report, asked for in the prompt.
       const structuredHint = `\n\nAt the end of your work, output a single JSON object on its own line matching this schema: ${JSON.stringify(AGENT_REPORT_SCHEMA)}. The "summary" is 2-5 sentences on what changed and why. "verification" is what you ran to verify, or null. "risks" is what could break, or null. If you need more information, use status "needs_input" and fill "question".`;
       const fullPrompt = input.prompt + (input.systemAppend ? `\n\n${input.systemAppend}` : '') + structuredHint;
       const args = codexExecArgs({ prompt: fullPrompt, model: input.model, resume: input.resume });
 
       const controller = abortFrom(input.signal);
-      // codex handles cwd via --cd or we pass cwd to spawn
+      // The live log in the order Codex printed it: each write waits for the one before.
+      let logged: Promise<void> = Promise.resolve();
+      const reader = createCodexEventReader({
+        model: input.model,
+        onEvent: (event) => { logged = logged.then(() => input.onEvent(event)).catch(() => {}); },
+      });
+      const run = reader.state;
+      // The thread Codex started, or the one resumed until it says otherwise.
+      const thread = () => run.threadId ?? sessionId;
+      // Codex reports the thread's running total, so a resumed run counts
+      // only what it added to the total the run before it saw.
+      const before = input.resume ? await readThreadUsage(input.configDir, input.resume) : null;
+      const fillUsage = () => {
+        const base = before ?? { input: 0, cached: 0, output: 0 };
+        const total = run.usage;
+        // A total below the baseline is a thread Codex started afresh: count it whole.
+        const delta = total.input >= base.input && total.output >= base.output
+          ? { input: total.input - base.input, cached: Math.max(0, total.cached - base.cached), output: total.output - base.output }
+          : total;
+        // Claude's convention: input excludes the cached tokens, counted apart.
+        // Codex reports neither a cost nor a turn count; both stay 0, which
+        // the run view shows as nothing.
+        usage.inputTokens = Math.max(0, delta.input - delta.cached);
+        usage.cacheReadInputTokens = delta.cached;
+        usage.outputTokens = delta.output;
+        usage.durationMs = Date.now() - startedAt;
+      };
+      const saveUsage = async () => {
+        if (run.threadId && run.usage.input + run.usage.output > 0) await writeThreadUsage(input.configDir, run.threadId, run.usage).catch(() => {});
+      };
       let execResult: { stdout: string; stderr: string; exitCode: number | null };
       try {
-        execResult = await runCodexExec(d, { args, env, cwd: input.cwd, signal: controller.signal, onEvent: input.onEvent });
+        execResult = await runCodexExec(d, { args, env, cwd: input.cwd, signal: controller.signal, reader });
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
         logger.warn({ err: e }, 'codex runtime raised');
-        usage.durationMs = Date.now() - startedAt;
+        fillUsage();
         const limited = looksRateLimited(msg);
-        return { status: limited ? 'rate_limited' : 'failed', sessionId, report: null, message: lastText, error: msg, usage, retryAt: null };
+        return { status: limited ? 'rate_limited' : 'failed', sessionId: thread(), report: null, message: run.lastAgentMessage, error: msg, usage, retryAt: null };
       }
+      // Whether the run was stopped is decided by the time Codex exited, not
+      // by what happens while the log drains.
+      const aborted = controller.signal.aborted;
+      // The log may be slow or stuck (a DB blip): wait for it a little, never
+      // past a cancel, and never let it hold the outcome.
+      await drained(logged, LOG_DRAIN_MS, controller.signal);
+      sessionId = thread();
+      fillUsage();
+      await saveUsage();
 
       const combined = execResult.stdout + '\n' + execResult.stderr;
-      usage.durationMs = Date.now() - startedAt;
 
       // Handle abort
-      if (controller.signal.aborted) {
-        return { status: 'failed', sessionId, report: null, message: lastText, error: 'aborted', usage, retryAt: null };
+      if (aborted) {
+        return { status: 'failed', sessionId, report: null, message: run.lastAgentMessage, error: 'aborted', usage, retryAt: null };
       }
 
       // Rate limit detection
@@ -428,55 +470,26 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
         return { status: 'rate_limited', sessionId, report: null, message: combined.slice(0, 4000), error: combined.slice(0, 800), usage, retryAt: null };
       }
       if (execResult.exitCode !== 0) {
-        // Non-zero without rate limit => failed, but preserve branch
-        return { status: 'failed', sessionId, report: null, message: lastText || combined.slice(0, 4000), error: combined.slice(0, 1200), usage, retryAt: null };
+        // Codex's own words first (turn.failed, error, then stderr): stdout
+        // is mostly the agent's commands and their output.
+        const why = [run.failure, execResult.stderr.trim()].filter(Boolean).join('\n') || combined;
+        return { status: 'failed', sessionId, report: null, message: run.lastAgentMessage || why.slice(0, 4000), error: why.slice(0, 1200), usage, retryAt: null };
       }
 
-      const events = extractJsonLines(execResult.stdout);
-      // Best-effort extract lastText from events
-      for (const ev of events) {
-        const e = ev as Record<string, unknown>;
-        if (e?.type === 'assistant' || e?.type === 'message') {
-          const t = (e as { text?: unknown; content?: unknown }).text ?? (typeof e.content === 'string' ? e.content : '');
-          if (typeof t === 'string' && t.trim()) lastText = t;
-        }
-        if (e?.type === 'result' && typeof (e as { result?: unknown }).result === 'string') {
-          lastText = String((e as { result: string }).result);
-        }
-        if (e?.session_id && typeof e.session_id === 'string') sessionId = e.session_id;
-        if (e?.sessionId && typeof e.sessionId === 'string') sessionId = e.sessionId as string;
-      }
-      if (!lastText) lastText = execResult.stdout.slice(-4000);
-
-      const rawReport = findReport(events);
-      // Also try parse lastText as JSON
-      let report = parseReport(rawReport);
-      if (!report) {
-        try {
-          const parsed = JSON.parse(lastText.trim().split('\n').pop() ?? '');
-          report = parseReport(parsed);
-        } catch { /* ignore */ }
-      }
-      // Also scan events for inline JSON with status/summary
-      if (!report) {
-        for (const ev of events) {
-          const c = parseReport(ev);
-          if (c) { report = c; break; }
-        }
-      }
-
+      const reply = run.lastAgentMessage || execResult.stdout.slice(-4000);
+      const report = parseReport(jsonFromAnswer(run.lastAgentMessage));
       if (report?.status === 'needs_input' || report?.status === 'blocked') {
-        return { status: 'needs_input', sessionId, report, message: report.summary || lastText, error: null, usage, retryAt: null };
+        return { status: 'needs_input', sessionId, report, message: report.summary || reply, error: null, usage, retryAt: null };
       }
       if (report) {
-        return { status: 'succeeded', sessionId, report, message: report.summary || lastText, error: null, usage, retryAt: null };
+        return { status: 'succeeded', sessionId, report, message: report.summary || reply, error: null, usage, retryAt: null };
       }
       // No structured report but exit 0 => treat as succeeded with synthesized report
       // The worker's publish step will still push the branch; finalize() will comment with message.
       return {
         status: 'succeeded',
         sessionId, report: null,
-        message: lastText.slice(0, 4000),
+        message: reply.slice(0, 4000),
         error: null, usage, retryAt: null,
       };
     },
@@ -539,7 +552,8 @@ interface ExecOpts {
   env: Record<string, string>;
   cwd: string;
   signal?: AbortSignal;
-  onEvent?: RuntimeRunInput['onEvent'];
+  /** Reads stdout as it arrives: the run's state and its live log. */
+  reader?: ReturnType<typeof createCodexEventReader>;
 }
 
 async function runCodexExec(
@@ -572,30 +586,7 @@ async function runCodexExec(
     child.stdout?.on('data', (chunk: Buffer) => {
       const text = chunk.toString('utf8');
       stdout += text;
-      // Stream NDJSON lines to onEvent best-effort
-      if (opts.onEvent) {
-        for (const line of text.split('\n')) {
-          const t = line.trim();
-          if (!t.startsWith('{')) continue;
-          try {
-            const ev = JSON.parse(t) as Record<string, unknown>;
-            // Map codex events to RuntimeEvent
-            if (ev.type === 'assistant' || ev.type === 'message') {
-              const txt = typeof ev.text === 'string' ? ev.text : typeof ev.content === 'string' ? ev.content : '';
-              const toolUses: { id: string; name: string; input: unknown }[] = Array.isArray(ev.tool_uses)
-                ? (ev.tool_uses as { id?: string; name?: string; input?: unknown }[]).map((u) => ({ id: String(u.id ?? ''), name: String(u.name ?? ''), input: u.input }))
-                : [];
-              void Promise.resolve(opts.onEvent({ type: 'assistant', text: String(txt ?? ''), toolUses })).catch(() => {});
-            } else if (ev.type === 'tool_use') {
-              void Promise.resolve(opts.onEvent({ type: 'tool_use', toolUseId: String(ev.tool_use_id ?? ev.id ?? ''), name: String(ev.name ?? ''), input: ev.input })).catch(() => {});
-            } else if (ev.type === 'tool_result') {
-              void Promise.resolve(opts.onEvent({ type: 'tool_result', toolUseId: ev.tool_use_id ? String(ev.tool_use_id) : null, text: String(ev.text ?? ev.content ?? ''), isError: Boolean(ev.is_error) })).catch(() => {});
-            } else if (ev.type === 'rate_limit' || /rate.?limit/i.test(String(ev.error ?? ''))) {
-              void Promise.resolve(opts.onEvent({ type: 'rate_limit', status: String(ev.status ?? 'rejected'), resetsAt: (ev.resets_at as number | null) ?? null, limitType: (ev.limit_type as string | null) ?? null })).catch(() => {});
-            }
-          } catch { /* not JSON */ }
-        }
-      }
+      opts.reader?.push(text);
     });
     child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
 
@@ -603,6 +594,7 @@ async function runCodexExec(
       if (!settled) { settled = true; reject(err); }
     });
     child.on('close', (code) => {
+      opts.reader?.end();
       if (!settled) { settled = true; resolve({ stdout, stderr, exitCode: code }); }
     });
   });
