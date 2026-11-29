@@ -99,6 +99,10 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     });
     if (!started) return; // cancelled during preparation
     const token = started.token;
+    // The briefs' block ids (ORD-61): kept out of the report as a secret
+    // value, and a branch whose commits carry one is not pushed.
+    const blockIds = started.blockIds ?? [];
+    const forbiddenValues = [...secretValues, ...blockIds.map((value) => ({ variable: 'the brief\'s block id', value }))];
     const ref = `${project.key}-${task.number}`;
     const base = backend.apiBase();
     const mcpServers: Record<string, RuntimeMcpServer> = {
@@ -174,8 +178,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         prompt = started.promptIfSessionLost;
         outcome = await attempt();
       }
-      // The pull request carries the report: never the brief's block id.
-      if (started.blockId && outcome) outcome = withoutValue(outcome, started.blockId);
+      // The pull request carries the report: never a brief's block id.
+      for (const id of blockIds) if (outcome) outcome = withoutValue(outcome, id);
     } finally {
       clearTimeout(timer);
       clearInterval(cancelPoll);
@@ -190,7 +194,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // the time the person replies.
     const preserveWork = async (): Promise<PublishOutcome> => {
       try {
-        const kept = await publishWorkspace(workspace, { ref, title, summary: '', existingPrUrl: claimed.prUrl ?? null, openPullRequest: false, refreshRepo, forbiddenValues: secretValues });
+        const kept = await publishWorkspace(workspace, { ref, title, summary: '', existingPrUrl: claimed.prUrl ?? null, openPullRequest: false, refreshRepo, forbiddenValues });
         if (kept.pushed) await log(`Pushed ${kept.commits ?? 'the'} commit(s) of unfinished work to ${workspace.branch}`);
         return { pushed: kept.pushed, prUrl: kept.prUrl, commits: kept.commits, error: null };
       } catch (e) {
@@ -213,7 +217,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         const published = await publishWorkspace(workspace, {
           ref, title, summary, existingPrUrl: outcome.report?.prUrl ?? claimed.prUrl ?? null,
           verification: outcome.report?.verification ?? null, risks: outcome.report?.risks ?? null,
-          taskUrl: bundle.taskUrl, refreshRepo, forbiddenValues: secretValues,
+          taskUrl: bundle.taskUrl, refreshRepo, forbiddenValues,
         });
         if (published.pushed) await log(`Pushed ${published.commits ?? 'the'} commit(s) to ${workspace.branch}${published.prUrl ? `; pull request ${published.prUrl}` : ''}`);
         else if (workspace.repo) await log('No commits to push');

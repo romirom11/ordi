@@ -4,7 +4,7 @@
  * shows the run live. Known secret values are scrubbed before storage.
  */
 import { createHmac } from 'node:crypto';
-import { getDb, schema, sql } from '@ordi/db';
+import { getDb, schema, sql, eq } from '@ordi/db';
 import { ulid } from 'ulid';
 import { broadcaster } from '../../core/events';
 import { env } from '../../env';
@@ -18,14 +18,36 @@ export type RunEventType =
 const secretsByRun = new Map<string, string[]>();
 
 /**
- * The block id of a run's briefs (ORD-61): what marks the platform's own
- * <people_text> blocks, so a secret of the run's like its token. Derived from
- * the run id with the API's secret, so every replica knows it and redacts it
- * from the log and from the agent's writes – the agent may be talked into
- * repeating it – while nobody without that secret can work it out.
+ * The block ids of one start of a run (ORD-61): the brief's, and the one of
+ * the brief for a lost session. They mark the platform's own <people_text>
+ * blocks, so they are secrets of the run's like its token. Derived from the
+ * run and the token that start minted, with the API's secret: fresh on every
+ * start (a retry is another run, a re-claim mints another token), the
+ * session-lost brief's apart from the first one's, known to every replica,
+ * and unknowable to anyone without that secret.
  */
-export function runBriefNonce(runId: string): string {
-  return createHmac('sha256', env.authSecret).update(`ordi-brief-id:${runId}`).digest('hex').slice(0, 24);
+export function runBriefNonces(runId: string, tokenId: string): [string, string] {
+  const id = (kind: string) => createHmac('sha256', env.authSecret).update(`ordi-brief-id:${kind}:${runId}:${tokenId}`).digest('hex').slice(0, 24);
+  return [id('brief'), id('session-lost')];
+}
+
+/** How long a replica trusts the block ids it looked up: a re-claim mints a new token, rarely within this. */
+const NONCE_CACHE_MS = 10_000;
+const noncesByRun = new Map<string, { ids: string[]; at: number }>();
+
+/**
+ * The block ids of the run's current start, for scrubbing on whichever
+ * replica a write or an event lands: from the run's token, looked up once
+ * every few seconds. Empty before the run starts.
+ */
+export async function currentBriefNonces(runId: string): Promise<string[]> {
+  const hit = noncesByRun.get(runId);
+  if (hit && Date.now() - hit.at < NONCE_CACHE_MS) return hit.ids;
+  const [row] = await getDb().db.select({ tokenId: schema.agentRuns.tokenId }).from(schema.agentRuns).where(eq(schema.agentRuns.id, runId));
+  if (!row?.tokenId) return [];
+  const ids = runBriefNonces(runId, row.tokenId);
+  noncesByRun.set(runId, { ids, at: Date.now() });
+  return ids;
 }
 
 export function registerRunSecrets(runId: string, values: string[]): void {
@@ -39,6 +61,7 @@ export function registeredRunSecrets(runId: string): string[] {
 
 export function forgetRunSecrets(runId: string): void {
   secretsByRun.delete(runId);
+  noncesByRun.delete(runId);
 }
 
 export function scrub(value: unknown, secrets: string[]): unknown {
@@ -108,7 +131,7 @@ async function scopeFor(runId: string): Promise<RunScope | null> {
  */
 export async function recordRunEvent(runId: string, type: RunEventType, payload: Record<string, unknown>): Promise<void> {
   const { db } = getDb();
-  const clean = stripNul(scrub(payload, [...(secretsByRun.get(runId) ?? []), runBriefNonce(runId)])) as Record<string, unknown>;
+  const clean = stripNul(scrub(payload, [...(secretsByRun.get(runId) ?? []), ...(await currentBriefNonces(runId))])) as Record<string, unknown>;
   let row: { seq: number; created_at: string } | undefined;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {

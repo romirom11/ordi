@@ -22,7 +22,7 @@ import { getDb, schema, eq } from '@ordi/db';
 import { AGENT_RUN_ACTIVE_STATUSES } from '@ordi/shared';
 import type { AppEnv } from '../context';
 import { isMutatingMethod } from './rbac';
-import { recordRunEvent, registeredRunSecrets, runBriefNonce, scrub } from '../domains/agents/run-events';
+import { recordRunEvent, registeredRunSecrets, runBriefNonces, scrub } from '../domains/agents/run-events';
 import { resolveRunSecrets } from '../domains/secrets/service';
 
 const MIN_LENGTH = 8;
@@ -83,7 +83,7 @@ export const scrubAgentWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
 
   const fresh = (await resolveRunSecrets(run)).vars.map((v) => v.value);
   // The brief's block id too (ORD-61), on whichever replica the write lands.
-  const values = [...new Set([...registeredRunSecrets(run.id), ...fresh, runBriefNonce(run.id)])].filter((v) => v.length >= MIN_LENGTH);
+  const values = [...new Set([...registeredRunSecrets(run.id), ...fresh, ...runBriefNonces(run.id, actor.apiTokenId)])].filter((v) => v.length >= MIN_LENGTH);
   if (!values.length) return next();
 
   // Whatever the content type says: routes parse JSON bodies regardless of

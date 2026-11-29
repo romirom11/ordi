@@ -21,7 +21,7 @@ import { secretValues } from './connectors';
 import { closeRunConnections } from './gateway';
 import { buildRulesOfEngagement, buildTaskBrief, type PromptContext } from './prompt';
 import { resolveRepository } from './repository';
-import { forgetRunScope, forgetRunSecrets, recordRunEvent, registerRunScope, registerRunSecrets, registeredRunSecrets, runBriefNonce, scrub } from './run-events';
+import { forgetRunScope, forgetRunSecrets, recordRunEvent, registerRunScope, registerRunSecrets, registeredRunSecrets, currentBriefNonces, runBriefNonces, scrub } from './run-events';
 import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
 import { redactPastedSecrets } from './pasted-secrets';
 import {
@@ -275,16 +275,17 @@ export async function start(runId: string, input: StartInput): Promise<RunStart 
   ctx.secretVars = (await agentSecretPlan(project.id, started.run.agentUserId, started.run.requestedBy)).use
     .flatMap((u) => u.vars).filter((v) => present.has(v.variable));
   const projectValues = resolved.vars.map((v) => v.value);
-  // One block id for both briefs of the run, redacted like a secret wherever the agent writes.
-  ctx.nonce = runBriefNonce(runId);
-  registerRunSecrets(runId, [...(secretsPending.get(runId) ?? []), ...projectValues, started.token, ctx.nonce]);
+  // The briefs' block ids, fresh for this start and one per brief, redacted
+  // like secrets wherever the agent writes.
+  const [briefId, lostId] = runBriefNonces(runId, started.run.tokenId!);
+  registerRunSecrets(runId, [...(secretsPending.get(runId) ?? []), ...projectValues, started.token, briefId, lostId]);
   secretsPending.delete(runId);
   return {
     token: started.token,
-    prompt: await buildTaskBrief(ctx),
-    promptIfSessionLost: await buildTaskBrief({ ...ctx, sessionLost: true }),
+    prompt: await buildTaskBrief({ ...ctx, nonce: briefId }),
+    promptIfSessionLost: await buildTaskBrief({ ...ctx, sessionLost: true, nonce: lostId }),
     systemAppend: buildRulesOfEngagement(ctx),
-    blockId: ctx.nonce,
+    blockIds: [briefId, lostId],
   };
 }
 
@@ -336,7 +337,7 @@ async function finalize(runId: string, report: RunReport): Promise<void> {
   const { usedCredentialId, aborted, publish } = report;
   // What the run reports is posted as the agent: without the run's secret
   // values and its brief's block id, as the agent's own writes are.
-  const outcome = scrub(report.outcome, [...registeredRunSecrets(runId), runBriefNonce(runId)]) as RunReport['outcome'];
+  const outcome = scrub(report.outcome, [...registeredRunSecrets(runId), ...(await currentBriefNonces(runId))]) as RunReport['outcome'];
   const run = await loadRun(runId);
   const { profile, agent, task, project } = await loadSetup(run);
   await recordRunEvent(runId, 'result', {
