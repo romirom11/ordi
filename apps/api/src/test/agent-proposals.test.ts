@@ -29,6 +29,7 @@ import { generateToken, sha256 } from '../lib/crypto';
 import { env } from '../env';
 import { MCP_SOMETIMES_APPROVAL_TOOLS, mcpApprovalTools } from '@ordi/shared';
 import { MCP_INTERNAL_HEADER } from '../core/mcp-internal';
+import { PASTED_SECRET_MARKER } from '../domains/agents/pasted-secrets';
 
 let ws: Workspace;
 let http: ServerType;
@@ -155,6 +156,21 @@ describe('a destructive call under the policy', () => {
     });
     expect(row.expiresAt.getTime() - row.createdAt.getTime()).toBeGreaterThan(6.9 * 86_400_000);
     expect((await activity(row.id)).map((a) => [a.action, a.actorId])).toEqual([['proposed', agentId]]);
+  });
+
+  it('is refused before it is stored when it carries the pasted-secret mark (ORD-74)', async () => {
+    const { db } = getDb();
+    const count = async () => (await db.select({ id: schema.agentProposals.id }).from(schema.agentProposals)).length;
+    const before = await count();
+    for (const [tool, args] of [
+      ['update_task', { taskId: 'AGT-1', text: `Staging password: ${PASTED_SECRET_MARKER}\n\nDone: imported.` }],
+      ['update_kb_page', { pageId: ulid(), text: `export API_KEY="${PASTED_SECRET_MARKER}"` }],
+    ] as const) {
+      const { res } = await agentCalls(tool, args);
+      expect(res.isError).toBe(true);
+      expect(textOf(res)).toContain('nothing was saved');
+    }
+    expect(await count()).toBe(before);
   });
 
   it('a write the agent makes in the same run still runs', async () => {
