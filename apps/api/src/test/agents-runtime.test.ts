@@ -88,6 +88,28 @@ describe('claude adapter', () => {
     expect((seen.options!.mcpServers as Record<string, unknown>).ordi).toBeDefined();
   });
 
+  it('a subagent the run starts gets the run rules through a SubagentStart hook', async () => {
+    const seen: { options?: Options; prompt?: string } = {};
+    const adapter = createClaudeCodeAdapter(scripted([resultOk()], seen));
+    const rules = 'Rules:\n- Do not push.\n- Never print secrets.';
+    await adapter.run(input({ systemAppend: rules }));
+    const matchers = seen.options!.hooks!.SubagentStart!;
+    expect(matchers).toHaveLength(1);
+    const hookInput = {
+      hook_event_name: 'SubagentStart' as const, session_id: 'sess-1', transcript_path: '', cwd: '/tmp',
+      agent_id: 'agent-1', agent_type: 'general-purpose',
+    };
+    const outputs = await Promise.all(matchers[0]!.hooks.map((h) => h(hookInput, undefined, { signal: new AbortController().signal })));
+    expect(outputs).toHaveLength(1);
+    const out = outputs[0] as { continue?: boolean; hookSpecificOutput?: { hookEventName: string; additionalContext?: string } };
+    expect(out.continue).toBe(true);
+    expect(out.hookSpecificOutput?.hookEventName).toBe('SubagentStart');
+    expect(out.hookSpecificOutput?.additionalContext).toContain(rules);
+    expect(out.hookSpecificOutput?.additionalContext).toMatch(/structured report .* not yours/);
+    // The main agent still gets the rules as the system prompt append.
+    expect((seen.options!.systemPrompt as { append: string }).append).toBe(rules);
+  });
+
   it('a needs_input report ends the run as needs_input with the question', async () => {
     const adapter = createClaudeCodeAdapter(scripted([
       resultOk({ structured_output: { status: 'needs_input', summary: 'Which API?', prUrl: null, branch: null, question: 'v1 or v2?' } }),

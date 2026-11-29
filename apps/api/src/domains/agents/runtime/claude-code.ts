@@ -178,6 +178,23 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               return { continue: true };
             }],
           }],
+          // A subagent started with the Task tool begins from its own prompt,
+          // not from systemPrompt.append, so it would not know the commit
+          // convention, that it must not push or rewrite history, or the rules
+          // on secrets. It gets the whole append rather than a cut of it: the
+          // rules are one text built per run (code rules, secret rules, the
+          // workspace's instructions), and a cut made here would drift from it.
+          // The header keeps the parts that belong to the run as a whole (the
+          // closing comment, the structured report) with the agent that
+          // started it.
+          SubagentStart: [{
+            hooks: [async (hookInput) => ({
+              continue: true,
+              ...(hookInput.hook_event_name === 'SubagentStart' && input.systemAppend
+                ? { hookSpecificOutput: { hookEventName: 'SubagentStart' as const, additionalContext: subagentRules(input.systemAppend) } }
+                : {}),
+            })],
+          }],
         },
       };
 
@@ -272,6 +289,16 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       return outcome;
     },
   };
+}
+
+/** The run's rules as a subagent reads them: all of them bind it, the run's closing duties do not. */
+export function subagentRules(systemAppend: string): string {
+  return [
+    'You are a subagent working for an agent in an ordi run. The rules of that run below bind you too: commits, pushing, git history, secrets and the workspace\'s instructions.',
+    'Return your result to the agent that started you. The closing task comment, the status change and the structured report are that agent\'s to make, not yours.',
+    '',
+    systemAppend,
+  ].join('\n');
 }
 
 /** The model's answer, or null when it is not a usable slug. */
