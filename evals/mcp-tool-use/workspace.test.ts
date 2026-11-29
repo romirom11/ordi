@@ -269,6 +269,34 @@ describe('the empty sales, people and knowledge-base side, as the API answers ov
     expect(w.unserved).toEqual([]);
   });
 
+  it('deal stages: the default pipeline as the deal_stages table, by position, with no deal in it', async () => {
+    const { w, api } = workspace();
+    const stages = await api.get<{ data: Array<Record<string, unknown>> }>('/deal-stages');
+    expect(keys(stages)).toEqual(['data']);
+    for (const stage of stages.data) expect(keys(stage)).toEqual(columns(db.dealStages));
+    expect(stages.data.map((x) => [x.name, x.position, x.probability, x.isWon, x.isLost])).toEqual([
+      ['Qualified', 0, 30, false, false], ['Proposal', 1, 60, false, false], ['Won', 2, 100, true, false], ['Lost', 3, 0, false, true],
+    ]);
+    // The route and the pipeline a new workspace is seeded with.
+    expect(apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/deal-stages'"))
+      .toContain('data: await db.select().from(schema.dealStages).orderBy(schema.dealStages.position),');
+    const seeded = readFileSync(resolve(REPO, 'apps/api/src/seed-baseline.ts'), 'utf8');
+    for (const x of stages.data) {
+      expect(seeded).toContain(`{ name: '${x.name}', position: ${x.position}, probability: ${x.probability}, isWon: ${x.isWon}, isLost: ${x.isLost} }`);
+    }
+    // The premise of the review cases holds: a pipeline, and no open deals in it.
+    expect(await api.get('/deals')).toEqual({ data: [], nextCursor: null });
+    // list_deal_stages reads it through the catalog.
+    const t = await runSample({
+      model: scriptedModel([{ calls: [{ name: 'list_deal_stages', input: {} }] }, { text: 'Four stages.' }]),
+      system: '', prompt: '', state: seedWorkspace(),
+    });
+    expect(t.calls[0]).toMatchObject({ name: 'list_deal_stages', isError: false });
+    expect(JSON.parse(t.calls[0]!.result).data.map((x: { name: string }) => x.name)).toEqual(['Qualified', 'Proposal', 'Won', 'Lost']);
+    expect(t.unserved).toEqual([]);
+    expect(w.unserved).toEqual([]);
+  });
+
   it('leave, allocations and knowledge-base spaces: empty lists; my own leave needs an employee record', async () => {
     const { api } = workspace();
     expect(await api.get('/leave-requests?status=pending')).toEqual({ data: [] });
@@ -452,8 +480,8 @@ describe('refusals the API gives', () => {
 
   it('records a read of a route it does not serve, so the sample counts as invalid', async () => {
     const { w, api } = workspace();
-    await expect(api.get('/deal-stages')).rejects.toMatchObject({ status: 404 });
-    expect(w.unserved).toEqual(['GET /deal-stages']);
+    await expect(api.get('/expense-categories')).rejects.toMatchObject({ status: 404 });
+    expect(w.unserved).toEqual(['GET /expense-categories']);
     expect(w.writes).toEqual([]);
   });
 
