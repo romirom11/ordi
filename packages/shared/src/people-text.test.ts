@@ -115,19 +115,33 @@ describe('people text blocks', () => {
     expect(capPeopleText('short', 10)).toBe('short');
   });
 
-  it.each([
-    ['< and blanks', '<' + ' '.repeat(1_000_000)],
-    ['< and zero-width spaces', '<' + ch(0x200b).repeat(1_000_000)],
-    ['< and slashes', '<' + '/'.repeat(1_000_000)],
-    ['many < with blanks', ('<' + ' '.repeat(50)).repeat(20_000)],
-    ['a long separator', '</people' + '_'.repeat(1_000_000) + 'x'],
-    ['entities with zeros', ('&#' + '0'.repeat(50)).repeat(20_000)],
-    ['lookalikes and marks', (ch(0x2039) + ch(0x301)).repeat(500_000)],
-  ])('stay linear on a million characters of %s', (_name, input) => {
-    const t = performance.now();
-    neutralisePeopleText(input);
-    peopleTextAttribute(input);
-    expect(performance.now() - t).toBeLessThan(1000);
+  // Linear, not fast: the time for 4n characters is compared with the time for
+  // n (about 4x when linear, 16x when quadratic), so a slow CI runner cannot
+  // fail it. The absolute backstop only catches a catastrophic blow-up.
+  const time = (input: string) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const t = performance.now();
+      neutralisePeopleText(input);
+      peopleTextAttribute(input);
+      best = Math.min(best, performance.now() - t);
+    }
+    return best;
+  };
+  it.each<[string, (n: number) => string]>([
+    ['< and blanks', (n) => '<' + ' '.repeat(n)],
+    ['< and zero-width spaces', (n) => '<' + ch(0x200b).repeat(n)],
+    ['< and slashes', (n) => '<' + '/'.repeat(n)],
+    ['many < with blanks', (n) => ('<' + ' '.repeat(50)).repeat(n / 50)],
+    ['a long separator', (n) => '</people' + '_'.repeat(n) + 'x'],
+    ['entities with zeros', (n) => ('&#' + '0'.repeat(50)).repeat(n / 50)],
+    ['lookalikes and marks', (n) => (ch(0x2039) + ch(0x301)).repeat(n / 2)],
+  ])('stay linear in the length of %s', (_name, make) => {
+    const n = 250_000;
+    const small = time(make(n));
+    const large = time(make(4 * n));
+    expect(large / Math.max(small, 1)).toBeLessThan(8);
+    expect(large).toBeLessThan(10_000);
   });
 
   it('state what each role may do, what no block can ask for, and how a block ends', () => {
