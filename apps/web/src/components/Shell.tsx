@@ -5,7 +5,7 @@ import {
   Clock, Receipt, Users, Settings, Search, LogOut, LayoutGrid, CalendarRange,
   SquarePen, Sun, Moon, Monitor, ChevronDown, ChevronRight, GripVertical, User as UserIcon,
   SquareArrowOutUpRight, Link as LinkIcon, ArrowUp, ArrowDown,
-  MonitorDown, UserPlus, PanelLeft, X, Square, Sparkles, Inbox,
+  MonitorDown, UserPlus, PanelLeft, X, Square, Sparkles, Inbox, Repeat,
 } from 'lucide-react';
 import { Link, usePathname, useNavigate } from '../lib/router';
 import { useMe, useCan } from '../lib/auth';
@@ -46,6 +46,7 @@ extendDict({
     'nav.section.work': 'Work',
     'nav.section.operations': 'Operations',
     'nav.section.insights': 'Insights',
+    'nav.automations': 'Automations',
   },
   uk: {
     'ctx.openInNewTab': 'Відкрити в новій вкладці',
@@ -58,6 +59,7 @@ extendDict({
     'nav.section.work': 'Робота',
     'nav.section.operations': 'Операції',
     'nav.section.insights': 'Аналітика',
+    'nav.automations': 'Автоматизації',
   },
 });
 
@@ -67,6 +69,8 @@ interface NavDef {
   key: string; to: string; labelKey: string; icon: ReactNode;
   section: NavSection;
   perm?: string; anyAuth?: boolean;
+  /** Shown to holders of any of these. */
+  anyPerm?: string[];
   /** Workspace module toggle key – hidden when modules[module] === false. */
   module?: string;
 }
@@ -88,6 +92,8 @@ const NAV_DEFS: NavDef[] = [
   { key: 'people', to: '/people', labelKey: 'nav.people', icon: <Users size={16} />, anyAuth: true, section: 'operations', module: 'people' },
   { key: 'resourcing', to: '/resourcing', labelKey: 'nav.resourcing', icon: <CalendarRange size={16} />, perm: 'projects.read', section: 'operations', module: 'resourcing' },
   { key: 'dashboards', to: '/dashboards', labelKey: 'nav.dashboards', icon: <LayoutGrid size={16} />, anyAuth: true, section: 'insights', module: 'dashboards' },
+  // Personal automations need the assistant, team ones agents.manage.
+  { key: 'automations', to: '/automations', labelKey: 'nav.automations', icon: <Repeat size={16} />, anyPerm: ['assistant.use', 'agents.manage'], section: 'operations' },
 ];
 
 const SECTIONS: { key: NavSection; labelKey?: string }[] = [
@@ -366,7 +372,7 @@ function ShellInner({ children }: { children: ReactNode }) {
     }
     for (const def of NAV_DEFS) if (!seen.has(def.key)) out.push(def); // new items appended
     return out.filter((n) =>
-      (n.anyAuth || (n.perm && can(n.perm)))
+      (n.anyAuth || (n.perm && can(n.perm)) || n.anyPerm?.some((p) => can(p)))
       && !(n.module && modules?.[n.module] === false));
   }, [order, can, modules]);
 

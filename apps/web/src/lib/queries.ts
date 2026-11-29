@@ -10,6 +10,7 @@ import { useMemo } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, qs } from './api';
 import type { AgentProposal } from './inbox';
+import { AGENT_RUN_ACTIVE_STATUSES, type AutomationSchedule } from '@ordi/shared';
 
 export interface UserLookup {
   id: string;
@@ -395,5 +396,89 @@ export function useAssistantTurnEvents(conversationId: string, runId: string | n
     queryFn: () => api.get<{ data: RunEventRow[] }>(`/assistant/conversations/${conversationId}/runs/${runId}/events`).then((r) => r.data),
     enabled: !!runId,
     refetchInterval: 5000,
+  });
+}
+
+/* ─────────────── Automations (plan 2026-11-28-001, U6) ─────────────── */
+
+/** An automation as GET /automations describes it. */
+export interface Automation {
+  id: string;
+  name: string;
+  runAs: 'me' | 'agent';
+  owner: { id: string; name: string };
+  agent: { id: string; name: string } | null;
+  instruction: string;
+  schedule: AutomationSchedule;
+  enabled: boolean;
+  maxTurns: number;
+  maxRunMinutes: number;
+  maxRunsPerHour: number;
+  notify: 'always' | 'needs_attention';
+  nextRunAt: string | null;
+  lastRun: { id: string; status: string; at: string | null } | null;
+  activeRun: { id: string; status: string } | null;
+  stoppedReason: 'owner_inactive' | 'agent_disabled' | null;
+  skipped: { total: number; reasons: Record<string, number> };
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+}
+
+export interface AutomationRun {
+  id: string;
+  status: string;
+  trigger: string;
+  summary: string | null;
+  error: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  costUsd: number | null;
+}
+
+/** What the caller manages: their personal automations, and with agents.manage the team's. */
+export function useAutomations(enabled = true): UseQueryResult<Automation[]> {
+  return useQuery({
+    queryKey: ['automations'],
+    queryFn: () => api.get<{ data: Automation[] }>('/automations').then((r) => r.data),
+    enabled,
+    // A run starts and ends on the ticker's schedule, not on anything this page does.
+    refetchInterval: 30_000,
+  });
+}
+
+/** An automation's runs, newest first; polled while one is active. */
+export function useAutomationRuns(id: string | null): UseQueryResult<AutomationRun[]> {
+  return useQuery({
+    queryKey: ['automation-runs', id],
+    queryFn: () => api.get<{ data: AutomationRun[] }>(`/automations/${id}/runs`).then((r) => r.data),
+    enabled: !!id,
+    refetchInterval: (query) => ((query.state.data ?? []).some((r) => (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(r.status)) ? 5000 : false),
+  });
+}
+
+/** One run of an automation, for an Inbox report linking past the newest page of runs. */
+export function useAutomationRun(automationId: string, runId: string | null, enabled: boolean): UseQueryResult<AutomationRun> {
+  return useQuery({
+    queryKey: ['automation-run', automationId, runId],
+    queryFn: () => api.get<AutomationRun>(`/automations/${automationId}/runs/${runId}`),
+    enabled: enabled && !!runId,
+  });
+}
+
+/** The workspace's time zone, which a schedule saved without one is read in. */
+export function useWorkspaceTimeZone(): string | undefined {
+  const q = useQuery({ queryKey: ['workspace-settings'], queryFn: () => api.get<{ timezone?: string }>('/settings/workspace') });
+  return q.data?.timezone;
+}
+
+/** One run's log, in the cache every run log uses (['agent-run-events', runId]). */
+export function useAutomationRunEvents(automationId: string, runId: string, active: boolean): UseQueryResult<RunEventRow[]> {
+  return useQuery({
+    queryKey: ['agent-run-events', runId],
+    queryFn: () => api.get<{ data: RunEventRow[] }>(`/automations/${automationId}/runs/${runId}/events`).then((r) => r.data),
+    refetchInterval: active ? 5000 : false,
   });
 }

@@ -2,21 +2,21 @@
  * Inbox ("Вхідні"): everything waiting on me, in one place – questions put to
  * me on tasks, agents' irreversible actions waiting for my approval, agent
  * runs that stopped on my work, my mentions and the leave requests waiting on
- * my decision. Each row links to the thing itself; the work is done there,
+ * my decision, and what my automations reported. Each row links to the thing itself; the work is done there,
  * not here – except a proposal, which is approved or declined on its card.
  * The data and the links live in lib/inbox.ts.
  */
 import type { ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AtSign, Bot, CalendarCheck, Inbox, MessageCircleQuestion, ShieldAlert } from 'lucide-react';
+import { AtSign, Bot, CalendarCheck, Inbox, MessageCircleQuestion, Repeat, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
 import { Link } from '../lib/router';
 import { useT, extendDict } from '../lib/i18n';
 import { EmptySection, EmptyState, PageHeader, Skeleton, cn, fmtDate, fmtRelative } from '../components/ui';
 import { ProposalCard } from '../components/task/ProposalCard';
 import {
-  approvalLink, mentionLink, taskLink, useInbox,
-  type InboxApproval, type InboxMention, type InboxQuestion, type InboxStoppedRun,
+  approvalLink, automationRunLink, mentionLink, taskLink, useInbox,
+  type InboxApproval, type InboxAutomationReport, type InboxMention, type InboxQuestion, type InboxStoppedRun,
 } from '../lib/inbox';
 
 extendDict({
@@ -42,6 +42,11 @@ extendDict({
     'inbox.mentionedBy': '{name} mentioned you',
     'inbox.leave': 'Leave',
     'inbox.halfDay': 'half day',
+    'inbox.automationReports': 'Automation reports',
+    'inbox.report.succeeded': 'Done',
+    'inbox.report.failed': 'Failed',
+    'inbox.report.needs_input': 'Needs you',
+    'inbox.report.empty': 'No report.',
   },
   uk: {
     'inbox.subtitle': 'Що чекає на вас',
@@ -65,6 +70,11 @@ extendDict({
     'inbox.mentionedBy': '{name} згадує вас',
     'inbox.leave': 'Відпустка',
     'inbox.halfDay': 'пів дня',
+    'inbox.automationReports': 'Звіти автоматизацій',
+    'inbox.report.succeeded': 'Виконано',
+    'inbox.report.failed': 'Помилка',
+    'inbox.report.needs_input': 'Потрібні ви',
+    'inbox.report.empty': 'Без звіту.',
   },
 });
 
@@ -183,11 +193,30 @@ function ApprovalRow({ a, to }: { a: InboxApproval; to: string }) {
   );
 }
 
+function ReportRow({ r }: { r: InboxAutomationReport }) {
+  const t = useT();
+  const tone = r.status === 'failed' ? 'text-destructive' : r.status === 'needs_input' ? 'text-warning' : 'text-success';
+  return (
+    <Row to={automationRunLink(r)}>
+      <Repeat size={15} className={cn('mt-0.5 shrink-0', tone)} aria-hidden />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-medium">{r.automation.name}</span>
+          <span className={cn('shrink-0 text-xs', tone)}>{t(`inbox.report.${r.status}`)}</span>
+        </div>
+        <p className="mt-0.5 line-clamp-3 whitespace-pre-wrap text-muted-foreground">{r.summary || r.error || t('inbox.report.empty')}</p>
+      </div>
+      <span className="shrink-0 text-xs text-faint">{fmtRelative(r.at)}</span>
+    </Row>
+  );
+}
+
 export function InboxPage() {
   const t = useT();
   const q = useInbox();
   const d = q.data;
-  const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length : 0;
+  const reports = d?.automationReports ?? [];
+  const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length : 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -217,6 +246,12 @@ export function InboxPage() {
           <Section icon={<AtSign size={13} />} title={t('inbox.mentions')} count={d.mentions.length} empty={t('inbox.emptyMentions')}>
             {d.mentions.map((x) => <MentionRow key={x.id} m={x} />)}
           </Section>
+          {/* Only for someone with automations: a section that is always empty would be noise for everyone else. */}
+          {reports.length > 0 && (
+            <Section icon={<Repeat size={13} />} title={t('inbox.automationReports')} count={reports.length} empty="">
+              {reports.map((x) => <ReportRow key={x.id} r={x} />)}
+            </Section>
+          )}
         </div>
       )}
     </div>

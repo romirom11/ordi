@@ -19,11 +19,13 @@ export * from './schemas/settings';
 export * from './schemas/agents';
 export * from './schemas/secrets';
 export * from './schemas/assistant';
+export * from './schemas/automations';
 export * from './mcp-library';
 export * from './mcp-tools';
 export * from './people-text';
 export * from './agent-rules';
 export * from './assistant-prompt';
+export * from './automation-prompt';
 
 // Pure business calc (single source of truth, unit-tested)
 export * from './calc/money';
@@ -33,6 +35,7 @@ export * from './calc/fractional';
 export * from './calc/cost';
 export * from './calc/aging';
 export * from './calc/dates';
+export * from './calc/schedule';
 export * from './calc/leave';
 export * from './calc/rbac';
 export * from './calc/redaction';

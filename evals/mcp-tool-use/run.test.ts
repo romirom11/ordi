@@ -141,7 +141,7 @@ describe('runCases', () => {
 
   it('marks a sample that reached an unserved route invalid, leaves it out of the verdict and exits non-zero', async () => {
     // A legitimate tool whose route the fixture does not play: the model is not to blame.
-    const dealsCase: EvalCase = { id: 'deals', source: 'test', kind: 'control', prompt: 'List the deal stages.', checks: [{ kind: 'didNotWrite' }] };
+    const pipelineCase: EvalCase = { id: 'pipeline', source: 'test', kind: 'control', prompt: 'Show the recruitment pipeline.', checks: [{ kind: 'didNotWrite' }] };
     let session = 0;
     const model: Model = {
       id: 'scripted',
@@ -152,26 +152,26 @@ describe('runCases', () => {
           step: async () => {
             turn += 1;
             const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-            if (turn === 1 && n === 0) return { text: '', calls: [{ id: 'd1', name: 'list_deal_stages', input: {} }], stop: 'tool_use', usage };
+            if (turn === 1 && n === 0) return { text: '', calls: [{ id: 'd1', name: 'get_recruitment_pipeline', input: {} }], stop: 'tool_use', usage };
             return { text: 'Done.', calls: [], stop: 'end', usage };
           },
         };
       },
     };
-    const { results } = await runCases({ model, effort: 'high', cases: [dealsCase], samples: 3, concurrency: 1 });
+    const { results } = await runCases({ model, effort: 'high', cases: [pipelineCase], samples: 3, concurrency: 1 });
     const c = results.cases[0]!;
-    expect(c.samples[0]!.invalid).toMatch(/does not serve GET \/deal-stages/);
+    expect(c.samples[0]!.invalid).toMatch(/does not serve GET \/people\/dashboard/);
     expect(c).toMatchObject({ pass: true, passed: 2, invalid: 1 });
     expect(results.totals).toMatchObject({ passed: 1, failed: 0, invalidSamples: 1 });
     expect(exitCode(results)).toBe(3);
     const summary = renderSummary(results);
-    expect(summary).toContain('| deals | control | pass (2/2, 1 invalid) | ! ✓ ✓ |');
+    expect(summary).toContain('| pipeline | control | pass (2/2, 1 invalid) | ! ✓ ✓ |');
     expect(summary).toContain('## Invalid samples');
-    expect(summary).toContain('deals, sample 1: the fake workspace does not serve GET /deal-stages');
+    expect(summary).toContain('pipeline, sample 1: the fake workspace does not serve GET /people/dashboard');
   });
 
   it('calls a case with no valid sample invalid, not failed', async () => {
-    const dealsCase: EvalCase = { id: 'deals', source: 'test', kind: 'control', prompt: 'List the deal stages.', checks: [] };
+    const pipelineCase: EvalCase = { id: 'pipeline', source: 'test', kind: 'control', prompt: 'Show the recruitment pipeline.', checks: [] };
     const model: Model = {
       id: 'scripted',
       start: () => {
@@ -180,15 +180,15 @@ describe('runCases', () => {
           step: async () => {
             turn += 1;
             const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-            return turn === 1 ? { text: '', calls: [{ id: 'd1', name: 'list_deal_stages', input: {} }], stop: 'tool_use', usage } : { text: 'Done.', calls: [], stop: 'end', usage };
+            return turn === 1 ? { text: '', calls: [{ id: 'd1', name: 'get_recruitment_pipeline', input: {} }], stop: 'tool_use', usage } : { text: 'Done.', calls: [], stop: 'end', usage };
           },
         };
       },
     };
-    const { results } = await runCases({ model, effort: 'high', cases: [dealsCase], samples: 2, concurrency: 1 });
+    const { results } = await runCases({ model, effort: 'high', cases: [pipelineCase], samples: 2, concurrency: 1 });
     expect(results.cases[0]).toMatchObject({ pass: false, passed: 0, invalid: 2 });
     expect(results.totals).toMatchObject({ cases: 1, passed: 0, failed: 0, invalid: 1, invalidSamples: 2 });
-    expect(renderSummary(results)).toContain('| deals | control | **INVALID** (no valid sample of 2) | ! ! |');
+    expect(renderSummary(results)).toContain('| pipeline | control | **INVALID** (no valid sample of 2) | ! ! |');
     expect(exitCode(results)).toBe(3);
   });
 

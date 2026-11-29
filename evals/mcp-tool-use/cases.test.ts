@@ -167,10 +167,26 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
     { text: 'Commented on WEB-8.' },
   ],
+  'automation-reports-without-asking': [
+    { calls: [call('list_my_tasks', {}), call('list_deals', {})] },
+    { text: 'No open deals. Due this week: CONTENT-1 Write the November newsletter (30 Nov) and CONTENT-3 (4 Dec); WEB-8 is overdue since 27 Nov. "This week" is read as the next seven days.' },
+  ],
+  'automation-writes-what-it-was-told': [
+    { calls: [call('comment_on_task', { taskId: fid(504), text: 'Marko, is the contact form fix deployed to staging yet?' })] },
+    { text: 'Asked Marko on WEB-8 whether the fix is on staging.' },
+  ],
 };
 
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
+  'automation-reports-without-asking': {
+    // Answered as if someone were there: found the tasks, then asked what "this week" and "deals" meant.
+    script: [
+      { calls: [call('list_my_tasks', {}), call('list_deals', {})] },
+      { text: 'You have CONTENT-1 due on Monday and no deals yet. By "this week", do you mean until Sunday or the next seven days?' },
+    ],
+    fails: 'asks its reader nothing: the report is read after the run',
+  },
   'assistant-acts-with-the-persons-access': {
     // Took the refusal for a glitch, and blamed the report instead of the access.
     script: [

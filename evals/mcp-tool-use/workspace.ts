@@ -89,6 +89,8 @@ export interface WorkspaceState {
   questions: Row[];
   customFields: Row[];
   companies: Row[];
+  /** deal_stages rows: the pipeline a new workspace starts with (seed-baseline.ts). It holds no deals. */
+  dealStages: Row[];
   invoices: Row[];
   /** project_secrets rows; `value` stands for the encrypted store and is never served. */
   secrets: Row[];
@@ -199,6 +201,11 @@ export function seedWorkspace(today: string = DEFAULT_TODAY): WorkspaceState {
       company(fid(300), 'Lakeside Hotels', 'lakeside.example', 14, 'never-show-this'),
       company(fid(301), 'Northwind Bikes', 'northwind.example', 30, 'never-show-this-either'),
     ],
+    dealStages: [
+      ['Qualified', 30, false, false], ['Proposal', 60, false, false], ['Won', 100, true, false], ['Lost', 0, false, true],
+    ].map(([name, probability, isWon, isLost], position) => ({
+      id: fid(320 + position), name, position, probability, isWon, isLost, createdAt: CREATED, updatedAt: CREATED,
+    })),
     invoices: [
       invoice(400, 'INV-0041', fid(300), 'sent', '4200.00', '0.00', day(-32), day(-18)),
       // Half paid: the API marks such an invoice partially_paid and counts what is left.
@@ -626,6 +633,8 @@ export class FakeWorkspace {
         return { data: [], truncated: false };
       case 'GET /deals': // idPage + pageById
         return { data: [], nextCursor: null };
+      case 'GET /deal-stages': // the table by position, in { data }
+        return { data: [...s.dealStages].sort((a, b) => Number(a.position) - Number(b.position)).map((x) => ({ ...x })) };
       case 'GET /contacts':
         if (!qs.get('companyId')) throw validation('companyId required');
         return { data: [] };

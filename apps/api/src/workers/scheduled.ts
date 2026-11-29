@@ -15,6 +15,7 @@ import { enqueueEmail, type QueuedEmailInput } from './email-delivery';
 import { sweepCredentialExpiry } from '../domains/agents/credentials';
 import { runSecretExpiry } from '../domains/secrets/service';
 import { writeActivity } from '../core/activity';
+import { runAutomationTicker } from '../domains/automations/service';
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -364,6 +365,15 @@ function addDays(date: string, days: number): string {
 }
 
 /** Atomic document numbering (PRD §11.3) – shared by services and recurring worker. */
+/**
+ * Scheduled automations (plan 2026-11-28-001, KTD5): every minute, the due
+ * ones start their runs. Safe to run on every replica at once: the ticker
+ * claims rows with SKIP LOCKED and moves each past now as it starts it.
+ */
+export async function runAutomations(now = new Date()): Promise<void> {
+  await runAutomationTicker(now);
+}
+
 export async function nextNumber(docType: 'invoice' | 'quote'): Promise<string> {
   const { db } = getDb();
   const year = new Date().getUTCFullYear();

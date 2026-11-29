@@ -47,3 +47,12 @@ export function assistantHooks(): AssistantHooks | null {
 export function isAssistantTurn(run: Pick<RunRow, 'subject'>, hasProfile: boolean): boolean {
   return run.subject === 'conversation' && !hasProfile;
 }
+
+/**
+ * A run a person makes as themselves, with no agent profile behind it: an
+ * assistant turn, or the run of a personal automation (plan 2026-11-28-001,
+ * R33), which is a conversation-less assistant turn of its owner.
+ */
+export function isPersonRun(run: Pick<RunRow, 'subject'>, hasProfile: boolean): boolean {
+  return (run.subject === 'conversation' || run.subject === 'automation') && !hasProfile;
+}

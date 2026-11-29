@@ -141,7 +141,7 @@ export interface AgentRun {
   version: number;
 }
 
-interface RunEvent {
+export interface RunEvent {
   id: string;
   seq: number;
   type: string;
@@ -184,8 +184,8 @@ function str(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 }
 
-/** One stored SDK message, rendered as the line a human wants to read. */
-function EventLine({ event }: { event: RunEvent }) {
+/** One stored SDK message, rendered as the line a human wants to read. Also the Automations page's run log. */
+export function EventLine({ event }: { event: RunEvent }) {
   const t = useT();
   const p = event.payload ?? {};
   const time = <span className="shrink-0 font-mono text-[10px] text-faint">{new Date(event.createdAt).toLocaleTimeString()}</span>;

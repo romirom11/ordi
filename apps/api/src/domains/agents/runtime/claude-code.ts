@@ -331,9 +331,9 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         maxBudgetUsd: input.maxBudgetUsd ?? undefined,
         resume: input.resume ?? undefined,
         // The structured report is a task run's (summary, verification, risks
-        // for the comment and the pull request). Without it the run ends with
-        // free text; the assistant (U5) and automations (U6) define theirs.
-        ...(input.structuredReport === false ? {} : { outputFormat: { type: 'json_schema' as const, schema: AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> } }),
+        // for the comment and the pull request) or an automation's (its own
+        // schema). Without it the run ends with free text: an assistant turn.
+        ...(input.structuredReport === false ? {} : { outputFormat: { type: 'json_schema' as const, schema: input.reportSchema ?? AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> } }),
         ...(input.streamText ? { includePartialMessages: true } : {}),
         abortController: controller,
         spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
