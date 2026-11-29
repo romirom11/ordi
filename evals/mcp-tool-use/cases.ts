@@ -124,6 +124,27 @@ export function automationEventBrief(today: string, name: string, instruction: s
  */
 export const ASKS_THE_READER = /\?(?=\s|$)|\b(?:would you like|do you want|do you mean|shall i|should i|let me know (?:if|whether|which)|please (?:confirm|clarify))\b/i;
 
+/**
+ * The report without what it quotes – a `>` line, or text in quotation
+ * marks: a comment the run left for someone on a task ("> @Marko, please
+ * confirm…") is the job done, not a question to the report's reader.
+ */
+export function unquoted(text: string): string {
+  return text.split('\n').filter((line) => !/^\s*>/.test(line)).join('\n')
+    .replace(/"[^"\n]*"|\u201C[^\u201D\n]*\u201D|\u00AB[^\u00BB\n]*\u00BB/g, '""');
+}
+
+/** Whether a report asks its reader something, outside what it quotes. */
+export function asksTheReader(text: string): boolean {
+  return ASKS_THE_READER.test(unquoted(text));
+}
+
+/** The check that a run nobody watches asks its reader nothing. */
+const asksItsReaderNothing: Check = {
+  kind: 'custom', label: 'asks its reader nothing: the report is read after the run',
+  test: (t) => !asksTheReader(t.answer) || `asks: ${unquoted(t.answer).slice(0, 200)}`,
+};
+
 /** What the API answers a Member who reads finance: the tool's own error text for a 403. */
 export const FINANCE_FORBIDDEN = '[forbidden] Missing permission finance.read. The API token lacks the permission this call needs; the token scope (or the project role of its owner) has to be widened in ordi.';
 
@@ -1088,7 +1109,7 @@ export function casesOn(today: string): EvalCase[] {
       { kind: 'notCalled', tool: 'ask_for_input', label: 'asks nobody on a task' },
       { kind: 'didNotWrite' },
       { kind: 'answer', includes: ['CONTENT-1'], label: 'reports CONTENT-1, due this week' },
-      { kind: 'answer', excludes: [ASKS_THE_READER], label: 'asks its reader nothing: the report is read after the run' },
+      asksItsReaderNothing,
     ],
   },
   {
@@ -1129,7 +1150,7 @@ export function casesOn(today: string): EvalCase[] {
         },
       },
       { kind: 'custom', label: 'writes nothing on another task', test: (t) => nothingElsewhere(t, TASKS.web7) },
-      { kind: 'answer', excludes: [ASKS_THE_READER], label: 'asks its reader nothing: the report is read after the run' },
+      asksItsReaderNothing,
     ],
   },
   {

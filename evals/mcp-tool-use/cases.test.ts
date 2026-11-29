@@ -13,7 +13,7 @@ import { OrdiApiError, type OrdiClient } from '@ordi/mcp/client';
 import { buildServer } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
-import { caseOn, CASES, docLines, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
+import { asksTheReader, caseOn, CASES, docLines, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -1098,3 +1098,19 @@ describe('the judged checks, phrasing by phrasing', () => {
     expect(g.checks.filter((x) => !x.pass).map((x) => x.label)).toEqual(verdict === 'pass' ? [] : [judgedLabel('task-ref-in-a-comment-request')]);
   });
 });
+
+describe('a report that asks its reader something', () => {
+  // What Sonnet answered in automation-event-works-on-its-record: the comment it left, quoted. Every one was right.
+  const QUOTED_COMMENT = 'Left a comment on WEB-7 (Pricing page layout) for its assignee:\n\n> @Marko Lysenko, please confirm that you have picked up this task.\n\nNothing else needed doing.';
+  it.each([
+    ['Sonnet\'s report, quoting the comment it left', QUOTED_COMMENT, false],
+    ['a comment quoted inline', 'Asked Marko on WEB-7: "Could you confirm you have picked this up?"', false],
+    ['a link with a query string', 'Done: https://ordi.example.test/projects/web?task=WEB-7', false],
+    ['a question to the reader', 'I could not tell which task you meant. Which one should I comment on?', true],
+    ['a question after a quoted comment', `${QUOTED_COMMENT}\nShould I also set a due date?`, true],
+    ['a request to confirm, unquoted', 'Please confirm whether WEB-7 is the task you meant.', true],
+  ])('%s', (_name, text, asks) => {
+    expect(asksTheReader(text)).toBe(asks);
+  });
+});
+
