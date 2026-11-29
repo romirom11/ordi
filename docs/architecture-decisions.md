@@ -275,6 +275,27 @@ request and the task in review.
   `Dockerfile.api` resolves the bundled binary at build time and fails the
   build if it is missing – the failure mode otherwise is a green deploy whose
   first agent run dies.
+- **The Codex CLI is the latest release, and its invocation is checked, not
+  pinned.** The image installs `@openai/codex` unpinned so Codex agents get
+  the current CLI. A release can drop an option ordi passes – one dropped
+  `--full-auto`, and every Codex run failed at start while `codex --version`
+  still answered. So the run policy goes through documented config keys
+  (`approval_policy`, `sandbox_mode = "workspace-write"` with network, as
+  Claude Code runs in the same container: the container is the boundary for
+  both runtimes) rather than shortcut flags. The helper calls –
+  credential verify and branch naming – read text people wrote beside the
+  credential in `CODEX_HOME`, so they run read-only, without network, in an
+  empty directory of their own. Commands the model runs inherit the run's
+  environment – that is how project secrets (`SECRET_<NAME>`) reach them –
+  minus the provider key and the MCP bearers (`shell_environment_policy.exclude`);
+  the bearers are named in `config.toml` by `bearer_token_env_var`, never
+  written there, because a command may read the whole filesystem. A
+  subscription's `auth.json` is still readable from a command. And
+  the adapter's availability check runs the real fresh and resumed argument
+  lists through the CLI (`--help`, and `--strict-config` against a session
+  that cannot exist) once per CLI version. A refusal marks Codex unavailable
+  in Settings → Agents with the CLI's own message, and the image build prints
+  it.
 - **Credentials belong to the workspace, and a subscription is not a
   second-class one.** One Claude credential (plus an optional fallback) is
   connected in Settings → Agents by a holder of `agents.manage`; every agent

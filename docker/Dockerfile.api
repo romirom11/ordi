@@ -61,9 +61,11 @@ const require = createRequire(import.meta.resolve('@anthropic-ai/claude-agent-sd
 const bin = require.resolve('@anthropic-ai/claude-agent-sdk-' + process.platform + '-' + process.arch + '/claude'); \
 console.log('claude runtime: ' + bin);"
 # Codex CLI (feature/codex-custom-provider): used when the agent runtime is
-# `codex`. Install globally so `codex --version` and `codex exec --json` work
-# in the worker's PATH. Verify the binary resolves, but do not hard-fail the
-# build if the registry is unreachable (the adapter's available() will report it).
+# `codex`. The latest release, deliberately unpinned. Install globally so
+# `codex exec --json` works in the worker's PATH. Verify the binary resolves,
+# but do not hard-fail the build if the registry is unreachable (the adapter's
+# available() will report it); the invocation itself is checked once the
+# sources are in, below.
 RUN npm i -g @openai/codex 2>&1 | tail -5; \
   if command -v codex >/dev/null 2>&1; then echo "codex runtime: $(command -v codex) $(codex --version 2>&1 | head -1)"; \
   else echo "warning: codex binary not found – codex runs will report unavailable until the image is rebuilt with registry access"; fi
@@ -81,6 +83,11 @@ COPY packages/shared packages/shared
 COPY packages/db packages/db
 COPY packages/mcp packages/mcp
 COPY apps/api apps/api
+
+# The Codex CLI above is always the latest release. Check that it still takes
+# the options agent runs pass (a release once dropped --full-auto and every
+# Codex run failed at start); report, do not fail, like the install itself.
+RUN cd apps/api && (pnpm exec tsx src/check-codex-cli.ts || echo "warning: see the codex runtime check above")
 
 # The built SPA, served by the API itself (apps/api/src/web.ts finds it at
 # ../web/dist relative to its cwd; override with WEB_DIST).
