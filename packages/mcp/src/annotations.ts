@@ -17,6 +17,14 @@
  * other connection lists no hint, so a person's Claude Code keeps every ordi
  * tool deferred until it is needed. A client that knows no such key ignores
  * it.
+ *
+ * A run connection also lists every tool with
+ * `_meta["anthropic/maxResultSizeChars"]` (ORD-78). Claude Code saves an MCP
+ * result over 50 000 characters to a file and hands the model a 2 KB preview;
+ * a conversation's or an automation's run has only MCP tools and cannot open
+ * the file, so a long result was lost. With the hint the CLI keeps a result
+ * up to RUN_MAX_RESULT_CHARS inline, and the connection cuts a longer one
+ * itself, with a note, so none goes to a file.
  */
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
@@ -25,6 +33,39 @@ import { proposingHandler, type ConfirmPolicy } from './proposals';
 
 /** The tool `_meta` key Claude Code reads: true keeps the tool out of its tool search, always in the prompt. */
 export const ALWAYS_LOAD_META = 'anthropic/alwaysLoad';
+
+/** The tool `_meta` key Claude Code reads for how long a result it keeps inline, in characters (at most 500 000). */
+export const MAX_RESULT_SIZE_META = 'anthropic/maxResultSizeChars';
+
+/** How long a result Claude Code keeps inline on a run connection (it takes at most 500 000). */
+export const RUN_MAX_RESULT_CHARS = 210_000;
+
+/** Where a run connection cuts a longer result: below RUN_MAX_RESULT_CHARS, with room for the note. */
+export const RUN_RESULT_CUT_CHARS = 200_000;
+
+type ToolResult = { content?: Array<{ type: string; text?: string }> } & Record<string, unknown>;
+
+/**
+ * A result whose text runs past RUN_RESULT_CUT_CHARS, cut there with a note
+ * on how to read the rest; any other result as it is.
+ */
+export function cutLongResult(result: unknown): unknown {
+  const r = result as ToolResult | null;
+  if (!r || !Array.isArray(r.content)) return result;
+  const total = r.content.reduce((n, b) => n + (b.type === 'text' ? (b.text ?? '').length : 0), 0);
+  if (total <= RUN_RESULT_CUT_CHARS) return result;
+  let left = RUN_RESULT_CUT_CHARS;
+  const content: Array<{ type: string; text?: string }> = [];
+  for (const block of r.content) {
+    if (block.type !== 'text') { content.push(block); continue; }
+    if (left <= 0) break;
+    const text = block.text ?? '';
+    content.push({ ...block, text: text.slice(0, left) });
+    left -= text.length;
+  }
+  content.push({ type: 'text', text: `[Result cut at ${RUN_RESULT_CUT_CHARS} of ${total} characters. Call the tool again with a filter, a smaller limit or its cursor to read the rest.]` });
+  return { ...r, content };
+}
 
 /**
  * Which tools a connection lists as always loaded: `none` (the default), or
@@ -37,9 +78,14 @@ export function preloadOfQuery(value: string | null | undefined): Preload {
   return value === MCP_PRELOAD_RUN ? 'run' : 'none';
 }
 
-/** The `_meta` a catalog tool is listed with: the loading hint on a run core tool of a `run` connection, nothing otherwise. */
+/**
+ * The `_meta` a catalog tool is listed with: on a `run` connection the result
+ * size every tool may keep inline, and the loading hint on a run core tool;
+ * nothing on any other connection.
+ */
 export function toolMeta(meta: McpToolMeta, preload: Preload = 'none'): Record<string, unknown> | undefined {
-  return preload === 'run' && (meta.core || meta.runCore) ? { [ALWAYS_LOAD_META]: true } : undefined;
+  if (preload !== 'run') return undefined;
+  return { [MAX_RESULT_SIZE_META]: RUN_MAX_RESULT_CHARS, ...(meta.core || meta.runCore ? { [ALWAYS_LOAD_META]: true } : {}) };
 }
 
 export function toolAnnotations(meta: McpToolMeta): ToolAnnotations {
@@ -58,8 +104,9 @@ export type ToolRegistry = ReadonlyMap<string, RegisteredTool>;
 
 /**
  * From here on, every server.tool() registration carries its annotations,
- * and, on a `run` connection, a run core tool its loading hint. A tool missing from MCP_TOOLS is refused
- * at startup rather than served bare.
+ * and, on a `run` connection, its result size, a run core tool its loading
+ * hint, and a handler that cuts a result past RUN_RESULT_CUT_CHARS. A tool
+ * missing from MCP_TOOLS is refused at startup rather than served bare.
  *
  * Under a confirm policy (proposals.ts), a destructive tool's handler is
  * swapped here for one that stores the call as a proposal – for a tool that
@@ -90,6 +137,10 @@ export function annotateTools(server: McpServer, preload: Preload = 'none', conf
       tool.update({
         callback: ((args: unknown, extra: unknown) => (mcpCallNeedsApproval(name, args as Record<string, unknown>) ? proposes(args) : runs(args, extra))) as never,
       });
+    }
+    if (preload === 'run') {
+      const runs = tool.handler as (...args: unknown[]) => unknown;
+      tool.update({ callback: (async (...args: unknown[]) => cutLongResult(await runs(...args))) as never });
     }
     registry.set(name, tool);
     // remove() is update({ name: null }): a tool removed (or renamed away from

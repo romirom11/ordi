@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { MCP_TOOLS, mcpCoreTools, mcpRunCoreTools } from '@ordi/shared';
-import { ALWAYS_LOAD_META, buildServer, preloadOfQuery, type BuildServerOptions } from './server';
+import { ALWAYS_LOAD_META, MAX_RESULT_SIZE_META, RUN_MAX_RESULT_CHARS, RUN_RESULT_CUT_CHARS, buildServer, preloadOfQuery, type BuildServerOptions } from './server';
 import { OrdiClient } from './client';
 
 async function listTools(options?: BuildServerOptions) {
@@ -63,8 +63,41 @@ describe('tool annotations', () => {
     for (const name of ['get_task', 'comment_on_task', 'ask_for_input', 'add_task_link', 'update_task_status', 'check_project_secret', 'upload_attachment', 'search']) {
       expect(loaded, name).toContain(name);
     }
-    for (const tool of tools.filter((t) => !loaded.includes(t.name))) expect(tool._meta, tool.name).toBeUndefined();
+    for (const tool of tools.filter((t) => !loaded.includes(t.name))) expect(tool._meta?.[ALWAYS_LOAD_META], tool.name).toBeUndefined();
     expect(loaded.length).toBeLessThan(tools.length / 5);
+  });
+
+  it('lets every tool of a run connection keep a long result inline, past Claude Code\'s 50 000 characters (ORD-78)', async () => {
+    for (const tool of await listTools({ preload: 'run' })) expect(tool._meta?.[MAX_RESULT_SIZE_META], tool.name).toBe(RUN_MAX_RESULT_CHARS);
+    // The CLI takes at most 500 000; the connection's own cut leaves room for its note.
+    expect(RUN_MAX_RESULT_CHARS).toBeLessThanOrEqual(500_000);
+    expect(RUN_MAX_RESULT_CHARS - RUN_RESULT_CUT_CHARS).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it('cuts a result past the limit on a run connection, with a note on reading the rest, and leaves it whole on any other (ORD-78)', async () => {
+    const long = { results: Array.from({ length: 3_000 }, (_, i) => ({ id: `t${i}`, title: 'x'.repeat(100) })) };
+    const searchOn = async (options?: BuildServerOptions) => {
+      const api = new OrdiClient({ baseUrl: 'http://test', token: 't' });
+      api.get = async <T>() => long as T;
+      const server = buildServer(api, options);
+      const client = new Client({ name: 'test', version: '0' });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await server.connect(b);
+      await client.connect(a);
+      return (await client.callTool({ name: 'search', arguments: { query: 'x' } })).content as Array<{ type: string; text: string }>;
+    };
+    const whole = JSON.stringify(long).length;
+    expect(whole).toBeGreaterThan(RUN_RESULT_CUT_CHARS);
+    const plain = await searchOn();
+    expect(plain).toHaveLength(1);
+    expect(plain[0]!.text.length).toBe(whole);
+    const run = await searchOn({ preload: 'run' });
+    expect(run.map((b) => b.text.length).reduce((x, y) => x + y)).toBeLessThan(RUN_MAX_RESULT_CHARS);
+    expect(run[0]!.text).toBe(JSON.stringify(long).slice(0, RUN_RESULT_CUT_CHARS));
+    expect(run.at(-1)!.text).toBe(`[Result cut at ${RUN_RESULT_CUT_CHARS} of ${whole} characters. Call the tool again with a filter, a smaller limit or its cursor to read the rest.]`);
+    // A result within the limit is untouched.
+    long.results.length = 10;
+    expect((await searchOn({ preload: 'run' }))[0]!.text).toBe(JSON.stringify(long));
   });
 
   it('reads the run option only from exactly preload=run', () => {

@@ -207,16 +207,16 @@ function isolatedOptions(input: {
 
 /**
  * An MCP server that lists exactly the case's tools (the schemas the catalog
- * listed, unchanged) and hands every call to `call`. Every tool is listed as
- * always loaded; with `loading: 'core'`, each with the `_meta` the catalog
- * listed it with (an agent run's connection, `runCatalog`), so only the run's
- * core tools are.
+ * listed, unchanged) and hands every call to `call`. Every tool is listed
+ * with the `_meta` the catalog listed it with (an agent run's connection,
+ * `runCatalog`: its result size, ORD-78) and, but with `loading: 'core'`, as
+ * always loaded; with `core` only the run's core tools are.
  */
 export function caseToolServer(tools: ToolSpec[], call: (name: string, input: Record<string, unknown>) => Promise<ToolOutcome>, loading: ToolLoading = DEFAULT_TOOL_LOADING): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: '0' }, { capabilities: { tools: {} } });
   server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: tools.map((t) => {
-      const meta = loading === 'core' ? t._meta : { [ALWAYS_LOAD]: true };
+      const meta = loading === 'core' ? t._meta : { ...t._meta, [ALWAYS_LOAD]: true };
       return {
         name: t.name,
         description: t.description,

@@ -14,6 +14,7 @@ import { OrdiClient } from './client';
 import { absolutizeImageSrcs, decodeEntities, projectDescriptionText, relativizeImageSrcs, scrub, text, wrap } from './format';
 import { registerAttachmentTools } from './attachments';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
+import { registerMyTasksTool } from './my-tasks';
 import { annotateTools, type Preload } from './annotations';
 import { apiPath, queryOf, raw } from './paths';
 import { refuseUnknownArguments } from './arguments';
@@ -30,7 +31,7 @@ export { decodeEntities, scrub };
 export { textToDoc, docToText };
 export { toolsMode, toolsModeOfQuery, type ToolsMode } from './on-demand';
 /** The `_meta` key a run core tool is listed with, so Claude Code loads it up front (annotations.ts). */
-export { ALWAYS_LOAD_META, preloadOfQuery, type Preload } from './annotations';
+export { ALWAYS_LOAD_META, MAX_RESULT_SIZE_META, RUN_MAX_RESULT_CHARS, RUN_RESULT_CUT_CHARS, preloadOfQuery, type Preload } from './annotations';
 export { proposalBody, proposalMessage, proposalResult, type ConfirmPolicy, type ProposedCall, type StoredProposal } from './proposals';
 
 export interface BuildServerOptions {
@@ -256,8 +257,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   })) };
 }));
 
-  server.tool('list_my_tasks', 'The token owner’s assigned/created tasks grouped by due date', {},
-  () => wrap(() => client.get('/me/tasks')));
+  registerMyTasksTool(server, client);
 
   server.tool('get_project_status', 'Project details and task summary. description comes back as plain text, version is what update_project takes as expectedVersion.', { projectId: z.string() },
   ({ projectId }) => wrap(async () => {
