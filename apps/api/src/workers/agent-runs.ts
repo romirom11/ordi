@@ -8,6 +8,7 @@
  * model wrote, so it holds only what the run in front of it needs.
  */
 import { hostname } from 'node:os';
+import { sep } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { MCP_PRELOAD_PARAM, MCP_PRELOAD_RUN } from '@ordi/shared';
 import { env } from '../env';
@@ -31,8 +32,8 @@ function withoutValue<T>(value: T, secret: string): T {
   return value;
 }
 import {
-  checkoutDir, cleanupWorkspace, explainPushError, prepareScratch, prepareWorkspace, pruneTaskDirs, publishWorkspace, readPullRequestTemplate,
-  scratchDir, SESSION_RETENTION_DAYS, subjectHarnessDir, touchSubjectDir, type RunSubjectRef, type Workspace,
+  agentBranchHandle, cleanupWorkspace, explainPushError, legacyCheckoutWarning, prepareScratch, prepareWorkspace, pruneTaskDirs, publishWorkspace,
+  readPullRequestTemplate, runDirs, SESSION_RETENTION_DAYS, touchSubjectDir, type PruneGuards, type RunSubjectRef, type Workspace,
 } from '../domains/agents/workspace';
 
 const POLL_MS = 3_000;
@@ -77,11 +78,15 @@ export function runMcpServers(base: string, token: string, connectors: readonly 
 
 /**
  * Directories a run holds from the moment it takes them until it has cleaned
- * them up, by directory and agent. The end of a run can queue the next one on
- * the same task (a follow-up, a retry after a cancel) and wakes the workers,
- * so that run may be claimed while this one is still preparing or deleting the
- * checkout: it waits here before it takes the directory. Two agents on one
- * task share a checkout and do not wait for each other (ORD-75).
+ * them up, by directory. The end of a run can queue the next one in the same
+ * directory (a follow-up, a retry after a cancel) and wakes the workers, so
+ * that run may be claimed while this one is still preparing or deleting the
+ * checkout: it waits here before it takes the directory. A directory has one
+ * active run at a time (a task's checkout is per agent since ORD-75, with one
+ * active run per task and agent; a conversation or an automation has one
+ * active run), so the runs that wait here are the next of the same line: the
+ * agent's follow-up or retry, the conversation's next turn. Another agent on
+ * the same task has a directory of its own and never waits here.
  *
  * A queue in arrival order: each run takes its place at once, chained after
  * the one before it, so of two runs waiting on one holder only the first goes
@@ -89,8 +94,6 @@ export function runMcpServers(base: string, token: string, connectors: readonly 
  * in order; `holder` is the run id of the last place.
  */
 const heldDirs = new Map<string, { tail: Promise<void>; holder: string }>();
-
-const holdKey = (dir: string, agentUserId: string): string => `${dir}\u0000${agentUserId}`;
 
 interface Place {
   /** Settles when every run before this one has given up its place. */
@@ -112,6 +115,28 @@ function takePlace(key: string, runId: string): Place {
   void tail.then(() => { if (heldDirs.get(key)?.tail === tail) heldDirs.delete(key); });
   return { ready, before: previous?.holder ?? null, release };
 }
+
+/** The holder the pruner's place carries: no run has this id. */
+const PRUNER = 'the pruner';
+
+/**
+ * The pruner's side of the queue: it takes a directory's place only when no
+ * run is in or waiting for it, at once and with no await between the check
+ * and the take, so a run that comes meanwhile waits until the pruner is done.
+ */
+const pruneGuards = (backend: Pick<RunBackend, 'prunableAgentDirs'>, olderThan: Date): PruneGuards => ({
+  agentDirsPrunable: (dirs) => backend.prunableAgentDirs(dirs, olderThan.toISOString()),
+  whileHeld: async (workDir, fn) => {
+    if (heldDirs.has(workDir)) return undefined;
+    const place = takePlace(workDir, PRUNER);
+    try {
+      return await fn();
+    } finally {
+      place.release();
+    }
+  },
+  holdsUnder: (dir) => [...heldDirs.keys()].some((key) => key.startsWith(dir + sep)),
+});
 
 /** How long a run waits for the previous run's hold on its directory before it gives up. */
 const HOLD_WAIT_MS = 2 * 60_000;
@@ -172,16 +197,15 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // ordi MCP server and its connectors as its only tools, and publishes nothing.
     subject = runSubjectOf(claimed);
     mcpOnly = subject.kind !== 'task';
-    // Outside the checkout, so nothing of it ends up in the agent's commits,
-    // and per subject rather than per run: the session transcript written
-    // here is what a follow-up, a retry or a conversation's next turn resumes.
-    const configDir = subjectHarnessDir(subject);
-    // The checkout is per task, and two agents may run on one task: while this
-    // run holds it (prepare, harness, publish, cleanup), the end of the other
-    // run does not end processes by their directory in it (ORD-62).
-    const workDir = mcpOnly ? scratchDir(subject) : checkoutDir(subject.id);
-    // The previous run of this agent here may still be preparing or deleting it.
-    place = takePlace(holdKey(workDir, claimed.agentUserId), runId);
+    // The harness home is outside the checkout, so nothing of it ends up in
+    // the agent's commits, and per subject (a task's per agent) rather than
+    // per run: the session transcript written there is what a follow-up, a
+    // retry or a conversation's next turn resumes. A task's checkout is the
+    // agent's own too (ORD-75): another agent on the task has its own, and
+    // neither's prepare or cleanup touches the other's.
+    const { workDir, harnessDir: configDir } = runDirs(subject, claimed.agentUserId);
+    // The previous run in this directory may still be preparing or deleting it.
+    place = takePlace(workDir, runId);
     if (!await waitForTurn(place, runId)) {
       // Given up at once, so the runs behind it do not wait on this one too.
       place.release();
@@ -199,6 +223,9 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // Cancelled while it waited: nothing to prepare.
     if (place.before && await backend.cancelRequested(runId).catch(() => false)) return;
     tookDir = true;
+    // While this run holds the directory (prepare, harness, publish,
+    // cleanup), the end of an earlier execution of it still finishing there
+    // ends no process by its directory in it (ORD-62).
     releaseCheckout = holdCheckout(workDir);
     const bundle = await backend.prepare(runId);
     const { profile, agent, task, project, credentials } = bundle;
@@ -238,10 +265,15 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         }).catch(() => null);
       }
       ws = await prepareWorkspace({
-        taskId: task.id, projectId: project.id, projectKey: project.key, taskNumber: task.number, taskTitle: title,
+        taskId: task.id, agentUserId: claimed.agentUserId, projectId: project.id, projectKey: project.key, taskNumber: task.number, taskTitle: title,
         existingBranch: claimed.branch ?? null, suggestedSlug, agentName: agent.name, agentEmail: agent.email, repo: bundle.repo,
+        // Another agent on the task: a new branch carries this agent's handle, so the two never push to one branch.
+        branchHandle: bundle.otherAgentsOnTask ? agentBranchHandle(agent) : null,
       });
       await log(ws.repo ? `${ws.reused ? 'Continuing the previous run\'s unpushed checkout of' : 'Checked out'} ${ws.repo.fullName} on ${ws.branch}` : 'No repository linked; working in a scratch directory');
+      // The task's checkout from before ORD-75 is left as it is; work in it is recovered by hand.
+      const legacy = await legacyCheckoutWarning(task.id).catch(() => null);
+      if (legacy) await backend.event(runId, 'error', { message: legacy });
     }
 
     const started = await backend.start(runId, {
@@ -394,7 +426,9 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     clearInterval(liveness);
     // Cleaned up before anything learns the run is over: the next run in
     // this directory, and a worker waiting for a free slot.
-    if (subject && tookDir) await (mcpOnly ? touchSubjectDir(subject) : hooks.cleanup(subject.id, { keepCheckout })).catch(() => {});
+    if (subject && tookDir) {
+      await (mcpOnly ? touchSubjectDir(subject) : hooks.cleanup({ taskId: subject.id, agentUserId: claimed.agentUserId }, { keepCheckout })).catch(() => {});
+    }
     place?.release();
     releaseCheckout();
     if (inFlight.get(runId) === execution) inFlight.delete(runId);
@@ -477,9 +511,9 @@ export function startAgentRunsWorker(backend: RunBackend): () => void {
   const stop = new AbortController();
   void claimLoop(backend, stop.signal);
   const heartbeat = setInterval(() => { if (!stopped) beat().catch((e) => logger.warn({ err: e }, 'agent worker heartbeat failed')); }, HEARTBEAT_MS);
-  const prune = setInterval(() => { if (!stopped) pruneSessions().catch(() => {}); }, PRUNE_MS);
+  const prune = setInterval(() => { if (!stopped) pruneSessions(backend).catch(() => {}); }, PRUNE_MS);
   void beat().catch((e) => logger.warn({ err: e }, 'agent worker heartbeat failed'));
-  void pruneSessions().catch(() => {});
+  void pruneSessions(backend).catch(() => {});
   logger.info({ workerId, concurrency: env.agentWorkerConcurrency, api: backend.apiBase() }, 'agent run worker started');
   return () => {
     stopped = true;
@@ -489,9 +523,14 @@ export function startAgentRunsWorker(backend: RunBackend): () => void {
   };
 }
 
-/** Task directories (checkout leftovers and session transcripts) untouched for SESSION_RETENTION_DAYS go. */
-export async function pruneSessions(): Promise<number> {
-  const removed = await pruneTaskDirs(new Date(Date.now() - SESSION_RETENTION_DAYS * 86_400_000));
+/**
+ * Directories (checkout leftovers and session transcripts) whose last run is
+ * SESSION_RETENTION_DAYS old go, on the database's word and never with
+ * unpushed work (pruneTaskDirs).
+ */
+export async function pruneSessions(backend: Pick<RunBackend, 'prunableAgentDirs'>): Promise<number> {
+  const olderThan = new Date(Date.now() - SESSION_RETENTION_DAYS * 86_400_000);
+  const removed = await pruneTaskDirs(olderThan, pruneGuards(backend, olderThan));
   if (removed) logger.info({ removed }, 'agent task dirs pruned');
   return removed;
 }

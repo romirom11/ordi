@@ -84,6 +84,12 @@ export interface RunBundle {
   repo: RepoBinding | null;
   /** The task in ordi, for the pull request description; empty without a task. */
   taskUrl: string;
+  /**
+   * Another agent has runs on the task too (ORD-75): a new branch then
+   * carries this agent's handle, so the two never push to one branch. Absent
+   * from an API before it, and for the other subjects.
+   */
+  otherAgentsOnTask?: boolean;
 }
 
 /** The subject a claimed run belongs to, and its id: what the worker keys its directories by. */
@@ -164,6 +170,12 @@ export interface RunBackend {
   progress(runId: string, input: { sessionId?: string | null; branch?: string | null }): Promise<void>;
   touch(runId: string): Promise<void>;
   event(runId: string, type: RunEventType, payload: Record<string, unknown>): Promise<void>;
+  /**
+   * For the pruner (ORD-75), in order: true when an agent's directory on a
+   * task may go, its last run there older than `olderThan` (ISO) and none
+   * active. An API from before it refuses the call, and nothing is pruned.
+   */
+  prunableAgentDirs(dirs: { taskId: string; agentUserId: string }[], olderThan: string): Promise<boolean[]>;
   cancelRequested(runId: string): Promise<boolean>;
   /** A fresh repository binding for the push: installation tokens live an hour. */
   repository(runId: string): Promise<RepoBinding | null>;

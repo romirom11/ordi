@@ -9,9 +9,9 @@
  *  - subscription             → ChatGPT plan via CODEX_HOME/auth.json
  *    (produced by `codex login` on an admin machine; the UI pastes its content)
  *
- * Per-run isolation: CODEX_HOME and HOME both point at the task's harness dir
- * (tasks/<taskId>/harness, sibling of checkout), the same place claude-code.ts
- * uses for CLAUDE_CONFIG_DIR. Never replay env secrets into the agent's commits.
+ * Per-run isolation: CODEX_HOME and HOME both point at the agent's harness
+ * dir on the task (tasks/<taskId>/agents/<agentUserId>/harness, sibling of
+ * its checkout), the same place claude-code.ts uses for CLAUDE_CONFIG_DIR. Never replay env secrets into the agent's commits.
  */
 import { execFile as execFileCb } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rename, writeFile, rm } from 'node:fs/promises';

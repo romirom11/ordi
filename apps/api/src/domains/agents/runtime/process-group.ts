@@ -34,8 +34,7 @@
  *   checkout && pnpm test'` (a session of its own, no terminal) and the
  *   worker's git that were already running when the run began;
  * - a process in the worker's own process group is never matched: the
- *   worker's git commands (this run's, or another run's on the same task)
- *   and their helpers (git-remote-https, ssh) are started without `detached`
+ *   worker's git commands (this run's, or another run's) and their helpers (git-remote-https, ssh) are started without `detached`
  *   and stay in it, while a harness and everything it starts are in a
  *   session of their own and can never join it. Git's automatic gc and
  *   maintenance would detach into a session of their own (and a SIGKILL
@@ -44,9 +43,13 @@
  *   in the foreground, inside the worker's group;
  * - a process with a controlling terminal is never matched: a daemon has
  *   none, an operator's `docker exec` shell or a developer's editor does;
- * - it is off while another run of this worker holds the same checkout (two
- *   agents on one task share `tasks/<id>/checkout`), from preparing the
- *   checkout to deleting it, not only while a harness is live;
+ * - it is off while another run of this worker holds the same checkout, from
+ *   preparing the checkout to deleting it, not only while a harness is live.
+ *   Since ORD-75 a checkout is one agent's (`tasks/<id>/agents/<agent>/
+ *   checkout`) and the worker hands it to one run of that agent at a time, so
+ *   two holders are rare: an earlier execution of the same run still
+ *   finishing, or the moment between one run letting go and the next taking
+ *   it. The guard stays for those;
  * - it is off for a checkout that is not strictly inside AGENT_WORK_DIR, so
  *   `/`, `/tmp` or a home directory is never swept by directory.
  *
@@ -382,9 +385,12 @@ const heldCheckouts = new Map<string, number>();
 
 /**
  * The worker holds a run's checkout from preparing it to deleting it. While
- * two runs hold one (two agents on one task), neither run's end matches a
- * process by its directory there: the other run's git or harness may be
- * working in it. Returns the release; calling it again does nothing.
+ * two runs hold one, neither run's end matches a process by its directory
+ * there: the other run's git or harness may be working in it. A checkout is
+ * one agent's since ORD-75, and the worker hands it to one run at a time
+ * (agent-runs.ts), so this is a guard for the overlaps that are left: an
+ * earlier execution of the same run that has not let go, and the hand-over
+ * between two runs. Returns the release; calling it again does nothing.
  */
 export function holdCheckout(dir: string): () => void {
   const key = resolve(dir);
@@ -415,9 +421,10 @@ const realOrNull = (path: string): string | null => {
 
 /**
  * Why a checkout's real path may not be swept by directory, or null when it
- * may: it must be strictly inside AGENT_WORK_DIR (as tasks/<id>/checkout
- * is), never `/` or the temporary directory, and must not hold the worker's
- * own directory (its other children would look like the run's).
+ * may: it must be strictly inside AGENT_WORK_DIR (as
+ * tasks/<id>/agents/<agent>/checkout is), never `/` or the temporary
+ * directory, and must not hold the worker's own directory (its other
+ * children would look like the run's).
  */
 function rootRefusal(root: string): string | null {
   const work = realOrNull(resolve(env.agentWorkDir));

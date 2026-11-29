@@ -195,6 +195,31 @@ export async function activeRunForTask(taskId: string, agentUserId: string): Pro
 }
 
 /**
+ * Which agents' directories on tasks a worker may prune: the agent has no
+ * active run on the task, and its last run there was queued, claimed and
+ * finished before the cutoff. A pair with no runs at all (the task
+ * or its runs are gone) may go. The worker checks the checkout for unpushed
+ * work on its own.
+ */
+export async function prunableAgentDirs(dirs: { taskId: string; agentUserId: string }[], olderThan: Date): Promise<boolean[]> {
+  if (!dirs.length) return [];
+  const { db } = getDb();
+  const taskIds = [...new Set(dirs.map((d) => d.taskId))];
+  const rows = await db.select({
+    taskId: agentRuns.taskId,
+    agentUserId: agentRuns.agentUserId,
+    last: sql<string>`max(greatest(${agentRuns.createdAt}, coalesce(${agentRuns.claimedAt}, ${agentRuns.createdAt}), coalesce(${agentRuns.finishedAt}, ${agentRuns.createdAt})))`,
+    active: sql<boolean>`bool_or(${inArray(agentRuns.status, [...AGENT_RUN_ACTIVE_STATUSES])})`,
+  }).from(agentRuns).where(inArray(agentRuns.taskId, taskIds)).groupBy(agentRuns.taskId, agentRuns.agentUserId);
+  const byPair = new Map(rows.map((r) => [`${r.taskId}/${r.agentUserId}`, r]));
+  return dirs.map((d) => {
+    const row = byPair.get(`${d.taskId}/${d.agentUserId}`);
+    if (!row) return true;
+    return !row.active && new Date(row.last) < olderThan;
+  });
+}
+
+/**
  * Facts learned while the run is in flight – the session id from the
  * runtime's init message and the branch after checkout – so a worker that
  * dies mid-run leaves a row the re-queued run can resume from.

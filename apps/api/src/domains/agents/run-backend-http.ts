@@ -71,6 +71,7 @@ export function createHttpRunBackend(options: HttpRunBackendOptions): RunBackend
     progress: (runId, input) => call<void>(`/runs/${runId}/progress`, input),
     touch: (runId) => call<void>(`/runs/${runId}/touch`, {}),
     event: (runId, type: RunEventType, payload) => call<void>(`/runs/${runId}/events`, { type, payload }),
+    prunableAgentDirs: async (dirs, olderThan) => (await call<{ prunable: boolean[] }>('/dirs/prunable', { dirs, olderThan })).prunable,
     cancelRequested: async (runId) => (await call<{ cancel: boolean }>(`/runs/${runId}/control`, undefined, 'GET')).cancel,
     repository: async (runId) => (await call<{ repo: RepoBinding | null }>(`/runs/${runId}/repository`, undefined, 'GET')).repo,
     park: (runId, input: ParkInput) => withRetries(() => call<void>(`/runs/${runId}/park`, input)),
