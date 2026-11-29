@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PEOPLE_TEXT_RULE } from '@ordi/shared';
 import {
-  CODEX_AUTH_FILE, CODEX_CREDENTIAL_SWEEP_AGE_MS, prepareCodexHome, rotatedCodexCredential, sweepCodexCredentials, CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_REPORT_HINT, CODEX_SHELL_EXCLUDE, codexDeveloperInstructions, codexExecArgs, codexPreflight,
+  CODEX_AUTH_FILE, CODEX_CREDENTIAL_SWEEP_AGE_MS, CODEX_NO_SANDBOX, CODEX_SANDBOX_PROBE, checkCodexSandbox, codexPolicy, prepareCodexHome, rotatedCodexCredential, sweepCodexCredentials, CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_REPORT_HINT, CODEX_SHELL_EXCLUDE, codexDeveloperInstructions, codexExecArgs, codexPreflight,
   codexRunInstructions, createCodexAdapter, mcpTokenEnv, needsRulesUpdate, RULES_UPDATE_HEADING, rulesFingerprint, tomlBasicString, withRulesUpdate,
 } from '../domains/agents/runtime/codex';
 import { buildRulesOfEngagement } from '../domains/agents/prompt';
@@ -65,7 +65,7 @@ function runInput(overrides: Partial<RuntimeRunInput> = {}): RuntimeRunInput {
 describe('codex invocation', () => {
   it('runs a fresh task without --full-auto, with the policy as config keys', async () => {
     const seen: Spawned[] = [];
-    const adapter = createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {} });
+    const adapter = createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {}, sandbox: async () => true });
     await adapter.run(runInput({ model: 'gpt-5' }));
     const args = seen[0]!.args;
     expect(args).not.toContain('--full-auto');
@@ -78,7 +78,7 @@ describe('codex invocation', () => {
 
   it('puts the options after `resume` when it continues a session', async () => {
     const seen: Spawned[] = [];
-    const adapter = createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {} });
+    const adapter = createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {}, sandbox: async () => true });
     await adapter.run(runInput({ resume: 'thread-123' }));
     const args = seen[0]!.args;
     expect(args.slice(0, 2)).toEqual(['exec', 'resume']);
@@ -134,7 +134,7 @@ describe('codex invocation', () => {
       setImmediate(() => { child.stdout.emit('data', Buffer.from('fix-the-login-form\n')); child.emit('close', 0); });
       return child;
     }) as never;
-    const adapter = createCodexAdapter({ spawn, prepareHome: async () => {} });
+    const adapter = createCodexAdapter({ spawn, prepareHome: async () => {}, sandbox: async () => true });
     const credential = { kind: 'subscription', secret: '{}', provider: 'openai' } as never;
     await adapter.verify(credential, { configDir: '/tmp/codex-home-with-auth' });
     // A task title and description are text anyone may have written.
@@ -594,4 +594,106 @@ describe('codex preflight', () => {
     const refused = await codexPreflight({ execFile: promisify(execFileCb) as never, spawn: realSpawn });
     expect(refused).toBeNull();
   });
+});
+
+/**
+ * ORD-77. Codex's Linux sandbox is bubblewrap, which needs an unprivileged
+ * user namespace; Docker's default seccomp profile refuses one, so in the
+ * worker's container every command the model ran failed with "bwrap: No
+ * permissions to create a new namespace". Where the probe says so, runs and
+ * helper calls go without Codex's sandbox and the container is the boundary.
+ */
+describe('codex sandbox', () => {
+  const refused = async () => { throw Object.assign(new Error('Command failed: unshare'), { code: 1, stderr: 'unshare: unshare failed: Operation not permitted\n' }); };
+
+  it('asks the host for the namespaces bubblewrap needs, on Linux only', async () => {
+    const asked: string[][] = [];
+    const ok = async (cmd: string, args: string[]) => { asked.push([cmd, ...args]); return {}; };
+    expect((await checkCodexSandbox(ok, 'linux')).sandbox).toBe(true);
+    expect(asked).toEqual([[...CODEX_SANDBOX_PROBE]]);
+    expect(await checkCodexSandbox(refused, 'linux')).toEqual({ sandbox: false, reason: expect.stringContaining('Operation not permitted') });
+    // macOS keeps Seatbelt and is not asked.
+    expect((await checkCodexSandbox(refused, 'darwin')).sandbox).toBe(true);
+    // A host without unshare keeps the sandbox, as before.
+    const missing = async () => { throw Object.assign(new Error('spawn unshare ENOENT'), { code: 'ENOENT' }); };
+    expect((await checkCodexSandbox(missing, 'linux')).sandbox).toBe(true);
+  });
+
+  it('swaps only sandbox_mode, keeping the network, the approval policy and the exclusions', () => {
+    expect(codexPolicy('run', true)).toEqual([...CODEX_POLICY]);
+    expect(codexPolicy('helper', true)).toEqual([...CODEX_HELPER_POLICY]);
+    const run = codexPolicy('run', false);
+    expect(run).toEqual(CODEX_POLICY.map((k) => (k === 'sandbox_mode="workspace-write"' ? CODEX_NO_SANDBOX : k)));
+    expect(run).toEqual(expect.arrayContaining(['approval_policy="never"', 'sandbox_workspace_write.network_access=true', `shell_environment_policy.exclude=${JSON.stringify(CODEX_SHELL_EXCLUDE)}`]));
+    expect(codexPolicy('helper', false)).toEqual(CODEX_HELPER_POLICY.map((k) => (k === 'sandbox_mode="read-only"' ? CODEX_NO_SANDBOX : k)));
+  });
+
+  for (const sandbox of [true, false]) {
+    it(`gives runs, helper calls and the preflight ${sandbox ? 'their sandbox where it starts' : 'full access where the sandbox cannot start'}`, async () => {
+      const seen: Spawned[] = [];
+      let probes = 0;
+      const adapter = createCodexAdapter({
+        execFile: fakeExecFile(`codex-cli 9.7.${sandbox ? 1 : 0}`),
+        spawn: fakeSpawn(seen, { code: 0, stdout: 'fix-the-login-form\n' }),
+        prepareHome: async () => {},
+        sandbox: async () => { probes += 1; return sandbox; },
+      });
+      const credential = { kind: 'api_key', secret: 'sk-openai', provider: 'openai' } as never;
+      await adapter.available();
+      await adapter.run(runInput({ model: 'gpt-5' }));
+      await adapter.verify(credential, { configDir: '/tmp/codex-sandbox-test' });
+      await adapter.suggestBranchSlug({ title: 'Fix the login form', description: '', credential, configDir: '/tmp/codex-sandbox-test' });
+      expect(seen).toHaveLength(4);
+      const [preflight, run, verify, branch] = seen.map((c) => c.args);
+      for (const args of [preflight!, run!]) expect(args).toEqual(expect.arrayContaining(codexPolicy('run', sandbox)));
+      for (const args of [verify!, branch!]) expect(args).toEqual(expect.arrayContaining(codexPolicy('helper', sandbox)));
+      for (const args of seen.map((c) => c.args)) {
+        expect(args.includes(CODEX_NO_SANDBOX)).toBe(!sandbox);
+        expect(args.filter((a) => a.startsWith('sandbox_mode='))).toHaveLength(1);
+      }
+      expect(probes).toBeGreaterThan(0);
+    });
+  }
+
+  const installed = spawnSync('codex', ['--version'], { encoding: 'utf8' }).status === 0;
+  it.skipIf(!installed)('the installed Codex CLI takes full access with every other option and key', async () => {
+    expect(await codexPreflight({ execFile: promisify(execFileCb) as never, spawn: realSpawn }, false)).toBeNull();
+  });
+
+  /** The real CLI against a fake Responses API on 127.0.0.1 that asks for one command: no model anywhere. */
+  it.skipIf(!installed)('runs the command the model asks for, without Codex\'s sandbox, through the installed Codex CLI', async () => {
+    const requests: Array<{ input: Array<{ type?: string; call_id?: string; output?: unknown }> }> = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c: Buffer) => { body += c.toString('utf8'); });
+      req.on('end', () => {
+        if (req.method !== 'POST' || !req.url?.endsWith('/responses')) { res.writeHead(404); res.end(); return; }
+        requests.push(JSON.parse(body) as never);
+        const n = requests.length;
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const send = (o: Record<string, unknown>) => res.write(`event: ${String(o.type)}\ndata: ${JSON.stringify(o)}\n\n`);
+        send({ type: 'response.created', response: { id: `resp_${n}` } });
+        send({ type: 'response.output_item.done', item: n === 1
+          ? { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'exec_command', arguments: JSON.stringify({ cmd: 'echo ran > ran.txt && echo done', yield_time_ms: 5000 }) }
+          : { type: 'message', role: 'assistant', id: `msg_${n}`, content: [{ type: 'output_text', text: 'ok' }] } });
+        send({ type: 'response.completed', response: { id: `resp_${n}`, usage: { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 } } });
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as AddressInfo).port;
+    const configDir = await mkdtemp(join(tmpdir(), 'codex-sandbox-home-'));
+    const cwd = await mkdtemp(join(tmpdir(), 'codex-sandbox-checkout-'));
+    const credential = { kind: 'api_key', provider: 'openai', secret: 'not-a-real-key', baseUrl: `http://127.0.0.1:${port}/v1` } as never;
+    try {
+      // A model Codex knows, so it offers the model its shell tool.
+      const outcome = await createCodexAdapter({ sandbox: async () => false }).run({ ...runInput({ prompt: 'run it', configDir, cwd, model: 'gpt-5.1-codex' }), credential });
+      expect(outcome.error).toBeNull();
+      expect(await readFile(join(cwd, 'ran.txt'), 'utf8')).toBe('ran\n');
+      const result = requests[1]!.input.find((i) => i.type === 'function_call_output' && i.call_id === 'call_1');
+      expect(JSON.stringify(result?.output)).toContain('done');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  }, 120_000);
 });
