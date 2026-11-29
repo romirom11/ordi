@@ -459,6 +459,21 @@ export function useAutomationRuns(id: string | null): UseQueryResult<AutomationR
   });
 }
 
+/** One run of an automation, for an Inbox report linking past the newest page of runs. */
+export function useAutomationRun(automationId: string, runId: string | null, enabled: boolean): UseQueryResult<AutomationRun> {
+  return useQuery({
+    queryKey: ['automation-run', automationId, runId],
+    queryFn: () => api.get<AutomationRun>(`/automations/${automationId}/runs/${runId}`),
+    enabled: enabled && !!runId,
+  });
+}
+
+/** The workspace's time zone, which a schedule saved without one is read in. */
+export function useWorkspaceTimeZone(): string | undefined {
+  const q = useQuery({ queryKey: ['workspace-settings'], queryFn: () => api.get<{ timezone?: string }>('/settings/workspace') });
+  return q.data?.timezone;
+}
+
 /** One run's log, in the cache every run log uses (['agent-run-events', runId]). */
 export function useAutomationRunEvents(automationId: string, runId: string, active: boolean): UseQueryResult<RunEventRow[]> {
   return useQuery({

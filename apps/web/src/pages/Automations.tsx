@@ -15,7 +15,9 @@ import { api, ApiError } from '../lib/api';
 import { useCan } from '../lib/auth';
 import { useNavigate, useSearchParams } from '../lib/router';
 import { useLocale, useT, extendDict } from '../lib/i18n';
-import { useAgents, useAutomationRunEvents, useAutomationRuns, useAutomations, type Automation, type AutomationRun } from '../lib/queries';
+import {
+  useAgents, useAutomationRun, useAutomationRunEvents, useAutomationRuns, useAutomations, useWorkspaceTimeZone, type Automation, type AutomationRun,
+} from '../lib/queries';
 import { Button, EmptyState, Input, PageHeader, Select, Skeleton, Spinner, Switch, Textarea, cn, fmtRelative } from '../components/ui';
 import { ConfirmDialog, SidePanel, toast } from '../components/overlays';
 import { Disclosure, Field } from '../components/settings/primitives';
@@ -188,7 +190,7 @@ extendDict({
 
 const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{(\w+)\}/g, (_m, k: string) => String(vars[k] ?? ''));
 const ACTIVE: readonly string[] = AGENT_RUN_ACTIVE_STATUSES;
-/** The zone a new schedule is read in until the API fills in the workspace's. */
+/** The zone shown before the workspace's has loaded: the one ordi defaults to. */
 const DEFAULT_ZONE = 'Europe/Kyiv';
 
 /** "Monday" in the app's language; 1 = Monday … 7 = Sunday. */
@@ -351,6 +353,10 @@ function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; i
   const t = useT();
   const words = useScheduleWords();
   const runs = useAutomationRuns(a.id);
+  // An Inbox report may link to a run older than the newest page: fetched on its own.
+  const pastPage = !!initialRun && !!runs.data && !runs.data.some((r) => r.id === initialRun);
+  const linked = useAutomationRun(a.id, initialRun, pastPage);
+  const shown = [...(runs.data ?? []), ...(pastPage && linked.data ? [linked.data] : [])];
   const { runNow } = useAutomationActions(a);
   const qc = useQueryClient();
   const [openRun, setOpenRun] = useState<string | null>(initialRun);
@@ -385,11 +391,11 @@ function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; i
       </div>
       <div>
         <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('auto.recentRuns')}</h3>
-        {runs.isLoading ? <Skeleton className="h-12 w-full" /> : (runs.data ?? []).length === 0 ? (
+        {runs.isLoading ? <Skeleton className="h-12 w-full" /> : shown.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">{t('auto.noRuns')}</p>
         ) : (
           <ul className="divide-y divide-border rounded-lg border border-border bg-card">
-            {(runs.data ?? []).map((r) => (
+            {shown.map((r) => (
               <RunItem key={r.id} automationId={a.id} run={r} open={openRun === r.id} onToggle={() => setOpenRun(openRun === r.id ? null : r.id)} />
             ))}
           </ul>
@@ -451,6 +457,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setF((prev) => ({ ...prev, [k]: v }));
   // An edit keeps the zone it was saved in; a new schedule gets the workspace's from the API.
   const zone = a && a.schedule.kind !== 'interval' ? a.schedule.timezone : undefined;
+  const workspaceZone = useWorkspaceTimeZone();
   const save = useMutation({
     mutationFn: () => {
       const body = {
@@ -544,7 +551,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
           </Field>
         </div>
       )}
-      {f.kind !== 'interval' && <p className="text-xs text-faint">{fill(t('auto.form.zone'), { city: cityOf(zone, locale) })}</p>}
+      {f.kind !== 'interval' && <p className="text-xs text-faint">{fill(t('auto.form.zone'), { city: cityOf(zone ?? workspaceZone, locale) })}</p>}
       <Field label={t('auto.notify')}>
         <Select value={f.notify} onChange={(e) => set('notify', e.target.value as FormState['notify'])}>
           <option value="always">{t('auto.notify.always')}</option>
