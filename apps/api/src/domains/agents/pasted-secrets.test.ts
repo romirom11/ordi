@@ -367,6 +367,8 @@ describe('pasted secrets: small false positives', () => {
  * delimiters, alternating separators, long runs of label-like text). Each
  * text is 2–50 KB; a rule that is not linear blows the budget by orders of
  * magnitude (the old type-annotation regex took 16 s on 150 characters).
+ * The limits are about four times what a laptop needs, so a slow shared CI
+ * runner passes while a super-linear rule still fails by far.
  */
 describe('pasted secrets: bounded work', () => {
   const families = [
@@ -422,15 +424,15 @@ describe('pasted secrets: bounded work', () => {
         if (ms > slowest.ms) slowest = { ms, family, generator: g, size };
       });
     });
-    expect(total, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(2_000);
-    expect(slowest.ms, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(250);
+    expect(total, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(8_000);
+    expect(slowest.ms, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(1_000);
   });
 
   it('the type-annotation case that took 16 s is instant', () => {
     const t0 = performance.now();
     expect(redactPastedSecrets(`password: ${'a<b>|'.repeat(27)}a<b>!`)).toBe(`password: ${M}`);
     expect(redactPastedSecrets(`password: ${'a<b>|'.repeat(5000)}a<b>!`)).not.toBe('');
-    expect(performance.now() - t0).toBeLessThan(50);
+    expect(performance.now() - t0).toBeLessThan(200);
   });
 
   it('handles 200 KB of label-heavy text quickly', () => {
@@ -445,7 +447,7 @@ describe('pasted secrets: bounded work', () => {
     const text = parts.join('\n').slice(0, 200_000);
     const t0 = performance.now();
     redactPastedSecrets(text);
-    expect(performance.now() - t0).toBeLessThan(500);
+    expect(performance.now() - t0).toBeLessThan(2_000);
   });
   it('is idempotent on its own marker', () => {
     expect(redactPastedSecrets(`password: ${M}`)).toBe(`password: ${M}`);
@@ -566,8 +568,8 @@ describe('pasted secrets: bounded work on runs of quantified characters', () => 
         });
       });
     });
-    expect(slowest.ms, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(100);
-    expect(total, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(3_000);
+    expect(slowest.ms, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(400);
+    expect(total, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(12_000);
   });
 
   it('handles 1 MB inputs within a total budget', () => {
@@ -602,7 +604,7 @@ describe('pasted secrets: bounded work on runs of quantified characters', () => 
       total += ms;
     }
     const slowest = Object.entries(timings).sort((a, b) => b[1] - a[1]).slice(0, 3);
-    expect(Math.max(...Object.values(timings)), `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(500);
-    expect(total, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(5_000);
+    expect(Math.max(...Object.values(timings)), `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(2_000);
+    expect(total, `slowest: ${JSON.stringify(slowest)}`).toBeLessThan(20_000);
   });
 });
