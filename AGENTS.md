@@ -136,9 +136,9 @@ TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55460/ordi_test \
 docker stop ordi-<task>-pg            # only the container you started
 ```
 
-`pnpm test` passes `TEST_DATABASE_URL` through turbo as well, but always set
-it: without it the tests fall back to port 5432. The e2e suite takes
-`E2E_DATABASE_URL` the same way.
+`pnpm test` passes `TEST_DATABASE_URL` through turbo as well. Without it the
+API tests refuse to start; they never fall back to port 5432. The e2e suite
+takes `E2E_DATABASE_URL` the same way.
 
 ## Model-facing text
 

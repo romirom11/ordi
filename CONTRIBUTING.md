@@ -39,11 +39,19 @@ pnpm test                 # API tests need a database
 pnpm check:query-shapes   # guards against React Query cache-shape collisions
 ```
 
-API tests run their files in parallel, each worker on its own copy of the
-test database: `TEST_DATABASE_URL` (default
-`postgres://postgres:postgres@localhost:5432/ordi_test`) is migrated once and
-cloned as `ordi_test_w1`, `ordi_test_w2`, … Set `TEST_WORKERS=1` to run the files
-one after another.
+API tests need a Postgres of their own, named in `TEST_DATABASE_URL`; there is
+no default, and the tests refuse to start without it. The setup drops and
+re-creates databases, so never point it at a database you care about:
+
+```bash
+docker run -d --rm --name ordi-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=ordi_test \
+  -p 127.0.0.1:55432:5432 postgres:16-alpine
+export TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/ordi_test
+```
+
+The files run in parallel, each worker on its own copy: the database is
+migrated once and cloned as `ordi_test_w1`, `ordi_test_w2`, … Set
+`TEST_WORKERS=1` to run the files one after another.
 
 CI runs all three plus a production web build. Green CI is expected, not a
 formality – if a check fails and you believe the check is wrong, say so in the PR
