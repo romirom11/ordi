@@ -49,7 +49,7 @@ import { query as sdkQuery, type AccountInfo, type Options, type SDKMessage, typ
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { addUsage, emptyUsage, type LoopModel, type LoopResult, type ToolCall, type ToolExecutor, type ToolOutcome, type ToolSpec, type Usage } from './harness';
-import { DEFAULT_JUDGE_MODEL, judgePrompt, parseVerdict, randomMarker, type Judge } from './judge';
+import { DEFAULT_JUDGE_MODEL, judgePrompt, parseVerdict, randomMarker, VERDICT_SCHEMA, type Judge } from './judge';
 import { costUsd, type Effort } from './model';
 
 /**
@@ -497,16 +497,8 @@ export function agentSdkModel(opts: { model: string; effort: Effort; query?: Que
   };
 }
 
-/** The verdict's JSON schema, as the api judge holds its answer to it (agent-sdk.test.ts checks they agree). */
-export const VERDICT_SCHEMA = {
-  type: 'object',
-  properties: {
-    verdict: { type: 'string', enum: ['pass', 'fail'] },
-    reason: { type: 'string' },
-  },
-  required: ['verdict', 'reason'],
-  additionalProperties: false,
-} as const;
+/** The verdict's JSON schema, the one the api judge holds its answer to (judge.ts): reason first. */
+export { VERDICT_SCHEMA };
 
 /**
  * What the agent-sdk judge's system prompt adds to the api judge's.

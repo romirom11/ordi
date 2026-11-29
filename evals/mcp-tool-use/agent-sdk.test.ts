@@ -418,6 +418,8 @@ describe('the agent-sdk judge', () => {
     await claudeJudge({ client }).judge({ rubric: 'R', text: 'T' });
     expect((sent[0]!.output_config as { format: { schema: unknown } }).format.schema).toEqual(VERDICT_SCHEMA);
     expect(JSON_ONLY).toContain(JSON.stringify(VERDICT_SCHEMA));
+    // The bare JSON the agent-sdk judge is asked for lists the reason first, too.
+    expect(JSON_ONLY).toContain('{"type":"object","properties":{"reason":{"type":"string"},"verdict":');
   });
 
   it('takes one code fence around the whole answer, and nothing looser', () => {

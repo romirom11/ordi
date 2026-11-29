@@ -210,7 +210,7 @@ message (with the date and a token count) after the user message, so the
 system prompt adds that anything outside the markers is the client's and not
 part of the text: the judge grades only what is between them. The SDK's
 structured output is answered through a tool call, so the system prompt also
-asks for the bare `{ verdict, reason }` object and gives its schema
+asks for the bare `{ reason, verdict }` object and gives its schema
 (`VERDICT_SCHEMA`, checked to be the `api` judge's); the answer is then
 validated as strictly as on `api`, with only one code fence around the whole
 answer taken off.
@@ -471,7 +471,7 @@ check hands the text to a judge model with a strict rubric instead.
   text, between `<TEXT-…>` and `</TEXT-…>`, a marker drawn at random for each
   call and removed from the text first, so the text cannot close the fence
   and add a rubric of its own. The answer is JSON held to a schema,
-  `{ verdict: 'pass' | 'fail', reason }`, at effort `low`. Haiku 5.5 takes no temperature, so the rubric and schema keep it
+  `{ reason, verdict: 'pass' | 'fail' }`, reason first so the verdict follows from the reasoning (with the verdict first, the judge once failed a text its own reason argued should pass), at effort `low`. Haiku 5.5 takes no temperature, so the rubric and schema keep it
   steady. The reason goes into the check's detail in the summary.
 - **Cost**: the judge's tokens are counted apart from the model's, per sample,
   case and run, and priced with the judge model's rates. The summary prints
