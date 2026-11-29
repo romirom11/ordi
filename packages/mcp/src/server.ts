@@ -16,6 +16,7 @@ import { registerAttachmentTools } from './attachments';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { annotateTools } from './annotations';
 import { refuseUnknownArguments } from './arguments';
+import { enableToolsOnDemand, type ToolsMode } from './on-demand';
 
 export { decodeEntities, scrub };
 
@@ -25,10 +26,20 @@ export { decodeEntities, scrub };
  * and a stored body comes back as text instead of a node tree.
  */
 export { textToDoc, docToText };
+export { toolsMode, toolsModeOfQuery, type ToolsMode } from './on-demand';
 
-export function buildServer(client: OrdiClient): McpServer {
+export interface BuildServerOptions {
+  /**
+   * 'on-demand' lists only the core tools plus tool_search and tool_call, for
+   * clients that put every listed schema into the model's context
+   * (on-demand.ts). Defaults to 'all'.
+   */
+  tools?: ToolsMode;
+}
+
+export function buildServer(client: OrdiClient, options: BuildServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'ordi', version: '1.0.0' });
-  annotateTools(server);
+  const registry = annotateTools(server);
   refuseUnknownArguments(server);
 
   // Every write goes through one decode pass: whatever tool the text arrives
@@ -626,6 +637,8 @@ export function buildServer(client: OrdiClient): McpServer {
   // Upload + project/task cards need their own machinery (multipart, name resolution, fingerprints).
   registerAttachmentTools(server, client);
   registerTaskTools(server, client);
+
+  if (options.tools === 'on-demand') enableToolsOnDemand(server, registry);
 
   return server;
 }

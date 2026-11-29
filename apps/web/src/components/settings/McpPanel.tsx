@@ -21,7 +21,8 @@ import { SectionHead, SubHead, Field, RowList, Disclosure } from './primitives';
 import { useLocale, useT, extendDict } from '../../lib/i18n';
 import { MyAgentSection, useMyAgent } from './MyAgentSection';
 import { buildConnections, connectionLine, connectionRows, connectionsView, pluralKey, scriptTokens, showIssued, type ActsAs, type ConnectionRow as Row, type IssuedToken, type OwnToken } from './connections';
-import { CLIENT_NAMES, MCP_CLIENTS, signInSetup, tokenSetup, type McpClient } from './mcpClients';
+import { CLIENT_NAMES, MCP_CLIENTS, mcpUrlFor, signInSetup, tokenSetup, type McpClient } from './mcpClients';
+import { OnDemandOption } from './OnDemandOption';
 
 extendDict({
   en: {
@@ -242,7 +243,8 @@ export function McpPanel() {
 function ConnectSection() {
   const t = useT();
   const [client, setClient] = useState<McpClient>('claude-code');
-  const mcpUrl = `${appOrigin()}/api/v1/mcp`;
+  const [onDemand, setOnDemand] = useState(false);
+  const mcpUrl = mcpUrlFor(appOrigin(), onDemand);
   const setup = signInSetup(client, mcpUrl);
 
   return (
@@ -260,9 +262,10 @@ function ConnectSection() {
       <p className="mt-3 text-[13px] text-muted-foreground">{t(setup.step)}</p>
       <Snippet value={setup.snippet} primary className="mt-1.5" />
       <p className="mt-2 text-xs text-muted-foreground">{t('mcp.signInChoice')}</p>
+      <OnDemandOption checked={onDemand} onChange={setOnDemand} className="mt-3" />
       <DiscoveryCheck />
       <Disclosure label={t('mcp.tokenToggle')} className="mt-4">
-        <TokenConnect client={client} mcpUrl={mcpUrl} />
+        <TokenConnect client={client} mcpUrl={mcpUrl} onDemand={onDemand} />
       </Disclosure>
     </section>
   );
@@ -272,7 +275,7 @@ function ConnectSection() {
  * The fallback for a client that cannot open a browser: a token for the
  * client picked above, as the person's agent or as the person, with an expiry.
  */
-function TokenConnect({ client, mcpUrl }: { client: McpClient; mcpUrl: string }) {
+function TokenConnect({ client, mcpUrl, onDemand }: { client: McpClient; mcpUrl: string; onDemand: boolean }) {
   const t = useT();
   const qc = useQueryClient();
   const agent = useMyAgent();
@@ -313,7 +316,7 @@ function TokenConnect({ client, mcpUrl }: { client: McpClient; mcpUrl: string })
   );
   // Only a real token is ever put into something to copy: a placeholder
   // would hand over a setup that cannot work.
-  const setup = shown ? tokenSetup(client, mcpUrl, appOrigin(), issued.token) : null;
+  const setup = shown ? tokenSetup(client, mcpUrl, appOrigin(), issued.token, onDemand) : null;
   const whom = actsAs === 'agent' ? t('mcp.asAgent') : t('mcp.asYou');
 
   return (

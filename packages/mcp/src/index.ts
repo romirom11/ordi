@@ -12,7 +12,7 @@
  */
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { OrdiClient } from './client';
-import { buildServer } from './server';
+import { buildServer, toolsMode } from './server';
 
 const baseUrl = process.env.ORDI_API_URL ?? 'http://localhost:3000';
 const token = process.env.ORDI_API_TOKEN ?? '';
@@ -22,7 +22,8 @@ if (!token) {
 }
 
 async function main() {
-  const server = buildServer(new OrdiClient({ baseUrl, token }));
+  // ORDI_MCP_TOOLS=on-demand: the stdio form of the hosted `?tools=on-demand` (see on-demand.ts).
+  const server = buildServer(new OrdiClient({ baseUrl, token }), { tools: toolsMode(process.env.ORDI_MCP_TOOLS) });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error('ordi MCP server running on stdio');
