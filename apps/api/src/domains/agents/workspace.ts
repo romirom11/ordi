@@ -14,6 +14,8 @@
  * SESSION_RETENTION_DAYS). A conversation or an automation has one active run
  * and no repository: `conversations/<id>/` and `automations/<id>/` hold a
  * `scratch` directory to start the runtime in and the same `harness` home.
+ * An automation's run for an event is one of several side by side: its
+ * directory is `automations/<runId>/`, its own (runSubjectOf).
  *
  * Before ORD-75 a task's checkout and harness were `tasks/<taskId>/checkout`
  * and `tasks/<taskId>/harness`, shared by every agent on the task. No run

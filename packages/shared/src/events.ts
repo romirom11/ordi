@@ -153,6 +153,15 @@ export const EVENT_TRIGGERS = {
 } as const satisfies Partial<Record<EventType, EventTriggerDeclaration>>;
 
 export type TriggerEventType = keyof typeof EVENT_TRIGGERS;
+
+/**
+ * The declared fields of an event type, as its publisher writes them (KTD7):
+ * `{ ...({ ref, taskId, projectId } satisfies EventFieldValues<'task.created'>), source }`
+ * fails to compile when a declared field is missing.
+ */
+export type EventFieldValues<T extends TriggerEventType> = {
+  [K in (typeof EVENT_TRIGGERS)[T]['fields'][number]['key']]: string;
+};
 export const TRIGGER_EVENT_TYPES = Object.keys(EVENT_TRIGGERS) as TriggerEventType[];
 
 export function isTriggerEventType(type: string): type is TriggerEventType {

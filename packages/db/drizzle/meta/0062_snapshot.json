@@ -1,5 +1,5 @@
 {
-  "id": "a86bed54-9bae-458c-807a-105bcbbe138c",
+  "id": "af607274-be83-435c-baca-226ae84fe998",
   "prevId": "b3f16470-626b-4987-8384-d518f79f0aca",
   "version": "7",
   "dialect": "postgresql",
@@ -9294,6 +9294,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "overdue_announced_at": {
+          "name": "overdue_announced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "source": {
           "name": "source",

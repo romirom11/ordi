@@ -2,11 +2,11 @@
  * Scheduled jobs (PRD §8.4, §8.7, §11.5, §11.6). All idempotent: safe to run more
  * often than required (reminder_log dedup, next_run guards, per-day snapshot unique).
  */
-import { getDb, schema, eq, and, or, gt, lt, lte, isNull, isNotNull, sql, inArray, desc } from '@ordi/db';
+import { getDb, schema, eq, and, or, gt, lt, lte, isNull, isNotNull, sql, inArray, notInArray, desc } from '@ordi/db';
 import { ulid } from 'ulid';
 import { notInDeletedProject } from '../core/access';
-import { computeDocumentTotals, addMonthsIso } from '@ordi/shared';
-import { emit } from '../core/events';
+import { computeDocumentTotals, addMonthsIso, type EventFieldValues } from '@ordi/shared';
+import { emit, publishEvent } from '../core/events';
 import { postExpense } from '../domains/finance/ledger.service';
 import { appLink, asLocale, loadBranding, renderEmail, tr } from '../lib/email-templates';
 import { logger } from '../lib/logger';
@@ -45,14 +45,18 @@ export async function runRecurringTasks(): Promise<void> {
       .where(eq(schema.taskStatuses.projectId, rule.projectId)).orderBy(schema.taskStatuses.position).limit(1);
     if (!status) continue;
     const taskId = ulid();
-    await db.insert(schema.tasks).values({
+    const [created] = await db.insert(schema.tasks).values({
       id: taskId, projectId: rule.projectId, number: 0, title: def.titlePattern || tmpl.name,
       description: def.description ?? {}, statusId: status.id, priority: def.priority ?? 'none',
-    });
+    }).returning({ number: schema.tasks.number });
+    const [project] = await db.select({ key: schema.projects.key }).from(schema.projects).where(eq(schema.projects.id, rule.projectId));
     await db.update(schema.recurringTasks)
       .set({ nextRun: addFrequency(rule.nextRun, rule.frequency === 'custom' ? 'weekly' : rule.frequency) })
       .where(eq(schema.recurringTasks.id, rule.id));
-    await emit({ type: 'task.created', aggregateType: 'task', aggregateId: taskId, payload: { projectId: rule.projectId } });
+    await emit({
+      type: 'task.created', aggregateType: 'task', aggregateId: taskId,
+      payload: { ref: `${project?.key ?? ''}-${created!.number}`, taskId, projectId: rule.projectId } satisfies EventFieldValues<'task.created'>,
+    });
   }
   if (rules.length) logger.info({ count: rules.length }, 'recurring tasks created');
 }
@@ -88,7 +92,10 @@ export async function runRecurringInvoices(): Promise<void> {
     await db.update(schema.recurringInvoices)
       .set({ nextIssueDate: addFrequency(rule.nextIssueDate, rule.frequency) })
       .where(eq(schema.recurringInvoices.id, rule.id));
-    await emit({ type: 'invoice.created', aggregateType: 'invoice', aggregateId: invoiceId, payload: { source: 'recurring' } });
+    await emit({
+      type: 'invoice.created', aggregateType: 'invoice', aggregateId: invoiceId,
+      payload: { ...({ number, companyId: rule.companyId } satisfies EventFieldValues<'invoice.created'>), source: 'recurring' },
+    });
   }
 }
 
@@ -220,10 +227,52 @@ export async function runReminders(): Promise<void> {
           .onConflictDoNothing();
       });
     }
-    if (inv.dueDate < today() && inv.status !== 'paid') {
-      await emit({ type: 'invoice.overdue', aggregateType: 'invoice', aggregateId: inv.id, payload: { ref: inv.number, companyId: inv.companyId } });
-    }
   }
+}
+
+/** Invoices a client still owes on: what can fall overdue. */
+const OPEN_INVOICE_STATUSES = ['sent', 'viewed', 'partially_paid'];
+
+/**
+ * invoice.overdue, once per overdue spell (plan 2026-11-28-001, U7): an open
+ * invoice past its due date is announced once, marked by
+ * overdue_announced_at, whatever the reminder rules and whether its
+ * reminders are paused. The mark goes when the invoice stops being overdue
+ * – paid, canceled, its due date ahead or gone – here, and when its due date
+ * changes or a payment is recorded on it (finance/service.ts): a spell after
+ * that is news again.
+ */
+export async function runOverdueInvoices(): Promise<number> {
+  const { db } = getDb();
+  const day = today();
+  await db.update(schema.invoices).set({ overdueAnnouncedAt: null }).where(and(
+    isNotNull(schema.invoices.overdueAnnouncedAt),
+    or(
+      notInArray(schema.invoices.status, OPEN_INVOICE_STATUSES),
+      isNull(schema.invoices.dueDate),
+      sql`${schema.invoices.dueDate} >= ${day}`,
+    ),
+  ));
+  const due = await db.select({ id: schema.invoices.id }).from(schema.invoices).where(and(
+    inArray(schema.invoices.status, OPEN_INVOICE_STATUSES), isNotNull(schema.invoices.dueDate), lt(schema.invoices.dueDate, day),
+    isNull(schema.invoices.overdueAnnouncedAt),
+  ));
+  let announced = 0;
+  for (const { id } of due) {
+    await db.transaction(async (tx) => {
+      // The mark and the event commit together; a second sweep at once finds the mark.
+      const [inv] = await tx.update(schema.invoices).set({ overdueAnnouncedAt: new Date() })
+        .where(and(eq(schema.invoices.id, id), isNull(schema.invoices.overdueAnnouncedAt)))
+        .returning({ number: schema.invoices.number, companyId: schema.invoices.companyId });
+      if (!inv) return;
+      await publishEvent(tx, {
+        type: 'invoice.overdue', aggregateType: 'invoice', aggregateId: id,
+        payload: { ref: inv.number, companyId: inv.companyId } satisfies EventFieldValues<'invoice.overdue'>,
+      });
+      announced++;
+    });
+  }
+  return announced;
 }
 
 /** Daily burndown snapshot per active cycle. */
@@ -267,6 +316,7 @@ export async function runAllDailyJobs(): Promise<void> {
   await runRecurringInvoices();
   await runRecurringPayments();
   await runReminders();
+  await runOverdueInvoices();
   await runCycleSnapshots();
   await runQuoteExpiry();
   await runAgentCredentialExpiry();

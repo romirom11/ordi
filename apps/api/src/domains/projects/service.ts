@@ -10,7 +10,7 @@ import {
 import { ulid } from 'ulid';
 import {
   MAX_SUBTASK_DEPTH, appendPosition, buildBranchName, normalizeIntakeFormConfig,
-  type CustomFieldFilter, type IntakeAnswer, type LabelScope,
+  type CustomFieldFilter, type EventFieldValues, type IntakeAnswer, type LabelScope,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { ApiException, err } from '../../lib/errors';
@@ -849,7 +849,7 @@ async function prepareTask(actor: Actor, input: any): Promise<(tx: any) => Promi
     if (labelIds.length) await tx.insert(taskLabels).values(labelIds.map((labelId) => ({ taskId: id, labelId })));
 
     const ref = refOf(key, row!.number);
-    await publishEvent(tx, { type: 'task.created', aggregateType: 'task', aggregateId: id, payload: { ref, taskId: id, projectId: input.projectId }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'task.created', aggregateType: 'task', aggregateId: id, payload: { ref, taskId: id, projectId: input.projectId } satisfies EventFieldValues<'task.created'>, actorId: actor.userId, actorType: actor.actorType });
     if (assigneeIds.length) {
       await publishEvent(tx, { type: 'task.assigned', aggregateType: 'task', aggregateId: id, payload: { assigneeIds, ref, taskId: id, projectId: input.projectId }, actorId: actor.userId, actorType: actor.actorType });
     }
@@ -989,7 +989,7 @@ export async function updateTask(actor: Actor, id: string, input: any) {
       await publishEvent(tx, { type: 'task.assigned', aggregateType: 'task', aggregateId: id, payload: { assigneeIds: newAssignees, ref, taskId: id, projectId: before.projectId }, actorId: actor.userId, actorType: actor.actorType });
     }
     await writeActivity(tx, { entityType: 'task', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
-    await publishEvent(tx, { type: 'task.updated', aggregateType: 'task', aggregateId: id, payload: { ref, taskId: id, projectId: before.projectId }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'task.updated', aggregateType: 'task', aggregateId: id, payload: { ref, taskId: id, projectId: before.projectId } satisfies EventFieldValues<'task.updated'>, actorId: actor.userId, actorType: actor.actorType });
   });
   const task = await loadTask(id);
   return { ...task, ref };
@@ -1329,7 +1329,7 @@ export async function moveTask(actor: Actor, id: string, targetProjectId: string
     const movedId = newIdOf.get(source.id)!;
     const [moved] = await tx.select({ number: tasks.number }).from(tasks).where(eq(tasks.id, movedId));
     const movedRef = refOf(targetKey, moved!.number);
-    await publishEvent(tx, { type: 'task.created', aggregateType: 'task', aggregateId: movedId, payload: { ref: movedRef, projectId: targetProjectId, movedFrom: id }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'task.created', aggregateType: 'task', aggregateId: movedId, payload: { ...({ ref: movedRef, taskId: movedId, projectId: targetProjectId } satisfies EventFieldValues<'task.created'>), movedFrom: id }, actorId: actor.userId, actorType: actor.actorType });
     // The left-behind task's trail names where it went; core/activity shows that
     // part only to those who can open the destination (redactMoveDestination).
     await writeActivity(tx, { entityType: 'task', entityId: id, action: 'moved', after: { targetProjectId, newTaskId: movedId }, actorId: actor.userId, actorType: actor.actorType });
@@ -1376,7 +1376,7 @@ export async function duplicateTask(actor: Actor, id: string) {
     if (assignees.length) await tx.insert(taskAssignees).values(assignees.map((userId) => ({ taskId: newId, userId })));
     if (labelIds.length) await tx.insert(taskLabels).values(labelIds.map((labelId) => ({ taskId: newId, labelId })));
     const copyRef = refOf(key, row!.number);
-    await publishEvent(tx, { type: 'task.created', aggregateType: 'task', aggregateId: newId, payload: { ref: copyRef, projectId: source.projectId }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'task.created', aggregateType: 'task', aggregateId: newId, payload: { ref: copyRef, taskId: newId, projectId: source.projectId } satisfies EventFieldValues<'task.created'>, actorId: actor.userId, actorType: actor.actorType });
     return copyRef;
   });
   const task = await loadTask(newId);
@@ -1714,7 +1714,9 @@ export async function bulkUpdateTasks(actor: Actor, input: any) {
     // Lock the selection in one order, so overlapping edits wait instead of
     // deadlocking. A task deleted or moved to another project since it was
     // read is left alone: what was checked was its old place.
-    const locked = await tx.select({ id: tasks.id, projectId: tasks.projectId, statusId: tasks.statusId }).from(tasks)
+    const locked = await tx.select({
+      id: tasks.id, projectId: tasks.projectId, statusId: tasks.statusId, priority: tasks.priority, cycleId: tasks.cycleId, milestoneId: tasks.milestoneId,
+    }).from(tasks)
       .where(and(inArray(tasks.id, editable.map((t) => t.id)), isNull(tasks.deletedAt)))
       .orderBy(asc(tasks.id)).for('update');
     const now = new Map(locked.map((r) => [r.id, r]));
@@ -1726,6 +1728,14 @@ export async function bulkUpdateTasks(actor: Actor, input: any) {
         assigned.set(r.taskId, [...(assigned.get(r.taskId) ?? []), r.userId]);
       }
     }
+    const labelled = new Map<string, string[]>();
+    if (nextLabels && live.length) {
+      for (const r of await tx.select({ taskId: taskLabels.taskId, labelId: taskLabels.labelId }).from(taskLabels)
+        .where(inArray(taskLabels.taskId, live.map((t) => t.id)))) {
+        labelled.set(r.taskId, [...(labelled.get(r.taskId) ?? []), r.labelId]);
+      }
+    }
+    const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
     for (const t of live) {
       const ref = refs.get(t.id)!;
       const oldAssignees = assigned.get(t.id) ?? [];
@@ -1749,8 +1759,17 @@ export async function bulkUpdateTasks(actor: Actor, input: any) {
         await tx.delete(taskLabels).where(eq(taskLabels.taskId, t.id));
         if (nextLabels.length) await tx.insert(taskLabels).values(nextLabels.map((labelId) => ({ taskId: t.id, labelId })));
       }
-      // Each task of a bulk edit is edited, as by a single one.
-      await publishEvent(tx, { type: 'task.updated', aggregateType: 'task', aggregateId: t.id, payload: { ref, taskId: t.id, projectId: t.projectId }, actorId: actor.userId, actorType: actor.actorType });
+      // A task the edit changed is edited, as by a single one; one already as asked is not.
+      const current = now.get(t.id)!;
+      const touched = Object.entries(patch).some(([k, v]) => current[k as keyof typeof current] !== v)
+        || (nextAssignees && !sameSet(nextAssignees, oldAssignees))
+        || (nextLabels && !sameSet(nextLabels, labelled.get(t.id) ?? []));
+      if (touched) {
+        await publishEvent(tx, {
+          type: 'task.updated', aggregateType: 'task', aggregateId: t.id,
+          payload: { ref, taskId: t.id, projectId: t.projectId } satisfies EventFieldValues<'task.updated'>, actorId: actor.userId, actorType: actor.actorType,
+        });
+      }
     }
     return { updated: live.length };
   });

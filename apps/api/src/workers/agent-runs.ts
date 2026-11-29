@@ -84,8 +84,8 @@ export function runMcpServers(base: string, token: string, connectors: readonly 
  * that run may be claimed while this one is still preparing or deleting the
  * checkout: it waits here before it takes the directory. A directory has one
  * active run at a time (a task's checkout is per agent since ORD-75, with one
- * active run per task and agent; a conversation or an automation has one
- * active run), so the runs that wait here are the next of the same line: the
+ * active run per task and agent; a conversation, or an automation's schedule,
+ * has one active run; an event's run has a directory of its own), so the runs that wait here are the next of the same line: the
  * agent's follow-up or retry, the conversation's next turn. Another agent on
  * the same task has a directory of its own and never waits here.
  *

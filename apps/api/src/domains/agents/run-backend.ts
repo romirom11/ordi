@@ -45,6 +45,8 @@ export interface ClaimedRun {
   projectId: string | null;
   conversationId?: string | null;
   automationId?: string | null;
+  /** The event an automation's run was started by: such a run has a directory of its own (runSubjectOf). */
+  eventId?: string | null;
   agentUserId: string;
   trigger: string;
   sessionId: string | null;
@@ -95,6 +97,10 @@ export interface RunBundle {
 /** The subject a claimed run belongs to, and its id: what the worker keys its directories by. */
 export function runSubjectOf(run: ClaimedRun): { kind: RunSubject; id: string } {
   const kind = run.subject ?? 'task';
+  // An event's run is its event's alone and goes beside the automation's
+  // other event runs (ORD-49): its scratch directory, harness home and hold
+  // are its own, by its id. A scheduled run keeps the automation's.
+  if (kind === 'automation' && run.eventId) return { kind, id: run.id };
   const id = kind === 'conversation' ? run.conversationId : kind === 'automation' ? run.automationId : run.taskId;
   if (!id) throw new Error(`The ${kind} run ${run.id} names no ${kind}`);
   return { kind, id };

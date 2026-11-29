@@ -8,7 +8,8 @@
  *   without any call site passing it along;
  * - the agent run its token was minted for: every event the request
  *   publishes records it as its origin, and an event a run wrote starts no
- *   automation (R44).
+ *   automation (R44). The worker's own writes for a run (its end, its
+ *   comment, its status move) carry it through withRunOrigin.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -28,6 +29,16 @@ const storage = new AsyncLocalStorage<RequestContext>();
 
 export function runInRequest<T>(context: RequestContext, fn: () => T): T {
   return context.client || context.originRunId ? storage.run(context, fn) : fn();
+}
+
+/**
+ * `fn` as work done on an agent run's behalf outside a request with its
+ * token – the worker reporting the run's end, which posts its comment and
+ * moves its task through the services directly: the events it publishes
+ * record the run as their origin too (R44). The request's client, if any, stays.
+ */
+export function withRunOrigin<T>(runId: string, fn: () => T): T {
+  return storage.run({ client: storage.getStore()?.client ?? null, originRunId: runId }, fn);
 }
 
 /** The client label for a record written as `actorId` in this request, or null. */

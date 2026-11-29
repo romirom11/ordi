@@ -17,7 +17,8 @@ import { join } from 'node:path';
 import { serve, type ServerType } from '@hono/node-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { getDb, schema, eq, and, inArray, desc } from '@ordi/db';
+import { getDb, schema, eq, and, inArray, desc, sql } from '@ordi/db';
+import { ulid } from 'ulid';
 import type { DomainEvent } from '@ordi/shared';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { addCredential, addProjectMember, createAgent, drainOutbox, setupWorkspace } from './agents-helpers';
@@ -25,7 +26,10 @@ import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type Runti
 import { setGitRunner } from '../domains/agents/workspace';
 import { executeRun } from '../workers/agent-runs';
 import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
-import { runReminders } from '../workers/scheduled';
+import type { RunBackend } from '../domains/agents/run-backend';
+import { createHttpRunBackend } from '../domains/agents/run-backend-http';
+import { queueRun } from '../domains/agents/runs';
+import { runOverdueInvoices, runRecurringInvoices, runRecurringTasks, runReminders } from '../workers/scheduled';
 import { consumers } from '../workers/consumers';
 import { seedChartOfAccounts } from '../seed-baseline';
 import { env } from '../env';
@@ -77,12 +81,12 @@ const report = (summary: string): Partial<RuntimeOutcome> => ({
 const textOf = (res: any): string => res.content[0].text;
 
 /** The queued run, claimed and executed by the in-process worker end to end. */
-async function execute(runId: string): Promise<void> {
+async function execute(runId: string, backend: RunBackend = localRunBackend): Promise<void> {
   const { db } = getDb();
   const [row] = await db.update(agentRuns).set({ status: 'claimed', workerId: 'automation-events-worker', claimedAt: new Date(), attempts: 1 })
     .where(and(eq(agentRuns.id, runId), eq(agentRuns.status, 'queued'))).returning();
   if (!row) throw new Error(`run ${runId} is not queued`);
-  await executeRun(localRunBackend, toClaimedRun(row));
+  await executeRun(backend, toClaimedRun(row));
 }
 
 async function runsOf(id: string) {
@@ -157,8 +161,9 @@ describe('AE7 – a team automation on invoice.overdue', () => {
       companyId, issueDate: '2026-09-01', dueDate: '2026-09-30', language: 'en', items: [{ description: 'Work', quantity: 1, unitPrice: 1000 }],
     }));
     await getDb().db.update(schema.invoices).set({ status: 'sent' }).where(eq(schema.invoices.id, invoice.id));
-    expect((await as('owner').post('/reminder-rules', { offsetDays: 0, active: true })).status).toBe(201);
-    await runReminders();
+    // No reminder rule: the overdue sweep announces it all the same.
+    expect(await getDb().db.select().from(schema.reminderRules)).toHaveLength(0);
+    expect(await runOverdueInvoices()).toBe(1);
     await drainOutbox();
 
     const runs = await runsOf(automation.id);
@@ -362,3 +367,169 @@ describe('AE10 – a noisy trigger', () => {
     expect(card.lastRun).toMatchObject({ id: last!.id, status: 'queued' });
   });
 });
+
+/** The worker in a container of its own: every call to the platform over HTTP, with the worker secret. */
+function httpBackend(): RunBackend {
+  env.agentWorkerSecret = 'automation-events-worker-secret';
+  return createHttpRunBackend({ apiUrl: `http://localhost:${env.port}`, secret: 'automation-events-worker-secret', fetch: async (url, init) => app.request(url, init) });
+}
+
+/** A runtime that reports without calling any tool: the platform writes the task's comment from the report. */
+function reportingOnly(summary: string) {
+  const adapter: RuntimeAdapter = {
+    runtime: 'claude_code',
+    available: async () => ({ ok: true, version: 'test', error: null }),
+    verify: async () => ({ ok: true, error: null, model: 'test' }),
+    suggestBranchSlug: async () => null,
+    run: async () => ({ status: 'succeeded', sessionId: 'session-1', message: summary, error: null, usage, retryAt: null, report: { status: 'done', summary, verification: null, risks: null, prUrl: null, branch: null, question: null } }),
+  };
+  restoreAdapter = setRuntimeAdapter(adapter);
+}
+
+describe('what the worker writes for a run', () => {
+  it.each([['the worker in the API\'s process', () => localRunBackend], ['a worker over HTTP', httpBackend]] as const)(
+    'the task comment a finished run leaves starts no automation (%s)', async (_name, backendOf) => {
+      const agent = await createAgent(users, { name: `Report Bot ${_name.length}` });
+      await addProjectMember(users, ws.projectId, agent.id);
+      const automation = await create('member', { name: 'On every comment', instruction: 'Read the new comment on {{event.ref}}.', event: { type: 'comment.created' } });
+      const task = await newTask('owner', ws.projectId, `Comment loop ${_name}`);
+      await drainOutbox();
+      const runId = await queueRun({ agentUserId: agent.id, taskId: task.id, projectId: ws.projectId, trigger: 'assigned', requestedBy: users.owner!.userId, actorType: 'user' });
+      reportingOnly('Looked into it: nothing to change.');
+      const saved = env.agentWorkerSecret;
+      try {
+        await execute(runId!, backendOf());
+      } finally {
+        env.agentWorkerSecret = saved;
+      }
+      const [comment] = await getDb().db.select().from(events).where(and(eq(events.type, 'comment.created'), sql`${events.payload}->>'taskId' = ${task.id}`));
+      expect(comment, 'the run left its report as a comment').toBeTruthy();
+      expect(comment!.actorId).toBe(agent.id);
+      expect(comment!.originRunId).toBe(runId);
+      await drainOutbox();
+      expect(await runsOf(automation.id)).toHaveLength(0);
+      // A person's comment on the same task starts it.
+      expect((await as('member').post(`/tasks/${task.id}/comments`, { body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Thanks' }] }] } })).status).toBe(201);
+      await drainOutbox();
+      expect(await runsOf(automation.id)).toHaveLength(1);
+    },
+  );
+});
+
+describe('runs of one event automation side by side', () => {
+  it('each has its own scratch directory, harness home and hold, and neither waits for the other', async () => {
+    const agent = await createAgent(users, { name: 'Parallel Bot' });
+    await addProjectMember(users, ws.projectId, agent.id);
+    const automation = await create('owner', { name: 'Side by side', runAs: 'agent', agentUserId: agent.id, instruction: 'Check {{event.ref}}.', event: { type: 'task.created' } });
+    await newTask('owner', ws.projectId, 'Parallel A');
+    await newTask('owner', ws.projectId, 'Parallel B');
+    await drainOutbox();
+    const runs = await runsOf(automation.id);
+    expect(runs).toHaveLength(2);
+    // Both inside the runtime at once: each waits for the other before it reports.
+    let arrived = 0;
+    let bothIn!: () => void;
+    const together = new Promise<void>((resolve) => { bothIn = resolve; });
+    const seen: RuntimeRunInput[] = [];
+    restoreAdapter = setRuntimeAdapter({
+      runtime: 'claude_code',
+      available: async () => ({ ok: true, version: 'test', error: null }),
+      verify: async () => ({ ok: true, error: null, model: 'test' }),
+      suggestBranchSlug: async () => null,
+      run: async (input) => {
+        seen.push(input);
+        if (++arrived === 2) bothIn();
+        await Promise.race([together, new Promise((_r, reject) => setTimeout(() => reject(new Error('the other run never started')), 5_000))]);
+        return { status: 'succeeded', sessionId: null, message: 'Checked.', error: null, usage, retryAt: null, report: { status: 'done', summary: 'Checked.', verification: null, risks: null, prUrl: null, branch: null, question: null } };
+      },
+    });
+    await Promise.all(runs.map((r) => execute(r.id)));
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!.cwd).not.toBe(seen[1]!.cwd);
+    expect(seen[0]!.configDir).not.toBe(seen[1]!.configDir);
+    for (const input of seen) expect(runs.some((r) => input.cwd.includes(r.id))).toBe(true);
+    expect((await runsOf(automation.id)).map((r) => r.status)).toEqual(['succeeded', 'succeeded']);
+  });
+});
+
+describe('invoice.overdue', () => {
+  it('is published once per overdue spell, whatever the reminder rules, and again after the due date moves', async () => {
+    const { db } = getDb();
+    const companyId = (await json(as('owner').post('/companies', { name: 'Overdue Ltd', status: 'active' }))).id;
+    const invoice = await json(as('owner').post('/invoices', {
+      companyId, issueDate: '2026-08-01', dueDate: '2026-08-31', language: 'en', items: [{ description: 'Work', quantity: 1, unitPrice: 500 }],
+    }));
+    await db.update(schema.invoices).set({ status: 'sent', remindersPaused: true }).where(eq(schema.invoices.id, invoice.id));
+    const overdueEvents = () => db.select().from(events).where(and(eq(events.type, 'invoice.overdue'), eq(events.aggregateId, invoice.id)));
+    await runOverdueInvoices();
+    await runOverdueInvoices();
+    await runReminders();
+    expect(await overdueEvents()).toHaveLength(1);
+    // Moved to another day already past: a new spell.
+    const current = await json(as('owner').get(`/invoices/${invoice.id}`));
+    expect((await as('owner').patch(`/invoices/${invoice.id}`, { dueDate: '2026-09-15', version: current.version })).status).toBe(200);
+    await runOverdueInvoices();
+    expect(await overdueEvents()).toHaveLength(2);
+    // Moved ahead: not overdue, nothing to say; and the mark is gone.
+    const later = await json(as('owner').get(`/invoices/${invoice.id}`));
+    expect((await as('owner').patch(`/invoices/${invoice.id}`, { dueDate: '2099-01-01', version: later.version })).status).toBe(200);
+    await runOverdueInvoices();
+    expect(await overdueEvents()).toHaveLength(2);
+    const [row] = await db.select({ mark: schema.invoices.overdueAnnouncedAt }).from(schema.invoices).where(eq(schema.invoices.id, invoice.id));
+    expect(row!.mark).toBeNull();
+  });
+});
+
+describe('payloads carry their declared fields', () => {
+  const taskCreated = (taskId: string) => getDb().db.select().from(events).where(and(eq(events.type, 'task.created'), eq(events.aggregateId, taskId)));
+
+  it('a recurring invoice: its number and company', async () => {
+    const { db } = getDb();
+    const companyId = (await json(as('owner').post('/companies', { name: 'Recurring Co', status: 'active' }))).id;
+    await db.insert(schema.recurringInvoices).values({
+      id: ulid(), companyId, frequency: 'monthly', nextIssueDate: '2026-01-01', currency: 'EUR', itemsTemplate: [{ description: 'Retainer', quantity: 1, unitPrice: 900 }],
+    });
+    await runRecurringInvoices();
+    const [invoice] = await db.select().from(schema.invoices).where(and(eq(schema.invoices.companyId, companyId), eq(schema.invoices.source, 'recurring')));
+    const [ev] = await db.select().from(events).where(and(eq(events.type, 'invoice.created'), eq(events.aggregateId, invoice!.id)));
+    expect(ev!.payload).toMatchObject({ number: invoice!.number, companyId, source: 'recurring' });
+  });
+
+  it('a recurring task: its id and ref', async () => {
+    const { db } = getDb();
+    const templateId = ulid();
+    await db.insert(schema.taskTemplates).values({ id: templateId, projectId: ws.projectId, name: 'Weekly backup check', definition: {} });
+    await db.insert(schema.recurringTasks).values({ id: ulid(), projectId: ws.projectId, templateId, frequency: 'weekly', nextRun: '2026-01-01' });
+    await runRecurringTasks();
+    const [task] = await db.select().from(schema.tasks).where(and(eq(schema.tasks.projectId, ws.projectId), eq(schema.tasks.title, 'Weekly backup check')));
+    const [ev] = await taskCreated(task!.id);
+    expect(ev!.payload).toEqual({ ref: `EVT-${task!.number}`, taskId: task!.id, projectId: ws.projectId });
+  });
+
+  it('a copied and a moved task: their own ids', async () => {
+    const source = await newTask('owner', ws.projectId, 'To copy and move');
+    const copy = await json(as('owner').post(`/tasks/${source.id}/duplicate`));
+    const [copied] = await taskCreated(copy.id);
+    expect(copied!.payload).toMatchObject({ taskId: copy.id, projectId: ws.projectId, ref: copy.ref });
+    const typeId = (await json(as('owner').post('/project-types', { name: 'Move target', revenueSource: 'none' }))).id;
+    const target = await json(as('owner').post('/projects', { name: 'Elsewhere', key: 'ELS', projectTypeId: typeId }));
+    const moved = await json(as('owner').post(`/tasks/${source.id}/move`, { targetProjectId: target.id }));
+    const movedId = moved.id ?? moved.task?.id;
+    const [ev] = await taskCreated(movedId);
+    expect(ev!.payload).toMatchObject({ taskId: movedId, projectId: target.id, movedFrom: source.id });
+  });
+});
+
+describe('bulk task edits', () => {
+  it('refuse an edit that changes nothing, and announce only the tasks they changed', async () => {
+    const a = await newTask('owner', ws.projectId, 'Bulk low');
+    const b = await newTask('owner', ws.projectId, 'Bulk already high');
+    const { db } = getDb();
+    await db.update(schema.tasks).set({ priority: 'high' }).where(eq(schema.tasks.id, b.id));
+    expect((await as('owner').post('/tasks/bulk', { taskIds: [a.id, b.id] })).status).toBe(400);
+    expect((await json(as('owner').post('/tasks/bulk', { taskIds: [a.id, b.id], priority: 'high' }))).updated).toBe(2);
+    const updated = await db.select({ id: events.aggregateId }).from(events).where(and(eq(events.type, 'task.updated'), inArray(events.aggregateId, [a.id, b.id])));
+    expect(updated.map((e) => e.id)).toEqual([a.id]);
+  });
+});
+
