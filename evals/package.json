@@ -12,6 +12,7 @@
     "lint": "echo 'no lint'"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.261",
     "@anthropic-ai/sdk": "^0.124.0",
     "@modelcontextprotocol/sdk": "^1.0.4",
     "@ordi/mcp": "workspace:*",

@@ -32,17 +32,21 @@ The method comes from T3 Code's evals (pingdotgg/t3code, MIT, `evals/`).
 
 ## Running it
 
-A run is a set of paid calls to the Anthropic API. Run it by hand; CI never
-does.
+A run is a set of real model calls, paid per token or counted against a
+Claude plan. Run it by hand; CI never does.
 
 ```sh
-# The key comes from the environment, or from ANTHROPIC_API_KEY=... in the
-# repository's .env (gitignored). Without it the runner refuses to start.
+# Claude Code's own auth: a Claude subscription login, or ANTHROPIC_API_KEY
+# exported in the shell.
 pnpm --filter @ordi/evals eval -- --samples 3
+# The Messages API, with ANTHROPIC_API_KEY from the environment or the
+# repository's .env (gitignored).
+pnpm --filter @ordi/evals eval -- --backend=api --samples 3
 ```
 
 | Option | Meaning |
 |---|---|
+| `--backend <name>` | `agent-sdk` (default) or `api`; see "Backends and auth". |
 | `--out <dir>` | Where the results go. Default: `evals/runs/<timestamp>-<model>` (gitignored). |
 | `--model <id>` | The model. Default: `claude-opus-5-5`; `claude-sonnet-5-5` is the cheaper comparison. |
 | `--effort <level>` | `low`, `medium`, `high` (default), `xhigh` or `max`. |
@@ -54,11 +58,94 @@ pnpm --filter @ordi/evals eval -- --samples 3
 | `--regrade <runDir>` | Grade an earlier run's transcripts again, with no model call (see "Grading a run again"). |
 
 Before the first sample, the runner asks the judge one probe question
-(`JUDGE_PROBE` in `mcp-tool-use/judge.ts`). If the judge cannot answer it (no
-access to the model, a wrong `--judge-model`, an API error after retries),
-the run stops with exit code 2 and the judge's error, before any model sample
-is paid for or the output directory is made. The probe's tokens and cost are
-in `results.json` and the summary as a line of their own, and in the total.
+(`JUDGE_PROBE` in `mcp-tool-use/judge.ts`), on the run's backend. If the
+judge cannot answer it (no Claude auth on the machine, no access to the
+model, a wrong `--judge-model`, an API error after retries), the run stops
+with exit code 2 and the judge's error, before any model sample is paid for
+or the output directory is made. When the error is a missing or rejected
+login, the message says how to log in or switch backends. The probe's tokens
+and cost are in `results.json` and the summary as a line of their own, and in
+the total.
+
+### Backends and auth
+
+`--backend` picks how the model under test and the judge are reached. One
+flag sets both, so a run never mixes them.
+
+- **`agent-sdk`** (the default) runs Claude Code through the Claude Agent SDK
+  (`@anthropic-ai/claude-agent-sdk`, `mcp-tool-use/agent-sdk.ts`), on
+  whatever auth Claude Code has on the machine. Logged in with a Claude
+  subscription (`claude`, then `/login`), the run uses the subscription; with
+  `ANTHROPIC_API_KEY` exported, it uses the key, as Claude Code itself does
+  (a key in the environment wins over a login, so unset it to run on the
+  plan). The repository's `.env` is not read on this backend, so a key kept
+  there does not silently take the run off the subscription. No key check
+  runs first: the judge probe is the check.
+- **`api`** calls the Messages API directly through `@anthropic-ai/sdk`
+  (`mcp-tool-use/model.ts`, `claudeJudge` in `mcp-tool-use/judge.ts`), as the
+  runner always did. It needs `ANTHROPIC_API_KEY`, from the environment or
+  the repository's `.env`, and refuses to start without it.
+
+On `agent-sdk` the SDK runs the tool loop. The case's tools reach it through
+an in-process MCP server that lists exactly the tools the catalog listed
+(names, descriptions and input schemas unchanged) and hands every call to the
+harness's own tool execution, the one the `api` backend's loop uses: the call
+goes through the real `buildServer` catalog into the fake workspace and is
+recorded in the transcript in the order it was asked for. A call to a tool
+the case does not list, which Claude Code refuses itself, is recorded too,
+as an unknown tool. The graders see the same transcript on either backend.
+
+A sample on `agent-sdk` measures ordi's tools, not Claude Code's environment:
+
+- **No built-in tool.** `tools: []` turns off Bash, Read, Edit, WebFetch,
+  Task and the rest, and their names are in `disallowedTools` as well. Only
+  the case's MCP tools are allowed, and permission mode `dontAsk` refuses
+  anything else without a prompt. If Claude Code still offers a tool that is
+  not the case's, the sample stops before the model is asked anything and is
+  invalid, with the tool named.
+- **No settings of the person running it.** `settingSources: []` loads no
+  `CLAUDE.md`, hooks, skills, plugins or MCP servers from the user, project
+  or local settings; `strictMcpConfig` keeps every MCP server but the case's
+  out; and the environment switches off auto memory
+  (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), `CLAUDE.md` loading
+  (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`) and claude.ai connectors
+  (`ENABLE_CLAUDEAI_MCP_SERVERS=false`). Each sample runs in a fresh, empty
+  temporary directory, and the session is not saved. Shell variables that
+  would steer the model (`CLAUDE_CODE_EFFORT_LEVEL`, `ANTHROPIC_MODEL`,
+  `CLAUDE_CODE_MAX_TURNS` and the like) are dropped from the child's
+  environment.
+- **The case's system prompt**, as a plain string, not Claude Code's preset.
+- **No second tool search.** Claude Code defers MCP tools behind its own
+  tool search by default. `ENABLE_TOOL_SEARCH=false`, and every tool listed
+  with `anthropic/alwaysLoad`, turn that off, so the full-list arm puts every
+  schema in context, and the `?tools=on-demand` arm (`tool_search` and
+  `tool_call`, ORD-44) has one search layer, ordi's.
+- **The case's model and turn limit.** The same model id, the 25-turn cap
+  (`maxTurns`), 16000 output tokens and adaptive thinking at the run's
+  effort, as the `api` backend asks for; no fallback model, so a refusal
+  stays the model's.
+
+The model sees the tools as `mcp__ordi__<tool>`, as every Claude Code user
+does. The server receives the bare name, which is what the transcript records
+and the graders expect.
+
+Claude Code still adds a little context of its own that no option removes:
+a system reminder with today's real date and, on a subscription login, the
+account's email address. The cases' system prompt names the date the
+workspace is set on, so the two dates can disagree. Because the model is
+reached through a different client, a run on one backend is **not
+comparable** with a baseline from the other: `results.json` records
+`backend`, and the comparison says so. A `results.json` written before there
+was a choice ran on the `api` backend.
+
+The judge on `agent-sdk` is one turn with no tools and no MCP server, at
+effort `low`, with the same prompt as on `api`: the rubric and instructions in
+the system prompt, the text alone between random markers in the user turn.
+The SDK has no constrained JSON answer without a tool call, so the system
+prompt also asks for the bare `{ verdict, reason }` object and gives its
+schema (`VERDICT_SCHEMA`, checked to be the `api` judge's); the answer is
+then validated as strictly as on `api`, with only one code fence around the
+whole answer taken off.
 
 A run writes to its output directory:
 
@@ -80,15 +167,28 @@ The runner exits with:
 |---|---|
 | 0 | every case passed, and every sample was valid |
 | 1 | a case failed, and every sample was valid |
-| 2 | it could not run (no key, a bad option or baseline) |
+| 2 | it could not run (no key or no Claude auth, a bad option or baseline) |
 | 3 | a sample was invalid (see below): the results are not a full measurement, whatever the verdicts say |
 
 3 outranks 1: a run with a real failure and one invalid sample exits with 3,
 not 1. Read the summary for the failures; the exit code says only that the
 measurement is incomplete.
 
-The cost uses the prices in `mcp-tool-use/model.ts`, for the model and the
-judge alike. A model without a price there reports its tokens and no cost.
+Tokens are counted on both backends. The cost depends on how the calls were
+paid for:
+
+- On `api`, the cost uses the prices in `mcp-tool-use/model.ts`, for the
+  model and the judge alike. A model without a price there reports its tokens
+  and no cost.
+- On `agent-sdk` with an API key, the model's cost per sample is the one the
+  SDK reports (`total_cost_usd`, Claude Code's own estimate, which also covers
+  any internal call it made); the judge's is priced from the table as on
+  `api`.
+- On `agent-sdk` with a subscription, there is no per-token cost to report:
+  the calls count against the plan's usage limits. The summary prints the
+  cost as `n/a (subscription)` and says so, and `results.json` records
+  `billing: { model: 'subscription', judge: 'subscription' }` and `auth`
+  (Claude Code's credential source; `none` is a claude.ai login).
 
 ### Comparing with a baseline
 
@@ -111,8 +211,8 @@ a different model.
 
 A comparison only means something when both runs were graded by the same
 rules. `results.json` records `graderVersion` (a hash of `cases.ts`,
-`grade.ts` and `judge.ts`: the checks, the rubrics and the judge's prompt) and
-`judgeModel`. When either differs from the baseline's, or the baseline is a
+`grade.ts` and `judge.ts`: the checks, the rubrics and the judge's prompt),
+`judgeModel` and `backend`. When any differs from the baseline's, or the baseline is a
 version 1 `results.json` that records no grader version, the summary says
 **not comparable** with the reason, lists the verdicts side by side, and calls
 no case regressed or fixed. The runner warns about it before it starts. To
@@ -129,9 +229,10 @@ pnpm --filter @ordi/evals eval -- --regrade evals/runs/before
 every saved transcript with the current cases' checks and the judge, and
 writes a new `results.json` and `summary.md` into
 `<runDir>/regraded-<timestamp>/` (or `--out`), leaving the old ones as they
-were. It calls no model: the model's calls, tokens and cost are the run's. It
-does call the judge (after the probe), so it needs the key. It takes `--case`,
-`--judge-model`, `--concurrency`, `--baseline` and `--out`, and refuses
+were. It calls no model: the model's calls, tokens and cost are the run's, and
+so is its `backend`. It does call the judge (after the probe), on the
+`--backend` given, so it needs that backend's auth. It takes `--backend`,
+`--case`, `--judge-model`, `--concurrency`, `--baseline` and `--out`, and refuses
 `--model`, `--effort` and `--samples`, which only a new run can change. A
 sample saved without a transcript (it could not start) keeps its old result;
 the transcripts of a case that no longer exists are skipped.
@@ -147,7 +248,8 @@ grade half a run.
 A sample is **invalid** when it says nothing about the model:
 
 - the model's API failed after retries: the sample was cut short by the
-  service, not by the model;
+  service, not by the model (on `agent-sdk`, also Claude Code failing, or
+  offering a tool that is not the case's);
 - a tool **read** an API route the fake workspace does not serve, so the
   model got an answer the real API would not give, or the fixture itself
   threw;
@@ -304,14 +406,22 @@ you trust a new judge model:
 ```sh
 pnpm --filter @ordi/evals judge:calibrate
 pnpm --filter @ordi/evals judge:calibrate -- --judge-model claude-sonnet-5-5
+pnpm --filter @ordi/evals judge:calibrate -- --backend=api
 ```
 
-It sends every row of the table to `claudeJudge`, in the shape its case sends
-it (`JUDGE_FRAMES`), and lists the rows where the judge decides otherwise than
-the table, with the judge's reason, and the tokens and cost of the calls. It
-is paid and needs the key; CI runs it only with an injected judge
-(`calibrate.test.ts`). It exits with 0 when the judge agrees with every row,
-1 when it disagrees with any, 2 when it cannot start, and 3 when a call failed.
+It sends every row of the table to the judge of the `--backend` given
+(`agentSdkJudge` by default, `claudeJudge` on `api`; see "Backends and
+auth"), in the shape its case sends it (`JUDGE_FRAMES`), and lists the rows
+where the judge decides otherwise than the table, with the judge's reason,
+and the tokens and cost of the calls (n/a on a subscription). On `agent-sdk`
+it asks the probe question first, so a machine with no Claude auth stops with
+exit code 2 instead of failing every row. It makes real model calls; CI runs
+it only with an injected judge (`calibrate.test.ts`, `agent-sdk.test.ts`).
+It exits with 0 when the judge agrees with every row, 1 when it disagrees
+with any, 2 when it cannot start, and 3 when a call failed. Calibrate on the
+backend the runs use: the two judges get the same prompt, but the
+`agent-sdk` one is asked for bare JSON where the `api` one is held to a
+schema by the API.
 Fix the rubric, or the row if the table was wrong, and run it again. When you
 change a rubric, update its rows too.
 
@@ -329,9 +439,13 @@ The tests cover the graders, the judged checks with a scripted judge, the
 Claude judge's request against a stub client, the judge probe, the
 calibration with an injected judge, the half-fail verdict, invalid samples,
 the report and the baseline comparison, a regrade of a scripted run, the fake workspace's shapes
-against the API (the type checks run in typecheck), and every case end to end
-with a scripted model through the real `buildServer` catalog. They make no
-network call. They also run in
+against the API (the type checks run in typecheck), every case end to end
+with a scripted model through the real `buildServer` catalog, and the
+`agent-sdk` backend with the SDK's `query` replaced by a fake Claude Code
+that connects to the case's tool server as the SDK does (`agent-sdk.test.ts`:
+the calls reach the fake workspace under their bare names, the isolation
+options, the judge's answer validation, the backend flag and the no-auth
+exit). They make no network call and start no Claude Code process. They also run in
 the root `pnpm typecheck` and `pnpm test`.
 
 When a tool's route or arguments change, those tests say which case or fixture

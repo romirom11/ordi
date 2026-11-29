@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CASES } from './cases';
 import { graderVersion } from './grade';
-import type { Model, ModelSession, ModelStep, ToolOutcome } from './harness';
+import type { Model, ModelSession, ModelStep, SteppedModel, ToolOutcome } from './harness';
 import { scriptedJudge, type Judge } from './judge';
 import { compareWithBaseline, exitCode, parseResults, renderSummary, RESULTS_VERSION, type RunResults } from './report';
 import { main, parseOptions, regradeRun, runCases, type MainDeps, type TranscriptFile } from './run';
@@ -24,7 +24,7 @@ const myDay = CASES.find((c) => c.id === 'my-day')!;
  * Logs time on CONTENT-1, correctly in the sessions listed in `good` and a
  * day off in the others, and reports tokens on every turn.
  */
-function flakyTimeLogger(id: string, good: (session: number) => boolean): Model {
+function flakyTimeLogger(id: string, good: (session: number) => boolean): SteppedModel {
   let sessions = 0;
   return {
     id,
