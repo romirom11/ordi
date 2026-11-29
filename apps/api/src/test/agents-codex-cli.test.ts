@@ -8,15 +8,15 @@ import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { execFile as execFileCb, spawn as realSpawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, mkdtempSync, statSync } from 'node:fs';
+import { chmod, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PEOPLE_TEXT_RULE } from '@ordi/shared';
 import {
-  CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_REPORT_HINT, CODEX_SHELL_EXCLUDE, codexDeveloperInstructions, codexExecArgs, codexPreflight,
+  CODEX_AUTH_FILE, CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_REPORT_HINT, CODEX_SHELL_EXCLUDE, codexDeveloperInstructions, codexExecArgs, codexPreflight,
   codexRunInstructions, createCodexAdapter, mcpTokenEnv, needsRulesUpdate, RULES_UPDATE_HEADING, rulesFingerprint, tomlBasicString, withRulesUpdate,
 } from '../domains/agents/runtime/codex';
 import { buildRulesOfEngagement } from '../domains/agents/prompt';
@@ -147,6 +147,83 @@ describe('codex invocation', () => {
       expect(call.cwd).toMatch(/codex-helper-/);
       expect(call.env.CODEX_HOME).toBe('/tmp/codex-home-with-auth');
     }
+  });
+
+  /**
+   * ORD-70. A stand-in `codex`, a real process, plays the run: it reads
+   * auth.json as Codex does at start, and as a command the agent ran could
+   * (Codex re-reads it to refresh a token, so it stays for the run; in the
+   * worker's container Codex's sandbox cannot deny a command the path). What
+   * is tested is the file's life: written for the call, gone from the harness
+   * home once the call is over, however it ended. The real CLI's ChatGPT
+   * sign-in cannot be faked offline, so this is the file lifecycle, not Codex.
+   */
+  describe('a subscription credential in CODEX_HOME', () => {
+    const subscription = { kind: 'subscription', provider: 'openai', secret: JSON.stringify({ tokens: { refresh_token: 'rt-secret-ord70' } }) } as never;
+    /** A stand-in codex: copies auth.json where the test can read it, then runs `body`. */
+    async function standIn(body: string) {
+      const dir = await mkdtemp(join(tmpdir(), 'codex-auth-life-'));
+      const script = join(dir, 'codex');
+      await writeFile(script, ['#!/bin/sh', `cat "$CODEX_HOME/${CODEX_AUTH_FILE}" > '${join(dir, 'seen-during-run')}' 2>&1`, body, ''].join('\n'), 'utf8');
+      await chmod(script, 0o755);
+      const spawn = ((_cmd: string, args: string[], opts: Parameters<typeof realSpawn>[2]) => realSpawn(script, args, opts)) as never;
+      const configDir = join(dir, 'harness');
+      return { dir, configDir, adapter: createCodexAdapter({ spawn }), seenDuringRun: () => readFile(join(dir, 'seen-during-run'), 'utf8') };
+    }
+    /** What a command run in the harness home after the call gets for the credential. */
+    const catAfter = (configDir: string) => spawnSync('cat', [join(configDir, CODEX_AUTH_FILE)], { encoding: 'utf8' });
+    const gone = (configDir: string) => {
+      expect(existsSync(join(configDir, CODEX_AUTH_FILE))).toBe(false);
+      const after = catAfter(configDir);
+      expect(after.status).not.toBe(0);
+      expect(after.stdout).not.toContain('rt-secret-ord70');
+    };
+
+    it.each([
+      ['a report', 'echo \'{"type":"item.completed","item":{"type":"agent_message","text":"{\\"status\\":\\"done\\",\\"summary\\":\\"ok\\"}"}}\'; exit 0', 'succeeded'],
+      ['a failure', 'echo boom >&2; exit 1', 'failed'],
+    ])('is there for Codex while the run goes on and gone after it ends with %s', async (_name, body, status) => {
+      const { configDir, adapter, seenDuringRun } = await standIn(body);
+      const outcome = await adapter.run(runInput({ configDir, credential: subscription }));
+      expect(outcome.status).toBe(status);
+      expect(await seenDuringRun()).toContain('rt-secret-ord70');
+      gone(configDir);
+    });
+
+    it('is gone after a cancelled run', async () => {
+      const { configDir, adapter, seenDuringRun } = await standIn('sleep 30');
+      const controller = new AbortController();
+      const pending = adapter.run(runInput({ configDir, credential: subscription, signal: controller.signal }));
+      for (let i = 0; i < 100 && !existsSync(join(configDir, '..', 'seen-during-run')); i += 1) await new Promise((r) => setTimeout(r, 50));
+      expect(existsSync(join(configDir, CODEX_AUTH_FILE))).toBe(true);
+      controller.abort();
+      expect((await pending).error).toBe('aborted');
+      expect(await seenDuringRun()).toContain('rt-secret-ord70');
+      gone(configDir);
+    });
+
+    it('is gone after a run whose Codex never started', async () => {
+      const configDir = await mkdtemp(join(tmpdir(), 'codex-auth-nostart-'));
+      const spawn = ((_cmd: string, args: string[], opts: Parameters<typeof realSpawn>[2]) => realSpawn(join(configDir, 'no-such-codex'), args, opts)) as never;
+      const outcome = await createCodexAdapter({ spawn }).run(runInput({ configDir, credential: subscription }));
+      expect(outcome.status).toBe('failed');
+      gone(configDir);
+    });
+
+    it('is gone after a credential check and a branch name', async () => {
+      const { configDir, adapter, seenDuringRun } = await standIn('echo ok-slug; exit 0');
+      expect((await adapter.verify(subscription, { configDir })).ok).toBe(true);
+      expect(await seenDuringRun()).toContain('rt-secret-ord70');
+      gone(configDir);
+      await adapter.suggestBranchSlug({ title: 'Fix the login form', description: '', credential: subscription, configDir });
+      gone(configDir);
+    });
+
+    it('is written for the owner alone while it is there', async () => {
+      const { configDir, adapter } = await standIn(`stat -c %a "$CODEX_HOME/${CODEX_AUTH_FILE}" > "$CODEX_HOME/../mode" 2>/dev/null || stat -f %Lp "$CODEX_HOME/${CODEX_AUTH_FILE}" > "$CODEX_HOME/../mode"; exit 0`);
+      await adapter.run(runInput({ configDir, credential: subscription }));
+      expect((await readFile(join(configDir, '..', 'mode'), 'utf8')).trim()).toBe('600');
+    });
   });
 
   it('builds the same arguments for every call', () => {
