@@ -80,9 +80,10 @@ a sentence a user understands:
 - `docs: …`, `refactor: …`, `test: …`, `build: …`, `ci: …`, `chore: …` –
   not listed in the release
 
-The `PR title` check fails a PR whose title does not follow this. Add the
-task key after the colon when there is one (`feat: ORD-31 Export CRM leads`).
-One PR is one change: a title that needs "and" to describe it is usually two
+The `PR title` check fails a PR whose title does not follow this. Leave
+task keys (`ORD-31`) out of the title: they are internal, and the title
+becomes the release line users read. Put the key in the branch name and the
+PR description instead. One PR is one change: a title that needs "and" to describe it is usually two
 PRs, and each gets its own line in the release.
 
 **A change that breaks an install or an API** gets a `!`
