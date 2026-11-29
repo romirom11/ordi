@@ -28,11 +28,23 @@ export interface WorkerInfo {
   version: string;
 }
 
+/**
+ * What a run belongs to (plan 2026-11-28-001, KTD1): a task, worked in the
+ * task's repository; or a conversation with the assistant or an automation,
+ * which have no repository and reach ordi through MCP only.
+ */
+export type RunSubject = 'task' | 'conversation' | 'automation';
+
 /** The run row, reduced to what the worker acts on. */
 export interface ClaimedRun {
   id: string;
-  taskId: string;
-  projectId: string;
+  /** Absent from an API before ORD-45: every run was a task's then. */
+  subject?: RunSubject;
+  /** Set for task runs; null for the other subjects. */
+  taskId: string | null;
+  projectId: string | null;
+  conversationId?: string | null;
+  automationId?: string | null;
   agentUserId: string;
   trigger: string;
   sessionId: string | null;
@@ -44,6 +56,8 @@ export interface ClaimedRun {
 /** Everything the worker needs to prepare the checkout and drive the runtime. */
 export interface RunBundle {
   run: ClaimedRun;
+  /** Absent from an API before ORD-45, which only ran tasks. */
+  subject?: RunSubject;
   runtime: 'claude_code' | 'codex';
   profile: {
     model: string | null;
@@ -54,8 +68,9 @@ export interface RunBundle {
     instructions: string;
   };
   agent: { id: string; name: string; email: string };
-  task: { id: string; number: number; title: string; description: string };
-  project: { id: string; key: string; name: string };
+  /** The task and its project: null for a conversation or an automation. */
+  task: { id: string; number: number; title: string; description: string } | null;
+  project: { id: string; key: string; name: string } | null;
   /** Slugs only: the connectors' secrets stay on the API, behind the gateway. */
   connectors: string[];
   /** The credential chain in order, decrypted for this run. Empty means the run cannot start. */
@@ -67,9 +82,32 @@ export interface RunBundle {
    */
   secrets?: { variable: string; value: string }[];
   repo: RepoBinding | null;
-  /** The task in ordi, for the pull request description. */
+  /** The task in ordi, for the pull request description; empty without a task. */
   taskUrl: string;
 }
+
+/** The subject a claimed run belongs to, and its id: what the worker keys its directories by. */
+export function runSubjectOf(run: ClaimedRun): { kind: RunSubject; id: string } {
+  const kind = run.subject ?? 'task';
+  const id = kind === 'conversation' ? run.conversationId : kind === 'automation' ? run.automationId : run.taskId;
+  if (!id) throw new Error(`The ${kind} run ${run.id} names no ${kind}`);
+  return { kind, id };
+}
+
+export interface ClaimOptions {
+  /**
+   * Long poll (plan 2026-11-28-001, R16): with nothing due, wait up to this
+   * many seconds for a run to be queued instead of answering empty at once.
+   */
+  waitSeconds?: number;
+  /** Ends the wait; a claim whose caller has gone claims nothing. */
+  signal?: AbortSignal;
+  /** The subjects this worker can run. Absent means tasks only: what a worker from before ORD-45 runs. */
+  subjects?: readonly RunSubject[];
+}
+
+/** Everything this worker build can run. */
+export const SUPPORTED_RUN_SUBJECTS: readonly RunSubject[] = ['task', 'conversation', 'automation'];
 
 export interface StartInput {
   branch: string | null;
@@ -119,7 +157,7 @@ export interface RunBackend {
   apiBase(): string;
   heartbeat(info: WorkerInfo): Promise<void>;
   /** Due runs for this worker, at most `limit`; stale runs of lost workers are recovered first. */
-  claim(workerId: string, limit: number): Promise<ClaimedRun[]>;
+  claim(workerId: string, limit: number, opts?: ClaimOptions): Promise<ClaimedRun[]>;
   prepare(runId: string): Promise<RunBundle>;
   /** Mints the run token and builds the brief. Null when the run was cancelled meanwhile. */
   start(runId: string, input: StartInput): Promise<RunStart | null>;

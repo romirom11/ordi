@@ -54,19 +54,30 @@ async function sessionChain(runId: string): Promise<Array<{ id: string; agentUse
   while (queue.length && out.size < CHAIN_LIMIT) {
     const id = queue.pop()!;
     if (out.has(id)) continue;
-    const [row] = await db.select({ id: agentRuns.id, parentRunId: agentRuns.parentRunId, sessionId: agentRuns.sessionId, taskId: agentRuns.taskId, agentUserId: agentRuns.agentUserId })
-      .from(agentRuns).where(eq(agentRuns.id, id));
+    const [row] = await db.select({
+      id: agentRuns.id, parentRunId: agentRuns.parentRunId, sessionId: agentRuns.sessionId, agentUserId: agentRuns.agentUserId,
+      taskId: agentRuns.taskId, conversationId: agentRuns.conversationId, automationId: agentRuns.automationId,
+    }).from(agentRuns).where(eq(agentRuns.id, id));
     if (!row) continue;
     out.set(row.id, { id: row.id, agentUserId: row.agentUserId });
     if (row.parentRunId) queue.push(row.parentRunId);
     if (row.sessionId && !sessions.has(row.sessionId)) {
       sessions.add(row.sessionId);
       const same = await db.select({ id: agentRuns.id }).from(agentRuns)
-        .where(and(eq(agentRuns.taskId, row.taskId), eq(agentRuns.agentUserId, row.agentUserId), eq(agentRuns.sessionId, row.sessionId)));
+        .where(and(sameSubject(row), eq(agentRuns.agentUserId, row.agentUserId), eq(agentRuns.sessionId, row.sessionId)));
       for (const r of same) queue.push(r.id);
     }
   }
   return [...out.values()];
+}
+
+/** Runs of the same subject as this one: its task, its conversation or its automation. */
+function sameSubject(row: { taskId: string | null; conversationId: string | null; automationId: string | null }) {
+  const { agentRuns } = schema;
+  if (row.taskId) return eq(agentRuns.taskId, row.taskId);
+  if (row.conversationId) return eq(agentRuns.conversationId, row.conversationId);
+  if (row.automationId) return eq(agentRuns.automationId, row.automationId);
+  return sql`false`;
 }
 
 /** The block ids of a run's session, by the run and its current token: they only grow with a new token. */
@@ -156,7 +167,8 @@ export function stripNul(value: unknown): unknown {
   return value;
 }
 
-interface RunScope { projectId: string; taskId: string }
+/** A conversation's or an automation's run has neither: its events are not broadcast to a project. */
+interface RunScope { projectId: string | null; taskId: string | null }
 const scopeByRun = new Map<string, RunScope>();
 
 export function registerRunScope(runId: string, scope: RunScope): void {

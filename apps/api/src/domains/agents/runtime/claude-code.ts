@@ -18,6 +18,17 @@ import {
 
 export type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
 
+/**
+ * What a run without built-in tools may still call: MCP tools, and the tool
+ * the harness answers `outputFormat` through (its structured report).
+ */
+export function mcpOnlyMayCall(toolName: string): boolean {
+  return toolName.startsWith('mcp__') || toolName === STRUCTURED_OUTPUT_TOOL;
+}
+
+/** The harness's own tool for the structured final answer: not a built-in the model can act with. */
+export const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
+
 /** Env for the harness: only what it needs to run and to authenticate (R34). */
 export function buildRuntimeEnv(credential: RuntimeCredential, configDir: string): Record<string, string> {
   const env: Record<string, string> = {
@@ -217,12 +228,15 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       const usage = emptyUsage();
       let sessionId: string | null = input.resume ?? null;
       let rateLimited = false;
+      /** The last assistant message was the SDK's own rate-limit error. */
+      let lastAssistantLimited = false;
       let retryAt: number | null = null;
       let lastText = '';
       let outcome: RuntimeOutcome | null = null;
       const startedAt = Date.now();
       const controller = abortFrom(input.signal);
       const procs = claudeProcessGroups(controller.signal, input.cwd);
+      const mcpOnly = input.builtInTools === false;
 
       const options: Options = {
         env,
@@ -233,22 +247,45 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         strictMcpConfig: true,
         // 'project' loads the repository's CLAUDE.md and .claude/settings.json
         // (its conventions and checks); the worker's own user/local settings
-        // stay out, and strictMcpConfig keeps .mcp.json out.
-        settingSources: ['project'],
+        // stay out, and strictMcpConfig keeps .mcp.json out. An MCP-only run
+        // loads none: no settings file's command hooks or allow rules apply to it.
+        settingSources: mcpOnly ? [] : ['project'],
         permissionMode: 'dontAsk',
         allowedTools: input.allowedTools,
         disallowedTools: input.disallowedTools,
+        // An empty list takes the built-in tools out of the model's context altogether.
+        ...(mcpOnly ? { tools: [] } : {}),
         maxTurns: input.maxTurns,
         maxBudgetUsd: input.maxBudgetUsd ?? undefined,
         resume: input.resume ?? undefined,
-        outputFormat: { type: 'json_schema', schema: AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> },
+        // The structured report is a task run's (summary, verification, risks
+        // for the comment and the pull request). Without it the run ends with
+        // free text; the assistant (U5) and automations (U6) define theirs.
+        ...(input.structuredReport === false ? {} : { outputFormat: { type: 'json_schema' as const, schema: AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> } }),
         abortController: controller,
         spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
         hooks: {
           PreToolUse: [{
             hooks: [async (hookInput) => {
-              if (hookInput.hook_event_name === 'PreToolUse') {
+              if (hookInput.hook_event_name !== 'PreToolUse') return { continue: true };
+              // An MCP-only run refuses every other tool by its name's shape,
+              // whatever the harness calls its tools this release: `tools: []`
+              // and the deny list name them, this does not need to. Decided
+              // before the log line, which may fail without changing it.
+              const deny = mcpOnly && !mcpOnlyMayCall(hookInput.tool_name);
+              try {
                 await input.onEvent({ type: 'tool_use', toolUseId: hookInput.tool_use_id, name: hookInput.tool_name, input: hookInput.tool_input });
+              } catch (e) {
+                logger.warn({ err: e, tool: hookInput.tool_name }, 'tool_use event not recorded');
+              }
+              if (deny) {
+                return {
+                  continue: true,
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
+                    permissionDecisionReason: `${hookInput.tool_name} is not available in this run: only the MCP tools are.`,
+                  },
+                };
               }
               return { continue: true };
             }],
@@ -294,6 +331,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                 : [];
               if (text) lastText = text;
               if (message.error === 'rate_limit') rateLimited = true;
+              lastAssistantLimited = message.error === 'rate_limit';
               await input.onEvent({ type: 'assistant', text, toolUses });
               break;
             }
@@ -331,8 +369,18 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               if (message.subtype === 'success') {
                 const report = parseReport((message as { structured_output?: unknown }).structured_output);
                 const text = message.result || lastText;
-                if (message.is_error || (rateLimited && !report)) {
-                  const limited = rateLimited || looksRateLimited(text);
+                // A task run ends with its report: a success without one after
+                // a rejected rate-limit event is the limit. A run without a
+                // report (structuredReport: false) never has one, so a turn
+                // that saw a rejection and then answered is an answer – parked,
+                // it would resume and repeat the MCP writes it already made.
+                // Only the SDK's own signs count there, never patterns in the
+                // answer ("Sent invoice INV-1429" is not a 429, ORD-54).
+                const limitedTurn = input.structuredReport === false
+                  ? (rateLimited && !text) || USAGE_LIMIT_ERROR_PREFIXES.some((p) => text.startsWith(p)) || lastAssistantLimited
+                  : rateLimited && !report;
+                if (message.is_error || limitedTurn) {
+                  const limited = limitedTurn || rateLimited || looksRateLimited(text);
                   outcome = { status: limited ? 'rate_limited' : 'failed', failure: limited ? 'rate_limit' : null, sessionId, report, message: text, error: text, usage, retryAt };
                 } else if (report?.status === 'needs_input' || report?.status === 'blocked') {
                   outcome = { status: 'needs_input', sessionId, report, message: text, error: null, usage, retryAt: null };

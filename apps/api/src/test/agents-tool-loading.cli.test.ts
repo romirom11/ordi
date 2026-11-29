@@ -10,6 +10,10 @@
  * is not loaded with ToolSearch, and calls it. The same run with the old
  * server-wide alwaysLoad measures what the change saves.
  *
+ * An MCP-only run (a conversation's or an automation's, ORD-45) disallows
+ * ToolSearch with every other built-in tool: Claude Code then turns tool
+ * search off and sends every ordi tool in full.
+ *
  * Skipped when the bundled binary for this platform is not installed.
  */
 import type { AddressInfo } from 'node:net';
@@ -20,13 +24,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
+import { query as sdkQuery, type Options } from '@anthropic-ai/claude-agent-sdk';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { buildServer, preloadOfQuery } from '@ordi/mcp/server';
 import { OrdiClient } from '@ordi/mcp/client';
 import { MCP_PRELOAD_PARAM, MCP_TOOLS, mcpRunCoreTools } from '@ordi/shared';
 import { createClaudeCodeAdapter, type QueryFn } from '../domains/agents/runtime/claude-code';
-import { allowedToolsFor, DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
+import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
 import type { RuntimeEvent, RuntimeMcpServer, RuntimeOutcome } from '../domains/agents/runtime/types';
 import { runMcpServers } from '../workers/agent-runs';
 
@@ -48,8 +52,12 @@ const PREFIX = 'mcp__ordi__';
 const TASK_ID = randomUUID();
 const REPORT = { status: 'done', summary: 'Read the task and the open deals.', verification: null, risks: null, prUrl: null, branch: null, question: null };
 
-/** The main loop's requests carry the report tool (the adapter's outputFormat); anything else Claude Code asks (a title, a check) gets plain text. */
-const isMain = (body: Record<string, any>) => (body.tools ?? []).some((t: SentTool) => t.name === 'StructuredOutput');
+/**
+ * The main loop's requests carry the report tool (the adapter's outputFormat)
+ * or, in an MCP-only run without a report, ordi's tools; anything else Claude
+ * Code asks (a title, a check) gets plain text.
+ */
+const isMain = (body: Record<string, any>) => (body.tools ?? []).some((t: SentTool) => t.name === 'StructuredOutput' || t.name.startsWith(PREFIX));
 
 /** A Messages API that answers the main loop's requests with the turns given, in order, and streams them back. */
 function fakeMessagesApi() {
@@ -154,6 +162,16 @@ function deferredNames(body: Record<string, any>): string[] {
   return end < 0 ? lines : lines.slice(0, end);
 }
 
+/** What the run's own PreToolUse hook decides for a call of this tool: 'deny', or 'none' when it lets the call through. */
+async function preToolUseDecision(options: Options, toolName: string): Promise<string> {
+  const matchers = options.hooks?.PreToolUse ?? [];
+  const outputs = await Promise.all(matchers.flatMap((m) => m.hooks).map((h) => h({
+    hook_event_name: 'PreToolUse', session_id: 'sess', transcript_path: '', cwd: '/',
+    tool_name: toolName, tool_input: {}, tool_use_id: `tu-${toolName}`,
+  } as never, `tu-${toolName}`, { signal: new AbortController().signal })));
+  return outputs.map((o) => (o as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision).find(Boolean) ?? 'none';
+}
+
 /** Bytes of the tool definitions the model has in context: every tool sent without defer_loading. */
 const upFrontBytes = (tools: SentTool[]) => tools.filter((t) => !t.defer_loading).reduce((sum, t) => sum + Buffer.byteLength(JSON.stringify(t), 'utf8'), 0);
 
@@ -183,10 +201,14 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
    * the adapter builds the child's environment itself and lets no ANTHROPIC_
    * variable in from a run's extras.
    */
-  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Block[][]) {
+  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Block[][], opts: { mcpOnly?: boolean } = {}) {
     api.play(turns);
     const before = api.requests.length;
-    const query: QueryFn = ({ prompt, options }) => sdkQuery({ prompt, options: { ...options, env: { ...options!.env, ANTHROPIC_BASE_URL: apiUrl } } });
+    let sentOptions: Options | undefined;
+    const query: QueryFn = ({ prompt, options }) => {
+      sentOptions = options;
+      return sdkQuery({ prompt, options: { ...options, env: { ...options!.env, ANTHROPIC_BASE_URL: apiUrl } } });
+    };
     const events: RuntimeEvent[] = [];
     const cwd = await mkdtemp(join(dir, `${name}-cwd-`));
     const outcome: RuntimeOutcome = await createClaudeCodeAdapter(query).run({
@@ -198,13 +220,15 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
       model: 'claude-sonnet-5-5',
       mcpServers,
       maxTurns: 10,
-      allowedTools: allowedToolsFor(Object.keys(mcpServers)),
-      disallowedTools: DISALLOWED_TOOLS,
+      // As the worker passes them (workers/agent-runs.ts) for a task run, or for an MCP-only one.
+      allowedTools: allowedToolsFor(Object.keys(mcpServers), { mcpOnly: opts.mcpOnly }),
+      disallowedTools: opts.mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS,
+      ...(opts.mcpOnly ? { builtInTools: false, structuredReport: false } : {}),
       signal: new AbortController().signal,
       onEvent: (e) => { events.push(e); },
     });
     const main = api.requests.slice(before).filter((r) => r.url.startsWith('/v1/messages') && !r.url.includes('count_tokens') && isMain(r.body));
-    return { outcome, events, main };
+    return { outcome, events, main, options: sentOptions };
   }
 
   const servers = () => runMcpServers(base, 'run-token', []);
@@ -248,6 +272,28 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     expect(result('toolu_3')).toMatchObject({ isError: false });
     expect(ordi.apiCalls.filter((c) => c.includes('/deals'))).not.toEqual([]);
     expect(events.filter((e) => e.type === 'tool_result' && e.isError)).toEqual([]);
+  }, 90_000);
+
+  it('an MCP-only run gets every ordi tool in full, no built-in tool and no ToolSearch', async () => {
+    const { outcome, main, options } = await run('mcp-only', servers(), [[{ type: 'text', text: 'Logged 2h on AGT-1.' }]], { mcpOnly: true });
+    expect(outcome.error).toBeNull();
+    expect(outcome).toMatchObject({ status: 'succeeded', report: null, message: 'Logged 2h on AGT-1.' });
+    const first = main[0]!.body;
+    const sent = first.tools as SentTool[];
+    // Every tool of ordi's catalog, none deferred, and none named for ToolSearch to load.
+    const ordiTools = sent.filter((t) => t.name.startsWith(PREFIX));
+    expect(ordiTools.map((t) => t.name.slice(PREFIX.length)).sort()).toEqual(Object.keys(MCP_TOOLS).sort());
+    expect(ordiTools.filter((t) => t.defer_loading)).toEqual([]);
+    expect(deferredNames(first)).toEqual([]);
+    // Nothing of the harness's own: no ToolSearch, and no report tool either, as the run asks for none.
+    // The CLI adds DeferredToolPlaceholder, an inert placeholder ("never call this tool"), sent
+    // deferred; it is allowed only so, and the run's hook refuses it like any non-MCP tool.
+    const others = sent.filter((t) => !t.name.startsWith(PREFIX));
+    expect(others.filter((t) => !(t.name === 'DeferredToolPlaceholder' && t.defer_loading === true)).map((t) => t.name)).toEqual([]);
+    expect(sent.some((t) => t.name === 'ToolSearch')).toBe(false);
+    expect(await preToolUseDecision(options!, 'DeferredToolPlaceholder')).toBe('deny');
+    expect(await preToolUseDecision(options!, 'ToolSearch')).toBe('deny');
+    expect(await preToolUseDecision(options!, `${PREFIX}get_task`)).toBe('none');
   }, 90_000);
 
   it('saves most of the tool definitions an agent run sent up front with the old server-wide alwaysLoad', async () => {

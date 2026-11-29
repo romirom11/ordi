@@ -81,7 +81,10 @@ export const scrubAgentWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
   }).from(schema.agentRuns).where(eq(schema.agentRuns.tokenId, actor.apiTokenId));
   if (!run || !(AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(run.status)) return next();
 
-  const fresh = (await resolveRunSecrets(run)).vars.map((v) => v.value);
+  // Project secrets reach only a task's run; a conversation's or an automation's has none.
+  const fresh = run.projectId && run.taskId
+    ? (await resolveRunSecrets({ ...run, projectId: run.projectId, taskId: run.taskId })).vars.map((v) => v.value)
+    : [];
   // The briefs' block ids too (ORD-61), every one of the session, on whichever replica the write lands.
   const values = [...new Set([...registeredRunSecrets(run.id), ...fresh, ...(await sessionBriefNonces(run.id, actor.apiTokenId))])].filter((v) => v.length >= MIN_LENGTH);
   if (!values.length) return next();

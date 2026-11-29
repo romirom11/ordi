@@ -94,6 +94,68 @@ describe('claude adapter', () => {
     expect((seen.options!.mcpServers as Record<string, unknown>).ordi).toBeDefined();
   });
 
+  it('an MCP-only run is offered no built-in tool and its hook refuses any tool that is not an MCP tool', async () => {
+    type PreToolUse = NonNullable<NonNullable<Options['hooks']>['PreToolUse']>;
+    const callHook = async (matchers: PreToolUse, toolName: string) => {
+      const outputs = await Promise.all(matchers[0]!.hooks.map((h) => h({
+        hook_event_name: 'PreToolUse', session_id: 'sess-1', transcript_path: '', cwd: CHECKOUT,
+        tool_name: toolName, tool_input: {}, tool_use_id: `tu-${toolName}`,
+      } as never, `tu-${toolName}`, { signal: new AbortController().signal })));
+      return (outputs[0] as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision ?? 'none';
+    };
+
+    const mcpOnly: { options?: Options; prompt?: string } = {};
+    // The run log fails on every write: the refusal holds regardless.
+    const inp = input({ builtInTools: false, structuredReport: false, onEvent: () => { throw new Error('log down'); } });
+    const outcome = await createClaudeCodeAdapter(scripted([resultOk({ result: 'Logged 2h on SUB-1.' })], mcpOnly)).run(inp);
+    expect(mcpOnly.options!.tools).toEqual([]);
+    // No settings file applies: its command hooks or allow rules stay out.
+    expect(mcpOnly.options!.settingSources).toEqual([]);
+    // No structured task report: the run ends with free text.
+    expect(mcpOnly.options!.outputFormat).toBeUndefined();
+    expect(outcome).toMatchObject({ status: 'succeeded', report: null, message: 'Logged 2h on SUB-1.' });
+    const hooks = mcpOnly.options!.hooks!.PreToolUse!;
+    for (const tool of ['Bash', 'Agent', 'Task', 'WebFetch', 'Read', 'Monitor', 'Workflow', 'CronCreate', 'SomeToolOfALaterRelease']) {
+      expect(await callHook(hooks, tool)).toBe('deny');
+    }
+    expect(await callHook(hooks, 'mcp__ordi__get_task')).toBe('none');
+    expect(await callHook(hooks, 'StructuredOutput')).toBe('none');
+    // Logged when the log works.
+    const logged = input({ builtInTools: false });
+    const withLog: { options?: Options; prompt?: string } = {};
+    await createClaudeCodeAdapter(scripted([resultOk()], withLog)).run(logged);
+    expect(await callHook(withLog.options!.hooks!.PreToolUse!, 'Bash')).toBe('deny');
+    expect(logged.events.some((e) => e.type === 'tool_use' && e.name === 'Bash')).toBe(true);
+
+    const task: { options?: Options; prompt?: string } = {};
+    await createClaudeCodeAdapter(scripted([resultOk()], task)).run(input());
+    expect('tools' in task.options!).toBe(false);
+    expect(task.options!.settingSources).toEqual(['project']);
+    expect(task.options!.outputFormat).toMatchObject({ type: 'json_schema' });
+    expect(await callHook(task.options!.hooks!.PreToolUse!, 'Bash')).toBe('none');
+  });
+
+  it('a run without a report that saw a rejected rate limit and then answered succeeded; a task run so ended is rate-limited', async () => {
+    const rejected = msg({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_900_000_000, rateLimitType: 'five_hour' } } as never);
+    const answered = resultOk({ result: 'Logged 2h on SUB-1.' });
+    const free = await createClaudeCodeAdapter(scripted([rejected, answered])).run(input({ builtInTools: false, structuredReport: false }));
+    expect(free).toMatchObject({ status: 'succeeded', message: 'Logged 2h on SUB-1.', report: null });
+    // An answer that happens to hold a 429 or a dollar amount is an answer (ORD-54).
+    for (const answer of ['Sent invoice INV-1429.', 'Recorded the payment of $4,290.']) {
+      const sent = await createClaudeCodeAdapter(scripted([rejected, resultOk({ result: answer })])).run(input({ builtInTools: false, structuredReport: false }));
+      expect(sent).toMatchObject({ status: 'succeeded', message: answer });
+    }
+    // The SDK's own rate-limit error on the last assistant message is the limit.
+    const sdkError = msg({ type: 'assistant', parent_tool_use_id: null, error: 'rate_limit', message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: Rate limit reached' }] } } as never);
+    const erred = await createClaudeCodeAdapter(scripted([sdkError, resultOk({ result: 'API Error: Rate limit reached' })])).run(input({ builtInTools: false, structuredReport: false }));
+    expect(erred.status).toBe('rate_limited');
+    // With no text, or with the limit's own words, it is still the limit.
+    const silent = await createClaudeCodeAdapter(scripted([rejected, resultOk({ result: '' })])).run(input({ builtInTools: false, structuredReport: false }));
+    expect(silent.status).toBe('rate_limited');
+    const task = await createClaudeCodeAdapter(scripted([rejected, answered])).run(input());
+    expect(task).toMatchObject({ status: 'rate_limited', failure: 'rate_limit' });
+  });
+
   it('a subagent the run starts gets the run rules through a SubagentStart hook', async () => {
     const seen: { options?: Options; prompt?: string } = {};
     const adapter = createClaudeCodeAdapter(scripted([resultOk()], seen));

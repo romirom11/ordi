@@ -13,6 +13,7 @@ import { getDb, schema, eq, and, sql } from '@ordi/db';
 import { docToText, textToDoc } from '@ordi/shared';
 import { env } from '../../env';
 import { logger } from '../../lib/logger';
+import { broadcaster } from '../../core/events';
 import type { Actor } from '../../context';
 import { buildAccessContext } from '../../core/access';
 import { loadRolePermissions } from '../../core/rbac';
@@ -26,9 +27,11 @@ import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
 import { redactPastedSecrets } from './pasted-secrets';
 import {
   cancelRequested, claimRuns, finishRun, loadRun, newestHumanCommentSince, parkRunForQuota, queueRun,
-  recordRunProgress, requeueStaleRuns, startRun, touchRun, type RunRow,
+  recordRunProgress, requeueStaleRuns, RUN_QUEUED_WAKE, startRun, touchRun, unclaimRuns, type RunRow,
 } from './runs';
-import type { ClaimedRun, ParkInput, RunBackend, RunBundle, RunReport, RunStart, StartInput, WorkerInfo } from './run-backend';
+import type {
+  ClaimedRun, ClaimOptions, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo,
+} from './run-backend';
 import * as tasksSvc from '../projects/service';
 
 const { agentProfiles, agentWorkers, users, tasks, projects, taskStatuses, agentConnectors, mcpConnectors, comments } = schema;
@@ -135,27 +138,44 @@ async function agentCommentedSince(taskId: string, agentUserId: string, since: D
 
 export function toClaimedRun(row: RunRow): ClaimedRun {
   return {
-    id: row.id, taskId: row.taskId, projectId: row.projectId, agentUserId: row.agentUserId, trigger: row.trigger,
+    id: row.id, subject: row.subject as RunSubject, taskId: row.taskId, projectId: row.projectId,
+    conversationId: row.conversationId, automationId: row.automationId, agentUserId: row.agentUserId, trigger: row.trigger,
     sessionId: row.sessionId, branch: row.branch, prUrl: row.prUrl, commentId: row.commentId,
   };
 }
 
-interface RunSetup {
+interface AgentSetup {
   run: RunRow;
   profile: typeof agentProfiles.$inferSelect;
   agent: typeof users.$inferSelect;
-  task: typeof tasks.$inferSelect;
-  project: typeof projects.$inferSelect;
   connectors: { id: string; slug: string; secrets: string | null; status: string }[];
 }
 
-async function loadSetup(run: RunRow): Promise<RunSetup> {
+interface RunSetup extends AgentSetup {
+  task: typeof tasks.$inferSelect;
+  project: typeof projects.$inferSelect;
+}
+
+/** What every run starts from, whatever it belongs to: the agent, its profile and its connectors. */
+async function loadAgentSetup(run: RunRow): Promise<AgentSetup | null> {
   const { db } = getDb();
   const [profile] = await db.select().from(agentProfiles).where(eq(agentProfiles.userId, run.agentUserId));
   const [agent] = await db.select().from(users).where(eq(users.id, run.agentUserId));
+  if (!profile || !agent) return null;
+  const grants = await db.select({ id: mcpConnectors.id, slug: mcpConnectors.slug, secrets: mcpConnectors.secrets, status: mcpConnectors.status })
+    .from(agentConnectors).innerJoin(mcpConnectors, eq(mcpConnectors.id, agentConnectors.connectorId))
+    .where(eq(agentConnectors.agentUserId, run.agentUserId));
+  return { run, profile, agent, connectors: grants.filter((g) => g.status === 'active') };
+}
+
+/** A task run's setup: the agent's, and the task and project it works in. */
+async function loadSetup(run: RunRow): Promise<RunSetup> {
+  const { db } = getDb();
+  if (!run.taskId || !run.projectId) throw new Error('Run setup is incomplete (the run belongs to no task)');
+  const base = await loadAgentSetup(run);
   const [task] = await db.select().from(tasks).where(eq(tasks.id, run.taskId));
   const [project] = await db.select().from(projects).where(eq(projects.id, run.projectId));
-  if (!profile || !agent || !task || !project) throw new Error('Run setup is incomplete (agent, task or project missing)');
+  if (!base || !task || !project) throw new Error('Run setup is incomplete (agent, task or project missing)');
   // Deleted after the run was claimed: no credentials or repo token for it.
   if (task.deletedAt || project.deletedAt) throw new Error('Run setup is incomplete (task or project deleted)');
   // Removed from the project after the run was queued (or queued before agents
@@ -163,10 +183,25 @@ async function loadSetup(run: RunRow): Promise<RunSetup> {
   const [member] = await db.select({ userId: schema.projectMembers.userId }).from(schema.projectMembers)
     .where(and(eq(schema.projectMembers.projectId, run.projectId), eq(schema.projectMembers.userId, run.agentUserId)));
   if (!member) throw new Error('The agent is no longer a member of this project – add it back under project members to run it here');
-  const grants = await db.select({ id: mcpConnectors.id, slug: mcpConnectors.slug, secrets: mcpConnectors.secrets, status: mcpConnectors.status })
-    .from(agentConnectors).innerJoin(mcpConnectors, eq(mcpConnectors.id, agentConnectors.connectorId))
-    .where(eq(agentConnectors.agentUserId, run.agentUserId));
-  return { run, profile, agent, task, project, connectors: grants.filter((g) => g.status === 'active') };
+  return { ...base, task, project };
+}
+
+/** The credential chain of a profile, decrypted for one run. */
+async function runCredentials(profile: typeof agentProfiles.$inferSelect): Promise<RunBundle['credentials']> {
+  const credentials: RunBundle['credentials'] = [];
+  for (const id of await resolveCredentialChain(profile)) {
+    const cred = await loadRuntimeCredential(id);
+    if (cred) credentials.push({ id, kind: cred.kind, secret: cred.secret, provider: cred.provider, baseUrl: cred.baseUrl ?? null });
+  }
+  return credentials;
+}
+
+function bundleProfile(profile: typeof agentProfiles.$inferSelect): RunBundle['profile'] {
+  return {
+    model: profile.model, maxTurns: profile.maxTurns, maxRunMinutes: profile.maxRunMinutes,
+    maxBudgetUsd: profile.maxBudgetUsd != null ? Number(profile.maxBudgetUsd) : null,
+    completionCategory: profile.completionCategory, instructions: profile.instructions,
+  };
 }
 
 /**
@@ -176,23 +211,71 @@ async function loadSetup(run: RunRow): Promise<RunSetup> {
  */
 const secretsPending = new Map<string, string[]>();
 
-export async function claim(workerId: string, limit: number): Promise<ClaimedRun[]> {
+/** The longest a claim waits for a run to be queued: below the proxies' and the worker's request timeouts. */
+export const MAX_CLAIM_WAIT_SECONDS = 30;
+/**
+ * While a claim waits, the queue is read again this often: a run queued on
+ * another API replica wakes no one here (the broadcaster is per process), and
+ * a parked run falls due by the clock. Across replicas this is the bound on
+ * how late a queued run is picked up.
+ */
+const CLAIM_RECHECK_MS = 5_000;
+
+/**
+ * Due runs for a worker. With `waitSeconds` and nothing due, the claim waits
+ * for a run to be queued (plan 2026-11-28-001, KTD9): `queueRun` wakes it
+ * through the broadcaster, so a conversation turn starts at once. A caller
+ * that goes away meanwhile (`signal`) claims nothing: what was claimed for it
+ * as it hung up goes back to the queue. `subjects` are what the worker can
+ * run; a worker from before ORD-45 sends none and gets task runs only.
+ */
+export async function claim(workerId: string, limit: number, opts: ClaimOptions = {}): Promise<ClaimedRun[]> {
   await requeueStaleRuns(new Date(Date.now() - STALE_RUN_MS)).catch((e) => logger.warn({ err: e }, 'stale run sweep failed'));
-  const rows = await claimRuns(workerId, limit);
-  return rows.map(toClaimedRun);
+  const deadline = Date.now() + Math.min(Math.max(opts.waitSeconds ?? 0, 0), MAX_CLAIM_WAIT_SECONDS) * 1000;
+  // Listening before the first read: a run queued between that read and the
+  // wait still wakes it.
+  let woken = false;
+  let wake: (() => void) | null = null;
+  const unsubscribe = broadcaster.subscribe((msg) => {
+    if (msg.event !== RUN_QUEUED_WAKE) return;
+    woken = true;
+    wake?.();
+  });
+  const onAbort = () => wake?.();
+  opts.signal?.addEventListener('abort', onAbort);
+  try {
+    for (;;) {
+      if (opts.signal?.aborted) return [];
+      woken = false;
+      const rows = await claimRuns(workerId, limit, opts.subjects ?? ['task']);
+      if (opts.signal?.aborted) {
+        await unclaimRuns(workerId, rows.map((r) => r.id));
+        return [];
+      }
+      const left = deadline - Date.now();
+      if (rows.length || left <= 0) return rows.map(toClaimedRun);
+      if (!woken && !opts.signal?.aborted) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, Math.min(left, CLAIM_RECHECK_MS));
+          wake = () => { clearTimeout(timer); resolve(); };
+        });
+        wake = null;
+      }
+    }
+  } finally {
+    unsubscribe();
+    opts.signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 export async function prepare(runId: string): Promise<RunBundle> {
   const run = await loadRun(runId);
+  if (run.subject !== 'task') return prepareSubjectRun(run);
   const setup = await loadSetup(run);
   const { profile, agent, task, project } = setup;
   registerRunScope(runId, { projectId: project.id, taskId: task.id });
 
-  const credentials: RunBundle['credentials'] = [];
-  for (const id of await resolveCredentialChain(profile)) {
-    const cred = await loadRuntimeCredential(id);
-    if (cred) credentials.push({ id, kind: cred.kind, secret: cred.secret, provider: cred.provider, baseUrl: cred.baseUrl ?? null });
-  }
+  const credentials = await runCredentials(profile);
   const repo = await resolveRepository(project.id);
   const projectSecrets = await resolveRunSecrets(
     { id: run.id, projectId: project.id, agentUserId: run.agentUserId, taskId: task.id, requestedBy: run.requestedBy }, { record: true },
@@ -221,12 +304,9 @@ export async function prepare(runId: string): Promise<RunBundle> {
 
   return {
     run: toClaimedRun(run),
+    subject: 'task',
     runtime: profile.runtime as 'claude_code' | 'codex',
-    profile: {
-      model: profile.model, maxTurns: profile.maxTurns, maxRunMinutes: profile.maxRunMinutes,
-      maxBudgetUsd: profile.maxBudgetUsd != null ? Number(profile.maxBudgetUsd) : null,
-      completionCategory: profile.completionCategory, instructions: profile.instructions,
-    },
+    profile: bundleProfile(profile),
     agent: { id: agent.id, name: agent.name, email: agent.email },
     // The description serves only the branch-name model: it leaves the API
     // without pasted secrets (the worker redacts the title and again the description).
@@ -240,6 +320,34 @@ export async function prepare(runId: string): Promise<RunBundle> {
   };
 }
 
+/**
+ * A conversation's or an automation's run (plan 2026-11-28-001, R12, R13):
+ * the agent's credentials and connectors, and nothing of a project – no
+ * repository, no project secrets, no task.
+ */
+async function prepareSubjectRun(run: RunRow): Promise<RunBundle> {
+  const setup = await loadAgentSetup(run);
+  if (!setup) throw new Error('Run setup is incomplete (agent missing)');
+  const { profile, agent } = setup;
+  registerRunScope(run.id, { projectId: null, taskId: null });
+  const credentials = await runCredentials(profile);
+  secretsPending.set(run.id, [...credentials.map((c) => c.secret), ...setup.connectors.flatMap((c) => secretValues(c))]);
+  return {
+    run: toClaimedRun(run),
+    subject: run.subject as RunSubject,
+    runtime: profile.runtime as 'claude_code' | 'codex',
+    profile: bundleProfile(profile),
+    agent: { id: agent.id, name: agent.name, email: agent.email },
+    task: null,
+    project: null,
+    connectors: setup.connectors.map((c) => c.slug),
+    credentials,
+    secrets: [],
+    repo: null,
+    taskUrl: '',
+  };
+}
+
 export async function start(runId: string, input: StartInput): Promise<RunStart | null> {
   // Written now, not at the end: a worker lost mid-run leaves a row the re-queued run continues from.
   await recordRunProgress(runId, { branch: input.branch });
@@ -247,6 +355,17 @@ export async function start(runId: string, input: StartInput): Promise<RunStart 
   if (!started) {
     secretsPending.delete(runId);
     return null; // cancelled during preparation
+  }
+  if (started.run.subject !== 'task') {
+    // The prompt was written when the run was queued (the person's message,
+    // the automation's instruction); there is no task brief to build.
+    // TODO(U5): build `promptIfSessionLost` from the conversation's stored
+    // messages. The harness home holding the session is local to one worker;
+    // a turn another worker picks up (or one after a rebuilt volume) starts a
+    // fresh session, and with this prompt alone it loses the conversation.
+    registerRunSecrets(runId, [...(secretsPending.get(runId) ?? []), started.token]);
+    secretsPending.delete(runId);
+    return { token: started.token, prompt: started.run.prompt, promptIfSessionLost: started.run.prompt, systemAppend: '', blockIds: [] };
   }
   const { profile, agent, task, project, connectors } = await loadSetup(started.run);
   const status = await completionStatus(project.id, profile.completionCategory);
@@ -294,7 +413,7 @@ export async function start(runId: string, input: StartInput): Promise<RunStart 
 
 export async function repository(runId: string) {
   const run = await loadRun(runId);
-  return resolveRepository(run.projectId);
+  return run.projectId && run.subject === 'task' ? resolveRepository(run.projectId) : null;
 }
 
 /** Whatever the run held in this process goes when it ends, however it ends. */
@@ -342,6 +461,10 @@ async function finalize(runId: string, report: RunReport): Promise<void> {
   // values and its brief's block id, as the agent's own writes are.
   const outcome = scrub(report.outcome, [...registeredRunSecrets(runId), ...(await sessionBriefNonces(runId))]) as RunReport['outcome'];
   const run = await loadRun(runId);
+  if (run.subject !== 'task') {
+    await finalizeSubjectRun(run, { ...report, outcome });
+    return;
+  }
   const { profile, agent, task, project } = await loadSetup(run);
   await recordRunEvent(runId, 'result', {
     status: outcome.status, report: outcome.report, message: outcome.message?.slice(0, 4000), error: outcome.error, usage: outcome.usage,
@@ -425,6 +548,37 @@ async function finalize(runId: string, report: RunReport): Promise<void> {
   await finishRun(runId, { status: 'succeeded', summary, sessionId: outcome.sessionId, branch: report.branch, prUrl, usage });
   // R13/R30: a human wrote while we worked (queued or running) – continue in a follow-up.
   await queueFollowUp(agent.id, task.id, project.id, runId, run.createdAt, outcome.sessionId, report.branch);
+}
+
+/**
+ * The end of a conversation's or an automation's run: the result in the log
+ * and the run's status. No comment, no status move, no follow-up – those are
+ * a task's; the assistant and automations read the outcome from the run.
+ */
+async function finalizeSubjectRun(run: RunRow, report: RunReport): Promise<void> {
+  const { outcome, usedCredentialId, aborted } = report;
+  await recordRunEvent(run.id, 'result', {
+    status: outcome.status, report: outcome.report, message: outcome.message?.slice(0, 4000), error: outcome.error, usage: outcome.usage,
+  });
+  const usage = { ...outcome.usage, credentialId: usedCredentialId };
+  if (aborted) {
+    const [profile] = await getDb().db.select({ maxRunMinutes: agentProfiles.maxRunMinutes }).from(agentProfiles).where(eq(agentProfiles.userId, run.agentUserId));
+    const timedOut = aborted === 'timeout';
+    const reason = timedOut ? `Stopped after ${profile?.maxRunMinutes ?? '?'} minutes` : 'Cancelled';
+    await finishRun(run.id, { status: timedOut ? 'failed' : 'cancelled', error: reason, sessionId: outcome.sessionId, usage });
+    return;
+  }
+  if (outcome.status === 'rate_limited') {
+    const retryAt = new Date(outcome.retryAt ?? Date.now() + QUOTA_RETRY_DEFAULT_MS);
+    await parkRunForQuota(run.id, retryAt, outcome.error ?? 'Provider rate limit', { sessionId: outcome.sessionId });
+    return;
+  }
+  if (outcome.status === 'failed') {
+    await finishRun(run.id, { status: 'failed', error: outcome.error ?? 'unknown error', sessionId: outcome.sessionId, usage });
+    return;
+  }
+  const summary = outcome.report?.summary?.trim() || outcome.message?.trim() || null;
+  await finishRun(run.id, { status: outcome.status === 'needs_input' ? 'needs_input' : 'succeeded', summary, sessionId: outcome.sessionId, usage });
 }
 
 /** R13/R30: a human comment written during the run becomes the next run's prompt. */

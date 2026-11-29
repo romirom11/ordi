@@ -53,6 +53,17 @@ export interface RuntimeRunInput {
   resume?: string | null;
   allowedTools: string[];
   disallowedTools: string[];
+  /**
+   * False: the harness offers none of its own tools (files, shell, web),
+   * only the MCP servers – conversation and automation runs (plan
+   * 2026-11-28-001, R13). Absent means the harness's usual set.
+   */
+  builtInTools?: boolean;
+  /**
+   * False: the run ends with free text instead of the structured task
+   * report. Absent means the report (task runs).
+   */
+  structuredReport?: boolean;
   signal: AbortSignal;
   onEvent: (event: RuntimeEvent) => void | Promise<void>;
 }

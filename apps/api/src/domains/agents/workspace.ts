@@ -5,10 +5,13 @@
  * token. The token never lands in .git/config: every git call that needs it
  * passes it as a one-off extra header.
  *
- * Layout under AGENT_WORK_DIR, keyed by task so a follow-up or a retry finds
- * the previous run's session: `tasks/<taskId>/checkout` is the clone (deleted
- * when the run ends) and `tasks/<taskId>/harness` the runtime's own home with
- * the session transcripts (kept, pruned after SESSION_RETENTION_DAYS).
+ * Layout under AGENT_WORK_DIR, keyed by the run's subject so a follow-up or a
+ * retry finds the previous run's session: `tasks/<taskId>/checkout` is the
+ * clone (deleted when the run ends) and `tasks/<taskId>/harness` the runtime's
+ * own home with the session transcripts (kept, pruned after
+ * SESSION_RETENTION_DAYS). A conversation or an automation has no repository:
+ * `conversations/<id>/` and `automations/<id>/` hold a `scratch` directory to
+ * start the runtime in and the same `harness` home.
  *
  * Git and the filesystem only. The repository binding - which repository,
  * with what token - arrives from the run backend (`repository.ts` resolves it
@@ -23,7 +26,7 @@ import { env } from '../../env';
 import { logger } from '../../lib/logger';
 import { githubApiBase } from '../../lib/github-api';
 import { openBitbucketPullRequest } from '../integrations/bitbucket';
-import { redactPastedSecrets, PASTED_SECRET_MARKER } from './pasted-secrets';
+import { isUlid, redactPastedSecrets, PASTED_SECRET_MARKER } from './pasted-secrets';
 
 const execFileAsync = promisify(execFile);
 
@@ -130,8 +133,48 @@ export function setGitRunner(next: GitRunner | null): void {
 /** Sessions of a task nobody touched for this long are deleted. */
 export const SESSION_RETENTION_DAYS = 30;
 
+/** What a run belongs to, as far as the worker's directories go. */
+export type RunSubjectKind = 'task' | 'conversation' | 'automation';
+export interface RunSubjectRef { kind: RunSubjectKind; id: string }
+
+const SUBJECT_ROOTS: Record<RunSubjectKind, string> = { task: 'tasks', conversation: 'conversations', automation: 'automations' };
+
+/**
+ * The directory of one subject: its checkout or scratch directory and its
+ * harness home. A conversation's or an automation's id is checked to be a
+ * ULID, so an id like `../tasks/x` can never name a path outside its root.
+ */
+export function subjectDir(subject: RunSubjectRef): string {
+  if (subject.kind !== 'task' && !isUlid(subject.id)) throw new Error(`Not a ${subject.kind} id: ${JSON.stringify(subject.id.slice(0, 40))}`);
+  return join(env.agentWorkDir, SUBJECT_ROOTS[subject.kind], subject.id);
+}
+
+/** HOME / CLAUDE_CONFIG_DIR for the runtime, per subject: a conversation's next turn resumes its session here. */
+export function subjectHarnessDir(subject: RunSubjectRef): string {
+  return join(subjectDir(subject), 'harness');
+}
+
+/** Where a run without a repository starts the runtime. The same path every turn: Claude Code files sessions by it. */
+export function scratchDir(subject: RunSubjectRef): string {
+  return join(subjectDir(subject), 'scratch');
+}
+
+/** The working directory of a conversation or automation run: no repository, no checkout. */
+export async function prepareScratch(subject: RunSubjectRef): Promise<string> {
+  await mkdir(subjectHarnessDir(subject), { recursive: true });
+  const dir = scratchDir(subject);
+  await mkdir(dir, { recursive: true });
+  return dir;
+}
+
+/** Retention counts from the last run of the subject, not from the first transcript write. */
+export async function touchSubjectDir(subject: RunSubjectRef): Promise<void> {
+  const now = new Date();
+  await utimes(subjectDir(subject), now, now).catch(() => {});
+}
+
 export function taskDir(taskId: string): string {
-  return join(env.agentWorkDir, 'tasks', taskId);
+  return subjectDir({ kind: 'task', id: taskId });
 }
 
 export function checkoutDir(taskId: string): string {
@@ -140,7 +183,7 @@ export function checkoutDir(taskId: string): string {
 
 /** HOME / CLAUDE_CONFIG_DIR for the runtime: session transcripts live here. */
 export function harnessDir(taskId: string): string {
-  return join(taskDir(taskId), 'harness');
+  return subjectHarnessDir({ kind: 'task', id: taskId });
 }
 
 export interface PrepareInput {
@@ -472,26 +515,29 @@ export async function cleanupWorkspace(taskId: string, opts: { keepCheckout?: bo
     try { await stat(dir); } catch { return; }
     await rm(dir, { recursive: true, force: true }).catch((e) => logger.warn({ err: e, dir }, 'workspace cleanup failed'));
   }
-  // Retention counts from the last run, not from the first transcript write.
-  const now = new Date();
-  await utimes(taskDir(taskId), now, now).catch(() => {});
+  await touchSubjectDir({ kind: 'task', id: taskId });
 }
 
-/** Delete task directories (sessions included) whose last run is older than the cutoff. Returns how many went. */
+/**
+ * Delete subject directories (task, conversation and automation sessions
+ * included) whose last run is older than the cutoff. Returns how many went.
+ */
 export async function pruneTaskDirs(olderThan: Date): Promise<number> {
-  const root = join(env.agentWorkDir, 'tasks');
-  let entries: string[];
-  try { entries = await readdir(root); } catch { return 0; }
   let removed = 0;
-  for (const name of entries) {
-    const dir = join(root, name);
-    try {
-      const info = await stat(dir);
-      if (!info.isDirectory() || info.mtime >= olderThan) continue;
-      await rm(dir, { recursive: true, force: true });
-      removed += 1;
-    } catch (e) {
-      logger.warn({ err: e, dir }, 'agent task dir prune failed');
+  for (const kind of Object.values(SUBJECT_ROOTS)) {
+    const root = join(env.agentWorkDir, kind);
+    let entries: string[];
+    try { entries = await readdir(root); } catch { continue; }
+    for (const name of entries) {
+      const dir = join(root, name);
+      try {
+        const info = await stat(dir);
+        if (!info.isDirectory() || info.mtime >= olderThan) continue;
+        await rm(dir, { recursive: true, force: true });
+        removed += 1;
+      } catch (e) {
+        logger.warn({ err: e, dir }, 'agent subject dir prune failed');
+      }
     }
   }
   return removed;

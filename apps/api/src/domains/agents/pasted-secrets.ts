@@ -214,7 +214,7 @@ function isIdentifier(value: string): boolean {
     || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
     || isUlid(value);
 }
-const isUlid = (value: string): boolean => /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value);
+export const isUlid = (value: string): boolean => /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value);
 
 /** A value with the shape of a generated key or token, identifiers included. */
 const hasTokenShape = (value: string): boolean =>
