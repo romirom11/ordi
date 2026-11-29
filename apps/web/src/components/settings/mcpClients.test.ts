@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { MCP_CLIENTS, signInSetup, tokenSetup } from './mcpClients';
+import { MCP_CLIENTS, mcpUrlFor, signInSetup, tokenSetup } from './mcpClients';
 
 const URL = 'https://ordi.example.com/api/v1/mcp';
 const ORIGIN = 'https://ordi.example.com';
@@ -36,6 +36,33 @@ describe('tokenSetup', () => {
   it('offers stdio as the fallback for every other client', () => {
     for (const client of MCP_CLIENTS.filter((c) => c !== 'claude-desktop')) {
       expect(tokenSetup(client, URL, ORIGIN, 'ordi_x').stdio?.snippet).toContain('ORDI_API_TOKEN');
+    }
+  });
+});
+
+describe('tools on demand', () => {
+  it('puts the option on the address only when asked', () => {
+    expect(mcpUrlFor(ORIGIN, false)).toBe(URL);
+    expect(mcpUrlFor(ORIGIN, true)).toBe(`${URL}?tools=on-demand`);
+  });
+
+  it('carries it into every snippet: the address for HTTP, the environment for stdio', () => {
+    const onDemandUrl = mcpUrlFor(ORIGIN, true);
+    for (const client of MCP_CLIENTS) {
+      expect(signInSetup(client, onDemandUrl).snippet).toContain(onDemandUrl);
+      const { main, stdio } = tokenSetup(client, onDemandUrl, ORIGIN, 'ordi_x', true);
+      for (const snippet of [main.snippet, stdio?.snippet ?? '']) {
+        if (snippet.includes('ORDI_API_TOKEN')) expect(snippet, client).toMatch(/ORDI_MCP_TOOLS"?\s*[=:]\s*"?on-demand/);
+        else if (snippet) expect(snippet, client).toContain(onDemandUrl);
+      }
+    }
+    expect(JSON.parse(tokenSetup('claude-desktop', onDemandUrl, ORIGIN, 'ordi_x', true).main.snippet).mcpServers.ordi.env.ORDI_MCP_TOOLS).toBe('on-demand');
+  });
+
+  it('leaves the stdio environment alone without it', () => {
+    for (const client of MCP_CLIENTS) {
+      const { main, stdio } = tokenSetup(client, URL, ORIGIN, 'ordi_x');
+      expect(`${main.snippet}${stdio?.snippet ?? ''}`, client).not.toContain('ORDI_MCP_TOOLS');
     }
   });
 });

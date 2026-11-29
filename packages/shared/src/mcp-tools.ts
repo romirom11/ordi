@@ -16,6 +16,13 @@
  * idempotent: calling it twice with the same arguments leaves the same state
  * as calling it once. openWorld: it reaches past this ordi workspace (sends
  * email, fetches a url).
+ *
+ * core: listed even on a connection that loads tools on demand
+ * (`?tools=on-demand`, see packages/mcp/src/on-demand.ts) – the tools an agent
+ * needs on almost every task, so it reaches the rest through tool_search and
+ * tool_call only when a task asks for them. The set here is provisional: the
+ * final list is decided by the eval comparison of both modes (R55 in the AI
+ * assistant plan), not here.
  */
 export type McpToolKind = 'read' | 'write' | 'destructive';
 
@@ -24,18 +31,26 @@ export interface McpToolMeta {
   kind: McpToolKind;
   idempotent?: true;
   openWorld?: true;
+  core?: true;
 }
+
+/**
+ * The connection option for tools on demand: the query parameter on the MCP
+ * URL and its one value. Without it a connection lists every tool.
+ */
+export const MCP_TOOLS_PARAM = 'tools';
+export const MCP_TOOLS_ON_DEMAND = 'on-demand';
 
 export const MCP_TOOLS = {
   // ── Search and workspace ──
-  search: { title: 'Search the workspace', kind: 'read' },
+  search: { title: 'Search the workspace', kind: 'read', core: true },
   list_users: { title: 'List workspace users', kind: 'read' },
   list_custom_fields: { title: 'List custom fields', kind: 'read' },
   create_custom_field: { title: 'Create a custom field', kind: 'write' },
   update_custom_field: { title: 'Edit a custom field', kind: 'write', idempotent: true },
 
   // ── Projects ──
-  list_projects: { title: 'List projects', kind: 'read' },
+  list_projects: { title: 'List projects', kind: 'read', core: true },
   get_project_schema: { title: 'Get a project\'s statuses, types and fields', kind: 'read' },
   get_project_status: { title: 'Get a project\'s status', kind: 'read' },
   create_project: { title: 'Create a project', kind: 'write' },
@@ -53,23 +68,23 @@ export const MCP_TOOLS = {
   update_project_link: { title: 'Edit a project link', kind: 'write', idempotent: true },
   remove_project_resource: { title: 'Remove a project resource', kind: 'destructive' },
   list_project_secrets: { title: 'List project secrets', kind: 'read' },
-  check_project_secret: { title: 'Check a project secret', kind: 'read' },
+  check_project_secret: { title: 'Check a project secret', kind: 'read', core: true },
 
   // ── Tasks ──
-  list_tasks: { title: 'List tasks', kind: 'read' },
-  list_my_tasks: { title: 'List my tasks', kind: 'read' },
-  get_task: { title: 'Get a task', kind: 'read' },
+  list_tasks: { title: 'List tasks', kind: 'read', core: true },
+  list_my_tasks: { title: 'List my tasks', kind: 'read', core: true },
+  get_task: { title: 'Get a task', kind: 'read', core: true },
   create_task: { title: 'Create a task', kind: 'write' },
   update_task: { title: 'Rewrite a task', kind: 'destructive', idempotent: true },
   upsert_task: { title: 'Create or update a task by key', kind: 'write', idempotent: true },
-  update_task_status: { title: 'Change a task\'s status', kind: 'write', idempotent: true },
+  update_task_status: { title: 'Change a task\'s status', kind: 'write', idempotent: true, core: true },
   assign_task: { title: 'Set a task\'s assignees', kind: 'write', idempotent: true },
-  add_task_link: { title: 'Add a link to a task', kind: 'write', idempotent: true },
-  comment_on_task: { title: 'Comment on a task', kind: 'write' },
-  ask_for_input: { title: 'Ask a person for input on a task', kind: 'write' },
+  add_task_link: { title: 'Add a link to a task', kind: 'write', idempotent: true, core: true },
+  comment_on_task: { title: 'Comment on a task', kind: 'write', core: true },
+  ask_for_input: { title: 'Ask a person for input on a task', kind: 'write', core: true },
   list_answered: { title: 'List answers to my questions', kind: 'read' },
   log_time: { title: 'Log time', kind: 'write' },
-  upload_attachment: { title: 'Upload a file', kind: 'write', openWorld: true },
+  upload_attachment: { title: 'Upload a file', kind: 'write', openWorld: true, core: true },
   rename_attachment: { title: 'Rename a file', kind: 'write', idempotent: true },
 
   // ── CRM ──
@@ -138,6 +153,11 @@ export const MCP_TOOLS = {
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
+
+/** The tools a connection with tools on demand lists, in catalog order. */
+export function mcpCoreTools(): McpToolName[] {
+  return (Object.keys(MCP_TOOLS) as McpToolName[]).filter((name) => (MCP_TOOLS[name] as McpToolMeta).core === true);
+}
 
 /** Tool names of one kind, in catalog order – what Settings → MCP lists. */
 export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {

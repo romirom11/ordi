@@ -8,12 +8,20 @@
  * Stateless mode: a fresh server+transport pair per request, no session ids.
  * The tools call the REST API back over localhost with the caller's own
  * token, so permissions resolve exactly like any other API request.
+ *
+ * `?tools=on-demand` on the URL lists only the core tools plus tool_search
+ * and tool_call (packages/mcp/src/on-demand.ts). The option lives in the URL
+ * the client was given, so every request carries it, before sign-in and
+ * after: the OAuth flow never rewrites that URL, and the 401 and the resource
+ * metadata repeat the option back, so a client that compares its URL with the
+ * advertised resource finds the two the same.
  */
 import { Hono, type Context } from 'hono';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { buildServer } from '@ordi/mcp/server';
+import { buildServer, toolsMode } from '@ordi/mcp/server';
+import { MCP_TOOLS_ON_DEMAND, MCP_TOOLS_PARAM } from '@ordi/shared';
 import { OrdiClient } from '@ordi/mcp/client';
 import { getDb, schema, eq, and, isNull } from '@ordi/db';
 import { sha256 } from '../../lib/crypto';
@@ -71,8 +79,13 @@ function publicProto(c: Context, host: string): string {
   try { return new URL(c.req.url).protocol.replace(':', ''); } catch { return 'http'; }
 }
 
+/** `?tools=on-demand` when this request asked for tools on demand, else nothing: what the MCP URL and its metadata carry along. */
+export function toolsModeQuery(c: Context): string {
+  return toolsMode(c.req.query(MCP_TOOLS_PARAM)) === 'on-demand' ? `?${MCP_TOOLS_PARAM}=${MCP_TOOLS_ON_DEMAND}` : '';
+}
+
 function resourceMetadataUrl(c: Context): string {
-  return `${publicOrigin(c)}/api/v1/.well-known/oauth-protected-resource`;
+  return `${publicOrigin(c)}/api/v1/.well-known/oauth-protected-resource${toolsModeQuery(c)}`;
 }
 
 function unauthorized(c: Context) {
@@ -125,7 +138,7 @@ export function mcpRoutes() {
     // publicUrl: image links handed to the agent must resolve on the app
     // origin – the localhost baseUrl only exists inside this process.
     const client = new OrdiClient({ baseUrl: `http://localhost:${env.port}`, token: raw, publicUrl: env.appUrl });
-    const server = buildServer(client);
+    const server = buildServer(client, { tools: toolsMode(c.req.query(MCP_TOOLS_PARAM)) });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true,
@@ -149,11 +162,15 @@ export function mcpRoutes() {
 
 /* ─────────────────────────── OAuth discovery ─────────────────────────── */
 
-/** RFC 9728 – who protects /mcp and where its authorization server lives. */
+/**
+ * RFC 9728 – who protects /mcp and where its authorization server lives. The
+ * resource keeps the tools option of the URL the metadata was asked for (the
+ * 401 names it, and path-aware discovery copies the MCP URL's query).
+ */
 export function protectedResourceMetadata(c: Context) {
   const origin = publicOrigin(c);
   return {
-    resource: `${origin}/api/v1/mcp`,
+    resource: `${origin}/api/v1/mcp${toolsModeQuery(c)}`,
     authorization_servers: [origin],
     bearer_methods_supported: ['header'],
   };

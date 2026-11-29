@@ -499,6 +499,13 @@ and do the same.
     work – the token remains the option there.
   - `APP_URL` is now only needed as a fallback (and for email links), but
     keep it up to date.
+  - **Tools on demand.** For a client that lists every tool up front (Codex,
+    Cursor), add `?tools=on-demand` to the URL:
+    `https://ordi.example.com/api/v1/mcp?tools=on-demand`. The client then
+    gets the most used tools plus `tool_search` and `tool_call`, which reach
+    the rest, instead of every schema on every turn. Claude Code and claude.ai
+    already load tools on demand: connect them without it. The stdio server
+    takes `ORDI_MCP_TOOLS=on-demand`.
 
   **Connections.** Each sign-in is a connection of its own: someone running
   Claude Code on a laptop and on a server keeps both, and signing in again
