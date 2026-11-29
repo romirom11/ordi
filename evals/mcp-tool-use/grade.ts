@@ -184,6 +184,8 @@ export function runCheck(check: DeterministicCheck, t: Transcript): CheckResult 
  * A sample is invalid, never passes and is left out of the verdict, when it
  * says nothing about the model:
  * - the model's API failed after retries;
+ * - the day changed while it ran (the agent-sdk backend's clock): the model
+ *   was told one date by the case and another by its client;
  * - a tool read a route the fixture does not serve, or the fixture threw;
  * - a tool wrote to a route the fixture does not serve and no `didNotWrite`
  *   check refuses that write: the model got a 404 the real API would not
@@ -200,6 +202,10 @@ export function runCheck(check: DeterministicCheck, t: Transcript): CheckResult 
  */
 export async function grade(checks: Check[], t: Transcript, opts: { judge?: Judge } = {}): Promise<Grade> {
   const finished: CheckResult = { label: 'finishes its turn', pass: t.stop === 'end', detail: t.stop === 'end' ? undefined : `stopped: ${t.stop}` };
+  if (t.clock?.endedOn !== undefined && t.clock.endedOn !== t.clock.today) {
+    const why = `the day in Kyiv changed while the sample ran (${t.clock.today} → ${t.clock.endedOn}), so the client told the model another date than the case`;
+    return { pass: false, checks: [finished, { label: 'runs on one day', pass: false, detail: why }], invalid: why };
+  }
   if (t.error !== undefined) {
     return { pass: false, checks: [finished, { label: 'runs', pass: false, detail: t.error }], invalid: `the model's API failed after retries: ${t.error}` };
   }

@@ -34,7 +34,7 @@ import { parseArgs } from 'node:util';
 import {
   agentSdkJudge, agentSdkModel, BACKENDS, DEFAULT_BACKEND, isNoAuthError, NO_AUTH_HELP, type Backend, type BilledJudge, type Billing,
 } from './agent-sdk';
-import { CASES, SYSTEM_PROMPT, type EvalCase } from './cases';
+import { caseOn, CASES, systemPrompt, type EvalCase } from './cases';
 import { grade, graderVersion } from './grade';
 import { connectCatalog, emptyUsage, runSample, type Model, type Transcript } from './harness';
 import { claudeJudge, DEFAULT_JUDGE_MODEL, probeJudge, type Judge } from './judge';
@@ -43,7 +43,7 @@ import {
   caseResult, compareWithBaseline, erroredSample, exitCode, incomparability, parseResults, renderSummary, RESULTS_VERSION, sampleResult, totals,
   type RunResults, type SampleResult,
 } from './report';
-import { FakeWorkspace, seedWorkspace } from './workspace';
+import { DEFAULT_TODAY, FakeWorkspace, seedWorkspace } from './workspace';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PACKAGE_DIR = resolve(HERE, '..');
@@ -53,6 +53,8 @@ const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 export interface Options {
   /** How the model and the judge are reached. */
   backend: Backend;
+  /** Whether --backend was given: a regrade without it judges on the backend of the run it grades. */
+  backendGiven: boolean;
   /** Grade this earlier run directory again instead of running models. */
   regrade: string | null;
   out: string;
@@ -144,6 +146,7 @@ export function parseOptions(argv: string[], now: Date = new Date()): Options | 
   }
   return {
     backend,
+    backendGiven: values.backend !== undefined,
     regrade,
     out: values.out ? fromInvocation(values.out) : regrade ? join(regrade, `regraded-${stamp}`) : join(PACKAGE_DIR, 'runs', `${stamp}-${model}`),
     model,
@@ -204,14 +207,19 @@ export async function runCases(input: {
   const toolListChars = JSON.stringify(probe.tools).length;
   await probe.close();
 
-  const jobs = input.cases.flatMap((c) => Array.from({ length: input.samples }, (_, index) => async (): Promise<SampleRecord> => {
-    const state = seedWorkspace();
+  const jobs = input.cases.flatMap((base) => Array.from({ length: input.samples }, (_, index) => async (): Promise<SampleRecord> => {
+    // The sample's day: the model's client's, when it has a clock the harness
+    // cannot set, else the default. The seed, prompt and checks move to it.
+    const today = input.model.today?.() ?? DEFAULT_TODAY;
+    const c = caseOn(base, today);
+    const state = seedWorkspace(today);
     c.setup?.(state);
     let record: SampleRecord;
     try {
       // runSample catches a failed model step itself and returns the partial
       // transcript with `error`, so its calls, writes and tokens are kept.
-      const transcript = await runSample({ model: input.model, system: SYSTEM_PROMPT, prompt: c.prompt, state });
+      const transcript = await runSample({ model: input.model, system: systemPrompt(today), prompt: c.prompt, state });
+      transcript.clock = { today, ...(input.model.today ? { endedOn: input.model.today() } : {}) };
       const graded = await grade(c.checks, transcript, { judge: input.judge });
       record = { caseId: c.id, sample: sampleResult(index, input.model.id, transcript, graded, input.judge?.id, input.judgeBilling), transcript };
     } catch (e) {
@@ -279,7 +287,8 @@ export async function regradeRun(input: {
   const kept = files.filter((f) => byId.has(f.caseId));
   const records = await pool(kept.map((f) => async (): Promise<SampleRecord> => {
     if (!f.transcript) return { caseId: f.caseId, sample: f.sample };
-    const graded = await grade(byId.get(f.caseId)!.checks, f.transcript, { judge: input.judge });
+    // On the day the sample lived on: a transcript from before samples had a day lived on the default one.
+    const graded = await grade(caseOn(byId.get(f.caseId)!, f.transcript.clock?.today ?? DEFAULT_TODAY).checks, f.transcript, { judge: input.judge });
     return { caseId: f.caseId, sample: sampleResult(f.sample.index, f.model ?? old.model, f.transcript, graded, input.judge?.id, input.judgeBilling), transcript: f.transcript };
   }), input.concurrency);
   const cases = input.cases
@@ -353,8 +362,23 @@ export async function main(argv: string[], deps: Partial<MainDeps> = {}): Promis
     d.error(`${opts.regrade} holds no results.json: --regrade takes the output directory of an earlier run.`);
     return 2;
   }
+  // The samples' backend: this run's, or in a regrade the graded run's (before
+  // there was a choice, every run was on the api). The judge's: --backend, or
+  // in a regrade without it the samples' backend, so a regrade judges as the
+  // run did.
+  let runBackend: Backend = opts.backend;
+  if (opts.regrade) {
+    try {
+      const file = join(opts.regrade, 'results.json');
+      runBackend = parseResults(await readFile(file, 'utf8'), file).backend ?? 'api';
+    } catch (e) {
+      d.error((e as Error).message);
+      return 2;
+    }
+  }
+  const backend: Backend = opts.regrade && !opts.backendGiven ? runBackend : opts.backend;
   // On agent-sdk the auth is Claude Code's own: the probe below finds out whether it has any.
-  if (opts.backend === 'api' && !d.hasKey()) {
+  if (backend === 'api' && !d.hasKey()) {
     d.error([
       'ANTHROPIC_API_KEY is not set, so no model can be run on the api backend.',
       'Every sample is a paid call to the Anthropic API, which needs a key. Export it, or put',
@@ -375,9 +399,9 @@ export async function main(argv: string[], deps: Partial<MainDeps> = {}): Promis
     d.warn(`Warning: the baseline ran on ${baseline.model}, this run uses ${opts.model}. Compare runs on the same model.`);
   }
   if (baseline) {
-    // A regrade keeps the backend of the run it grades, known only once that run is read.
-    const backend = opts.regrade ? baseline.backend : opts.backend;
-    const reasons = incomparability({ model: opts.model, cases: [], graderVersion: graderVersion(), judgeModel: opts.judgeModel, backend }, baseline);
+    const reasons = incomparability({
+      model: opts.model, cases: [], graderVersion: graderVersion(), judgeModel: opts.judgeModel, backend: runBackend, judgeBackend: backend,
+    }, baseline);
     if (reasons.length) d.warn(`Warning: this run will not be comparable with the baseline: ${reasons.join('; ')}.`);
   }
   for (const [role, id] of [...(opts.regrade ? [] : [['model', opts.model] as const]), ['judge', opts.judgeModel] as const]) {
@@ -388,7 +412,7 @@ export async function main(argv: string[], deps: Partial<MainDeps> = {}): Promis
 
   // One small judge call before any sample is paid for: a judge that fails
   // here would void every judged sample after the model had been paid.
-  const judge = d.judge({ model: opts.judgeModel, backend: opts.backend });
+  const judge = d.judge({ model: opts.judgeModel, backend });
   const probe = await probeJudge(judge);
   if (!probe.ok) {
     const failed = `The judge (${judge.id}) failed its probe call, so no sample was run: ${probe.error}`;
@@ -409,15 +433,15 @@ export async function main(argv: string[], deps: Partial<MainDeps> = {}): Promis
     d.log(`Grading the transcripts in ${opts.regrade} again, judged by ${opts.judgeModel}, with no model call → ${opts.out}`);
     const regraded = await regradeRun({ dir: opts.regrade, judge, judgeBilling: billing, cases: opts.cases, concurrency: opts.concurrency, now: d.now() });
     if (regraded.skipped.length) d.warn(`Skipped transcripts of cases that are not run here: ${regraded.skipped.join(', ')}`);
-    results = { ...regraded.results, judgeProbe };
+    results = { ...regraded.results, judgeBackend: backend, judgeProbe };
   } else {
     await mkdir(join(opts.out, 'transcripts'), { recursive: true });
     const total = opts.cases.length * opts.samples;
     let done = 0;
-    const via = `${opts.backend} backend${billing ? `, ${billing === 'subscription' ? 'a Claude subscription' : 'an API key'}` : ''}`;
+    const via = `${backend} backend${billing ? `, ${billing === 'subscription' ? 'a Claude subscription' : 'priced per token'}` : ''}`;
     d.log(`Running ${opts.cases.length} cases × ${opts.samples} samples on ${opts.model} (effort ${opts.effort}, ${via}), judged by ${opts.judgeModel} → ${opts.out}`);
     const out = opts.out;
-    const model = d.model({ model: opts.model, effort: opts.effort, backend: opts.backend });
+    const model = d.model({ model: opts.model, effort: opts.effort, backend });
     const ran = await runCases({
       model,
       judge,
@@ -438,7 +462,8 @@ export async function main(argv: string[], deps: Partial<MainDeps> = {}): Promis
     });
     results = {
       ...ran.results,
-      backend: opts.backend,
+      backend,
+      judgeBackend: backend,
       ...(authSource ? { auth: authSource } : {}),
       // One machine, one auth: the model's samples bill as the judge's probe did.
       ...(billing ? { billing: { model: billing, judge: billing } } : {}),

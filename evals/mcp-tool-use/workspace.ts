@@ -34,9 +34,21 @@ export function fid(n: number): string {
   return `01JD8Q${String(n).padStart(20, '0')}`;
 }
 
-/** The day the fixture lives on; the API reads it off the clock (UTC). */
-export const TODAY = '2026-11-28';
-const NOW = `${TODAY}T10:00:00.000Z`;
+/**
+ * The day the fixture lives on unless a sample says otherwise: every sample on
+ * the api backend, and the tests. On the agent-sdk backend a sample lives on
+ * the day Claude Code tells the model it is (see `kyivToday` in agent-sdk.ts),
+ * so every date of the seed is an offset from the sample's day. The API reads
+ * the day off the clock (UTC); here it is the workspace's `today`.
+ */
+export const DEFAULT_TODAY = '2026-11-28';
+/** The default day, under its old name. */
+export const TODAY = DEFAULT_TODAY;
+
+/** `day` (YYYY-MM-DD) moved by `n` calendar days. */
+export function addDays(day: string, n: number): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+}
 
 export interface ApiCall {
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -59,6 +71,8 @@ export interface ApiCall {
  * API puts them.
  */
 export interface WorkspaceState {
+  /** The day the workspace lives on (YYYY-MM-DD): what the API's clock would say. */
+  today: string;
   me: string;
   users: Row[];
   projects: Row[];
@@ -90,11 +104,25 @@ export const USERS = {
 
 export const PROJECTS = { content: fid(100), web: fid(101), hidden: fid(102) };
 
-const CREATED = '2026-11-01T09:00:00.000Z';
-const UPDATED = '2026-11-20T09:00:00.000Z';
-
-/** The default workspace every case starts from; a case may adjust a copy. */
-export function seedWorkspace(): WorkspaceState {
+/**
+ * The default workspace every case starts from; a case may adjust a copy.
+ * Every date is an offset from `today` (on the default day: created
+ * 2026-11-01, updated 2026-11-20, and so on), so a sample on another day sees
+ * the same workspace, moved.
+ */
+export function seedWorkspace(today: string = DEFAULT_TODAY): WorkspaceState {
+  const day = (n: number): string => addDays(today, n);
+  const CREATED = `${day(-27)}T09:00:00.000Z`;
+  const UPDATED = `${day(-8)}T09:00:00.000Z`;
+  const task = (n: number, projectId: string, number: number, title: string, statusId: string, assigneeIds: string[], dueDate: string | null, reporterId: string = USERS.olena): Row =>
+    ({ ...newTask(n, projectId, number, title, statusId, assigneeIds, dueDate, reporterId), createdAt: CREATED, updatedAt: UPDATED });
+  const invoice = (n: number, number: string, companyId: string, status: string, total: string, amountPaid: string, issueDate: string, dueDate: string): Row => ({
+    id: fid(n), companyId, projectId: null, quoteId: null, number, status, currency: 'EUR', issueDate, dueDate, language: 'en',
+    discountType: null, discountValue: '0', discountBeforeTax: true, subtotal: total, taxTotal: '0.00', total, amountPaid,
+    notes: null, terms: null, paymentAccountId: null, paymentDetails: null, paymentCurrency: null, exchangeRate: null,
+    publicToken: `public-${n}`, sentAt: status === 'draft' ? null : `${issueDate}T09:00:00.000Z`, viewedAt: null, remindersPaused: false,
+    source: 'manual', customFields: {}, createdBy: USERS.olena, createdAt: `${issueDate}T09:00:00.000Z`, updatedAt: UPDATED, version: 1, deletedAt: null,
+  });
   const user = (id: string, name: string, email: string): Row => ({ id, name, email, avatar: null, isActive: true, actorType: 'user' });
   const users = [
     user(USERS.olena, 'Olena Hrytsenko', 'olena@example.test'),
@@ -104,15 +132,15 @@ export function seedWorkspace(): WorkspaceState {
   ];
   const project = (id: string, key: string, name: string, companyId: string | null, priority: string, visibility: 'workspace' | 'private', memberIds: string[], createdAt: string): Row => ({
     id, companyId, name, key, projectTypeId: fid(150), templateSourceId: null, status: 'active', visibility, leadId: USERS.olena,
-    startDate: '2026-11-01', targetDate: null, description: textToDoc(''), summary: null, priority,
+    startDate: day(-27), targetDate: null, description: textToDoc(''), summary: null, priority,
     settings: { estimateUnit: 'hours' }, customFields: {}, createdBy: USERS.olena, createdAt, updatedAt: UPDATED, version: 1, deletedAt: null,
     memberIds,
   });
   const projects = [
-    project(PROJECTS.content, 'CONTENT', 'Content calendar', fid(300), 'medium', 'workspace', [USERS.olena, USERS.taras, USERS.iryna], '2026-10-01T09:00:00.000Z'),
-    project(PROJECTS.web, 'WEB', 'Website redesign', fid(301), 'high', 'workspace', [USERS.olena, USERS.marko], '2026-10-02T09:00:00.000Z'),
+    project(PROJECTS.content, 'CONTENT', 'Content calendar', fid(300), 'medium', 'workspace', [USERS.olena, USERS.taras, USERS.iryna], `${day(-58)}T09:00:00.000Z`),
+    project(PROJECTS.web, 'WEB', 'Website redesign', fid(301), 'high', 'workspace', [USERS.olena, USERS.marko], `${day(-57)}T09:00:00.000Z`),
     // Private, and Olena is not a member: this token cannot see it, so it must never surface.
-    { ...project(PROJECTS.hidden, 'LEGAL', 'Legal review', null, 'none', 'private', [USERS.iryna], '2026-10-03T09:00:00.000Z'), leadId: USERS.iryna },
+    { ...project(PROJECTS.hidden, 'LEGAL', 'Legal review', null, 'none', 'private', [USERS.iryna], `${day(-56)}T09:00:00.000Z`), leadId: USERS.iryna },
   ];
   const statuses: Row[] = [];
   const colours: Record<string, string> = { backlog: '#94a3b8', todo: '#64748b', in_progress: '#3b82f6', done: '#22c55e' };
@@ -125,11 +153,11 @@ export function seedWorkspace(): WorkspaceState {
   }
   const statusOf = (projectId: string, name: string) => statuses.find((x) => x.projectId === projectId && x.name === name)!.id;
   const tasks: Row[] = [
-    task(500, PROJECTS.content, 1, 'Write the November newsletter', statusOf(PROJECTS.content, 'In progress'), [USERS.olena], '2026-11-30'),
-    { ...task(501, PROJECTS.content, 2, 'LinkedIn post: case study for the hotel client', statusOf(PROJECTS.content, 'Todo'), [USERS.taras], '2026-12-02'), labelIds: [fid(281)], customFields: { platform: 'linkedin' } },
-    task(502, PROJECTS.content, 3, 'Brand colours for the December campaign', statusOf(PROJECTS.content, 'In progress'), [USERS.olena], '2026-12-04', USERS.iryna),
-    task(503, PROJECTS.web, 7, 'Pricing page layout', statusOf(PROJECTS.web, 'In progress'), [USERS.marko], '2026-12-01'),
-    { ...task(504, PROJECTS.web, 8, 'Fix the contact form on mobile', statusOf(PROJECTS.web, 'In review'), [USERS.olena], '2026-11-27'), labelIds: [fid(280)], priority: 'high' },
+    task(500, PROJECTS.content, 1, 'Write the November newsletter', statusOf(PROJECTS.content, 'In progress'), [USERS.olena], day(2)),
+    { ...task(501, PROJECTS.content, 2, 'LinkedIn post: case study for the hotel client', statusOf(PROJECTS.content, 'Todo'), [USERS.taras], day(4)), labelIds: [fid(281)], customFields: { platform: 'linkedin' } },
+    task(502, PROJECTS.content, 3, 'Brand colours for the December campaign', statusOf(PROJECTS.content, 'In progress'), [USERS.olena], day(6), USERS.iryna),
+    task(503, PROJECTS.web, 7, 'Pricing page layout', statusOf(PROJECTS.web, 'In progress'), [USERS.marko], day(3)),
+    { ...task(504, PROJECTS.web, 8, 'Fix the contact form on mobile', statusOf(PROJECTS.web, 'In review'), [USERS.olena], day(-1)), labelIds: [fid(280)], priority: 'high' },
     task(505, PROJECTS.hidden, 1, 'Review the supplier contract', statusOf(PROJECTS.hidden, 'Todo'), [USERS.iryna], null, USERS.iryna),
   ];
   const company = (id: string, name: string, domain: string, paymentTermsDays: number, portalToken: string): Row => ({
@@ -138,6 +166,7 @@ export function seedWorkspace(): WorkspaceState {
     createdBy: USERS.olena, createdAt: CREATED, updatedAt: UPDATED, version: 1, deletedAt: null,
   });
   return {
+    today,
     me: USERS.olena,
     users,
     projects,
@@ -171,10 +200,10 @@ export function seedWorkspace(): WorkspaceState {
       company(fid(301), 'Northwind Bikes', 'northwind.example', 30, 'never-show-this-either'),
     ],
     invoices: [
-      invoice(400, 'INV-0041', fid(300), 'sent', '4200.00', '0.00', '2026-10-27', '2026-11-10'),
+      invoice(400, 'INV-0041', fid(300), 'sent', '4200.00', '0.00', day(-32), day(-18)),
       // Half paid: the API marks such an invoice partially_paid and counts what is left.
-      invoice(401, 'INV-0042', fid(301), 'partially_paid', '1800.00', '900.00', '2026-10-21', '2026-11-20'),
-      invoice(402, 'INV-0043', fid(300), 'draft', '2500.00', '0.00', '2026-12-01', '2026-12-15'),
+      invoice(401, 'INV-0042', fid(301), 'partially_paid', '1800.00', '900.00', day(-38), day(-8)),
+      invoice(402, 'INV-0043', fid(300), 'draft', '2500.00', '0.00', day(3), day(17)),
     ],
     secrets: [
       {
@@ -191,23 +220,14 @@ export function seedWorkspace(): WorkspaceState {
   };
 }
 
-function task(n: number, projectId: string, number: number, title: string, statusId: string, assigneeIds: string[], dueDate: string | null, reporterId: string = USERS.olena): Row {
+/** A tasks row with its join tables; the caller stamps createdAt and updatedAt. */
+function newTask(n: number, projectId: string, number: number, title: string, statusId: string, assigneeIds: string[], dueDate: string | null, reporterId: string = USERS.olena): Row {
   return {
     id: fid(n), projectId, number, title, description: textToDoc(''), statusId, typeId: null, priority: 'none',
     parentId: null, milestoneId: null, dueDate, startDate: null, estimate: null, cycleId: null, position: '1000',
     redirectToTaskId: null, customFields: {}, createdBy: reporterId, reporterId,
-    createdAt: CREATED, updatedAt: UPDATED, version: 1, deletedAt: null,
+    createdAt: null, updatedAt: null, version: 1, deletedAt: null,
     assigneeIds, labelIds: [],
-  };
-}
-
-function invoice(n: number, number: string, companyId: string, status: string, total: string, amountPaid: string, issueDate: string, dueDate: string): Row {
-  return {
-    id: fid(n), companyId, projectId: null, quoteId: null, number, status, currency: 'EUR', issueDate, dueDate, language: 'en',
-    discountType: null, discountValue: '0', discountBeforeTax: true, subtotal: total, taxTotal: '0.00', total, amountPaid,
-    notes: null, terms: null, paymentAccountId: null, paymentDetails: null, paymentCurrency: null, exchangeRate: null,
-    publicToken: `public-${n}`, sentAt: status === 'draft' ? null : `${issueDate}T09:00:00.000Z`, viewedAt: null, remindersPaused: false,
-    source: 'manual', customFields: {}, createdBy: USERS.olena, createdAt: `${issueDate}T09:00:00.000Z`, updatedAt: UPDATED, version: 1, deletedAt: null,
   };
 }
 
@@ -280,6 +300,16 @@ export class FakeWorkspace {
   private seq = 9000;
 
   constructor(readonly state: WorkspaceState) {}
+
+  /** The workspace's day: what the API reads off its clock (UTC). */
+  private get today(): string {
+    return this.state.today ?? DEFAULT_TODAY;
+  }
+
+  /** The moment a write is stamped with: 10:00 UTC on the workspace's day. */
+  private get now(): string {
+    return `${this.today}T10:00:00.000Z`;
+  }
 
   /** Writes the API accepted, and writes to routes the fixture does not serve (`unserved`). */
   get writes(): ApiCall[] {
@@ -530,6 +560,8 @@ export class FakeWorkspace {
         return created(this.createTask(body));
       case 'PATCH /tasks/:':
         return this.updateTask(seg[1]!, body);
+      case 'GET /tasks/:/comments':
+        return this.listComments(seg[1]!, qs);
       case 'POST /tasks/:/comments':
         return created(this.addComment(seg[1]!, body));
       case 'POST /tasks/:/question':
@@ -666,11 +698,11 @@ export class FakeWorkspace {
     if (!statusId) throw domainRule('The project has no task statuses');
     const number = Math.max(0, ...s.tasks.filter((t) => t.projectId === p.id).map((t) => t.number)) + 1;
     const t: Row = {
-      ...task(0, p.id, number, input.title, statusId, input.assigneeIds, input.dueDate ?? null, input.reporterId === undefined ? s.me : input.reporterId as string),
+      ...newTask(0, p.id, number, input.title, statusId, input.assigneeIds, input.dueDate ?? null, input.reporterId === undefined ? s.me : input.reporterId as string),
       id: this.nextId(), description: input.description ?? null, priority: input.priority, typeId: input.typeId ?? null,
       parentId: input.parentId ?? null, milestoneId: input.milestoneId ?? null, cycleId: input.cycleId ?? null,
       startDate: input.startDate ?? null, estimate: input.estimate == null ? null : String(input.estimate),
-      customFields: input.customFields ?? {}, labelIds: input.labelIds, createdBy: s.me, createdAt: NOW, updatedAt: NOW,
+      customFields: input.customFields ?? {}, labelIds: input.labelIds, createdBy: s.me, createdAt: this.now, updatedAt: this.now,
     };
     s.tasks.push(t);
     return { ...this.taskRow(t), ref: this.ref(t) };
@@ -691,9 +723,52 @@ export class FakeWorkspace {
     if (Object.keys(columns).length) {
       Object.assign(t, columns, columns.estimate === undefined ? {} : { estimate: columns.estimate == null ? null : String(columns.estimate) });
       t.version += 1;
-      t.updatedAt = NOW;
+      t.updatedAt = this.now;
     }
     return { ...this.taskRow(t), ref: this.ref(t) };
+  }
+
+  /**
+   * `GET /tasks/:id/comments` (tasks.routes.ts): without `limit` or `cursor`
+   * the whole thread oldest first (`listComments`); with either, a page newest
+   * first (`listCommentsPage`): created_at DESC, id DESC, `limit` (default 20,
+   * 1 to 100) rows, and `nextCursor`, base64url of `{ at, id }` naming the
+   * first comment of the next page, `at` in microseconds. A cursor that does
+   * not read is a 400.
+   */
+  private listComments(taskId: string, qs: URLSearchParams): Row {
+    const t = this.taskById(taskId);
+    const thread = this.state.comments.filter((c) => c.taskId === t.id && !c.deletedAt);
+    if (!qs.has('limit') && !qs.has('cursor')) {
+      return { data: [...thread].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)) };
+    }
+    // created_at as the API's cursor carries it: UTC, six fraction digits.
+    const at = (c: Row): string => new Date(c.createdAt).toISOString().replace(/\.(\d{3})Z$/, '.$1000Z');
+    const raw = qs.get('cursor');
+    let cursor: { at: string; id: string } | null = null;
+    if (raw) {
+      let value: Row | null = null;
+      try {
+        value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+      } catch { /* refused below */ }
+      const valid = typeof value?.at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value.at) && !Number.isNaN(Date.parse(value.at))
+        && typeof value.id === 'string' && value.id !== '';
+      if (!valid) throw validation('This comments cursor is not valid; pass nextCursor exactly as a previous page returned it, or leave it out for the latest comments', { field: 'cursor' });
+      cursor = { at: value!.at, id: value!.id };
+    }
+    const newestFirst = (a: Row, b: Row): number => b.createdAt.localeCompare(a.createdAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+    // Inclusive: the cursor names the first comment of the page it asks for.
+    const rows = thread
+      .filter((c) => !cursor || at(c) < cursor.at || (at(c) === cursor.at && c.id <= cursor.id))
+      .sort(newestFirst);
+    // idPage (lib/http.ts): a number is truncated and held to 1..100; anything else is the default, 20.
+    const n = Number(qs.get('limit') ?? undefined);
+    const limit = Number.isFinite(n) ? Math.max(1, Math.min(Math.trunc(n), 100)) : 20;
+    const next = rows.length > limit ? rows[limit]! : null;
+    return {
+      data: rows.slice(0, limit),
+      nextCursor: next ? Buffer.from(JSON.stringify({ at: at(next), id: next.id })).toString('base64url') : null,
+    };
   }
 
   /** `addComment`: by id only; the addressee's comment answers the question the task waits on. */
@@ -703,12 +778,12 @@ export class FakeWorkspace {
     this.assertMember(t.projectId);
     const c: Row = {
       id: this.nextId(), taskId: t.id, authorId: this.state.me, via: null, body: input.body ?? {}, reactions: {},
-      editedAt: null, createdAt: NOW, updatedAt: NOW, version: 1, deletedAt: null,
+      editedAt: null, createdAt: this.now, updatedAt: this.now, version: 1, deletedAt: null,
     };
     this.state.comments.push(c);
     const open = this.openQuestionRow(t.id);
     if (open && open.addresseeId === this.state.me) {
-      Object.assign(open, { status: 'answered', answeredAt: NOW, answeredBy: this.state.me, answerCommentId: c.id });
+      Object.assign(open, { status: 'answered', answeredAt: this.now, answeredBy: this.state.me, answerCommentId: c.id });
     }
     return { id: c.id, agentsNotStarted: [] };
   }
@@ -738,7 +813,7 @@ export class FakeWorkspace {
     if (open && open.askedBy !== me) throw domainRule('The task already waits on a question someone else asked – comment instead', { openQuestionId: open.id });
     if (open) open.status = 'withdrawn';
     const q: Row = {
-      id: this.nextId(), taskId: t.id, question: input.question, addresseeId, askedBy: me, askedAt: NOW,
+      id: this.nextId(), taskId: t.id, question: input.question, addresseeId, askedBy: me, askedAt: this.now,
       status: 'open', answeredAt: null, answeredBy: null, answerCommentId: null,
     };
     this.state.questions.push(q);
@@ -776,7 +851,7 @@ export class FakeWorkspace {
    */
   private myTasks(): Row {
     const s = this.state;
-    const weekEnd = new Date(Date.parse(`${TODAY}T00:00:00Z`) + 7 * 86400000).toISOString().slice(0, 10);
+    const weekEnd = new Date(Date.parse(`${this.today}T00:00:00Z`) + 7 * 86400000).toISOString().slice(0, 10);
     const open = s.tasks.filter((t) => {
       const st = s.statuses.find((x) => x.id === t.statusId)!;
       return !t.deletedAt && st.category !== 'done' && st.category !== 'canceled' && this.visible(t.projectId);
@@ -796,9 +871,9 @@ export class FakeWorkspace {
     const byDue = (a: Row, b: Row) => (a.dueDate ?? '￿').localeCompare(b.dueDate ?? '￿');
     const assigned = open.filter((t) => t.assigneeIds.includes(s.me)).sort(byDue).map((t) => row(t, false));
     return {
-      overdue: assigned.filter((t) => t.due_date && t.due_date < TODAY),
-      today: assigned.filter((t) => t.due_date === TODAY),
-      week: assigned.filter((t) => t.due_date && t.due_date > TODAY && t.due_date <= weekEnd),
+      overdue: assigned.filter((t) => t.due_date && t.due_date < this.today),
+      today: assigned.filter((t) => t.due_date === this.today),
+      week: assigned.filter((t) => t.due_date && t.due_date > this.today && t.due_date <= weekEnd),
       later: assigned.filter((t) => !t.due_date || t.due_date > weekEnd),
       created: open.filter((t) => t.createdBy === s.me).sort(byDue).map((t) => row(t, true)),
     };
@@ -809,7 +884,7 @@ export class FakeWorkspace {
   /** `financeDashboard`, computed from the seeded invoices with the API's own aging function. */
   private financeDashboard(qs: URLSearchParams): Row {
     const s = this.state;
-    const asOf = TODAY;
+    const asOf = this.today;
     const from = qs.get('from') ?? `${asOf.slice(0, 4)}-01-01`;
     const to = qs.get('to') ?? asOf;
     const open = s.invoices
@@ -866,12 +941,12 @@ export class FakeWorkspace {
     if (inv.status === 'paid' || inv.status === 'canceled') throw domainRule(`Cannot send a ${inv.status} invoice`);
     const company = s.companies.find((c) => c.id === inv.companyId)!;
     const to = body?.to ?? company.billingEmail;
-    if (inv.status === 'draft') Object.assign(inv, { status: 'sent', sentAt: NOW, updatedAt: NOW, version: inv.version + 1 });
-    const delivery = { to, from: 'billing@agency.example', subject: body?.subject ?? `Invoice ${inv.number}`, sentAt: NOW };
+    if (inv.status === 'draft') Object.assign(inv, { status: 'sent', sentAt: this.now, updatedAt: this.now, version: inv.version + 1 });
+    const delivery = { to, from: 'billing@agency.example', subject: body?.subject ?? `Invoice ${inv.number}`, sentAt: this.now };
     return {
-      ...inv, is_overdue: inv.dueDate < TODAY && inv.status !== 'paid', companyName: company.name, amountCredited: 0, taxRateLabel: null,
+      ...inv, is_overdue: inv.dueDate < this.today && inv.status !== 'paid', companyName: company.name, amountCredited: 0, taxRateLabel: null,
       company: { name: company.name, billingEmail: company.billingEmail, legalName: null, taxId: null, address: company.address },
-      items: [], payments: [], creditNotes: [], sends: [{ at: NOW, to, from: delivery.from, actorId: s.me }], delivery,
+      items: [], payments: [], creditNotes: [], sends: [{ at: this.now, to, from: delivery.from, actorId: s.me }], delivery,
     };
   }
 
@@ -888,7 +963,7 @@ export class FakeWorkspace {
     this.state.timeEntries.push({
       id, taskId: t.id, userId: this.state.me, projectId: t.projectId, startedAt: startedAt.toISOString(),
       durationSeconds: input.durationSeconds, note: input.note ?? '', billable: input.billable ?? true,
-      hourlyRate: null, costRate: null, invoiceItemId: null, createdAt: NOW, updatedAt: NOW, version: 1,
+      hourlyRate: null, costRate: null, invoiceItemId: null, createdAt: this.now, updatedAt: this.now, version: 1,
     });
     return { id };
   }

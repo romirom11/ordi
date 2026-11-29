@@ -120,7 +120,13 @@ export interface RunResults {
    * before there was a choice, which all ran on the API.
    */
   backend?: Backend;
-  /** On the agent-sdk backend: where Claude Code's credential came from (the SDK's apiKeySource). */
+  /**
+   * How the judge was reached: the run's backend in a run; in a regrade, the
+   * backend it judged on, which may differ from the samples'. Absent: as
+   * `backend`.
+   */
+  judgeBackend?: Backend;
+  /** On the agent-sdk backend: Claude Code's auth as the report names it, e.g. "a Claude subscription login (max)". */
   auth?: string;
   /**
    * How the model's and the judge's calls were paid for, when the backend
@@ -254,7 +260,7 @@ export function exitCode(r: Pick<RunResults, 'totals'>): number {
   return r.totals.failed > 0 ? 1 : 0;
 }
 
-type Comparable = Pick<RunResults, 'model' | 'cases' | 'graderVersion' | 'judgeModel' | 'backend'>;
+type Comparable = Pick<RunResults, 'model' | 'cases' | 'graderVersion' | 'judgeModel' | 'backend' | 'judgeBackend'>;
 
 /** Why two runs cannot be compared: their verdicts were reached by different rules. */
 export function incomparability(current: Comparable, baseline: Comparable): string[] {
@@ -272,6 +278,11 @@ export function incomparability(current: Comparable, baseline: Comparable): stri
   const now = current.backend ?? 'api';
   if (before !== now) {
     reasons.push(`the baseline ran on the ${before} backend, this run on ${now}: the model was reached through a different client (Claude Code adds its own context and names the tools mcp__ordi__<tool>)`);
+  }
+  const judgedBefore = baseline.judgeBackend ?? before;
+  const judgedNow = current.judgeBackend ?? now;
+  if (judgedBefore !== judgedNow) {
+    reasons.push(`the baseline was judged on the ${judgedBefore} backend, this run on ${judgedNow}: the two judges are asked differently (a schema the API holds the answer to, or bare JSON)`);
   }
   return reasons;
 }
@@ -317,10 +328,6 @@ export function parseResults(json: string, file: string): RunResults {
 const fmtUsd = (v: number | null): string => (v === null ? 'unknown' : `$${v.toFixed(v < 1 ? 4 : 2)}`);
 /** A cost, or n/a when the calls ran on a Claude subscription: it bills no per-token cost. */
 const fmtCost = (v: number | null, billing: Billing | undefined): string => (v === null && billing === 'subscription' ? 'n/a (subscription)' : fmtUsd(v));
-const AUTH_LABELS: Record<string, string> = {
-  none: 'a Claude subscription login',
-  ANTHROPIC_API_KEY: 'ANTHROPIC_API_KEY',
-};
 const fmtInt = (n: number): string => n.toLocaleString('en-US');
 /** ✓ passed, ✗ failed, ! invalid (left out of the verdict). */
 const marks = (samples: SampleResult[]): string => samples.map((s) => (s.invalid !== undefined ? '!' : s.pass ? '✓' : '✗')).join(' ');
@@ -353,10 +360,11 @@ export function renderSummary(r: RunResults): string {
   }
   lines.push(`- Model: ${r.model}, effort ${r.effort}`);
   if (r.backend === 'agent-sdk') {
-    lines.push(`- Backend: agent-sdk (Claude Code through the Claude Agent SDK${r.auth ? `, authenticated by ${AUTH_LABELS[r.auth] ?? r.auth}` : ''})`);
+    lines.push(`- Backend: agent-sdk (Claude Code through the Claude Agent SDK${r.auth ? `, authenticated by ${r.auth}` : ''})`);
   } else if (r.backend === 'api') {
     lines.push('- Backend: api (the Messages API, with ANTHROPIC_API_KEY)');
   }
+  if (r.judgeBackend && r.judgeBackend !== (r.backend ?? 'api')) lines.push(`- Judged on the ${r.judgeBackend} backend`);
   lines.push(`- Started ${r.startedAt}, finished ${r.finishedAt}`);
   if (r.regraded) lines.push(`- Graded again at ${r.regraded.at} from the transcripts in ${r.regraded.from}, with no model call`);
   if (r.graderVersion) lines.push(`- Graders: ${r.graderVersion}`);

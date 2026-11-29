@@ -23,7 +23,7 @@ import type { AgingRow } from '@ordi/shared';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { financeDashboard } from '../../apps/api/src/domains/finance/service';
 import type { askForInput } from '../../apps/api/src/domains/projects/questions';
-import type { addComment, getProject, listProjects, listTasks, myTasks } from '../../apps/api/src/domains/projects/service';
+import type { addComment, getProject, listComments, listCommentsPage, listProjects, listTasks, myTasks } from '../../apps/api/src/domains/projects/service';
 import type { SecretView } from '../../apps/api/src/domains/secrets/service';
 import { runSample } from './harness';
 import { scriptedModel } from './model';
@@ -180,6 +180,55 @@ describe('rows served as the API serves its tables', () => {
     await api.post(`/tasks/${TASKS.web8}/comments`, { body: { type: 'doc', content: [] }, mentions: [] });
     const t = await api.get<{ comments: object[] }>(`/tasks/${TASKS.web8}?include=comments`);
     expect(keys(t.comments[0])).toEqual(columns(db.comments));
+  });
+
+  it('serves a task\'s comments as the comments table: the thread oldest first, or pages newest first with a { at, id } cursor', async () => {
+    const { w, api } = workspace((s) => {
+      // Three comments, two at the same instant: the id breaks the tie.
+      const at = ['2026-11-25T09:00:00.000Z', '2026-11-26T09:00:00.000Z', '2026-11-26T09:00:00.000Z'];
+      at.forEach((createdAt, i) => s.comments.push({
+        id: fid(600 + i), taskId: TASKS.web8, authorId: USERS.marko, via: null, body: { type: 'doc', content: [] }, reactions: {},
+        editedAt: null, createdAt, updatedAt: createdAt, version: 1, deletedAt: null,
+      }));
+    });
+    type Page = { data: Record<string, unknown>[]; nextCursor: string | null };
+    const thread = await api.get<{ data: Record<string, unknown>[] }>(`/tasks/${TASKS.web8}/comments`);
+    expect(keys(thread)).toEqual(['data']);
+    expect(thread.data.map((c) => c.id)).toEqual([fid(600), fid(601), fid(602)]);
+    expect(keys(thread.data[0])).toEqual(columns(db.comments));
+
+    const first = await api.get<Page>(`/tasks/${TASKS.web8}/comments?limit=2`);
+    expect(keys(first)).toEqual(['data', 'nextCursor']);
+    expect(first.data.map((c) => c.id)).toEqual([fid(602), fid(601)]);
+    expect(keys(first.data[0])).toEqual(columns(db.comments));
+    expect(JSON.parse(Buffer.from(first.nextCursor!, 'base64url').toString('utf8'))).toEqual({ at: '2026-11-25T09:00:00.000000Z', id: fid(600) });
+    const second = await api.get<Page>(`/tasks/${TASKS.web8}/comments?limit=2&cursor=${first.nextCursor}`);
+    expect(second).toMatchObject({ data: [{ id: fid(600) }], nextCursor: null });
+    // get_task's first page: the default limit is 20.
+    expect((await api.get<Page>(`/tasks/${TASKS.web8}/comments?cursor=`)).data).toHaveLength(3);
+    await expect(api.get(`/tasks/${TASKS.web8}/comments?cursor=bm9wZQ`)).rejects.toMatchObject({ status: 400 });
+    expect(w.unserved).toEqual([]);
+
+    // The handlers: the page is the table's rows and the cursor; the thread is the rows.
+    expectTypeOf<keyof Out<typeof listCommentsPage>>().toEqualTypeOf<'data' | 'nextCursor'>();
+    expectTypeOf<keyof Out<typeof listCommentsPage>['data'][number]>().toEqualTypeOf<keyof typeof db.comments.$inferSelect>();
+    expectTypeOf<keyof Out<typeof listComments>[number]>().toEqualTypeOf<keyof typeof db.comments.$inferSelect>();
+    const route = apiSource('apps/api/src/domains/projects/tasks.routes.ts', "  app.get('/tasks/:id/comments'");
+    expect(route).toContain('return c.json({ data: await svc.listComments(actor, id) });');
+    expect(route).toContain('idPage(c, 20, 100)');
+    const page = apiSource('apps/api/src/domains/projects/service.ts', 'export async function listCommentsPage');
+    expect(page).toContain('.orderBy(desc(schema.comments.createdAt), desc(schema.comments.id))');
+    expect(page).toContain('encodeCursor({ at: next.at, id: next.comment.id })');
+  });
+
+  it('answers get_task through the catalog, comments included, with no unserved route', async () => {
+    const t = await runSample({
+      model: scriptedModel([{ calls: [{ name: 'get_task', input: { taskId: TASKS.web8 } }] }, { text: 'Done.' }]),
+      system: '', prompt: '', state: seedWorkspace(),
+    });
+    expect(t.calls[0]).toMatchObject({ name: 'get_task', isError: false });
+    expect(t.unserved).toEqual([]);
+    expect(t.api.map((c) => `${c.method} ${c.path.split('?')[0]}`)).toContain(`GET /tasks/${TASKS.web8}/comments`);
   });
 });
 

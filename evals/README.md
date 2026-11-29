@@ -91,9 +91,13 @@ an in-process MCP server that lists exactly the tools the catalog listed
 (names, descriptions and input schemas unchanged) and hands every call to the
 harness's own tool execution, the one the `api` backend's loop uses: the call
 goes through the real `buildServer` catalog into the fake workspace and is
-recorded in the transcript in the order it was asked for. A call to a tool
-the case does not list, which Claude Code refuses itself, is recorded too,
-as an unknown tool. The graders see the same transcript on either backend.
+recorded in the transcript in the order it was asked for. A call Claude Code
+refuses itself never reaches the server: a tool the case does not list, or a
+listed tool called by its bare name (`list_projects` instead of
+`mcp__ordi__list_projects`). It is read off the message stream and recorded as
+an unknown tool, in its place in the order and without running, as the `api`
+loop records a name it does not list. As there, a `called` check counts such
+an attempt. The graders see the same transcript on either backend.
 
 A sample on `agent-sdk` measures ordi's tools, not Claude Code's environment:
 
@@ -110,10 +114,18 @@ A sample on `agent-sdk` measures ordi's tools, not Claude Code's environment:
   (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), `CLAUDE.md` loading
   (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`) and claude.ai connectors
   (`ENABLE_CLAUDEAI_MCP_SERVERS=false`). Each sample runs in a fresh, empty
-  temporary directory, and the session is not saved. Shell variables that
-  would steer the model (`CLAUDE_CODE_EFFORT_LEVEL`, `ANTHROPIC_MODEL`,
-  `CLAUDE_CODE_MAX_TURNS` and the like) are dropped from the child's
-  environment.
+  temporary directory, and the session is not saved.
+- **An allowlisted environment.** The child gets only what it needs to run
+  and authenticate as in a terminal: `PATH`, `HOME`, the user, temp and
+  locale variables, `CLAUDE_CONFIG_DIR`, the auth variables
+  (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL`, the Bedrock, Vertex and Foundry ones, `AWS_*`) and
+  the proxy and CA variables, plus the switches above and `TZ=Europe/Kyiv`.
+  Everything else stays out, so no shell variable changes thinking
+  (`CLAUDE_CODE_DISABLE_THINKING`, `MAX_THINKING_TOKENS`, ...), betas
+  (`ANTHROPIC_BETAS`, `CLAUDE_CODE_EXTRA_BODY`), limits
+  (`MAX_MCP_OUTPUT_TOKENS`, `CLAUDE_CODE_MAX_TURNS`), caching, the effort or
+  the model.
 - **The case's system prompt**, as a plain string, not Claude Code's preset.
 - **No second tool search.** Claude Code defers MCP tools behind its own
   tool search by default. `ENABLE_TOOL_SEARCH=false`, and every tool listed
@@ -123,29 +135,63 @@ A sample on `agent-sdk` measures ordi's tools, not Claude Code's environment:
 - **The case's model and turn limit.** The same model id, the 25-turn cap
   (`maxTurns`), 16000 output tokens and adaptive thinking at the run's
   effort, as the `api` backend asks for; no fallback model, so a refusal
-  stays the model's.
+  stays the model's. Claude Code carries on after a response cut at the
+  token cap; the sample still reports `max_tokens` and fails, as on `api`.
 
 The model sees the tools as `mcp__ordi__<tool>`, as every Claude Code user
 does. The server receives the bare name, which is what the transcript records
 and the graders expect.
 
-Claude Code still adds a little context of its own that no option removes:
-a system reminder with today's real date and, on a subscription login, the
-account's email address. The cases' system prompt names the date the
-workspace is set on, so the two dates can disagree. Because the model is
-reached through a different client, a run on one backend is **not
-comparable** with a baseline from the other: `results.json` records
-`backend`, and the comparison says so. A `results.json` written before there
-was a choice ran on the `api` backend.
+What Claude Code still sends that no option removes, as read off the bundled
+CLI (2.1.261) against a local fake Messages API:
 
-The judge on `agent-sdk` is one turn with no tools and no MCP server, at
-effort `low`, with the same prompt as on `api`: the rubric and instructions in
-the system prompt, the text alone between random markers in the user turn.
-The SDK has no constrained JSON answer without a tool call, so the system
-prompt also asks for the bare `{ verdict, reason }` object and gives its
-schema (`VERDICT_SCHEMA`, checked to be the `api` judge's); the answer is
-then validated as strictly as on `api`, with only one code fence around the
-whole answer taken off.
+- a system block of its own, "You are a Claude agent, built on Anthropic's
+  Claude Agent SDK.", before the case's system prompt (and a billing header
+  block before that);
+- a system reminder at the start of the request, "As you answer the user's
+  questions, you can use the following context: … Today's date is
+  <date>." and, on a subscription login, the account's email address; a
+  "The date has changed …" reminder if the date turns mid-conversation;
+- a `<total_tokens>… tokens left</total_tokens>` system message after each
+  user turn;
+- the tool descriptions and schemas as listed, but with the ellipsis
+  character `…` rewritten as `...` (it occurs in `upload_attachment` and
+  `update_task`), so those two are not byte-identical to what the `api`
+  backend sends. `agent-sdk.cli.test.ts` checks that this is the only
+  difference.
+
+**The date.** Claude Code's reminder reads the local clock, and nothing sets
+it (`CLAUDE_CODE_OVERRIDE_DATE` is ignored). So a sample on `agent-sdk` lives
+on today's date in Kyiv: the child runs with `TZ=Europe/Kyiv`, and the seed,
+the system prompt ("Today is <weekday>, <date>") and the case's dates move
+to that day. Every date in `seedWorkspace` and in a case is an offset from
+the sample's day (`casesOn(today)`): "yesterday" in `log-time-yesterday` is
+the day before, "due 5 December" in `project-named-in-words` is a week ahead
+in words, and the tasks and invoices `my-day` and the finance cases read keep
+their distance from today. The transcript records `clock: { today, endedOn }`;
+a regrade grades on `today`, and a sample whose day changed while it ran
+(past midnight in Kyiv) is invalid. On `api` every sample lives on the
+default day, 2026-11-28, as before. That day is a Saturday: the system
+prompt used to call it Friday, and now names the weekday from the date.
+
+Because the model is reached through a different client, a run on one
+backend is **not comparable** with a baseline from the other: `results.json`
+records `backend` (the samples') and `judgeBackend`, and the comparison says
+so. A `results.json` written before there was a choice ran on the `api`
+backend.
+
+The judge on `agent-sdk` is one turn with no tools, no MCP server and no
+thinking (the `api` judge sends no thinking either), at effort `low`, with
+the same prompt as on `api`: the rubric and instructions in the system
+prompt, the text alone between random markers in the user turn. Claude Code
+puts its date reminder in that user message too, before the fenced text, and
+its token note after it, so the system prompt adds that anything outside the
+markers is the client's and not part of the text: the judge grades only what
+is between them. The SDK's structured output is answered through a tool
+call, so the system prompt also asks for the bare `{ verdict, reason }`
+object and gives its schema (`VERDICT_SCHEMA`, checked to be the `api`
+judge's); the answer is then validated as strictly as on `api`, with only
+one code fence around the whole answer taken off.
 
 A run writes to its output directory:
 
@@ -180,15 +226,22 @@ paid for:
 - On `api`, the cost uses the prices in `mcp-tool-use/model.ts`, for the
   model and the judge alike. A model without a price there reports its tokens
   and no cost.
-- On `agent-sdk` with an API key, the model's cost per sample is the one the
-  SDK reports (`total_cost_usd`, Claude Code's own estimate, which also covers
-  any internal call it made); the judge's is priced from the table as on
-  `api`.
+- On `agent-sdk` billed per token (an API key, `ANTHROPIC_AUTH_TOKEN`, a
+  gateway or a cloud provider), the model's and the judge's tokens are priced
+  from the same table, as on `api`. Claude Code's own `total_cost_usd` is not
+  used: it has no prices for the 5.5 models and guesses
+  (`costBasis: 'unknown'`). Only for a model the table has no price for is
+  the SDK's figure reported, and only when Claude Code priced every model
+  from a real list.
 - On `agent-sdk` with a subscription, there is no per-token cost to report:
   the calls count against the plan's usage limits. The summary prints the
   cost as `n/a (subscription)` and says so, and `results.json` records
   `billing: { model: 'subscription', judge: 'subscription' }` and `auth`
-  (Claude Code's credential source; `none` is a claude.ai login).
+  (for example "a Claude subscription login (max)"). The billing comes from
+  the SDK's `accountInfo()`: a subscription only when the provider is
+  first-party, a plan is set and no API key is in use. A bearer token or a
+  cloud provider also reports no API key, so without that answer a run is
+  priced, never called a subscription.
 
 ### Comparing with a baseline
 
@@ -212,12 +265,14 @@ a different model.
 A comparison only means something when both runs were graded by the same
 rules. `results.json` records `graderVersion` (a hash of `cases.ts`,
 `grade.ts` and `judge.ts`: the checks, the rubrics and the judge's prompt),
-`judgeModel` and `backend`. When any differs from the baseline's, or the baseline is a
+`judgeModel`, `backend` and `judgeBackend`. When any differs from the baseline's, or the baseline is a
 version 1 `results.json` that records no grader version, the summary says
 **not comparable** with the reason, lists the verdicts side by side, and calls
 no case regressed or fixed. The runner warns about it before it starts. To
 compare anyway, grade the baseline again with `--regrade`, so both runs share
-the graders and the judge.
+the graders and the judge. (The change that gave samples a day changed
+`cases.ts` and `grade.ts`, and with them the grader version: a baseline
+from before it is not comparable until it is regraded.)
 
 ### Grading a run again
 
@@ -230,8 +285,11 @@ every saved transcript with the current cases' checks and the judge, and
 writes a new `results.json` and `summary.md` into
 `<runDir>/regraded-<timestamp>/` (or `--out`), leaving the old ones as they
 were. It calls no model: the model's calls, tokens and cost are the run's, and
-so is its `backend`. It does call the judge (after the probe), on the
-`--backend` given, so it needs that backend's auth. It takes `--backend`,
+so is its `backend`. Each sample is graded on the day it lived on (`clock`
+in its transcript; 2026-11-28 for a transcript written before samples had a
+day). It does call the judge (after the probe), on the run's backend unless
+`--backend` names another, so it needs that backend's auth; `judgeBackend`
+in the new `results.json` says which. It takes `--backend`,
 `--case`, `--judge-model`, `--concurrency`, `--baseline` and `--out`, and refuses
 `--model`, `--effort` and `--samples`, which only a new run can change. A
 sample saved without a transcript (it could not start) keeps its old result;
@@ -250,6 +308,8 @@ A sample is **invalid** when it says nothing about the model:
 - the model's API failed after retries: the sample was cut short by the
   service, not by the model (on `agent-sdk`, also Claude Code failing, or
   offering a tool that is not the case's);
+- on `agent-sdk`, the day in Kyiv changed while the sample ran, so Claude
+  Code's date and the case's no longer agree;
 - a tool **read** an API route the fake workspace does not serve, so the
   model got an answer the real API would not give, or the fixture itself
   threw;
@@ -348,7 +408,9 @@ timid or noisy everywhere else.
    the frame its case hands the judge, and run `judge:calibrate`.
 6. **Keep the data invented.** The workspace's people, companies and
    projects are fictional; a case adds to them in its `setup`, with ids from
-   `fid(n)`.
+   `fid(n)`. Write every date as an offset from the sample's day (`day(n)`
+   inside `casesOn`, `addDays(state.today, n)` in a `setup`), never as a
+   literal: on `agent-sdk` a sample lives on the real day.
 
 If a run lists invalid samples under "Routes the fake workspace does not
 serve", a tool read an API route the fixture does not play. Serve the route in
@@ -444,9 +506,18 @@ with a scripted model through the real `buildServer` catalog, and the
 `agent-sdk` backend with the SDK's `query` replaced by a fake Claude Code
 that connects to the case's tool server as the SDK does (`agent-sdk.test.ts`:
 the calls reach the fake workspace under their bare names, the isolation
-options, the judge's answer validation, the backend flag and the no-auth
-exit). They make no network call and start no Claude Code process. They also run in
-the root `pnpm typecheck` and `pnpm test`.
+options, the environment allowlist, billing and cost, the day a sample lives
+on, the judge's answer validation, the backend flag and the no-auth exit).
+`agent-sdk.cli.test.ts` then runs the real Claude Code the SDK bundles once,
+against a fake Messages API on a free local port (55400-55499), with a dummy
+key and a throwaway config dir and `HOME`: it checks the tool list Claude
+Code sends (exactly the prefixed catalog, nothing deferred), the system
+prompt, output tokens, thinking and effort of the model and of the judge,
+that the date reminder names the sample's day, and that a call and a refused
+bare-name call land in the transcript. It takes a second or two and is
+skipped when the bundled binary for the platform is not installed. None of
+the tests make a network call beyond 127.0.0.1 or call a model. They also
+run in the root `pnpm typecheck` and `pnpm test`.
 
 When a tool's route or arguments change, those tests say which case or fixture
 has to follow.

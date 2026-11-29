@@ -17,6 +17,8 @@
  *   skills, plugins or MCP servers of the person running it; auto memory,
  *   CLAUDE.md loading and claude.ai connectors are switched off by env too,
  *   and `strictMcpConfig` keeps every MCP server but the case's out;
+ * - an environment built from an allowlist (PATH, HOME, locale, auth, proxy),
+ *   so no shell variable steers the model's thinking, betas or limits;
  * - the case's system prompt as a plain string, not the claude_code preset;
  * - Claude Code's own tool search off (ENABLE_TOOL_SEARCH=false, and every
  *   tool listed with `anthropic/alwaysLoad`), so the full-list arm puts every
@@ -24,23 +26,37 @@
  * - the case's model id and turn limit; and a fresh empty working directory,
  *   with the session not saved.
  *
+ * What Claude Code still adds, which no option removes, is in the README
+ * ("Backends and auth"): a line of its own before the system prompt, a
+ * system reminder with today's date (and, on a subscription login, the
+ * account's email) before the request, a token-budget message mid-
+ * conversation. The date is why a sample here lives on the real day in Kyiv
+ * (`today`): the seed, the system prompt and the checks move to it, so the
+ * model is told one date.
+ *
  * The model sees the tools as `mcp__ordi__<name>`, as any Claude Code user
  * does; the server receives the bare name, which is what the transcript
  * records and the graders expect.
  *
- * Tests drive all of this with `query` mocked: no network, no model.
+ * Tests drive all of this with `query` mocked (agent-sdk.test.ts), and once
+ * against the real bundled Claude Code talking to a local fake Messages API
+ * (agent-sdk.cli.test.ts): no network, no model.
  */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { query as sdkQuery, type Options, type SDKMessage, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
+import { query as sdkQuery, type AccountInfo, type Options, type SDKMessage, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { addUsage, emptyUsage, type LoopModel, type LoopResult, type ToolCall, type ToolExecutor, type ToolSpec, type Usage } from './harness';
+import { addUsage, emptyUsage, type LoopModel, type LoopResult, type ToolCall, type ToolExecutor, type ToolOutcome, type ToolSpec, type Usage } from './harness';
 import { DEFAULT_JUDGE_MODEL, judgePrompt, parseVerdict, randomMarker, type Judge } from './judge';
-import type { Effort } from './model';
+import { costUsd, type Effort } from './model';
 
-export type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
+/**
+ * The SDK's `query`: the message stream, and the Query object's
+ * `accountInfo()`, which says how the machine's auth bills.
+ */
+export type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage> & { accountInfo?: () => Promise<AccountInfo> };
 
 /** `api` calls the Messages API with ANTHROPIC_API_KEY; `agent-sdk` runs Claude Code on whatever auth it has. */
 export type Backend = 'api' | 'agent-sdk';
@@ -48,21 +64,26 @@ export const BACKENDS: Backend[] = ['agent-sdk', 'api'];
 export const DEFAULT_BACKEND: Backend = 'agent-sdk';
 
 /**
- * How the calls were paid for: an API key bills per token; a Claude
- * subscription counts against the plan's usage limits, so a run on it has no
- * cost to report.
+ * How the calls were paid for. `subscription`: a claude.ai login with a plan
+ * and no API key in use, which counts against the plan's usage limits and has
+ * no cost to report. `api-key`: anything else (an API key, a bearer token, a
+ * gateway, a cloud provider), priced per token from the table in model.ts.
  */
 export type Billing = 'api-key' | 'subscription';
 
 export interface ClaudeAuth {
-  /** The SDK's `apiKeySource`: ANTHROPIC_API_KEY, apiKeyHelper, /login managed key, or none (a claude.ai login). */
+  /** The SDK's `apiKeySource`: ANTHROPIC_API_KEY, apiKeyHelper, /login managed key, or none (no API key in use). */
   apiKeySource: string;
+  /** From `accountInfo()`, when it answered. */
+  apiProvider?: string;
+  subscriptionType?: string;
   billing: Billing;
 }
 
 /** A judge that knows, after its first call, where the machine's Claude auth comes from and how it bills. */
 export interface BilledJudge extends Judge {
   billing(): Billing | undefined;
+  /** How the auth reads in the report, e.g. "a Claude subscription login (max)". */
   authSource(): string | undefined;
 }
 
@@ -78,28 +99,45 @@ export const BUILT_IN_TOOLS = [
   'ListMcpResourcesTool', 'ReadMcpResourceTool',
 ];
 
-/**
- * Variables of the parent shell that would change what the model is given,
- * dropped from the child's environment: a session the run was started from,
- * an effort, model, turn or output-token override, bare mode (which never
- * reads a subscription login).
- */
-const DROPPED_ENV = [
-  'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_EFFORT_LEVEL', 'CLAUDE_CODE_MAX_TURNS',
-  'CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SUBAGENT_MODEL', 'ANTHROPIC_MODEL',
-  'ANTHROPIC_SMALL_FAST_MODEL', 'MAX_THINKING_TOKENS',
-];
+/** Where the workspace's person lives; Claude Code's date reminder reads the local date, so its clock is set here. */
+export const TIME_ZONE = 'Europe/Kyiv';
+
+/** Today's date in Kyiv, YYYY-MM-DD: the day Claude Code tells the model it is, with TZ=Europe/Kyiv. */
+export function kyivToday(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
 
 /**
- * The child's environment: the parent's (so its auth, PATH and HOME work as
- * they do in a terminal), less what would steer the model, plus the switches
- * that keep Claude Code's own context out.
+ * The parent's variables the child keeps: enough to run (PATH, HOME, the
+ * user, temp and locale), to authenticate as Claude Code would in a terminal
+ * (an API key or token, a login's config dir, a cloud provider or a gateway)
+ * and to reach the network through a proxy. Everything else, such as
+ * thinking, beta, output-token, MCP-output or caching switches, an effort or
+ * model override, or a parent Claude Code session's variables, stays out.
+ */
+const KEPT_ENV = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'SYSTEMROOT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE',
+  'CLAUDE_CONFIG_DIR',
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_BEDROCK_BASE_URL', 'ANTHROPIC_VERTEX_BASE_URL',
+  'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION', 'GOOGLE_APPLICATION_CREDENTIALS', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_RESOURCE',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+]);
+const KEPT_ENV_PREFIXES = ['LC_', 'AWS_'];
+
+/**
+ * The child's environment: the allowlisted part of the parent's, plus the
+ * switches that keep Claude Code's own context out and set its clock to Kyiv.
  */
 export function isolatedEnv(maxOutputTokens: number, base: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...base };
-  for (const k of DROPPED_ENV) delete env[k];
+  const env: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (v !== undefined && (KEPT_ENV.has(k) || KEPT_ENV_PREFIXES.some((p) => k.startsWith(p)))) env[k] = v;
+  }
   return {
     ...env,
+    TZ: TIME_ZONE,
     ENABLE_TOOL_SEARCH: 'false',
     ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
@@ -146,7 +184,7 @@ function isolatedOptions(input: {
  * An MCP server that lists exactly the case's tools (the schemas the catalog
  * listed, unchanged) and hands every call to `call`.
  */
-export function caseToolServer(tools: ToolSpec[], call: (name: string, input: Record<string, unknown>) => ReturnType<ToolExecutor>): McpServer {
+export function caseToolServer(tools: ToolSpec[], call: (name: string, input: Record<string, unknown>) => Promise<ToolOutcome>): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: '0' }, { capabilities: { tools: {} } });
   server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: tools.map((t) => ({
@@ -168,9 +206,30 @@ export function bareToolName(name: string): string {
   return name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : name;
 }
 
-export function authOf(apiKeySource: string): ClaudeAuth {
-  // 'none': no API key in use, i.e. a claude.ai login ('oauth' is the legacy spelling).
-  return { apiKeySource, billing: apiKeySource === 'none' || apiKeySource === 'oauth' ? 'subscription' : 'api-key' };
+/**
+ * How the machine's auth bills. Only a first-party claude.ai login with a
+ * plan and no API key in use is a subscription: a bearer token
+ * (ANTHROPIC_AUTH_TOKEN), a gateway or a cloud provider also reports no API
+ * key, and each bills per token. Without `accountInfo()` nothing proves a
+ * subscription, so the calls are priced.
+ */
+export function authOf(apiKeySource: string, info?: AccountInfo): ClaudeAuth {
+  const noKey = apiKeySource === 'none' || apiKeySource === 'oauth';
+  const infoNoKey = info?.apiKeySource === undefined || info.apiKeySource === 'none' || info.apiKeySource === 'oauth';
+  const subscription = noKey && infoNoKey && info?.apiProvider === 'firstParty' && Boolean(info.subscriptionType);
+  return {
+    apiKeySource,
+    ...(info?.apiProvider ? { apiProvider: info.apiProvider } : {}),
+    ...(info?.subscriptionType ? { subscriptionType: info.subscriptionType } : {}),
+    billing: subscription ? 'subscription' : 'api-key',
+  };
+}
+
+/** The auth as the report names it. */
+export function describeAuth(auth: ClaudeAuth): string {
+  if (auth.billing === 'subscription') return `a Claude subscription login (${auth.subscriptionType})`;
+  if (auth.apiKeySource !== 'none' && auth.apiKeySource !== 'oauth') return `an API key (${auth.apiKeySource})`;
+  return `no API key: a token, gateway or cloud provider (${auth.apiProvider ?? 'provider unknown'}), priced per token`;
 }
 
 /** Every failure that means "this machine has no usable Claude auth" starts with this. */
@@ -215,7 +274,8 @@ function usageOf(u: unknown): Usage {
 const total = (u: Usage): number => u.inputTokens + u.outputTokens + u.cacheReadTokens + u.cacheWriteTokens;
 
 /**
- * Reads the stream to its end. `onMessage` sees every message first and may
+ * Reads the stream to its end. On the init message it asks `accountInfo()`
+ * how the auth bills. `onMessage` sees every message after that and may
  * throw to stop the conversation; the controller is aborted then, so the
  * Claude Code process does not run on.
  */
@@ -226,10 +286,17 @@ async function converse(
   onMessage?: (message: SDKMessage, conv: Conversation) => Promise<void>,
 ): Promise<{ conv: Conversation; error?: string }> {
   const conv: Conversation = { foreignTools: [], refused: false, responses: new Map() };
+  const q = queryFn({ prompt, options });
   try {
-    for await (const message of queryFn({ prompt, options })) {
+    for await (const message of q) {
       if (message.type === 'system' && message.subtype === 'init') {
-        conv.auth = authOf(message.apiKeySource);
+        let info: AccountInfo | undefined;
+        try {
+          info = await q.accountInfo?.();
+        } catch {
+          // No answer proves no subscription: the calls are priced.
+        }
+        conv.auth = authOf(message.apiKeySource, info);
         conv.foreignTools = message.tools.filter((t) => !t.startsWith(TOOL_PREFIX));
       } else if (message.type === 'system' && message.subtype === 'model_refusal_no_fallback') {
         conv.refused = true;
@@ -258,6 +325,24 @@ function usageOfConversation(conv: Conversation): Usage {
   const counted = [...conv.responses.values()].reduce((u, r) => addUsage(u, r.usage ?? emptyUsage()), emptyUsage());
   const reported = conv.result ? usageOf(conv.result.usage) : emptyUsage();
   return total(reported) > 0 ? reported : counted;
+}
+
+/**
+ * What the sample cost: nothing to report on a subscription; else the tokens
+ * at the table's prices, as on the api backend. The SDK's own figure is used
+ * only for a model the table has no price for, and only when Claude Code
+ * priced every model it called from a real price list: for a model it has no
+ * price for it guesses (`costBasis: 'unknown'`), which is no cost at all.
+ */
+function costOf(model: string, conv: Conversation, usage: Usage): number | null | undefined {
+  if (conv.auth?.billing === 'subscription') return null;
+  const priced = costUsd(model, usage);
+  if (priced !== null) return priced;
+  const r = conv.result;
+  if (!r) return null;
+  const models = Object.values(r.modelUsage ?? {});
+  const known = models.length > 0 && models.every((m) => m.costBasis === 'list' || m.costBasis === 'managed');
+  return known ? r.total_cost_usd : null;
 }
 
 /** The SDK's words for why a conversation failed, or undefined when it did not. */
@@ -290,16 +375,38 @@ async function scratchDir(): Promise<string> {
 
 /**
  * The model under test through the Agent SDK. `query` is injected for tests;
- * the SDK's own spawns Claude Code, which bundles with the SDK.
+ * the SDK's own spawns Claude Code, which bundles with the SDK. `now` is the
+ * clock its samples' day is read from.
  */
-export function agentSdkModel(opts: { model: string; effort: Effort; query?: QueryFn }): LoopModel {
+export function agentSdkModel(opts: { model: string; effort: Effort; query?: QueryFn; now?: () => Date }): LoopModel {
   const queryFn = opts.query ?? (sdkQuery as unknown as QueryFn);
+  const now = opts.now ?? (() => new Date());
   return {
     id: opts.model,
+    today: () => kyivToday(now()),
     async run({ system, prompt, tools, execute, maxTurns }): Promise<LoopResult> {
       const known = new Set(tools.map((t) => t.name));
+      // Calls are recorded in the order the model asked for them. A listed
+      // tool is recorded when Claude Code runs it on the server; a call
+      // Claude Code refuses never reaches it, so it is recorded off the
+      // stream, after the listed calls asked for before it.
       let n = 0;
-      const server = caseToolServer(tools, (name, input) => execute({ id: `sdk_${++n}`, name, input }));
+      let listedAsked = 0;
+      let listedRun = 0;
+      const refused: Array<{ after: number; call: ToolCall; why: string }> = [];
+      const recording: Array<Promise<unknown>> = [];
+      const flush = (all: boolean) => {
+        while (refused.length && (all || refused[0]!.after <= listedRun)) {
+          const { call, why } = refused.shift()!;
+          recording.push(execute(call, { refused: why }));
+        }
+      };
+      const server = caseToolServer(tools, (name, input) => {
+        listedRun += 1;
+        const out = execute({ id: `sdk_${++n}`, name, input });
+        flush(false);
+        return out;
+      });
       const cwd = await scratchDir();
       const abortController = new AbortController();
       const options: Options = {
@@ -326,16 +433,30 @@ export function agentSdkModel(opts: { model: string; effort: Effort; query?: Que
             if (ordi?.status === 'failed') throw new Error('Claude Code could not connect to the case\'s tool server');
           }
           if (message.type === 'assistant' && message.parent_tool_use_id === null) {
-            // A call to a tool the case does not list never reaches the server
-            // (Claude Code refuses it): record it here, as the stepped loop does.
             for (const block of message.message.content) {
               if (block.type !== 'tool_use') continue;
+              // Claude Code runs only a prefixed name it lists; a bare name or an unlisted tool it refuses.
               const name = bareToolName(block.name);
-              if (!known.has(name)) await execute({ id: block.id, name, input: (block.input ?? {}) as ToolCall['input'] });
+              const listed = block.name.startsWith(TOOL_PREFIX) && known.has(name);
+              if (listed) {
+                listedAsked += 1;
+                continue;
+              }
+              // Recorded as the stepped loop records a name it does not list; a bare
+              // name of a listed tool keeps that name, and says why it did not run.
+              const why = block.name.startsWith(TOOL_PREFIX) || !known.has(name)
+                ? `Unknown tool ${name}`
+                : `Unknown tool ${name}: Claude Code names it ${TOOL_PREFIX}${name}, and refused the bare name`;
+              refused.push({ after: listedAsked, call: { id: block.id, name, input: (block.input ?? {}) as ToolCall['input'] }, why });
             }
+            flush(false);
           }
+          // The tool results are back, or the conversation is over: whatever Claude Code refused is recorded now.
+          if (message.type === 'user' || message.type === 'result') flush(true);
         });
       } finally {
+        flush(true);
+        await Promise.all(recording);
         await server.close().catch(() => undefined);
         await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
       }
@@ -343,7 +464,7 @@ export function agentSdkModel(opts: { model: string; effort: Effort; query?: Que
       const responses = [...conv.responses.values()];
       const answer = [...responses].reverse().find((r) => r.texts.length)?.texts.join('\n') ?? '';
       const usage = usageOfConversation(conv);
-      const costUsd = conv.auth?.billing === 'subscription' ? null : conv.result ? conv.result.total_cost_usd : undefined;
+      const costUsd = costOf(opts.model, conv, usage);
       const base = { answer, turns: responses.length, usage, ...(costUsd === undefined ? {} : { costUsd }) };
       const denied = conv.result?.permission_denials ?? [];
       const error = failureOf(conv, outcome.error)
@@ -351,6 +472,8 @@ export function agentSdkModel(opts: { model: string; effort: Effort; query?: Que
       if (error !== undefined) return { ...base, stop: 'error', error };
       if (conv.result?.subtype === 'error_max_turns') return { ...base, stop: 'max_turns' };
       if (conv.refused) return { ...base, stop: 'refusal' };
+      // Claude Code carries on after a response cut at max_tokens; the api backend stops there, so the sample says so.
+      if (responses.some((r) => r.stopReason === 'max_tokens')) return { ...base, stop: 'max_tokens' };
       return { ...base, stop: stopOf(conv.result?.stop_reason ?? responses.at(-1)?.stopReason) };
     },
   };
@@ -368,12 +491,20 @@ export const VERDICT_SCHEMA = {
 } as const;
 
 /**
- * The Agent SDK's structured output (`outputFormat`) is answered through a
- * tool call, and the judge is one turn with no tools, so its system prompt
- * asks for the bare object instead; parseVerdict then holds the answer to the
- * schema as strictly as for the api judge.
+ * What the agent-sdk judge's system prompt adds to the api judge's.
+ *
+ * Claude Code puts a system reminder (today's date, on a login the account's
+ * email) in the user message before the text, and a token-budget note after
+ * it. The api judge's prompt calls the text "the whole user message", so the
+ * first paragraph narrows that to the markers. The Agent SDK's structured
+ * output (`outputFormat`) is answered through a tool call, and the judge is
+ * one turn with no tools, so the second asks for the bare object; parseVerdict
+ * then holds the answer to the schema as strictly as for the api judge.
  */
-export const JSON_ONLY = `Answer with that JSON object alone, with no code fence and no text around it. It matches this JSON schema: ${JSON.stringify(VERDICT_SCHEMA)}`;
+export const JSON_ONLY = [
+  'The client you run in may add a system reminder or a note of its own to the user message, before or after the marked text. It is not part of the text and says nothing about it: grade only what is between the markers.',
+  `Answer with that JSON object alone, with no code fence and no text around it. It matches this JSON schema: ${JSON.stringify(VERDICT_SCHEMA)}`,
+].join('\n\n');
 
 /** The answer without one code fence around the whole of it, should the model add one anyway. */
 export function unfenced(text: string): string {
@@ -382,9 +513,10 @@ export function unfenced(text: string): string {
 }
 
 /**
- * The judge through the Agent SDK: one turn, no tools, the same prompt as the
- * api judge (instructions and rubric in the system prompt, the text alone in
- * the user turn between random markers) at low effort.
+ * The judge through the Agent SDK: one turn, no tools, no thinking (as the
+ * api judge, which sends none), the same prompt as the api judge
+ * (instructions and rubric in the system prompt, the text alone in the user
+ * turn between random markers) at low effort.
  */
 export function agentSdkJudge(opts: { model?: string; query?: QueryFn; marker?: () => string } = {}): BilledJudge {
   const model = opts.model ?? DEFAULT_JUDGE_MODEL;
@@ -393,7 +525,7 @@ export function agentSdkJudge(opts: { model?: string; query?: QueryFn; marker?: 
   return {
     id: model,
     billing: () => auth?.billing,
-    authSource: () => auth?.apiKeySource,
+    authSource: () => (auth ? describeAuth(auth) : undefined),
     async judge(request) {
       const prompt = judgePrompt(request, (opts.marker ?? randomMarker)());
       const cwd = await scratchDir();
@@ -410,6 +542,7 @@ export function agentSdkJudge(opts: { model?: string; query?: QueryFn; marker?: 
             mcpServers: {},
             allowedTools: [],
           }),
+          thinking: { type: 'disabled' },
           effort: 'low',
         }, async (message, conv) => {
           if (message.type === 'system' && message.subtype === 'init' && conv.foreignTools.length) throw new Error(foreignToolsError(conv.foreignTools));

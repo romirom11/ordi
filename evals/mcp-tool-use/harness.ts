@@ -55,8 +55,18 @@ export interface ModelSession {
   step(results: ToolOutcome[] | null): Promise<ModelStep>;
 }
 
+interface ModelClock {
+  /**
+   * The day (YYYY-MM-DD) the model's client tells it it is, when the client
+   * has a clock of its own the harness cannot set (Claude Code). A sample then
+   * lives on that day: the seed, the system prompt and the checks move to it.
+   * Absent: the default day, 2026-11-28.
+   */
+  today?(): string;
+}
+
 /** A model whose turns the harness drives, one step at a time. */
-export interface SteppedModel {
+export interface SteppedModel extends ModelClock {
   readonly id: string;
   start(input: { system: string; prompt: string; tools: ToolSpec[] }): ModelSession;
 }
@@ -65,8 +75,10 @@ export interface SteppedModel {
  * Runs one tool call the way the harness does for a stepped model: through the
  * catalog's MCP client, recorded in the transcript in the order the calls were
  * asked for. Returns what the model is shown (a long result is cut).
+ * `refused` records a call the model's client refused itself (it never ran):
+ * an error with that text, in its place in the order.
  */
-export type ToolExecutor = (call: ToolCall) => Promise<ToolOutcome>;
+export type ToolExecutor = (call: ToolCall, opts?: { refused?: string }) => Promise<ToolOutcome>;
 
 /** What a looping model reports when its SDK has finished the conversation. */
 export interface LoopResult {
@@ -88,7 +100,7 @@ export interface LoopResult {
 }
 
 /** A model whose SDK runs the tool loop itself and calls `execute` for every tool call. */
-export interface LoopModel {
+export interface LoopModel extends ModelClock {
   readonly id: string;
   run(input: { system: string; prompt: string; tools: ToolSpec[]; execute: ToolExecutor; maxTurns: number }): Promise<LoopResult>;
 }
@@ -127,6 +139,13 @@ export interface Transcript {
    * absent when the cost is priced from the tokens (the API backend).
    */
   costUsd?: number | null;
+  /**
+   * The day the sample lived on, and, when the model's client has a clock of
+   * its own, the day it read at the end. A regrade grades on `today`; a sample
+   * whose day changed while it ran is invalid. Absent in transcripts written
+   * before samples had a day: they lived on 2026-11-28.
+   */
+  clock?: { today: string; endedOn?: string };
   finalState: WorkspaceState;
 }
 
@@ -185,13 +204,16 @@ export async function runSample(input: {
   const catalog = await connectCatalog(workspace, input.catalog);
   const tools = input.tools ? input.tools(catalog.tools) : catalog.tools;
   const calls: RecordedCall[] = [];
-  const execute: ToolExecutor = async (call) => {
+  const execute: ToolExecutor = async (call, opts) => {
     // Recorded before it runs, so calls a client runs side by side keep the order they were asked in.
     const recorded: RecordedCall = { ...call, result: '', isError: false };
     calls.push(recorded);
     let text: string;
     let isError: boolean;
-    if (!tools.some((t) => t.name === call.name)) {
+    if (opts?.refused !== undefined) {
+      text = opts.refused;
+      isError = true;
+    } else if (!tools.some((t) => t.name === call.name)) {
       text = `Unknown tool ${call.name}`;
       isError = true;
     } else {

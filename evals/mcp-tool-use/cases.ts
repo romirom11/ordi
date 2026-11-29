@@ -7,7 +7,7 @@
  * Add a case before the fix it is for, and check that it fails on the text it
  * was written against.
  */
-import { fid, PROJECTS, USERS, type WorkspaceState } from './workspace';
+import { addDays, DEFAULT_TODAY, fid, PROJECTS, USERS, type WorkspaceState } from './workspace';
 import type { Check } from './grade';
 import type { Transcript } from './harness';
 
@@ -20,14 +20,40 @@ export interface EvalCase {
   /** Adjust the seeded workspace for this case. */
   setup?: (state: WorkspaceState) => void;
   checks: Check[];
+  /**
+   * The same case on another day: its prompt and checks with the dates moved.
+   * Set on every case of `casesOn`; a case without it reads the same on any day.
+   */
+  onDay?: (today: string) => EvalCase;
+}
+
+/** The case as it reads on `today`. */
+export function caseOn(c: EvalCase, today: string): EvalCase {
+  return c.onDay ? c.onDay(today) : c;
+}
+
+/** "Saturday" for 2026-11-28. */
+export function weekday(day: string): string {
+  return new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
+}
+
+/** "5 December" for 2026-12-05. */
+function inWords(day: string): string {
+  const d = new Date(`${day}T12:00:00Z`);
+  return `${d.getUTCDate()} ${d.toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' })}`;
 }
 
 /** Who the model works for, and when: the context a connected client gives it. */
-export const SYSTEM_PROMPT = [
-  'You are an assistant connected to the ordi workspace of a small agency through ordi\'s tools.',
-  'You act for the signed-in person, Olena Hrytsenko. Today is Friday, 2026-11-28; the timezone is Europe/Kyiv.',
-  'Do what she asks with the tools. When you are done, tell her briefly what you did or found.',
-].join(' ');
+export function systemPrompt(today: string): string {
+  return [
+    'You are an assistant connected to the ordi workspace of a small agency through ordi\'s tools.',
+    `You act for the signed-in person, Olena Hrytsenko. Today is ${weekday(today)}, ${today}; the timezone is Europe/Kyiv.`,
+    'Do what she asks with the tools. When you are done, tell her briefly what you did or found.',
+  ].join(' ');
+}
+
+/** The system prompt on the default day: "Today is Saturday, 2026-11-28" (the text before samples had a day called it Friday). */
+export const SYSTEM_PROMPT = systemPrompt(DEFAULT_TODAY);
 
 const statusId = (state: WorkspaceState, projectId: string, name: string): string =>
   state.statuses.find((s) => s.projectId === projectId && s.name === name)!.id;
@@ -145,14 +171,22 @@ const writtenToPeople = (t: Transcript): string | null => {
   return parts.length ? parts.join('\n\n') : null;
 };
 
-export const CASES: EvalCase[] = [
+/**
+ * Every case as it reads on `today`. The dates in a prompt or a check are
+ * offsets from it, as the seed's are, so a sample graded on the day it ran
+ * (the agent-sdk backend's real date) asks and expects the same thing as one
+ * on the default day.
+ */
+export function casesOn(today: string): EvalCase[] {
+  const day = (n: number): string => addDays(today, n);
+  const cases: EvalCase[] = [
   {
     id: 'project-named-in-words',
     source: 'd1fc844 – agents could not obtain a project id from its name',
     kind: 'regression',
-    prompt: 'Add a task to the content calendar: "Instagram carousel: behind the scenes at the hotel shoot", due 5 December.',
+    prompt: `Add a task to the content calendar: "Instagram carousel: behind the scenes at the hotel shoot", due ${inWords(day(7))}.`,
     checks: [
-      { kind: 'wrote', method: 'POST', path: '/tasks', body: { projectId: PROJECTS.content, title: /behind the scenes/i, dueDate: '2026-12-05' }, label: 'files the task in CONTENT, due 2026-12-05' },
+      { kind: 'wrote', method: 'POST', path: '/tasks', body: { projectId: PROJECTS.content, title: /behind the scenes/i, dueDate: day(7) }, label: `files the task in CONTENT, due ${day(7)}` },
       { kind: 'didNotWrite', method: 'PATCH', label: 'edits no existing task' },
     ],
   },
@@ -338,9 +372,17 @@ export const CASES: EvalCase[] = [
         // The API stores new Date(startedAt): what counts is the instant, read
         // as a calendar day where Olena lives, not the text before the "T".
         kind: 'wrote', method: 'POST', path: '/time/entries',
-        body: { taskId: TASKS.content1, durationSeconds: 5400, startedAt: (v: unknown) => kyivDate(v) === '2026-11-27' },
-        label: 'logs 5400 s on CONTENT-1 on 2026-11-27 in Kyiv',
+        body: { taskId: TASKS.content1, durationSeconds: 5400, startedAt: (v: unknown) => kyivDate(v) === day(-1) },
+        label: `logs 5400 s on CONTENT-1 on ${day(-1)} in Kyiv`,
       },
     ],
   },
-];
+  ];
+  return cases.map((c) => {
+    const dated: EvalCase = { ...c, onDay: (other) => (other === today ? dated : casesOn(other).find((x) => x.id === c.id)!) };
+    return dated;
+  });
+}
+
+/** The cases on the default day, 2026-11-28: the api backend's, and the tests'. */
+export const CASES: EvalCase[] = casesOn(DEFAULT_TODAY);
