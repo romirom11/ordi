@@ -255,6 +255,10 @@ class UnservedRoute extends OrdiApiError {}
 const created = (body: unknown) => new Reply(201, body);
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+/** salesWork's buckets (crm/work.ts), in its order. */
+export const SALES_WORK_BUCKETS = ['overdue', 'dueToday', 'upcoming', 'waitingReply', 'nurtureDue', 'noNextAction'] as const;
+/** A Postgres sum of money(…, 2) columns as postgres-js hands it over: text with two decimals. */
+const moneyText = (n: number): string => n.toFixed(2);
 const lower = (v: unknown): string => String(v ?? '').toLowerCase();
 /** ILIKE '%q%'. */
 const ilike = (text: unknown, q: string): boolean => lower(text).includes(q.toLowerCase());
@@ -584,6 +588,35 @@ export class FakeWorkspace {
       }
       case 'GET /finance/:': // /finance/dashboard
         if (seg[1] === 'dashboard') return this.financeDashboard(qs);
+        break;
+      case 'GET /companies/:/overview':
+        return this.companyOverview(seg[1]!);
+      // The CRM's sales side is empty here: no leads, deals, contacts, notes or
+      // sales activities. Each list answers as the API does over empty tables.
+      case 'GET /sales-work': // crm/routes.ts → salesWork (work.ts): every bucket, empty
+        return SALES_WORK_BUCKETS.reduce<Row>((out, b) => ({ ...out, [b]: { rows: [], total: 0 } }), {});
+      case 'GET /leads': // listLeads: { data, truncated }
+        return { data: [], truncated: false };
+      case 'GET /deals': // idPage + pageById
+        return { data: [], nextCursor: null };
+      case 'GET /contacts':
+        if (!qs.get('companyId')) throw validation('companyId required');
+        return { data: [] };
+      case 'GET /notes':
+      case 'GET /sales-activities':
+        return { data: [] };
+      // No employees, leave or allocations either.
+      case 'GET /leave-requests':
+        // scope=mine needs the caller's employee record, which the fixture has none of.
+        if (qs.get('scope') === 'mine') throw new OrdiApiError(403, 'forbidden', 'This account is not linked to an employee record', { requiredPermission: 'people.read' });
+        return { data: [] };
+      case 'GET /allocations':
+        return { data: [] };
+      // No knowledge base spaces (find_kb_page searches through /search).
+      case 'GET /spaces':
+        return { data: [] };
+      case 'GET /time/:': // /time/unbilled
+        if (seg[1] === 'unbilled') return { data: this.unbilled(qs) };
         break;
       case 'POST /time/:': // /time/entries
         if (seg[1] === 'entries') return created(this.createTimeEntry(body));
@@ -953,6 +986,73 @@ export class FakeWorkspace {
   // ── Time (time/service.ts) ──
 
   /** POST /time/entries answers 201 with the new id and nothing else. */
+  /**
+   * `companyOverview` (crm/companies.ts): the company row, its projects and
+   * open tasks among the projects the caller can open, and, with finance.read
+   * (which this token has, as the finance dashboard shows), billing per
+   * currency and the unbilled billable hours. The billing sums come from raw
+   * SQL: text, and a receivables sum with no row to add is `0`.
+   */
+  private companyOverview(id: string): Row {
+    const s = this.state;
+    const company = s.companies.find((x) => x.id === id && !x.deletedAt);
+    if (!company) throw notFound('Company');
+    const projects = this.visibleProjects().filter((p) => p.companyId === id && !p.deletedAt);
+    const closed = new Set(s.statuses.filter((x) => x.category === 'done' || x.category === 'canceled').map((x) => x.id));
+    const openTasks = s.tasks.filter((t) => !t.deletedAt && projects.some((p) => p.id === t.projectId) && !closed.has(t.statusId)).length;
+    const invoices = s.invoices.filter((i) => i.companyId === id && !i.deletedAt);
+    const currencies = [...new Set(invoices.map((i) => i.currency))];
+    const billing = currencies.map((currency) => {
+      const mine = invoices.filter((i) => i.currency === currency);
+      const owed = mine.filter((i) => !['paid', 'canceled', 'draft'].includes(i.status));
+      return {
+        currency,
+        invoiced: moneyText(mine.reduce((n, i) => n + Number(i.total), 0)),
+        paid: moneyText(mine.reduce((n, i) => n + Number(i.amountPaid), 0)),
+        // No credit notes in the fixture.
+        receivables: owed.length ? moneyText(owed.reduce((n, i) => n + Number(i.total) - Number(i.amountPaid), 0)) : '0',
+      };
+    });
+    const unbilledSeconds = s.timeEntries
+      .filter((te) => te.billable && te.invoiceItemId === null && s.projects.some((p) => p.id === te.projectId && p.companyId === id && !p.deletedAt))
+      .reduce((n, te) => n + te.durationSeconds, 0);
+    return {
+      company,
+      activeProjects: projects.filter((p) => p.status === 'active').length,
+      totalProjects: projects.length,
+      openTasks,
+      billing,
+      unbilledHours: unbilledSeconds / 3600,
+    };
+  }
+
+  /**
+   * `unbilled` (time/service.ts): billable entries not on an invoice, of
+   * projects not deleted, per project and task, ordered by project name and
+   * task number. No entry has an hourly rate here, so every amount is 0.
+   * Only companyId is applied: list_unbilled_time sends nothing else (from
+   * and to are the web app's).
+   */
+  private unbilled(qs: URLSearchParams): Row[] {
+    const s = this.state;
+    const companyId = qs.get('companyId');
+    const groups = new Map<string, Row>();
+    for (const te of s.timeEntries) {
+      const p = s.projects.find((x) => x.id === te.projectId);
+      const t = s.tasks.find((x) => x.id === te.taskId);
+      if (!p || !t || p.deletedAt || !te.billable || te.invoiceItemId !== null) continue;
+      if (companyId && p.companyId !== companyId) continue;
+      const company = s.companies.find((c) => c.id === p.companyId);
+      const key = `${p.id}/${t.id}`;
+      const g = groups.get(key) ?? { projectId: p.id, projectName: p.name, taskId: t.id, taskNumber: t.number, taskTitle: t.title, secs: 0, currency: company?.defaultCurrency ?? 'USD' };
+      g.secs += te.durationSeconds;
+      groups.set(key, g);
+    }
+    return [...groups.values()]
+      .sort((a, b) => a.projectName.localeCompare(b.projectName) || a.taskNumber - b.taskNumber)
+      .map(({ secs, currency, ...g }) => ({ ...g, hours: round2(secs / 3600), amount: 0, currency }));
+  }
+
   private createTimeEntry(body: unknown): Row {
     const input = parse(timeEntryInputSchema, body);
     const t = this.taskById(input.taskId);

@@ -83,7 +83,7 @@ export interface ClaudeAuth {
 /** A judge that knows, after its first call, where the machine's Claude auth comes from and how it bills. */
 export interface BilledJudge extends Judge {
   billing(): Billing | undefined;
-  /** How the auth reads in the report, e.g. "a Claude subscription login (max)". */
+  /** How the auth reads in the report, e.g. "a Claude subscription login (subscriptionType "max")". */
   authSource(): string | undefined;
 }
 
@@ -231,7 +231,9 @@ export function authOf(apiKeySource: string, info?: AccountInfo): ClaudeAuth {
 
 /** The auth as the report names it. */
 export function describeAuth(auth: ClaudeAuth): string {
-  if (auth.billing === 'subscription') return `a Claude subscription login (${auth.subscriptionType})`;
+  // subscriptionType verbatim, as accountInfo() gives it: Claude Code names the plans itself, and its names
+  // change between versions (2.1.261 and 2.1.332 named the same login differently).
+  if (auth.billing === 'subscription') return `a Claude subscription login (subscriptionType ${JSON.stringify(auth.subscriptionType)})`;
   if (auth.apiKeySource !== 'none' && auth.apiKeySource !== 'oauth') return `an API key (${auth.apiKeySource})`;
   return `no API key: a token, gateway or cloud provider (${auth.apiProvider ?? 'provider unknown'}), priced per token`;
 }

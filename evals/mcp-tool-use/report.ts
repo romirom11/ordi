@@ -126,7 +126,7 @@ export interface RunResults {
    * `backend`.
    */
   judgeBackend?: Backend;
-  /** On the agent-sdk backend: Claude Code's auth as the report names it, e.g. "a Claude subscription login (max)". */
+  /** On the agent-sdk backend: Claude Code's auth as the report names it, e.g. "a Claude subscription login (subscriptionType "max")". */
   auth?: string;
   /**
    * How the model's and the judge's calls were paid for, when the backend

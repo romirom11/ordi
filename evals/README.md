@@ -260,7 +260,7 @@ paid for:
   the calls count against the plan's usage limits. The summary prints the
   cost as `n/a (subscription)` and says so, and `results.json` records
   `billing: { model: 'subscription', judge: 'subscription' }` and `auth`
-  (for example "a Claude subscription login (max)"). The billing comes from
+  (for example "a Claude subscription login (subscriptionType "max")"). The billing comes from
   the SDK's `accountInfo()`: a subscription only when the provider is
   first-party, a plan is set and no API key is in use. A bearer token or a
   cloud provider also reports no API key, so without that answer a run is
@@ -442,6 +442,18 @@ serve", a tool read an API route the fixture does not play. Serve the route in
 samples. A write listed under "Writes to routes the fake workspace does not
 serve" was counted when a check refused it, and voided the sample when none
 did; serve the route if a case should accept that write.
+
+The workspace has no CRM sales data, people records or knowledge base: no
+leads, deals, contacts, notes, sales activities, employees, leave,
+allocations or spaces. The reads a model makes while looking around still
+answer as the API does over empty tables (`get_sales_work`, `list_leads`,
+`list_deals`, `list_contacts`, `list_notes`, `list_sales_activities`,
+`list_pending_leave`, `get_team_availability`, `list_kb_spaces`), and
+`get_company_overview` and `list_unbilled_time` are computed from the
+seeded companies, projects, invoices and time entries. Still unserved, so a
+call voids the sample: `list_deal_stages`, `list_sales_playbooks`,
+`get_project_profitability`, `get_labor_cost` and
+`get_recruitment_pipeline`.
 
 ## The judge
 

@@ -269,7 +269,7 @@ describe('the agent-sdk model', () => {
     expect(authOf('none', { apiProvider: 'vertex', subscriptionType: 'max' }).billing).toBe('api-key');
     expect(authOf('ANTHROPIC_API_KEY', { apiProvider: 'firstParty', subscriptionType: 'max', apiKeySource: 'ANTHROPIC_API_KEY' }).billing).toBe('api-key');
     expect(authOf('none').billing).toBe('api-key');
-    expect(describeAuth(authOf('none', { apiProvider: 'firstParty', subscriptionType: 'max' }))).toBe('a Claude subscription login (max)');
+    expect(describeAuth(authOf('none', { apiProvider: 'firstParty', subscriptionType: 'max' }))).toBe('a Claude subscription login (subscriptionType "max")');
     expect(describeAuth(authOf('ANTHROPIC_API_KEY'))).toBe('an API key (ANTHROPIC_API_KEY)');
     expect(describeAuth(authOf('none', { apiProvider: 'gateway' }))).toBe('no API key: a token, gateway or cloud provider (gateway), priced per token');
   });
@@ -408,7 +408,7 @@ describe('the agent-sdk judge', () => {
     // No thinking option: Claude Code 2.1.332 turns `disabled` into adaptive for Haiku 5.5; the env leaves the parameter out.
     expect(options.thinking).toBeUndefined();
     expect(judge.billing()).toBe('subscription');
-    expect(judge.authSource()).toBe('a Claude subscription login (max)');
+    expect(judge.authSource()).toBe('a Claude subscription login (subscriptionType "max")');
     expect(JSON_ONLY).toMatch(/grade only what is between the markers/);
   });
 
@@ -612,13 +612,13 @@ describe('main on the agent-sdk backend', () => {
     expect(await main(['--case', outOfReach.id, '--samples', '2', '--out', dir], d)).toBe(0);
     expect(modelFakes).toHaveLength(2);
     const results = parseResults(await readFile(join(dir, 'results.json'), 'utf8'), 'results.json');
-    expect(results).toMatchObject({ backend: 'agent-sdk', auth: 'a Claude subscription login (max)', billing: { model: 'subscription', judge: 'subscription' } });
+    expect(results).toMatchObject({ backend: 'agent-sdk', auth: 'a Claude subscription login (subscriptionType "max")', billing: { model: 'subscription', judge: 'subscription' } });
     expect(results.cases[0]).toMatchObject({ pass: true, passed: 2, costUsd: null, judgeCostUsd: null });
     expect(results.cases[0]!.samples[0]!.calls.map((c) => c.name)).toEqual(['list_projects']);
     expect(results.totals.usage).toEqual({ inputTokens: 6000, outputTokens: 400, cacheReadTokens: 2000, cacheWriteTokens: 1000 });
     expect(results.judgeProbe).toMatchObject({ costUsd: null });
     const summary = renderSummary(results);
-    expect(summary).toContain('- Backend: agent-sdk (Claude Code through the Claude Agent SDK, authenticated by a Claude subscription login (max))');
+    expect(summary).toContain('- Backend: agent-sdk (Claude Code through the Claude Agent SDK, authenticated by a Claude subscription login (subscriptionType "max"))');
     expect(summary).toContain('- Tokens: 6,000 in, 400 out, 2,000 cache read, 1,000 cache write');
     expect(summary).toContain('- Cost: n/a (subscription)');
     expect(summary).toContain('- Cost is n/a for calls on a Claude subscription');

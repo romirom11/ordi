@@ -24,10 +24,13 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { financeDashboard } from '../../apps/api/src/domains/finance/service';
 import type { askForInput } from '../../apps/api/src/domains/projects/questions';
 import type { addComment, getProject, listComments, listCommentsPage, listProjects, listTasks, myTasks } from '../../apps/api/src/domains/projects/service';
+import type { listLeads } from '../../apps/api/src/domains/crm/leads';
+import type { salesWork } from '../../apps/api/src/domains/crm/work';
 import type { SecretView } from '../../apps/api/src/domains/secrets/service';
+import type { unbilled } from '../../apps/api/src/domains/time/service';
 import { runSample } from './harness';
 import { scriptedModel } from './model';
-import { FakeWorkspace, fid, PROJECTS, seedWorkspace, USERS, type WorkspaceState } from './workspace';
+import { FakeWorkspace, fid, PROJECTS, SALES_WORK_BUCKETS, seedWorkspace, USERS, type WorkspaceState } from './workspace';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -232,6 +235,82 @@ describe('rows served as the API serves its tables', () => {
   });
 });
 
+describe('the empty sales, people and knowledge-base side, as the API answers over empty tables', () => {
+  it('sales work: every bucket of salesWork, each { rows, total }, for either scope', async () => {
+    const { w, api } = workspace();
+    for (const scope of ['mine', 'all']) {
+      const work = await api.get<Record<string, { rows: unknown[]; total: number }>>(`/sales-work?scope=${scope}`);
+      expect(keys(work)).toEqual([...SALES_WORK_BUCKETS].sort());
+      expect(Object.values(work).every((b) => keys(b).join() === 'rows,total' && b.rows.length === 0 && b.total === 0)).toBe(true);
+    }
+    expect(w.unserved).toEqual([]);
+    expectTypeOf<keyof Out<typeof salesWork>>().toEqualTypeOf<Keys<typeof SALES_WORK_BUCKETS>>();
+    expectTypeOf<keyof Out<typeof salesWork>['overdue']>().toEqualTypeOf<'rows' | 'total'>();
+    const route = apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/sales-work'");
+    expect(route).toContain("const scope = c.req.query('scope') === 'all' ? 'all' : 'mine';");
+    expect(route).toContain('return c.json(await svc.salesWork(');
+  });
+
+  it('leads, deals, contacts, notes and sales activities: the lists\' envelopes', async () => {
+    const { w, api } = workspace();
+    expect(await api.get('/leads?status=new')).toEqual({ data: [], truncated: false });
+    expectTypeOf<keyof Out<typeof listLeads>>().toEqualTypeOf<'data' | 'truncated'>();
+    expect(await api.get('/deals')).toEqual({ data: [], nextCursor: null });
+    expect(apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/deals'")).toContain('return c.json(pageById(rows, limit));');
+    expect(await api.get(`/contacts?companyId=${fid(300)}`)).toEqual({ data: [] });
+    await expect(api.get('/contacts')).rejects.toMatchObject({ status: 400 });
+    const contacts = apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/contacts'");
+    expect(contacts).toContain("if (!companyId) throw err.validation('companyId required');");
+    expect(contacts).toContain('return c.json({ data: await svc.listContacts(companyId) });');
+    expect(await api.get(`/notes?companyId=${fid(300)}`)).toEqual({ data: [] });
+    expect(apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/notes'")).toContain('return c.json({ data: rows });');
+    expect(await api.get(`/sales-activities?companyId=${fid(300)}`)).toEqual({ data: [] });
+    expect(apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/sales-activities'")).toContain('return c.json({ data: await svc.listSalesActivities({');
+    expect(w.unserved).toEqual([]);
+  });
+
+  it('leave, allocations and knowledge-base spaces: empty lists; my own leave needs an employee record', async () => {
+    const { api } = workspace();
+    expect(await api.get('/leave-requests?status=pending')).toEqual({ data: [] });
+    await expect(api.get('/leave-requests?scope=mine')).rejects.toMatchObject({ status: 403 });
+    const leave = apiSource('apps/api/src/domains/people/routes.ts', "  app.get('/leave-requests'");
+    expect(leave).toContain("if (!own) throw err.forbidden('This account is not linked to an employee record', 'people.read');");
+    expect(await api.get('/allocations')).toEqual({ data: [] });
+    expect(apiSource('apps/api/src/domains/people/routes.ts', "  app.get('/allocations'")).toContain('return c.json({ data: rows.filter((a) => visible.has(a.projectId)) });');
+    expect(await api.get('/spaces')).toEqual({ data: [] });
+    expect(apiSource('apps/api/src/domains/kb/routes.ts', "  app.get('/spaces'")).toContain('c.json({ data: await svc.listSpaces(currentActor(c)) })');
+  });
+
+  it('company overview: the company row, its reachable projects and open tasks, billing per currency and unbilled hours', async () => {
+    const { api } = workspace((s) => {
+      s.timeEntries.push({ id: fid(700), taskId: fid(500), userId: USERS.olena, projectId: PROJECTS.content, startedAt: '2026-11-27T09:00:00.000Z', durationSeconds: 5400, note: '', billable: true, hourlyRate: null, costRate: null, invoiceItemId: null, createdAt: '2026-11-27T09:00:00.000Z', updatedAt: '2026-11-27T09:00:00.000Z', version: 1 });
+    });
+    const lakeside = await api.get<Record<string, any>>(`/companies/${fid(300)}/overview`);
+    expect(keys(lakeside)).toEqual(['activeProjects', 'billing', 'company', 'openTasks', 'totalProjects', 'unbilledHours']);
+    expect(keys(lakeside.company)).toEqual(columns(db.companies));
+    // CONTENT: three tasks open. INV-0041 sent (4200), INV-0043 a draft (2500): only the sent one is owed.
+    expect(lakeside).toMatchObject({ activeProjects: 1, totalProjects: 1, openTasks: 3, unbilledHours: 1.5, billing: [{ currency: 'EUR', invoiced: '6700.00', paid: '0.00', receivables: '4200.00' }] });
+    const northwind = await api.get<Record<string, any>>(`/companies/${fid(301)}/overview`);
+    expect(northwind).toMatchObject({ openTasks: 2, unbilledHours: 0, billing: [{ invoiced: '1800.00', paid: '900.00', receivables: '900.00' }] });
+    await expect(api.get(`/companies/${fid(399)}/overview`)).rejects.toMatchObject({ status: 404 });
+    const src = apiSource('apps/api/src/domains/crm/companies.ts', 'export async function companyOverview');
+    expect(literalKeys(src, 'const out: Record<string, unknown> = {')).toEqual(['activeProjects', 'company', 'openTasks', 'totalProjects']);
+    expect([...src.matchAll(/\bout\.(\w+) =/g)].map((m) => m[1])).toEqual(['billing', 'unbilledHours']);
+    // The billing select: currency and the three sums, by those names.
+    for (const part of ['select currency,', ') as invoiced', ') as paid', "filter (where status not in ('paid','canceled','draft')),0) as receivables", 'group by currency']) expect(src).toContain(part);
+  });
+
+  it('unbilled time: per project and task, with hours and amount', async () => {
+    const { api } = workspace((s) => {
+      s.timeEntries.push({ id: fid(700), taskId: fid(500), userId: USERS.olena, projectId: PROJECTS.content, startedAt: '2026-11-27T09:00:00.000Z', durationSeconds: 5400, note: '', billable: true, hourlyRate: null, costRate: null, invoiceItemId: null, createdAt: '2026-11-27T09:00:00.000Z', updatedAt: '2026-11-27T09:00:00.000Z', version: 1 });
+    });
+    const res = await api.get<{ data: Record<string, unknown>[] }>(`/time/unbilled?companyId=${fid(300)}`);
+    expect(res.data).toEqual([{ projectId: PROJECTS.content, projectName: 'Content calendar', taskId: fid(500), taskNumber: 1, taskTitle: 'Write the November newsletter', hours: 1.5, amount: 0, currency: 'EUR' }]);
+    expect((await api.get<{ data: unknown[] }>(`/time/unbilled?companyId=${fid(301)}`)).data).toEqual([]);
+    expectTypeOf<keyof Out<typeof unbilled>[number]>().toEqualTypeOf<'projectId' | 'projectName' | 'taskId' | 'taskNumber' | 'taskTitle' | 'hours' | 'amount' | 'currency'>();
+  });
+});
+
 describe('computed responses, held to the handler that builds them', () => {
   it('my tasks: the five buckets with snake_case rows', async () => {
     const { api } = workspace();
@@ -373,8 +452,8 @@ describe('refusals the API gives', () => {
 
   it('records a read of a route it does not serve, so the sample counts as invalid', async () => {
     const { w, api } = workspace();
-    await expect(api.get('/deals')).rejects.toMatchObject({ status: 404 });
-    expect(w.unserved).toEqual(['GET /deals']);
+    await expect(api.get('/deal-stages')).rejects.toMatchObject({ status: 404 });
+    expect(w.unserved).toEqual(['GET /deal-stages']);
     expect(w.writes).toEqual([]);
   });
 
