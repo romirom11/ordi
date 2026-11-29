@@ -24,7 +24,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { buildServer, type ConfirmPolicy, type ProposedCall, type StoredProposal } from '@ordi/mcp/server';
 import { OrdiClient } from '@ordi/mcp/client';
-import { getDb, schema, eq, and, desc, sql, inArray, lte } from '@ordi/db';
+import { getDb, schema, eq, and, desc, sql, inArray, lte, lt, isNull, or, asc } from '@ordi/db';
 import { ulid } from 'ulid';
 import { AGENT_PROPOSAL_TTL_DAYS, type AgentProposalStatus } from '@ordi/shared';
 import type { Actor } from '../../context';
@@ -37,9 +37,9 @@ import { accessibleProjectIds, assertProject } from '../../core/access';
 import { activeRunSecrets, scrubDeep, stillCarriesSecret } from '../../core/agent-write-scrub';
 import { env } from '../../env';
 import { recordRunEvent } from './run-events';
-import { describeProposal, type ProposalTarget } from './proposal-summary';
+import { describeProposal, readerScope, type ProposalTarget, type ReaderScope } from './proposal-summary';
 
-const { agentProposals, agentRuns, agentProfiles, apiTokens, users, tasks, projects, externalAgents } = schema;
+const { agentProposals, agentRuns, agentProfiles, apiTokens, users, tasks, projects, externalAgents, rolePermissions } = schema;
 
 type ProposalRow = typeof agentProposals.$inferSelect;
 type TokenRow = typeof apiTokens.$inferSelect;
@@ -48,6 +48,11 @@ type TokenRow = typeof apiTokens.$inferSelect;
 const APPROVAL_TOKEN_MS = 5 * 60_000;
 /** The longest result text kept on the proposal. */
 const RESULT_MAX = 20_000;
+/** An approved call with no outcome recorded after this long lost its process. */
+const OUTCOME_LOST_MS = 15 * 60_000;
+export const OUTCOME_UNKNOWN = 'outcome unknown: the call may or may not have run';
+/** Approval tokens are kept this long after they end, then deleted. */
+const APPROVAL_TOKEN_KEEP_MS = 86_400_000;
 
 export interface ProposalView {
   id: string;
@@ -98,10 +103,21 @@ async function firstPerson(ids: (string | null | undefined)[]): Promise<{ id: st
   return null;
 }
 
+/** The longest-standing active person holding agents.manage: who decides when nobody else is there. */
+async function agentsManager(): Promise<{ id: string; name: string } | null> {
+  const { db } = getDb();
+  const [row] = await db.select({ id: users.id, name: users.name }).from(users)
+    .innerJoin(rolePermissions, and(eq(rolePermissions.roleId, users.roleId), eq(rolePermissions.permission, 'agents.manage')))
+    .where(and(eq(users.isActive, true), eq(users.actorType, 'user')))
+    .orderBy(asc(users.createdAt), asc(users.id)).limit(1);
+  return row ?? null;
+}
+
 /**
  * Who decides: the person who asked the run for the work (assigned the task,
  * wrote the comment), else the task's reporter, else its creator, else the
- * person who set the agent up (or owns it, for a personal agent).
+ * person who set the agent up (or owns it, for a personal agent), else a
+ * holder of agents.manage. Null only when the workspace has none of them.
  */
 async function waitingOnFor(agentUserId: string, run: typeof agentRuns.$inferSelect | null) {
   const { db } = getDb();
@@ -110,7 +126,7 @@ async function waitingOnFor(agentUserId: string, run: typeof agentRuns.$inferSel
     : [];
   const [profile] = await db.select({ createdBy: agentProfiles.createdBy }).from(agentProfiles).where(eq(agentProfiles.userId, agentUserId));
   const [ext] = await db.select({ ownerUserId: externalAgents.ownerUserId }).from(externalAgents).where(eq(externalAgents.userId, agentUserId));
-  return firstPerson([run?.requestedBy, task?.reporterId, task?.createdBy, profile?.createdBy, ext?.ownerUserId]);
+  return (await firstPerson([run?.requestedBy, task?.reporterId, task?.createdBy, profile?.createdBy, ext?.ownerUserId])) ?? agentsManager();
 }
 
 function broadcastProposal(row: Pick<ProposalRow, 'id' | 'taskId' | 'runId' | 'waitingOn'>, projectId: string | null): void {
@@ -134,6 +150,8 @@ async function storeProposal(token: TokenRow, call: ProposedCall): Promise<Store
     }
   }
   const waitingOn = await waitingOnFor(token.userId, run ?? null);
+  // A proposal nobody can decide would only wait out its week: say so now.
+  if (!waitingOn) throw new Error('Nobody in this workspace can approve this action (no active person holds agents.manage). Do not try it again; tell the person it needs someone who can approve it.');
   const id = ulid();
   const row = {
     id, runId: run?.id ?? null, agentUserId: token.userId,
@@ -148,9 +166,9 @@ async function storeProposal(token: TokenRow, call: ProposedCall): Promise<Store
       diff: { tool: call.tool, runId: row.runId, taskId: row.taskId, waitingOn: row.waitingOn },
     });
   });
-  if (run) await recordRunEvent(run.id, 'log', { message: `${call.tool} was not run: it waits for ${waitingOn?.name ?? 'a person'} to approve it (proposal ${id}).` });
+  if (run) await recordRunEvent(run.id, 'log', { message: `${call.tool} was not run: it waits for ${waitingOn.name} to approve it (proposal ${id}).` });
   broadcastProposal(row, run?.projectId ?? null);
-  return { proposalId: id, waitingOn: waitingOn?.name ?? null };
+  return { proposalId: id, waitingOn: waitingOn.name };
 }
 
 /** The policy the MCP endpoint builds the catalog with for a token whose confirm policy is `irreversible`. */
@@ -160,13 +178,13 @@ export function proposalPolicy(token: TokenRow): ConfirmPolicy {
 
 /* ─────────────────────────── Reading ─────────────────────────── */
 
-/** The task a proposal is on, when the reader can open its project now. */
-async function readableTask(actor: Actor, taskId: string | null) {
+/** The task a proposal is on, when it is live and the reader can open its project now. */
+async function readableTask(scope: ReaderScope, taskId: string | null) {
   if (!taskId) return null;
   const { db } = getDb();
   const [t] = await db.select({ id: tasks.id, projectId: tasks.projectId, number: tasks.number, title: tasks.title, key: projects.key })
-    .from(tasks).innerJoin(projects, eq(projects.id, tasks.projectId)).where(eq(tasks.id, taskId));
-  if (!t || !(await accessibleProjectIds(actor)).includes(t.projectId)) return null;
+    .from(tasks).innerJoin(projects, eq(projects.id, tasks.projectId)).where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt)));
+  if (!t || !(await scope.projectIds()).has(t.projectId)) return null;
   return { id: t.id, projectId: t.projectId, ref: `${t.key}-${t.number}`, title: t.title };
 }
 
@@ -187,10 +205,12 @@ async function toViews(actor: Actor, rows: ProposalRow[]): Promise<ProposalView[
   const names = new Map((await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, people))).map((u) => [u.id, u.name]));
   const person = (id: string | null) => (id ? { id, name: names.get(id) ?? '' } : null);
   const now = new Date();
+  // One reach per read, whatever the number of cards and the records they name.
+  const scope = readerScope(actor);
   const views: ProposalView[] = [];
   for (const row of rows) {
-    const task = await readableTask(actor, row.taskId);
-    const described = await describeProposal(actor, row.tool, row.arguments as Record<string, unknown>);
+    const task = await readableTask(scope, row.taskId);
+    const described = await describeProposal(actor, row.tool, row.arguments as Record<string, unknown>, scope);
     const status = effectiveStatus(row, now);
     const mine = row.decidedBy === actor.userId;
     views.push({
@@ -217,7 +237,7 @@ async function loadProposal(id: string): Promise<ProposalRow> {
 /** A proposal on a task the reader cannot open does not exist for them; one on no task, for anyone but its decider. */
 async function assertReadable(actor: Actor, row: ProposalRow): Promise<void> {
   if (row.taskId) {
-    const [t] = await getDb().db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, row.taskId));
+    const [t] = await getDb().db.select({ projectId: tasks.projectId }).from(tasks).where(and(eq(tasks.id, row.taskId), isNull(tasks.deletedAt)));
     if (!t) throw err.notFound('Proposal not found');
     await assertProject(actor, t.projectId, 'viewer').catch(() => { throw err.notFound('Proposal not found'); });
     return;
@@ -234,7 +254,7 @@ export async function getProposal(actor: Actor, id: string): Promise<ProposalVie
 /** The proposals on one task, newest first: the run block's cards. Visibility follows the task, as the runs' does. */
 export async function listTaskProposals(actor: Actor, taskId: string, limit: number): Promise<ProposalView[]> {
   const { db } = getDb();
-  const [task] = await db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, taskId));
+  const [task] = await db.select({ projectId: tasks.projectId }).from(tasks).where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt)));
   if (!task) throw err.notFound('Task not found');
   await assertProject(actor, task.projectId, 'viewer');
   const rows = await db.select().from(agentProposals).where(eq(agentProposals.taskId, taskId))
@@ -289,6 +309,7 @@ async function decide(actor: Actor, id: string, to: 'approved' | 'declined', rea
     if (!mayDecide(actor, row, true)) throw err.forbidden('This proposal waits on someone else');
     if (row.status === 'pending' && row.expiresAt <= new Date()) {
       await tx.update(agentProposals).set({ status: 'expired' }).where(eq(agentProposals.id, id));
+      await writeExpired(tx, row);
       return { row, refused: 'expired' as const };
     }
     if (row.status !== 'pending') return { row, refused: 'decided' as const };
@@ -306,6 +327,14 @@ async function decide(actor: Actor, id: string, to: 'approved' | 'declined', rea
     throw err.conflict(outcome.refused === 'expired' ? 'This proposal has expired' : 'This proposal was already decided', current);
   }
   return outcome.row;
+}
+
+/** R8: an expiry is a decision too, the system's. */
+async function writeExpired(tx: Parameters<typeof writeActivity>[0], row: Pick<ProposalRow, 'id' | 'tool' | 'agentUserId' | 'taskId'>): Promise<void> {
+  await writeActivity(tx, {
+    entityType: 'agent_proposal', entityId: row.id, action: 'expired', actorId: null, actorType: 'system',
+    diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId },
+  });
 }
 
 /** Text of a tool result, as the agent would have read it. */
@@ -361,7 +390,11 @@ export async function approveProposal(actor: Actor, id: string): Promise<Proposa
   const text = outcome.text.length > RESULT_MAX ? `${outcome.text.slice(0, RESULT_MAX)}…` : outcome.text;
   const { db } = getDb();
   await db.transaction(async (tx) => {
-    await tx.update(agentProposals).set(outcome.ok ? { result: text } : { status: 'failed', error: text }).where(eq(agentProposals.id, id));
+    // Still `approved`: a sweep that gave up on it meanwhile has said so already.
+    const done = await tx.update(agentProposals)
+      .set({ ...(outcome.ok ? { result: text } : { status: 'failed', error: text }), executedAt: new Date() })
+      .where(and(eq(agentProposals.id, id), eq(agentProposals.status, 'approved'))).returning({ id: agentProposals.id });
+    if (!done.length) return;
     await writeActivity(tx, {
       entityType: 'agent_proposal', entityId: id, action: outcome.ok ? 'executed' : 'failed', actorId: actor.userId, actorType: actor.actorType,
       diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId },
@@ -379,11 +412,38 @@ export async function declineProposal(actor: Actor, id: string, reason?: string)
   return getProposal(actor, id);
 }
 
-/** Marks pending proposals past their expiry as expired; reads already treat them so. Hourly. */
-export async function expireAgentProposals(now = new Date()): Promise<{ expired: number }> {
+/**
+ * The hourly clean-up:
+ * - pending proposals past their expiry are marked expired (reads already
+ *   treat them so), each with its activity line;
+ * - an approved call whose outcome was never recorded 15 minutes on lost its
+ *   process mid-way: it is failed, outcome unknown, since it may have run;
+ * - approval tokens a day past their end are deleted.
+ */
+export async function sweepAgentProposals(now = new Date()): Promise<{ expired: number; outcomeUnknown: number; tokensDeleted: number }> {
   const { db } = getDb();
-  const rows = await db.update(agentProposals).set({ status: 'expired' })
-    .where(and(eq(agentProposals.status, 'pending'), lte(agentProposals.expiresAt, now)))
-    .returning({ id: agentProposals.id });
-  return { expired: rows.length };
+  const expired = await db.transaction(async (tx) => {
+    const rows = await tx.update(agentProposals).set({ status: 'expired' })
+      .where(and(eq(agentProposals.status, 'pending'), lte(agentProposals.expiresAt, now)))
+      .returning({ id: agentProposals.id, tool: agentProposals.tool, agentUserId: agentProposals.agentUserId, taskId: agentProposals.taskId });
+    for (const row of rows) await writeExpired(tx, row);
+    return rows.length;
+  });
+  const outcomeUnknown = await db.transaction(async (tx) => {
+    const rows = await tx.update(agentProposals).set({ status: 'failed', error: OUTCOME_UNKNOWN })
+      .where(and(eq(agentProposals.status, 'approved'), isNull(agentProposals.executedAt), lt(agentProposals.decidedAt, new Date(now.getTime() - OUTCOME_LOST_MS))))
+      .returning({ id: agentProposals.id, tool: agentProposals.tool, agentUserId: agentProposals.agentUserId, taskId: agentProposals.taskId });
+    for (const row of rows) {
+      await writeActivity(tx, {
+        entityType: 'agent_proposal', entityId: row.id, action: 'failed', actorId: null, actorType: 'system',
+        diff: { tool: row.tool, agentUserId: row.agentUserId, taskId: row.taskId, error: OUTCOME_UNKNOWN },
+      });
+    }
+    return rows.length;
+  });
+  const before = new Date(now.getTime() - APPROVAL_TOKEN_KEEP_MS);
+  const tokens = await db.delete(apiTokens)
+    .where(and(eq(apiTokens.purpose, 'approval'), or(lt(apiTokens.revokedAt, before), lt(apiTokens.expiresAt, before))))
+    .returning({ id: apiTokens.id });
+  return { expired, outcomeUnknown, tokensDeleted: tokens.length };
 }

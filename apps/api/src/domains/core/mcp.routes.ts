@@ -38,6 +38,7 @@ import { sha256 } from '../../lib/crypto';
 import type { AppEnv } from '../../context';
 import { env } from '../../env';
 import { proposalPolicy } from '../agents/proposals';
+import { mcpInternalHeaders } from '../../core/mcp-internal';
 
 /**
  * The origin this request actually arrived on.
@@ -160,7 +161,9 @@ export function mcpRoutes() {
 
     // publicUrl: image links handed to the agent must resolve on the app
     // origin – the localhost baseUrl only exists inside this process.
-    const client = new OrdiClient({ baseUrl: `http://localhost:${env.port}`, token: raw, publicUrl: env.appUrl });
+    // The internal marker lets a run token that asks before irreversible
+    // actions through to the API – from here only (core/mcp-internal.ts).
+    const client = new OrdiClient({ baseUrl: `http://localhost:${env.port}`, token: raw, publicUrl: env.appUrl, headers: mcpInternalHeaders() });
     // `?preload=run` (an agent run's URL) lists the run's core tools as
     // always loaded (ORD-65). Only a loading hint: whoever asks for it gets
     // the same tools and permissions as without it.

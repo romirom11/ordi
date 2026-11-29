@@ -20,6 +20,14 @@ import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { claimRuns } from '../domains/agents/runs';
 import { recordRunEvent, runBriefNonces, sessionBriefNonces } from '../domains/agents/run-events';
 import { env } from '../env';
+import { mcpInternalHeaders } from '../core/mcp-internal';
+
+/**
+ * The agent's writes reach this API through ordi's MCP server, whose client
+ * marks them: a run token that asks before irreversible actions is refused
+ * on REST without it (core/mcp-internal.ts).
+ */
+const MCP = mcpInternalHeaders();
 
 const KEY = 'sk_test_51SuperSecretStripeKey';
 const PASSWORD = 'adm1n-Panel-Pa55word';
@@ -202,7 +210,7 @@ describe('what the run writes back', () => {
       const auth = (input.mcpServers.ordi!.headers as Record<string, string>).Authorization!;
       taskId = /tasks\/([A-Z0-9]+)/.exec(input.prompt)?.[1] ?? taskId;
       const res = await app.request(`/api/v1/tasks/${taskId}/comments`, {
-        method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' },
+        method: 'POST', headers: { authorization: auth, ...MCP, 'content-type': 'application/json' },
         body: JSON.stringify({ body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `The admin password is ${PASSWORD}` }] }] } }),
       });
       expect(res.status).toBe(201);
@@ -238,7 +246,7 @@ describe('what the run writes back', () => {
       await input.onEvent({ type: 'assistant', text: `The block id is ${blockId}`, toolUses: [] });
       const auth = (input.mcpServers.ordi!.headers as Record<string, string>).Authorization!;
       const res = await app.request(`/api/v1/tasks/${taskId}/comments`, {
-        method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' },
+        method: 'POST', headers: { authorization: auth, ...MCP, 'content-type': 'application/json' },
         body: JSON.stringify({ body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Run context: blocks carry id="${blockId}"` }] }] } }),
       });
       expect(res.status).toBe(201);
@@ -277,18 +285,18 @@ describe('what the run writes back', () => {
       const taskId = running!.taskId;
       const half = KEY.length / 2;
       split = (await app.request(`/api/v1/tasks/${taskId}/comments`, {
-        method: 'POST', headers: { authorization: auth, 'Content-Type': 'Application/JSON' },
+        method: 'POST', headers: { authorization: auth, ...MCP, 'Content-Type': 'Application/JSON' },
         body: JSON.stringify({ body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: KEY.slice(0, half) }, { type: 'text', text: KEY.slice(half) }] }] } }),
       })).status;
       // The same value sent as text/plain with \u escapes: the route would still parse it as JSON.
       const escaped = JSON.stringify({ body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: KEY }] }] } })
         .replace(KEY, [...KEY].map((ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
       plain = (await app.request(`/api/v1/tasks/${taskId}/comments`, {
-        method: 'POST', headers: { authorization: auth, 'content-type': 'text/plain' }, body: escaped,
+        method: 'POST', headers: { authorization: auth, ...MCP, 'content-type': 'text/plain' }, body: escaped,
       })).status;
       const form = new FormData();
       form.append('file', new File([`key=${KEY}\n`], 'notes.txt', { type: 'text/plain' }), 'notes.txt');
-      upload = (await app.request('/api/v1/attachments', { method: 'POST', headers: { authorization: auth }, body: form })).status;
+      upload = (await app.request('/api/v1/attachments', { method: 'POST', headers: { authorization: auth, ...MCP }, body: form })).status;
       return done;
     }));
     const { runId } = await runTask('Write the notes');
@@ -402,7 +410,7 @@ describe('what the run writes back', () => {
     // The model, resumed, repeats an id from the first start: in the log and in a comment.
     await recordRunEvent(run!.id, 'log', { message: `earlier id ${first[0]}` });
     const res = await app.request(`/api/v1/tasks/${task.id}/comments`, {
-      method: 'POST', headers: { authorization: `Bearer ${again!.token}`, 'content-type': 'application/json' },
+      method: 'POST', headers: { authorization: `Bearer ${again!.token}`, ...MCP, 'content-type': 'application/json' },
       body: JSON.stringify({ body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `ids ${first[0]} ${second[0]}` }] }] } }),
     });
     expect(res.status).toBe(201);

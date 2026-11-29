@@ -86,7 +86,7 @@ export interface InboxData {
   /** The approver's own employee card, where leave is decided; null without one. */
   approverEmployeeId: string | null;
   /** Full counts where a section shows only the newest rows. */
-  totals: { waitingOnYou: number };
+  totals: { waitingOnYou: number; proposals: number };
 }
 
 export interface InboxCount { waitingOnYou: number; approvals: number; proposals: number; total: number }

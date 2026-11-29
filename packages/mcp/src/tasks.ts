@@ -25,6 +25,7 @@ import { z } from 'zod';
 import { MAX_SUBTASK_DEPTH, TASK_PRIORITIES, TASK_STATUS_CATEGORIES, docToText, secretEnvVars, textToDoc } from '@ordi/shared';
 import { OrdiApiError, type OrdiClient } from './client';
 import { absolutizeImageSrcs, projectDescriptionText, relativizeImageSrcs, wrap } from './format';
+import { proposeCall, type ConfirmPolicy } from './proposals';
 import { PROJECT_STATUSES } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -401,7 +402,7 @@ const writeSchema = {
   milestone: z.string().nullable().optional().describe('Milestone id or name (see get_project_schema) – the stage of the project this task delivers; null takes it out'),
 };
 
-export function registerTaskTools(server: McpServer, client: OrdiClient): void {
+export function registerTaskTools(server: McpServer, client: OrdiClient, confirm?: ConfirmPolicy): void {
   // Bodies cross the tool boundary with image markers resolved to fetchable
   // urls, and come back relative before anything is stored or fingerprinted –
   // fingerprints always compare the stored (relative) form.
@@ -999,12 +1000,24 @@ export function registerTaskTools(server: McpServer, client: OrdiClient): void {
     keyField: z.string().optional().describe(`Custom field key holding the key; defaults to ${DEFAULT_KEY_FIELD}`),
     ifExists: z.enum(['update', 'skip']).optional().describe('What to do when the key is already there; defaults to update'),
     force: z.boolean().optional().describe('Overwrite even when the task was edited in ordi after the last upsert'),
-  }, ({ project, key, title, links, keyField, ifExists, force, ...args }) => wrap(async () => {
+  }, (input) => wrap(async () => {
+    const { project, key, title, links, keyField, ifExists, force, ...args } = input;
     if (args.text !== undefined) args.text = fromAgent(args.text);
     const projectId = await resolveProjectId(client, project);
     const vocab = vocabLoader(client, projectId);
     const field = keyField ?? DEFAULT_KEY_FIELD;
     const existing = await findByKey(client, projectId, field, key);
+
+    // Under the confirm policy `irreversible`, an update that would replace
+    // what a person may have written – forced over their edit, or on a task
+    // this tool never fingerprinted – is the rewrite update_task proposes,
+    // so it waits the same way: stored as it was asked, run on approval.
+    // Creating, skipping and refreshing the agent's own untouched content
+    // still run at once.
+    if (confirm && existing && ifExists !== 'skip' && (force || !existing.customFields?.[HASH_FIELD])) {
+      return proposeCall(confirm, { tool: 'upsert_task', arguments: input as Record<string, unknown> });
+    }
+
     const body = await writeBody(args, vocab, { client, projectId, taskId: existing?.id });
 
     if (!existing) {

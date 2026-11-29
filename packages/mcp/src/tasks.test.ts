@@ -11,7 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { buildServer, textToDoc, docToText } from './server';
+import { buildServer, textToDoc, docToText, type ConfirmPolicy, type ProposedCall } from './server';
 import { OrdiClient, OrdiApiError } from './client';
 
 type Row = Record<string, any>;
@@ -498,6 +498,75 @@ describe('creating a full card', () => {
     expect(res.isError).toBe(true);
     expect(errorText(res)).toContain('CONTENT-1');
     expect(api.posts).toEqual([]);
+  });
+});
+
+describe('upsert_task under the confirm policy irreversible', () => {
+  const args = {
+    project: 'CONTENT', key: '2026-08-10-linkedin-agents', title: 'Agents in production',
+    text: 'Hook line.\n\nBody paragraph.', status: 'Scheduled', dueDate: '2026-08-10',
+  };
+  async function confirming(api: OrdiClient) {
+    const proposed: ProposedCall[] = [];
+    const confirm: ConfirmPolicy = { propose: async (call) => { proposed.push(call); return { proposalId: `p${proposed.length}`, waitingOn: 'Olena' }; } };
+    const server = buildServer(api, { confirm });
+    const client = new Client({ name: 'test', version: '0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    return { client, proposed };
+  }
+
+  it('creates, and refreshes its own untouched task, at once', async () => {
+    const api = fakeOrdi();
+    const { client, proposed } = await confirming(api.client);
+    expect(body(await client.callTool({ name: 'upsert_task', arguments: args })).action).toBe('created');
+    expect(body(await client.callTool({ name: 'upsert_task', arguments: { ...args, dueDate: '2026-08-12' } })).action).toBe('updated');
+    expect(api.tasks[0]!.dueDate).toBe('2026-08-12');
+    expect(proposed).toEqual([]);
+  });
+
+  it('forced over a person\'s edit, it is a proposal of the same call and writes nothing', async () => {
+    const api = fakeOrdi();
+    const { client, proposed } = await confirming(api.client);
+    await client.callTool({ name: 'upsert_task', arguments: args });
+    api.tasks[0]!.title = 'Edited by hand';
+    api.tasks[0]!.version += 1;
+    const patchesBefore = api.patches.length;
+    // Not forced: refused as before, nothing proposed.
+    expect((await client.callTool({ name: 'upsert_task', arguments: args })).isError).toBe(true);
+    expect(proposed).toEqual([]);
+    const res = body(await client.callTool({ name: 'upsert_task', arguments: { ...args, force: true } }));
+    expect(res).toMatchObject({ proposed: true, proposalId: 'p1', waitingOn: 'Olena' });
+    expect(proposed).toEqual([{ tool: 'upsert_task', arguments: { ...args, force: true } }]);
+    expect(api.tasks[0]!.title).toBe('Edited by hand');
+    expect(api.patches.length).toBe(patchesBefore);
+  });
+
+  it('on a task it never fingerprinted (a person set the key), it is a proposal, forced or not', async () => {
+    const api = fakeOrdi({ tasks: [{
+      id: 't9', number: 9, projectId: PROJECT.id, title: 'Written by a person', statusId: 'st-idea', priority: 'none',
+      labelIds: [], customFields: { external_key: args.key }, version: 3,
+    }] });
+    const { client, proposed } = await confirming(api.client);
+    const res = body(await client.callTool({ name: 'upsert_task', arguments: args }));
+    expect(res.proposed).toBe(true);
+    expect(proposed.map((p) => p.tool)).toEqual(['upsert_task']);
+    expect(api.tasks[0]!.title).toBe('Written by a person');
+    expect(api.patches).toEqual([]);
+    // ifExists: skip still only reads.
+    expect(body(await client.callTool({ name: 'upsert_task', arguments: { ...args, ifExists: 'skip' } })).action).toBe('skipped');
+    expect(proposed).toHaveLength(1);
+  });
+
+  it('without the policy the same calls write, as before', async () => {
+    const api = fakeOrdi({ tasks: [{
+      id: 't9', number: 9, projectId: PROJECT.id, title: 'Written by a person', statusId: 'st-idea', priority: 'none',
+      labelIds: [], customFields: { external_key: args.key }, version: 3,
+    }] });
+    const client = await connect(api.client);
+    expect(body(await client.callTool({ name: 'upsert_task', arguments: args })).action).toBe('updated');
+    expect(api.tasks[0]!.title).toBe('Agents in production');
   });
 });
 

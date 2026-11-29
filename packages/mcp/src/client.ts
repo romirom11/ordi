@@ -12,6 +12,12 @@ export interface OrdiClientConfig {
    * them. Defaults to baseUrl.
    */
   publicUrl?: string;
+  /**
+   * Sent with every request besides the token. The hosted MCP endpoint marks
+   * its own calls with them, so the API can tell them from the same token
+   * used directly (a run token whose confirm policy keeps it to MCP).
+   */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -45,6 +51,7 @@ export class OrdiClient {
     const res = await fetch(`${this.cfg.baseUrl}/api/v1${path}`, {
       method,
       headers: {
+        ...this.cfg.headers,
         Authorization: `Bearer ${this.cfg.token}`,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
@@ -74,6 +81,7 @@ export class OrdiClient {
     const res = await fetch(`${this.cfg.baseUrl}/api/v1${path}`, {
       method: 'POST',
       headers: {
+        ...this.cfg.headers,
         Authorization: `Bearer ${this.cfg.token}`,
       },
       body: form as unknown as any,

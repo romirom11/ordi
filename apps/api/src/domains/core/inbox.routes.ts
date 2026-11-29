@@ -197,19 +197,20 @@ async function approvals(actor: Actor) {
 
 export async function inbox(actor: Actor) {
   const projectIds = await accessibleProjectIds(actor);
-  const [w, s, m, a, waitingTotal, p] = await Promise.all([
+  const [w, s, m, a, waitingTotal, p, proposalsTotal] = await Promise.all([
     waitingOnYou(actor, projectIds),
     agentStopped(actor, projectIds),
     mentions(actor, projectIds),
     approvals(actor),
     countWaiting(actor, projectIds),
     pendingProposalsFor(actor, LIMIT),
+    countPendingProposalsFor(actor),
   ]);
   // Approvals are decided on the approver's own employee card (its leave
   // card lists them with Approve / Reject); without one, on People → Leave.
   const me = a.length ? await employeeOfUser(actor.userId) : null;
   // The list shows the newest LIMIT; the header counts them all.
-  return { waitingOnYou: w, agentStopped: s, mentions: m, approvals: a, proposals: p, approverEmployeeId: me?.id ?? null, totals: { waitingOnYou: waitingTotal } };
+  return { waitingOnYou: w, agentStopped: s, mentions: m, approvals: a, proposals: p, approverEmployeeId: me?.id ?? null, totals: { waitingOnYou: waitingTotal, proposals: proposalsTotal } };
 }
 
 /** Open questions waiting on the person, in projects they can open now. */

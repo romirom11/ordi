@@ -21,11 +21,12 @@ import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { setupWorkspace, createAgent, addProjectMember, addCredential, type Workspace } from './agents-helpers';
 import { SUPPORTED_RUN_SUBJECTS } from '../domains/agents/run-backend';
 import { claimRuns, finishRun, queueRun, startRun } from '../domains/agents/runs';
-import { expireAgentProposals } from '../domains/agents/proposals';
+import { OUTCOME_UNKNOWN, sweepAgentProposals } from '../domains/agents/proposals';
 import { SUMMARY_TOOLS } from '../domains/agents/proposal-summary';
 import { generateToken, sha256 } from '../lib/crypto';
 import { env } from '../env';
-import { mcpApprovalTools } from '@ordi/shared';
+import { MCP_SOMETIMES_APPROVAL_TOOLS, mcpApprovalTools } from '@ordi/shared';
+import { MCP_INTERNAL_HEADER } from '../core/mcp-internal';
 
 let ws: Workspace;
 let http: ServerType;
@@ -168,6 +169,7 @@ describe('a destructive call under the policy', () => {
     const count = await json(member.get('/inbox/count'));
     expect(count.proposals).toBe(countBefore + 1);
     const inbox = await json(member.get('/inbox'));
+    expect(inbox.totals.proposals).toBe(count.proposals);
     const card = inbox.proposals.find((p: any) => p.id === proposalId);
     expect(card).toMatchObject({
       status: 'pending', tool: 'update_task', canDecide: true,
@@ -293,7 +295,7 @@ describe('declining and expiry', () => {
     const row = await proposalRow(proposalId);
     const eightDaysLater = new Date(row.createdAt.getTime() + 8 * 86_400_000);
     // Seven days on, it is still pending.
-    expect((await expireAgentProposals(new Date(row.createdAt.getTime() + 6 * 86_400_000))).expired).toBe(0);
+    expect((await sweepAgentProposals(new Date(row.createdAt.getTime() + 6 * 86_400_000))).expired).toBe(0);
     await db.update(schema.agentProposals).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(schema.agentProposals.id, proposalId));
 
     const member = reqAs(ws.users.member!.cookie);
@@ -304,21 +306,166 @@ describe('declining and expiry', () => {
     expect((await json(attempt)).error.message).toMatch(/expired/);
     expect((await proposalRow(proposalId)).status).toBe('expired');
     expect(await taskTitle()).not.toBe('Too late');
-    expect((await expireAgentProposals(eightDaysLater)).expired).toBeGreaterThanOrEqual(0);
+    // The expiry is the system's decision, in the log (R8).
+    const expiredLine = (await activity(proposalId)).find((a) => a.action === 'expired');
+    expect(expiredLine).toMatchObject({ actorId: null, actorType: 'system' });
+    expect((await sweepAgentProposals(eightDaysLater)).expired).toBeGreaterThanOrEqual(0);
   });
 
   it('the sweep marks every pending proposal past its expiry', async () => {
     const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Swept' });
     const { proposalId } = JSON.parse(textOf(res));
     const row = await proposalRow(proposalId);
-    expect((await expireAgentProposals(new Date(row.expiresAt.getTime() + 1))).expired).toBeGreaterThanOrEqual(1);
+    expect((await sweepAgentProposals(new Date(row.expiresAt.getTime() + 1))).expired).toBeGreaterThanOrEqual(1);
     expect((await proposalRow(proposalId)).status).toBe('expired');
+    expect((await activity(proposalId)).map((a) => [a.action, a.actorType])).toEqual([['proposed', 'agent'], ['expired', 'system']]);
+  });
+
+  it('an approved call whose outcome was never recorded is failed as unknown after 15 minutes', async () => {
+    const { db } = getDb();
+    const lost = JSON.parse(textOf((await agentCalls('update_task', { taskId: 'AGT-1', title: 'Lost' })).res)).proposalId as string;
+    const recent = JSON.parse(textOf((await agentCalls('update_task', { taskId: 'AGT-1', title: 'Still running' })).res)).proposalId as string;
+    const member = ws.users.member!.userId;
+    // What a process that died between the decision and the outcome leaves behind.
+    await db.update(schema.agentProposals).set({ status: 'approved', decidedBy: member, decidedAt: new Date(Date.now() - 20 * 60_000) }).where(eq(schema.agentProposals.id, lost));
+    await db.update(schema.agentProposals).set({ status: 'approved', decidedBy: member, decidedAt: new Date(Date.now() - 5 * 60_000) }).where(eq(schema.agentProposals.id, recent));
+    const swept = await sweepAgentProposals();
+    expect(swept.outcomeUnknown).toBe(1);
+    expect(await proposalRow(lost)).toMatchObject({ status: 'failed', error: OUTCOME_UNKNOWN, executedAt: null });
+    expect((await proposalRow(recent)).status).toBe('approved');
+    expect((await activity(lost)).at(-1)).toMatchObject({ action: 'failed', actorId: null, actorType: 'system' });
+    // The approver reads why.
+    expect((await json(reqAs(ws.users.member!.cookie).get(`/agent-proposals/${lost}`))).error).toBe(OUTCOME_UNKNOWN);
+    // An outcome that arrives late does not overwrite it either: the row is no longer approved.
+    await db.update(schema.agentProposals).set({ status: 'failed', error: 'done elsewhere' }).where(eq(schema.agentProposals.id, recent));
+  });
+
+  it('approval tokens are deleted a day after they end; newer ones are kept', async () => {
+    const { db } = getDb();
+    const mk = async (revokedAt: Date) => {
+      const id = ulid();
+      await db.insert(schema.apiTokens).values({ id, userId: ws.users.member!.userId, name: 'approved proposal x', hash: sha256(generateToken()), prefix: 'ordi_x', scopes: [], purpose: 'approval', revokedAt, expiresAt: revokedAt });
+      return id;
+    };
+    const old = await mk(new Date(Date.now() - 2 * 86_400_000));
+    const fresh = await mk(new Date(Date.now() - 60_000));
+    expect((await sweepAgentProposals()).tokensDeleted).toBeGreaterThanOrEqual(1);
+    const left = (await db.select({ id: schema.apiTokens.id }).from(schema.apiTokens).where(eq(schema.apiTokens.purpose, 'approval'))).map((r) => r.id);
+    expect(left).not.toContain(old);
+    expect(left).toContain(fresh);
+  });
+});
+
+describe('the run token is MCP-only', () => {
+  it('refuses the token on REST, so an agent with a shell cannot step around the proposal', async () => {
+    const run = await startedRun(ws.users.member!.userId);
+    const bearer = (extra: Record<string, string> = {}) => ({ Authorization: `Bearer ${run.token}`, 'content-type': 'application/json', ...extra });
+    try {
+      const send = await app.request(`/api/v1/invoices/${invoiceId}/send`, { method: 'POST', headers: bearer(), body: '{}' });
+      expect(send.status).toBe(403);
+      expect((await json(send)).error.message).toMatch(/only through ordi's MCP server/);
+      const patch = await app.request(`/api/v1/tasks/${ws.taskId}`, { method: 'PATCH', headers: bearer(), body: JSON.stringify({ title: 'Around the policy' }) });
+      expect(patch.status).toBe(403);
+      // A guessed marker is no marker.
+      const forged = await app.request(`/api/v1/tasks/${ws.taskId}`, { method: 'PATCH', headers: bearer({ [MCP_INTERNAL_HEADER]: 'x'.repeat(64) }), body: JSON.stringify({ title: 'Around the policy' }) });
+      expect(forged.status).toBe(403);
+      expect((await app.request(`/api/v1/tasks/${ws.taskId}`, { headers: bearer() })).status).toBe(403);
+      expect(await taskTitle()).not.toBe('Around the policy');
+      const [inv] = await getDb().db.select({ status: schema.invoices.status }).from(schema.invoices).where(eq(schema.invoices.id, invoiceId));
+      expect(inv!.status).toBe('draft');
+
+      // The same token through ordi's MCP server: reads and writes run, the send is a proposal.
+      const client = await mcpWith(run.token);
+      expect((await client.callTool({ name: 'get_task', arguments: { taskId: 'AGT-1' } })).isError).toBeFalsy();
+      const sent = await client.callTool({ name: 'send_invoice', arguments: { invoiceId } });
+      expect(JSON.parse(textOf(sent)).proposed).toBe(true);
+      await client.close();
+    } finally {
+      await run.finish();
+    }
+  });
+
+  it('a run token with policy none is a REST credential as before', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const agent = await json(owner.get(`/agents/${agentId}`));
+    await owner.patch(`/agents/${agentId}`, { confirmIrreversible: false, version: agent.version });
+    try {
+      const run = await startedRun(ws.users.member!.userId);
+      const res = await app.request(`/api/v1/tasks/${ws.taskId}`, { headers: { Authorization: `Bearer ${run.token}` } });
+      expect(res.status).toBe(200);
+      await run.finish();
+    } finally {
+      const now = await json(owner.get(`/agents/${agentId}`));
+      await owner.patch(`/agents/${agentId}`, { confirmIrreversible: true, version: now.version });
+    }
+  });
+});
+
+describe('upsert_task over an existing task', () => {
+  it('on a task it never fingerprinted, it is a proposal; approved, it runs as the approver', async () => {
+    const { db } = getDb();
+    const [t] = await db.select({ customFields: schema.tasks.customFields }).from(schema.tasks).where(eq(schema.tasks.id, ws.taskId));
+    await db.update(schema.tasks).set({ customFields: { ...(t!.customFields as Record<string, unknown>), external_key: 'login-test' } }).where(eq(schema.tasks.id, ws.taskId));
+    const before = await taskTitle();
+    const { res } = await agentCalls('upsert_task', { project: 'AGT', key: 'login-test', title: 'Overwritten by upsert' });
+    const body = JSON.parse(textOf(res));
+    expect(body.proposed).toBe(true);
+    expect(await taskTitle()).toBe(before);
+    const card = await json(reqAs(ws.users.member!.cookie).get(`/agent-proposals/${body.proposalId}`));
+    expect(card).toMatchObject({ tool: 'upsert_task', summary: `Create or update a task by key: AGT-1 ${before} – Project AGT` });
+    const approved = await json(reqAs(ws.users.member!.cookie).post(`/agent-proposals/${body.proposalId}/approve`));
+    expect(approved.status).toBe('approved');
+    expect(await taskTitle()).toBe('Overwritten by upsert');
+  });
+});
+
+describe('nobody to wait on', () => {
+  it('falls back to a holder of agents.manage, and with none refuses to propose', async () => {
+    const { db } = getDb();
+    const owner = ws.users.owner!.userId;
+    const admin = ws.users.admin!.userId;
+    // The run was asked for by no person, and the task's and agent's people are gone.
+    await db.update(schema.users).set({ isActive: false }).where(eq(schema.users.id, owner));
+    try {
+      const first = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Nobody asked' }, agentId);
+      const proposal = await proposalRow(JSON.parse(textOf(first.res)).proposalId);
+      expect(proposal.waitingOn).toBe(admin);
+
+      await db.update(schema.users).set({ isActive: false }).where(eq(schema.users.id, admin));
+      const countBefore = (await db.select().from(schema.agentProposals)).length;
+      const second = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Nobody asked' }, agentId);
+      expect(second.res.isError).toBe(true);
+      expect(textOf(second.res)).toMatch(/nothing was done.*Nobody in this workspace can approve this action/);
+      expect((await db.select().from(schema.agentProposals)).length).toBe(countBefore);
+    } finally {
+      await db.update(schema.users).set({ isActive: true }).where(eq(schema.users.id, owner));
+      await db.update(schema.users).set({ isActive: true }).where(eq(schema.users.id, admin));
+    }
+  });
+});
+
+describe('a deleted task', () => {
+  it('takes its proposals with it: they cannot be read, listed or approved', async () => {
+    const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'On a deleted task' });
+    const { proposalId } = JSON.parse(textOf(res));
+    const { db } = getDb();
+    const member = reqAs(ws.users.member!.cookie);
+    await db.update(schema.tasks).set({ deletedAt: new Date() }).where(eq(schema.tasks.id, ws.taskId));
+    try {
+      expect((await member.post(`/agent-proposals/${proposalId}/approve`)).status).toBe(404);
+      expect((await member.get(`/agent-proposals/${proposalId}`)).status).toBe(404);
+      expect((await member.get(`/agent-proposals?taskId=${ws.taskId}`)).status).toBe(404);
+      expect((await json(member.get('/inbox'))).proposals.map((p: any) => p.id)).not.toContain(proposalId);
+      expect((await proposalRow(proposalId)).status).toBe('pending');
+    } finally {
+      await db.update(schema.tasks).set({ deletedAt: null }).where(eq(schema.tasks.id, ws.taskId));
+    }
   });
 });
 
 describe('summaries', () => {
   it('every tool that waits for approval has a summary resolver', () => {
-    expect([...SUMMARY_TOOLS].sort()).toEqual([...mcpApprovalTools()].sort());
+    expect([...SUMMARY_TOOLS].sort()).toEqual([...mcpApprovalTools(), ...MCP_SOMETIMES_APPROVAL_TOOLS].sort());
   });
 
   it('a private project\'s name never reaches someone who cannot open it, nor do the arguments that carry it', async () => {

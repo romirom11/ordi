@@ -42,9 +42,31 @@ export function proposalMessage(waitingOn: string | null): string {
   return `Not done yet: this action waits for ${who} to approve it in ordi. Do not call the tool again for it. Tell the person what you proposed and that it is waiting for approval, not done.`;
 }
 
+/** What the agent reads instead of the result: the stored proposal and what to do about it. */
+export function proposalBody(stored: StoredProposal) {
+  return { proposed: true as const, proposalId: stored.proposalId, waitingOn: stored.waitingOn, message: proposalMessage(stored.waitingOn) };
+}
+
 export function proposalResult(stored: StoredProposal): CallToolResult {
-  const body = { proposed: true, proposalId: stored.proposalId, waitingOn: stored.waitingOn, message: proposalMessage(stored.waitingOn) };
-  return { content: [{ type: 'text', text: JSON.stringify(body) }] };
+  return { content: [{ type: 'text', text: JSON.stringify(proposalBody(stored)) }] };
+}
+
+/** A refusal to store: the call did not run either, and the text says so. */
+function notProposed(e: unknown): string {
+  return `The action was not proposed, and nothing was done: ${toolErrorText(e)}`;
+}
+
+/**
+ * Stores the call and returns what the agent reads, for a handler that
+ * decides by itself that a call waits (upsert_task overwriting a task).
+ * Throws with the refusal text when the proposal cannot be stored.
+ */
+export async function proposeCall(policy: ConfirmPolicy, call: ProposedCall): Promise<ReturnType<typeof proposalBody>> {
+  try {
+    return proposalBody(await policy.propose(call));
+  } catch (e) {
+    throw new Error(notProposed(e));
+  }
 }
 
 /** The handler a destructive tool gets under the policy: store, never run. */
@@ -54,7 +76,7 @@ export function proposingHandler(tool: string, policy: ConfirmPolicy) {
       const stored = await policy.propose({ tool, arguments: (args && typeof args === 'object' ? args : {}) as Record<string, unknown> });
       return proposalResult(stored);
     } catch (e) {
-      return { isError: true, content: [{ type: 'text', text: `The action was not proposed, and nothing was done: ${toolErrorText(e)}` }] };
+      return { isError: true, content: [{ type: 'text', text: notProposed(e) }] };
     }
   };
 }

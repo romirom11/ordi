@@ -14,7 +14,7 @@ import { startEmailDeliveryWorker } from './email-delivery';
 import { runSalesWorkDigests } from './sales-digest';
 import { startAgentRunsWorker } from './agent-runs';
 import { localRunBackend } from '../domains/agents/run-service';
-import { expireAgentProposals } from '../domains/agents/proposals';
+import { sweepAgentProposals } from '../domains/agents/proposals';
 
 let boss: PgBoss | null = null;
 let stopEmailDelivery: (() => void) | null = null;
@@ -51,11 +51,11 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(oauthQueue);
     await boss.work(oauthQueue, async () => { await runOAuthTokenCleanup(); });
     await boss.schedule(oauthQueue, '35 * * * *');
-    // Agents' proposals nobody decided in 7 days: reads already treat them as
-    // expired, this marks them so.
+    // Agents' proposals: expired ones marked so, approved calls whose outcome
+    // was lost failed as unknown, old approval tokens deleted.
     const proposalQueue = 'agent-proposal-expiry';
     await boss.createQueue(proposalQueue);
-    await boss.work(proposalQueue, async () => { await expireAgentProposals(); });
+    await boss.work(proposalQueue, async () => { await sweepAgentProposals(); });
     await boss.schedule(proposalQueue, '40 * * * *');
     logger.info('pg-boss scheduled daily jobs + sales digests + imap polling + oauth clean-up + proposal expiry');
   } catch (e) {
@@ -64,7 +64,7 @@ export async function startWorkers(): Promise<void> {
     setInterval(() => { runSalesWorkDigests().catch((err) => logger.error({ err }, 'sales digest failed')); }, 60 * 60_000);
     setInterval(() => { pollIntakeMailboxes().catch((err) => logger.error({ err }, 'imap poll failed')); }, 10 * 60_000);
     setInterval(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'oauth clean-up failed')); }, 60 * 60_000);
-    setInterval(() => { expireAgentProposals().catch((err) => logger.error({ err }, 'proposal expiry failed')); }, 60 * 60_000);
+    setInterval(() => { sweepAgentProposals().catch((err) => logger.error({ err }, 'proposal sweep failed')); }, 60 * 60_000);
   }
 
   // run once shortly after boot so a fresh instance catches up

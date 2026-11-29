@@ -212,3 +212,10 @@ export function mcpToolNeedsApproval(name: string): boolean {
 export function mcpApprovalTools(): McpToolName[] {
   return (Object.keys(MCP_TOOLS) as McpToolName[]).filter(mcpToolNeedsApproval);
 }
+
+/**
+ * Write tools some of whose calls wait as well under that policy: upsert_task
+ * when it would overwrite a task with force or one it never fingerprinted –
+ * the rewrite update_task proposes (packages/mcp/src/tasks.ts).
+ */
+export const MCP_SOMETIMES_APPROVAL_TOOLS = ['upsert_task'] as const satisfies readonly McpToolName[];

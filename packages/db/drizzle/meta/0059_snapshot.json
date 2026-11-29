@@ -1,5 +1,5 @@
 {
-  "id": "91f6aa29-3f3f-47e4-8582-9452be8b6c57",
+  "id": "f137349c-5a04-40b3-a2bc-10ff19e8f05d",
   "prevId": "7d748a3d-2bec-4e01-a04f-a7e3ecaec2d2",
   "version": "7",
   "dialect": "postgresql",
@@ -13406,6 +13406,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "executed_at": {
+          "name": "executed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -13484,6 +13490,22 @@
           ],
           "isUnique": false,
           "where": "status = 'pending'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "agent_proposals_unfinished_idx": {
+          "name": "agent_proposals_unfinished_idx",
+          "columns": [
+            {
+              "expression": "decided_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "status = 'approved' and executed_at is null",
           "concurrently": false,
           "method": "btree",
           "with": {}

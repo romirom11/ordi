@@ -153,7 +153,7 @@ extendDict({
     'agents.agentEnabled': 'Enabled',
     'agents.agentEnabledHint': 'A disabled agent keeps its settings but is never dispatched.',
     'agents.confirmIrreversible': 'Ask before irreversible actions',
-    'agents.confirmIrreversibleHint': 'Sending an invoice, deleting a status or rewriting a task, page, note or project waits for the person who asked to approve it in their Inbox.',
+    'agents.confirmIrreversibleHint': 'Covers ordi\'s own actions, not connector tools: sending an invoice, deleting a status or rewriting a task, page, note or project waits for the person who asked to approve it in their Inbox.',
     // Workers
     'agents.workers': 'Workers',
     'agents.workersDesc': 'The processes that execute runs, and whether the runtime is installed next to them.',
@@ -289,7 +289,7 @@ extendDict({
     'agents.agentEnabled': 'Увімкнений',
     'agents.agentEnabledHint': 'Вимкнений агент зберігає налаштування, але задачі йому не надсилаються.',
     'agents.confirmIrreversible': 'Питати перед незворотними діями',
-    'agents.confirmIrreversibleHint': 'Надсилання рахунку, видалення статусу чи переписування задачі, сторінки, нотатки або проєкту чекає, поки людина, яка попросила, погодить це у своїх Вхідних.',
+    'agents.confirmIrreversibleHint': 'Стосується власних дій ordi, а не інструментів конекторів: надсилання рахунку, видалення статусу чи переписування задачі, сторінки, нотатки або проєкту чекає, поки людина, яка попросила, погодить це у своїх Вхідних.',
     // Workers
     'agents.workers': 'Виконавці',
     'agents.workersDesc': 'Процеси, які виконують запуски, та наявність середовища поруч із ними.',

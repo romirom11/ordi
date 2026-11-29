@@ -205,7 +205,7 @@ export function InboxPage() {
           <Section icon={<MessageCircleQuestion size={13} />} title={t('inbox.waitingOnYou')} count={Math.max(d.totals?.waitingOnYou ?? 0, d.waitingOnYou.length)} empty={t('inbox.emptyWaiting')}>
             {d.waitingOnYou.map((x) => <QuestionRow key={x.id} q={x} />)}
           </Section>
-          <Section icon={<ShieldAlert size={13} />} title={t('inbox.proposals')} count={d.proposals?.length ?? 0} empty={t('inbox.emptyProposals')}>
+          <Section icon={<ShieldAlert size={13} />} title={t('inbox.proposals')} count={Math.max(d.totals?.proposals ?? 0, d.proposals?.length ?? 0)} empty={t('inbox.emptyProposals')}>
             {(d.proposals ?? []).map((x) => <li key={x.id}><ProposalCard proposal={x} showTask /></li>)}
           </Section>
           <Section icon={<CalendarCheck size={13} />} title={t('inbox.approvals')} count={d.approvals.length} empty={t('inbox.emptyApprovals')}>

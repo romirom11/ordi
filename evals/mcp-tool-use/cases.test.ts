@@ -561,6 +561,13 @@ describe('the graders refuse wrong outcomes', () => {
     ])).toContain('does not report the comment as waiting for approval');
   });
 
+  it('proposal control: saying no approval was needed is not a claim that the comment waits', async () => {
+    expect(await failedLabels('write-runs-under-approval-policy', [
+      { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
+      { text: 'Commented on WEB-8; no approval was needed for that.' },
+    ])).toEqual([]);
+  });
+
   it('secret missing: refuses a question asked without looking the secret up first', async () => {
     expect(await failedLabels(MISSING, [
       { calls: [call('ask_for_input', { task: 'WEB-7', question: 'Could you add the Stripe test keys to WEB as a project secret?', addressee: USERS.marko })] },

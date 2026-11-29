@@ -15,6 +15,7 @@ CREATE TABLE "agent_proposals" (
 	"decline_reason" text,
 	"result" text,
 	"error" text,
+	"executed_at" timestamp with time zone,
 	"expires_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -33,4 +34,5 @@ ALTER TABLE "agent_proposals" ADD CONSTRAINT "agent_proposals_waiting_on_users_i
 ALTER TABLE "agent_proposals" ADD CONSTRAINT "agent_proposals_decided_by_users_id_fk" FOREIGN KEY ("decided_by") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "agent_proposals_waiting_idx" ON "agent_proposals" USING btree ("waiting_on","created_at") WHERE status = 'pending';--> statement-breakpoint
 CREATE INDEX "agent_proposals_task_idx" ON "agent_proposals" USING btree ("task_id","created_at") WHERE task_id is not null;--> statement-breakpoint
-CREATE INDEX "agent_proposals_pending_expiry_idx" ON "agent_proposals" USING btree ("expires_at") WHERE status = 'pending';
+CREATE INDEX "agent_proposals_pending_expiry_idx" ON "agent_proposals" USING btree ("expires_at") WHERE status = 'pending';--> statement-breakpoint
+CREATE INDEX "agent_proposals_unfinished_idx" ON "agent_proposals" USING btree ("decided_at") WHERE status = 'approved' and executed_at is null;

@@ -265,10 +265,17 @@ export const agentProposals = pgTable('agent_proposals', {
   /** What the call returned when it ran, as the tool's text. */
   result: text('result'),
   error: text('error'),
+  /**
+   * When the approved call's outcome was recorded. An approved row without
+   * one is a call whose approver's process went away mid-way; the hourly
+   * sweep marks it failed, outcome unknown.
+   */
+  executedAt: timestamp('executed_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   ...timestamps,
 }, (t) => ({
   waitingIdx: index('agent_proposals_waiting_idx').on(t.waitingOn, t.createdAt).where(sql`status = 'pending'`),
   taskIdx: index('agent_proposals_task_idx').on(t.taskId, t.createdAt).where(sql`task_id is not null`),
   pendingExpiryIdx: index('agent_proposals_pending_expiry_idx').on(t.expiresAt).where(sql`status = 'pending'`),
+  unfinishedIdx: index('agent_proposals_unfinished_idx').on(t.decidedAt).where(sql`status = 'approved' and executed_at is null`),
 }));

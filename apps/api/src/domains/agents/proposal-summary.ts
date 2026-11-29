@@ -37,31 +37,52 @@ export interface ProposalDescription {
 }
 
 type Args = Record<string, unknown>;
-type Resolver = (actor: Actor, args: Args) => Promise<ProposalTarget>;
+
+/**
+ * What one reader reaches, read once per request however many cards and
+ * records it names: the projects, spaces and editable spaces, each loaded on
+ * first use.
+ */
+export interface ReaderScope {
+  projectIds(): Promise<Set<string>>;
+  spaceIds(): Promise<Set<string>>;
+  editorSpaceIds(): Promise<Set<string>>;
+}
+
+export function readerScope(actor: Actor): ReaderScope {
+  const once = <T>(load: () => Promise<T>) => { let p: Promise<T> | undefined; return () => (p ??= load()); };
+  return {
+    projectIds: once(async () => new Set(await accessibleProjectIds(actor))),
+    spaceIds: once(async () => new Set(await accessibleSpaceIds(actor))),
+    editorSpaceIds: once(async () => new Set(await editableSpaceIds(actor))),
+  };
+}
+
+type Resolver = (actor: Actor, args: Args, scope: ReaderScope) => Promise<ProposalTarget>;
 
 const hidden: ProposalTarget = { label: null, context: null, link: null };
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 
-async function visibleProject(actor: Actor, idOrKey: string) {
+async function visibleProject(scope: ReaderScope, idOrKey: string) {
   if (!idOrKey) return null;
   const { db } = getDb();
   const [row] = await db.select({ id: projects.id, name: projects.name, key: projects.key }).from(projects)
     .where(and(isNull(projects.deletedAt), sql`(${projects.id} = ${idOrKey} or upper(${projects.key}) = upper(${idOrKey}))`))
     .limit(1);
   if (!row) return null;
-  return (await accessibleProjectIds(actor)).includes(row.id) ? row : null;
+  return (await scope.projectIds()).has(row.id) ? row : null;
 }
 
 const projectTarget = (p: { id: string; name: string }): ProposalTarget => ({ label: p.name, context: null, link: `/projects/${p.id}` });
 
 const RESOLVERS: Record<string, Resolver> = {
-  update_project: async (actor, args) => {
-    const p = await visibleProject(actor, str(args.project));
+  update_project: async (_actor, args, scope) => {
+    const p = await visibleProject(scope, str(args.project));
     return p ? projectTarget(p) : hidden;
   },
 
-  delete_workflow_status: async (actor, args) => {
-    const p = await visibleProject(actor, str(args.project));
+  delete_workflow_status: async (_actor, args, scope) => {
+    const p = await visibleProject(scope, str(args.project));
     if (!p) return hidden;
     const wanted = str(args.status);
     const { db } = getDb();
@@ -71,18 +92,18 @@ const RESOLVERS: Record<string, Resolver> = {
     return { label: status?.name ?? wanted, context: p.name, link: `/projects/${p.id}` };
   },
 
-  remove_project_resource: async (actor, args) => {
+  remove_project_resource: async (_actor, args, scope) => {
     const { db } = getDb();
     const [r] = await db.select({ projectId: projectResources.projectId, kind: projectResources.kind, label: projectResources.label, url: projectResources.url, filename: attachments.filename })
       .from(projectResources).leftJoin(attachments, eq(attachments.id, projectResources.attachmentId))
       .where(eq(projectResources.id, str(args.resourceId)));
     if (!r) return hidden;
-    const p = await visibleProject(actor, r.projectId);
+    const p = await visibleProject(scope, r.projectId);
     if (!p) return hidden;
     return { label: r.label || r.filename || r.url || r.kind, context: p.name, link: `/projects/${p.id}` };
   },
 
-  update_task: async (actor, args) => {
+  update_task: async (_actor, args, scope) => {
     const ref = str(args.taskId);
     const { db } = getDb();
     const m = /^([A-Za-z][A-Za-z0-9]*)-(\d+)$/.exec(ref);
@@ -92,8 +113,23 @@ const RESOLVERS: Record<string, Resolver> = {
         ? sql`upper(${projects.key}) = upper(${m[1]!}) and ${tasks.number} = ${Number(m[2])} and ${projects.deletedAt} is null`
         : eq(tasks.id, ref)))
       .limit(1);
-    if (!t || !(await accessibleProjectIds(actor)).includes(t.projectId)) return hidden;
+    if (!t || !(await scope.projectIds()).has(t.projectId)) return hidden;
     return { label: `${t.key}-${t.number} ${t.title}`, context: t.projectName, link: `/projects/${t.projectId}/tasks/${t.id}` };
+  },
+
+  // Waits only when it would overwrite a task (packages/mcp tasks.ts): the
+  // task its key names in the project, as the reader may open it.
+  upsert_task: async (_actor, args, scope) => {
+    const p = await visibleProject(scope, str(args.project));
+    if (!p) return hidden;
+    const field = str(args.keyField) || 'external_key';
+    const { db } = getDb();
+    const [t] = await db.select({ id: tasks.id, number: tasks.number, title: tasks.title }).from(tasks)
+      .where(and(eq(tasks.projectId, p.id), isNull(tasks.deletedAt), sql`${tasks.customFields}->>${field} = ${str(args.key)}`))
+      .limit(1);
+    return t
+      ? { label: `${p.key}-${t.number} ${t.title}`, context: p.name, link: `/projects/${p.id}/tasks/${t.id}` }
+      : { label: str(args.title) || str(args.key), context: p.name, link: `/projects/${p.id}` };
   },
 
   update_note: async (actor, args) => {
@@ -110,13 +146,13 @@ const RESOLVERS: Record<string, Resolver> = {
     return label ? { label, context: null, link: n.companyId ? `/companies/${n.companyId}` : null } : hidden;
   },
 
-  update_kb_page: async (actor, args) => {
+  update_kb_page: async (actor, args, scope) => {
     const { db } = getDb();
     const [pg] = await db.select({ id: kbPages.id, title: kbPages.title, spaceId: kbPages.spaceId, published: kbPages.published, visibility: kbPages.visibility, createdBy: kbPages.createdBy, space: kbSpaces.name })
       .from(kbPages).innerJoin(kbSpaces, eq(kbSpaces.id, kbPages.spaceId))
       .where(and(eq(kbPages.id, str(args.pageId)), isNull(kbPages.deletedAt)));
-    if (!pg || !(await accessibleSpaceIds(actor)).includes(pg.spaceId)) return hidden;
-    if (!canSeePage(pg, actor.userId, (await editableSpaceIds(actor)).includes(pg.spaceId))) return hidden;
+    if (!pg || !(await scope.spaceIds()).has(pg.spaceId)) return hidden;
+    if (!canSeePage(pg, actor.userId, (await scope.editorSpaceIds()).has(pg.spaceId))) return hidden;
     return { label: pg.title, context: pg.space, link: `/kb/${pg.spaceId}/${pg.id}` };
   },
 
@@ -133,10 +169,10 @@ const RESOLVERS: Record<string, Resolver> = {
 /** Tools with a resolver: every one that waits for approval has one (tested). */
 export const SUMMARY_TOOLS = Object.keys(RESOLVERS);
 
-export async function describeProposal(actor: Actor, tool: string, args: Args): Promise<ProposalDescription> {
+export async function describeProposal(actor: Actor, tool: string, args: Args, scope: ReaderScope = readerScope(actor)): Promise<ProposalDescription> {
   const title = (MCP_TOOLS as Record<string, McpToolMeta>)[tool]?.title ?? tool;
   const resolve = RESOLVERS[tool];
-  const target = resolve ? await resolve(actor, args) : hidden;
+  const target = resolve ? await resolve(actor, args, scope) : hidden;
   const visible = target.label !== null;
   const summary = `${title}: ${target.label ?? HIDDEN_RECORD}${target.context ? ` – ${target.context}` : ''}`;
   return { title, target, summary, visible };
