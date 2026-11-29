@@ -310,6 +310,25 @@ describe('a turn', () => {
     expect((await loadRun(body.runId)).status).toBe('succeeded');
   });
 
+  it('reads what the person reads: the redaction of pasted secrets is for agent runs only (ORD-74)', async () => {
+    await clearQueue();
+    const password = ['Fake', '-Pass-', '7781xq'].join('');
+    const task = await json(as('owner').post('/tasks', {
+      projectId: ws.projectId, title: 'Staging access', statusId: ws.todoStatusId,
+      description: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Staging login is admin, password: ' }, { type: 'text', text: password, marks: [{ type: 'code' }] }] }] },
+    }));
+    let read = '';
+    playing(async (_input, mcp) => {
+      read = textOf(await mcp.callTool({ name: 'get_task', arguments: { taskId: task.id } }));
+      return 'The staging password is on the task.';
+    });
+    await json(as('member').post('/assistant/conversations', { text: 'What is the staging login?' }));
+    await runNextTurn();
+    // The turn's token is the person's own ("as you"), not a run's: what they would read in ordi.
+    expect(read).toContain(password);
+    expect(read).not.toContain('[secret removed');
+  });
+
   it('AE5: reaches only what the person reaches – finance is forbidden to a Member', async () => {
     await clearQueue();
     let answer: any = null;
