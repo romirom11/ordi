@@ -15,6 +15,7 @@ import { absolutizeImageSrcs, decodeEntities, projectDescriptionText, relativize
 import { registerAttachmentTools } from './attachments';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { annotateTools, type Preload } from './annotations';
+import { apiPath, queryOf, raw } from './paths';
 import { refuseUnknownArguments } from './arguments';
 import { enableToolsOnDemand, type ToolsMode } from './on-demand';
 import type { ConfirmPolicy } from './proposals';
@@ -30,6 +31,7 @@ export { textToDoc, docToText };
 export { toolsMode, toolsModeOfQuery, type ToolsMode } from './on-demand';
 /** The `_meta` key a run core tool is listed with, so Claude Code loads it up front (annotations.ts). */
 export { ALWAYS_LOAD_META, preloadOfQuery, type Preload } from './annotations';
+export { upsertTarget } from './tasks';
 export { proposalBody, proposalMessage, proposalResult, type ConfirmPolicy, type ProposedCall, type StoredProposal } from './proposals';
 
 export interface BuildServerOptions {
@@ -78,7 +80,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 
 // ── Read tools ──
   server.tool('search', 'Search companies, projects, tasks, CRM notes, invoices and KB pages by name/title/number. Matches titles, note bodies and indexed text, not arbitrary fields; use list_projects / list_companies / list_notes to enumerate instead of guessing names.', { query: z.string() },
-  ({ query }) => wrap(() => client.get(`/search?q=${encodeURIComponent(query)}`)));
+  ({ query }) => wrap(() => client.get(apiPath`/search?q=${query}`)));
 
   server.tool('list_projects', 'List projects the token owner can access – the way to obtain projectId for the other project tools. Filter by key to look one up by its short code, e.g. CONTENT.', {
   status: z.string().optional().describe('Filter by status, e.g. active'), companyId: z.string().optional(),
@@ -87,7 +89,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   const qs = new URLSearchParams();
   if (status) qs.set('status', status);
   if (companyId) qs.set('companyId', companyId);
-  const res = await client.get<{ data: Record<string, unknown>[] }>(`/projects${qs.toString() ? `?${qs}` : ''}`);
+  const res = await client.get<{ data: Record<string, unknown>[] }>(apiPath`/projects${raw(qs.toString() ? `?${qs}` : '')}`);
   if (key) res.data = res.data.filter((p) => String(p.key ?? '').toUpperCase() === key.trim().toUpperCase());
   return { data: res.data.map((p) => ({
     id: p.id, key: p.key, name: p.name, status: p.status, priority: p.priority,
@@ -106,7 +108,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   if (status) qs.set('status', status);
   if (limit) qs.set('limit', String(limit));
   if (cursor) qs.set('cursor', cursor);
-  const res = await client.get<{ data: Record<string, unknown>[]; nextCursor: string | null }>(`/companies${qs.toString() ? `?${qs}` : ''}`);
+  const res = await client.get<{ data: Record<string, unknown>[]; nextCursor: string | null }>(apiPath`/companies${raw(qs.toString() ? `?${qs}` : '')}`);
   return { data: res.data.map((co) => ({
     id: co.id, name: co.name, domain: co.domain, status: co.status,
     ownerId: co.ownerId, defaultCurrency: co.defaultCurrency, paymentTermsDays: co.paymentTermsDays,
@@ -115,14 +117,14 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 }));
 
   server.tool('get_company', 'One company with every field, including customFields – read back what a write stored', { companyId: z.string() },
-  ({ companyId }) => wrap(() => client.get(`/companies/${companyId}`)));
+  ({ companyId }) => wrap(() => client.get(apiPath`/companies/${companyId}`)));
 
   server.tool('get_company_overview', 'Company metrics: projects, tasks, and (if permitted) receivables', { companyId: z.string() },
-  ({ companyId }) => wrap(() => client.get(`/companies/${companyId}/overview`)));
+  ({ companyId }) => wrap(() => client.get(apiPath`/companies/${companyId}/overview`)));
 
   server.tool('list_contacts', 'List contacts of a CRM company – the way to obtain contactId', { companyId: z.string() },
   ({ companyId }) => wrap(async () => {
-  const res = await client.get<{ data: Record<string, unknown>[] }>(`/contacts?companyId=${encodeURIComponent(companyId)}`);
+  const res = await client.get<{ data: Record<string, unknown>[] }>(apiPath`/contacts?companyId=${companyId}`);
   return { data: res.data.map((ct) => ({
     id: ct.id, companyId: ct.companyId, firstName: ct.firstName, lastName: ct.lastName,
     email: ct.email, phone: ct.phone, position: ct.position, isPrimary: ct.isPrimary,
@@ -131,7 +133,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 }));
 
   server.tool('get_contact', 'One contact with every field, including customFields', { contactId: z.string() },
-  ({ contactId }) => wrap(() => client.get(`/contacts/${contactId}`)));
+  ({ contactId }) => wrap(() => client.get(apiPath`/contacts/${contactId}`)));
 
   server.tool('list_leads', 'List unqualified sales leads. Filter by status or company; use get_sales_work for due work.', {
   q: z.string().optional(), status: z.enum(LEAD_STATUSES).optional(), companyId: z.string().optional(),
@@ -140,7 +142,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   if (q) qs.set('q', q);
   if (status) qs.set('status', status);
   if (companyId) qs.set('companyId', companyId);
-  const res = await client.get<{ data: Record<string, unknown>[] }>(`/leads${qs.toString() ? `?${qs}` : ''}`);
+  const res = await client.get<{ data: Record<string, unknown>[] }>(apiPath`/leads${raw(qs.toString() ? `?${qs}` : '')}`);
   return { data: res.data.map((lead) => ({
     id: lead.id, companyId: lead.companyId, companyName: lead.companyName, contactId: lead.contactId,
     title: lead.title, product: lead.product, status: lead.status, score: lead.score,
@@ -151,11 +153,11 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 }));
 
   server.tool('get_lead', 'One lead with its qualification notes, conversion link and custom fields', { leadId: z.string() },
-  ({ leadId }) => wrap(() => client.get(`/leads/${leadId}`)));
+  ({ leadId }) => wrap(() => client.get(apiPath`/leads/${leadId}`)));
 
   server.tool('get_sales_work', 'Sales work grouped into overdue, due today, booked ahead, waiting for reply, nurture due and no-next-action queues. Only overdue, dueToday, nurtureDue and noNextAction need action; upcoming and waitingReply are context.', {
   scope: z.enum(['mine', 'all']).optional().describe('Defaults to mine; use all for the whole sales team'),
-}, ({ scope }) => wrap(() => client.get(`/sales-work?scope=${scope ?? 'mine'}`)));
+}, ({ scope }) => wrap(() => client.get(apiPath`/sales-work?scope=${scope ?? 'mine'}`)));
 
   server.tool('list_sales_activities', 'List planned and completed sales activities for a lead, deal or company', {
   leadId: z.string().optional(), dealId: z.string().optional(), companyId: z.string().optional(),
@@ -169,7 +171,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   if (ownerId) qs.set('ownerId', ownerId);
   if (status) qs.set('status', status);
   if (limit) qs.set('limit', String(limit));
-  return client.get(`/sales-activities${qs.toString() ? `?${qs}` : ''}`);
+  return client.get(apiPath`/sales-activities${raw(qs.toString() ? `?${qs}` : '')}`);
 }));
 
   server.tool('list_sales_playbooks', 'List reusable sales message templates and manual-action sequences, including ordered steps and active enrollment counts', {},
@@ -193,7 +195,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   if (limit) qs.set('limit', String(limit));
   if (cursor) qs.set('cursor', cursor);
   const res = await client.get<{ data: Record<string, unknown>[]; nextCursor?: string | null }>(
-    `/deals${qs.toString() ? `?${qs}` : ''}`);
+    apiPath`/deals${raw(qs.toString() ? `?${qs}` : '')}`);
   return {
     data: res.data.map((d) => ({
       id: d.id, title: d.title, companyId: d.companyId, projectId: d.projectId, stageId: d.stageId,
@@ -207,7 +209,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 }));
 
   server.tool('get_deal', 'One deal with every field, including customFields – reading a deal never needs a write', { dealId: z.string() },
-  ({ dealId }) => wrap(() => client.get(`/deals/${dealId}`)));
+  ({ dealId }) => wrap(() => client.get(apiPath`/deals/${dealId}`)));
 
   server.tool('list_users', 'Workspace users – the way to obtain a userId for ownerId on a company or deal', {},
   () => wrap(async () => {
@@ -225,7 +227,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   if (contactId) qs.set('contactId', contactId);
   if (leadId) qs.set('leadId', leadId);
   if (dealId) qs.set('dealId', dealId);
-  const res = await client.get<{ data: Record<string, unknown>[] }>(`/notes?${qs}`);
+  const res = await client.get<{ data: Record<string, unknown>[] }>(apiPath`/notes?${raw(qs)}`);
   return { data: res.data.slice(0, limit ?? 20).map((n) => ({
     id: n.id, companyId: n.companyId, contactId: n.contactId, leadId: n.leadId, dealId: n.dealId,
     pinned: n.pinned, createdAt: n.createdAt, createdBy: n.createdBy, text: toAgent(docToText(n.body)),
@@ -243,7 +245,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   server.tool('list_custom_fields', 'List custom field definitions – the keys usable in the customFields argument of create tools', {
   entityType: z.enum(CUSTOM_FIELD_ENTITIES).optional().describe('Filter by entity, e.g. companies | deals | tasks'),
 }, ({ entityType }) => wrap(async () => {
-  const res = await client.get<{ data: Record<string, unknown>[] }>(`/custom-fields${entityType ? `?entityType=${entityType}` : ''}`);
+  const res = await client.get<{ data: Record<string, unknown>[] }>(apiPath`/custom-fields${queryOf({ entityType })}`);
   return { data: res.data.map((f) => ({
     id: f.id, entityType: f.entityType, key: f.key, label: f.label, type: f.type,
     options: f.options, required: f.required, deprecated: f.deprecated,
@@ -255,12 +257,12 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 
   server.tool('get_project_status', 'Project details and task summary. description comes back as plain text, version is what update_project takes as expectedVersion.', { projectId: z.string() },
   ({ projectId }) => wrap(async () => {
-    const project = await client.get<Record<string, unknown>>(`/projects/${projectId}`);
+    const project = await client.get<Record<string, unknown>>(apiPath`/projects/${projectId}`);
     return { ...project, description: toAgent(projectDescriptionText(project.description)) };
   }, { keep: ['version'] }));
 
   server.tool('get_cycle_progress', 'Cycle progress and burndown snapshots', { cycleId: z.string() },
-  ({ cycleId }) => wrap(() => client.get(`/cycles/${cycleId}`)));
+  ({ cycleId }) => wrap(() => client.get(apiPath`/cycles/${cycleId}`)));
 
   server.tool('list_overdue_invoices', 'Overdue invoices with outstanding amounts', {},
   () => wrap(() => client.get('/finance/dashboard')));
@@ -269,10 +271,10 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   () => wrap(() => client.get('/finance/dashboard')));
 
   server.tool('list_unbilled_time', 'Unbilled billable time entries for a client', { companyId: z.string() },
-  ({ companyId }) => wrap(() => client.get(`/time/unbilled?companyId=${companyId}`)));
+  ({ companyId }) => wrap(() => client.get(apiPath`/time/unbilled?companyId=${companyId}`)));
 
   server.tool('find_kb_page', 'Search knowledge base pages', { query: z.string() },
-  ({ query }) => wrap(() => client.get(`/search?q=${encodeURIComponent(query)}`)));
+  ({ query }) => wrap(() => client.get(apiPath`/search?q=${query}`)));
 
   server.tool('list_kb_spaces', 'Knowledge base spaces the token owner can read – the way to obtain spaceId for create_kb_page', {},
   () => wrap(async () => {
@@ -284,7 +286,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 
   server.tool('list_kb_pages', 'Pages of one space (see list_kb_spaces) – titles and ids, without the bodies', { spaceId: z.string() },
   ({ spaceId }) => wrap(async () => {
-  const res = await client.get<{ data: Record<string, unknown>[] }>(`/spaces/${spaceId}/pages`);
+  const res = await client.get<{ data: Record<string, unknown>[] }>(apiPath`/spaces/${spaceId}/pages`);
   return { data: res.data.map((p) => ({
     id: p.id, spaceId: p.spaceId, parentId: p.parentId, title: p.title,
     published: p.published, isTemplate: p.isTemplate, updatedAt: p.updatedAt,
@@ -293,22 +295,22 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 
   server.tool('get_kb_page', 'One knowledge base page with its body as plain text', { pageId: z.string() },
   ({ pageId }) => wrap(async () => {
-  const page = await client.get<Record<string, unknown>>(`/pages/${pageId}`);
+  const page = await client.get<Record<string, unknown>>(apiPath`/pages/${pageId}`);
   return { ...page, body: undefined, text: toAgent(docToText(page.body)) };
 }));
 
   server.tool('update_kb_page', 'Rewrite a knowledge base page. The text replaces the body, so send the whole page – read it with get_kb_page first.', {
   pageId: z.string(), title: z.string().optional(), text: z.string().optional(),
-}, ({ pageId, title, text: body }) => wrap(() => client.patch(`/pages/${pageId}`, {
+}, ({ pageId, title, text: body }) => wrap(() => client.patch(apiPath`/pages/${pageId}`, {
   ...(title === undefined ? {} : { title }),
   ...(body === undefined ? {} : { body: textToDoc(fromAgent(body)) }),
 })));
 
   server.tool('get_project_profitability', 'Project profitability (requires finance.read_costs scope)', { projectId: z.string() },
-  ({ projectId }) => wrap(() => client.get(`/finance/profitability?scope=project&projectId=${projectId}`)));
+  ({ projectId }) => wrap(() => client.get(apiPath`/finance/profitability?scope=project&projectId=${projectId}`)));
 
   server.tool('get_labor_cost', 'Labor cost report (requires finance.read_costs scope)', { from: z.string().optional(), to: z.string().optional() },
-  ({ from, to }) => wrap(() => client.get(`/finance/profitability?scope=labor${from ? `&from=${from}` : ''}${to ? `&to=${to}` : ''}`)));
+  ({ from, to }) => wrap(() => client.get(apiPath`/finance/profitability${queryOf({ scope: 'labor', from, to })}`)));
 
   server.tool('get_team_availability', 'Team allocations/availability', {},
   () => wrap(() => client.get('/allocations')));
@@ -332,7 +334,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
     mentionUserIds: z.array(z.string()).optional().describe('Users to mention and notify, by id'),
   }, ({ taskId, text: body, mentionUserIds }) => wrap(async () => {
     const mentions = await mentionsFor(mentionUserIds ?? []);
-    return client.post(`${taskPath(taskId)}/comments`, { body: textToDoc(fromAgent(body), { mentions }), mentions: mentions.map((m) => m.id) });
+    return client.post(apiPath`${raw(taskPath(taskId))}/comments`, { body: textToDoc(fromAgent(body), { mentions }), mentions: mentions.map((m) => m.id) });
   }));
 
   server.tool('ask_for_input', 'Leave a task waiting on one person\'s answer, without changing its status. Use it when you cannot go on until a person decides or tells you something – a missing requirement, a choice between options, access you lack. Never ask anyone to paste a secret (a password, an API key) in their answer: comments are read by the whole project. Ask them to add it as a project secret, or to grant access, instead. The person gets a notification and sees the question at the top of the task and in their Inbox; their first comment on the task answers it. Then stop working on this task and pick it back up after list_answered shows the answer. For anything that does not block you – progress, a note, an FYI – use comment_on_task instead. Without addressee the question goes to the task\'s assignee, else its reporter, else your owner (a personal agent asks its owner on its owner\'s tasks); agents are never asked. If the task already waits on a question you asked, the new one replaces it; if it waits on someone else\'s question, the call is refused – comment instead. Returns who it went to.', {
@@ -341,7 +343,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
     addressee: z.string().optional().describe('The person to ask, by user id (see list_users). It must be a person who can open the project; naming anyone else is refused, not redirected'),
   }, ({ task, question, addressee }) => wrap(async () => {
     const res = await client.post<{ id: string; taskId: string; ref: string; addressee: { id: string; name: string }; replaced: string | null }>(
-      `${taskPath(task)}/question`, { question, ...(addressee ? { addresseeId: addressee } : {}) },
+      apiPath`${raw(taskPath(task))}/question`, { question, ...(addressee ? { addresseeId: addressee } : {}) },
     );
     return { questionId: res.id, taskId: res.taskId, ref: res.ref, waitingOn: res.addressee, replacedQuestionId: res.replaced };
   }));
@@ -353,7 +355,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
     const qs = new URLSearchParams();
     if (since) qs.set('since', since);
     if (cursor) qs.set('cursor', cursor);
-    const res = await client.get<{ data: Record<string, any>[]; nextCursor: string | null }>(`/me/questions/answered${qs.toString() ? `?${qs}` : ''}`);
+    const res = await client.get<{ data: Record<string, any>[]; nextCursor: string | null }>(apiPath`/me/questions/answered${raw(qs.toString() ? `?${qs}` : '')}`);
     return { nextCursor: res.nextCursor ?? null, data: res.data.map((q) => ({
       questionId: q.id, taskId: q.taskId, ref: q.ref, title: q.title, question: q.question,
       askedAt: q.askedAt, answeredAt: q.answeredAt, answeredBy: q.answeredBy?.name ?? null,
@@ -372,17 +374,17 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   projectId: z.string(), issueDate: z.string(), dueDate: z.string(),
   items: z.array(z.object({ description: z.string(), quantity: z.number(), unitPrice: z.number() })).optional(),
 }, ({ projectId, issueDate, dueDate, items }) => wrap(async () => {
-  const project = await client.get<{ companyId: string | null }>(`/projects/${projectId}`);
+  const project = await client.get<{ companyId: string | null }>(apiPath`/projects/${projectId}`);
   if (!project.companyId) throw new Error('Project has no client company – only projects whose type bills a client can be invoiced');
   return client.post('/invoices', { companyId: project.companyId, projectId, issueDate, dueDate, items: items ?? [] });
 }));
 
   server.tool('send_invoice', 'Email an invoice, with its PDF, to the client company\'s billing address. A draft becomes sent and is booked as receivable. The email cannot be recalled, so confirm with the person first. Refused for a paid or cancelled invoice.', { invoiceId: z.string() },
-  ({ invoiceId }) => wrap(() => client.post(`/invoices/${invoiceId}/send`, {})));
+  ({ invoiceId }) => wrap(() => client.post(apiPath`/invoices/${invoiceId}/send`, {})));
 
   server.tool('record_payment', 'Record in ordi\'s books a payment the client has already made against an invoice. It moves no money and charges nothing.', {
   invoiceId: z.string(), amount: z.number(), currency: z.string(), date: z.string(), method: z.enum(['bank', 'card', 'cash', 'other']).optional(),
-}, ({ invoiceId, amount, currency, date, method }) => wrap(() => client.post(`/invoices/${invoiceId}/payments`, { amount, currency, date, method: method ?? 'bank' })));
+}, ({ invoiceId, amount, currency, date, method }) => wrap(() => client.post(apiPath`/invoices/${invoiceId}/payments`, { amount, currency, date, method: method ?? 'bank' })));
 
   server.tool('create_quote', 'Create a quote for a CRM company. It is not sent to anyone.', {
   companyId: z.string(), issueDate: z.string(), items: z.array(z.object({ description: z.string(), quantity: z.number(), unitPrice: z.number() })),
@@ -398,7 +400,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   server.tool('update_note', 'Rewrite a note (see list_notes for noteId). The text replaces the body, so send the whole note, not a fragment – this is how a card whose facts moved into fields gets trimmed, or a stale one superseded.', {
   noteId: z.string(), text: z.string(),
   pinned: z.boolean().optional().describe('Keep it at the top of the record'),
-}, ({ noteId, text: body, pinned }) => wrap(() => client.patch(`/notes/${noteId}`, {
+}, ({ noteId, text: body, pinned }) => wrap(() => client.patch(apiPath`/notes/${noteId}`, {
   body: textToDoc(fromAgent(body)), ...(pinned === undefined ? {} : { pinned }),
 })));
 
@@ -415,7 +417,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   // refusing to create because the check is unavailable is the worse failure.
   if (!allowDuplicate) {
     const hit = await client
-      .get<{ data: Record<string, unknown>[] }>(`/companies?q=${encodeURIComponent(args.name)}&limit=50`)
+      .get<{ data: Record<string, unknown>[] }>(apiPath`/companies?q=${args.name}&limit=50`)
       .then((existing) => {
         const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
         const host = (v: unknown) => norm(v).replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
@@ -436,14 +438,14 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   ownerId: z.string().optional().describe('Who owns the relationship (see list_users)'),
   billingEmail: z.string().optional(), defaultCurrency: z.string().length(3).optional(), paymentTermsDays: z.number().int().optional(),
   customFields: z.record(z.string(), z.unknown()).optional().describe('Keyed by custom field key (see list_custom_fields); null clears one'),
-}, ({ companyId, ...patch }) => wrap(() => client.patch(`/companies/${companyId}`, patch)));
+}, ({ companyId, ...patch }) => wrap(() => client.patch(apiPath`/companies/${companyId}`, patch)));
 
   server.tool('update_contact', 'Update a contact. customFields merge by key.', {
   contactId: z.string(),
   firstName: z.string().optional(), lastName: z.string().optional(), email: z.string().optional(),
   phone: z.string().optional(), position: z.string().optional(), isPrimary: z.boolean().optional(),
   customFields: z.record(z.string(), z.unknown()).optional().describe('Keyed by custom field key; null clears one'),
-}, ({ contactId, ...patch }) => wrap(() => client.patch(`/contacts/${contactId}`, patch)));
+}, ({ contactId, ...patch }) => wrap(() => client.patch(apiPath`/contacts/${contactId}`, patch)));
 
   server.tool('create_lead', 'Create an unqualified sales lead linked to an existing company', {
   companyId: z.string(), title: z.string(), product: z.string().optional(),
@@ -477,7 +479,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   if (patch.status === 'nurture' && !patch.nurtureUntil) {
     throw new Error('nurtureUntil is required when status is nurture');
   }
-  return client.patch(`/leads/${leadId}`, patch);
+  return client.patch(apiPath`/leads/${leadId}`, patch);
 }));
 
   server.tool('schedule_sales_activity', 'Schedule the next sales action for exactly one lead or deal', {
@@ -500,7 +502,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
     throw new Error('name, activityType and body are required when creating a template');
   }
   return templateId
-    ? client.patch(`/sales-message-templates/${templateId}`, body)
+    ? client.patch(apiPath`/sales-message-templates/${templateId}`, body)
     : client.post('/sales-message-templates', body);
 }));
 
@@ -521,7 +523,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
     throw new Error('name and steps are required when creating a sequence');
   }
   return sequenceId
-    ? client.patch(`/sales-sequences/${sequenceId}`, body)
+    ? client.patch(apiPath`/sales-sequences/${sequenceId}`, body)
     : client.post('/sales-sequences', body);
 }));
 
@@ -537,13 +539,13 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 }, ({ action, sequenceId, enrollmentId, ...body }) => wrap(() => {
   if (action === 'stop') {
     if (!enrollmentId) throw new Error('enrollmentId is required to stop a sequence');
-    return client.post(`/sales-sequence-enrollments/${enrollmentId}/stop`, {});
+    return client.post(apiPath`/sales-sequence-enrollments/${enrollmentId}/stop`, {});
   }
   if (!sequenceId) throw new Error('sequenceId is required to enroll');
   if ((body.leadId ? 1 : 0) + (body.dealId ? 1 : 0) !== 1) {
     throw new Error('Exactly one of leadId or dealId is required');
   }
-  return client.post(`/sales-sequences/${sequenceId}/enroll`, body);
+  return client.post(apiPath`/sales-sequences/${sequenceId}/enroll`, body);
 }));
 
   server.tool('update_sales_activity', 'Edit a planned sales activity before it is completed or cancelled', {
@@ -551,7 +553,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   dueAt: z.string().describe('ISO date-time').optional(), channel: z.string().nullable().optional(),
   subject: z.string().nullable().optional(), context: z.string().nullable().optional(),
   ownerId: z.string().nullable().optional(),
-}, ({ activityId, ...patch }) => wrap(() => client.patch(`/sales-activities/${activityId}`, patch)));
+}, ({ activityId, ...patch }) => wrap(() => client.patch(apiPath`/sales-activities/${activityId}`, patch)));
 
   server.tool('complete_sales_activity', 'Complete a planned sales activity and optionally schedule its follow-up in the same action', {
   activityId: z.string(), outcome: z.string().optional(), leadStatus: z.enum(LEAD_ACTIVITY_OUTCOME_STATUSES).optional(),
@@ -571,18 +573,18 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   if (body.leadStatus === 'nurture' && !body.nurtureUntil) {
     throw new Error('nurtureUntil is required when leadStatus is nurture');
   }
-  return client.post(`/sales-activities/${activityId}/complete`, body);
+  return client.post(apiPath`/sales-activities/${activityId}/complete`, body);
 }));
 
   server.tool('cancel_sales_activity', 'Cancel a planned sales activity that is no longer needed', {
   activityId: z.string(),
-}, ({ activityId }) => wrap(() => client.post(`/sales-activities/${activityId}/cancel`, {})));
+}, ({ activityId }) => wrap(() => client.post(apiPath`/sales-activities/${activityId}/cancel`, {})));
 
   server.tool('convert_lead', 'Convert an engaged lead into a qualified deal while preserving its history and next action', {
   leadId: z.string(), stageId: z.string().optional(), title: z.string().optional(),
   amount: z.number().min(0).optional(), currency: z.string().length(3).optional(),
   expectedCloseDate: z.string().optional(),
-}, ({ leadId, ...body }) => wrap(() => client.post(`/leads/${leadId}/convert`, body)));
+}, ({ leadId, ...body }) => wrap(() => client.post(apiPath`/leads/${leadId}/convert`, body)));
 
   server.tool('update_deal', 'Update a deal – amount, dates, owner, linked project, custom fields. customFields merge by key. Use move_deal to change the stage.', {
   dealId: z.string(),
@@ -590,7 +592,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   expectedCloseDate: z.string().optional().describe('YYYY-MM-DD'), ownerId: z.string().optional(),
   projectId: z.string().optional().describe('Project this deal sells into'),
   customFields: z.record(z.string(), z.unknown()).optional().describe('Keyed by custom field key; null clears one'),
-}, ({ dealId, ...patch }) => wrap(() => client.patch(`/deals/${dealId}`, patch)));
+}, ({ dealId, ...patch }) => wrap(() => client.patch(apiPath`/deals/${dealId}`, patch)));
 
   server.tool('create_contact', 'Create a contact in a CRM company', {
   companyId: z.string(), firstName: z.string(), lastName: z.string().optional(),
@@ -621,15 +623,15 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   options: z.array(z.object({ value: z.string(), label: z.string() })).optional().describe('For select / multiselect types'),
   required: z.boolean().optional(), showInList: z.boolean().optional(),
   deprecated: z.boolean().optional().describe('Retire the field: hidden from editors, existing values kept'),
-}, ({ fieldId, ...patch }) => wrap(() => client.patch(`/custom-fields/${fieldId}`, patch)));
+}, ({ fieldId, ...patch }) => wrap(() => client.patch(apiPath`/custom-fields/${fieldId}`, patch)));
 
   server.tool('move_deal', 'Move a deal to a stage (use list_deal_stages for stageId). `lostReason` is the free-text detail a lost stage requires; when the workspace also has a structured reason field, set it in the same call through customFields so the two never disagree.', {
   dealId: z.string(), stageId: z.string(),
   lostReason: z.string().optional().describe('Required by stages marked lost'),
   customFields: z.record(z.string(), z.unknown()).optional().describe('Merged by key, e.g. a lost_reason_code select (see list_custom_fields)'),
 }, ({ dealId, stageId, lostReason, customFields }) => wrap(async () => {
-  if (customFields) await client.patch(`/deals/${dealId}`, { customFields });
-  return client.post(`/deals/${dealId}/move`, { stageId, lostReason });
+  if (customFields) await client.patch(apiPath`/deals/${dealId}`, { customFields });
+  return client.post(apiPath`/deals/${dealId}/move`, { stageId, lostReason });
 }));
 
   server.tool('create_kb_page', 'Create a knowledge base page (line breaks are preserved; blank line = new paragraph)', { spaceId: z.string(), title: z.string(), text: z.string().optional() },
@@ -642,13 +644,13 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 }, (args) => wrap(() => client.post('/leave-requests', { ...args, reason: args.reason ?? '' })));
 
   server.tool('approve_leave', 'Approve a leave request', { requestId: z.string() },
-  ({ requestId }) => wrap(() => client.post(`/leave-requests/${requestId}/approve`, { decision: 'approve' })));
+  ({ requestId }) => wrap(() => client.post(apiPath`/leave-requests/${requestId}/approve`, { decision: 'approve' })));
 
   server.tool('create_job_opening', 'Create a job opening', { title: z.string(), description: z.string().optional() },
   ({ title, description }) => wrap(() => client.post('/job-openings', { title, description: description ?? '' })));
 
   server.tool('move_applicant', 'Move an applicant to a stage', { applicantId: z.string(), stageId: z.string(), rejectedReason: z.string().optional() },
-  ({ applicantId, stageId, rejectedReason }) => wrap(() => client.post(`/applicants/${applicantId}/move`, { stageId, rejectedReason })));
+  ({ applicantId, stageId, rejectedReason }) => wrap(() => client.post(apiPath`/applicants/${applicantId}/move`, { stageId, rejectedReason })));
 
   // Upload + project/task cards need their own machinery (multipart, name resolution, fingerprints).
   registerAttachmentTools(server, client);

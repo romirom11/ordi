@@ -1,5 +1,5 @@
 {
-  "id": "f137349c-5a04-40b3-a2bc-10ff19e8f05d",
+  "id": "396f31c2-f90f-4f79-aed8-da4340e552e6",
   "prevId": "7d748a3d-2bec-4e01-a04f-a7e3ecaec2d2",
   "version": "7",
   "dialect": "postgresql",
@@ -13362,6 +13362,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'{}'::jsonb"
+        },
+        "target_id": {
+          "name": "target_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "status": {
           "name": "status",

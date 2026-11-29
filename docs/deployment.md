@@ -369,6 +369,19 @@ GitHub and Anthropic), and eventually its own virtual machine – the API does
 not know about any of this. The worker's state is visible in
 **Settings → Agents** (heartbeat every 15 seconds).
 
+**Approval of irreversible actions needs the separate worker.** An agent with
+"Ask before irreversible actions" (on by default) cannot send an invoice,
+delete a status or rewrite a task, page, note or project without a person
+approving it: its run token works only through ordi's MCP server, which turns
+such a call into a proposal. That boundary holds for an agent with a shell
+only when runs execute in the `agent-worker` container, with
+`AGENT_WORKER_ENABLED=0` on `api` – the compose default. With the built-in
+worker (`AGENT_WORKER_ENABLED=1`) the agent's shell runs inside the `api`
+container as the same user as the API process, so it can reach what the API
+holds and step around the approval. Both images start Node with
+`--disable-sigusr1`, so no process in them can open the API's or the worker's
+debugger with a signal.
+
 **Upgrading from v1.33 or older?** Add `AGENT_WORKER_SECRET` to the
 environment – without it `docker-compose.prod.yml` now does not come up. If
 you had already uncommented `agent-worker` yourself, remove your copy: the

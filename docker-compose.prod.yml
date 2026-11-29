@@ -170,7 +170,7 @@ services:
     # lingers as a zombie (ORD-62).
     init: true
     restart: unless-stopped
-    command: ["sh", "-c", "pnpm --filter @ordi/api exec tsx src/agent-worker.ts"]
+    command: ["sh", "-c", "pnpm --filter @ordi/api exec tsx --disable-sigusr1 src/agent-worker.ts"]
     environment:
       NODE_ENV: production
       ORDI_API_URL: http://ordi-api:3000

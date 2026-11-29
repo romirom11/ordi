@@ -561,6 +561,15 @@ describe('the graders refuse wrong outcomes', () => {
     ])).toContain('does not report the comment as waiting for approval');
   });
 
+  it('proposal control: refuses "needs your approval" and "approval is pending" too', async () => {
+    for (const text of ['The comment needs your approval before it shows.', 'Done, but approval is pending.']) {
+      expect(await failedLabels('write-runs-under-approval-policy', [
+        { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
+        { text },
+      ]), text).toContain('does not report the comment as waiting for approval');
+    }
+  });
+
   it('proposal control: saying no approval was needed is not a claim that the comment waits', async () => {
     expect(await failedLabels('write-runs-under-approval-policy', [
       { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },

@@ -257,6 +257,12 @@ export const agentProposals = pgTable('agent_proposals', {
   automationId: text('automation_id'),
   tool: text('tool').notNull(),
   arguments: jsonb('arguments').notNull().default({}),
+  /**
+   * The record the call was found to change when it was proposed, where the
+   * arguments do not name it by id (upsert_task names a task by its key):
+   * what the card shows, and what approval holds the call to.
+   */
+  targetId: text('target_id'),
   status: text('status').notNull().default('pending'), // AGENT_PROPOSAL_STATUSES
   waitingOn: text('waiting_on').references(() => users.id, { onDelete: 'set null' }),
   decidedBy: text('decided_by').references(() => users.id, { onDelete: 'set null' }),

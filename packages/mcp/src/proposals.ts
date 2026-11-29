@@ -20,6 +20,11 @@ export interface ProposedCall {
   tool: string;
   /** The arguments as the tool's input schema validated them. */
   arguments: Record<string, unknown>;
+  /**
+   * The record the call was found to change, when the arguments do not name
+   * it by id: the task an upsert_task key resolved to.
+   */
+  target?: string;
 }
 
 export interface StoredProposal {

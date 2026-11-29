@@ -11,7 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { buildServer, textToDoc, docToText, type ConfirmPolicy, type ProposedCall } from './server';
+import { buildServer, textToDoc, docToText, upsertTarget, type ConfirmPolicy, type ProposedCall } from './server';
 import { OrdiClient, OrdiApiError } from './client';
 
 type Row = Record<string, any>;
@@ -517,13 +517,28 @@ describe('upsert_task under the confirm policy irreversible', () => {
     return { client, proposed };
   }
 
-  it('creates, and refreshes its own untouched task, at once', async () => {
+  it('creates at once; any update of the task it made waits, with the task the key found', async () => {
     const api = fakeOrdi();
     const { client, proposed } = await confirming(api.client);
     expect(body(await client.callTool({ name: 'upsert_task', arguments: args })).action).toBe('created');
-    expect(body(await client.callTool({ name: 'upsert_task', arguments: { ...args, dueDate: '2026-08-12' } })).action).toBe('updated');
-    expect(api.tasks[0]!.dueDate).toBe('2026-08-12');
     expect(proposed).toEqual([]);
+    const patches = api.patches.length;
+    // Untouched since, but an update all the same: assignees, labels and
+    // fields are outside the fingerprint, so who touched them is unknown.
+    const res = body(await client.callTool({ name: 'upsert_task', arguments: { ...args, dueDate: '2026-08-12' } }));
+    expect(res.proposed).toBe(true);
+    expect(proposed).toEqual([{ tool: 'upsert_task', arguments: { ...args, dueDate: '2026-08-12' }, target: api.tasks[0]!.id }]);
+    expect(api.tasks[0]!.dueDate).toBe('2026-08-10');
+    expect(api.patches.length).toBe(patches);
+  });
+
+  it('finds the task the way the tool does, for approval to hold the call to', async () => {
+    const api = fakeOrdi();
+    const client = await connect(api.client);
+    await client.callTool({ name: 'upsert_task', arguments: args });
+    expect(await upsertTarget(api.client, { project: 'CONTENT', key: args.key })).toBe(api.tasks[0]!.id);
+    // The key exactly as given: a space around it names no task.
+    expect(await upsertTarget(api.client, { project: 'CONTENT', key: ` ${args.key}` })).toBeNull();
   });
 
   it('forced over a person\'s edit, it is a proposal of the same call and writes nothing', async () => {
@@ -538,7 +553,7 @@ describe('upsert_task under the confirm policy irreversible', () => {
     expect(proposed).toEqual([]);
     const res = body(await client.callTool({ name: 'upsert_task', arguments: { ...args, force: true } }));
     expect(res).toMatchObject({ proposed: true, proposalId: 'p1', waitingOn: 'Olena' });
-    expect(proposed).toEqual([{ tool: 'upsert_task', arguments: { ...args, force: true } }]);
+    expect(proposed).toEqual([{ tool: 'upsert_task', arguments: { ...args, force: true }, target: api.tasks[0]!.id }]);
     expect(api.tasks[0]!.title).toBe('Edited by hand');
     expect(api.patches.length).toBe(patchesBefore);
   });

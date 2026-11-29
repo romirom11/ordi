@@ -11,19 +11,24 @@
  * lacks it. The connector gateway checks the run token itself and is not
  * behind the middleware; file links are signed and need no token.
  */
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export const MCP_INTERNAL_HEADER = 'x-ordi-mcp-internal';
 
 const SECRET = randomBytes(32).toString('hex');
+const digest = (text: string): Buffer => createHash('sha256').update(text, 'utf8').digest();
+const SECRET_DIGEST = digest(SECRET);
 
 /** The headers the MCP route's own API client sends. */
 export function mcpInternalHeaders(): Record<string, string> {
   return { [MCP_INTERNAL_HEADER]: SECRET };
 }
 
-/** Whether a request carries this process's MCP marker. */
+/**
+ * Whether a request carries this process's MCP marker. Digests of the same
+ * length are compared, so a header of any length or alphabet is a plain no.
+ */
 export function isMcpInternal(value: string | undefined): boolean {
-  if (!value || value.length !== SECRET.length) return false;
-  return timingSafeEqual(Buffer.from(value), Buffer.from(SECRET));
+  if (!value) return false;
+  return timingSafeEqual(digest(value), SECRET_DIGEST);
 }

@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { BLOCKED_FILE_EXTENSIONS, MAX_UPLOAD_BYTES, fileExtension, isBlockedFilename } from '@ordi/shared';
 import type { OrdiClient } from './client';
 import { wrap } from './format';
+import { apiPath } from './paths';
 import { fetchPublicUrl } from './remote-fetch';
 
 const ALLOWED_ENTITY_TYPES = ['task', 'project', 'company', 'lead', 'deal', 'employee', 'intake_item'] as const;
@@ -143,7 +144,7 @@ export function registerAttachmentTools(server: McpServer, client: OrdiClient): 
           throw new Error(`File type .${fileExtension(name)} is not allowed (blocked: ${BLOCKED_FILE_EXTENSIONS.join(', ')}; names with bidi control characters are refused too).`);
         }
         const updated = await client.patch<{ id: string; filename: string; size: number; mime: string }>(
-          `/attachments/${encodeURIComponent(id)}`, { filename: name },
+          apiPath`/attachments/${id}`, { filename: name },
         );
         return { id: updated.id, filename: updated.filename, size: updated.size, mime: updated.mime };
       }),

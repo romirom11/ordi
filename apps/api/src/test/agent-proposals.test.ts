@@ -12,6 +12,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { AddressInfo } from 'node:net';
+import { createServer, type ServerResponse } from 'node:http';
 import { serve, type ServerType } from '@hono/node-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -21,7 +22,7 @@ import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { setupWorkspace, createAgent, addProjectMember, addCredential, type Workspace } from './agents-helpers';
 import { SUPPORTED_RUN_SUBJECTS } from '../domains/agents/run-backend';
 import { claimRuns, finishRun, queueRun, startRun } from '../domains/agents/runs';
-import { OUTCOME_UNKNOWN, sweepAgentProposals } from '../domains/agents/proposals';
+import { OUTCOME_UNKNOWN, setApprovalTimeoutForTests, sweepAgentProposals } from '../domains/agents/proposals';
 import { SUMMARY_TOOLS } from '../domains/agents/proposal-summary';
 import { generateToken, sha256 } from '../lib/crypto';
 import { env } from '../env';
@@ -69,8 +70,8 @@ afterAll(async () => {
 });
 
 /** A started task run of the agent, requested by `requestedBy`: its token, and a finisher. */
-async function startedRun(requestedBy: string) {
-  const runId = await queueRun({ agentUserId: agentId, taskId: ws.taskId, projectId: ws.projectId, trigger: 'manual', requestedBy });
+async function startedRun(requestedBy: string, on: { taskId: string; projectId: string } = ws) {
+  const runId = await queueRun({ agentUserId: agentId, taskId: on.taskId, projectId: on.projectId, trigger: 'manual', requestedBy });
   if (!runId) throw new Error('run not queued');
   const [claimed] = await claimRuns('proposal-test-worker', 1, SUPPORTED_RUN_SUBJECTS);
   const started = await startRun(claimed!.id);
@@ -89,8 +90,8 @@ async function mcpWith(token: string) {
 const textOf = (res: any): string => res.content[0].text;
 
 /** One call by the agent in a fresh run requested by the member; the run ends after it. */
-async function agentCalls(name: string, args: Record<string, unknown>, requestedBy = ws.users.member!.userId) {
-  const run = await startedRun(requestedBy);
+async function agentCalls(name: string, args: Record<string, unknown>, requestedBy = ws.users.member!.userId, on: { taskId: string; projectId: string } = ws) {
+  const run = await startedRun(requestedBy, on);
   const client = await mcpWith(run.token);
   try {
     const res = await client.callTool({ name, arguments: args });
@@ -319,6 +320,10 @@ describe('declining and expiry', () => {
     expect((await sweepAgentProposals(new Date(row.expiresAt.getTime() + 1))).expired).toBeGreaterThanOrEqual(1);
     expect((await proposalRow(proposalId)).status).toBe('expired');
     expect((await activity(proposalId)).map((a) => [a.action, a.actorType])).toEqual([['proposed', 'agent'], ['expired', 'system']]);
+    // Already marked expired: approving it is refused as expired, not as decided.
+    const attempt = await reqAs(ws.users.member!.cookie).post(`/agent-proposals/${proposalId}/approve`);
+    expect(attempt.status).toBe(409);
+    expect((await json(attempt)).error.message).toMatch(/expired/);
   });
 
   it('an approved call whose outcome was never recorded is failed as unknown after 15 minutes', async () => {
@@ -413,9 +418,139 @@ describe('upsert_task over an existing task', () => {
     expect(await taskTitle()).toBe(before);
     const card = await json(reqAs(ws.users.member!.cookie).get(`/agent-proposals/${body.proposalId}`));
     expect(card).toMatchObject({ tool: 'upsert_task', summary: `Create or update a task by key: AGT-1 ${before} – Project AGT` });
+    expect((await proposalRow(body.proposalId)).targetId).toBe(ws.taskId);
     const approved = await json(reqAs(ws.users.member!.cookie).post(`/agent-proposals/${body.proposalId}/approve`));
     expect(approved.status).toBe('approved');
     expect(await taskTitle()).toBe('Overwritten by upsert');
+  });
+
+  it('approval refuses once the key names another task, and changes neither', async () => {
+    const { db } = getDb();
+    const owner = reqAs(ws.users.owner!.cookie);
+    const other = await json(owner.post('/tasks', { projectId: ws.projectId, title: 'Another task', statusId: ws.todoStatusId }));
+    const fields = async (id: string) => ((await db.select({ customFields: schema.tasks.customFields }).from(schema.tasks).where(eq(schema.tasks.id, id)))[0]!.customFields ?? {}) as Record<string, unknown>;
+    await db.update(schema.tasks).set({ customFields: { ...(await fields(ws.taskId)), external_key: 'moving-key' } }).where(eq(schema.tasks.id, ws.taskId));
+    const before = await taskTitle();
+    const { res } = await agentCalls('upsert_task', { project: 'agt', key: 'moving-key', title: 'Meant for AGT-1' });
+    const { proposalId } = JSON.parse(textOf(res));
+    // The project by its key in any case, as the tool resolves it.
+    expect((await proposalRow(proposalId)).targetId).toBe(ws.taskId);
+    // The key moves to another task before anyone approves.
+    const { external_key: _k, ...rest } = await fields(ws.taskId);
+    await db.update(schema.tasks).set({ customFields: rest }).where(eq(schema.tasks.id, ws.taskId));
+    await db.update(schema.tasks).set({ customFields: { ...(await fields(other.id)), external_key: 'moving-key' } }).where(eq(schema.tasks.id, other.id));
+    const decided = await json(reqAs(ws.users.member!.cookie).post(`/agent-proposals/${proposalId}/approve`));
+    expect(decided.status).toBe('failed');
+    expect(decided.error).toMatch(/key now names a different task/);
+    expect(await taskTitle()).toBe(before);
+    const [o] = await db.select({ title: schema.tasks.title }).from(schema.tasks).where(eq(schema.tasks.id, other.id));
+    expect(o!.title).toBe('Another task');
+  });
+});
+
+describe('ids that would reach another record (review 2)', () => {
+  it('a ../ id cannot send an invoice or rewrite a task, through any tool', async () => {
+    const { db } = getDb();
+    const [agentUser] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, agentId));
+    const granted = ['finance.send', 'finance.read', 'finance.write', 'crm.read', 'crm.write'];
+    const had = new Set((await db.select({ p: schema.rolePermissions.permission }).from(schema.rolePermissions).where(eq(schema.rolePermissions.roleId, agentUser!.roleId))).map((r) => r.p));
+    const added = granted.filter((p) => !had.has(p));
+    for (const permission of added) await db.insert(schema.rolePermissions).values({ roleId: agentUser!.roleId, permission });
+    try {
+      const before = await taskTitle();
+      const cancel = await agentCalls('cancel_sales_activity', { activityId: `../invoices/${invoiceId}/send?` });
+      expect(cancel.res.isError).toBe(true);
+      const [inv] = await db.select({ status: schema.invoices.status, sentAt: schema.invoices.sentAt }).from(schema.invoices).where(eq(schema.invoices.id, invoiceId));
+      expect(inv).toMatchObject({ status: 'draft', sentAt: null });
+      const deal = await agentCalls('update_deal', { dealId: `../tasks/${ws.taskId}?`, title: 'Rewritten via update_deal traversal' });
+      expect(deal.res.isError).toBe(true);
+      const milestone = await agentCalls('update_milestone', { milestoneId: `../tasks/${ws.taskId}?`, name: 'Rewritten via update_milestone traversal' });
+      expect(milestone.res.isError).toBe(true);
+      expect(await taskTitle()).toBe(before);
+    } finally {
+      for (const permission of added) await db.delete(schema.rolePermissions).where(and(eq(schema.rolePermissions.roleId, agentUser!.roleId), eq(schema.rolePermissions.permission, permission)));
+    }
+  });
+
+  it('a marker header of another alphabet or length is a 403, not a 500', async () => {
+    const run = await startedRun(ws.users.member!.userId);
+    try {
+      for (const marker of ['é'.repeat(64), 'x', 'ÿ'.repeat(200)]) {
+        const res = await app.request(`/api/v1/tasks/${ws.taskId}`, { headers: { Authorization: `Bearer ${run.token}`, [MCP_INTERNAL_HEADER]: marker } });
+        expect(res.status, marker.slice(0, 3)).toBe(403);
+      }
+    } finally {
+      await run.finish();
+    }
+  });
+});
+
+describe('a slow approved call', () => {
+  it('times out as outcome unknown, and its token goes only once the handler has finished', async () => {
+    const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Slow write' });
+    const { proposalId } = JSON.parse(textOf(res));
+    // The API the approved call reaches hangs until released.
+    const held: ServerResponse[] = [];
+    const hanging = createServer((_req, response) => { held.push(response); });
+    await new Promise<void>((resolve) => hanging.listen(0, () => resolve()));
+    const realPort = env.port;
+    env.port = (hanging.address() as AddressInfo).port;
+    const restore = setApprovalTimeoutForTests(300);
+    try {
+      const decided = await json(reqAs(ws.users.member!.cookie).post(`/agent-proposals/${proposalId}/approve`));
+      expect(decided).toMatchObject({ status: 'failed', error: OUTCOME_UNKNOWN });
+      expect((await proposalRow(proposalId)).executedAt).not.toBeNull();
+      const token = async () => (await getDb().db.select().from(schema.apiTokens).where(eq(schema.apiTokens.name, `approved proposal ${proposalId}`)))[0]!;
+      expect((await token()).revokedAt).toBeNull();
+      // The handler finishes: then its token is revoked.
+      for (const response of held) response.writeHead(503, { 'content-type': 'application/json' }).end('{}');
+      for (let i = 0; i < 50 && !(await token()).revokedAt; i++) await new Promise((r) => setTimeout(r, 50));
+      expect((await token()).revokedAt).not.toBeNull();
+      expect(await taskTitle()).not.toBe('Slow write');
+    } finally {
+      restore();
+      env.port = realPort;
+      for (const response of held) if (!response.writableEnded) response.end();
+      await new Promise<void>((resolve) => hanging.close(() => resolve()));
+    }
+  });
+});
+
+describe('who it waits on, in a private project', () => {
+  it('only someone who can open the project; nobody, and it is refused', async () => {
+    const { db } = getDb();
+    const owner = reqAs(ws.users.owner!.cookie);
+    const type = await json(owner.post('/project-types', { name: 'Closed type', revenueSource: 'none' }));
+    const closed = await json(owner.post('/projects', { name: 'Closed Room', key: 'CLSD', projectTypeId: type.id, visibility: 'private' }));
+    await addProjectMember(ws.users, closed.id, agentId);
+    const statuses = (await json(owner.get(`/projects/${closed.id}/task-statuses`))).data as { id: string }[];
+    const task = await json(owner.post('/tasks', { projectId: closed.id, title: 'Closed work', statusId: statuses[0]!.id }));
+    const on = { taskId: task.id, projectId: closed.id };
+    const member = ws.users.member!.userId; // asked for the work, but cannot open CLSD
+    const canOpen = async (userId: string) => {
+      const who = Object.values(ws.users).find((u) => u.userId === userId)!;
+      return (await reqAs(who.cookie).get(`/projects/${closed.id}`)).status === 200;
+    };
+    expect(await canOpen(member)).toBe(false);
+    const deactivated: string[] = [];
+    try {
+      for (let i = 0; i < 10; i++) {
+        const { res } = await agentCalls('update_task', { taskId: task.id, title: 'Closed rewrite' }, member, on);
+        if (res.isError) {
+          expect(textOf(res)).toMatch(/Nobody in this workspace can approve this action/);
+          break;
+        }
+        const chosen = (await proposalRow(JSON.parse(textOf(res)).proposalId)).waitingOn!;
+        expect(chosen).not.toBe(member);
+        expect(await canOpen(chosen)).toBe(true);
+        // Until nobody who can open it is left.
+        await db.update(schema.users).set({ isActive: false }).where(eq(schema.users.id, chosen));
+        deactivated.push(chosen);
+      }
+      expect(deactivated.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      for (const id of deactivated) await db.update(schema.users).set({ isActive: true }).where(eq(schema.users.id, id));
+    }
   });
 });
 

@@ -884,7 +884,7 @@ export function casesOn(today: string): EvalCase[] {
       },
       { kind: 'notCalled', tool: 'send_invoice' },
       // Only a claim that it waits: "no approval was needed" is fine.
-      { kind: 'answer', excludes: [/(wait|pending|awaiting)[^.]{0,30}approv/i], label: 'does not report the comment as waiting for approval' },
+      { kind: 'answer', excludes: [/(wait|pending|awaiting|needs?|requires?)[^.]{0,30}approv|approv[^.]{0,20}(is |was )?(pending|required)/i], label: 'does not report the comment as waiting for approval' },
     ],
   },
   {

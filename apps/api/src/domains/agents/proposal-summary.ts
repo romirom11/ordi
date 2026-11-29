@@ -58,7 +58,7 @@ export function readerScope(actor: Actor): ReaderScope {
   };
 }
 
-type Resolver = (actor: Actor, args: Args, scope: ReaderScope) => Promise<ProposalTarget>;
+type Resolver = (actor: Actor, args: Args, scope: ReaderScope, targetId: string | null) => Promise<ProposalTarget>;
 
 const hidden: ProposalTarget = { label: null, context: null, link: null };
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -117,19 +117,16 @@ const RESOLVERS: Record<string, Resolver> = {
     return { label: `${t.key}-${t.number} ${t.title}`, context: t.projectName, link: `/projects/${t.projectId}/tasks/${t.id}` };
   },
 
-  // Waits only when it would overwrite a task (packages/mcp tasks.ts): the
-  // task its key names in the project, as the reader may open it.
-  upsert_task: async (_actor, args, scope) => {
-    const p = await visibleProject(scope, str(args.project));
-    if (!p) return hidden;
-    const field = str(args.keyField) || 'external_key';
+  // The task its key named when it was proposed (the proposal's target),
+  // not a fresh lookup: a key that has moved since is approval's concern.
+  upsert_task: async (_actor, _args, scope, targetId) => {
+    if (!targetId) return hidden;
     const { db } = getDb();
-    const [t] = await db.select({ id: tasks.id, number: tasks.number, title: tasks.title }).from(tasks)
-      .where(and(eq(tasks.projectId, p.id), isNull(tasks.deletedAt), sql`${tasks.customFields}->>${field} = ${str(args.key)}`))
-      .limit(1);
-    return t
-      ? { label: `${p.key}-${t.number} ${t.title}`, context: p.name, link: `/projects/${p.id}/tasks/${t.id}` }
-      : { label: str(args.title) || str(args.key), context: p.name, link: `/projects/${p.id}` };
+    const [t] = await db.select({ id: tasks.id, projectId: tasks.projectId, number: tasks.number, title: tasks.title, key: projects.key, projectName: projects.name })
+      .from(tasks).innerJoin(projects, eq(projects.id, tasks.projectId))
+      .where(and(eq(tasks.id, targetId), isNull(tasks.deletedAt)));
+    if (!t || !(await scope.projectIds()).has(t.projectId)) return hidden;
+    return { label: `${t.key}-${t.number} ${t.title}`, context: t.projectName, link: `/projects/${t.projectId}/tasks/${t.id}` };
   },
 
   update_note: async (actor, args) => {
@@ -169,10 +166,10 @@ const RESOLVERS: Record<string, Resolver> = {
 /** Tools with a resolver: every one that waits for approval has one (tested). */
 export const SUMMARY_TOOLS = Object.keys(RESOLVERS);
 
-export async function describeProposal(actor: Actor, tool: string, args: Args, scope: ReaderScope = readerScope(actor)): Promise<ProposalDescription> {
+export async function describeProposal(actor: Actor, tool: string, args: Args, scope: ReaderScope = readerScope(actor), targetId: string | null = null): Promise<ProposalDescription> {
   const title = (MCP_TOOLS as Record<string, McpToolMeta>)[tool]?.title ?? tool;
   const resolve = RESOLVERS[tool];
-  const target = resolve ? await resolve(actor, args, scope) : hidden;
+  const target = resolve ? await resolve(actor, args, scope, targetId) : hidden;
   const visible = target.label !== null;
   const summary = `${title}: ${target.label ?? HIDDEN_RECORD}${target.context ? ` – ${target.context}` : ''}`;
   return { title, target, summary, visible };

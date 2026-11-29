@@ -97,4 +97,4 @@ ENV NODE_ENV=production
 EXPOSE 3000
 
 # Entrypoint: run migrations (additive, separate step) then start server+workers.
-CMD ["sh", "-c", "pnpm --filter @ordi/db migrate && pnpm --filter @ordi/api exec tsx src/server.ts"]
+CMD ["sh", "-c", "pnpm --filter @ordi/db migrate && pnpm --filter @ordi/api exec tsx --disable-sigusr1 src/server.ts"]

@@ -8,6 +8,7 @@ CREATE TABLE "agent_proposals" (
 	"automation_id" text,
 	"tool" text NOT NULL,
 	"arguments" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"target_id" text,
 	"status" text DEFAULT 'pending' NOT NULL,
 	"waiting_on" text,
 	"decided_by" text,
