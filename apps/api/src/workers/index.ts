@@ -8,7 +8,7 @@ import { env } from '../env';
 import { logger } from '../lib/logger';
 import { startRelay } from './relay';
 import { logConsumers } from './consumers';
-import { runAllDailyJobs, runOAuthTokenCleanup } from './scheduled';
+import { runAllDailyJobs, runAutomations, runOAuthTokenCleanup } from './scheduled';
 import { pollIntakeMailboxes } from './imap';
 import { startEmailDeliveryWorker } from './email-delivery';
 import { runSalesWorkDigests } from './sales-digest';
@@ -57,7 +57,12 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(proposalQueue);
     await boss.work(proposalQueue, async () => { await sweepAgentProposals(); });
     await boss.schedule(proposalQueue, '40 * * * *');
-    logger.info('pg-boss scheduled daily jobs + sales digests + imap polling + oauth clean-up + proposal expiry');
+    // Scheduled automations: the due ones start every minute.
+    const automationQueue = 'automation-ticker';
+    await boss.createQueue(automationQueue);
+    await boss.work(automationQueue, async () => { await runAutomations(); });
+    await boss.schedule(automationQueue, '* * * * *');
+    logger.info('pg-boss scheduled daily jobs + sales digests + imap polling + oauth clean-up + proposal expiry + automations');
   } catch (e) {
     logger.warn({ err: e }, 'pg-boss unavailable; using interval fallback for daily jobs');
     setInterval(() => { runAllDailyJobs().catch((err) => logger.error({ err }, 'daily jobs failed')); }, 6 * 3600_000);
@@ -65,6 +70,7 @@ export async function startWorkers(): Promise<void> {
     setInterval(() => { pollIntakeMailboxes().catch((err) => logger.error({ err }, 'imap poll failed')); }, 10 * 60_000);
     setInterval(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'oauth clean-up failed')); }, 60 * 60_000);
     setInterval(() => { sweepAgentProposals().catch((err) => logger.error({ err }, 'proposal sweep failed')); }, 60 * 60_000);
+    setInterval(() => { runAutomations().catch((err) => logger.error({ err }, 'automation ticker failed')); }, 60_000);
   }
 
   // run once shortly after boot so a fresh instance catches up

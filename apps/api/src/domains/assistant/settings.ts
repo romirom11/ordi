@@ -4,7 +4,7 @@
  * credential is there to spend. Lives next to the credential on Settings →
  * Agents; nothing is added to the credential model.
  */
-import { getDb, schema, eq, and, sql } from '@ordi/db';
+import { getDb, schema, eq, and, sql, inArray } from '@ordi/db';
 import type { AssistantSettingsInput } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
@@ -70,9 +70,13 @@ export async function assistantCredentialKind(): Promise<'api_key' | 'subscripti
   return null;
 }
 
-/** An assistant turn this month: a person's own conversation run that was not called off before it started. */
+/**
+ * An assistant turn this month: a person's own conversation run, or a run
+ * of their personal automation (R33: an assistant turn too), that was not
+ * called off before it started. A team automation's run is its agent's.
+ */
 const monthTurns = and(
-  eq(agentRuns.subject, 'conversation'),
+  inArray(agentRuns.subject, ['conversation', 'automation']),
   sql`${agentRuns.createdAt} >= date_trunc('month', now())`,
   sql`(${agentRuns.status} <> 'cancelled' or ${agentRuns.startedAt} is not null)`,
 );

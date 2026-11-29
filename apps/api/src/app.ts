@@ -48,6 +48,7 @@ import { agentsRoutes } from './domains/agents/routes';
 import { gatewayRoutes } from './domains/agents/gateway';
 import { agentWorkerRoutes } from './domains/agents/worker-routes';
 import { assistantRoutes } from './domains/assistant/routes';
+import { automationsRoutes } from './domains/automations/routes';
 import { mountWeb, mountPublicPages, webDistDir } from './web';
 
 async function readyz(c: Context) {
@@ -174,6 +175,7 @@ export function createApp() {
   api.route('/', integrationsRoutes()); // /integrations, /webhooks, /git
   api.route('/', agentsRoutes()); // /agents, /agent-credentials, /mcp-connectors, /agent-runs
   api.route('/assistant', assistantRoutes());
+  api.route('/automations', automationsRoutes());
 
   app.route('/api/v1', api);
 

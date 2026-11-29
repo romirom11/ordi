@@ -1,6 +1,6 @@
 /**
  * The Inbox ("Вхідні"): everything waiting on the signed-in person, in one
- * place. Four sections, each read from data the product already keeps:
+ * place. Its sections, each read from data the product already keeps:
  *
  * - waitingOnYou – open task questions addressed to them (task_questions);
  * - agentStopped – agent runs whose latest attempt failed or is parked for a
@@ -9,7 +9,11 @@
  * - approvals – leave requests waiting on their decision, the same set the
  *   People page lists under "approvals" (approver = them, still pending);
  * - proposals – agents' irreversible actions waiting for their approval
- *   (domains/agents/proposals.ts), each summary resolved for them.
+ *   (domains/agents/proposals.ts), each summary resolved for them;
+ * - automationReports – what their automations' runs reported (plan
+ *   2026-11-28-001, R37): every run under the "always" notify policy, under
+ *   "needs_attention" only a run that needs a person, failed or proposed
+ *   something.
  *
  * Every row is checked against what the person can open *now*: a project
  * they were removed from, a private one, a deleted task or a page closed to
@@ -26,7 +30,7 @@ import { employeeOfUser, listLeaveRequests } from '../people/service';
 import { visibleToCaller } from './notifications.routes';
 import { countPendingProposalsFor, pendingProposalsFor } from '../agents/proposals';
 
-const { taskQuestions, tasks, projects, users, agentRuns, taskAssignees, externalAgents, notifications } = schema;
+const { taskQuestions, tasks, projects, users, agentRuns, taskAssignees, externalAgents, notifications, agentAutomations, agentProposals } = schema;
 
 /** How far back the Inbox looks for mentions: they are news, not open work. */
 const RECENT_DAYS = 30;
@@ -195,9 +199,38 @@ async function approvals(actor: Actor) {
   }));
 }
 
+/**
+ * The reports of the person's automations (R37), newest first: news, like
+ * mentions, linking to the run's log on the automation's page. An
+ * automation is its owner's, so only its owner reads them here.
+ */
+async function automationReports(actor: Actor) {
+  const { db } = getDb();
+  const attention = sql`(${agentAutomations.notify} = 'always' or ${agentRuns.status} in ('failed', 'needs_input')
+    or exists (select 1 from ${agentProposals} pr where pr.run_id = ${agentRuns.id}))`;
+  const rows = await db.select({
+    id: agentRuns.id, status: agentRuns.status, summary: agentRuns.summary, error: agentRuns.error, at: agentRuns.finishedAt,
+    trigger: agentRuns.trigger, automationId: agentAutomations.id, name: agentAutomations.name,
+  })
+    .from(agentRuns)
+    .innerJoin(agentAutomations, eq(agentAutomations.id, agentRuns.automationId))
+    .where(and(
+      eq(agentAutomations.ownerId, actor.userId),
+      inArray(agentRuns.status, ['succeeded', 'failed', 'needs_input']),
+      gt(agentRuns.finishedAt, recent()),
+      attention,
+    ))
+    .orderBy(desc(agentRuns.finishedAt))
+    .limit(LIMIT);
+  return rows.map((r) => ({
+    id: r.id, status: r.status as 'succeeded' | 'failed' | 'needs_input', summary: r.summary, error: r.error, at: r.at, trigger: r.trigger,
+    automation: { id: r.automationId, name: r.name },
+  }));
+}
+
 export async function inbox(actor: Actor) {
   const projectIds = await accessibleProjectIds(actor);
-  const [w, s, m, a, waitingTotal, p, proposalsTotal] = await Promise.all([
+  const [w, s, m, a, waitingTotal, p, proposalsTotal, r] = await Promise.all([
     waitingOnYou(actor, projectIds),
     agentStopped(actor, projectIds),
     mentions(actor, projectIds),
@@ -205,12 +238,13 @@ export async function inbox(actor: Actor) {
     countWaiting(actor, projectIds),
     pendingProposalsFor(actor, LIMIT),
     countPendingProposalsFor(actor),
+    automationReports(actor),
   ]);
   // Approvals are decided on the approver's own employee card (its leave
   // card lists them with Approve / Reject); without one, on People → Leave.
   const me = a.length ? await employeeOfUser(actor.userId) : null;
   // The list shows the newest LIMIT; the header counts them all.
-  return { waitingOnYou: w, agentStopped: s, mentions: m, approvals: a, proposals: p, approverEmployeeId: me?.id ?? null, totals: { waitingOnYou: waitingTotal, proposals: proposalsTotal } };
+  return { waitingOnYou: w, agentStopped: s, mentions: m, approvals: a, proposals: p, automationReports: r, approverEmployeeId: me?.id ?? null, totals: { waitingOnYou: waitingTotal, proposals: proposalsTotal } };
 }
 
 /** Open questions waiting on the person, in projects they can open now. */

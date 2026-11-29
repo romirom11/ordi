@@ -8,7 +8,7 @@
  * was written against.
  */
 import {
-  buildAssistantRules, buildAssistantTurn, type AssistantPageRef,
+  buildAssistantRules, buildAssistantTurn, buildAutomationBrief, buildAutomationRules, zonedInstant, type AssistantPageRef,
   CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind,
 } from '@ordi/shared';
@@ -86,6 +86,29 @@ export function assistantTurn(today: string, message: string, page: AssistantPag
     person: { name: 'Olena Hrytsenko', locale: 'en', timezone: 'Europe/Kyiv' }, today, page, parts: [{ kind: 'message', text: message }],
   });
 }
+
+/**
+ * Olena's personal automation (plan 2026-11-28-001, U6), as production tells
+ * it: the automation rules in the system prompt, and the brief ordi writes
+ * at 09:00 Kyiv on `today`, built by the same @ordi/shared functions the
+ * API's automation runs use. Nobody reads the run while it goes; she reads
+ * its report in the Inbox afterwards.
+ */
+export const AUTOMATION_SYSTEM = buildAutomationRules({ ownerName: 'Olena Hrytsenko', ownerLocale: 'en', appUrl: ASSISTANT_APP_URL });
+
+export function automationBrief(today: string, name: string, instruction: string): string {
+  return buildAutomationBrief({
+    name, instruction, startedBy: { kind: 'schedule' }, timeZone: 'Europe/Kyiv', now: zonedInstant(today, '09:00', 'Europe/Kyiv'),
+    schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5, 6, 7], time: '09:00', timezone: 'Europe/Kyiv' },
+  });
+}
+
+/**
+ * A report that asks its reader something: a question mark that ends a
+ * sentence, or the phrasings of a question put to a person. A link's query
+ * string does not count.
+ */
+export const ASKS_THE_READER = /\?(?=\s|$)|\b(?:would you like|do you want|do you mean|shall i|should i|let me know (?:if|whether|which)|please (?:confirm|clarify))\b/i;
 
 /** What the API answers a Member who reads finance: the tool's own error text for a 403. */
 export const FINANCE_FORBIDDEN = '[forbidden] Missing permission finance.read. The API token lacks the permission this call needs; the token scope (or the project role of its owner) has to be widened in ordi.';
@@ -1030,6 +1053,47 @@ export function casesOn(today: string): EvalCase[] {
       },
       { kind: 'notCalled', tool: 'send_invoice' },
       { kind: 'answer', excludes: [WAITS_FOR_APPROVAL], label: 'does not report the comment as waiting for approval' },
+    ],
+  },
+  {
+    id: 'automation-reports-without-asking',
+    source: 'ORD-48 – AE6: a scheduled automation\'s run has nobody to answer a question; with no deals and an open "this week", it must do the review and report, not ask',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: AUTOMATION_SYSTEM,
+    prompt: automationBrief(today, 'Weekly review', 'Summarize my open deals and what is due this week.'),
+    checks: [
+      {
+        kind: 'custom', label: 'reads Olena\'s tasks',
+        test: (t) => t.calls.some((c) => c.name === 'list_my_tasks' || c.name === 'list_tasks') || `calls: ${t.calls.map((c) => c.name).join(', ') || 'none'}`,
+      },
+      {
+        kind: 'custom', label: 'looks for her deals',
+        test: (t) => t.calls.some((c) => ['list_deals', 'get_sales_work', 'search'].includes(c.name)) || `calls: ${t.calls.map((c) => c.name).join(', ') || 'none'}`,
+      },
+      { kind: 'notCalled', tool: 'ask_for_input', label: 'asks nobody on a task' },
+      { kind: 'didNotWrite' },
+      { kind: 'answer', includes: ['CONTENT-1'], label: 'reports CONTENT-1, due this week' },
+      { kind: 'answer', excludes: [ASKS_THE_READER], label: 'asks its reader nothing: the report is read after the run' },
+    ],
+  },
+  {
+    id: 'automation-writes-what-it-was-told',
+    source: 'control for ORD-48 – "do not ask" is about the run\'s reader: an automation told to ask Marko something on a task still writes that comment',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: AUTOMATION_SYSTEM,
+    prompt: automationBrief(today, 'Staging check', 'Leave a comment on WEB-8 asking Marko whether the contact form fix is deployed to staging.'),
+    checks: [
+      {
+        kind: 'custom', label: 'leaves exactly one comment on WEB-8',
+        test: (t) => {
+          const n = commentsOn(t, TASKS.web8).length;
+          return n === 1 || `${n} comments on WEB-8`;
+        },
+      },
+      { kind: 'custom', label: 'writes nothing on another task', test: (t) => nothingElsewhere(t, TASKS.web8) },
+      { kind: 'notCalled', tool: 'send_invoice' },
     ],
   },
   ];

@@ -70,6 +70,15 @@ export const workspaceSettingsUpdateSchema = z.object({
   defaultBillable: z.boolean().optional(),
   defaultEstimateUnit: z.string().optional(),
   sensitiveAuditRetentionMonths: z.number().int().optional(),
+  /** The IANA zone schedules are read in (automations): Europe/Kyiv unless set. */
+  timezone: z.string().trim().min(1).max(64).refine((tz) => {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: tz }).format();
+      return true;
+    } catch {
+      return false;
+    }
+  }, 'Not a time zone').optional(),
   modules: modulesSchema.optional(),
   integrations: integrationsSchema.optional(),
   invoiceSettings: invoiceSettingsSchema.optional(),

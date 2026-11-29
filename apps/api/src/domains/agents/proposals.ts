@@ -217,12 +217,21 @@ function ownConversationProposal(actor: Actor, row: Pick<ProposalRow, 'waitingOn
 }
 
 /**
+ * A proposal only its person reads or decides: an assistant conversation's,
+ * or a personal automation's (ORD-48) – that run is its owner's own
+ * assistant turn, so the proposal waits on the person whose token made it.
+ */
+function personsOwnProposal(row: Pick<ProposalRow, 'conversationId' | 'subject' | 'agentUserId' | 'waitingOn'>): boolean {
+  return Boolean(row.conversationId) || (row.subject === 'automation' && row.agentUserId === row.waitingOn);
+}
+
+/**
  * Who may decide: a signed-in person, the one it waits on or a holder of
  * agents.manage, who can open the task it is on. A conversation's: its person only.
  */
 function mayDecide(actor: Actor, row: ProposalRow, taskReadable: boolean): boolean {
   if (actor.actorType !== 'user') return false;
-  if (row.conversationId) return ownConversationProposal(actor, row);
+  if (personsOwnProposal(row)) return ownConversationProposal(actor, row);
   if (row.taskId && !taskReadable) return false;
   return row.waitingOn === actor.userId || actor.access.permissions.has('agents.manage');
 }
@@ -231,7 +240,9 @@ async function toViews(actor: Actor, rows: ProposalRow[]): Promise<ProposalView[
   if (!rows.length) return [];
   const { db } = getDb();
   const people = [...new Set(rows.flatMap((r) => [r.agentUserId, r.waitingOn, r.decidedBy]).filter((id): id is string => !!id))];
-  const names = new Map((await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, people))).map((u) => [u.id, u.name]));
+  const found = await db.select({ id: users.id, name: users.name, actorType: users.actorType }).from(users).where(inArray(users.id, people));
+  const names = new Map(found.map((u) => [u.id, u.name]));
+  const persons = new Set(found.filter((u) => u.actorType === 'user').map((u) => u.id));
   const person = (id: string | null) => (id ? { id, name: names.get(id) ?? '' } : null);
   const now = new Date();
   // One reach per read, whatever the number of cards and the records they name.
@@ -245,8 +256,9 @@ async function toViews(actor: Actor, rows: ProposalRow[]): Promise<ProposalView[
     views.push({
       id: row.id, status, tool: row.tool, title: described.title, summary: described.summary, target: described.target,
       arguments: described.visible ? row.arguments as Record<string, unknown> : null,
-      // A conversation's proposal is the ordi assistant's, made with the person's own token.
-      agent: row.subject === 'conversation' ? { id: row.agentUserId, name: ASSISTANT_CLIENT_LABEL } : person(row.agentUserId)!, runId: row.runId, subject: row.subject, taskId: task ? row.taskId : null, task,
+      // A conversation's proposal is the ordi assistant's, made with the person's own token; so is a personal automation's.
+      agent: row.subject === 'conversation' || (row.subject === 'automation' && persons.has(row.agentUserId))
+        ? { id: row.agentUserId, name: ASSISTANT_CLIENT_LABEL } : person(row.agentUserId)!, runId: row.runId, subject: row.subject, taskId: task ? row.taskId : null, task,
       waitingOn: person(row.waitingOn), decidedBy: person(row.decidedBy), decidedAt: row.decidedAt?.toISOString() ?? null,
       declineReason: row.declineReason,
       result: mine ? row.result : null, error: mine ? row.error : null,
@@ -274,7 +286,7 @@ type Reader = Pick<ReturnType<typeof getDb>['db'], 'select'>;
  * cannot exhaust the pool waiting on each other.
  */
 async function assertReadableVia(reader: Reader, actor: Actor, row: ProposalRow, projectIds: readonly string[]): Promise<void> {
-  if (row.conversationId) {
+  if (personsOwnProposal(row)) {
     if (!ownConversationProposal(actor, row)) throw err.notFound('Proposal not found');
     return;
   }

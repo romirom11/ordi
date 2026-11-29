@@ -419,5 +419,7 @@ export const workspaceSettings = pgTable('workspace_settings', {
   integrations: jsonb('integrations').notNull().default({}),
   /** Invoice branding: { accentColor?, footerNote?, paymentDetails?, showLogo? }. */
   invoiceSettings: jsonb('invoice_settings').notNull().default({}),
+  /** IANA zone schedules are read in unless they name their own (automations, plan 2026-11-28-001 R30). */
+  timezone: text('timezone').notNull().default('Europe/Kyiv'),
   ...timestamps,
 });

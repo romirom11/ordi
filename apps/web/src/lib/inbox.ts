@@ -76,6 +76,17 @@ export interface AgentProposal {
   canDecide: boolean;
 }
 
+/** What a run of one of my automations reported (plan 2026-11-28-001, R37). */
+export interface InboxAutomationReport {
+  id: string;
+  status: 'succeeded' | 'failed' | 'needs_input';
+  summary: string | null;
+  error: string | null;
+  at: string;
+  trigger: string;
+  automation: { id: string; name: string };
+}
+
 export interface InboxData {
   waitingOnYou: InboxQuestion[];
   agentStopped: InboxStoppedRun[];
@@ -83,6 +94,8 @@ export interface InboxData {
   approvals: InboxApproval[];
   /** Agents' irreversible actions waiting for this person's approval. */
   proposals: AgentProposal[];
+  /** My automations' reports, newest first; absent from an API before ORD-48. */
+  automationReports?: InboxAutomationReport[];
   /** The approver's own employee card, where leave is decided; null without one. */
   approverEmployeeId: string | null;
   /** Full counts where a section shows only the newest rows. */
@@ -106,6 +119,10 @@ export function mentionLink(m: InboxMention): string {
  */
 export const approvalLink = (approverEmployeeId: string | null): string =>
   (approverEmployeeId ? `/people/${approverEmployeeId}` : '/people?tab=leave');
+
+/** A report opens its run's log on the Automations page. */
+export const automationRunLink = (r: Pick<InboxAutomationReport, 'id' | 'automation'>): string =>
+  `/automations?automation=${encodeURIComponent(r.automation.id)}&run=${encodeURIComponent(r.id)}`;
 
 export function useInbox() {
   return useQuery({

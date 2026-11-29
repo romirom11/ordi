@@ -19,11 +19,16 @@ import { recordRunEvent, listRunEvents, runTokenName } from './run-events';
 import { isUlid } from './pasted-secrets';
 import type { RuntimeUsage } from './runtime';
 import type { RunSubject } from './run-backend';
-import { assistantHooks, isAssistantTurn } from './assistant-hooks';
+import { assistantHooks, isPersonRun } from './assistant-hooks';
+import { automationHooks } from './automation-hooks';
 
 const { agentRuns, agentProfiles, apiTokens, users, tasks, comments } = schema;
 
 export type RunRow = typeof agentRuns.$inferSelect;
+
+type Db = ReturnType<typeof getDb>['db'];
+/** The database, or a transaction on it: the automation ticker queues a run inside its own. */
+export type DbOrTx = Db | Parameters<Parameters<Db['transaction']>[0]>[0];
 
 export interface RunView {
   id: string;
@@ -154,6 +159,8 @@ export interface QueueSubjectRunInput {
   parentRunId?: string | null;
   /** The conversation's runtime session, resumed by this turn. */
   sessionId?: string | null;
+  /** When it was queued, by the caller's clock: the automation ticker counts its hourly runs by it. Default now. */
+  createdAt?: Date;
 }
 
 /**
@@ -164,31 +171,48 @@ export interface QueueSubjectRunInput {
  * task's run (its outbox events, the task's activity) applies.
  */
 export async function queueSubjectRun(input: QueueSubjectRunInput): Promise<string | null> {
+  const id = await insertSubjectRun(getDb().db, input);
+  if (id) await announceQueuedRun(id, input.trigger);
+  return id;
+}
+
+/**
+ * The row of queueSubjectRun, in `db` – a transaction of the caller's,
+ * which announces the run with announceQueuedRun once it has committed: a
+ * worker must not claim a run its transaction may still roll back.
+ */
+export async function insertSubjectRun(db: DbOrTx, input: QueueSubjectRunInput): Promise<string | null> {
   // The id names the run's directories on the worker (workspace.subjectDir).
   if (!isUlid(input.subjectId)) throw err.validation(`Not a ${input.subject} id`, { subjectId: input.subjectId });
-  const { db } = getDb();
   const [profile] = await db.select().from(agentProfiles).where(eq(agentProfiles.userId, input.agentUserId));
-  // A person's own conversation is the ordi assistant: no agent profile behind
-  // it, and Claude Code, the one runtime that can be held to MCP alone (R13).
-  const runtime = profile?.runtime ?? (isAssistantTurn({ subject: input.subject }, false) ? 'claude_code' : null);
+  // A person's own run – the ordi assistant, a personal automation – has no
+  // agent profile behind it, and runs Claude Code, the one runtime that can
+  // be held to MCP alone (R13).
+  const runtime = profile?.runtime ?? (isPersonRun({ subject: input.subject }, false) ? 'claude_code' : null);
   if (!runtime) return null;
   const id = ulid();
   try {
-    await db.insert(agentRuns).values({
+    // A savepoint: the refusal below must not end the caller's transaction.
+    await db.transaction((sp) => sp.insert(agentRuns).values({
       id, agentUserId: input.agentUserId, subject: input.subject,
       conversationId: input.subject === 'conversation' ? input.subjectId : null,
       automationId: input.subject === 'automation' ? input.subjectId : null,
       trigger: input.trigger, status: 'queued', runtime, prompt: input.prompt,
       requestedBy: input.requestedBy, parentRunId: input.parentRunId ?? null, sessionId: input.sessionId ?? null,
-    });
+      ...(input.createdAt ? { createdAt: input.createdAt } : {}),
+    }));
   } catch (e) {
     // The partial unique indexes refuse a second active run per conversation or automation.
     if ((e as { code?: string }).code === '23505') return null;
     throw e;
   }
-  await recordRunEvent(id, 'status', { status: 'queued', trigger: input.trigger });
-  wakeRunWorkers(id);
   return id;
+}
+
+/** A queued run's first log line, and the workers woken for it. */
+export async function announceQueuedRun(id: string, trigger: string): Promise<void> {
+  await recordRunEvent(id, 'status', { status: 'queued', trigger });
+  wakeRunWorkers(id);
 }
 
 /** The active run of this agent on the task (the unique index allows one per task and agent). */
@@ -263,9 +287,10 @@ async function claimOne(workerId: string, subjects: readonly RunSubject[]): Prom
       from agent_runs r
       left join agent_profiles p on p.user_id = r.agent_user_id
       join users u on u.id = r.agent_user_id
-      -- An agent's run needs its enabled profile; an assistant turn is a
-      -- person's own conversation run, with no profile (assistant-hooks.ts).
-      where (p.enabled or (p.user_id is null and r.subject = 'conversation' and u.actor_type = 'user')) and u.is_active
+      -- An agent's run needs its enabled profile; an assistant turn or a
+      -- personal automation's run is a person's own, with no profile
+      -- (assistant-hooks.ts isPersonRun).
+      where (p.enabled or (p.user_id is null and r.subject in ('conversation', 'automation') and u.actor_type = 'user')) and u.is_active
         -- Only what this worker can run: one from before ORD-45 knows tasks alone.
         and r.subject in (${sql.join(subjects.map((s) => sql`${s}`), sql`, `)})
         -- A run queued before its project or task was deleted never starts.
@@ -316,7 +341,9 @@ const ASSISTANT_TOKEN_MS = 15 * 60_000;
  * Mint the per-run identity (R27, KTD4): scope = the agent's role at run
  * start, confirm policy = the profile's (KD5). An assistant turn's identity is
  * the person's own (KD3, R18): an "as you" token named "ordi assistant" that
- * asks before irreversible actions and lives 15 minutes.
+ * asks before irreversible actions and lives 15 minutes. A personal
+ * automation's run is an assistant turn of its owner (R33): the same token,
+ * living as long as the automation lets the run go on.
  */
 export async function startRun(runId: string): Promise<{ run: RunRow; token: string } | null> {
   const { db } = getDb();
@@ -332,11 +359,13 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
   const [profile] = await db.select({ confirmIrreversible: agentProfiles.confirmIrreversible }).from(agentProfiles).where(eq(agentProfiles.userId, agent.id));
   const raw = `ordi_${generateToken(24)}`;
   const tokenId = ulid();
-  const assistant = isAssistantTurn(run, Boolean(profile)) && agent.actorType === 'user';
+  const assistant = isPersonRun(run, Boolean(profile)) && agent.actorType === 'user';
+  const runMinutes = assistant && run.subject === 'automation' ? (await automationHooks()?.limits(run))?.maxRunMinutes ?? null : null;
+  const tokenMs = runMinutes ? Math.max(ASSISTANT_TOKEN_MS, (runMinutes + 5) * 60_000) : ASSISTANT_TOKEN_MS;
   await db.insert(apiTokens).values(assistant
     ? {
       id: tokenId, userId: agent.id, name: ASSISTANT_CLIENT_LABEL, hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
-      purpose: 'assistant', confirmPolicy: 'irreversible', expiresAt: new Date(Date.now() + ASSISTANT_TOKEN_MS),
+      purpose: 'assistant', confirmPolicy: 'irreversible', expiresAt: new Date(Date.now() + tokenMs),
     }
     : {
       id: tokenId, userId: agent.id, name: runTokenName(runId), hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
@@ -414,6 +443,10 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
   if (after!.subject === 'conversation') {
     const hooks = assistantHooks();
     if (hooks) await hooks.finished(after!, { title: input.title ?? null }).catch((e) => logger.warn({ err: e, runId }, 'assistant turn end not recorded'));
+  }
+  // An automation's: its card's last run, and the report in its owner's Inbox.
+  if (after!.subject === 'automation') {
+    await automationHooks()?.finished(after!).catch((e) => logger.warn({ err: e, runId }, 'automation run end not recorded'));
   }
   return after!;
 }

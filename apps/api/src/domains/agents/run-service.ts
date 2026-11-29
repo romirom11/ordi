@@ -33,7 +33,8 @@ import type {
   ClaimedRun, ClaimOptions, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo,
 } from './run-backend';
 import * as tasksSvc from '../projects/service';
-import { assistantHooks, isAssistantTurn } from './assistant-hooks';
+import { assistantHooks, isAssistantTurn, isPersonRun } from './assistant-hooks';
+import { automationHooks } from './automation-hooks';
 
 const { agentProfiles, agentWorkers, users, tasks, projects, taskStatuses, agentConnectors, mcpConnectors, comments } = schema;
 
@@ -160,14 +161,20 @@ interface RunSetup extends AgentSetup {
 }
 
 /**
- * An assistant turn's profile: the person has none, so its limits are the
- * assistant's (assistant-hooks.ts) and its credentials the workspace chain
- * (R23) – no override of a profile's.
+ * A person's own run's profile: the person has none, so its limits are the
+ * assistant's (assistant-hooks.ts) or, for a personal automation, the
+ * automation's (automation-hooks.ts), and its credentials the workspace
+ * chain (R23) – no override of a profile's.
  */
-function assistantProfile(userId: string): ProfileRow | null {
-  const hooks = assistantHooks();
-  if (!hooks) return null;
-  const limits = hooks.profile();
+async function personProfile(run: RunRow, userId: string): Promise<ProfileRow | null> {
+  let limits: { model: string | null; maxTurns: number; maxRunMinutes: number } | null = null;
+  if (run.subject === 'automation') {
+    const own = await automationHooks()?.limits(run);
+    limits = own ? { model: null, ...own } : null;
+  } else {
+    limits = assistantHooks()?.profile() ?? null;
+  }
+  if (!limits) return null;
   const now = new Date();
   return {
     userId, runtime: 'claude_code', model: limits.model, instructions: '', completionCategory: 'in_review', assignPolicy: 'agents_managers',
@@ -184,12 +191,14 @@ async function loadAgentSetup(run: RunRow): Promise<AgentSetup | null> {
   const [agent] = await db.select().from(users).where(eq(users.id, run.agentUserId));
   if (!agent) return null;
   // The ordi assistant: the person's own turn, with no connectors of an agent's.
-  if (!found && isAssistantTurn(run, false) && agent.actorType === 'user') {
-    const profile = assistantProfile(agent.id);
+  if (!found && isPersonRun(run, false) && agent.actorType === 'user') {
+    const profile = await personProfile(run, agent.id);
     return profile ? { run, profile, agent, connectors: [] } : null;
   }
-  const profile = found;
-  if (!profile) return null;
+  if (!found) return null;
+  // A team automation runs as its agent, within the automation's limits (R29).
+  const limits = run.subject === 'automation' ? await automationHooks()?.limits(run) : null;
+  const profile = limits ? { ...found, maxTurns: limits.maxTurns, maxRunMinutes: limits.maxRunMinutes } : found;
   const grants = await db.select({ id: mcpConnectors.id, slug: mcpConnectors.slug, secrets: mcpConnectors.secrets, status: mcpConnectors.status })
     .from(agentConnectors).innerJoin(mcpConnectors, eq(mcpConnectors.id, agentConnectors.connectorId))
     .where(eq(agentConnectors.agentUserId, run.agentUserId));
@@ -373,7 +382,7 @@ async function prepareSubjectRun(run: RunRow): Promise<RunBundle> {
   const { profile, agent } = setup;
   registerRunScope(run.id, { projectId: null, taskId: null, userId: run.subject === 'conversation' ? run.requestedBy : null });
   // The assistant runs Claude Code: a Codex credential in the chain is not one it can use.
-  const assistant = agent.actorType === 'user' && isAssistantTurn(run, false);
+  const assistant = agent.actorType === 'user' && isPersonRun(run, false);
   const credentials = (await runCredentials(profile)).filter((c) => !assistant || c.provider === 'anthropic');
   secretsPending.set(run.id, [...credentials.map((c) => c.secret), ...setup.connectors.flatMap((c) => secretValues(c))]);
   return {
@@ -413,6 +422,12 @@ export async function start(runId: string, input: StartInput): Promise<RunStart 
       // home is local to the worker that held it, or the volume was rebuilt).
       const turn = await hooks.start(started.run);
       return { token: started.token, prompt: turn.prompt, promptIfSessionLost: turn.promptIfSessionLost, systemAppend: turn.systemAppend, blockIds: [], titleSource: turn.titleSource };
+    }
+    const automation = started.run.subject === 'automation' ? automationHooks() : null;
+    if (automation) {
+      // Its brief and rules: written for a run nobody watches (automation-prompt.ts).
+      const brief = await automation.start(started.run);
+      return { token: started.token, prompt: brief.prompt, promptIfSessionLost: brief.prompt, systemAppend: brief.systemAppend, blockIds: [] };
     }
     return { token: started.token, prompt: started.run.prompt, promptIfSessionLost: started.run.prompt, systemAppend: '', blockIds: [] };
   }
@@ -613,7 +628,9 @@ async function finalizeSubjectRun(run: RunRow, report: RunReport): Promise<void>
   if (aborted) {
     const [profile] = await getDb().db.select({ maxRunMinutes: agentProfiles.maxRunMinutes }).from(agentProfiles).where(eq(agentProfiles.userId, run.agentUserId));
     const timedOut = aborted === 'timeout';
-    const minutes = profile?.maxRunMinutes ?? (isAssistantTurn(run, false) ? assistantHooks()?.profile().maxRunMinutes : null);
+    const minutes = run.subject === 'automation'
+      ? (await automationHooks()?.limits(run))?.maxRunMinutes
+      : profile?.maxRunMinutes ?? (isAssistantTurn(run, false) ? assistantHooks()?.profile().maxRunMinutes : null);
     const reason = timedOut ? `Stopped after ${minutes ?? '?'} minutes` : 'Cancelled';
     await finishRun(run.id, { status: timedOut ? 'failed' : 'cancelled', error: reason, sessionId: outcome.sessionId, usage });
     return;
@@ -627,7 +644,10 @@ async function finalizeSubjectRun(run: RunRow, report: RunReport): Promise<void>
     await finishRun(run.id, { status: 'failed', error: outcome.error ?? 'unknown error', sessionId: outcome.sessionId, usage });
     return;
   }
-  const summary = outcome.report?.summary?.trim() || outcome.message?.trim() || null;
+  const reported = outcome.report?.summary?.trim() || outcome.message?.trim() || null;
+  // An automation that needs a person keeps its question with the summary: its owner reads both in the Inbox.
+  const question = outcome.status === 'needs_input' ? outcome.report?.question?.trim() : null;
+  const summary = question && !reported?.includes(question) ? [reported, question].filter(Boolean).join('\n\n') : reported;
   await finishRun(run.id, { status: outcome.status === 'needs_input' ? 'needs_input' : 'succeeded', summary, sessionId: outcome.sessionId, usage, title: report.title ?? null });
 }
 

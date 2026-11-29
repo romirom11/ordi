@@ -17,7 +17,7 @@ import { SERVER_VERSION } from '../version';
 import {
   runSubjectOf, SUPPORTED_RUN_SUBJECTS, type ClaimedRun, type ClaimOptions, type PublishOutcome, type RunBackend, type RunBundle,
 } from '../domains/agents/run-backend';
-import { runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type RuntimeMcpServer, type RuntimeOutcome } from '../domains/agents/runtime';
+import { AUTOMATION_REPORT_SCHEMA, runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type RuntimeMcpServer, type RuntimeOutcome } from '../domains/agents/runtime';
 import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
 import { redactPastedSecrets } from '../domains/agents/pasted-secrets';
 import { holdCheckout } from '../domains/agents/runtime/process-group';
@@ -343,7 +343,10 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
           model: profile.model, mcpServers, maxTurns: profile.maxTurns,
           maxBudgetUsd: cred.kind === 'api_key' && profile.maxBudgetUsd != null ? profile.maxBudgetUsd : null,
           resume, allowedTools: allowedToolsFor(Object.keys(mcpServers), { mcpOnly }),
-          disallowedTools: mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS, ...(mcpOnly ? { builtInTools: false, structuredReport: false } : {}),
+          disallowedTools: mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS,
+          // An assistant turn ends with free text; an automation with its
+          // report, which its owner reads in the Inbox (R14).
+          ...(mcpOnly ? { builtInTools: false, ...(subject?.kind === 'automation' ? { reportSchema: AUTOMATION_REPORT_SCHEMA } : { structuredReport: false }) } : {}),
           // A person watches a conversation's answer come: it streams.
           ...(subject?.kind === 'conversation' ? { streamText: true } : {}),
           // A failed log write (a DB blip, a payload Postgres rejects, the

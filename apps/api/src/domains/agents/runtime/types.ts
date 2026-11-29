@@ -71,6 +71,11 @@ export interface RuntimeRunInput {
    */
   structuredReport?: boolean;
   /**
+   * The schema the structured report follows, when it is not the task
+   * report's: an automation's (AUTOMATION_REPORT_SCHEMA). Claude Code only.
+   */
+  reportSchema?: Record<string, unknown>;
+  /**
    * True: the text the model is writing streams as `partial` events while
    * it writes (an assistant conversation, where a person watches the answer
    * come). Absent: only whole messages.
@@ -199,6 +204,21 @@ export const AGENT_REPORT_SCHEMA = {
     prUrl: { type: ['string', 'null'], description: 'The pull request url when one was opened.' },
     branch: { type: ['string', 'null'], description: 'The branch that carries the change.' },
     question: { type: ['string', 'null'], description: 'When status is needs_input: the question for the task author.' },
+  },
+} as const;
+
+/**
+ * An automation run's report (plan 2026-11-28-001, R14, R37): what its owner
+ * reads in their Inbox. The task report's pull-request fields do not apply.
+ */
+export const AUTOMATION_REPORT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['status', 'summary'],
+  properties: {
+    status: { type: 'string', enum: ['done', 'needs_input', 'blocked'], description: 'done when the job is done, including when it found nothing to do; needs_input or blocked only when it could not be done without a person.' },
+    summary: { type: 'string', description: 'What the run did and found, for the automation\'s owner to read in their Inbox: brief, in Markdown, records linked by their ordi address.' },
+    question: { type: ['string', 'null'], description: 'When status is needs_input: the one question that unblocks the job. Null otherwise.' },
   },
 } as const;
 

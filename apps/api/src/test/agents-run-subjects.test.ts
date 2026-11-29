@@ -12,7 +12,7 @@ import { getDb, schema, eq, and, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
 import { resetDb, seedRolesAndUsers, app } from './helpers';
 import { setupWorkspace, createAgent, addProjectMember, addCredential, drainOutbox, eventsForRun, type Workspace } from './agents-helpers';
-import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
+import { AUTOMATION_REPORT_SCHEMA, setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
 import { cleanupWorkspace, setGitRunner, scratchDir, subjectDir, subjectHarnessDir, taskDir, type GitRunner } from '../domains/agents/workspace';
 import { executeRun, inFlightRunIds, pruneSessions, setWorkerTestHooks } from '../workers/agent-runs';
 import { agentActor, claim as serviceClaim, localRunBackend, toClaimedRun } from '../domains/agents/run-service';
@@ -153,7 +153,12 @@ describe('runs that belong to a conversation', () => {
 
   it('an automation run keeps its own directories and ends with its report', async () => {
     await clearQueue();
+    // The automation the run belongs to (ORD-48): its limits and its brief.
     const automationId = ulid();
+    await getDb().db.insert(schema.agentAutomations).values({
+      id: automationId, name: 'Overdue chase', ownerId: ws.users.owner!.userId, runAs: 'agent', agentUserId: agentId,
+      instruction: 'Chase overdue invoices', trigger: { type: 'schedule', schedule: { kind: 'interval', minutes: 60 } }, enabled: false, maxTurns: 7,
+    });
     let seen: RuntimeRunInput | null = null;
     restoreAdapter = setRuntimeAdapter(adapter(async (input) => {
       seen = input;
@@ -164,6 +169,9 @@ describe('runs that belong to a conversation', () => {
     expect(done).toMatchObject({ subject: 'automation', automationId, taskId: null, status: 'succeeded', summary: 'Three invoices are overdue.' });
     expect(seen!.configDir).toBe(subjectHarnessDir({ kind: 'automation', id: automationId }));
     expect(seen!.builtInTools).toBe(false);
+    expect(seen!.reportSchema).toBe(AUTOMATION_REPORT_SCHEMA);
+    expect(seen!.maxTurns).toBe(7);
+    expect(seen!.prompt).toMatch(/^<ordi_automation>[\s\S]*Chase overdue invoices$/);
   });
 
   it('a Codex agent does not run a conversation: its shell cannot be taken away', async () => {

@@ -428,6 +428,13 @@
       "when": 1795977422462,
       "tag": "0060_assistant",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1795981662621,
+      "tag": "0061_automations",
+      "breakpoints": true
     }
   ]
 }
