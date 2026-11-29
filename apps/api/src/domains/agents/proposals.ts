@@ -27,7 +27,7 @@ import { buildServer, type ConfirmPolicy, type ProposedCall, type StoredProposal
 import { OrdiClient } from '@ordi/mcp/client';
 import { getDb, schema, eq, and, desc, sql, inArray, lte, lt, isNull, or, asc } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AGENT_PROPOSAL_TTL_DAYS, type AgentProposalStatus } from '@ordi/shared';
+import { AGENT_PROPOSAL_TTL_DAYS, ASSISTANT_CLIENT_LABEL, type AgentProposalStatus } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { generateToken, sha256 } from '../../lib/crypto';
@@ -42,6 +42,7 @@ import { env } from '../../env';
 import { recordRunEvent } from './run-events';
 import { agentActor } from './run-service';
 import { describeProposal, readerScope, type ProposalTarget, type ReaderScope } from './proposal-summary';
+import { assistantHooks } from './assistant-hooks';
 
 const { agentProposals, agentRuns, agentProfiles, apiTokens, users, tasks, projects, externalAgents, rolePermissions } = schema;
 
@@ -232,7 +233,8 @@ async function toViews(actor: Actor, rows: ProposalRow[]): Promise<ProposalView[
     views.push({
       id: row.id, status, tool: row.tool, title: described.title, summary: described.summary, target: described.target,
       arguments: described.visible ? row.arguments as Record<string, unknown> : null,
-      agent: person(row.agentUserId)!, runId: row.runId, subject: row.subject, taskId: task ? row.taskId : null, task,
+      // A conversation's proposal is the ordi assistant's, made with the person's own token.
+      agent: row.subject === 'conversation' ? { id: row.agentUserId, name: ASSISTANT_CLIENT_LABEL } : person(row.agentUserId)!, runId: row.runId, subject: row.subject, taskId: task ? row.taskId : null, task,
       waitingOn: person(row.waitingOn), decidedBy: person(row.decidedBy), decidedAt: row.decidedAt?.toISOString() ?? null,
       declineReason: row.declineReason,
       result: mine ? row.result : null, error: mine ? row.error : null,
@@ -286,6 +288,16 @@ export async function listTaskProposals(actor: Actor, taskId: string, limit: num
   await assertProject(actor, task.projectId, 'viewer');
   const rows = await db.select().from(agentProposals).where(eq(agentProposals.taskId, taskId))
     .orderBy(desc(agentProposals.createdAt)).limit(limit);
+  return toViews(actor, rows);
+}
+
+/**
+ * The proposals made in one conversation, oldest first: the panel's cards.
+ * The caller has checked the conversation is the reader's own.
+ */
+export async function listConversationProposals(actor: Actor, conversationId: string, limit = 100): Promise<ProposalView[]> {
+  const rows = await getDb().db.select().from(agentProposals).where(eq(agentProposals.conversationId, conversationId))
+    .orderBy(asc(agentProposals.createdAt)).limit(limit);
   return toViews(actor, rows);
 }
 
@@ -536,6 +548,7 @@ export async function approveProposal(actor: Actor, id: string): Promise<Proposa
   });
   if (row.runId) await recordRunEvent(row.runId, 'log', { message: `Proposal ${id} (${row.tool}) was approved and ${outcome.ok ? 'ran' : outcome.unknown ? 'did not answer in time; it may or may not have run' : 'failed'}.` }).catch(() => {});
   broadcastProposal(row, await projectOf(row.taskId));
+  await tellConversation(row);
   return getProposal(actor, id);
 }
 
@@ -543,7 +556,14 @@ export async function declineProposal(actor: Actor, id: string, reason?: string)
   const row = await decide(actor, id, 'declined', reason);
   if (row.runId) await recordRunEvent(row.runId, 'log', { message: `Proposal ${id} (${row.tool}) was declined.` }).catch(() => {});
   broadcastProposal(row, await projectOf(row.taskId));
+  await tellConversation(row);
   return getProposal(actor, id);
+}
+
+/** R5: a conversation's proposal, once decided, is posted back as its next turn, so the assistant goes on from it. */
+async function tellConversation(row: Pick<ProposalRow, 'id' | 'conversationId'>): Promise<void> {
+  if (!row.conversationId) return;
+  await assistantHooks()?.proposalDecided(row.id).catch(() => {});
 }
 
 /**

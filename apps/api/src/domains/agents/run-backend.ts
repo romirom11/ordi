@@ -131,6 +131,11 @@ export interface RunStart {
   systemAppend: string;
   /** The block ids of the two briefs (ORD-61): the worker keeps them out of what it publishes. Absent from an API before it. */
   blockIds?: string[];
+  /**
+   * An assistant turn whose conversation has no title yet: the person's
+   * message, which the worker asks the cheap model to name (R21).
+   */
+  titleSource?: string | null;
 }
 
 export interface PublishOutcome {
@@ -149,6 +154,8 @@ export interface RunReport {
   /** What publishing the branch did; null when nothing was attempted. */
   publish: PublishOutcome | null;
   branch: string | null;
+  /** The conversation's title the cheap model suggested, when the start asked for one. */
+  title?: string | null;
 }
 
 export interface ParkInput {

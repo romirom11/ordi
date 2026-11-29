@@ -421,6 +421,13 @@
       "when": 1795973981327,
       "tag": "0059_agent_proposals",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1795977422462,
+      "tag": "0060_assistant",
+      "breakpoints": true
     }
   ]
 }

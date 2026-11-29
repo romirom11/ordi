@@ -5,9 +5,10 @@
  */
 import { getDb, schema, eq, and, desc, sql, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AGENT_RUN_ACTIVE_STATUSES } from '@ordi/shared';
+import { AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_CLIENT_LABEL } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
+import { logger } from '../../lib/logger';
 import { generateToken, sha256 } from '../../lib/crypto';
 import { writeActivity } from '../../core/activity';
 import { broadcaster, emit } from '../../core/events';
@@ -18,6 +19,7 @@ import { recordRunEvent, listRunEvents, runTokenName } from './run-events';
 import { isUlid } from './pasted-secrets';
 import type { RuntimeUsage } from './runtime';
 import type { RunSubject } from './run-backend';
+import { assistantHooks, isAssistantTurn } from './assistant-hooks';
 
 const { agentRuns, agentProfiles, apiTokens, users, tasks, comments } = schema;
 
@@ -166,14 +168,17 @@ export async function queueSubjectRun(input: QueueSubjectRunInput): Promise<stri
   if (!isUlid(input.subjectId)) throw err.validation(`Not a ${input.subject} id`, { subjectId: input.subjectId });
   const { db } = getDb();
   const [profile] = await db.select().from(agentProfiles).where(eq(agentProfiles.userId, input.agentUserId));
-  if (!profile) return null;
+  // A person's own conversation is the ordi assistant: no agent profile behind
+  // it, and Claude Code, the one runtime that can be held to MCP alone (R13).
+  const runtime = profile?.runtime ?? (isAssistantTurn({ subject: input.subject }, false) ? 'claude_code' : null);
+  if (!runtime) return null;
   const id = ulid();
   try {
     await db.insert(agentRuns).values({
       id, agentUserId: input.agentUserId, subject: input.subject,
       conversationId: input.subject === 'conversation' ? input.subjectId : null,
       automationId: input.subject === 'automation' ? input.subjectId : null,
-      trigger: input.trigger, status: 'queued', runtime: profile.runtime, prompt: input.prompt,
+      trigger: input.trigger, status: 'queued', runtime, prompt: input.prompt,
       requestedBy: input.requestedBy, parentRunId: input.parentRunId ?? null, sessionId: input.sessionId ?? null,
     });
   } catch (e) {
@@ -256,9 +261,11 @@ async function claimOne(workerId: string, subjects: readonly RunSubject[]): Prom
     with due as (
       select r.id
       from agent_runs r
-      join agent_profiles p on p.user_id = r.agent_user_id
+      left join agent_profiles p on p.user_id = r.agent_user_id
       join users u on u.id = r.agent_user_id
-      where p.enabled and u.is_active
+      -- An agent's run needs its enabled profile; an assistant turn is a
+      -- person's own conversation run, with no profile (assistant-hooks.ts).
+      where (p.enabled or (p.user_id is null and r.subject = 'conversation' and u.actor_type = 'user')) and u.is_active
         -- Only what this worker can run: one from before ORD-45 knows tasks alone.
         and r.subject in (${sql.join(subjects.map((s) => sql`${s}`), sql`, `)})
         -- A run queued before its project or task was deleted never starts.
@@ -268,7 +275,7 @@ async function claimOne(workerId: string, subjects: readonly RunSubject[]): Prom
           (r.status = 'queued' and (r.next_attempt_at is null or r.next_attempt_at <= now()))
           or (r.status = 'waiting_quota' and r.next_attempt_at is not null and r.next_attempt_at <= now())
         )
-        and (select count(*) from agent_runs a where a.agent_user_id = r.agent_user_id and a.status in ('claimed', 'running')) < p.concurrency
+        and (select count(*) from agent_runs a where a.agent_user_id = r.agent_user_id and a.status in ('claimed', 'running')) < coalesce(p.concurrency, ${ASSISTANT_TURNS_AT_ONCE})
       -- A conversation turn has a person waiting on it (R16): it goes before
       -- task and automation runs, which are oldest first.
       order by (r.subject = 'conversation') desc, r.created_at asc
@@ -300,7 +307,17 @@ export async function unclaimRuns(workerId: string, ids: string[]): Promise<void
   for (const id of ids) wakeRunWorkers(id);
 }
 
-/** Mint the per-run identity (R27, KTD4): scope = the agent's role at run start, confirm policy = the profile's (KD5). */
+/** How many assistant turns one person runs at once, across their conversations. */
+const ASSISTANT_TURNS_AT_ONCE = 2;
+/** An assistant turn's token lives this long at most (R18), revoked earlier at the turn's end. */
+const ASSISTANT_TOKEN_MS = 15 * 60_000;
+
+/**
+ * Mint the per-run identity (R27, KTD4): scope = the agent's role at run
+ * start, confirm policy = the profile's (KD5). An assistant turn's identity is
+ * the person's own (KD3, R18): an "as you" token named "ordi assistant" that
+ * asks before irreversible actions and lives 15 minutes.
+ */
 export async function startRun(runId: string): Promise<{ run: RunRow; token: string } | null> {
   const { db } = getDb();
   const [run] = await db.select().from(agentRuns).where(eq(agentRuns.id, runId));
@@ -315,10 +332,16 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
   const [profile] = await db.select({ confirmIrreversible: agentProfiles.confirmIrreversible }).from(agentProfiles).where(eq(agentProfiles.userId, agent.id));
   const raw = `ordi_${generateToken(24)}`;
   const tokenId = ulid();
-  await db.insert(apiTokens).values({
-    id: tokenId, userId: agent.id, name: runTokenName(runId), hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
-    purpose: 'run', confirmPolicy: profile?.confirmIrreversible === false ? 'none' : 'irreversible',
-  });
+  const assistant = isAssistantTurn(run, Boolean(profile)) && agent.actorType === 'user';
+  await db.insert(apiTokens).values(assistant
+    ? {
+      id: tokenId, userId: agent.id, name: ASSISTANT_CLIENT_LABEL, hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
+      purpose: 'assistant', confirmPolicy: 'irreversible', expiresAt: new Date(Date.now() + ASSISTANT_TOKEN_MS),
+    }
+    : {
+      id: tokenId, userId: agent.id, name: runTokenName(runId), hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
+      purpose: 'run', confirmPolicy: profile?.confirmIrreversible === false ? 'none' : 'irreversible',
+    });
   await db.update(agentRuns).set({ status: 'running', startedAt: new Date(), tokenId }).where(eq(agentRuns.id, runId));
   await recordRunEvent(runId, 'status', { status: 'running' });
   if (run.subject === 'task') await emit({
@@ -350,6 +373,8 @@ export interface FinishRunInput {
   branch?: string | null;
   prUrl?: string | null;
   usage?: Partial<RuntimeUsage> & { credentialId?: string | null };
+  /** A conversation's title from the cheap model, for the assistant (not stored on the run). */
+  title?: string | null;
 }
 
 export async function finishRun(runId: string, input: FinishRunInput): Promise<RunRow> {
@@ -385,6 +410,11 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
     });
   }
   const [after] = await db.select().from(agentRuns).where(eq(agentRuns.id, runId));
+  // An assistant turn's end is the conversation's news: its answer, and the next queued message.
+  if (after!.subject === 'conversation') {
+    const hooks = assistantHooks();
+    if (hooks) await hooks.finished(after!, { title: input.title ?? null }).catch((e) => logger.warn({ err: e, runId }, 'assistant turn end not recorded'));
+  }
   return after!;
 }
 

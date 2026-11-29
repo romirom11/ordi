@@ -22,6 +22,7 @@ const TABLES = [
   'sales_digest_runs', 'sales_activities', 'sales_sequence_enrollments', 'sales_sequence_steps', 'sales_sequences',
   'sales_message_templates', 'leads', 'deals', 'contacts', 'companies', 'notes', 'attachments', 'activity_log', 'events', 'processed_events',
   'email_deliveries',
+  'assistant_messages', 'assistant_conversations', 'assistant_settings',
   'agent_run_events', 'agent_runs', 'agent_connectors', 'mcp_connector_oauth', 'mcp_connectors',
   'agent_profiles', 'agent_credentials', 'agent_workers',
   'dead_letter_events', 'notifications', 'sessions', 'api_tokens', 'oauth_auth_codes', 'oauth_clients',

@@ -4,7 +4,7 @@
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Building2, FileText, Receipt, Search, SquareCheck } from 'lucide-react';
+import { ArrowRight, Building2, FileText, Receipt, Search, Sparkles, SquareCheck } from 'lucide-react';
 import type { ModuleKey } from '@ordi/shared';
 import { api, qs } from '../lib/api';
 import { useModules } from './ModuleGate';
@@ -23,6 +23,7 @@ extendDict({
     'search.kind.invoice': 'Invoice',
     'search.kind.page': 'Page',
     'search.goto': 'Go to',
+    'search.ask': 'Ask the assistant',
   },
   uk: {
     'search.hintNavigate': 'навігація',
@@ -34,6 +35,7 @@ extendDict({
     'search.kind.invoice': 'Рахунок',
     'search.kind.page': 'Сторінка',
     'search.goto': 'Перейти',
+    'search.ask': 'Запитати асистента',
   },
 });
 
@@ -72,8 +74,10 @@ const KIND_ICON: Record<string, ReactNode> = {
   page: <FileText size={15} className="text-muted-foreground" />,
 };
 
-export function CommandPalette({ open, onClose, onNavigate }: {
+export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
   open: boolean; onClose: () => void; onNavigate: (to: string) => void;
+  /** "Ask the assistant" with what was typed (R26); absent without `assistant.use`. */
+  onAsk?: (text: string) => void;
 }) {
   const t = useT();
   const { enabled } = useModules();
@@ -95,7 +99,9 @@ export function CommandPalette({ open, onClose, onNavigate }: {
     ? NAV_COMMANDS.filter((c) => (!c.module || enabled(c.module))
       && t(c.labelKey).toLowerCase().includes(q.trim().toLowerCase()))
     : [];
-  const totalCount = navMatches.length + results.length;
+  // The first row, whatever was typed: hand it to the assistant.
+  const askRows = onAsk && q.trim().length > 0 ? 1 : 0;
+  const totalCount = askRows + navMatches.length + results.length;
   const selected = Math.min(active, Math.max(0, totalCount - 1));
 
   useEffect(() => {
@@ -104,11 +110,17 @@ export function CommandPalette({ open, onClose, onNavigate }: {
   useEffect(() => { setActive(0); }, [q]);
 
   const pick = (idx: number) => {
-    if (idx < navMatches.length) {
-      const cmd = navMatches[idx]!;
+    if (idx < askRows) {
+      onClose();
+      onAsk?.(q.trim());
+      return;
+    }
+    const at = idx - askRows;
+    if (at < navMatches.length) {
+      const cmd = navMatches[at]!;
       onNavigate(cmd.to);
     } else {
-      const r = results[idx - navMatches.length];
+      const r = results[at - navMatches.length];
       if (!r) return;
       onNavigate(r.url);
     }
@@ -129,7 +141,7 @@ export function CommandPalette({ open, onClose, onNavigate }: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, navMatches.length, results, active, onClose]);
+  }, [open, navMatches.length, results, active, onClose, askRows, q]);
 
   // Keep the active row in view while arrowing through results.
   useEffect(() => {
@@ -169,33 +181,57 @@ export function CommandPalette({ open, onClose, onNavigate }: {
               <p className="text-[13px] text-muted-foreground">{t('search.startTyping')}</p>
             </div>
           )}
-          {q.length > 1 && totalCount === 0 && !isFetching && (
+          {q.length > 1 && totalCount - askRows === 0 && !isFetching && (
             <div className="py-8 text-center text-[13px] text-muted-foreground">{t('search.noResults')}</div>
           )}
-          {navMatches.map((c, i) => (
+          {askRows > 0 && (
             <button
-              key={c.to}
-              id={`${listId}-${i}`}
+              id={`${listId}-0`}
               role="option"
-              aria-selected={i === selected}
+              aria-selected={selected === 0}
               tabIndex={-1}
               type="button"
-              data-idx={i}
-              onClick={() => pick(i)}
-              onMouseMove={() => setActive(i)}
+              data-idx={0}
+              onClick={() => pick(0)}
+              onMouseMove={() => setActive(0)}
               className={cn(
                 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors duration-150',
-                i === selected ? 'bg-muted text-foreground' : 'text-foreground/90',
+                selected === 0 ? 'bg-muted text-foreground' : 'text-foreground/90',
               )}
             >
-              <span className="shrink-0"><ArrowRight size={15} className="text-muted-foreground" /></span>
-              <span className="min-w-0 flex-1 truncate">{t(c.labelKey)}</span>
-              <span className="shrink-0 text-[11px] text-faint">{t('search.goto')}</span>
-              {i === selected && <Kbd>↵</Kbd>}
+              <span className="shrink-0"><Sparkles size={15} className="text-primary" /></span>
+              <span className="min-w-0 flex-1 truncate">{q.trim()}</span>
+              <span className="shrink-0 text-[11px] text-faint">{t('search.ask')}</span>
+              {selected === 0 && <Kbd>↵</Kbd>}
             </button>
-          ))}
+          )}
+          {navMatches.map((c, n) => {
+            const i = askRows + n;
+            return (
+              <button
+                key={c.to}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === selected}
+                tabIndex={-1}
+                type="button"
+                data-idx={i}
+                onClick={() => pick(i)}
+                onMouseMove={() => setActive(i)}
+                className={cn(
+                  'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors duration-150',
+                  i === selected ? 'bg-muted text-foreground' : 'text-foreground/90',
+                )}
+              >
+                <span className="shrink-0"><ArrowRight size={15} className="text-muted-foreground" /></span>
+                <span className="min-w-0 flex-1 truncate">{t(c.labelKey)}</span>
+                <span className="shrink-0 text-[11px] text-faint">{t('search.goto')}</span>
+                {i === selected && <Kbd>↵</Kbd>}
+              </button>
+            );
+          })}
           {results.map((r, i) => {
-            const idx = navMatches.length + i;
+            const idx = askRows + navMatches.length + i;
             return (
               <button
                 key={r.kind + r.id}

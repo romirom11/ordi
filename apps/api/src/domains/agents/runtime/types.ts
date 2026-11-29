@@ -162,6 +162,13 @@ export interface RuntimeAdapter {
    * runtime cannot answer; the caller falls back to transliteration.
    */
   suggestBranchSlug(input: { title: string; description: string; credential: RuntimeCredential; configDir: string; signal?: AbortSignal }): Promise<string | null>;
+  /**
+   * A short title for an assistant conversation from its first exchange, in
+   * the language it is written in (plan 2026-11-28-001, R21). Optional: a
+   * runtime without it leaves conversations untitled, and the panel shows
+   * the first message instead.
+   */
+  suggestConversationTitle?(input: { message: string; answer: string; credential: RuntimeCredential; configDir: string; signal?: AbortSignal }): Promise<string | null>;
 }
 
 export class RuntimeUnavailableError extends Error {

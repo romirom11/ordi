@@ -60,6 +60,8 @@ const reportInput = z.object({
   aborted: z.enum(['timeout', 'cancelled']).nullable(),
   publish: z.object({ pushed: z.boolean(), prUrl: z.string().nullable(), commits: z.number().nullable(), error: z.string().nullable() }).nullable(),
   branch: z.string().nullable(),
+  // An assistant conversation's title; a worker from before ORD-47 sends none.
+  title: z.string().max(200).nullable().optional(),
 });
 
 const prunableInput = z.object({

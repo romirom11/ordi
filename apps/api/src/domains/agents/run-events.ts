@@ -167,8 +167,12 @@ export function stripNul(value: unknown): unknown {
   return value;
 }
 
-/** A conversation's or an automation's run has neither: its events are not broadcast to a project. */
-interface RunScope { projectId: string | null; taskId: string | null }
+/**
+ * A conversation's or an automation's run has neither: its events are not
+ * broadcast to a project. A conversation's go to the person whose it is
+ * (`userId`, KTD8) and to nobody else.
+ */
+interface RunScope { projectId: string | null; taskId: string | null; userId?: string | null }
 const scopeByRun = new Map<string, RunScope>();
 
 export function registerRunScope(runId: string, scope: RunScope): void {
@@ -189,11 +193,12 @@ async function scopeFor(runId: string): Promise<RunScope | null> {
   const known = scopeByRun.get(runId);
   if (known) return known;
   const { db } = getDb();
-  const [run] = await db.select({ projectId: schema.agentRuns.projectId, taskId: schema.agentRuns.taskId })
+  const [run] = await db.select({ projectId: schema.agentRuns.projectId, taskId: schema.agentRuns.taskId, subject: schema.agentRuns.subject, requestedBy: schema.agentRuns.requestedBy })
     .from(schema.agentRuns).where(sql`${schema.agentRuns.id} = ${runId}`);
   if (!run) return null;
-  scopeByRun.set(runId, run);
-  return run;
+  const scope = { projectId: run.projectId, taskId: run.taskId, userId: run.subject === 'conversation' ? run.requestedBy : null };
+  scopeByRun.set(runId, scope);
+  return scope;
 }
 
 /**
@@ -218,12 +223,11 @@ export async function recordRunEvent(runId: string, type: RunEventType, payload:
     }
   }
   const scope = await scopeFor(runId);
-  broadcaster.broadcast({
-    event: 'agent.run_event',
-    data: { runId, taskId: scope?.taskId, projectId: scope?.projectId, seq: Number(row?.seq ?? 0), eventType: type, payload: clean, createdAt: row?.created_at ?? new Date().toISOString() },
-    // Never unscoped: an unknown run is not broadcast to the workspace.
-    projectScope: [scope?.projectId ?? '__none__'],
-  });
+  const data = { runId, taskId: scope?.taskId, projectId: scope?.projectId, seq: Number(row?.seq ?? 0), eventType: type, payload: clean, createdAt: row?.created_at ?? new Date().toISOString() };
+  // A conversation's run streams to its person alone (the assistant's panel).
+  if (!scope?.projectId && scope?.userId) broadcaster.broadcast({ event: 'agent.run_event', data: { ...data, conversation: true }, userScope: [scope.userId] });
+  // Never unscoped: an unknown run is not broadcast to the workspace.
+  else broadcaster.broadcast({ event: 'agent.run_event', data, projectScope: [scope?.projectId ?? '__none__'] });
 }
 
 /**

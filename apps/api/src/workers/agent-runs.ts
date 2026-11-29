@@ -434,7 +434,16 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
       });
       return;
     }
-    await backend.finish(runId, { outcome, usedCredentialId, aborted, publish, branch: workspace.branch });
+    // An assistant conversation's first exchange names it (R21), with the cheapest model.
+    let conversationTitle: string | null = null;
+    if (started.titleSource && !aborted && outcome.status === 'succeeded' && runtime.suggestConversationTitle) {
+      const cred = credentials.find((c) => c.id === usedCredentialId) ?? credentials[0]!;
+      conversationTitle = await runtime.suggestConversationTitle({
+        message: started.titleSource, answer: outcome.message,
+        credential: { provider: (cred as { provider?: string }).provider as RuntimeCredential['provider'], kind: cred.kind, secret: cred.secret, baseUrl: (cred as { baseUrl?: string | null }).baseUrl ?? null }, configDir,
+      }).catch(() => null);
+    }
+    await backend.finish(runId, { outcome, usedCredentialId, aborted, publish, branch: workspace.branch, ...(conversationTitle ? { title: conversationTitle } : {}) });
   } catch (e) {
     logger.error({ err: e, runId }, 'agent run crashed');
     await backend.fail(runId, (e as Error).message).catch((err) => logger.error({ err, runId }, 'could not report the crashed run'));

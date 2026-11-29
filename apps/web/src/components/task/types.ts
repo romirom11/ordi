@@ -114,6 +114,8 @@ export interface AuditEntry {
   action: string;
   actorId?: string | null;
   actorType?: string;
+  /** The client the actor worked through: "ordi assistant". */
+  via?: string | null;
   createdAt: string;
 }
 

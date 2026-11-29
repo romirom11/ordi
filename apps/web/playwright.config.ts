@@ -28,6 +28,8 @@ const apiEnv = {
   S3_REGION: 'auto',
   SEED_OWNER_EMAIL: 'owner@e2e.local',
   SEED_OWNER_PASSWORD: 'password123',
+  // Agent runs execute in-process on e2e/fake-runtime.ts (e2e/server.ts).
+  AGENT_WORK_DIR: '../../.e2e-agent-work',
 };
 
 export default defineConfig({

@@ -24,6 +24,7 @@ import { LeadLabelsRailPicker } from '../components/crm/LeadLabels';
 import { FilesSection } from '../components/FilesSection';
 import { CompleteActivityDialog, SalesActivityPanel, ScheduleActivityDialog } from '../components/crm/SalesActivityPanel';
 import { ContactDialog } from '../components/crm/dialogs';
+import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 
 export function LeadDetailPage({ id }: { id: string }) {
   const t = useT();
@@ -100,6 +101,7 @@ export function LeadDetailPage({ id }: { id: string }) {
           <EditableName value={lead.title} editable={editable} size="sm" onSave={(title) => patch.mutate({ title })} />
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <AskAssistantButton page={{ entityType: 'lead', entityId: lead.id, label: lead.title }} />
           {lead.opener && <Button size="sm" variant="outline" onClick={copyOpener}><Copy size={13} /> {t('crm.copyOpener')}</Button>}
           {lead.sourceUrl && (
             <a

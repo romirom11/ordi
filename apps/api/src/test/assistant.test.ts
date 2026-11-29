@@ -1,0 +1,475 @@
+/**
+ * The ordi assistant (plan 2026-11-28-001, U5, R17-R28, R43): a person's
+ * message becomes a turn – an agent run of their conversation whose token
+ * acts as them – that a fake runtime plays through the real hosted MCP
+ * endpoint, as a model would. AE1-AE3, AE5 and AE11, a turn queued behind a
+ * running one, Stop, archive, privacy, "via ordi assistant" and the
+ * session-lost rebuild.
+ *
+ * The MCP route needs Node's req/res and calls the API back over localhost,
+ * so the app listens on a real port for this file and env.port points at it.
+ */
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import type { AddressInfo } from 'node:net';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { serve, type ServerType } from '@hono/node-server';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { getDb, schema, eq, and, inArray } from '@ordi/db';
+import { ulid } from 'ulid';
+import { ASSISTANT_CLIENT_LABEL } from '@ordi/shared';
+import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
+import { setupWorkspace, addCredential, drainOutbox, type Workspace } from './agents-helpers';
+import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
+import { setGitRunner } from '../domains/agents/workspace';
+import { executeRun } from '../workers/agent-runs';
+import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
+import { SUPPORTED_RUN_SUBJECTS } from '../domains/agents/run-backend';
+import { cancelRequested, claimRuns, loadRun, startRun } from '../domains/agents/runs';
+import { recordRunEvent } from '../domains/agents/run-events';
+import { broadcaster, type SSEMessage } from '../core/events';
+import { generateToken } from '../lib/crypto';
+import { env } from '../env';
+
+let ws: Workspace;
+let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
+let http: ServerType;
+let workDir = '';
+let invoiceId = '';
+const savedPort = env.port;
+const savedWorkDir = env.agentWorkDir;
+let restoreAdapter: (() => void) | null = null;
+
+const usage: RuntimeUsage = { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, costUsd: 0.02, turns: 1, durationMs: 50 };
+
+type Play = (input: RuntimeRunInput, mcp: Client) => Promise<string>;
+
+/**
+ * A runtime that plays the model: it connects to the ordi MCP server the run
+ * was given, with the run's own token, and does what `play` says.
+ */
+function playing(play: Play, opts: { title?: string; sessionLost?: boolean } = {}) {
+  const seen: RuntimeRunInput[] = [];
+  const adapter: RuntimeAdapter = {
+    runtime: 'claude_code',
+    available: async () => ({ ok: true, version: 'test', error: null }),
+    verify: async () => ({ ok: true, error: null, model: 'test' }),
+    suggestBranchSlug: async () => null,
+    suggestConversationTitle: async () => opts.title ?? 'A title from the cheap model',
+    run: async (input) => {
+      seen.push(input);
+      if (opts.sessionLost && input.resume) {
+        return { status: 'failed', failure: 'session_lost', sessionId: input.resume, message: '', error: `No conversation found with session ID: ${input.resume}`, usage, retryAt: null, report: null };
+      }
+      const server = input.mcpServers.ordi as { url: string; headers: Record<string, string> };
+      const mcp = new Client({ name: 'fake-model', version: '0' });
+      await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+      try {
+        const message = await play(input, mcp);
+        return { status: 'succeeded', sessionId: `session-${ulid()}`, message, error: null, usage, retryAt: null, report: null } satisfies RuntimeOutcome;
+      } finally {
+        await mcp.close();
+      }
+    },
+  };
+  restoreAdapter = setRuntimeAdapter(adapter);
+  return seen;
+}
+
+const textOf = (res: any): string => res.content?.[0]?.text ?? '';
+
+/** The next due run, executed by the in-process worker end to end. */
+async function runNextTurn(): Promise<string> {
+  const [claimed] = await claimRuns('assistant-test-worker', 1, SUPPORTED_RUN_SUBJECTS);
+  if (!claimed) throw new Error('no turn to run');
+  await executeRun(localRunBackend, toClaimedRun(claimed));
+  return claimed.id;
+}
+
+/** Everything queued is cancelled: every scenario starts from an empty queue. */
+async function clearQueue(): Promise<void> {
+  await getDb().db.update(schema.agentRuns).set({ status: 'cancelled' })
+    .where(inArray(schema.agentRuns.status, ['queued', 'waiting_quota', 'claimed', 'running']));
+}
+
+const as = (key: string) => reqAs(users[key]!.cookie);
+
+async function setSettings(body: Record<string, unknown>) {
+  const res = await as('owner').patch('/assistant/settings', body);
+  expect(res.status).toBe(200);
+  return json(res);
+}
+
+beforeAll(async () => {
+  await resetDb();
+  workDir = await mkdtemp(join(tmpdir(), 'ordi-assistant-'));
+  env.agentWorkDir = workDir;
+  users = await seedRolesAndUsers();
+  ws = await setupWorkspace(users, 'AST');
+  await addCredential(users, { label: 'Primary', secret: 'sk-ant-assistant-primary-key', slot: 'primary' });
+  setGitRunner(async () => ({ stdout: '', stderr: '' }));
+
+  const { db } = getDb();
+  const companyId = ulid();
+  await db.insert(schema.companies).values({ id: companyId, name: 'Acme' });
+  invoiceId = ulid();
+  await db.insert(schema.invoices).values({ id: invoiceId, companyId, number: 'INV-0042', issueDate: '2026-11-28', publicToken: generateToken() });
+
+  http = serve({ fetch: app.fetch, port: 0 });
+  await new Promise<void>((resolve) => (http.listening ? resolve() : http.once('listening', () => resolve())));
+  env.port = (http.address() as AddressInfo).port;
+});
+
+afterEach(() => { restoreAdapter?.(); restoreAdapter = null; });
+
+afterAll(async () => {
+  env.port = savedPort;
+  env.agentWorkDir = savedWorkDir;
+  await new Promise<void>((resolve) => http.close(() => resolve()));
+  await rm(workDir, { recursive: true, force: true });
+});
+
+describe('who may use the assistant', () => {
+  it('is a permission of every preset role for people, not of Guest or Agent (R17)', async () => {
+    for (const key of ['owner', 'admin', 'manager', 'sales', 'member', 'finance', 'hr']) {
+      expect((await json(as(key).get('/me'))).permissions, key).toContain('assistant.use');
+    }
+    expect((await json(as('guest').get('/me'))).permissions).not.toContain('assistant.use');
+    expect((await as('guest').get('/assistant')).status).toBe(403);
+    expect((await as('guest').post('/assistant/conversations', { text: 'Hi' })).status).toBe(403);
+  });
+
+  it('starts no turn while the assistant is off, or without a Claude credential, and says which (R23)', async () => {
+    await clearQueue();
+    let res = await as('member').post('/assistant/conversations', { text: 'Hi' });
+    expect(res.status).toBe(422);
+    expect((await json(res)).error.details).toMatchObject({ reason: 'assistant_off' });
+    expect((await json(as('member').get('/assistant'))).refusal).toMatchObject({ reason: 'assistant_off' });
+
+    // Only a holder of agents.manage turns it on.
+    expect((await as('member').patch('/assistant/settings', { enabled: true })).status).toBe(403);
+    await setSettings({ enabled: true });
+
+    const { db } = getDb();
+    await db.update(schema.agentCredentials).set({ status: 'revoked' });
+    res = await as('member').post('/assistant/conversations', { text: 'Hi' });
+    expect(res.status).toBe(422);
+    expect((await json(res)).error.details).toMatchObject({ reason: 'no_credential' });
+    await db.update(schema.agentCredentials).set({ status: 'active' });
+    expect((await json(as('member').get('/assistant'))).refusal).toBeNull();
+  });
+
+  it('takes no turn from an API token: its token would carry the whole role', async () => {
+    const created = await json(as('member').post('/auth/tokens', { name: 'script', scopes: ['projects.read', 'assistant.use'] }));
+    const res = await app.request('/api/v1/assistant/conversations', {
+      method: 'POST', headers: { Authorization: `Bearer ${created.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Hi' }),
+    });
+    expect(res.status).toBe(403);
+  });
+});
+
+describe('a turn', () => {
+  beforeAll(async () => { await setSettings({ enabled: true }); });
+
+  it('AE1: does a bulk chore as the person, via ordi assistant, and notifies them of none of it', async () => {
+    await clearQueue();
+    const owner = as('owner');
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const statuses = (await json(owner.get(`/projects/${ws.projectId}/task-statuses`))).data as { id: string; category: string; name: string }[];
+    const inProgress = statuses.find((s) => s.category === 'in_progress')!;
+    const overdue: string[] = [];
+    for (const title of ['Draft the brief', 'Pick photos', 'Write captions', 'Book the studio']) {
+      overdue.push((await json(owner.post('/tasks', { projectId: ws.projectId, title, statusId: ws.todoStatusId, dueDate: yesterday, assigneeIds: [ws.users.member!.userId, ws.users.owner!.userId] }))).id);
+    }
+    await drainOutbox();
+    const { db } = getDb();
+    const notificationsBefore = (await db.select().from(schema.notifications).where(eq(schema.notifications.userId, ws.users.member!.userId))).length;
+
+    const seen = playing(async (_input, mcp) => {
+      for (const taskId of overdue) await mcp.callTool({ name: 'update_task_status', arguments: { taskId, statusId: inProgress.id } });
+      await mcp.callTool({ name: 'comment_on_task', arguments: { taskId: overdue[0]!, text: 'Moved with the other overdue ones.' } });
+      return 'Moved the four overdue tasks: Draft the brief, Pick photos, Write captions, Book the studio.';
+    }, { title: 'Overdue tasks moved' });
+
+    const created = await as('member').post('/assistant/conversations', {
+      text: 'Move the overdue tasks to In progress', page: { entityType: 'project', entityId: ws.projectId, label: 'Project AST' },
+    });
+    expect(created.status).toBe(201);
+    const body = await json(created);
+    expect(body.runId).toBeTruthy();
+    expect(body.queued).toBe(false);
+    const queued = await loadRun(body.runId);
+    // The person's own run: their id, no agent profile behind it.
+    expect(queued).toMatchObject({ subject: 'conversation', conversationId: body.conversation.id, agentUserId: ws.users.member!.userId, requestedBy: ws.users.member!.userId, taskId: null });
+
+    await runNextTurn();
+    const done = await loadRun(body.runId);
+    expect(done.status).toBe('succeeded');
+
+    // The token was the person's, named for the client, asking before irreversible actions, short-lived and revoked.
+    const [token] = await db.select().from(schema.apiTokens).where(eq(schema.apiTokens.id, done.tokenId!));
+    expect(token).toMatchObject({ userId: ws.users.member!.userId, name: ASSISTANT_CLIENT_LABEL, purpose: 'assistant', confirmPolicy: 'irreversible' });
+    expect(token!.expiresAt!.getTime() - token!.createdAt.getTime()).toBeLessThanOrEqual(15 * 60_000 + 1000);
+    expect(token!.revokedAt).toBeTruthy();
+
+    // MCP only, with the assistant's rules and the page in the turn.
+    const input = seen[0]!;
+    expect(input.builtInTools).toBe(false);
+    expect(Object.keys(input.mcpServers)).toEqual(['ordi']);
+    expect(input.systemAppend).toContain('You are the ordi assistant');
+    expect(input.systemAppend).toContain('"proposed": true');
+    expect(input.prompt).toMatch(/^<ordi_context>\nPerson: Member · language English · timezone UTC\nToday: \w+day, \d{4}-\d{2}-\d{2}\nPage: project "Project AST" \(id /);
+    expect(input.prompt.endsWith('Move the overdue tasks to In progress')).toBe(true);
+    expect(input.maxTurns).toBe(40);
+
+    // The work, as the person via ordi assistant.
+    const moved = await db.select({ statusId: schema.tasks.statusId }).from(schema.tasks).where(inArray(schema.tasks.id, overdue));
+    expect(moved.every((t) => t.statusId === inProgress.id)).toBe(true);
+    const trail = await db.select().from(schema.activityLog)
+      .where(and(eq(schema.activityLog.entityType, 'task'), inArray(schema.activityLog.entityId, overdue), eq(schema.activityLog.action, 'updated')));
+    expect(new Set(trail.map((a) => a.entityId)).size).toBe(4);
+    for (const row of trail) expect(row).toMatchObject({ actorId: ws.users.member!.userId, actorType: 'user', via: ASSISTANT_CLIENT_LABEL });
+    const [comment] = await db.select().from(schema.comments).where(eq(schema.comments.taskId, overdue[0]!));
+    expect(comment).toMatchObject({ authorId: ws.users.member!.userId, via: ASSISTANT_CLIENT_LABEL });
+    // Their own assistant's changes are theirs: no notification about them (R19).
+    await drainOutbox();
+    const notificationsAfter = (await db.select().from(schema.notifications).where(eq(schema.notifications.userId, ws.users.member!.userId))).length;
+    expect(notificationsAfter).toBe(notificationsBefore);
+    // What a person does themselves is not "via" anything.
+    await owner.post(`/tasks/${overdue[1]}/comments`, { body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Thanks' }] }] } });
+    const ownComment = (await db.select().from(schema.comments).where(eq(schema.comments.taskId, overdue[1]!)))[0];
+    expect(ownComment?.via).toBeNull();
+
+    // The answer and the title, as rows (KTD8); the cheap model named it (R21).
+    const detail = await json(as('member').get(`/assistant/conversations/${body.conversation.id}`));
+    expect(detail.conversation.title).toBe('Overdue tasks moved');
+    expect(detail.messages.map((m: any) => [m.role, m.status])).toEqual([['user', 'sent'], ['assistant', 'sent']]);
+    expect(detail.messages[1].text).toContain('Moved the four overdue tasks');
+  });
+
+  it('AE2: carries the page the person is on, so "here" is the record they opened', async () => {
+    await clearQueue();
+    const seen = playing(async (input, mcp) => {
+      // What a model reads from the context block: the page's record id.
+      const taskId = /Page: task .*\(id ([^)]+)\)/.exec(input.prompt)![1]!;
+      const startedAt = new Date(Date.now() - 86_400_000).toISOString();
+      await mcp.callTool({ name: 'log_time', arguments: { taskId, durationSeconds: 7200, startedAt } });
+      return 'Logged 2 hours on AST-1 for yesterday.';
+    });
+    const body = await json(as('member').post('/assistant/conversations', {
+      text: 'log 2 hours here for yesterday', page: { entityType: 'task', entityId: ws.taskId, label: 'AST-1 Fix the flaky login test' },
+    }));
+    await runNextTurn();
+    expect(seen[0]!.prompt).toContain('Page: task "AST-1 Fix the flaky login test" (id ');
+    const entries = await getDb().db.select().from(schema.timeEntries).where(eq(schema.timeEntries.taskId, ws.taskId));
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ userId: ws.users.member!.userId, durationSeconds: 7200 });
+    expect((await loadRun(body.runId)).status).toBe('succeeded');
+  });
+
+  it('AE5: reaches only what the person reaches – finance is forbidden to a Member', async () => {
+    await clearQueue();
+    let answer: any = null;
+    playing(async (_input, mcp) => {
+      answer = await mcp.callTool({ name: 'get_receivables_aging', arguments: {} });
+      return 'You have no access to finance, so I cannot show receivables.';
+    });
+    await json(as('member').post('/assistant/conversations', { text: 'What does receivables aging look like?' }));
+    await runNextTurn();
+    expect(answer.isError).toBe(true);
+    expect(textOf(answer)).toMatch(/forbidden|finance\.read/i);
+    expect(textOf(answer)).not.toMatch(/\d+\.\d{2}/);
+  });
+
+  it('AE3: an irreversible call waits as a card; declining tells the assistant in the next turn', async () => {
+    await clearQueue();
+    let proposed: any = null;
+    playing(async (_input, mcp) => {
+      proposed = JSON.parse(textOf(await mcp.callTool({ name: 'send_invoice', arguments: { invoiceId } })));
+      return 'Sending INV-0042 waits for your approval.';
+    });
+    const before = (await json(as('owner').get('/inbox/count'))).proposals;
+    const body = await json(as('owner').post('/assistant/conversations', { text: 'Send invoice INV-0042' }));
+    await runNextTurn();
+
+    // Nothing sent; one proposal waiting on the person, in the panel and the Inbox.
+    expect(proposed).toMatchObject({ proposed: true, waitingOn: 'Owner' });
+    const { db } = getDb();
+    const [invoice] = await db.select({ status: schema.invoices.status }).from(schema.invoices).where(eq(schema.invoices.id, invoiceId));
+    expect(invoice!.status).toBe('draft');
+    const detail = await json(as('owner').get(`/assistant/conversations/${body.conversation.id}`));
+    expect(detail.proposals).toHaveLength(1);
+    expect(detail.proposals[0]).toMatchObject({ status: 'pending', tool: 'send_invoice', canDecide: true, agent: { name: ASSISTANT_CLIENT_LABEL }, subject: 'conversation' });
+    expect(detail.proposals[0].summary).toContain('INV-0042');
+    expect((await json(as('owner').get('/inbox/count'))).proposals).toBe(before + 1);
+
+    // The decision becomes the conversation's next turn (R5).
+    const seen = playing(async () => 'Understood, I left INV-0042 unsent.');
+    const declined = await as('owner').post(`/agent-proposals/${proposed.proposalId}/decline`, { reason: 'Wait for the corrected address' });
+    expect(declined.status).toBe(200);
+    const after = await json(as('owner').get(`/assistant/conversations/${body.conversation.id}`));
+    const notice = after.messages.find((m: any) => m.role === 'notice');
+    expect(notice).toMatchObject({ status: 'sent', meta: { proposalId: proposed.proposalId, status: 'declined' } });
+    expect(after.conversation.activeRun).toBeTruthy();
+    await runNextTurn();
+    expect(seen[0]!.prompt).toContain('ordi: Owner declined your proposal');
+    expect(seen[0]!.prompt).toContain('Their reason: Wait for the corrected address');
+    // It resumes the session the first turn left.
+    expect(seen[0]!.resume).toBe((await loadRun(body.runId)).sessionId);
+  });
+
+  it('AE3: approving runs the call as the approver, and the assistant hears the result', async () => {
+    await clearQueue();
+    let proposed: any = null;
+    playing(async (_input, mcp) => {
+      proposed = JSON.parse(textOf(await mcp.callTool({ name: 'update_task', arguments: { taskId: ws.taskId, title: 'Fix the flaky login test on CI' } })));
+      return 'Renaming AST-1 waits for your approval.';
+    });
+    const body = await json(as('owner').post('/assistant/conversations', { text: 'Rename AST-1 to "Fix the flaky login test on CI"' }));
+    await runNextTurn();
+    expect(proposed.proposed).toBe(true);
+
+    const seen = playing(async () => 'Done: AST-1 is renamed.');
+    const approved = await json(as('owner').post(`/agent-proposals/${proposed.proposalId}/approve`, {}));
+    expect(approved.status).toBe('approved');
+    const [task] = await getDb().db.select({ title: schema.tasks.title }).from(schema.tasks).where(eq(schema.tasks.id, ws.taskId));
+    expect(task!.title).toBe('Fix the flaky login test on CI');
+    await runNextTurn();
+    expect(seen[0]!.prompt).toContain('ordi: Owner approved your proposal');
+    expect(seen[0]!.prompt).toContain('and it ran as them');
+    const detail = await json(as('owner').get(`/assistant/conversations/${body.conversation.id}`));
+    expect(detail.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'notice', 'assistant']);
+  });
+});
+
+describe('the conversation', () => {
+  it('queues a message sent while a turn runs, and the end of that turn sends it (R11)', async () => {
+    await clearQueue();
+    const seen = playing(async () => 'Answered.');
+    const first = await json(as('member').post('/assistant/conversations', { text: 'First question' }));
+    const second = await json(as('member').post(`/assistant/conversations/${first.conversation.id}/messages`, { text: 'And another thing' }));
+    expect(second).toMatchObject({ queued: true, runId: null, message: { status: 'queued' } });
+    const third = await json(as('member').post(`/assistant/conversations/${first.conversation.id}/messages`, { text: 'And a third' }));
+    expect(third.queued).toBe(true);
+
+    await runNextTurn();
+    // The waiting messages went into the next turn, together and in order.
+    const next = await runNextTurn();
+    expect(seen[1]!.prompt).toMatch(/And another thing\n\nAnd a third$/);
+    const detail = await json(as('member').get(`/assistant/conversations/${first.conversation.id}`));
+    expect(detail.messages.filter((m: any) => m.runId === next && m.role === 'user').map((m: any) => m.text)).toEqual(['And another thing', 'And a third']);
+  });
+
+  it('Stop cancels the turn and drops what waited for the next one', async () => {
+    await clearQueue();
+    const first = await json(as('member').post('/assistant/conversations', { text: 'Do a long thing' }));
+    await json(as('member').post(`/assistant/conversations/${first.conversation.id}/messages`, { text: 'Then this' }));
+    const stopped = await as('member').post(`/assistant/conversations/${first.conversation.id}/stop`, {});
+    expect(stopped.status).toBe(200);
+    expect((await loadRun(first.runId)).status).toBe('cancelled');
+    const detail = await json(as('member').get(`/assistant/conversations/${first.conversation.id}`));
+    expect(detail.messages.map((m: any) => [m.role, m.status])).toEqual([['user', 'sent'], ['user', 'cancelled'], ['assistant', 'cancelled']]);
+    expect(detail.conversation.activeRun).toBeNull();
+
+    // A running turn gets the cancel request its worker polls for.
+    const again = await json(as('member').post(`/assistant/conversations/${first.conversation.id}/messages`, { text: 'Try again' }));
+    const [claimed] = await claimRuns('assistant-test-worker', 1, SUPPORTED_RUN_SUBJECTS);
+    expect(claimed!.id).toBe(again.runId);
+    await startRun(claimed!.id);
+    await as('member').post(`/assistant/conversations/${first.conversation.id}/stop`, {});
+    expect(await cancelRequested(again.runId)).toBe(true);
+  });
+
+  it('is its owner\'s alone: nobody else reads, writes or streams it, whatever their role', async () => {
+    await clearQueue();
+    const mine = await json(as('member').post('/assistant/conversations', { text: 'Something private' }));
+    const id = mine.conversation.id;
+    for (const key of ['owner', 'admin']) {
+      expect((await as(key).get(`/assistant/conversations/${id}`)).status, key).toBe(404);
+      expect((await as(key).post(`/assistant/conversations/${id}/messages`, { text: 'Hi' })).status, key).toBe(404);
+      expect((await as(key).post(`/assistant/conversations/${id}/stop`, {})).status, key).toBe(404);
+      expect((await as(key).patch(`/assistant/conversations/${id}`, { archived: true })).status, key).toBe(404);
+      expect((await as(key).get(`/assistant/conversations/${id}/runs/${mine.runId}/events`)).status, key).toBe(404);
+      expect((await json(as(key).get('/assistant/conversations'))).data.map((c: any) => c.id), key).not.toContain(id);
+    }
+    // The run's own routes do not open it either: it belongs to no project.
+    expect((await as('owner').get(`/agent-runs/${mine.runId}`)).status).toBe(404);
+    // Its live log streams to the owner only (KTD8).
+    const frames: SSEMessage[] = [];
+    const unsubscribe = broadcaster.subscribe((m) => { if (m.event === 'agent.run_event') frames.push(m); });
+    await recordRunEvent(mine.runId, 'assistant', { text: 'Thinking…', toolUses: [] });
+    unsubscribe();
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ userScope: [ws.users.member!.userId] });
+    expect(frames[0]!.projectScope).toBeUndefined();
+    expect((await json(as('member').get(`/assistant/conversations/${id}/runs/${mine.runId}/events`))).data.at(-1)).toMatchObject({ type: 'assistant' });
+  });
+
+  it('can be renamed and archived; archived ones leave the list until a new message brings them back', async () => {
+    await clearQueue();
+    const mine = await json(as('member').post('/assistant/conversations', { text: 'To be archived' }));
+    const id = mine.conversation.id;
+    await as('member').post(`/assistant/conversations/${id}/stop`, {});
+    expect((await json(as('member').patch(`/assistant/conversations/${id}`, { title: 'My name for it' }))).title).toBe('My name for it');
+    expect((await json(as('member').patch(`/assistant/conversations/${id}`, { archived: true }))).archived).toBe(true);
+    expect((await json(as('member').get('/assistant/conversations'))).data.map((c: any) => c.id)).not.toContain(id);
+    expect((await json(as('member').get('/assistant/conversations?archived=1'))).data.map((c: any) => c.id)).toContain(id);
+    await as('member').post(`/assistant/conversations/${id}/messages`, { text: 'Back again' });
+    expect((await json(as('member').get('/assistant/conversations'))).data.map((c: any) => c.id)).toContain(id);
+  });
+
+  it('rebuilds a lost session from the stored messages', async () => {
+    await clearQueue();
+    playing(async () => 'The newsletter is due Friday.');
+    const first = await json(as('member').post('/assistant/conversations', { text: 'When is the newsletter due?' }));
+    await runNextTurn();
+    // The next turn's session is not on this worker any more.
+    const seen = playing(async () => 'Moved it to Monday.', { sessionLost: true });
+    await json(as('member').post(`/assistant/conversations/${first.conversation.id}/messages`, { text: 'Move it to Monday' }));
+    await runNextTurn();
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!.resume).toBeTruthy();
+    expect(seen[1]!.resume).toBeNull();
+    const rebuilt = seen[1]!.prompt;
+    expect(rebuilt).toContain('<conversation_so_far>\nMember: When is the newsletter due?\n\nYou: The newsletter is due Friday.\n</conversation_so_far>');
+    expect(rebuilt.endsWith('Move it to Monday')).toBe(true);
+    expect(rebuilt).not.toMatch(/conversation_so_far>[\s\S]*Move it to Monday[\s\S]*<\/conversation_so_far/);
+  });
+});
+
+describe('spend', () => {
+  it('AE11: refuses the turn past the monthly limit, naming it, and the card shows usage by person', async () => {
+    await clearQueue();
+    await setSettings({ monthlyTurnLimit: 2 });
+    playing(async () => 'Sure.');
+    const sales = as('sales');
+    const first = await json(sales.post('/assistant/conversations', { text: 'One' }));
+    await runNextTurn();
+    await sales.post(`/assistant/conversations/${first.conversation.id}/messages`, { text: 'Two' });
+    await runNextTurn();
+    const refused = await sales.post(`/assistant/conversations/${first.conversation.id}/messages`, { text: 'Three' });
+    expect(refused.status).toBe(422);
+    const { error } = await json(refused);
+    expect(error.message).toContain('2 assistant turns for this month');
+    expect(error.details).toMatchObject({ reason: 'turn_limit', limit: 2, used: 2 });
+    expect((await json(sales.get('/assistant'))).refusal).toMatchObject({ reason: 'turn_limit' });
+
+    const card = await json(as('owner').get('/assistant/settings'));
+    expect(card.settings).toMatchObject({ enabled: true, monthlyTurnLimit: 2 });
+    expect(card.credentialKind).toBe('api_key');
+    const salesUsage = card.usage.find((u: any) => u.userId === ws.users.sales!.userId);
+    expect(salesUsage).toMatchObject({ name: 'Sales', turns: 2 });
+    expect(salesUsage.costUsd).toBeCloseTo(0.04);
+    // Everyone else's is beside it.
+    expect(card.usage.some((u: any) => u.userId === ws.users.member!.userId)).toBe(true);
+    expect((await as('member').get('/assistant/settings')).status).toBe(403);
+    await setSettings({ monthlyTurnLimit: null });
+  });
+
+  it('refuses a stale settings save', async () => {
+    const card = await json(as('owner').get('/assistant/settings'));
+    expect((await as('owner').patch('/assistant/settings', { enabled: false, version: card.settings.version - 1 })).status).toBe(409);
+  });
+});

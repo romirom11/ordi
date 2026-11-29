@@ -1,0 +1,343 @@
+/**
+ * The ordi assistant (plan 2026-11-28-001, U5, R17-R28, KD1, KD3).
+ *
+ * A person writes in the panel; the message becomes a turn: an agent run of
+ * the conversation (agent_runs.subject = 'conversation') that belongs to the
+ * person themselves. Its token is theirs, "as you", named "ordi assistant"
+ * (runs.startRun), so the assistant reaches exactly what they reach at that
+ * moment, everything it changes reads "<person> via ordi assistant", and a
+ * destructive tool call waits for their approval as a proposal.
+ *
+ * One turn at a time per conversation (R11): a message sent while a turn runs
+ * waits as `queued` and goes into the next one, which the end of the running
+ * turn queues. A decided proposal is posted back as a `notice` the same way
+ * (R5). Messages are rows written as a turn is queued and as it ends; the
+ * live answer streams from the run's own events, to the owner only (KTD8).
+ *
+ * A conversation is its owner's alone: every read and write here answers
+ * "not found" to anyone else, whatever their role.
+ */
+import { getDb, schema, eq, and, desc, asc, inArray, sql, isNull, isNotNull } from '@ordi/db';
+import { ulid } from 'ulid';
+import {
+  AGENT_RUN_ACTIVE_STATUSES, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
+  type AssistantHistoryEntry, type AssistantMessageInput, type AssistantPage, type AssistantTurnPart,
+} from '@ordi/shared';
+import type { Actor } from '../../context';
+import { err } from '../../lib/errors';
+import { env } from '../../env';
+import { broadcaster } from '../../core/events';
+import { finishRun, loadRun, queueSubjectRun, revokeRunToken, type RunRow } from '../agents/runs';
+import { listRunEvents, recordRunEvent } from '../agents/run-events';
+import { getProposal, listConversationProposals, type ProposalView } from '../agents/proposals';
+import { agentActor } from '../agents/run-service';
+import type { AssistantHooks, AssistantRunProfile } from '../agents/assistant-hooks';
+import { turnRefusal } from './settings';
+
+const { assistantConversations: conversations, assistantMessages: messages, agentRuns, agentProposals, users } = schema;
+
+type ConversationRow = typeof conversations.$inferSelect;
+type MessageRow = typeof messages.$inferSelect;
+
+/**
+ * What one turn may do: few steps and minutes, since a person waits on it.
+ * The model is the runtime's default for the workspace credential.
+ */
+export const ASSISTANT_RUN_PROFILE: AssistantRunProfile = { model: null, maxTurns: 40, maxRunMinutes: 10 };
+
+const ACTIVE = AGENT_RUN_ACTIVE_STATUSES as readonly string[];
+
+export interface ConversationView {
+  id: string;
+  title: string;
+  /** The first message, for a conversation the cheap model has not named yet. */
+  preview: string;
+  archived: boolean;
+  lastMessageAt: string;
+  createdAt: string;
+  /** The turn running now, or queued. */
+  activeRun: { id: string; status: string } | null;
+  version: number;
+}
+
+export interface MessageView {
+  id: string;
+  role: 'user' | 'assistant' | 'notice';
+  text: string;
+  status: string;
+  runId: string | null;
+  page: AssistantPage | null;
+  meta: Record<string, unknown>;
+  error: string | null;
+  createdAt: string;
+}
+
+function messageView(m: MessageRow): MessageView {
+  return {
+    id: m.id, role: m.role as MessageView['role'], text: m.text, status: m.status, runId: m.runId,
+    page: (m.page as AssistantPage | null) ?? null, meta: (m.meta as Record<string, unknown>) ?? {}, error: m.error,
+    createdAt: m.createdAt.toISOString(),
+  };
+}
+
+/** Only a person talks to the assistant: an agent's token never drives one. */
+function assertPerson(actor: Actor): void {
+  if (actor.actorType !== 'user') throw err.forbidden('Only a person can use the assistant', 'assistant.use');
+}
+
+/** The caller's own conversation, or "not found": nobody else's exists for them. */
+async function loadOwn(actor: Actor, id: string): Promise<ConversationRow> {
+  assertPerson(actor);
+  const [row] = await getDb().db.select().from(conversations).where(eq(conversations.id, id));
+  if (!row || row.ownerId !== actor.userId) throw err.notFound('Conversation not found');
+  return row;
+}
+
+async function activeRunOf(conversationId: string): Promise<RunRow | null> {
+  const [run] = await getDb().db.select().from(agentRuns)
+    .where(and(eq(agentRuns.conversationId, conversationId), inArray(agentRuns.status, [...ACTIVE])));
+  return run ?? null;
+}
+
+async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
+  if (!rows.length) return [];
+  const { db } = getDb();
+  const ids = rows.map((r) => r.id);
+  const [active, firsts] = await Promise.all([
+    db.select({ id: agentRuns.id, status: agentRuns.status, conversationId: agentRuns.conversationId }).from(agentRuns)
+      .where(and(inArray(agentRuns.conversationId, ids), inArray(agentRuns.status, [...ACTIVE]))),
+    db.selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, text: messages.text }).from(messages)
+      .where(and(inArray(messages.conversationId, ids), eq(messages.role, 'user')))
+      .orderBy(messages.conversationId, asc(messages.createdAt)),
+  ]);
+  return rows.map((r) => {
+    const run = active.find((a) => a.conversationId === r.id);
+    return {
+      id: r.id, title: r.title, preview: (firsts.find((f) => f.conversationId === r.id)?.text ?? '').slice(0, 140),
+      archived: Boolean(r.archivedAt), lastMessageAt: r.lastMessageAt.toISOString(), createdAt: r.createdAt.toISOString(),
+      activeRun: run ? { id: run.id, status: run.status } : null, version: r.version,
+    };
+  });
+}
+
+/** The person's conversations, newest first; archived ones only when asked for (R21). */
+export async function listConversations(actor: Actor, opts: { archived?: boolean } = {}): Promise<ConversationView[]> {
+  assertPerson(actor);
+  const rows = await getDb().db.select().from(conversations)
+    .where(and(eq(conversations.ownerId, actor.userId), opts.archived ? isNotNull(conversations.archivedAt) : isNull(conversations.archivedAt)))
+    .orderBy(desc(conversations.lastMessageAt)).limit(100);
+  return views(rows);
+}
+
+export interface ConversationDetail {
+  conversation: ConversationView;
+  messages: MessageView[];
+  /** The proposals its turns made, oldest first, as the owner reads them (R6). */
+  proposals: ProposalView[];
+}
+
+export async function getConversation(actor: Actor, id: string): Promise<ConversationDetail> {
+  const row = await loadOwn(actor, id);
+  const rows = await getDb().db.select().from(messages).where(eq(messages.conversationId, id))
+    .orderBy(desc(messages.createdAt)).limit(300);
+  return {
+    conversation: (await views([row]))[0]!,
+    messages: rows.reverse().map(messageView),
+    proposals: await listConversationProposals(actor, id),
+  };
+}
+
+/** The live log of one of the conversation's turns: the panel's stream catch-up. */
+export async function getTurnEvents(actor: Actor, conversationId: string, runId: string, afterSeq: number) {
+  await loadOwn(actor, conversationId);
+  const run = await loadRun(runId).catch(() => null);
+  if (!run || run.conversationId !== conversationId) throw err.notFound('Run not found');
+  return listRunEvents(runId, afterSeq);
+}
+
+function notify(ownerId: string, conversationId: string): void {
+  // Ids only, to the owner alone: the panel reads the conversation again.
+  broadcaster.broadcast({ event: 'assistant.conversation', data: { conversationId }, userScope: [ownerId] });
+}
+
+/** A turn is refused before it is queued, with the limit or the reason named (R23, R43). */
+async function assertCanTurn(actor: Actor): Promise<void> {
+  const refusal = await turnRefusal(actor.userId);
+  if (refusal) throw err.domain(refusal.message, refusal);
+}
+
+export async function createConversation(actor: Actor, input: AssistantMessageInput) {
+  assertPerson(actor);
+  await assertCanTurn(actor);
+  const id = ulid();
+  await getDb().db.insert(conversations).values({ id, ownerId: actor.userId });
+  const sent = await addMessage(actor, id, input);
+  return { conversation: (await views([await loadOwn(actor, id)]))[0]!, ...sent };
+}
+
+export async function sendMessage(actor: Actor, id: string, input: AssistantMessageInput) {
+  const row = await loadOwn(actor, id);
+  await assertCanTurn(actor);
+  // Writing in an archived conversation brings it back.
+  if (row.archivedAt) await getDb().db.update(conversations).set({ archivedAt: null }).where(eq(conversations.id, id));
+  return addMessage(actor, id, input);
+}
+
+async function addMessage(actor: Actor, conversationId: string, input: AssistantMessageInput) {
+  const { db } = getDb();
+  const [message] = await db.insert(messages).values({
+    id: ulid(), conversationId, role: 'user', text: input.text, status: 'queued', page: input.page ?? null,
+  }).returning();
+  await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conversationId));
+  const runId = await queueNextTurn(conversationId);
+  notify(actor.userId, conversationId);
+  // Queued: a turn is running, and this message goes into the next one (R11).
+  const [after] = await db.select().from(messages).where(eq(messages.id, message!.id));
+  return { message: messageView(after!), runId, queued: !runId };
+}
+
+/**
+ * The turn for everything waiting in the conversation, unless one is active
+ * already – then the end of that one calls this again. The prompt is the
+ * context block (who, when, which page) and the waiting messages in order.
+ */
+async function queueNextTurn(conversationId: string): Promise<string | null> {
+  const { db } = getDb();
+  const [conv] = await db.select().from(conversations).where(eq(conversations.id, conversationId));
+  if (!conv) return null;
+  const waiting = await db.select().from(messages)
+    .where(and(eq(messages.conversationId, conversationId), eq(messages.status, 'queued')))
+    .orderBy(asc(messages.createdAt));
+  if (!waiting.length || await activeRunOf(conversationId)) return null;
+  const [owner] = await db.select().from(users).where(eq(users.id, conv.ownerId));
+  if (!owner?.isActive) return null;
+  const page = [...waiting].reverse().find((m) => m.role === 'user')?.page as AssistantPage | null | undefined;
+  const parts: AssistantTurnPart[] = waiting.map((m) => ({ kind: m.role === 'notice' ? 'notice' : 'message', text: m.text }));
+  const prompt = buildAssistantTurn({
+    person: { name: owner.name, locale: owner.locale, timezone: owner.timezone }, today: dayIn(owner.timezone), page: page ?? null, parts,
+  });
+  const [last] = await db.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.conversationId, conversationId))
+    .orderBy(desc(agentRuns.createdAt)).limit(1);
+  const runId = await queueSubjectRun({
+    subject: 'conversation', subjectId: conversationId, agentUserId: owner.id, prompt, trigger: 'message',
+    requestedBy: owner.id, parentRunId: last?.id ?? null, sessionId: conv.sessionId,
+  });
+  if (!runId) return null;
+  await db.update(messages).set({ status: 'sent', runId })
+    .where(and(inArray(messages.id, waiting.map((m) => m.id)), eq(messages.status, 'queued')));
+  return runId;
+}
+
+/**
+ * Stop (R26): the running turn is cancelled – the worker aborts it, and its
+ * end is recorded as any turn's – and what was waiting for the next one is
+ * dropped with it.
+ */
+export async function stopConversation(actor: Actor, id: string): Promise<ConversationView> {
+  const row = await loadOwn(actor, id);
+  const { db } = getDb();
+  await db.update(messages).set({ status: 'cancelled' }).where(and(eq(messages.conversationId, id), eq(messages.status, 'queued')));
+  const run = await activeRunOf(id);
+  if (run?.status === 'running') {
+    await db.update(agentRuns).set({ error: 'cancel requested' }).where(eq(agentRuns.id, run.id));
+    await recordRunEvent(run.id, 'status', { status: 'cancel_requested', by: actor.userId });
+  } else if (run) {
+    await revokeRunToken(run);
+    await finishRun(run.id, { status: 'cancelled', error: 'cancelled' });
+  }
+  notify(actor.userId, id);
+  return (await views([row]))[0]!;
+}
+
+/** Rename or archive (R21). A name the person gives is never replaced by the model's. */
+export async function updateConversation(actor: Actor, id: string, input: { title?: string; archived?: boolean }): Promise<ConversationView> {
+  await loadOwn(actor, id);
+  const { db } = getDb();
+  await db.update(conversations).set({
+    ...(input.title !== undefined ? { title: input.title, titleSource: 'person' } : {}),
+    ...(input.archived !== undefined ? { archivedAt: input.archived ? new Date() : null } : {}),
+  }).where(eq(conversations.id, id));
+  notify(actor.userId, id);
+  return (await views([await loadOwn(actor, id)]))[0]!;
+}
+
+/* ─────────────────────────── The run's side ─────────────────────────── */
+
+/** What the turn's runtime is told: the rules, the turn, and the conversation so far for a lost session. */
+async function startTurn(run: RunRow) {
+  const { db } = getDb();
+  const [owner] = await db.select().from(users).where(eq(users.id, run.agentUserId));
+  const [conv] = run.conversationId ? await db.select().from(conversations).where(eq(conversations.id, run.conversationId)) : [];
+  const name = owner?.name ?? 'the person';
+  // Everything said before this turn, as ordi recorded it: the session-lost rebuild (R21).
+  const earlier = conv
+    ? await db.select().from(messages).where(and(
+      eq(messages.conversationId, conv.id), inArray(messages.status, ['sent', 'failed']),
+      sql`(${messages.runId} is null or ${messages.runId} <> ${run.id})`, sql`${messages.createdAt} < ${run.createdAt.toISOString()}::timestamptz`,
+    )).orderBy(asc(messages.createdAt))
+    : [];
+  const history: AssistantHistoryEntry[] = earlier.filter((m) => m.text.trim()).map((m) => ({ role: m.role as AssistantHistoryEntry['role'], text: m.text }));
+  const firstMessage = conv && !conv.title && conv.titleSource === 'auto' && !earlier.some((m) => m.role === 'assistant')
+    ? (await db.select({ text: messages.text }).from(messages).where(and(eq(messages.conversationId, conv.id), eq(messages.role, 'user')))
+      .orderBy(asc(messages.createdAt)).limit(1))[0]?.text ?? null
+    : null;
+  return {
+    prompt: run.prompt,
+    promptIfSessionLost: buildAssistantTurnAfterLostSession({ personName: name, history, turn: run.prompt }),
+    systemAppend: buildAssistantRules({ personName: name, appUrl: env.appUrl }),
+    titleSource: firstMessage,
+  };
+}
+
+/** A turn ended (finishRun): its answer as a message, the session and the title kept, and the next turn queued. */
+async function turnFinished(run: RunRow, extra: { title: string | null }): Promise<void> {
+  if (!run.conversationId) return;
+  const { db } = getDb();
+  const [conv] = await db.select().from(conversations).where(eq(conversations.id, run.conversationId));
+  // An agent's conversation (not the assistant's) has no row here.
+  if (!conv) return;
+  const [already] = await db.select({ id: messages.id }).from(messages)
+    .where(and(eq(messages.runId, run.id), eq(messages.role, 'assistant')));
+  if (!already) {
+    const status = run.status === 'cancelled' ? 'cancelled' : run.status === 'failed' ? 'failed' : 'sent';
+    await db.insert(messages).values({
+      id: ulid(), conversationId: conv.id, role: 'assistant', text: run.summary ?? '', status, runId: run.id,
+      error: status === 'sent' ? null : run.error,
+    });
+  }
+  await db.update(conversations).set({
+    sessionId: run.sessionId ?? conv.sessionId, lastMessageAt: new Date(),
+    ...(extra.title && conv.titleSource === 'auto' && !conv.title ? { title: extra.title } : {}),
+  }).where(eq(conversations.id, conv.id));
+  await queueNextTurn(conv.id);
+  notify(conv.ownerId, conv.id);
+}
+
+/** R5: a decided proposal is told to the assistant as the conversation's next turn. */
+async function proposalDecided(proposalId: string): Promise<void> {
+  const { db } = getDb();
+  const [row] = await db.select().from(agentProposals).where(eq(agentProposals.id, proposalId));
+  if (!row?.conversationId) return;
+  const [conv] = await db.select().from(conversations).where(eq(conversations.id, row.conversationId));
+  if (!conv) return;
+  // As the owner reads it: what it changes, by the names they may see.
+  const view = await getProposal(await agentActor(conv.ownerId), proposalId).catch(() => null);
+  if (!view || view.status === 'pending') return;
+  const text = proposalOutcomeNotice({
+    decidedBy: view.decidedBy?.name ?? 'Someone', title: view.title, summary: view.summary, status: view.status,
+    result: view.result, error: view.error, reason: view.declineReason,
+  });
+  await db.insert(messages).values({
+    id: ulid(), conversationId: conv.id, role: 'notice', text, status: 'queued', meta: { proposalId, status: view.status },
+  });
+  await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conv.id));
+  await queueNextTurn(conv.id);
+  notify(conv.ownerId, conv.id);
+}
+
+export const assistantRunHooks: AssistantHooks = {
+  profile: () => ASSISTANT_RUN_PROFILE,
+  start: startTurn,
+  finished: turnFinished,
+  proposalDecided,
+};

@@ -17,6 +17,7 @@ import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { DateField } from '../components/DatePicker';
 import { DocumentForm } from '../components/finance/DocumentForm';
 import { QueryFeedback } from '../components/QueryFeedback';
+import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 
 extendDict({
   en: {
@@ -379,6 +380,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
               className={cn('inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium', !accent && statusClass)}
               style={accent && iv.status !== 'canceled' ? { backgroundColor: accent + '22', color: accent } : undefined}
             >{t(`finance.status.${iv.status ?? 'draft'}`, (iv.status ?? 'draft').replace('_', ' '))}</span>
+            {iv.id && <AskAssistantButton page={{ entityType: 'invoice', entityId: iv.id, label: iv.number ?? null }} />}
           </div>
           <p className="mt-1.5 text-[13px] text-muted-foreground">
             {iv.companyId ? <Link to={`/companies/${iv.companyId}`} className="hover:text-foreground hover:underline">{iv.companyName ?? t('public.client')}</Link> : iv.companyName ?? t('public.client')}

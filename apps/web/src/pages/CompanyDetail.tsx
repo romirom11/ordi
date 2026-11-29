@@ -39,6 +39,7 @@ import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { ContactDialog, NewDealDialog, NewLeadDialog } from '../components/crm/dialogs';
 import { NewProjectModal } from './Projects';
 import { useWorkspaceSettings, financeEnabled } from '../components/finance/workspace';
+import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 
 interface Project { id: string; name: string; key?: string | null; status?: string | null }
 
@@ -119,6 +120,7 @@ export function CompanyDetailPage({ id }: { id: string }) {
           <>
             <Avatar name={c.name} size={20} className="shrink-0 text-[9px]" />
             <EditableName value={c.name} editable={canWrite} size="sm" onSave={(name) => patch.mutate({ name })} />
+            <AskAssistantButton page={{ entityType: 'company', entityId: c.id, label: c.name }} />
           </>
         ) : (
           <span className="flex items-center gap-2 text-[13px] text-muted-foreground"><Building2 size={15} /> {t('common.error')}</span>
