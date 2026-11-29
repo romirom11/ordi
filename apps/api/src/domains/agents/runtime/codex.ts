@@ -14,10 +14,11 @@
  * uses for CLAUDE_CONFIG_DIR. Never replay env secrets into the agent's commits.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { RULES_UPDATE_HEADING } from '@ordi/shared';
 import { promisify } from 'node:util';
 import { spawn } from 'node:child_process';
 import { logger } from '../../../lib/logger';
@@ -375,24 +376,69 @@ export function rulesFingerprint(instructions: string): string {
   return createHash('sha256').update(instructions).digest('hex');
 }
 
-/** The fingerprint of the rules a thread last received (kept in the task's CODEX_HOME), or null. */
-async function readThreadRules(configDir: string, threadId: string): Promise<string | null> {
+/**
+ * What the platform knows of a thread's rules: those it started with (its
+ * developer instructions, which Codex keeps for the thread's life) and the
+ * last ones sent in an update. Kept per thread in the task's CODEX_HOME.
+ */
+export interface ThreadRules { started: string | null; sent: string | null }
+
+/** The rules file, or null when it is there but unreadable (another write's leftovers, a bad disk). */
+async function readRulesFile(configDir: string): Promise<Record<string, ThreadRules> | null> {
+  let raw: string;
   try {
-    const all = JSON.parse(await readFile(join(configDir, RULES_FILE), 'utf8')) as Record<string, string>;
-    return typeof all[threadId] === 'string' ? all[threadId]! : null;
+    raw = await readFile(join(configDir, RULES_FILE), 'utf8');
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
+  }
+  try {
+    const all = JSON.parse(raw) as unknown;
+    return all && typeof all === 'object' && !Array.isArray(all) ? all as Record<string, ThreadRules> : null;
   } catch {
     return null;
   }
 }
 
-async function writeThreadRules(configDir: string, threadId: string, fingerprint: string): Promise<void> {
-  let all: Record<string, string> = {};
-  try { all = JSON.parse(await readFile(join(configDir, RULES_FILE), 'utf8')) as Record<string, string>; } catch { /* first run */ }
-  all[threadId] = fingerprint;
-  await writeFile(join(configDir, RULES_FILE), JSON.stringify(all), 'utf8');
+async function readThreadRules(configDir: string, threadId: string): Promise<ThreadRules> {
+  const entry = (await readRulesFile(configDir))?.[threadId];
+  return {
+    started: typeof entry?.started === 'string' ? entry.started : null,
+    sent: typeof entry?.sent === 'string' ? entry.sent : null,
+  };
 }
 
-export const RULES_UPDATE_HEADING = '# Updated rules from ordi (these replace the earlier developer instructions)';
+/**
+ * Record what a thread holds. Written to a temporary file and renamed over
+ * the old one, so a reader never sees half a file; a file that does not
+ * parse is left as it is, not replaced by one that forgets every other
+ * thread (each thread then counts as unknown and gets its update).
+ */
+async function writeThreadRules(configDir: string, threadId: string, update: Partial<ThreadRules>): Promise<void> {
+  const all = await readRulesFile(configDir);
+  if (!all) {
+    logger.warn({ configDir }, 'codex rules file unreadable; left as it is');
+    return;
+  }
+  const before = all[threadId] ?? { started: null, sent: null };
+  all[threadId] = { started: before.started ?? null, sent: before.sent ?? null, ...update };
+  const tmp = join(configDir, `${RULES_FILE}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+  await writeFile(tmp, JSON.stringify(all), 'utf8');
+  await rename(tmp, join(configDir, RULES_FILE));
+}
+
+/**
+ * Whether a resumed thread needs the current rules in its prompt: they differ
+ * from those it started with – sent on every such resume, as a compacted
+ * thread may have dropped an earlier update – or they are those it started
+ * with but an update since told it otherwise. A thread with no record
+ * (started before ordi kept one) always gets them.
+ */
+export function needsRulesUpdate(thread: ThreadRules, fingerprint: string): boolean {
+  if (thread.started !== fingerprint) return true;
+  return thread.sent !== null && thread.sent !== fingerprint;
+}
+
+export { RULES_UPDATE_HEADING };
 
 /**
  * The prompt of a resumed run whose rules changed since its thread started –
@@ -541,7 +587,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       // thread from before ordi kept track – get them in front of the brief.
       const instructions = codexRunInstructions(input.systemAppend);
       const fingerprint = rulesFingerprint(instructions);
-      const rulesChanged = Boolean(input.resume) && (await readThreadRules(input.configDir, input.resume!)) !== fingerprint;
+      const rulesChanged = Boolean(input.resume) && needsRulesUpdate(await readThreadRules(input.configDir, input.resume!), fingerprint);
       const prompt = rulesChanged ? withRulesUpdate(instructions, input.prompt) : input.prompt;
       // The prompt on stdin (`-`): a brief quoting long comments can pass the
       // limit on one argument (E2BIG).
@@ -597,11 +643,13 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       sessionId = thread();
       fillUsage();
       await saveUsage();
-      // Which rules the thread now holds: a fresh thread got them as its
-      // developer instructions, a resumed one in the prompt – once Codex took
-      // the turn. A resume that failed sends the update again next time.
-      if (run.threadId && (!input.resume || execResult.exitCode === 0)) {
-        await writeThreadRules(input.configDir, run.threadId, fingerprint).catch(() => {});
+      // A fresh thread started with these rules as its developer
+      // instructions. A resume that sent an update records it once Codex took
+      // the turn; a resume that failed sends the update again next time.
+      if (run.threadId && !input.resume) {
+        await writeThreadRules(input.configDir, run.threadId, { started: fingerprint, sent: null }).catch(() => {});
+      } else if (run.threadId && rulesChanged && execResult.exitCode === 0) {
+        await writeThreadRules(input.configDir, run.threadId, { sent: fingerprint }).catch(() => {});
       }
 
       // Handle abort

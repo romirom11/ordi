@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events';
 import { execFile as execFileCb, spawn as realSpawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtempSync } from 'node:fs';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { PEOPLE_TEXT_RULE } from '@ordi/shared';
 import {
   CODEX_HELPER_POLICY, CODEX_POLICY, CODEX_REPORT_HINT, CODEX_SHELL_EXCLUDE, codexDeveloperInstructions, codexExecArgs, codexPreflight,
-  codexRunInstructions, createCodexAdapter, mcpTokenEnv, RULES_UPDATE_HEADING, rulesFingerprint, tomlBasicString, withRulesUpdate,
+  codexRunInstructions, createCodexAdapter, mcpTokenEnv, needsRulesUpdate, RULES_UPDATE_HEADING, rulesFingerprint, tomlBasicString, withRulesUpdate,
 } from '../domains/agents/runtime/codex';
 import { buildRulesOfEngagement } from '../domains/agents/prompt';
 import type { RuntimeRunInput } from '../domains/agents/runtime/types';
@@ -186,11 +186,16 @@ describe('codex rules as developer instructions', () => {
     for (const perRun of ['01JREQUESTER', 'Olena', 'SECRET_STRIPE', 'sentry', 'Review"']) expect(RULES).not.toContain(perRun);
   });
 
+  const rulesFile = (configDir: string) => join(configDir, 'ordi-thread-rules.json');
+  const record = (configDir: string, entries: Record<string, { started: string | null; sent: string | null }>) =>
+    writeFile(rulesFile(configDir), JSON.stringify(entries));
+  const CURRENT = () => rulesFingerprint(codexRunInstructions(RULES));
+
   for (const resume of [null, 'thread-123']) {
     it(`${resume ? 'resumes' : 'starts'} a run with the rules as developer_instructions and the brief on stdin`, async () => {
       const seen: Spawned[] = [];
       const configDir = await homeDir();
-      if (resume) await writeFile(join(configDir, 'ordi-thread-rules.json'), JSON.stringify({ [resume]: rulesFingerprint(codexRunInstructions(RULES)) }));
+      if (resume) await record(configDir, { [resume]: { started: CURRENT(), sent: null } });
       const adapter = createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {} });
       await adapter.run(runInput({ prompt: BRIEF, systemAppend: RULES, resume, configDir }));
       const args = seen[0]!.args;
@@ -199,7 +204,7 @@ describe('codex rules as developer instructions', () => {
       // Before `--`: an option, never a positional the CLI could read as the prompt.
       expect(instructionsIn(args.slice(0, dashes))).toEqual([`developer_instructions=${tomlBasicString(codexRunInstructions(RULES))}`]);
       expect(args.slice(dashes + 1)).toEqual(resume ? [resume, '-'] : ['-']);
-      // Rules unchanged since the thread started: the brief alone.
+      // The thread started with these rules: the brief alone.
       expect(seen[0]!.stdin).toBe(BRIEF);
       // The report hint is an instruction too.
       expect(codexRunInstructions(RULES)).toBe(`${RULES.trim()}\n\n${CODEX_REPORT_HINT}`);
@@ -207,39 +212,77 @@ describe('codex rules as developer instructions', () => {
     });
   }
 
-  it('puts the current rules in front of the brief when they changed since the thread started, or were never recorded', async () => {
-    for (const recorded of [rulesFingerprint('the rules of an earlier run'), null]) {
-      const seen: Spawned[] = [];
+  it('decides on an update from the rules a thread started with, and the last update it got', () => {
+    const now = 'now';
+    // Started with other rules: every resume, as a compacted thread may have dropped an earlier update.
+    expect(needsRulesUpdate({ started: 'then', sent: null }, now)).toBe(true);
+    expect(needsRulesUpdate({ started: 'then', sent: now }, now)).toBe(true);
+    // Unknown (a thread from before ordi kept a record): every resume.
+    expect(needsRulesUpdate({ started: null, sent: null }, now)).toBe(true);
+    // Started with these: none, unless an update since told it otherwise.
+    expect(needsRulesUpdate({ started: now, sent: null }, now)).toBe(false);
+    expect(needsRulesUpdate({ started: now, sent: now }, now)).toBe(false);
+    expect(needsRulesUpdate({ started: now, sent: 'other' }, now)).toBe(true);
+  });
+
+  it('puts the current rules in front of the brief on every resume of a thread that started with other rules, or with none recorded', async () => {
+    for (const recorded of [{ started: rulesFingerprint('the rules of an earlier run'), sent: null }, null]) {
       const configDir = await homeDir();
-      if (recorded) await writeFile(join(configDir, 'ordi-thread-rules.json'), JSON.stringify({ 'thread-9': recorded }));
-      const adapter = createCodexAdapter({ spawn: fakeSpawn(seen, { code: 0, stdout: `${JSON.stringify({ type: 'thread.started', thread_id: 'thread-9' })}\n` }), prepareHome: async () => {} });
-      await adapter.run(runInput({ prompt: BRIEF, systemAppend: RULES, resume: 'thread-9', configDir }));
-      expect(seen[0]!.stdin).toBe(withRulesUpdate(codexRunInstructions(RULES), BRIEF));
-      expect(seen[0]!.stdin!.startsWith(`${RULES_UPDATE_HEADING}\n`)).toBe(true);
-      expect(seen[0]!.stdin!.endsWith(BRIEF)).toBe(true);
-      // The thread holds them now: the next resume sends the brief alone.
-      const again: Spawned[] = [];
-      await createCodexAdapter({ spawn: fakeSpawn(again), prepareHome: async () => {} })
-        .run(runInput({ prompt: BRIEF, systemAppend: RULES, resume: 'thread-9', configDir }));
-      expect(again[0]!.stdin).toBe(BRIEF);
+      if (recorded) await record(configDir, { 'thread-9': recorded });
+      for (let i = 0; i < 2; i += 1) {
+        const seen: Spawned[] = [];
+        const adapter = createCodexAdapter({ spawn: fakeSpawn(seen, { code: 0, stdout: `${JSON.stringify({ type: 'thread.started', thread_id: 'thread-9' })}\n` }), prepareHome: async () => {} });
+        await adapter.run(runInput({ prompt: BRIEF, systemAppend: RULES, resume: 'thread-9', configDir }));
+        expect(seen[0]!.stdin).toBe(withRulesUpdate(codexRunInstructions(RULES), BRIEF));
+        expect(seen[0]!.stdin!.startsWith(`${RULES_UPDATE_HEADING}\n`)).toBe(true);
+        expect(seen[0]!.stdin!.endsWith(BRIEF)).toBe(true);
+      }
     }
   });
 
-  it('records the rules of a fresh thread, and not those of a resume that failed', async () => {
+  it('records the rules a fresh thread started with, and keeps them through resumes', async () => {
     const configDir = await homeDir();
     const started = `${JSON.stringify({ type: 'thread.started', thread_id: 'thread-new' })}\n`;
     await createCodexAdapter({ spawn: fakeSpawn([], { code: 0, stdout: started }), prepareHome: async () => {} })
       .run(runInput({ prompt: BRIEF, systemAppend: RULES, configDir }));
-    const kept = JSON.parse(await readFile(join(configDir, 'ordi-thread-rules.json'), 'utf8')) as Record<string, string>;
-    expect(kept).toEqual({ 'thread-new': rulesFingerprint(codexRunInstructions(RULES)) });
-    // Rules changed, and the resume failed before Codex took the turn: the update is still owed.
+    const read = async () => JSON.parse(await readFile(rulesFile(configDir), 'utf8')) as Record<string, { started: string | null; sent: string | null }>;
+    expect(await read()).toEqual({ 'thread-new': { started: CURRENT(), sent: null } });
+    // Rules changed: an update, recorded as sent; what the thread started with stays.
     const changed = `${RULES}\nOne more rule.`;
+    await createCodexAdapter({ spawn: fakeSpawn([], { code: 0, stdout: started }), prepareHome: async () => {} })
+      .run(runInput({ prompt: BRIEF, systemAppend: changed, resume: 'thread-new', configDir }));
+    expect(await read()).toEqual({ 'thread-new': { started: CURRENT(), sent: rulesFingerprint(codexRunInstructions(changed)) } });
+    // Back to the rules it started with: an update says so once, then the brief alone.
+    const back: Spawned[] = [];
+    await createCodexAdapter({ spawn: fakeSpawn(back, { code: 0, stdout: started }), prepareHome: async () => {} })
+      .run(runInput({ prompt: BRIEF, systemAppend: RULES, resume: 'thread-new', configDir }));
+    expect(back[0]!.stdin!.startsWith(RULES_UPDATE_HEADING)).toBe(true);
+    const settled: Spawned[] = [];
+    await createCodexAdapter({ spawn: fakeSpawn(settled), prepareHome: async () => {} })
+      .run(runInput({ prompt: BRIEF, systemAppend: RULES, resume: 'thread-new', configDir }));
+    expect(settled[0]!.stdin).toBe(BRIEF);
+    // A resume that failed records nothing: the update is still owed.
     await createCodexAdapter({ spawn: fakeSpawn([], { code: 1, stdout: started, stderr: 'stream disconnected' }), prepareHome: async () => {} })
       .run(runInput({ prompt: BRIEF, systemAppend: changed, resume: 'thread-new', configDir }));
+    expect((await read())['thread-new']!.sent).toBe(CURRENT());
+  });
+
+  it('leaves a rules file it cannot read as it is, and counts its threads as unknown', async () => {
+    const configDir = await homeDir();
+    await writeFile(rulesFile(configDir), '{"thread-a": {"started": "x"');
+    const started = `${JSON.stringify({ type: 'thread.started', thread_id: 'thread-b' })}\n`;
+    await createCodexAdapter({ spawn: fakeSpawn([], { code: 0, stdout: started }), prepareHome: async () => {} })
+      .run(runInput({ prompt: BRIEF, systemAppend: RULES, configDir }));
+    expect(await readFile(rulesFile(configDir), 'utf8')).toBe('{"thread-a": {"started": "x"');
     const seen: Spawned[] = [];
     await createCodexAdapter({ spawn: fakeSpawn(seen), prepareHome: async () => {} })
-      .run(runInput({ prompt: BRIEF, systemAppend: changed, resume: 'thread-new', configDir }));
+      .run(runInput({ prompt: BRIEF, systemAppend: RULES, resume: 'thread-a', configDir }));
     expect(seen[0]!.stdin!.startsWith(RULES_UPDATE_HEADING)).toBe(true);
+    // Writes go through a temporary file renamed over the old one: none is left behind.
+    const fresh = await homeDir();
+    await createCodexAdapter({ spawn: fakeSpawn([], { code: 0, stdout: started }), prepareHome: async () => {} })
+      .run(runInput({ prompt: BRIEF, systemAppend: RULES, configDir: fresh }));
+    expect((await readdir(fresh)).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 
   it('writes the value as one TOML basic string, whatever the rules hold', () => {
@@ -332,9 +375,17 @@ describe('codex rules as developer instructions', () => {
       expect(sent).toContain('RULES-V2: answer Taras.');
       expect(sent.endsWith('second brief')).toBe(true);
 
-      // Unchanged since: the brief alone.
+      // Still V2 next time: the thread started with V1, so V2 comes again –
+      // a compacted thread may have lost the earlier update.
       await run('RULES-V2: answer Taras.', 'third brief', thread);
-      expect(texts(requests.at(-1)!, 'user').at(-1)).toBe('third brief');
+      const again = texts(requests.at(-1)!, 'user').at(-1)!;
+      expect(again.startsWith(RULES_UPDATE_HEADING)).toBe(true);
+      expect(again.endsWith('third brief')).toBe(true);
+
+      // A thread that started with the current rules gets the brief alone.
+      const second = await run('RULES-V2: answer Taras.', 'fresh brief', null);
+      await run('RULES-V2: answer Taras.', 'fourth brief', second.sessionId);
+      expect(texts(requests.at(-1)!, 'user').at(-1)).toBe('fourth brief');
 
       // A brief past what one argument may hold (128 KiB on Linux) still goes
       // through: it is on stdin. (Codex itself takes at most 1,048,576

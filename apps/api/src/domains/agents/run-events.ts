@@ -3,9 +3,11 @@
  * agent_run_events with a per-run sequence, mirrored to SSE so the task page
  * shows the run live. Known secret values are scrubbed before storage.
  */
+import { createHmac } from 'node:crypto';
 import { getDb, schema, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import { broadcaster } from '../../core/events';
+import { env } from '../../env';
 
 const { agentRunEvents } = schema;
 
@@ -14,6 +16,17 @@ export type RunEventType =
 
 /** Values that must never reach the log: registered per run by the worker. */
 const secretsByRun = new Map<string, string[]>();
+
+/**
+ * The block id of a run's briefs (ORD-61): what marks the platform's own
+ * <people_text> blocks, so a secret of the run's like its token. Derived from
+ * the run id with the API's secret, so every replica knows it and redacts it
+ * from the log and from the agent's writes – the agent may be talked into
+ * repeating it – while nobody without that secret can work it out.
+ */
+export function runBriefNonce(runId: string): string {
+  return createHmac('sha256', env.authSecret).update(`ordi-brief-id:${runId}`).digest('hex').slice(0, 24);
+}
 
 export function registerRunSecrets(runId: string, values: string[]): void {
   secretsByRun.set(runId, values.filter((v) => v && v.length >= 8));
@@ -95,7 +108,7 @@ async function scopeFor(runId: string): Promise<RunScope | null> {
  */
 export async function recordRunEvent(runId: string, type: RunEventType, payload: Record<string, unknown>): Promise<void> {
   const { db } = getDb();
-  const clean = stripNul(scrub(payload, secretsByRun.get(runId) ?? [])) as Record<string, unknown>;
+  const clean = stripNul(scrub(payload, [...(secretsByRun.get(runId) ?? []), runBriefNonce(runId)])) as Record<string, unknown>;
   let row: { seq: number; created_at: string } | undefined;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {

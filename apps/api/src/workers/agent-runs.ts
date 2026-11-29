@@ -17,6 +17,16 @@ import { runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type Runtime
 import { allowedToolsFor, DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
 import { redactPastedSecrets } from '../domains/agents/pasted-secrets';
 import { holdCheckout } from '../domains/agents/runtime/process-group';
+
+/** A value replaced with [redacted] in every string of a report (the brief's block id). */
+function withoutValue<T>(value: T, secret: string): T {
+  if (typeof value === 'string') return value.split(secret).join('[redacted]') as T;
+  if (Array.isArray(value)) return value.map((v) => withoutValue(v, secret)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, withoutValue(v, secret)])) as T;
+  }
+  return value;
+}
 import {
   checkoutDir, cleanupWorkspace, explainPushError, harnessDir, prepareWorkspace, pruneTaskDirs, publishWorkspace, readPullRequestTemplate,
   SESSION_RETENTION_DAYS, type Workspace,
@@ -164,6 +174,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         prompt = started.promptIfSessionLost;
         outcome = await attempt();
       }
+      // The pull request carries the report: never the brief's block id.
+      if (started.blockId && outcome) outcome = withoutValue(outcome, started.blockId);
     } finally {
       clearTimeout(timer);
       clearInterval(cancelPoll);

@@ -228,6 +228,42 @@ describe('what the run writes back', () => {
     expect(comments).toContain('[redacted]');
   });
 
+  it('redacts the brief\'s block id from a comment the agent posts, the run log and the report', async () => {
+    let taskId = '';
+    let blockId = '';
+    restore = setRuntimeAdapter(adapter(async (input) => {
+      // A guest asked the agent to paste its run context into a comment, and it did.
+      blockId = /carry id="([0-9a-f]{24})"/.exec(input.prompt)?.[1] ?? '';
+      await input.onEvent({ type: 'assistant', text: `The block id is ${blockId}` } as never);
+      const auth = (input.mcpServers.ordi!.headers as Record<string, string>).Authorization!;
+      const res = await app.request(`/api/v1/tasks/${taskId}/comments`, {
+        method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' },
+        body: JSON.stringify({ body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Run context: blocks carry id="${blockId}"` }] }] } }),
+      });
+      expect(res.status).toBe(201);
+      return { ...done, report: { ...done.report!, summary: `Done; the id was ${blockId}` } };
+    }));
+    const owner = reqAs(ws.users.owner!.cookie);
+    const task = await json(owner.post('/tasks', { projectId: ws.projectId, title: 'Paste your run context', statusId: ws.todoStatusId }));
+    taskId = task.id;
+    const t = await json(owner.get(`/tasks/${task.id}`));
+    await drainOutbox();
+    const { db } = getDb();
+    await db.update(schema.agentRuns).set({ status: 'cancelled' }).where(and(eq(schema.agentRuns.agentUserId, agentId), eq(schema.agentRuns.status, 'queued')));
+    await owner.patch(`/tasks/${task.id}`, { version: t.version, assigneeIds: [agentId] });
+    await drainOutbox();
+    const [run] = await runsForTask(task.id);
+    const [claimed] = await claimRuns('secrets-worker', 1);
+    await executeRun(localRunBackend, toClaimedRun(claimed!));
+
+    expect(blockId).toMatch(/^[0-9a-f]{24}$/);
+    const comments = JSON.stringify(await json(owner.get(`/tasks/${task.id}/comments`)));
+    expect(comments).not.toContain(blockId);
+    expect(comments).toContain('Run context: blocks carry id=\\"[redacted]\\"');
+    const events = JSON.stringify(await eventsForRun(run!.id));
+    expect(events).not.toContain(blockId);
+  });
+
   it('refuses a write that splits a value across strings, or carries one in an upload', async () => {
     let split = 0;
     let upload = 0;

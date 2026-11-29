@@ -169,6 +169,9 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   if (startedBy && !startedByQuoted) {
     candidates.push({ id: startedBy.id, authorId: startedBy.authorId, authorKind: authorOf(startedBy).kind, canWriteTask: authorOf(startedBy).canWriteTask });
   }
+  // canWriteTasks decides nothing for a comment-triggered run: its commenter
+  // is the requester, as the RBAC reads it (a comment may start the run of
+  // an agent on the task, R30).
   const latestReply = latestReplyId(candidates, { startedByCommentId: startedById, requesterId: ctx.requester?.id ?? null });
 
   // What people wrote goes in without the passwords, keys and tokens they
@@ -179,7 +182,9 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   // with the role they play, one-line fields with anything that would open
   // or close a block defused.
   const nonce = ctx.nonce ?? newBriefNonce();
-  const clean = (value: string): string => oneLine(neutralisePeopleText(capPeopleText(redactPastedSecrets(value), FIELD_LIMIT)));
+  // Flattened to one line first, then defused: a control character turned
+  // into a space must not complete a tag the defusing let through.
+  const clean = (value: string): string => neutralisePeopleText(oneLine(capPeopleText(redactPastedSecrets(value), FIELD_LIMIT)));
   const text = (doc: unknown): string => redactPastedSecrets(docToText(doc));
   const title = clean(task.title);
   const commentBlock = (c: CommentRow): string => peopleTextBlock({
@@ -188,13 +193,13 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
   const context = (source: 'project_description' | 'links' | 'pull_request_template', body: string): string =>
     peopleTextBlock({ id: nonce, source, role: 'context' }, redactPastedSecrets(body));
 
-  const lines: string[] = [];
+  // The run context opens every brief, above the title: the rules point
+  // there, and nothing a person typed comes before it.
+  const lines: string[] = [...runContext(ctx, nonce), ''];
   const header = (heading: string) => {
     lines.push(heading);
     lines.push('');
     lines.push(`Task id: ${task.id} (pass it to get_task, comment_on_task and the other ordi task tools)`);
-    lines.push('');
-    lines.push(...runContext(ctx, nonce));
     lines.push('');
   };
   if (ctx.resumedAfterStop && !ctx.sessionLost) {
@@ -228,8 +233,6 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
     if (labelRows.length) lines.push(`Labels: ${labelRows.map((l) => clean(l.name)).join(', ')}`);
     if (ctx.repoFullName) lines.push(`Repository: ${ctx.repoFullName}`);
     if (ctx.branch) lines.push(`Branch: ${ctx.branch} (already checked out in the working directory)`);
-    lines.push('');
-    lines.push(...runContext(ctx, nonce));
     lines.push('');
     lines.push('## Description');
     lines.push('');
@@ -305,7 +308,7 @@ export async function buildTaskBrief(ctx: PromptContext): Promise<string> {
  * labels and statuses in it are people's text, so they are blocks or defused.
  */
 function runContext(ctx: PromptContext, nonce: string): string[] {
-  const field = (value: string): string => oneLine(neutralisePeopleText(capPeopleText(redactPastedSecrets(value), FIELD_LIMIT)));
+  const field = (value: string): string => neutralisePeopleText(oneLine(capPeopleText(redactPastedSecrets(value), FIELD_LIMIT)));
   const status = ctx.completionStatusName
     ? `"${field(ctx.completionStatusName).replace(/"/g, "'")}" (${ctx.completionCategory.replace('_', ' ')})`
     : `the project's ${ctx.completionCategory.replace('_', ' ')} status`;
