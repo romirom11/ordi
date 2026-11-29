@@ -74,6 +74,33 @@ export function runMcpServers(base: string, token: string, connectors: readonly 
   return servers;
 }
 
+/**
+ * Checkouts (and scratch directories) a run that is ending still cleans up.
+ * The end of a run can queue the next one on the same task (a follow-up)
+ * and wakes the workers, so that run may be claimed while this one still
+ * deletes the checkout: it waits here before it prepares its own.
+ */
+const cleaningDirs = new Map<string, Promise<void>>();
+
+function holdCleanup(dir: string): () => void {
+  let done!: () => void;
+  const mine = new Promise<void>((resolve) => { done = resolve; });
+  const before = cleaningDirs.get(dir);
+  const all = before ? Promise.all([before, mine]).then(() => {}) : mine;
+  cleaningDirs.set(dir, all);
+  return () => {
+    done();
+    if (cleaningDirs.get(dir) === all) cleaningDirs.delete(dir);
+  };
+}
+
+let cleanWorkspace = cleanupWorkspace;
+
+/** Test seam: a cleanup the test controls. */
+export function setWorkspaceCleanup(next: typeof cleanupWorkspace | null): void {
+  cleanWorkspace = next ?? cleanupWorkspace;
+}
+
 /** Execute one claimed run end to end. Exported for tests, which inject a runtime adapter and a git runner. */
 export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Promise<void> {
   const runId = claimed.id;
@@ -86,6 +113,19 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   let subject: RunSubjectRef | null = null;
   let mcpOnly = false;
   let releaseCheckout = (): void => {};
+  // From the moment the run reports its end (which may queue and wake the
+  // next run here) until its directory is cleaned up, a run about to prepare
+  // the same directory waits.
+  let workDir: string | null = null;
+  const cleanup: { done: (() => void) | null } = { done: null };
+  const ending = () => { if (workDir && !cleanup.done) cleanup.done = holdCleanup(workDir); };
+  const platform = backend;
+  backend = {
+    ...platform,
+    finish: (id, report) => { ending(); return platform.finish(id, report); },
+    park: (id, input) => { ending(); return platform.park(id, input); },
+    fail: (id, error) => { ending(); return platform.fail(id, error); },
+  };
   // Liveness from claim to finish: a slow clone or push must not look like a
   // dead worker to the stale-run sweep.
   const liveness = setInterval(() => { void backend.touch(runId).catch(() => {}); }, 30_000);
@@ -103,7 +143,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // The checkout is per task, and two agents may run on one task: while this
     // run holds it (prepare, harness, publish, cleanup), the end of the other
     // run does not end processes by their directory in it (ORD-62).
-    releaseCheckout = holdCheckout(mcpOnly ? scratchDir(subject) : checkoutDir(subject.id));
+    workDir = mcpOnly ? scratchDir(subject) : checkoutDir(subject.id);
+    releaseCheckout = holdCheckout(workDir);
     const bundle = await backend.prepare(runId);
     const { profile, agent, task, project, credentials } = bundle;
     // Project secrets for the runtime's environment, by variable name (secrets/service resolveRunSecrets).
@@ -120,6 +161,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
       await backend.fail(runId, `A ${subject.kind} run needs the Claude Code runtime; switch the agent's runtime under Settings → Agents`);
       return;
     }
+    // The previous run in this directory may still be deleting it.
+    await cleaningDirs.get(workDir);
     let title = '';
     if (mcpOnly || !task || !project) {
       if (!mcpOnly) throw new Error('The run came without its task');
@@ -198,7 +241,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
           model: profile.model, mcpServers, maxTurns: profile.maxTurns,
           maxBudgetUsd: cred.kind === 'api_key' && profile.maxBudgetUsd != null ? profile.maxBudgetUsd : null,
           resume, allowedTools: allowedToolsFor(Object.keys(mcpServers), { mcpOnly }),
-          disallowedTools: mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS, ...(mcpOnly ? { builtInTools: false } : {}),
+          disallowedTools: mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS, ...(mcpOnly ? { builtInTools: false, structuredReport: false } : {}),
           // A failed log write (a DB blip, a payload Postgres rejects, the
           // API unreachable for a moment) must not end the agent's session:
           // the line is lost, the run goes on.
@@ -296,10 +339,14 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     await backend.fail(runId, (e as Error).message).catch((err) => logger.error({ err, runId }, 'could not report the crashed run'));
   } finally {
     clearInterval(liveness);
+    ending();
+    // Cleaned up before anything learns the run is over: the next run in
+    // this directory, and a worker waiting for a free slot.
+    if (subject) await (mcpOnly ? touchSubjectDir(subject) : cleanWorkspace(subject.id, { keepCheckout })).catch(() => {});
+    cleanup.done?.();
+    releaseCheckout();
     inFlight.delete(runId);
     for (const wake of slotWaiters) wake();
-    if (subject) await (mcpOnly ? touchSubjectDir(subject) : cleanupWorkspace(subject.id, { keepCheckout })).catch(() => {});
-    releaseCheckout();
   }
 }
 

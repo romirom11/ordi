@@ -15,6 +15,7 @@ import { loadRolePermissions } from '../../core/rbac';
 import { accessibleProjectIds, assertProject, effectiveProjectRole } from '../../core/access';
 import { assertCanAssignAgents } from './profiles';
 import { recordRunEvent, listRunEvents, runTokenName } from './run-events';
+import { isUlid } from './pasted-secrets';
 import type { RuntimeUsage } from './runtime';
 import type { RunSubject } from './run-backend';
 
@@ -161,6 +162,8 @@ export interface QueueSubjectRunInput {
  * task's run (its outbox events, the task's activity) applies.
  */
 export async function queueSubjectRun(input: QueueSubjectRunInput): Promise<string | null> {
+  // The id names the run's directories on the worker (workspace.subjectDir).
+  if (!isUlid(input.subjectId)) throw err.validation(`Not a ${input.subject} id`, { subjectId: input.subjectId });
   const { db } = getDb();
   const [profile] = await db.select().from(agentProfiles).where(eq(agentProfiles.userId, input.agentUserId));
   if (!profile) return null;

@@ -36,8 +36,8 @@ const claimInput = z.object({
   // What the worker can run. A worker from before ORD-45 sends nothing and runs tasks only.
   subjects: z.array(z.enum(['task', 'conversation', 'automation'])).max(3).default(['task']),
 });
-/** Seconds; capped below the proxies' and the worker's own request timeouts. */
-const claimWait = z.coerce.number().int().min(0).max(30);
+/** Seconds; held below the proxies' and the worker's own request timeouts – a longer ask waits the cap. */
+const claimWait = z.coerce.number().int().min(0).transform((s) => Math.min(s, service.MAX_CLAIM_WAIT_SECONDS));
 const startInput = z.object({
   branch: z.string().nullable(), reused: z.boolean(), repoFullName: z.string().nullable(), pullRequestTemplate: z.string().nullable(),
 });

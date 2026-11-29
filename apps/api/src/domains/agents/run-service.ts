@@ -359,6 +359,10 @@ export async function start(runId: string, input: StartInput): Promise<RunStart 
   if (started.run.subject !== 'task') {
     // The prompt was written when the run was queued (the person's message,
     // the automation's instruction); there is no task brief to build.
+    // TODO(U5): build `promptIfSessionLost` from the conversation's stored
+    // messages. The harness home holding the session is local to one worker;
+    // a turn another worker picks up (or one after a rebuilt volume) starts a
+    // fresh session, and with this prompt alone it loses the conversation.
     registerRunSecrets(runId, [...(secretsPending.get(runId) ?? []), started.token]);
     secretsPending.delete(runId);
     return { token: started.token, prompt: started.run.prompt, promptIfSessionLost: started.run.prompt, systemAppend: '', blockIds: [] };

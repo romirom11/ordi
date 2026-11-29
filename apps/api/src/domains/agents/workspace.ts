@@ -26,7 +26,7 @@ import { env } from '../../env';
 import { logger } from '../../lib/logger';
 import { githubApiBase } from '../../lib/github-api';
 import { openBitbucketPullRequest } from '../integrations/bitbucket';
-import { redactPastedSecrets, PASTED_SECRET_MARKER } from './pasted-secrets';
+import { isUlid, redactPastedSecrets, PASTED_SECRET_MARKER } from './pasted-secrets';
 
 const execFileAsync = promisify(execFile);
 
@@ -139,8 +139,13 @@ export interface RunSubjectRef { kind: RunSubjectKind; id: string }
 
 const SUBJECT_ROOTS: Record<RunSubjectKind, string> = { task: 'tasks', conversation: 'conversations', automation: 'automations' };
 
-/** The directory of one subject: its checkout or scratch directory and its harness home. */
+/**
+ * The directory of one subject: its checkout or scratch directory and its
+ * harness home. A conversation's or an automation's id is checked to be a
+ * ULID, so an id like `../tasks/x` can never name a path outside its root.
+ */
 export function subjectDir(subject: RunSubjectRef): string {
+  if (subject.kind !== 'task' && !isUlid(subject.id)) throw new Error(`Not a ${subject.kind} id: ${JSON.stringify(subject.id.slice(0, 40))}`);
   return join(env.agentWorkDir, SUBJECT_ROOTS[subject.kind], subject.id);
 }
 

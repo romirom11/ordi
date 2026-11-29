@@ -13,8 +13,8 @@ import { ulid } from 'ulid';
 import { resetDb, seedRolesAndUsers, app } from './helpers';
 import { setupWorkspace, createAgent, addProjectMember, addCredential, drainOutbox, eventsForRun, type Workspace } from './agents-helpers';
 import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
-import { pruneTaskDirs, setGitRunner, scratchDir, subjectDir, subjectHarnessDir, taskDir, type GitRunner } from '../domains/agents/workspace';
-import { executeRun, inFlightRunIds } from '../workers/agent-runs';
+import { cleanupWorkspace, pruneTaskDirs, setGitRunner, scratchDir, subjectDir, subjectHarnessDir, taskDir, type GitRunner } from '../domains/agents/workspace';
+import { executeRun, inFlightRunIds, setWorkspaceCleanup } from '../workers/agent-runs';
 import { claim as serviceClaim, localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { createHttpRunBackend } from '../domains/agents/run-backend-http';
 import { SUPPORTED_RUN_SUBJECTS, type ClaimedRun, type RunBackend } from '../domains/agents/run-backend';
@@ -77,7 +77,7 @@ beforeAll(async () => {
   setGitRunner(recordingGit);
 });
 
-afterEach(() => { restoreAdapter?.(); restoreAdapter = null; gitCalls.length = 0; vi.restoreAllMocks(); });
+afterEach(() => { restoreAdapter?.(); restoreAdapter = null; gitCalls.length = 0; vi.restoreAllMocks(); setWorkspaceCleanup(null); setGitRunner(recordingGit); });
 
 afterAll(async () => { await rm(workDir, { recursive: true, force: true }); });
 
@@ -194,6 +194,18 @@ describe('runs that belong to a conversation', () => {
   });
 });
 
+describe('subject ids', () => {
+  it('a conversation or automation id that is not a ULID names no directory and queues no run', async () => {
+    for (const id of ['../tasks/x', 'a/b', '', '01JABC']) {
+      await expect(queueSubjectRun({ subject: 'conversation', subjectId: id, agentUserId: agentId, prompt: 'Hi', trigger: 'message', requestedBy: null }))
+        .rejects.toMatchObject({ code: 'validation_error' });
+      expect(() => subjectDir({ kind: 'automation', id })).toThrow(/Not a automation id/);
+    }
+    const id = ulid();
+    expect(subjectDir({ kind: 'conversation', id })).toBe(join(workDir, 'conversations', id));
+  });
+});
+
 describe('automations', () => {
   it('hold one active run each', async () => {
     await clearQueue();
@@ -220,6 +232,43 @@ describe('the worker', () => {
     await expect(executeRun(backend, broken)).resolves.toBeUndefined();
     expect(failed).toEqual([{ runId: 'broken-run', error: expect.stringMatching(/names no conversation/) }]);
     expect(inFlightRunIds()).not.toContain('broken-run');
+  });
+
+  it('a run queued while the previous run cleans up the checkout waits for the cleanup before it prepares', async () => {
+    await clearQueue();
+    const { db } = getDb();
+    const { encrypt } = await import('../lib/crypto');
+    // A project of its own with a repository, so preparing the next run clones into the checkout.
+    const other = await setupWorkspace(ws.users, 'CLN');
+    await addProjectMember(ws.users, other.projectId, agentId);
+    await db.insert(schema.gitConnections).values({ id: '01JCONNCLEANUP000000000000', provider: 'github', credentials: encrypt(JSON.stringify({ token: 'ghp_cleanup_token_secret' })), webhookSecret: 'w', status: 'connected' });
+    await db.insert(schema.gitRepositories).values({ id: '01JREPOCLEANUP000000000000', connectionId: '01JCONNCLEANUP000000000000', externalId: '2', fullName: 'acme/cleanup', defaultBranch: 'main' });
+    await db.insert(schema.projectRepositories).values({ projectId: other.projectId, repositoryId: '01JREPOCLEANUP000000000000' });
+
+    const order: string[] = [];
+    setGitRunner(async (args) => {
+      if (args[0] === 'clone') order.push('clone');
+      return { stdout: '', stderr: '' };
+    });
+    restoreAdapter = setRuntimeAdapter(adapter(async () => answered('cleanup-session', 'Done.')));
+    let next: Promise<void> | null = null;
+    setWorkspaceCleanup(async (taskId, opts) => {
+      if (next) return cleanupWorkspace(taskId, opts);
+      order.push('cleanup started');
+      // The next run on the task is queued and claimed while this one is still cleaning up.
+      const queued = await queueRun({ agentUserId: agentId, taskId: other.taskId, projectId: other.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
+      const [claimed] = await claimRuns('cleanup-worker', 1, SUPPORTED_RUN_SUBJECTS);
+      expect(claimed?.id).toBe(queued);
+      next = executeRun(localRunBackend, toClaimedRun(claimed!));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await cleanupWorkspace(taskId, opts);
+      order.push('cleanup done');
+    });
+
+    const first = await queueRun({ agentUserId: agentId, taskId: other.taskId, projectId: other.projectId, trigger: 'manual', requestedBy: ws.users.owner!.userId });
+    await runToEnd(first!);
+    await next;
+    expect(order).toEqual(['clone', 'cleanup started', 'cleanup done', 'clone']);
   });
 
   it('prunes old conversation and automation directories with the task ones', async () => {
@@ -252,6 +301,18 @@ describe('claiming', () => {
     // This worker build names them all.
     const claimed = await httpBackend().claim('new-worker', 5, { subjects: SUPPORTED_RUN_SUBJECTS });
     expect(claimed.map((r) => r.id)).toEqual([turn]);
+  });
+
+  it('a longer wait than the cap is held to it, not refused', async () => {
+    await clearQueue();
+    const turn = await queueTurn();
+    env.agentWorkerSecret = 'test-worker-secret';
+    const res = await app.request('http://ordi.internal:3000/api/v1/agent-worker/claim?wait=999', {
+      method: 'POST', headers: { authorization: 'Bearer test-worker-secret', 'content-type': 'application/json' },
+      body: JSON.stringify({ workerId: 'eager-worker', limit: 1, subjects: SUPPORTED_RUN_SUBJECTS }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { data: { id: string }[] }).data.map((r) => r.id)).toEqual([turn]);
   });
 
   it('a claim whose worker hung up while it claimed puts the runs back', async () => {
