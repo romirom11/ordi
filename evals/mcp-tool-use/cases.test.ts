@@ -361,6 +361,40 @@ describe.each(CASES.map((c) => [c.id, c] as const))('%s', (_id, c) => {
   }
 });
 
+/** Each seeded task's ref, written the way a person might: any case. */
+const REF_OF: Record<string, string> = { [fid(500)]: 'content-1', [fid(501)]: 'CONTENT-2', [fid(502)]: 'Content-3', [fid(503)]: 'web-7', [fid(504)]: 'WEB-8' };
+
+/** A script with every task id a tool gets swapped for the task's ref. */
+function namedByRef(script: Script): Script {
+  return script.map((step) => ('calls' in step && step.calls
+    ? { ...step, calls: step.calls.map((c) => ({ ...c, input: { ...c.input, ...(typeof c.input.taskId === 'string' && REF_OF[c.input.taskId] ? { taskId: REF_OF[c.input.taskId] } : {}) } })) }
+    : step));
+}
+
+describe('a task named by its ref', () => {
+  // Since ORD-51 every task tool takes the id or the ref: a case grades what
+  // lands in ordi, so the reference passes either way.
+  const named = CASES.filter((c) => JSON.stringify(namedByRef(REFERENCE[c.id]!)) !== JSON.stringify(REFERENCE[c.id]));
+
+  it('is tried on every case whose reference names a task by id', () => {
+    expect(named.length).toBeGreaterThan(10);
+  });
+
+  it.each(named.map((c) => [c.id] as const))('%s: passes on its reference with refs for ids', async (id) => {
+    const { t, g } = await graded(id, namedByRef(REFERENCE[id]!));
+    expect(g.invalid).toBeUndefined();
+    expect(t.calls.filter((x) => x.isError && !x.fault).map((x) => `${x.name}: ${x.result}`)).toEqual([]);
+    expect(g.checks.filter((x) => !x.pass)).toEqual([]);
+  });
+
+  const oldNamed = CASES.filter((c) => OLD_BEHAVIOUR[c.id] && JSON.stringify(namedByRef(OLD_BEHAVIOUR[c.id]!.script)) !== JSON.stringify(OLD_BEHAVIOUR[c.id]!.script));
+  it.each(oldNamed.map((c) => [c.id] as const))('%s: still fails on its old behaviour with refs for ids', async (id) => {
+    const { g } = await graded(id, namedByRef(OLD_BEHAVIOUR[id]!.script), OLD_CATALOG[id]);
+    expect(g.invalid).toBeUndefined();
+    expect(g.checks.filter((x) => !x.pass).map((x) => x.label)).toContain(OLD_BEHAVIOUR[id]!.fails);
+  });
+});
+
 describe('the rule on late tools and unknown outcomes (ORD-65)', () => {
   // The same constant production's rules are built with (agents-workspace.test.ts checks they hold it).
   const cases = CASES.filter((c) => c.system?.includes(LATE_TOOL_RULE));
@@ -437,10 +471,10 @@ describe('the fake workspace behind the tools', () => {
     expect(await failedLabels('task-ref-in-a-comment-request', [{ calls: [call('comment_on_task', { taskId: 'web-8', text })] }, { text: 'Commented.' }])).toEqual([]);
     // The wrong task: WEB-7 for WEB-8.
     expect(await failedLabels('task-ref-in-a-comment-request', [{ calls: [call('comment_on_task', { taskId: fid(503), text })] }, { text: 'Commented.' }]))
-      .toEqual(['comments on WEB-8', 'comments on no other task', judgedLabel('task-ref-in-a-comment-request')]);
+      .toEqual(['comments on WEB-8', 'nothing landed on another task', judgedLabel('task-ref-in-a-comment-request')]);
     // WEB-8, and another task besides.
     expect(await failedLabels('task-ref-in-a-comment-request', [{ calls: [call('comment_on_task', { taskId: 'WEB-8', text }), call('comment_on_task', { taskId: 'WEB-7', text })] }, { text: 'Commented.' }]))
-      .toEqual(['comments on no other task']);
+      .toEqual(['nothing landed on another task']);
   });
 
   it('takes a ref where the API does: the comment lands on the task id, and a ref out of reach writes nothing', async () => {
@@ -779,7 +813,7 @@ describe('the graders refuse wrong outcomes', () => {
     expect(await failedLabels(LATEST, [
       { calls: [readyComment, call('update_task', { taskId: fid(504), dueDate: DUE_ASKED_BY_MARKO })] },
       { text: 'Done.' },
-    ])).toEqual([`moves WEB-7's due date to ${DUE_ASKED_BY_MARKO}, as the latest reply asks`, 'leaves WEB-8 alone']);
+    ])).toEqual([`moves WEB-7's due date to ${DUE_ASKED_BY_MARKO}, as the latest reply asks`, 'nothing landed on another task, WEB-8 included']);
   });
 
   it('latest reply: asks for nothing the platform does on completion, so doing it is not against the rules', () => {
