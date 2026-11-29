@@ -336,6 +336,22 @@ describe('pasted secrets: leaks closed', () => {
   }
 });
 
+describe('pasted secrets: a password policy is not a password (ORD-74)', () => {
+  for (const text of [
+    'Password policy: 12-character minimum',
+    'password: 8-64 characters',
+    'Password length: 12 chars max',
+    'password: 16 characters long',
+  ]) {
+    it(`keeps "${text}"`, () => expect(redactPastedSecrets(text)).toBe(text));
+  }
+
+  it('still removes a number that is the password, and a value that only starts with digits', () => {
+    expect(redactPastedSecrets('password: 482913')).toBe(`password: ${M}`);
+    expect(redactPastedSecrets('password: 12-Fake-Pass')).toBe(`password: ${M}`);
+  });
+});
+
 describe('pasted secrets: small false positives', () => {
   const kept = [
     'password: ORD-57',

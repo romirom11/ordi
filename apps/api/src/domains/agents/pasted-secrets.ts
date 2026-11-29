@@ -365,7 +365,18 @@ function isOrdinaryValue(v: Omit<Value, 'nextLine'>, assignment: boolean): boole
   if (isTaskRef(value) || isVersion(value)) return true;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return true; // a url: where the secret is, not the secret (url passwords have their own rule)
   if (v.quoted) return false;
+  if (isLengthRule(value, v.after)) return true;
   return isPascalCaseName(value) || isTypeExpression(v.line) || looksLikeCode(value, v.after);
+}
+
+/**
+ * A length or a range, as a password policy states it: "12-character
+ * minimum", "8-64 characters", "12 chars max". A count with no unit after it
+ * ("password: 123456") stays a value.
+ */
+function isLengthRule(value: string, after: string): boolean {
+  const m = /^\d{1,3}(?:[-–]\d{1,3})?(?:-?(characters?|chars?))?$/i.exec(value);
+  return !!m && (!!m[1] || /^[\s-]*(?:characters?|chars?|minimum|maximum|min|max|long)\b/i.test(after));
 }
 
 function acceptLabelled(g: Record<string, string | undefined>, v: Value, member: boolean): boolean {
