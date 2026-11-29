@@ -105,21 +105,33 @@ describe('claude adapter', () => {
     };
 
     const mcpOnly: { options?: Options; prompt?: string } = {};
-    const inp = input({ builtInTools: false });
-    await createClaudeCodeAdapter(scripted([resultOk()], mcpOnly)).run(inp);
+    // The run log fails on every write: the refusal holds regardless.
+    const inp = input({ builtInTools: false, structuredReport: false, onEvent: () => { throw new Error('log down'); } });
+    const outcome = await createClaudeCodeAdapter(scripted([resultOk({ result: 'Logged 2h on SUB-1.' })], mcpOnly)).run(inp);
     expect(mcpOnly.options!.tools).toEqual([]);
+    // No settings file applies: its command hooks or allow rules stay out.
+    expect(mcpOnly.options!.settingSources).toEqual([]);
+    // No structured task report: the run ends with free text.
+    expect(mcpOnly.options!.outputFormat).toBeUndefined();
+    expect(outcome).toMatchObject({ status: 'succeeded', report: null, message: 'Logged 2h on SUB-1.' });
     const hooks = mcpOnly.options!.hooks!.PreToolUse!;
     for (const tool of ['Bash', 'Agent', 'Task', 'WebFetch', 'Read', 'Monitor', 'Workflow', 'CronCreate', 'SomeToolOfALaterRelease']) {
       expect(await callHook(hooks, tool)).toBe('deny');
     }
     expect(await callHook(hooks, 'mcp__ordi__get_task')).toBe('none');
     expect(await callHook(hooks, 'StructuredOutput')).toBe('none');
-    // The refused call is still in the run log.
-    expect(inp.events.some((e) => e.type === 'tool_use' && e.name === 'Bash')).toBe(true);
+    // Logged when the log works.
+    const logged = input({ builtInTools: false });
+    const withLog: { options?: Options; prompt?: string } = {};
+    await createClaudeCodeAdapter(scripted([resultOk()], withLog)).run(logged);
+    expect(await callHook(withLog.options!.hooks!.PreToolUse!, 'Bash')).toBe('deny');
+    expect(logged.events.some((e) => e.type === 'tool_use' && e.name === 'Bash')).toBe(true);
 
     const task: { options?: Options; prompt?: string } = {};
     await createClaudeCodeAdapter(scripted([resultOk()], task)).run(input());
     expect('tools' in task.options!).toBe(false);
+    expect(task.options!.settingSources).toEqual(['project']);
+    expect(task.options!.outputFormat).toMatchObject({ type: 'json_schema' });
     expect(await callHook(task.options!.hooks!.PreToolUse!, 'Bash')).toBe('none');
   });
 

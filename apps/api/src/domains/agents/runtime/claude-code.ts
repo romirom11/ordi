@@ -234,6 +234,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       const startedAt = Date.now();
       const controller = abortFrom(input.signal);
       const procs = claudeProcessGroups(controller.signal, input.cwd);
+      const mcpOnly = input.builtInTools === false;
 
       const options: Options = {
         env,
@@ -244,28 +245,38 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         strictMcpConfig: true,
         // 'project' loads the repository's CLAUDE.md and .claude/settings.json
         // (its conventions and checks); the worker's own user/local settings
-        // stay out, and strictMcpConfig keeps .mcp.json out.
-        settingSources: ['project'],
+        // stay out, and strictMcpConfig keeps .mcp.json out. An MCP-only run
+        // loads none: no settings file's command hooks or allow rules apply to it.
+        settingSources: mcpOnly ? [] : ['project'],
         permissionMode: 'dontAsk',
         allowedTools: input.allowedTools,
         disallowedTools: input.disallowedTools,
         // An empty list takes the built-in tools out of the model's context altogether.
-        ...(input.builtInTools === false ? { tools: [] } : {}),
+        ...(mcpOnly ? { tools: [] } : {}),
         maxTurns: input.maxTurns,
         maxBudgetUsd: input.maxBudgetUsd ?? undefined,
         resume: input.resume ?? undefined,
-        outputFormat: { type: 'json_schema', schema: AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> },
+        // The structured report is a task run's (summary, verification, risks
+        // for the comment and the pull request). Without it the run ends with
+        // free text; the assistant (U5) and automations (U6) define theirs.
+        ...(input.structuredReport === false ? {} : { outputFormat: { type: 'json_schema' as const, schema: AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> } }),
         abortController: controller,
         spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
         hooks: {
           PreToolUse: [{
             hooks: [async (hookInput) => {
               if (hookInput.hook_event_name !== 'PreToolUse') return { continue: true };
-              await input.onEvent({ type: 'tool_use', toolUseId: hookInput.tool_use_id, name: hookInput.tool_name, input: hookInput.tool_input });
               // An MCP-only run refuses every other tool by its name's shape,
               // whatever the harness calls its tools this release: `tools: []`
-              // and the deny list name them, this does not need to.
-              if (input.builtInTools === false && !mcpOnlyMayCall(hookInput.tool_name)) {
+              // and the deny list name them, this does not need to. Decided
+              // before the log line, which may fail without changing it.
+              const deny = mcpOnly && !mcpOnlyMayCall(hookInput.tool_name);
+              try {
+                await input.onEvent({ type: 'tool_use', toolUseId: hookInput.tool_use_id, name: hookInput.tool_name, input: hookInput.tool_input });
+              } catch (e) {
+                logger.warn({ err: e, tool: hookInput.tool_name }, 'tool_use event not recorded');
+              }
+              if (deny) {
                 return {
                   continue: true,
                   hookSpecificOutput: {

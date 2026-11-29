@@ -59,6 +59,11 @@ export interface RuntimeRunInput {
    * 2026-11-28-001, R13). Absent means the harness's usual set.
    */
   builtInTools?: boolean;
+  /**
+   * False: the run ends with free text instead of the structured task
+   * report. Absent means the report (task runs).
+   */
+  structuredReport?: boolean;
   signal: AbortSignal;
   onEvent: (event: RuntimeEvent) => void | Promise<void>;
 }
