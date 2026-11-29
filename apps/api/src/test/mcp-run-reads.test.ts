@@ -1,0 +1,199 @@
+/**
+ * ORD-74: an agent run reads a task, its comments, search results and KB
+ * pages through the ordi tools with pasted secrets taken out, as its brief
+ * already has them (ORD-57). A person, through the same tools, reads the
+ * real text. A run that writes the mark back is refused, so the stored
+ * secret survives.
+ *
+ * Driven like mcp-content-loop.test.ts: the real tool catalog over an
+ * in-memory MCP transport, the HTTP hop replaced by the test app, each
+ * client authenticated by its own bearer token.
+ */
+import { describe, it, expect, beforeAll } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { buildServer } from '@ordi/mcp/server';
+import { OrdiClient, OrdiApiError } from '@ordi/mcp/client';
+import { getDb, schema, eq } from '@ordi/db';
+import { docToText } from '@ordi/shared';
+import { ulid } from 'ulid';
+import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
+import { generateToken, sha256 } from '../lib/crypto';
+import { loadRolePermissions } from '../core/rbac';
+import { PASTED_SECRET_MARKER as MARK } from '../domains/agents/pasted-secrets';
+
+// Fake values with a real key's shape, put together at runtime so secret
+// scanners do not take the source for a leak.
+const KEY = ['sk-ant-', 'api03-FAKEFAKEFAKEFAKE0000000000000000-FAKE'].join('');
+const PASSWORD = ['Fake', '-Pass-', '7781xq'].join('');
+
+let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
+let run: Client;
+let person: Client;
+let taskRef = '';
+let taskId = '';
+let pageId = '';
+
+/** An OrdiClient that speaks to the test app with a bearer token. */
+function clientFor(token: string): OrdiClient {
+  const client = new OrdiClient({ baseUrl: 'http://test', token });
+  const call = async (method: string, path: string, body?: unknown): Promise<any> => {
+    const res = await app.request(`/api/v1${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!res.ok) {
+      const error = data?.error ?? {};
+      throw new OrdiApiError(res.status, error.code ?? 'http_error', error.message ?? `HTTP ${res.status}`, error.details);
+    }
+    return data;
+  };
+  client.get = (path) => call('GET', path);
+  client.post = (path, body) => call('POST', path, body);
+  client.patch = (path, body) => call('PATCH', path, body);
+  return client;
+}
+
+async function connect(token: string): Promise<Client> {
+  const server = buildServer(clientFor(token));
+  const client = new Client({ name: 'test-agent', version: '0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  return client;
+}
+
+/** A token of the owner's, minted the way startRun and the settings page mint theirs. */
+async function tokenFor(purpose: 'run' | 'personal'): Promise<string> {
+  const raw = `ordi_${generateToken(24)}`;
+  const { db } = getDb();
+  const [owner] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, users.owner!.userId));
+  const scopes = [...(await loadRolePermissions(owner!.roleId))];
+  await db.insert(schema.apiTokens).values({
+    id: ulid(), userId: users.owner!.userId, name: `${purpose} token`, hash: sha256(raw), prefix: raw.slice(0, 12),
+    scopes, readOnly: false, purpose, confirmPolicy: 'none',
+  });
+  return raw;
+}
+
+const out = (res: any) => {
+  expect(res.isError, res.content?.[0]?.text).toBeFalsy();
+  return JSON.parse(res.content[0].text);
+};
+const failure = (res: any) => {
+  expect(res.isError).toBe(true);
+  return res.content[0].text as string;
+};
+
+/** The task's whole thread through get_task and its older pages, oldest first. */
+async function allComments(mcp: Client): Promise<string[]> {
+  let page = out(await mcp.callTool({ name: 'get_task', arguments: { taskId: taskRef } }));
+  const texts: string[] = page.comments.map((c: any) => c.text);
+  while (page.olderCommentsCursor) {
+    page = out(await mcp.callTool({ name: 'get_task', arguments: { taskId: taskRef, commentsCursor: page.olderCommentsCursor } }));
+    texts.unshift(...page.comments.map((c: any) => c.text));
+  }
+  return texts;
+}
+
+beforeAll(async () => {
+  await resetDb();
+  users = await seedRolesAndUsers();
+  const owner = reqAs(users.owner!.cookie);
+  const type = await json(owner.post('/project-types', { name: 'Delivery', revenueSource: 'none' }));
+  const project = await json(owner.post('/projects', { name: 'Client site', key: 'SITE', projectTypeId: type.id }));
+  // The value set apart in a code mark, as the editor does when it is pasted between backticks.
+  const task = await json(owner.post('/tasks', {
+    projectId: project.id,
+    title: `Import the leads with ${KEY}`,
+    description: { type: 'doc', content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Staging login is admin, password: ' }, { type: 'text', text: PASSWORD, marks: [{ type: 'code' }] }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'Then import the leads.' }] },
+    ] },
+  }));
+  taskId = task.id;
+  taskRef = task.ref ?? task.id;
+  await owner.post(`/tasks/${taskId}/comments`, { body: { type: 'doc', content: [
+    { type: 'paragraph', content: [{ type: 'text', text: `Here is the key: ${KEY} – use it for the import.` }] },
+  ] } });
+  // A full page of replies after it, so the key is read from get_task's older page.
+  for (let i = 0; i < 20; i++) {
+    await owner.post(`/tasks/${taskId}/comments`, { body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Reply ${i}` }] }] } });
+  }
+  const space = await json(owner.post('/spaces', { name: 'Handbook', visibility: 'workspace' }));
+  pageId = (await json(owner.post('/pages', {
+    spaceId: space.id, title: 'Staging access',
+    body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `export ANTHROPIC_API_KEY="${KEY}"` }] }] },
+  }))).id;
+
+  run = await connect(await tokenFor('run'));
+  person = await connect(await tokenFor('personal'));
+});
+
+describe('an agent run reads', () => {
+  it('a comment with a pasted key, the key taken out', async () => {
+    const comments = await allComments(run);
+    expect(JSON.stringify(comments)).not.toContain(KEY);
+    expect(comments[0]).toBe(`Here is the key: ${MARK} – use it for the import.`);
+    expect(comments).toHaveLength(21);
+  });
+
+  it('the title and the description, a value in a code mark included', async () => {
+    const task = out(await run.callTool({ name: 'get_task', arguments: { taskId: taskRef } }));
+    expect(task.title).toBe(`Import the leads with ${MARK}`);
+    expect(task.text).not.toContain(PASSWORD);
+    expect(task.text).toContain(`password: ${MARK}`);
+    expect(task.text).toContain('Then import the leads.');
+  });
+
+  it('search results and KB pages the same way', async () => {
+    const hits = out(await run.callTool({ name: 'search', arguments: { query: 'Import the leads' } }));
+    const hit = hits.data.find((h: any) => h.kind === 'task');
+    expect(hit.title).toContain(MARK);
+    expect(JSON.stringify(hits)).not.toContain(KEY);
+
+    const kb = out(await run.callTool({ name: 'get_kb_page', arguments: { pageId } }));
+    expect(kb.text).toBe(`export ANTHROPIC_API_KEY="${MARK}"`);
+  });
+});
+
+describe('a person reads', () => {
+  it('the same comment, task and page with the real text', async () => {
+    expect((await allComments(person))[0]).toBe(`Here is the key: ${KEY} – use it for the import.`);
+    const task = out(await person.callTool({ name: 'get_task', arguments: { taskId: taskRef } }));
+    expect(task.title).toContain(KEY);
+    expect(task.text).toContain(PASSWORD);
+    const kb = out(await person.callTool({ name: 'get_kb_page', arguments: { pageId } }));
+    expect(kb.text).toContain(KEY);
+  });
+});
+
+describe('a run writing back what it read', () => {
+  it('is refused, and the stored secret stays', async () => {
+    const task = out(await run.callTool({ name: 'get_task', arguments: { taskId: taskRef } }));
+    const refusedTask = failure(await run.callTool({ name: 'update_task', arguments: {
+      taskId: taskRef, text: `${task.text}\n\nDone: imported.`, expectedVersion: task.version,
+    } }));
+    expect(refusedTask).toContain('nothing was saved');
+
+    const kb = out(await run.callTool({ name: 'get_kb_page', arguments: { pageId } }));
+    expect(failure(await run.callTool({ name: 'update_kb_page', arguments: { pageId, text: `${kb.text}\nRotated monthly.` } })))
+      .toContain('nothing was saved');
+
+    const owner = reqAs(users.owner!.cookie);
+    const stored = await json(owner.get(`/tasks/${taskId}`));
+    expect(docToText(stored.description)).toContain(PASSWORD);
+    expect(docToText((await json(owner.get(`/pages/${pageId}`))).body)).toContain(KEY);
+  });
+
+  it('still saves a change that leaves the marked text out', async () => {
+    const task = out(await run.callTool({ name: 'get_task', arguments: { taskId: taskRef } }));
+    out(await run.callTool({ name: 'update_task', arguments: { taskId: taskRef, priority: 'high', expectedVersion: task.version } }));
+    const stored = await json(reqAs(users.owner!.cookie).get(`/tasks/${taskId}`));
+    expect(stored.priority).toBe('high');
+    expect(stored.title).toContain(KEY);
+  });
+});

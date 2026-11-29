@@ -7,6 +7,7 @@ import { handleError } from './lib/errors';
 import { authMiddleware } from './core/auth';
 import { fileLinks } from './core/file-links';
 import { scrubAgentWrites } from './core/agent-write-scrub';
+import { agentRunReads } from './core/agent-run-reads';
 import { moduleGate } from './core/modules';
 import { SERVER_VERSION } from './version';
 import { oauthRoutes } from './domains/core/oauth.routes';
@@ -137,6 +138,9 @@ export function createApp() {
   api.use('*', authMiddleware);
   // An agent run's writes are cleaned of its secrets before any route reads them.
   api.use('*', scrubAgentWrites);
+  // What an agent run reads has its pasted secrets removed, and the mark that
+  // takes their place is never written back over them (ORD-74).
+  api.use('*', agentRunReads);
   // File paths: vetted on the way in, signed afresh for the reader on the way out.
   api.use('*', fileLinks);
   api.use('*', moduleGate); // a module switched off answers 404, not just hidden nav
