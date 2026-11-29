@@ -436,3 +436,152 @@ The asker, the owner of the asking agent, the project's lead or a project
 admin may withdraw it; those and the addressee may mark it answered without a
 comment. A task that moves to another project takes its questions along; an
 open one whose addressee cannot open the target project is withdrawn.
+
+## 14. The assistant and approval of irreversible actions
+
+Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
+(KD1-KD5, U3-U5).
+
+- **The assistant is an agent run, not a second AI stack (KD1).** Calling a
+  model API from the API process would have meant a second credential path,
+  a second tool loop and a second event log. A run already has all of them:
+  the runtime adapters, the workspace credential (subscriptions included),
+  the worker, `agent_run_events` and the live view. So `agent_runs` gained a
+  `subject` (`task`, `conversation`, `automation`) with a nullable `task_id`
+  and a check that exactly one subject id is set (ORD-45), and a turn is a
+  `conversation` run. Such a run gets no repository and no built-in file,
+  shell or web tools: its working directory is a scratch directory, and its
+  only tools are the ordi MCP server. A person is waiting on a turn, so the
+  claim query orders conversation turns first, the standalone worker
+  long-polls `/claim?wait=N`, and the in-process worker is woken directly.
+- **The assistant runs as the person (KD3).** Since the personal agent, a
+  connected client works either *as you* or *as your agent* (§12). The
+  assistant uses *as you* and adds no third mode. The point is to take
+  routine work off people across CRM, finance and time, and the personal
+  agent cannot reach finance, people, settings or secrets. A turn mints the
+  person's own `api_tokens` row (purpose `assistant`, policy `irreversible`,
+  15 minutes, revoked at turn end), so access is evaluated per request as for
+  any token and the assistant never reaches more than the person does at that
+  moment. `agent_runs.agent_user_id` is the person; there is no hidden agent
+  user. The token names its client, so `activity_log.via` and `comments.via`
+  record "ordi assistant", and the person is not notified about their own
+  changes, as with the personal agent's routine work. Rejected: *as your
+  agent*, which keeps "an agent writes under its own name" at the cost of
+  everything outside tasks and the knowledge base. The cost of *as you* is a
+  token with a person's full rights in the worker, which is why a turn has no
+  shell (above) and every irreversible call waits for them (below).
+- **Confirmation lives in the MCP endpoint, not in the harness (KD4).**
+  Claude Code's `canUseTool` callback would have worked for one runtime, kept
+  a process open while a person decides, and left the decision to code the
+  model's own process runs. Instead the token carries `confirm_policy`, and
+  `annotateTools` in `packages/mcp`, which already wraps every registration
+  with its `MCP_TOOLS` entry, swaps the handler for "store a proposal" when
+  the policy applies. That is one place for every tool and every runtime,
+  Codex included. Which calls wait is data in `packages/shared/src/mcp-tools.ts`:
+  the `destructive` kind, except `update_task` and `upsert_task`, which wait
+  only when they overwrite what people wrote (`MCP_SOMETIMES_APPROVAL_TOOLS`).
+  Waiting on every `update_task` would have turned the assistant's bulk
+  "move these to the next cycle" into a stack of cards (ORD-47).
+- **Approval is the tool path, run as the approver.** Approving runs the
+  stored call through an in-memory MCP client on `buildServer` with a
+  short-lived token of the approver, so there is no second implementation of
+  any tool and the approver's own rights apply: approval never grants more
+  than the approver has. The proposal row is locked while it runs, so two
+  approvers produce one execution.
+- **Approval is a guardrail, not a sandbox.** It catches an agent's mistakes
+  made through ordi's tools. A token under the policy works only through
+  ordi's MCP endpoint (a per-process marker header), so an agent that reads
+  its token from the command line cannot call REST around it. It does not
+  contain an agent that sets out to get around it: a task agent has a shell,
+  and concurrent runs in one `agent-worker` container share an OS user, so a
+  run can read a sibling run's token (separate users per run are ORD-72).
+  Connector tools are not covered. This is stated in `docs/deployment.md`
+  §3b rather than implied by the word "approval".
+- **Confirmation applies to task agents too (KD5).** "Ask before
+  irreversible actions" is on by default for every agent ordi runs, so a
+  coding agent cannot send an invoice or delete a status without someone
+  saying yes. External and personal agents keep the policy `none`: offering
+  it to connected clients is a later change.
+
+## 15. Agent automations
+
+Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
+(KD6, KD7, U6, U7).
+
+- **An automation runs as an identity that already exists (KD6).** Either
+  its owner, through the assistant (§14), or a team agent with its own role
+  and project memberships. A new "automation" principal was rejected: it
+  would need its own permissions, its own place in the audit trail and its
+  own answer to "who approves", all of which the two existing identities
+  already have. So a personal automation's run is an assistant turn that
+  counts toward the owner's monthly limit and whose proposals wait on the
+  owner alone, and a team automation follows its agent's "Ask before
+  irreversible actions". Who it runs as is fixed once saved; a new owner or
+  agent is a new automation.
+- **The schedule ticker claims and advances in one transaction (KTD5).** A
+  one-minute pg-boss job claims due rows `FOR UPDATE SKIP LOCKED`, queues the
+  run (or records a skip, or stops the automation) and sets `next_run_at` to
+  the first slot after now. Two tickers never start one slot twice, and
+  however many slots were missed while ordi was down, one run catches up.
+  Local times are stored with the zone they are read in, so a later change of
+  the workspace's zone does not move existing schedules. The ticker's checks
+  for each row (the owner's role, their assistant limits) read on its own
+  transaction, so a batch holds one connection.
+- **A personal automation stays its owner's in the audit trail.** The
+  activity log is read workspace-wide with `audit.read`, so a personal
+  automation's entries keep only that it is personal, its kind of schedule
+  and whether it is on; its name and instruction stay out. A team
+  automation's entries keep everything, because it belongs to every
+  `agents.manage` holder. For the same reason its reports reach the Inbox
+  only in a signed-in session, as with assistant conversations (§14).
+- **Skips are counted, not silent.** `agent_automation_skips` keeps a count
+  per automation, hour and reason. A noisy or blocked trigger shows on its
+  card instead of costing money or failing unseen.
+- **Runs started by an automation or the assistant never trigger an
+  automation (KD7).** Rejected: loop detection by counting depth, which lets
+  a loop run several rounds before it stops and needs a limit nobody can
+  pick well. Instead every event records its origin: every token ordi mints
+  for a run carries `api_tokens.run_id`, the auth middleware puts it into an
+  `AsyncLocalStorage`, and `publishEvent` writes it to
+  `events.origin_run_id`, so no call site changes. The `agent_automations`
+  outbox consumer skips every event with an origin. The worker's own writes
+  for a run – its end, its comment, its status move, made through the services
+  rather than with the token – carry the run too (`withRunOrigin`). Migration
+  `0062` backfills `api_tokens.run_id` for the tokens of runs still going at
+  upgrade, so their requests are covered from the first minute. That covers task agents'
+  runs as well as assistant and automation runs: a simpler rule, and a task
+  agent that files tasks cannot set off a chain either. A person's edit
+  triggers; the same edit made by a run does not. An approved proposal runs
+  with the approver's token, which names no run, so it counts as the
+  approver's own action.
+- **An event reaches an automation by the live stream's audience (KTD6).**
+  `core/event-audience.ts` computes the scope an event's SSE broadcast uses
+  (project, permission, involved users), and the consumer asks whether the
+  run-as identity would hear it there. There is one visibility rule for both
+  paths, so a private project stays private to automations without a second
+  set of checks to keep in step.
+- **Fields are declared, not discovered (KTD7).** `EVENT_TRIGGERS` in
+  `packages/shared/src/events.ts` declares the 17 event types that can start
+  an automation, the payload fields each one offers and which of them can be
+  filtered on. The form, the validator and the dispatcher read the same
+  table. Only ids, refs and numbers are declared, so no text a member wrote
+  is pasted into a run's instruction, and placeholders are checked when the
+  automation is saved rather than when it fires.
+- **One run per event, deduplicated in the run's transaction.** The consumer
+  inherits the outbox's retries. It records (automation, event) in
+  `processed_events` in the same transaction as the run or the skip, so a
+  redelivered event starts nothing twice. Event runs are left out of the
+  index that allows one active run per automation, because two events are
+  two jobs, and each event run gets its own directory
+  (`automations/<runId>/`). The hourly cap bounds a burst instead, and Run
+  now does not apply to an event automation.
+- **`invoice.overdue` is a state change, published once.** It used to be
+  published with each overdue reminder, so it depended on the reminder rules
+  and repeated with every step. An automation on it would have run once per
+  reminder, and not at all with reminders paused. A daily sweep now publishes
+  it once per overdue spell, marked by `invoices.overdue_announced_at` in the
+  same transaction as the event, and clears the mark when the invoice stops
+  being overdue, its due date changes or a payment is recorded. The
+  migration marks invoices already overdue, because their spell began
+  before the sweep existed and announcing them all at upgrade would start a
+  burst of runs and webhooks.

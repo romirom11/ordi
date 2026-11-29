@@ -150,6 +150,8 @@ An event is published in the same transaction as the data change (the `events` t
 
 Key events: `deal.stage_changed`, `deal.won`, `project.completed`, `task.created`, `task.status_changed`, `task.assigned`, `comment.mentioned`, `cycle.completed`, `page.published`, `time.entry_created`, `quote.accepted`, `invoice.sent`, `invoice.viewed`, `invoice.overdue`, `payment.recorded`, `git.pr_opened`, `git.pr_merged`, `employee.onboarded`, `employee.exited`, `leave.requested`, `leave.decided`, `applicant.hired`.
 
+`invoice.overdue` comes from its own daily sweep: once per overdue spell of an open invoice (sent, viewed or partially paid, past its due date), whatever the reminder rules and even with reminders paused. A spell ends when the invoice is paid or canceled, its due date moves ahead or a payment is recorded; the next one is announced again. Invoices already overdue when this sweep arrived (migration `0062`) are marked as announced, so an upgrade sends no burst of events. A bulk task edit publishes `task.updated` for each task it changed and for none already as asked; a bulk edit that names nothing to change is refused with 400.
+
 Consumers: notifications, activity log, automations (section 13.3), external webhooks (the same retry/DLQ mechanics), SSE.
 
 ### 3.4. Realtime
@@ -189,6 +191,7 @@ Format `domain.action`. The full catalogue (versioned in shared; the role editor
 | finance | `finance.read`, `finance.write` (creating/editing documents), `finance.send`, `finance.payments` (recording payments), `finance.delete`, `finance.settings` (tax rates, numbering, reminders), `finance.export`, `finance.read_costs` (cost, profitability, payroll costs) |
 | people | `people.read`, `people.read_sensitive`, `people.read_compensation`, `people.write`, `people.manage_leave`, `people.approve_leave`, `people.recruit` |
 | integrations | `integrations.manage` |
+| agents | `agents.manage` (Claude and Codex access, agents, their connectors and limits, the assistant's settings), `assistant.use` (the ordi assistant, §16.3) |
 | settings | `settings.manage` (business details, templates, custom fields, types), `users.manage`, `roles.manage`, `audit.read` |
 
 Security rule: an unknown permission = denied. Read is not implied by write: the sets are explicit.
@@ -207,6 +210,8 @@ Preconfigured editable roles (seeded; an admin can change them or create their o
 - **Finance**: crm.read, finance.* in full (including read_costs), projects.read, time.read_all (for time billing and cost), people.read_compensation granted selectively.
 - **HR**: people.* in full, except read_compensation (granted separately and selectively); projects.read for onboarding tasks.
 - **Guest** (external: a contractor or a client): no global permissions apart from implicit ones; sees only the projects and KB spaces they have been added to as a member, and within them: tasks read/write (configured on the membership), comments, their own time entries. CRM, deals, finance, people and settings are entirely unavailable.
+
+`assistant.use` is in every preset human role except Guest; removing it from a role switches the assistant off for that role.
 
 ### 4.4. Resource access
 
@@ -648,7 +653,7 @@ Every access to compensation and read_sensitive is additionally written to the a
 
 ### 13.2. Outgoing webhooks
 
-webhook_subscriptions (settings): URL + secret + a list of events from the catalogue in 3.3. Delivery by a worker: HMAC-SHA256 signature, retry with backoff (5 attempts), a delivery log with the response. This is the path for external systems (a Telegram bot, n8n) without polling.
+webhook_subscriptions (settings): URL + secret + a list of events from the catalogue in 3.3. Delivery by a worker: HMAC-SHA256 signature, retry with backoff (5 attempts), a delivery log with the response. This is the path for external systems (a Telegram bot, n8n) without polling. Subscribers get the events as 3.3 describes them: `invoice.overdue` once per overdue spell, not with every reminder.
 
 ### 13.3. Internal automations (built-in rules)
 
@@ -657,7 +662,7 @@ Not an automation builder (trade-off, 22), but a fixed set of configurable rules
 - project.completed → invoice suggestion when there is unbilled time.
 - quote.accepted → conversion suggestion.
 - git rules (13.1).
-- invoice.overdue → reminder (11.6).
+- an invoice past its due date → reminder (11.6), on the reminder rules' own schedule; `invoice.overdue` is published separately (3.3).
 - cycle end date reached → suggestion to complete the cycle.
 - applicant.hired → create an employee + start the onboarding checklist (12.3).
 - leave_request submitted → notification to the manager; decision → to the employee (12.2).
@@ -751,6 +756,7 @@ CSV import: companies, contacts, tasks (column mapping, dry run with an error re
 | People (HR) | Departments, positions, absence types and quotas, holiday calendars, recruitment stages, onboarding templates | people.manage_leave / people.recruit |
 | Compensation and overhead | Overhead base, working hours/week, rates | finance.settings + people.read_compensation |
 | Integrations | Git connections, outgoing webhooks | integrations.manage |
+| Agents | Claude and Codex access, agents and their profiles, connectors per agent, the Assistant card (on or off, monthly limits per person, this month's usage) | agents.manage |
 | API tokens | Your own tokens | anyone (their own) |
 | Audit | Global feed | audit.read |
 | Trash | Soft-deleted items, restore/hard delete | settings.manage |
@@ -798,7 +804,7 @@ Tools (wrappers around 1-2 calls with concise descriptions and Zod schemas from 
 - Tools on demand: a connection opened with `?tools=on-demand` on the MCP URL (`ORDI_MCP_TOOLS=on-demand` for the stdio server) lists only the core tools – `core: true` in `MCP_TOOLS` (packages/shared/src/mcp-tools.ts) – plus `tool_search(query)` and `tool_call(name, arguments)`. `tool_search` scores tool names, titles and descriptions and returns up to 10 tools with their input schemas within about 12 KB; `tool_call` validates the arguments with the tool's own schema and runs the same registered handler, so permissions, scrubbing and error text are those of a direct call. The full list is about 87 KB (~22K tokens) for ~95 tools; on demand it is about 14 KB (~3.5K tokens). It is for clients that put every listed schema into the model's context (Codex, Cursor); Claude Code and claude.ai already defer tools and keep per-tool hints only with the full list, so they connect without it. The option lives in the URL, which the OAuth flow leaves as it is; the protected-resource metadata repeats it in `resource`. Profile → Connections → Connect a client offers it as "Load tools on demand". The core set is provisional until the eval compares both modes.
 - Agent runs load a core of ordi tools up front (ORD-65): a run connects with `?preload=run`, and that connection lists the run's core tools – the `core` set plus the `runCore` tools the agent brief names (`list_users`, `list_project_secrets`), `mcpRunCoreTools()` – with `_meta["anthropic/alwaysLoad"]: true`. Claude Code puts those 13 schemas in the prompt from the first turn and finds every other tool with its own tool search; the run no longer loads the ordi server in full. Any other connection lists no such hint, so a person's Claude Code or claude.ai keeps every ordi tool deferred until it is needed; the on-demand list marks the tools it lists (the core set, `tool_search`, `tool_call`). Measured against Claude Code 2.1.332, a run's first request carries 11,622 bytes of ordi tool definitions plus 2,282 bytes of deferred tool names, where it carried 69,199 bytes before: bytes of JSON, not tokens, and with prompt caching the money saved is smaller than the share of bytes. A tool loaded late needs no rule: the evals had every model find it with Claude Code's tool search. The agent's rules carry one line for what late loading and lost answers do risk (`UNKNOWN_OUTCOME_RULE`): a write whose outcome is unknown (a timeout, a dropped connection) may have gone through, so the agent never repeats it blind – it checks first (get_task) and writes again only if it did not happen.
 
-Generic delete and irreversible administrative operations are not exposed via MCP. `cancel_sales_activity` is an explicit, audited lifecycle command for a planned activity, not a generic delete. All actions are written to activity with actor_type=agent (the Agent service user): the UI always shows what the agent did, with a diff.
+Generic delete and irreversible administrative operations are not exposed via MCP. `cancel_sales_activity` is an explicit, audited lifecycle command for a planned activity, not a generic delete. All actions are written to activity with actor_type=agent (the Agent service user): the UI always shows what the agent did, with a diff. The assistant is the exception: it acts as the person, and its changes read "<person> via ordi assistant" (§16.3).
 
 ### 16.1. Agent employees
 
@@ -812,6 +818,49 @@ The MCP server gives an agent access; §16.1 gives it a workplace. An agent is a
 - **Permissions.** A new `agents.manage` permission (Claude access, agents, limits, agent connectors, cancelling runs), a preset `Agent` role (projects.read, projects.write, kb.read), project membership as the resource boundary, and an assignment policy per agent (`project_members` / `project_admins` / `agents_managers`), so that assigning work to an agent is a deliberate permission rather than a side effect of a dropdown.
 - **Task loop.** The agent reports through comments, attaches the PR via `add_task_link` and moves the task to the `in_review` category – it never moves it to `done`. The task is closed by the existing `pr_merged` automation after a person has merged the PR. A person's comment on the task continues the same Claude session in the next run.
 - **Security.** The child process gets a rebuilt environment (PATH, HOME, one credential, MCP timeouts) – without `DATABASE_URL`, `ENCRYPTION_KEY`, `AUTH_SECRET`, S3 and SMTP; the run token is minted at start and revoked at finish, with scope = the agent role's permissions; allowlists and denylists of tools; stored log events are scrubbed for known secrets. The blast radius is named plainly: the container, the agent's role in ordi, and write access to the repository via the installation token.
+
+### 16.2. Approval of irreversible actions
+
+Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md` (U4).
+
+Some MCP calls cannot be taken back: an email to a client, a deleted status, a page or task text replaced. When an agent ordi runs makes one, the call waits for a person to approve it.
+
+- **Which runs.** Every agent profile has "Ask before irreversible actions" (`confirm_irreversible`), on by default; an `agents.manage` holder turns it off per agent. The run token carries the policy (`confirm_policy = 'irreversible'`). The assistant's tokens always carry it. External and personal agents connected over OAuth keep the policy `none` and behave as before.
+- **Which calls.** The tools whose `MCP_TOOLS` kind is `destructive`: `update_project`, `delete_workflow_status`, `remove_project_resource`, `update_note`, `update_kb_page`, `send_invoice`. Two tools wait only for some calls: `update_task` when it rewrites the task's title or text (moving a task to another status, cycle, milestone, dates, labels or assignees runs at once), and `upsert_task` when it would update an existing task other than by re-running the agent's own untouched content (a person changed it since, `force`, or fields outside the agent's fingerprint). Writes such as `record_payment` or `create_invoice_from_time` run at once.
+- **What the agent gets.** The endpoint stores a proposal (`agent_proposals`) and answers `{ proposed: true, proposalId, waitingOn, message }`: nothing ran, do not retry, tell the person what waits. It waits on the first active person who can open the project among those who started the run, reported or created the task, and created the agent, and otherwise on an `agents.manage` holder; an assistant's proposal waits on its owner alone. Besides that person, an `agents.manage` holder who can open the task may decide. When nobody can approve, the agent is told so and nothing is stored.
+- **Where people decide.** In the Inbox ("waiting for your approval", with a count), in the task's run block and in the assistant's conversation. The card names the tool and the records in words ("Send invoice INV-0042 to Acme"), resolved for the reader: a private project, an invoice's client or a hidden record never shows to someone who cannot open it. Decline takes an optional reason.
+- **Approval runs as the approver.** The stored call goes through the same MCP tools with a short-lived token of the approver, so their own permissions and project access apply. An approver without the right gets `forbidden` and the proposal is `failed`; an agent's token never approves. A second, racing approval gets a conflict; a call that times out is "outcome unknown" until its late answer arrives. Proposals expire after 7 days. Every proposal and decision is in the activity log.
+- **What it is not.** A guardrail against an agent's mistakes, not a sandbox. It covers ordi's own tools, and a run token under the policy is refused on the REST API outside the MCP server, but a task agent has a shell, and concurrent runs in one worker container share an OS user (separate users per run are ORD-72). Connector tools are not covered. `docs/deployment.md` §3b says what this means for an install.
+
+### 16.3. The ordi assistant
+
+Plan: the same, U5.
+
+A chat panel in which a person asks ordi to do the work: "move the overdue tasks in CONTENT to the next cycle", "log 2 hours here for yesterday". It acts through the ordi MCP tools with that person's access and shows what it read and changed.
+
+- **Opening it.** ⌘J, the command palette ("Ask the assistant"), or a button on record pages. It knows the page it was opened from; a task named in the message wins over the page. Answers stream, render as Markdown with links to records, and never as model-written HTML. Conversations are listed, titled by the cheapest model after the first exchange, and can be renamed and archived.
+- **As you, no more.** A turn is an agent run that belongs to the person, with no agent user behind it. Its token is theirs: purpose `assistant`, the confirm policy `irreversible`, 15 minutes, revoked when the turn ends. It reaches what the person reaches at that moment, and a refusal reaches the model as `forbidden`. Activity and comments read "<person> via ordi assistant", and the person is not notified about their own assistant's changes.
+- **Irreversible actions** become approval cards in the conversation (§16.2). The decision is posted back as the next turn, so the assistant carries on from it.
+- **No shell.** An assistant turn gets no file, shell or web tools: only the ordi MCP server. It runs on Claude Code with the workspace's Anthropic credential (subscription or API key); a Codex credential is not used for it.
+- **Turns.** A message sent while a turn runs is queued as the next one; Stop cancels a turn. A turn resumes the conversation's session, and a lost session is rebuilt from the stored messages. Conversation turns are claimed before task and automation runs.
+- **Private.** A conversation, its live stream, its history and its proposals are readable only by their owner, and only from a signed-in session: an admin gets 404, the owner's own API or OAuth token gets 403. The desktop app signs in with a session and works.
+- **Turning it on and spend.** It is off until an `agents.manage` holder turns it on in Settings → Agents → Assistant. The card sets optional monthly limits per person – turns, cost or both – and shows this month's usage by person, because the plan being spent is someone's. Each person runs at most 2 turns at a time. A turn over a limit, without a credential or without `assistant.use` is refused with the reason named, including a turn that would start by itself after a decision.
+- Everything is in English and Ukrainian.
+
+### 16.4. Agent automations
+
+Plan: the same, U6 (scheduled, ORD-48) and U7 (workspace events, ORD-49).
+
+An automation is a saved instruction and a trigger. When it fires, an agent run starts with the instruction and reports to its owner's Inbox. It is not the built-in rules of §13.3 and not a scenario builder: each run is one agent doing one job in words.
+
+- **Who it runs as.** A personal automation ("run as me", needs `assistant.use`) is an assistant turn without a conversation: the owner's token, access, monthly assistant limit, and their approval for anything irreversible; only its owner sees and manages it. A team automation (needs `agents.manage`) runs as a chosen agent on Claude Code, with that agent's role, project memberships and "Ask before irreversible actions"; every `agents.manage` holder manages it. Who it runs as is fixed once it is saved.
+- **Schedules.** A trigger is a schedule or a workspace event (below). Once (a local date and time), every N minutes (at least 15), or on days of the week at a local time (daily is every day). Local times are read in the schedule's time zone: the workspace's (`workspace_settings.timezone`, Europe/Kyiv unless set) when the schedule is first saved, kept on later edits, and shown in the form. So 09:00 stays 09:00 across a daylight-saving change, and a later change of the workspace's zone does not move it. An edit that leaves the schedule as it was, such as a rename, does not move the next run. A one-minute ticker beside the scheduled jobs claims due automations (`FOR UPDATE SKIP LOCKED`, safe on several replicas), queues the run and moves `next_run_at` past now in one transaction: a slot missed while ordi was down runs once on catch-up.
+- **The run.** Like an assistant turn it has no repository and only the ordi MCP server; nobody is there while it runs, so it does the job without asking and ends with a structured report (`status`, `summary`, `question`). A run works from the instruction as it was when the run was queued; an edit since is the next run's. Limits per automation: turns, minutes per run and runs per hour, by default 30, 10 and 10.
+- **Reports.** Each run leaves an item in the owner's Inbox, linking to the run's log, however old: every run under the notify policy `always`, under `needs_attention` only a run that failed, needs input or proposed something. Reports show only in a signed-in session, never to the owner's API or OAuth tokens, and a team automation's only while its owner still holds `agents.manage`.
+- **Skips and stops.** A run is skipped and counted, by reason, when a scheduled automation's previous run is still going, the hourly cap is reached, or the owner's assistant cannot take the turn (switched off, no credential, the month's limit, `assistant.use` removed); the card shows the skips of the last 24 hours. A personal automation stops when its owner is deactivated, a team one when its agent is disabled, and the card says why.
+- **The page.** Automations in the navigation (with `assistant.use` or `agents.manage`): the trigger in words ("Every Monday at 09:00, Kyiv time"), the last run, recent runs with status, duration and cost, their logs, Run now (for a schedule) and Stop. Creating, editing, switching on and off and deleting write the activity log. That log is read workspace-wide (`audit.read`), so for a personal automation it records only that it is personal, its kind of schedule and whether it is on, never its name or instruction; a team automation's entries carry all of it.
+- **Workspace events.** Instead of a schedule, an automation can start when one of 17 events happens: a task is created, edited, changes status or is assigned; someone comments on a task; a project, a lead or an invoice is created; a deal moves to another stage, is won or lost; a client accepts or declines a quote; an invoice is sent, becomes overdue or is paid; a payment is recorded (`lead.created` is new). Each event type declares its fields in one table (`EVENT_TRIGGERS` in `packages/shared/src/events.ts`), which the form, the validator and the dispatcher all read. Some fields can be filtered on, each by one value: the project, the company or the deal stage. Fields can also be filled into the instruction as `{{event.<field>}}`, beside `{{event.type}}` and `{{event.aggregateId}}`. Only ids, refs and numbers are fields, never free text a member wrote, and an unknown placeholder is refused when the automation is saved or edited.
+- **Which events start a run.** An event starts an automation only when the identity it runs as would see the event on the live stream, by the same scoping SSE uses, so a private project's events never reach an agent outside it. An event written by an agent run ordi runs – an assistant turn, an automation's or a task agent's – starts no automation, so no automation starts itself or another one; an action a person approves runs with their token and counts as theirs. Each event gets its own run, even while an earlier one is still going, under the hourly cap, and a redelivered event starts nothing twice. Run now is refused for an event automation.
 
 ---
 
@@ -941,7 +990,7 @@ No MVP: everything goes into 1.0. Ordered by dependencies; each stage is a worki
 | No accounting and no legal e-invoicing | Compliance lives in external tools | A deliberate boundary; integration via events/webhooks if needed |
 | Finance without per-record ACLs | Access to a single client's finances cannot be granted | Finance role or nothing; per-client financial access sharply complicates the model for the sake of a rare case |
 | Lightweight token-based portal, no client logins | The client has no authenticated personal account | The portal token covers 90% of the value; a full client login = a separate large module |
-| Built-in rules instead of an automation builder | Arbitrary scenarios cannot be drawn in the UI | A builder = the most expensive feature in its class; arbitrary scenarios are built externally via webhooks + API (n8n/agent) |
+| Built-in rules instead of an automation builder | Arbitrary scenarios cannot be drawn in the UI | A builder = the most expensive feature in its class; arbitrary scenarios are built externally via webhooks + API (n8n/agent), or described in words as an agent automation (16.4) |
 | Contact N–1 company | A person at two clients = two records | A rare case; many-to-many everywhere is more expensive |
 | Optimistic locking (version) + soft-lock instead of CRDT | No simultaneous co-editing of the same text | Team ≤ 50; a version conflict (409) + soft-lock on KB/descriptions cover the real risk of lost work |
 | One PDF template | No template builder | A brand template is enough; Invoice Ninja's builder = the least valuable feature here |
