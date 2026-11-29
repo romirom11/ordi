@@ -150,6 +150,8 @@ An event is published in the same transaction as the data change (the `events` t
 
 Key events: `deal.stage_changed`, `deal.won`, `project.completed`, `task.created`, `task.status_changed`, `task.assigned`, `comment.mentioned`, `cycle.completed`, `page.published`, `time.entry_created`, `quote.accepted`, `invoice.sent`, `invoice.viewed`, `invoice.overdue`, `payment.recorded`, `git.pr_opened`, `git.pr_merged`, `employee.onboarded`, `employee.exited`, `leave.requested`, `leave.decided`, `applicant.hired`.
 
+`invoice.overdue` comes from its own daily sweep: once per overdue spell of an open invoice (sent, viewed or partially paid, past its due date), whatever the reminder rules and even with reminders paused. A spell ends when the invoice is paid or canceled, its due date moves ahead or a payment is recorded; the next one is announced again. Invoices already overdue when this sweep arrived (migration `0062`) are marked as announced, so an upgrade sends no burst of events. A bulk task edit publishes `task.updated` for each task it changed and for none already as asked; a bulk edit that names nothing to change is refused with 400.
+
 Consumers: notifications, activity log, automations (section 13.3), external webhooks (the same retry/DLQ mechanics), SSE.
 
 ### 3.4. Realtime
@@ -651,7 +653,7 @@ Every access to compensation and read_sensitive is additionally written to the a
 
 ### 13.2. Outgoing webhooks
 
-webhook_subscriptions (settings): URL + secret + a list of events from the catalogue in 3.3. Delivery by a worker: HMAC-SHA256 signature, retry with backoff (5 attempts), a delivery log with the response. This is the path for external systems (a Telegram bot, n8n) without polling.
+webhook_subscriptions (settings): URL + secret + a list of events from the catalogue in 3.3. Delivery by a worker: HMAC-SHA256 signature, retry with backoff (5 attempts), a delivery log with the response. This is the path for external systems (a Telegram bot, n8n) without polling. Subscribers get the events as 3.3 describes them: `invoice.overdue` once per overdue spell, not with every reminder.
 
 ### 13.3. Internal automations (built-in rules)
 
@@ -660,7 +662,7 @@ Not an automation builder (trade-off, 22), but a fixed set of configurable rules
 - project.completed → invoice suggestion when there is unbilled time.
 - quote.accepted → conversion suggestion.
 - git rules (13.1).
-- invoice.overdue → reminder (11.6).
+- an invoice past its due date → reminder (11.6), on the reminder rules' own schedule; `invoice.overdue` is published separately (3.3).
 - cycle end date reached → suggestion to complete the cycle.
 - applicant.hired → create an employee + start the onboarding checklist (12.3).
 - leave_request submitted → notification to the manager; decision → to the employee (12.2).
@@ -845,6 +847,21 @@ A chat panel in which a person asks ordi to do the work: "move the overdue tasks
 - **Turning it on and spend.** It is off until an `agents.manage` holder turns it on in Settings → Agents → Assistant. The card sets optional monthly limits per person – turns, cost or both – and shows this month's usage by person, because the plan being spent is someone's. Each person runs at most 2 turns at a time. A turn over a limit, without a credential or without `assistant.use` is refused with the reason named, including a turn that would start by itself after a decision.
 - Everything is in English and Ukrainian.
 
+### 16.4. Agent automations
+
+Plan: the same, U6 (scheduled, ORD-48) and U7 (workspace events, ORD-49).
+
+An automation is a saved instruction and a trigger. When it fires, an agent run starts with the instruction and reports to its owner's Inbox. It is not the built-in rules of §13.3 and not a scenario builder: each run is one agent doing one job in words.
+
+- **Who it runs as.** A personal automation ("run as me", needs `assistant.use`) is an assistant turn without a conversation: the owner's token, access, monthly assistant limit, and their approval for anything irreversible; only its owner sees and manages it. A team automation (needs `agents.manage`) runs as a chosen agent on Claude Code, with that agent's role, project memberships and "Ask before irreversible actions"; every `agents.manage` holder manages it. Who it runs as is fixed once it is saved.
+- **Schedules.** A trigger is a schedule or a workspace event (below). Once (a local date and time), every N minutes (at least 15), or on days of the week at a local time (daily is every day). Local times are read in the schedule's time zone: the workspace's (`workspace_settings.timezone`, Europe/Kyiv unless set) when the schedule is first saved, kept on later edits, and shown in the form. So 09:00 stays 09:00 across a daylight-saving change, and a later change of the workspace's zone does not move it. An edit that leaves the schedule as it was, such as a rename, does not move the next run. A one-minute ticker beside the scheduled jobs claims due automations (`FOR UPDATE SKIP LOCKED`, safe on several replicas), queues the run and moves `next_run_at` past now in one transaction: a slot missed while ordi was down runs once on catch-up.
+- **The run.** Like an assistant turn it has no repository and only the ordi MCP server; nobody is there while it runs, so it does the job without asking and ends with a structured report (`status`, `summary`, `question`). A run works from the instruction as it was when the run was queued; an edit since is the next run's. Limits per automation: turns, minutes per run and runs per hour, by default 30, 10 and 10.
+- **Reports.** Each run leaves an item in the owner's Inbox, linking to the run's log, however old: every run under the notify policy `always`, under `needs_attention` only a run that failed, needs input or proposed something. Reports show only in a signed-in session, never to the owner's API or OAuth tokens, and a team automation's only while its owner still holds `agents.manage`.
+- **Skips and stops.** A run is skipped and counted, by reason, when a scheduled automation's previous run is still going, the hourly cap is reached, or the owner's assistant cannot take the turn (switched off, no credential, the month's limit, `assistant.use` removed); the card shows the skips of the last 24 hours. A personal automation stops when its owner is deactivated, a team one when its agent is disabled, and the card says why.
+- **The page.** Automations in the navigation (with `assistant.use` or `agents.manage`): the trigger in words ("Every Monday at 09:00, Kyiv time"), the last run, recent runs with status, duration and cost, their logs, Run now (for a schedule) and Stop. Creating, editing, switching on and off and deleting write the activity log. That log is read workspace-wide (`audit.read`), so for a personal automation it records only that it is personal, its kind of schedule and whether it is on, never its name or instruction; a team automation's entries carry all of it.
+- **Workspace events.** Instead of a schedule, an automation can start when one of 17 events happens: a task is created, edited, changes status or is assigned; someone comments on a task; a project, a lead or an invoice is created; a deal moves to another stage, is won or lost; a client accepts or declines a quote; an invoice is sent, becomes overdue or is paid; a payment is recorded (`lead.created` is new). Each event type declares its fields in one table (`EVENT_TRIGGERS` in `packages/shared/src/events.ts`), which the form, the validator and the dispatcher all read. Some fields can be filtered on, each by one value: the project, the company or the deal stage. Fields can also be filled into the instruction as `{{event.<field>}}`, beside `{{event.type}}` and `{{event.aggregateId}}`. Only ids, refs and numbers are fields, never free text a member wrote, and an unknown placeholder is refused when the automation is saved or edited.
+- **Which events start a run.** An event starts an automation only when the identity it runs as would see the event on the live stream, by the same scoping SSE uses, so a private project's events never reach an agent outside it. An event written by an agent run ordi runs – an assistant turn, an automation's or a task agent's – starts no automation, so no automation starts itself or another one; an action a person approves runs with their token and counts as theirs. Each event gets its own run, even while an earlier one is still going, under the hourly cap, and a redelivered event starts nothing twice. Run now is refused for an event automation.
+
 ---
 
 ## 17. UX specification
@@ -973,7 +990,7 @@ No MVP: everything goes into 1.0. Ordered by dependencies; each stage is a worki
 | No accounting and no legal e-invoicing | Compliance lives in external tools | A deliberate boundary; integration via events/webhooks if needed |
 | Finance without per-record ACLs | Access to a single client's finances cannot be granted | Finance role or nothing; per-client financial access sharply complicates the model for the sake of a rare case |
 | Lightweight token-based portal, no client logins | The client has no authenticated personal account | The portal token covers 90% of the value; a full client login = a separate large module |
-| Built-in rules instead of an automation builder | Arbitrary scenarios cannot be drawn in the UI | A builder = the most expensive feature in its class; arbitrary scenarios are built externally via webhooks + API (n8n/agent) |
+| Built-in rules instead of an automation builder | Arbitrary scenarios cannot be drawn in the UI | A builder = the most expensive feature in its class; arbitrary scenarios are built externally via webhooks + API (n8n/agent), or described in words as an agent automation (16.4) |
 | Contact N–1 company | A person at two clients = two records | A rare case; many-to-many everywhere is more expensive |
 | Optimistic locking (version) + soft-lock instead of CRDT | No simultaneous co-editing of the same text | Team ≤ 50; a version conflict (409) + soft-lock on KB/descriptions cover the real risk of lost work |
 | One PDF template | No template builder | A brand template is enough; Invoice Ninja's builder = the least valuable feature here |

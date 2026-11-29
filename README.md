@@ -169,6 +169,10 @@ and expense posts balanced entries, so the books actually balance.
   every change is recorded as yours "via ordi assistant", and anything
   irreversible waits for your approval. An admin turns it on and sets monthly
   limits per person.
+- **Automations** – save an instruction and a schedule ("every Monday at 09:00:
+  summarise my open deals and what is due this week") or an event ("when an
+  invoice becomes overdue, draft a reminder"), and an agent runs it, as you or
+  as a team agent, and leaves its report in your Inbox.
 - **Desktop app** – macOS, Windows and Linux, with native notifications, a global
   quick-add shortcut, signed auto-updates, two-finger swipe back and forward, and
   sign-in through your browser instead of retyping credentials – connecting GitHub,

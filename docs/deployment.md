@@ -303,11 +303,32 @@ worker's slots (`AGENT_WORKER_CONCURRENCY`). A queued turn is claimed before
 queued task runs, and the standalone worker long-polls the API, so with a
 free slot a turn starts within about a second. With every slot busy, a
 person's message waits until a run ends: with the default of 2 and two long
-task runs, that can be many minutes. If people use the assistant while
+task runs, that can be many minutes. Automation runs take the same slots,
+after assistant turns. If people use the assistant while
 agents work tasks, raise `AGENT_WORKER_CONCURRENCY` or add a second
 `agent-worker` replica on the same `agent_work` volume. A turn holds no
 checkout and lasts seconds to minutes, so it costs little memory beside a
 task run; each person runs at most 2 turns at a time.
+
+**Automations.** Scheduled automations need nothing to configure: the
+`api` container checks every minute for due ones, alongside its other
+scheduled jobs, and is safe to run on several replicas. Event automations
+start from the outbox, like the other event consumers, so a backed-up event
+queue delays them (Settings → Event queue).
+
+**`invoice.overdue` after upgrading to automations.** The event is now
+published by a daily sweep, once per overdue spell of an invoice, whatever
+its reminder rules and even with reminders paused. It used to go out with
+every overdue reminder. Webhook subscribers to it get one delivery per spell
+from then on. Invoices already overdue at the upgrade are marked as
+announced by migration `0062`, so they send nothing: no burst of events,
+runs or webhooks. A payment or a new due date ends the spell, and an
+invoice that falls overdue again is announced again. A bulk task edit now
+sends `task.updated` for each task it changed, not for tasks already as
+asked, and a bulk edit that names nothing to change gets a 400. Their runs execute in
+`agent-worker` like assistant turns. Local times are read in the workspace's
+time zone, Europe/Kyiv unless it is changed (`PATCH /api/v1/settings/workspace`,
+`timezone`).
 
 **GitHub App: new permissions.** The manifest now requests `contents: write`
 and `pull_requests: write` – the agent pushes its branch and opens the PR with

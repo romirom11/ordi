@@ -502,3 +502,86 @@ Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
   coding agent cannot send an invoice or delete a status without someone
   saying yes. External and personal agents keep the policy `none`: offering
   it to connected clients is a later change.
+
+## 15. Agent automations
+
+Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
+(KD6, KD7, U6, U7).
+
+- **An automation runs as an identity that already exists (KD6).** Either
+  its owner, through the assistant (§14), or a team agent with its own role
+  and project memberships. A new "automation" principal was rejected: it
+  would need its own permissions, its own place in the audit trail and its
+  own answer to "who approves", all of which the two existing identities
+  already have. So a personal automation's run is an assistant turn that
+  counts toward the owner's monthly limit and whose proposals wait on the
+  owner alone, and a team automation follows its agent's "Ask before
+  irreversible actions". Who it runs as is fixed once saved; a new owner or
+  agent is a new automation.
+- **The schedule ticker claims and advances in one transaction (KTD5).** A
+  one-minute pg-boss job claims due rows `FOR UPDATE SKIP LOCKED`, queues the
+  run (or records a skip, or stops the automation) and sets `next_run_at` to
+  the first slot after now. Two tickers never start one slot twice, and
+  however many slots were missed while ordi was down, one run catches up.
+  Local times are stored with the zone they are read in, so a later change of
+  the workspace's zone does not move existing schedules. The ticker's checks
+  for each row (the owner's role, their assistant limits) read on its own
+  transaction, so a batch holds one connection.
+- **A personal automation stays its owner's in the audit trail.** The
+  activity log is read workspace-wide with `audit.read`, so a personal
+  automation's entries keep only that it is personal, its kind of schedule
+  and whether it is on; its name and instruction stay out. A team
+  automation's entries keep everything, because it belongs to every
+  `agents.manage` holder. For the same reason its reports reach the Inbox
+  only in a signed-in session, as with assistant conversations (§14).
+- **Skips are counted, not silent.** `agent_automation_skips` keeps a count
+  per automation, hour and reason. A noisy or blocked trigger shows on its
+  card instead of costing money or failing unseen.
+- **Runs started by an automation or the assistant never trigger an
+  automation (KD7).** Rejected: loop detection by counting depth, which lets
+  a loop run several rounds before it stops and needs a limit nobody can
+  pick well. Instead every event records its origin: every token ordi mints
+  for a run carries `api_tokens.run_id`, the auth middleware puts it into an
+  `AsyncLocalStorage`, and `publishEvent` writes it to
+  `events.origin_run_id`, so no call site changes. The `agent_automations`
+  outbox consumer skips every event with an origin. The worker's own writes
+  for a run – its end, its comment, its status move, made through the services
+  rather than with the token – carry the run too (`withRunOrigin`). Migration
+  `0062` backfills `api_tokens.run_id` for the tokens of runs still going at
+  upgrade, so their requests are covered from the first minute. That covers task agents'
+  runs as well as assistant and automation runs: a simpler rule, and a task
+  agent that files tasks cannot set off a chain either. A person's edit
+  triggers; the same edit made by a run does not. An approved proposal runs
+  with the approver's token, which names no run, so it counts as the
+  approver's own action.
+- **An event reaches an automation by the live stream's audience (KTD6).**
+  `core/event-audience.ts` computes the scope an event's SSE broadcast uses
+  (project, permission, involved users), and the consumer asks whether the
+  run-as identity would hear it there. There is one visibility rule for both
+  paths, so a private project stays private to automations without a second
+  set of checks to keep in step.
+- **Fields are declared, not discovered (KTD7).** `EVENT_TRIGGERS` in
+  `packages/shared/src/events.ts` declares the 17 event types that can start
+  an automation, the payload fields each one offers and which of them can be
+  filtered on. The form, the validator and the dispatcher read the same
+  table. Only ids, refs and numbers are declared, so no text a member wrote
+  is pasted into a run's instruction, and placeholders are checked when the
+  automation is saved rather than when it fires.
+- **One run per event, deduplicated in the run's transaction.** The consumer
+  inherits the outbox's retries. It records (automation, event) in
+  `processed_events` in the same transaction as the run or the skip, so a
+  redelivered event starts nothing twice. Event runs are left out of the
+  index that allows one active run per automation, because two events are
+  two jobs, and each event run gets its own directory
+  (`automations/<runId>/`). The hourly cap bounds a burst instead, and Run
+  now does not apply to an event automation.
+- **`invoice.overdue` is a state change, published once.** It used to be
+  published with each overdue reminder, so it depended on the reminder rules
+  and repeated with every step. An automation on it would have run once per
+  reminder, and not at all with reminders paused. A daily sweep now publishes
+  it once per overdue spell, marked by `invoices.overdue_announced_at` in the
+  same transaction as the event, and clears the mark when the invoice stops
+  being overdue, its due date changes or a payment is recorded. The
+  migration marks invoices already overdue, because their spell began
+  before the sweep existed and announcing them all at upgrade would start a
+  burst of runs and webhooks.
