@@ -14,7 +14,7 @@ import { OrdiClient } from './client';
 import { absolutizeImageSrcs, decodeEntities, projectDescriptionText, relativizeImageSrcs, scrub, text, wrap } from './format';
 import { registerAttachmentTools } from './attachments';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
-import { annotateTools } from './annotations';
+import { annotateTools, type Preload } from './annotations';
 import { refuseUnknownArguments } from './arguments';
 import { enableToolsOnDemand, type ToolsMode } from './on-demand';
 
@@ -27,6 +27,8 @@ export { decodeEntities, scrub };
  */
 export { textToDoc, docToText };
 export { toolsMode, toolsModeOfQuery, type ToolsMode } from './on-demand';
+/** The `_meta` key a run core tool is listed with, so Claude Code loads it up front (annotations.ts). */
+export { ALWAYS_LOAD_META, preloadOfQuery, type Preload } from './annotations';
 
 export interface BuildServerOptions {
   /**
@@ -35,11 +37,17 @@ export interface BuildServerOptions {
    * (on-demand.ts). Defaults to 'all'.
    */
   tools?: ToolsMode;
+  /**
+   * 'run' lists an agent run's core tools as always loaded, so Claude Code
+   * has them from the first turn (`?preload=run`, annotations.ts). Defaults
+   * to 'none': no loading hint, every tool left to the client.
+   */
+  preload?: Preload;
 }
 
 export function buildServer(client: OrdiClient, options: BuildServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'ordi', version: '1.0.0' });
-  const registry = annotateTools(server);
+  const registry = annotateTools(server, options.preload);
   refuseUnknownArguments(server);
 
   // Every write goes through one decode pass: whatever tool the text arrives

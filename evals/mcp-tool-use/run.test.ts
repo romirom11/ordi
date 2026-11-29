@@ -326,11 +326,15 @@ describe('the report', () => {
 describe('parseOptions', () => {
   const now = new Date('2026-11-29T10:20:30.456Z');
 
-  it('defaults to the latest Opus, three samples and every case', () => {
+  it('defaults to the latest Opus, three samples and every case its tool loading measures', () => {
     const o = parseOptions([], now);
     if (o === 'help') throw new Error('help');
-    expect(o).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', judgeModel: 'claude-haiku-5-5', samples: 3, concurrency: 4, baseline: null, regrade: null });
-    expect(o.cases).toHaveLength(CASES.length);
+    expect(o).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', judgeModel: 'claude-haiku-5-5', samples: 3, concurrency: 4, baseline: null, regrade: null, withoutRules: false });
+    // Every case but the one that needs --tool-loading=core.
+    expect(o.cases.map((c) => c.id)).toEqual(CASES.filter((c) => c.id !== 'late-tool-looked-up-again').map((c) => c.id));
+    const core = parseOptions(['--tool-loading=core'], now);
+    if (core === 'help') throw new Error('help');
+    expect(core.cases).toHaveLength(CASES.length);
     expect(o.out).toMatch(/evals\/runs\/2026-11-29T10-20-30Z-claude-opus-5-5$/);
   });
 

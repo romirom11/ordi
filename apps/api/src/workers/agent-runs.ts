@@ -9,6 +9,7 @@
  */
 import { hostname } from 'node:os';
 import { mkdir } from 'node:fs/promises';
+import { MCP_PRELOAD_PARAM, MCP_PRELOAD_RUN } from '@ordi/shared';
 import { env } from '../env';
 import { logger } from '../lib/logger';
 import { SERVER_VERSION } from '../version';
@@ -39,6 +40,29 @@ const PRUNE_MS = 6 * 60 * 60_000;
 
 export const workerId = `${hostname()}:${process.pid}`;
 const inFlight = new Set<string>();
+
+/**
+ * The MCP servers a run connects to: ordi, and the connector gateway for each
+ * connector the agent may use, all with the run's token.
+ *
+ * No server is loaded in full (ORD-65). The brief has the agent call get_task
+ * first, so ordi's core tools must be in the prompt on turn 1: ordi's URL
+ * asks for `?preload=run`, and that connection lists the run's core tools
+ * (mcpRunCoreTools) with `_meta["anthropic/alwaysLoad"]` (packages/mcp
+ * annotations.ts); Claude Code finds every other tool with its tool search
+ * when the task needs it. A server-wide alwaysLoad would put all ~95 schemas
+ * into every turn instead.
+ */
+export function runMcpServers(base: string, token: string, connectors: readonly string[]): Record<string, RuntimeMcpServer> {
+  const headers = { Authorization: `Bearer ${token}` };
+  const servers: Record<string, RuntimeMcpServer> = {
+    ordi: { type: 'http', url: `${base}/mcp?${MCP_PRELOAD_PARAM}=${MCP_PRELOAD_RUN}`, headers },
+  };
+  for (const slug of connectors) {
+    servers[slug] = { type: 'http', url: `${base}/mcp-connectors/${slug}/mcp`, headers: { ...headers } };
+  }
+  return servers;
+}
 
 /** Execute one claimed run end to end. Exported for tests, which inject a runtime adapter and a git runner. */
 export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Promise<void> {
@@ -105,14 +129,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     const forbiddenValues = [...secretValues, ...blockIds.map((value) => ({ variable: 'the brief\'s block id', value }))];
     const ref = `${project.key}-${task.number}`;
     const base = backend.apiBase();
-    const mcpServers: Record<string, RuntimeMcpServer> = {
-      // alwaysLoad: the brief tells the agent to call get_task first, so the
-      // tools must be in the prompt on turn 1 rather than behind tool search.
-      ordi: { type: 'http', url: `${base}/mcp`, headers: { Authorization: `Bearer ${token}` }, alwaysLoad: true },
-    };
-    for (const slug of bundle.connectors) {
-      mcpServers[slug] = { type: 'http', url: `${base}/mcp-connectors/${slug}/mcp`, headers: { Authorization: `Bearer ${token}` } };
-    }
+    const mcpServers = runMcpServers(base, token, bundle.connectors);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('timeout')), profile.maxRunMinutes * 60_000);
     const cancelPoll = setInterval(async () => {

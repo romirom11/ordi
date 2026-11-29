@@ -19,3 +19,10 @@ export const REQUESTER_RULE = '- The person to answer is the requester the run c
 
 /** The status the task ends in is the platform's to set: not the agent's, whatever a comment asks. */
 export const COMPLETION_RULE = '- Do not move the task to a done status. The platform moves it to the status the run context names after you report done; a human reviews and merges.';
+
+/**
+ * A lost answer is no proof that a write failed (ORD-65): checked before it is
+ * repeated. A tool that is not loaded yet needs no rule: Claude Code's tool
+ * search finds it, which the evals showed on every model.
+ */
+export const UNKNOWN_OUTCOME_RULE = '- A write whose outcome you do not know (a timeout, a dropped connection) may have gone through: never repeat it blind. Check first (get_task shows the comments, links and status of a task) and write again only if it did not happen.';

@@ -6,12 +6,12 @@
 import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { MCP_TOOLS } from '@ordi/shared';
-import { buildServer } from './server';
+import { MCP_TOOLS, mcpCoreTools, mcpRunCoreTools } from '@ordi/shared';
+import { ALWAYS_LOAD_META, buildServer, preloadOfQuery, type BuildServerOptions } from './server';
 import { OrdiClient } from './client';
 
-async function listTools() {
-  const server = buildServer(new OrdiClient({ baseUrl: 'http://test', token: 't' }));
+async function listTools(options?: BuildServerOptions) {
+  const server = buildServer(new OrdiClient({ baseUrl: 'http://test', token: 't' }), options);
   const client = new Client({ name: 'test', version: '0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -48,5 +48,27 @@ describe('tool annotations', () => {
     expect(byName.get('create_task')).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     expect(byName.get('send_invoice')?.openWorldHint).toBe(true);
     expect(byName.get('list_tasks')?.openWorldHint).toBe(false);
+  });
+
+  it('lists no loading hint on a normal connection: a person\'s Claude Code defers every ordi tool (ORD-65)', async () => {
+    for (const tool of await listTools()) expect(tool._meta, tool.name).toBeUndefined();
+  });
+
+  it('lists an agent run\'s core tools as always loaded on a run connection, and leaves the rest to the client\'s tool search', async () => {
+    const tools = await listTools({ preload: 'run' });
+    const loaded = tools.filter((t) => t._meta?.[ALWAYS_LOAD_META] === true).map((t) => t.name).sort();
+    expect(loaded).toEqual([...mcpRunCoreTools()].sort());
+    // The core set, and the tools the agent brief names.
+    expect(loaded).toEqual([...mcpCoreTools(), 'list_users', 'list_project_secrets'].sort());
+    for (const name of ['get_task', 'comment_on_task', 'ask_for_input', 'add_task_link', 'update_task_status', 'check_project_secret', 'upload_attachment', 'search']) {
+      expect(loaded, name).toContain(name);
+    }
+    for (const tool of tools.filter((t) => !loaded.includes(t.name))) expect(tool._meta, tool.name).toBeUndefined();
+    expect(loaded.length).toBeLessThan(tools.length / 5);
+  });
+
+  it('reads the run option only from exactly preload=run', () => {
+    expect(preloadOfQuery('run')).toBe('run');
+    for (const v of [undefined, null, '', 'Run', ' run', 'all']) expect(preloadOfQuery(v), String(v)).toBe('none');
   });
 });

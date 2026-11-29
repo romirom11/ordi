@@ -802,7 +802,9 @@ describe('a worker process without the database', () => {
     expect(run!.status).toBe('succeeded');
     expect(run!.workerId).toBe('http-worker');
     // The runtime was pointed at the API the worker was given, not at localhost.
-    expect(seen!.mcpServers.ordi!.url).toBe('http://ordi.internal:3000/api/v1/mcp');
+    // With the option that lists the run's core tools as always loaded (ORD-65).
+    expect(seen!.mcpServers.ordi!.url).toBe('http://ordi.internal:3000/api/v1/mcp?preload=run');
+    expect(seen!.mcpServers.ordi).not.toHaveProperty('alwaysLoad');
     expect(seen!.credential.secret).toBe('sk-ant-primary-secret-value');
     expect(gitLog.some((a) => a[0] === 'push')).toBe(true);
     // Scrubbing happens where the log is written, so a remote worker's events are as clean as a local one's.

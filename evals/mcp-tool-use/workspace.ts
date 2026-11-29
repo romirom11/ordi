@@ -231,6 +231,9 @@ function newTask(n: number, projectId: string, number: number, title: string, st
   };
 }
 
+/** A task ref, as task-ref.ts reads one: project key, dash, number; the key matches case-insensitively. */
+const TASK_REF = /^([A-Za-z][A-Za-z0-9]*)-(\d{1,9})$/;
+
 const notFound = (what: string) => new OrdiApiError(404, 'not_found', `${what} not found`);
 const validation = (message: string, details?: unknown) => new OrdiApiError(400, 'validation_error', message, details);
 const domainRule = (message: string, details?: unknown) => new OrdiApiError(422, 'domain_rule', message, details);
@@ -384,7 +387,11 @@ export class FakeWorkspace {
     return this.state.users.find((u) => u.id === id);
   }
 
-  /** `/tasks/:id` – by id only; a task in a project the caller cannot open answers "Project not found", as assertProject does. */
+  /**
+   * A task the service loads by id, once a ref is resolved (`resolveTaskId`):
+   * a task in a project the caller cannot open answers "Project not found",
+   * as assertProject does.
+   */
   private taskById(id: string): Row {
     const t = this.state.tasks.find((x) => x.id === id && !x.deletedAt);
     if (!t) throw notFound('Task');
@@ -392,14 +399,33 @@ export class FakeWorkspace {
     return t;
   }
 
-  /** `/tasks/:idOrRef/question` – the one task route that also takes a ref; an invisible task is "Task not found". */
-  private taskByIdOrRef(value: string): Row {
-    const m = /^([A-Za-z][A-Za-z0-9]*)-(\d{1,9})$/.exec(value.trim());
-    const t = m
-      ? this.state.tasks.find((x) => !x.deletedAt && x.number === Number(m[2]) && this.state.projects.find((p) => p.id === x.projectId)?.key.toUpperCase() === m[1]!.toUpperCase())
-      : this.state.tasks.find((x) => x.id === value && !x.deletedAt);
+  /**
+   * `loadVisibleTask` (task-ref.ts): a live task in a live project, by id or
+   * by ref, held to the caller's view of its project. A task that does not
+   * exist and one in a project closed to the caller both answer "Task not
+   * found". The fixture's people are members of every project they can open,
+   * so the role's 403 never comes up.
+   */
+  private visibleTask(idOrRef: string): Row {
+    const ref = TASK_REF.exec(idOrRef.trim());
+    const t = this.state.tasks.find((x) => {
+      if (x.deletedAt) return false;
+      const p = this.state.projects.find((y) => y.id === x.projectId && !y.deletedAt);
+      if (!p) return false;
+      return ref ? p.key.toUpperCase() === ref[1]!.toUpperCase() && x.number === Number(ref[2]) : x.id === idOrRef;
+    });
     if (!t || !this.visible(t.projectId)) throw notFound('Task');
     return t;
+  }
+
+  /**
+   * `resolveTaskId` (task-ref.ts), where the API names a task by id or by ref:
+   * an id passes through unchanged; a ref becomes its task's id, and a ref the
+   * caller cannot open answers like one that does not exist.
+   */
+  private resolveTaskId(idOrRef: string): string {
+    if (!TASK_REF.test(idOrRef.trim())) return idOrRef;
+    return this.visibleTask(idOrRef).id;
   }
 
   // ── Views: rows the way the API serializes them ──
@@ -558,8 +584,9 @@ export class FakeWorkspace {
       }
       case 'GET /tasks':
         return this.listTasks(qs);
+      // Every /tasks/:id route takes the task's id or its ref (tasks.routes.ts `taskId`).
       case 'GET /tasks/:':
-        return this.taskDetail(this.taskById(seg[1]!), (qs.get('include') ?? '').split(',').map((x) => x.trim()).filter(Boolean));
+        return this.taskDetail(this.taskById(this.resolveTaskId(seg[1]!)), (qs.get('include') ?? '').split(',').map((x) => x.trim()).filter(Boolean));
       case 'POST /tasks':
         return created(this.createTask(body));
       case 'PATCH /tasks/:':
@@ -635,6 +662,8 @@ export class FakeWorkspace {
 
   /** `listTasks`: every filter the route reads, by id as the API takes them; MCP resolves names first. */
   private listTasks(qs: URLSearchParams): Row {
+    // The parent is named by id or by ref; the route reads a ref as its task's id first.
+    const parentId = qs.get('parentId') ? this.resolveTaskId(qs.get('parentId')!) : null;
     const projectId = qs.get('projectId');
     const scope = projectId ? [this.project(projectId).id] : this.visibleProjects().map((p) => p.id);
     const cf = this.cfFilters(qs.get('cf'), scope);
@@ -649,7 +678,7 @@ export class FakeWorkspace {
     const rows = this.state.tasks
       .filter((t) => !t.deletedAt && scope.includes(t.projectId))
       .filter(eq('status', 'statusId')).filter(eq('priority', 'priority')).filter(eq('cycleId', 'cycleId'))
-      .filter(eq('type', 'typeId')).filter(eq('parentId', 'parentId')).filter(eq('milestoneId', 'milestoneId'))
+      .filter(eq('type', 'typeId')).filter((t) => !parentId || t.parentId === parentId).filter(eq('milestoneId', 'milestoneId'))
       .filter((t) => !q || ilike(t.title, q))
       // due_date is YYYY-MM-DD text: the window compares lexically and a task with no date falls outside it.
       .filter((t) => !dueFrom || (t.dueDate !== null && t.dueDate >= dueFrom))
@@ -744,7 +773,7 @@ export class FakeWorkspace {
   /** `updateTask`: `version` checked only when sent; the row's version moves when a column changes. */
   private updateTask(id: string, body: unknown): Row {
     const input = parse(taskUpdateSchema, body) as Row;
-    const t = this.taskById(id);
+    const t = this.taskById(this.resolveTaskId(id));
     const p = this.assertMember(t.projectId);
     if (input.version !== undefined && input.version !== t.version) {
       throw new OrdiApiError(409, 'version_conflict', 'The record was modified by someone else', this.taskRow(t));
@@ -770,7 +799,7 @@ export class FakeWorkspace {
    * not read is a 400.
    */
   private listComments(taskId: string, qs: URLSearchParams): Row {
-    const t = this.taskById(taskId);
+    const t = this.taskById(this.resolveTaskId(taskId));
     const thread = this.state.comments.filter((c) => c.taskId === t.id && !c.deletedAt);
     if (!qs.has('limit') && !qs.has('cursor')) {
       return { data: [...thread].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)) };
@@ -804,10 +833,10 @@ export class FakeWorkspace {
     };
   }
 
-  /** `addComment`: by id only; the addressee's comment answers the question the task waits on. */
+  /** `addComment`: by id or ref; the addressee's comment answers the question the task waits on. */
   private addComment(taskId: string, body: unknown): Row {
     const input = parse(commentInputSchema, body);
-    const t = this.taskById(taskId);
+    const t = this.taskById(this.resolveTaskId(taskId));
     this.assertMember(t.projectId);
     const c: Row = {
       id: this.nextId(), taskId: t.id, authorId: this.state.me, via: null, body: input.body ?? {}, reactions: {},
@@ -824,7 +853,8 @@ export class FakeWorkspace {
   /** `askForInput` (questions.ts), for a person asking: the addressee rules and the default addressee. */
   private askForInput(idOrRef: string, body: unknown): Row {
     const input = parse(taskQuestionInputSchema, body) as { question: string; addresseeId?: string | null };
-    const t = this.taskByIdOrRef(idOrRef);
+    // loadVisibleTask at the member role: a ref or an id out of reach is "Task not found".
+    const t = this.visibleTask(idOrRef);
     const p = this.assertMember(t.projectId);
     const me = this.state.me;
     let addresseeId: string;
@@ -1053,9 +1083,10 @@ export class FakeWorkspace {
       .map(({ secs, currency, ...g }) => ({ ...g, hours: round2(secs / 3600), amount: 0, currency }));
   }
 
+  /** `createEntry`: log_time may name the task by its ref; the entry stores the id. */
   private createTimeEntry(body: unknown): Row {
     const input = parse(timeEntryInputSchema, body);
-    const t = this.taskById(input.taskId);
+    const t = this.taskById(this.resolveTaskId(input.taskId));
     const startedAt = new Date(input.startedAt);
     // The insert of an Invalid Date fails in Postgres: the API answers 500.
     if (Number.isNaN(startedAt.getTime())) throw new OrdiApiError(500, 'internal_error', 'Internal server error');

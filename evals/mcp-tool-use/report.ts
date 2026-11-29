@@ -3,7 +3,7 @@
  * with a baseline run. Pure functions over graded samples, so the report is
  * tested without a model and an old results.json can be rendered again.
  */
-import type { Backend, Billing } from './agent-sdk';
+import type { Backend, Billing, ToolLoading } from './agent-sdk';
 import type { EvalCase } from './cases';
 import { caseVerdict, type CheckResult, type Grade } from './grade';
 import { addUsage, emptyUsage, type Transcript, type Usage } from './harness';
@@ -126,6 +126,18 @@ export interface RunResults {
    * `backend`.
    */
   judgeBackend?: Backend;
+  /**
+   * On the agent-sdk backend, how the tools were loaded (`--tool-loading`):
+   * `core` when only the core tools were up front and Claude Code's tool
+   * search found the rest (ORD-65). Absent: every tool up front.
+   */
+  toolLoading?: ToolLoading;
+  /**
+   * Set when the cases ran without the agent-brief rules they carry
+   * (`--without-rules`): the run to compare with one that has them, to see
+   * what a rule does. Absent: with the rules.
+   */
+  withoutRules?: true;
   /** On the agent-sdk backend: Claude Code's auth as the report names it, e.g. "a Claude subscription login (subscriptionType "max")". */
   auth?: string;
   /**
@@ -260,7 +272,7 @@ export function exitCode(r: Pick<RunResults, 'totals'>): number {
   return r.totals.failed > 0 ? 1 : 0;
 }
 
-type Comparable = Pick<RunResults, 'model' | 'cases' | 'graderVersion' | 'judgeModel' | 'backend' | 'judgeBackend'>;
+type Comparable = Pick<RunResults, 'model' | 'cases' | 'graderVersion' | 'judgeModel' | 'backend' | 'judgeBackend' | 'toolLoading'>;
 
 /** Why two runs cannot be compared: their verdicts were reached by different rules. */
 export function incomparability(current: Comparable, baseline: Comparable): string[] {
@@ -278,6 +290,11 @@ export function incomparability(current: Comparable, baseline: Comparable): stri
   const now = current.backend ?? 'api';
   if (before !== now) {
     reasons.push(`the baseline ran on the ${before} backend, this run on ${now}: the model was reached through a different client (Claude Code adds its own context and names the tools mcp__ordi__<tool>)`);
+  }
+  const loadedBefore = baseline.toolLoading ?? 'all';
+  const loadedNow = current.toolLoading ?? 'all';
+  if (loadedBefore !== loadedNow) {
+    reasons.push(`the baseline loaded ${loadedBefore === 'core' ? 'the core tools up front and the rest by tool search' : 'every tool up front'}, this run ${loadedNow === 'core' ? 'the core tools up front and the rest by tool search' : 'every tool up front'} (--tool-loading)`);
   }
   const judgedBefore = baseline.judgeBackend ?? before;
   const judgedNow = current.judgeBackend ?? now;
@@ -364,6 +381,8 @@ export function renderSummary(r: RunResults): string {
   } else if (r.backend === 'api') {
     lines.push('- Backend: api (the Messages API, with ANTHROPIC_API_KEY)');
   }
+  if (r.withoutRules) lines.push('- Without the agent-brief rules the cases carry (--without-rules)');
+  if (r.toolLoading === 'core') lines.push('- Tool loading: core (the core tools up front, the rest found with Claude Code\'s tool search, as agent runs load them)');
   if (r.judgeBackend && r.judgeBackend !== (r.backend ?? 'api')) lines.push(`- Judged on the ${r.judgeBackend} backend`);
   lines.push(`- Started ${r.startedAt}, finished ${r.finishedAt}`);
   if (r.regraded) lines.push(`- Graded again at ${r.regraded.at} from the transcripts in ${r.regraded.from}, with no model call`);

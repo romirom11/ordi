@@ -32,11 +32,12 @@ import { loadEnvFile } from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  agentSdkJudge, agentSdkModel, BACKENDS, DEFAULT_BACKEND, isNoAuthError, NO_AUTH_HELP, type Backend, type BilledJudge, type Billing,
+  agentSdkJudge, agentSdkModel, BACKENDS, DEFAULT_BACKEND, DEFAULT_TOOL_LOADING, isNoAuthError, NO_AUTH_HELP, TOOL_LOADINGS,
+  type Backend, type BilledJudge, type Billing, type ToolLoading,
 } from './agent-sdk';
-import { caseOn, CASES, systemPrompt, type EvalCase } from './cases';
+import { caseOn, CASES, casesFor, systemFor, type EvalCase } from './cases';
 import { grade, graderVersion } from './grade';
-import { connectCatalog, emptyUsage, runSample, type Model, type Transcript } from './harness';
+import { connectCatalog, emptyUsage, runSample, toolListChars as listChars, type Model, type Transcript } from './harness';
 import { claudeJudge, DEFAULT_JUDGE_MODEL, probeJudge, type Judge } from './judge';
 import { claudeModel, costUsd, DEFAULT_MODEL, type Effort } from './model';
 import {
@@ -55,6 +56,10 @@ export interface Options {
   backend: Backend;
   /** Whether --backend was given: a regrade without it judges on the backend of the run it grades. */
   backendGiven: boolean;
+  /** How the agent-sdk backend loads the tools: all up front, or the core up front and the rest by Claude Code's tool search (ORD-65). */
+  toolLoading: ToolLoading;
+  /** Run the cases without the agent-brief rules they add to the system prompt (`system`), to measure what a rule does. */
+  withoutRules: boolean;
   /** Grade this earlier run directory again instead of running models. */
   regrade: string | null;
   out: string;
@@ -73,6 +78,11 @@ const USAGE = `Usage: pnpm --filter @ordi/evals eval -- [options]
   --backend <name>      agent-sdk: Claude Code through the Claude Agent SDK, on whatever Claude auth
                         the machine has (a subscription login, or ANTHROPIC_API_KEY in the env).
                         api: the Messages API with ANTHROPIC_API_KEY. (default: ${DEFAULT_BACKEND})
+  --tool-loading <how>  agent-sdk only. all (default): every tool's schema up front, Claude Code's tool
+                        search off. core: as agent runs load them, the core tools up front and the
+                        rest found with Claude Code's tool search (ORD-65)
+  --without-rules       Run the cases without the agent rules they add to the system prompt
+                        (their system), for a run to compare with one that has them
   --out <dir>           Where results go (default: evals/runs/<timestamp>-<model>)
   --model <id>          Model to run (default: ${DEFAULT_MODEL})
   --effort <level>      ${EFFORTS.join(' | ')} (default: high)
@@ -101,6 +111,13 @@ function positiveInt(name: string, raw: string): number {
   return n;
 }
 
+/** `--tool-loading`: all unless it says core. */
+export function parseToolLoading(raw: string | undefined): ToolLoading {
+  if (raw === undefined) return DEFAULT_TOOL_LOADING;
+  if (!(TOOL_LOADINGS as string[]).includes(raw)) throw new Error(`--tool-loading must be one of ${TOOL_LOADINGS.join(', ')}, not "${raw}"`);
+  return raw as ToolLoading;
+}
+
 /** `--backend`: agent-sdk unless it says api. */
 export function parseBackend(raw: string | undefined): Backend {
   if (raw === undefined) return DEFAULT_BACKEND;
@@ -113,6 +130,7 @@ export function parseOptions(argv: string[], now: Date = new Date()): Options | 
     args: argv,
     options: {
       backend: { type: 'string' },
+      'tool-loading': { type: 'string' },
       out: { type: 'string' },
       model: { type: 'string' },
       effort: { type: 'string' },
@@ -122,6 +140,7 @@ export function parseOptions(argv: string[], now: Date = new Date()): Options | 
       concurrency: { type: 'string' },
       baseline: { type: 'string' },
       regrade: { type: 'string' },
+      'without-rules': { type: 'boolean' },
       help: { type: 'boolean' },
     },
     strict: true,
@@ -129,6 +148,10 @@ export function parseOptions(argv: string[], now: Date = new Date()): Options | 
   });
   if (values.help) return 'help';
   const backend = parseBackend(values.backend);
+  const toolLoading = parseToolLoading(values['tool-loading']);
+  if (toolLoading === 'core' && backend === 'api') {
+    throw new Error('--tool-loading=core needs the agent-sdk backend: the api backend sends every schema with each request and has no tool search of the client\'s to defer the rest to');
+  }
   const model = values.model ?? DEFAULT_MODEL;
   const effort = (values.effort ?? 'high') as Effort;
   if (!EFFORTS.includes(effort)) throw new Error(`--effort must be one of ${EFFORTS.join(', ')}, not "${values.effort}"`);
@@ -137,22 +160,29 @@ export function parseOptions(argv: string[], now: Date = new Date()): Options | 
   if (unknown.length) {
     throw new Error(`No case ${unknown.map((id) => `"${id}"`).join(', ')}. The cases are:\n  ${CASES.map((c) => c.id).join('\n  ')}`);
   }
+  const coreOnly = values.regrade ? [] : CASES.filter((c) => wanted.includes(c.id) && c.toolLoading === 'core' && toolLoading !== 'core');
+  if (coreOnly.length) {
+    throw new Error(`${coreOnly.map((c) => c.id).join(', ')} measures only how agent runs load the tools: add --tool-loading=core`);
+  }
   const stamp = now.toISOString().replace(/[:.]/g, '-').replace(/-\d{3}Z$/, 'Z');
   const regrade = values.regrade ? fromInvocation(values.regrade) : null;
   if (regrade) {
     // What a regrade cannot change: the samples are the ones the run made.
-    const fixed = (['model', 'effort', 'samples'] as const).filter((k) => values[k] !== undefined);
+    const fixed = (['model', 'effort', 'samples', 'tool-loading', 'without-rules'] as const).filter((k) => values[k] !== undefined);
     if (fixed.length) throw new Error(`--regrade grades the samples an earlier run made, so it takes no ${fixed.map((k) => `--${k}`).join(', ')}`);
   }
   return {
     backend,
     backendGiven: values.backend !== undefined,
+    toolLoading,
+    withoutRules: values['without-rules'] === true,
     regrade,
     out: values.out ? fromInvocation(values.out) : regrade ? join(regrade, `regraded-${stamp}`) : join(PACKAGE_DIR, 'runs', `${stamp}-${model}`),
     model,
     effort,
     judgeModel: values['judge-model'] ?? DEFAULT_JUDGE_MODEL,
-    cases: wanted.length ? CASES.filter((c) => wanted.includes(c.id)) : CASES,
+    // A regrade grades whatever the run made; a run leaves out what its tool loading cannot measure.
+    cases: wanted.length ? CASES.filter((c) => wanted.includes(c.id)) : regrade ? CASES : casesFor(toolLoading),
     samples: values.samples ? positiveInt('samples', values.samples) : 3,
     concurrency: values.concurrency ? positiveInt('concurrency', values.concurrency) : 4,
     baseline: values.baseline ? fromInvocation(values.baseline) : null,
@@ -198,27 +228,31 @@ export async function runCases(input: {
   cases: EvalCase[];
   samples: number;
   concurrency: number;
+  /** Leave out the agent-brief rules the cases add to the system prompt (`system`, `--without-rules`). */
+  withoutRules?: boolean;
   onSample?: (record: SampleRecord) => void | Promise<void>;
 }): Promise<{ results: Omit<RunResults, 'baseline'>; records: SampleRecord[] }> {
   const startedAt = new Date().toISOString();
   // The tool list every sample sees, measured once for the report.
   const probe = await connectCatalog(new FakeWorkspace(seedWorkspace()));
   const toolCount = probe.tools.length;
-  const toolListChars = JSON.stringify(probe.tools).length;
+  const toolListChars = listChars(probe.tools);
   await probe.close();
 
   const jobs = input.cases.flatMap((base) => Array.from({ length: input.samples }, (_, index) => async (): Promise<SampleRecord> => {
     // The sample's day: the model's client's, when it has a clock the harness
     // cannot set, else the default. The seed, prompt and checks move to it.
     const today = input.model.today?.() ?? DEFAULT_TODAY;
-    const c = caseOn(base, today);
+    const dated = caseOn(base, today);
+    // Without the agent-brief lines the case adds to the system prompt.
+    const c = input.withoutRules ? { ...dated, system: undefined } : dated;
     const state = seedWorkspace(today);
     c.setup?.(state);
     let record: SampleRecord;
     try {
       // runSample catches a failed model step itself and returns the partial
       // transcript with `error`, so its calls, writes and tokens are kept.
-      const transcript = await runSample({ model: input.model, system: c.system ? `${systemPrompt(today)}\n\n${c.system}` : systemPrompt(today), prompt: c.prompt, state });
+      const transcript = await runSample({ model: input.model, system: systemFor(c, today), prompt: c.prompt, state, faults: c.faults });
       transcript.clock = { today, ...(input.model.today ? { endedOn: input.model.today() } : {}) };
       const graded = await grade(c.checks, transcript, { judge: input.judge });
       record = { caseId: c.id, sample: sampleResult(index, input.model.id, transcript, graded, input.judge?.id, input.judgeBilling), transcript };
@@ -327,7 +361,7 @@ export function apiKeyPresent(): boolean {
 export interface MainDeps {
   /** Whether ANTHROPIC_API_KEY is set; asked on the api backend only. */
   hasKey: () => boolean;
-  model: (opts: { model: string; effort: Effort; backend: Backend }) => Model;
+  model: (opts: { model: string; effort: Effort; backend: Backend; toolLoading: ToolLoading }) => Model;
   judge: (opts: { model: string; backend: Backend }) => Judge;
   log: (line: string) => void;
   warn: (line: string) => void;
@@ -367,10 +401,13 @@ export async function main(argv: string[], deps: Partial<MainDeps> = {}): Promis
   // in a regrade without it the samples' backend, so a regrade judges as the
   // run did.
   let runBackend: Backend = opts.backend;
+  let runToolLoading: ToolLoading = opts.toolLoading;
   if (opts.regrade) {
     try {
       const file = join(opts.regrade, 'results.json');
-      runBackend = parseResults(await readFile(file, 'utf8'), file).backend ?? 'api';
+      const old = parseResults(await readFile(file, 'utf8'), file);
+      runBackend = old.backend ?? 'api';
+      runToolLoading = old.toolLoading ?? DEFAULT_TOOL_LOADING;
     } catch (e) {
       d.error((e as Error).message);
       return 2;
@@ -400,7 +437,7 @@ export async function main(argv: string[], deps: Partial<MainDeps> = {}): Promis
   }
   if (baseline) {
     const reasons = incomparability({
-      model: opts.model, cases: [], graderVersion: graderVersion(), judgeModel: opts.judgeModel, backend: runBackend, judgeBackend: backend,
+      model: opts.model, cases: [], graderVersion: graderVersion(), judgeModel: opts.judgeModel, backend: runBackend, judgeBackend: backend, toolLoading: runToolLoading,
     }, baseline);
     if (reasons.length) d.warn(`Warning: this run will not be comparable with the baseline: ${reasons.join('; ')}.`);
   }
@@ -438,16 +475,17 @@ export async function main(argv: string[], deps: Partial<MainDeps> = {}): Promis
     await mkdir(join(opts.out, 'transcripts'), { recursive: true });
     const total = opts.cases.length * opts.samples;
     let done = 0;
-    const via = `${backend} backend${billing ? `, ${billing === 'subscription' ? 'a Claude subscription' : 'priced per token'}` : ''}`;
+    const via = `${backend} backend${opts.toolLoading === 'core' ? ', core tools up front' : ''}${opts.withoutRules ? ', without the cases\' rules' : ''}${billing ? `, ${billing === 'subscription' ? 'a Claude subscription' : 'priced per token'}` : ''}`;
     d.log(`Running ${opts.cases.length} cases × ${opts.samples} samples on ${opts.model} (effort ${opts.effort}, ${via}), judged by ${opts.judgeModel} → ${opts.out}`);
     const out = opts.out;
-    const model = d.model({ model: opts.model, effort: opts.effort, backend });
+    const model = d.model({ model: opts.model, effort: opts.effort, backend, toolLoading: opts.toolLoading });
     const ran = await runCases({
       model,
       judge,
       judgeBilling: billing,
       effort: opts.effort,
       cases: opts.cases,
+      withoutRules: opts.withoutRules,
       samples: opts.samples,
       concurrency: opts.concurrency,
       onSample: async (record) => {
@@ -464,6 +502,8 @@ export async function main(argv: string[], deps: Partial<MainDeps> = {}): Promis
       ...ran.results,
       backend,
       judgeBackend: backend,
+      ...(opts.toolLoading === 'core' ? { toolLoading: opts.toolLoading } : {}),
+      ...(opts.withoutRules ? { withoutRules: true } : {}),
       ...(authSource ? { auth: authSource } : {}),
       // One machine, one auth: the model's samples bill as the judge's probe did.
       ...(billing ? { billing: { model: billing, judge: billing } } : {}),

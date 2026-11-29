@@ -22,7 +22,13 @@
  * - the case's system prompt as a plain string, not the claude_code preset;
  * - Claude Code's own tool search off (ENABLE_TOOL_SEARCH=false, and every
  *   tool listed with `anthropic/alwaysLoad`), so the full-list arm puts every
- *   schema in context and the on-demand arm has one search layer, ordi's;
+ *   schema in context and the on-demand arm has one search layer, ordi's.
+ *   `toolLoading: 'core'` (`--tool-loading=core`) measures what agent runs do
+ *   instead (ORD-65): each tool listed with the `_meta` of a run's connection
+ *   (`?preload=run`), so only the run's core tools carry
+ *   `anthropic/alwaysLoad`, and Claude Code's tool search
+ *   on (ENABLE_TOOL_SEARCH=true, and its ToolSearch tool allowed) to load the
+ *   rest;
  * - the case's model id and turn limit; and a fresh empty working directory,
  *   with the session not saved.
  *
@@ -47,6 +53,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { query as sdkQuery, type AccountInfo, type Options, type SDKMessage, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { ALWAYS_LOAD_META } from '@ordi/mcp/server';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { addUsage, emptyUsage, type LoopModel, type LoopResult, type ToolCall, type ToolExecutor, type ToolOutcome, type ToolSpec, type Usage } from './harness';
 import { DEFAULT_JUDGE_MODEL, judgePrompt, parseVerdict, randomMarker, VERDICT_SCHEMA, type Judge } from './judge';
@@ -90,7 +97,20 @@ export interface BilledJudge extends Judge {
 /** The name the case's tools are served under; the model sees `mcp__ordi__<tool>`. */
 export const SERVER_NAME = 'ordi';
 export const TOOL_PREFIX = `mcp__${SERVER_NAME}__`;
-const ALWAYS_LOAD = 'anthropic/alwaysLoad';
+const ALWAYS_LOAD = ALWAYS_LOAD_META;
+
+/**
+ * How the case's tools are loaded on the agent-sdk backend. `all` (the
+ * default): every schema in context from the first turn, Claude Code's tool
+ * search off. `core`: as an agent run loads them (ORD-65), the run's core tools up
+ * front and the rest behind Claude Code's tool search.
+ */
+export type ToolLoading = 'all' | 'core';
+export const TOOL_LOADINGS: ToolLoading[] = ['all', 'core'];
+export const DEFAULT_TOOL_LOADING: ToolLoading = 'all';
+
+/** Claude Code's own tool that loads deferred tools: allowed only with `toolLoading: 'core'`. */
+export const TOOL_SEARCH = 'ToolSearch';
 
 /** Belt and braces next to `tools: []`: Claude Code's own tools, by name. */
 export const BUILT_IN_TOOLS = [
@@ -130,7 +150,7 @@ const KEPT_ENV_PREFIXES = ['LC_', 'AWS_'];
  * The child's environment: the allowlisted part of the parent's, plus the
  * switches that keep Claude Code's own context out and set its clock to Kyiv.
  */
-export function isolatedEnv(maxOutputTokens: number, base: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
+export function isolatedEnv(maxOutputTokens: number, base: NodeJS.ProcessEnv = process.env, toolSearch = false): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(base)) {
     if (v !== undefined && (KEPT_ENV.has(k) || KEPT_ENV_PREFIXES.some((p) => k.startsWith(p)))) env[k] = v;
@@ -138,7 +158,9 @@ export function isolatedEnv(maxOutputTokens: number, base: NodeJS.ProcessEnv = p
   return {
     ...env,
     TZ: TIME_ZONE,
-    ENABLE_TOOL_SEARCH: 'false',
+    // Set either way, so neither the parent's value nor Claude Code's default
+    // for the endpoint decides it.
+    ENABLE_TOOL_SEARCH: toolSearch ? 'true' : 'false',
     ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
     CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
@@ -161,15 +183,18 @@ function isolatedOptions(input: {
   allowedTools: string[];
   /** Variables on top of the isolated environment, for this call only. */
   extraEnv?: Record<string, string>;
+  /** Claude Code's tool search on, with ToolSearch its one built-in tool (`toolLoading: 'core'`). */
+  toolSearch?: boolean;
 }): Options {
+  const toolSearch = input.toolSearch === true;
   return {
     model: input.model,
     systemPrompt: input.system,
     maxTurns: input.maxTurns,
     cwd: input.cwd,
-    tools: [],
-    disallowedTools: BUILT_IN_TOOLS,
-    allowedTools: input.allowedTools,
+    tools: toolSearch ? [TOOL_SEARCH] : [],
+    disallowedTools: toolSearch ? BUILT_IN_TOOLS.filter((t) => t !== TOOL_SEARCH) : BUILT_IN_TOOLS,
+    allowedTools: toolSearch ? [...input.allowedTools, TOOL_SEARCH] : input.allowedTools,
     mcpServers: input.mcpServers,
     strictMcpConfig: true,
     settingSources: [],
@@ -177,7 +202,7 @@ function isolatedOptions(input: {
     plugins: [],
     permissionMode: 'dontAsk',
     persistSession: false,
-    env: { ...isolatedEnv(input.maxOutputTokens), ...input.extraEnv },
+    env: { ...isolatedEnv(input.maxOutputTokens, process.env, toolSearch), ...input.extraEnv },
     // The stream events carry each response's stop reason, which the assistant messages no longer do.
     includePartialMessages: true,
     abortController: input.abortController,
@@ -186,17 +211,23 @@ function isolatedOptions(input: {
 
 /**
  * An MCP server that lists exactly the case's tools (the schemas the catalog
- * listed, unchanged) and hands every call to `call`.
+ * listed, unchanged) and hands every call to `call`. Every tool is listed as
+ * always loaded; with `loading: 'core'`, each with the `_meta` the catalog
+ * listed it with (an agent run's connection, `runCatalog`), so only the run's
+ * core tools are.
  */
-export function caseToolServer(tools: ToolSpec[], call: (name: string, input: Record<string, unknown>) => Promise<ToolOutcome>): McpServer {
+export function caseToolServer(tools: ToolSpec[], call: (name: string, input: Record<string, unknown>) => Promise<ToolOutcome>, loading: ToolLoading = DEFAULT_TOOL_LOADING): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: '0' }, { capabilities: { tools: {} } });
   server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: tools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.inputSchema as { type: 'object' },
-      _meta: { [ALWAYS_LOAD]: true },
-    })),
+    tools: tools.map((t) => {
+      const meta = loading === 'core' ? t._meta : { [ALWAYS_LOAD]: true };
+      return {
+        name: t.name,
+        description: t.description,
+        inputSchema: t.inputSchema as { type: 'object' },
+        ...(meta ? { _meta: meta } : {}),
+      };
+    }),
   }));
   server.server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const out = await call(request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>);
@@ -395,9 +426,10 @@ async function scratchDir(): Promise<string> {
  * the SDK's own spawns Claude Code, which bundles with the SDK. `now` is the
  * clock its samples' day is read from.
  */
-export function agentSdkModel(opts: { model: string; effort: Effort; query?: QueryFn; now?: () => Date }): LoopModel {
+export function agentSdkModel(opts: { model: string; effort: Effort; toolLoading?: ToolLoading; query?: QueryFn; now?: () => Date }): LoopModel {
   const queryFn = opts.query ?? (sdkQuery as unknown as QueryFn);
   const now = opts.now ?? (() => new Date());
+  const toolSearch = opts.toolLoading === 'core';
   return {
     id: opts.model,
     today: () => kyivToday(now()),
@@ -423,7 +455,7 @@ export function agentSdkModel(opts: { model: string; effort: Effort; query?: Que
         const out = execute({ id: `sdk_${++n}`, name, input });
         flush(false);
         return out;
-      });
+      }, opts.toolLoading);
       const cwd = await scratchDir();
       const abortController = new AbortController();
       const options: Options = {
@@ -437,6 +469,7 @@ export function agentSdkModel(opts: { model: string; effort: Effort; query?: Que
           abortController,
           mcpServers: { [SERVER_NAME]: { type: 'sdk', name: SERVER_NAME, instance: server } },
           allowedTools: [`mcp__${SERVER_NAME}`],
+          toolSearch,
         }),
         thinking: { type: 'adaptive' },
         effort: opts.effort,
@@ -445,13 +478,16 @@ export function agentSdkModel(opts: { model: string; effort: Effort; query?: Que
       try {
         outcome = await converse(queryFn, prompt, options, async (message, conv) => {
           if (message.type === 'system' && message.subtype === 'init') {
-            if (conv.foreignTools.length) throw new Error(foreignToolsError(conv.foreignTools));
+            const foreign = conv.foreignTools.filter((t) => !(toolSearch && t === TOOL_SEARCH));
+            if (foreign.length) throw new Error(foreignToolsError(foreign));
             const ordi = message.mcp_servers.find((s) => s.name === SERVER_NAME);
             if (ordi?.status === 'failed') throw new Error('Claude Code could not connect to the case\'s tool server');
           }
           if (message.type === 'assistant' && message.parent_tool_use_id === null) {
             for (const block of message.message.content) {
               if (block.type !== 'tool_use') continue;
+              // Claude Code's own search, not a call to ordi: it loads a deferred tool's schema.
+              if (toolSearch && block.name === TOOL_SEARCH) continue;
               // Claude Code runs only a prefixed name it lists; a bare name or an unlisted tool it refuses.
               const name = bareToolName(block.name);
               const listed = block.name.startsWith(TOOL_PREFIX) && known.has(name);

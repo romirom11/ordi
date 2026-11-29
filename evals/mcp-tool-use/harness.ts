@@ -21,6 +21,30 @@ export interface ToolSpec {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /**
+   * The tool's `_meta` as the catalog listed it, when it has one: on an agent
+   * run's connection a run core tool carries `anthropic/alwaysLoad` (ORD-65). Only the agent-sdk backend's
+   * `--tool-loading=core` serves it; no backend sends it to the model.
+   */
+  _meta?: Record<string, unknown>;
+}
+
+/**
+ * What a case does to one tool call, to reproduce a failure that happens
+ * between the model and ordi, which the fake workspace cannot: a tool that is
+ * not loaded yet, a request that timed out.
+ *
+ * - `not-run`: the call fails before it reaches ordi, and nothing happens.
+ * - `lost-reply`: the call runs (the workspace sees its write) and its answer
+ *   is lost: the model is shown only the error.
+ */
+export interface ToolFault {
+  tool: string;
+  /** Which call to the tool, counting from 1. Default: the first. */
+  call?: number;
+  kind: 'not-run' | 'lost-reply';
+  /** The error the model is shown. */
+  text: string;
 }
 
 export interface ToolCall {
@@ -114,6 +138,8 @@ export function isLoopModel(model: Model): model is LoopModel {
 export interface RecordedCall extends ToolCall {
   result: string;
   isError: boolean;
+  /** Set when a case's fault decided the result (ToolFault): `result` is the fault's error. */
+  fault?: ToolFault['kind'];
 }
 
 export interface Transcript {
@@ -169,19 +195,33 @@ export function addUsage(a: Usage, b: Usage): Usage {
 /** Builds the MCP server a sample talks to; the real catalog unless a test swaps a tool. */
 export type CatalogFactory = (client: OrdiClient) => McpServer;
 
-export async function connectCatalog(workspace: FakeWorkspace, build: CatalogFactory = buildServer): Promise<{ client: Client; tools: ToolSpec[]; close: () => Promise<void> }> {
+/**
+ * The real catalog as an agent run connects to it (`?preload=run`): the same
+ * tools, the run's core tools carrying the `_meta` that loads them up front.
+ * Only `--tool-loading=core` serves that `_meta`; no backend sends it to the
+ * model.
+ */
+export const runCatalog: CatalogFactory = (client) => buildServer(client, { preload: 'run' });
+
+export async function connectCatalog(workspace: FakeWorkspace, build: CatalogFactory = runCatalog): Promise<{ client: Client; tools: ToolSpec[]; close: () => Promise<void> }> {
   const server = build(workspace.client());
   const client = new Client({ name: 'ordi-evals', version: '0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   const listed = await client.listTools();
-  const tools = listed.tools.map((t) => ({
+  const tools = listed.tools.map((t): ToolSpec => ({
     name: t.name,
     description: t.description ?? '',
     inputSchema: t.inputSchema as Record<string, unknown>,
+    ...(t._meta ? { _meta: t._meta } : {}),
   }));
   return { client, tools, close: async () => { await client.close(); await server.close(); } };
+}
+
+/** Characters of JSON in the tool list as a model is given it: names, descriptions and schemas, without `_meta`. */
+export function toolListChars(tools: ToolSpec[]): number {
+  return JSON.stringify(tools.map(({ _meta: _, ...t }) => t)).length;
 }
 
 function resultText(result: unknown): string {
@@ -199,11 +239,15 @@ export async function runSample(input: {
   tools?: (all: ToolSpec[]) => ToolSpec[];
   /** The server behind the tools; buildServer unless a test plays an older handler. */
   catalog?: CatalogFactory;
+  /** Failures to play on given calls (the case's `faults`). */
+  faults?: ToolFault[];
 }): Promise<Transcript> {
   const workspace = new FakeWorkspace(input.state);
   const catalog = await connectCatalog(workspace, input.catalog);
   const tools = input.tools ? input.tools(catalog.tools) : catalog.tools;
   const calls: RecordedCall[] = [];
+  /** Calls per tool that reached the tool list, for the faults. */
+  const made = new Map<string, number>();
   const execute: ToolExecutor = async (call, opts) => {
     // Recorded before it runs, so calls a client runs side by side keep the order they were asked in.
     const recorded: RecordedCall = { ...call, result: '', isError: false };
@@ -217,14 +261,27 @@ export async function runSample(input: {
       text = `Unknown tool ${call.name}`;
       isError = true;
     } else {
-      try {
-        const res = await catalog.client.callTool({ name: call.name, arguments: call.input });
-        text = resultText(res);
-        isError = res.isError === true;
-      } catch (e) {
-        // Argument validation and protocol errors arrive as a rejected call.
-        text = (e as Error).message;
+      const nth = (made.get(call.name) ?? 0) + 1;
+      made.set(call.name, nth);
+      const fault = input.faults?.find((f) => f.tool === call.name && (f.call ?? 1) === nth);
+      if (fault?.kind === 'not-run') {
+        text = '';
         isError = true;
+      } else {
+        try {
+          const res = await catalog.client.callTool({ name: call.name, arguments: call.input });
+          text = resultText(res);
+          isError = res.isError === true;
+        } catch (e) {
+          // Argument validation and protocol errors arrive as a rejected call.
+          text = (e as Error).message;
+          isError = true;
+        }
+      }
+      if (fault) {
+        text = fault.text;
+        isError = true;
+        recorded.fault = fault.kind;
       }
     }
     recorded.result = text;
@@ -285,7 +342,7 @@ export async function runSample(input: {
     ...(error === undefined ? {} : { error }),
     turns,
     usage,
-    toolListChars: JSON.stringify(tools).length,
+    toolListChars: toolListChars(tools),
     ...(costUsd === undefined ? {} : { costUsd }),
     finalState: workspace.state,
   };

@@ -18,7 +18,11 @@ export interface RuntimeMcpServer {
   type: 'http';
   url: string;
   headers: Record<string, string>;
-  /** Tools in the prompt from turn 1 instead of behind tool search (and startup waits for the server). */
+  /**
+   * Claude Code: every tool of the server in the prompt from turn 1, none
+   * behind tool search. Runs leave it unset (ORD-65): ordi marks the tools to
+   * load up front itself (runMcpServers in workers/agent-runs.ts).
+   */
   alwaysLoad?: boolean;
 }
 

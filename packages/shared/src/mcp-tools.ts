@@ -23,6 +23,15 @@
  * tool_call only when a task asks for them. The set here is provisional: the
  * final list is decided by the eval comparison of both modes (R55 in the AI
  * assistant plan), not here.
+ *
+ * runCore: loaded up front in an agent run as well, beside the core tools,
+ * because the agent brief names it (apps/api/src/domains/agents/prompt.ts).
+ * An agent run connects with `?preload=run`, and its connection lists the
+ * core and runCore tools with `_meta["anthropic/alwaysLoad"]: true`
+ * (packages/mcp/src/annotations.ts), so Claude Code has their schemas from
+ * the first turn and finds every other tool with its tool search (ORD-65).
+ * Other connections carry no such hint: a person's Claude Code defers every
+ * ordi tool until it is needed.
  */
 export type McpToolKind = 'read' | 'write' | 'destructive';
 
@@ -32,6 +41,7 @@ export interface McpToolMeta {
   idempotent?: true;
   openWorld?: true;
   core?: true;
+  runCore?: true;
 }
 
 /**
@@ -41,10 +51,18 @@ export interface McpToolMeta {
 export const MCP_TOOLS_PARAM = 'tools';
 export const MCP_TOOLS_ON_DEMAND = 'on-demand';
 
+/**
+ * The connection option an agent run's MCP URL carries: `?preload=run` lists
+ * the run's core tools (mcpRunCoreTools) as always loaded. It only adds a
+ * loading hint, so any client may ask for it.
+ */
+export const MCP_PRELOAD_PARAM = 'preload';
+export const MCP_PRELOAD_RUN = 'run';
+
 export const MCP_TOOLS = {
   // ── Search and workspace ──
   search: { title: 'Search the workspace', kind: 'read', core: true },
-  list_users: { title: 'List workspace users', kind: 'read' },
+  list_users: { title: 'List workspace users', kind: 'read', runCore: true },
   list_custom_fields: { title: 'List custom fields', kind: 'read' },
   create_custom_field: { title: 'Create a custom field', kind: 'write' },
   update_custom_field: { title: 'Edit a custom field', kind: 'write', idempotent: true },
@@ -67,7 +85,7 @@ export const MCP_TOOLS = {
   add_project_resource: { title: 'Add a project resource', kind: 'write' },
   update_project_link: { title: 'Edit a project link', kind: 'write', idempotent: true },
   remove_project_resource: { title: 'Remove a project resource', kind: 'destructive' },
-  list_project_secrets: { title: 'List project secrets', kind: 'read' },
+  list_project_secrets: { title: 'List project secrets', kind: 'read', runCore: true },
   check_project_secret: { title: 'Check a project secret', kind: 'read', core: true },
 
   // ── Tasks ──
@@ -157,6 +175,17 @@ export type McpToolName = keyof typeof MCP_TOOLS;
 /** The tools a connection with tools on demand lists, in catalog order. */
 export function mcpCoreTools(): McpToolName[] {
   return (Object.keys(MCP_TOOLS) as McpToolName[]).filter((name) => (MCP_TOOLS[name] as McpToolMeta).core === true);
+}
+
+/**
+ * The tools an agent run loads up front, in catalog order: the core tools and
+ * the ones the agent brief names (runCore).
+ */
+export function mcpRunCoreTools(): McpToolName[] {
+  return (Object.keys(MCP_TOOLS) as McpToolName[]).filter((name) => {
+    const meta = MCP_TOOLS[name] as McpToolMeta;
+    return meta.core === true || meta.runCore === true;
+  });
 }
 
 /** Tool names of one kind, in catalog order – what Settings → MCP lists. */

@@ -19,7 +19,7 @@ import { auth, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client
 import type { OAuthClientInformationMixed, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { buildServer } from '@ordi/mcp/server';
 import { OrdiClient, OrdiApiError } from '@ordi/mcp/client';
-import { MCP_TOOLS, mcpCoreTools } from '@ordi/shared';
+import { MCP_PRELOAD_PARAM, MCP_PRELOAD_RUN, MCP_TOOLS, mcpCoreTools, mcpRunCoreTools } from '@ordi/shared';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 
 let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
@@ -132,6 +132,31 @@ describe('the on-demand option through OAuth', () => {
     expect(await listOverHttp(mcpUrl, provider)).toEqual([...mcpCoreTools(), 'tool_call', 'tool_search'].sort());
     // The same token on the plain URL lists everything: the option is the URL's, not the token's.
     expect(await listOverHttp(`${origin}/api/v1/mcp`, provider)).toEqual(Object.keys(MCP_TOOLS).sort());
+  });
+});
+
+describe('the loading hint of an agent run (ORD-65)', () => {
+  /** Tool name to its _meta, as a client connected over HTTP lists them. */
+  async function metaOverHttp(mcpUrl: string, provider: OAuthClientProvider) {
+    const client = new Client({ name: 'test', version: '0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(mcpUrl), { authProvider: provider }));
+    try {
+      return new Map((await client.listTools()).tools.map((t) => [t.name, t._meta]));
+    } finally {
+      await client.close();
+    }
+  }
+
+  it('a normal connection lists no tool as always loaded; ?preload=run lists the run\'s core tools so, and the same tools', async () => {
+    const provider = await signIn(`${origin}/api/v1/mcp`);
+    const plain = await metaOverHttp(`${origin}/api/v1/mcp`, provider);
+    expect([...plain.values()].filter((m) => m !== undefined)).toEqual([]);
+    const run = await metaOverHttp(`${origin}/api/v1/mcp?${MCP_PRELOAD_PARAM}=${MCP_PRELOAD_RUN}`, provider);
+    expect([...run.keys()].sort()).toEqual([...plain.keys()].sort());
+    expect([...run].filter(([, m]) => m?.['anthropic/alwaysLoad'] === true).map(([name]) => name).sort()).toEqual([...mcpRunCoreTools()].sort());
+    // Only exactly preload=run.
+    const loose = await metaOverHttp(`${origin}/api/v1/mcp?${MCP_PRELOAD_PARAM}=Run`, provider);
+    expect([...loose.values()].filter((m) => m !== undefined)).toEqual([]);
   });
 });
 

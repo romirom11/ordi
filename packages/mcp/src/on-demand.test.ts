@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { MCP_TOOLS, mcpCoreTools } from '@ordi/shared';
 import { buildServer, type ToolsMode } from './server';
 import { OrdiApiError, OrdiClient } from './client';
-import { annotateTools } from './annotations';
+import { ALWAYS_LOAD_META, annotateTools } from './annotations';
 import {
   NAME_MAX, QUERY_MAX, QUERY_WORDS_MAX, SEARCH_BUDGET_BYTES, SEARCH_LIMIT, SEARCH_NEXT,
   closeMatches, enableToolsOnDemand, rankTools, toolsMode, toolsModeOfQuery, words,
@@ -91,7 +91,10 @@ describe('listed tools', () => {
     const full = new Map((await (await connect('all')).listTools()).tools.map((t) => [t.name, t]));
     for (const tool of (await (await connect('on-demand')).listTools()).tools) {
       if (tool.name === 'tool_search' || tool.name === 'tool_call') continue;
-      expect(tool, tool.name).toEqual(full.get(tool.name));
+      // But for the loading hint, which only this mode adds to the full list's.
+      const { _meta, ...rest } = tool;
+      expect(_meta, tool.name).toEqual({ [ALWAYS_LOAD_META]: true });
+      expect(rest, tool.name).toEqual(full.get(tool.name));
     }
   });
 
@@ -105,6 +108,12 @@ describe('listed tools', () => {
     const byName = new Map((await (await connect('on-demand')).listTools()).tools.map((t) => [t.name, t.annotations]));
     expect(byName.get('tool_search')).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(byName.get('tool_call')).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
+  });
+
+  it('lists every tool it lists as always loaded, the core tools and the proxies: no second search in front of them', async () => {
+    const tools = (await (await connect('on-demand')).listTools()).tools;
+    expect(tools.length).toBe(mcpCoreTools().length + 2);
+    expect(tools.filter((t) => t._meta?.[ALWAYS_LOAD_META] !== true).map((t) => t.name)).toEqual([]);
   });
 });
 

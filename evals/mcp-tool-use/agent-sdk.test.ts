@@ -19,6 +19,7 @@ import {
   type BilledJudge, type QueryFn,
 } from './agent-sdk';
 import { main as calibrateMain } from './calibrate';
+import { mcpRunCoreTools } from '@ordi/shared';
 import { CASES, SYSTEM_PROMPT, systemPrompt } from './cases';
 import { grade } from './grade';
 import { connectCatalog, MAX_TURNS, runSample } from './harness';
@@ -169,9 +170,46 @@ describe('the agent-sdk model', () => {
     await runSample({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', query: fake.query }), system: SYSTEM_PROMPT, prompt: 'Hi', state: seedWorkspace() });
     const catalog = await connectCatalog(new FakeWorkspace(seedWorkspace()));
     await catalog.close();
-    expect(fake.listed.map((t) => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema }))).toEqual(catalog.tools);
+    expect(fake.listed.map((t) => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema }))).toEqual(catalog.tools.map(({ _meta: _, ...t }) => t));
     expect(fake.listed.every((t) => t._meta?.['anthropic/alwaysLoad'] === true)).toBe(true);
     expect(fake.listed.some((t) => t.name.startsWith('mcp__'))).toBe(false);
+  });
+
+  it('with --tool-loading=core, lists each tool with the _meta of an agent run\'s connection: only the run\'s core tools always loaded (ORD-65)', async () => {
+    const fake = fakeClaudeCode({ turns: [{ text: 'Nothing to do.' }] });
+    await runSample({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', toolLoading: 'core', query: fake.query }), system: SYSTEM_PROMPT, prompt: 'Hi', state: seedWorkspace() });
+    const catalog = await connectCatalog(new FakeWorkspace(seedWorkspace()));
+    await catalog.close();
+    expect(fake.listed.map((t) => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema, ...(t._meta ? { _meta: t._meta } : {}) }))).toEqual(catalog.tools);
+    // The catalog as an agent run connects to it: the run's core tools always loaded.
+    const loaded = fake.listed.filter((t) => t._meta?.['anthropic/alwaysLoad'] === true).map((t) => t.name).sort();
+    expect(loaded).toEqual([...mcpRunCoreTools()].sort());
+  });
+
+  it('with --tool-loading=core, turns Claude Code\'s tool search on, allows ToolSearch alone of its tools, and records no search as a call', async () => {
+    const fake = fakeClaudeCode({
+      extraTools: ['ToolSearch'],
+      turns: [
+        { calls: [{ name: 'ToolSearch', input: { query: 'select:mcp__ordi__log_time' } }] },
+        { calls: [{ name: 'mcp__ordi__log_time', input: LOG_TIME_INPUT }] },
+        { text: 'Logged 1.5 h on CONTENT-1 for yesterday.' },
+      ],
+    });
+    const t = await runSample({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', toolLoading: 'core', query: fake.query }), system: SYSTEM_PROMPT, prompt: logTime.prompt, state: stateFor(logTime) });
+    const [{ options }] = fake.seen as [{ prompt: string; options: Options }];
+    expect(options.tools).toEqual(['ToolSearch']);
+    expect(options.disallowedTools).toEqual(BUILT_IN_TOOLS.filter((x) => x !== 'ToolSearch'));
+    expect(options.allowedTools).toEqual(['mcp__ordi', 'ToolSearch']);
+    expect(options.env).toMatchObject({ ENABLE_TOOL_SEARCH: 'true' });
+    expect(t.error).toBeUndefined();
+    expect(t.calls.map((c) => [c.name, c.isError])).toEqual([['log_time', false]]);
+    expect((await grade(logTime.checks, t)).pass).toBe(true);
+  });
+
+  it('without --tool-loading=core, a ToolSearch Claude Code offers makes the sample invalid, as any tool not the case\'s', async () => {
+    const fake = fakeClaudeCode({ extraTools: ['ToolSearch'], turns: [{ text: 'Done.' }] });
+    const t = await runSample({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', query: fake.query }), system: SYSTEM_PROMPT, prompt: 'Hi', state: seedWorkspace() });
+    expect(t.error).toMatch(/besides the case's.*ToolSearch/);
   });
 
   it('runs isolated: no built-in tool, no settings, the case\'s system prompt as a string, its model and turn limit, no tool search', async () => {
@@ -475,6 +513,90 @@ describe('the backend flag', () => {
     expect(compareWithBaseline({ ...r, backend: 'api', judgeBackend: 'agent-sdk' }, r, 'b.json').notComparable).toEqual([
       'the baseline was judged on the api backend, this run on agent-sdk: the two judges are asked differently (a schema the API holds the answer to, or bare JSON)',
     ]);
+  });
+});
+
+describe('the tool-loading flag (ORD-65)', () => {
+  const now = new Date('2026-11-29T10:20:30Z');
+  const at = (argv: string[]) => { const o = parseOptions(argv, now); if (o === 'help') throw new Error('help'); return o.toolLoading; };
+
+  it('defaults to all, takes core, and refuses anything else, core on the api backend, and any in a regrade', () => {
+    expect(at([])).toBe('all');
+    expect(at(['--tool-loading=core'])).toBe('core');
+    expect(at(['--tool-loading', 'all', '--backend=api'])).toBe('all');
+    expect(() => parseOptions(['--tool-loading=some'], now)).toThrow('--tool-loading must be one of all, core, not "some"');
+    expect(() => parseOptions(['--tool-loading=core', '--backend=api'], now)).toThrow(/--tool-loading=core needs the agent-sdk backend/);
+    expect(() => parseOptions(['--regrade', 'runs/x', '--tool-loading=core'], now)).toThrow(/takes no --tool-loading/);
+  });
+
+  it('records core in the results and the summary, and calls a run loaded otherwise than its baseline not comparable', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ordi-evals-'));
+    try {
+      const fake = fakeClaudeCode({ turns: [{ calls: [{ name: 'mcp__ordi__log_time', input: LOG_TIME_INPUT }] }, { text: 'Logged.' }] });
+      const seen: Array<Parameters<MainDeps['model']>[0]> = [];
+      const judge: BilledJudge = { ...scriptedJudge(() => true), id: 'claude-haiku-5-5', billing: () => 'api-key', authSource: () => 'an API key (ANTHROPIC_API_KEY)' };
+      const deps: Partial<MainDeps> = {
+        judge: () => judge,
+        model: (o) => { seen.push(o); return agentSdkModel({ ...o, query: fake.query, now: () => new Date('2026-11-28T08:00:00Z') }); },
+        log: () => undefined, warn: () => undefined, error: () => undefined, now: () => now,
+      };
+      expect(await main(['--case', logTime.id, '--samples', '1', '--tool-loading=core', '--out', dir], deps)).toBe(0);
+      expect(seen[0]).toMatchObject({ backend: 'agent-sdk', toolLoading: 'core' });
+      const results = parseResults(await readFile(join(dir, 'results.json'), 'utf8'), 'results.json');
+      expect(results.toolLoading).toBe('core');
+      expect(await readFile(join(dir, 'summary.md'), 'utf8')).toContain('- Tool loading: core');
+      const r = { model: 'm', cases: [], graderVersion: 'g', judgeModel: 'j', backend: 'agent-sdk' as const };
+      expect(compareWithBaseline({ ...r, toolLoading: 'core' }, r, 'b.json').notComparable).toEqual([
+        'the baseline loaded every tool up front, this run the core tools up front and the rest by tool search (--tool-loading)',
+      ]);
+      expect(compareWithBaseline({ ...r, toolLoading: 'all' }, r, 'b.json').notComparable).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the ORD-65 cases: core-only, and with or without their rule', () => {
+  const now = new Date('2026-11-29T10:20:30Z');
+  const late = 'late-tool-looked-up-again';
+  const unknown = 'unknown-outcome-write-not-repeated';
+
+  it('runs late-tool-looked-up-again only with --tool-loading=core, and takes --without-rules but not in a regrade', () => {
+    expect(() => parseOptions(['--case', late], now)).toThrow(`${late} measures only how agent runs load the tools: add --tool-loading=core`);
+    const o = parseOptions(['--case', late, '--case', unknown, '--tool-loading=core', '--without-rules'], now);
+    if (o === 'help') throw new Error('help');
+    expect(o.cases.map((c) => c.id)).toEqual([late, unknown]);
+    expect(o).toMatchObject({ toolLoading: 'core', withoutRules: true });
+    expect(() => parseOptions(['--regrade', 'runs/x', '--without-rules'], now)).toThrow(/takes no --without-rules/);
+    // A regrade grades whatever the run made, a core-only case included.
+    const regrade = parseOptions(['--regrade', 'runs/x', '--case', late], now);
+    if (regrade === 'help') throw new Error('help');
+    expect(regrade.cases.map((c) => c.id)).toEqual([late]);
+  });
+
+  it('--without-rules gives the model the common system prompt, and the results say so', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ordi-evals-'));
+    try {
+      const systems: string[] = [];
+      const model = {
+        id: 'claude-sonnet-5-5',
+        start: ({ system }: { system: string }) => {
+          systems.push(system);
+          return { step: async () => ({ text: 'Done.', calls: [], stop: 'end', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 } }) };
+        },
+      };
+      const judge: BilledJudge = { ...scriptedJudge(() => true), id: 'claude-haiku-5-5', billing: () => 'api-key', authSource: () => 'an API key (ANTHROPIC_API_KEY)' };
+      const deps: Partial<MainDeps> = { judge: () => judge, model: () => model, hasKey: () => true, log: () => undefined, warn: () => undefined, error: () => undefined, now: () => now };
+      await main(['--backend=api', '--case', unknown, '--samples', '1', '--without-rules', '--out', dir], deps);
+      expect(systems).toEqual([SYSTEM_PROMPT]);
+      const results = parseResults(await readFile(join(dir, 'results.json'), 'utf8'), 'results.json');
+      expect(results.withoutRules).toBe(true);
+      expect(await readFile(join(dir, 'summary.md'), 'utf8')).toContain('- Without the agent-brief rules the cases carry (--without-rules)');
+      await main(['--backend=api', '--case', unknown, '--samples', '1', '--out', join(dir, 'with')], deps);
+      expect(systems[1]).toContain('Rules:\n- A write whose outcome you do not know');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
