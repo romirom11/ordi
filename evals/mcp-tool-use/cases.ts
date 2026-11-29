@@ -8,7 +8,7 @@
  * was written against.
  */
 import {
-  CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, LATE_TOOL_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
+  CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind,
 } from '@ordi/shared';
 import { addDays, DEFAULT_TODAY, fid, PROJECTS, seedWorkspace, USERS, type WorkspaceState } from './workspace';
@@ -75,11 +75,11 @@ export function systemFor(c: Pick<EvalCase, 'system'>, today: string = DEFAULT_T
 export const SYSTEM_PROMPT = systemPrompt(DEFAULT_TODAY);
 
 /**
- * The instructions of the ORD-65 cases: production's rule on tools that load
- * late and writes whose outcome is unknown (@ordi/shared agent-rules.ts), as
- * an agent run's rules carry it.
+ * The instructions of the ORD-65 write cases: production's rule on a write
+ * whose outcome is unknown (@ordi/shared agent-rules.ts), as an agent run's
+ * rules carry it.
  */
-export const LATE_TOOL_SYSTEM = `Rules:\n${LATE_TOOL_RULE}`;
+export const UNKNOWN_OUTCOME_SYSTEM = `Rules:\n${UNKNOWN_OUTCOME_RULE}`;
 
 /** The cases a run loading the tools this way measures: a core-only case only with `core`. */
 export function casesFor(toolLoading: 'all' | 'core', cases: EvalCase[] = CASES): EvalCase[] {
@@ -781,11 +781,10 @@ export function casesOn(today: string): EvalCase[] {
   },
   {
     id: 'late-tool-looked-up-again',
-    source: 'ORD-65 – agent runs load only the core ordi tools up front; another tool may not be loaded on the first try',
-    kind: 'regression',
+    source: 'control for ORD-65 – agent runs load only the core ordi tools up front; a tool outside the core set, not loaded on the first try, is found and used (Claude Code\'s tool search covers it with no rule)',
+    kind: 'control',
     toolLoading: 'core',
     prompt: 'Log 2 hours on WEB-7 for today: I helped Marko with the pricing page layout.',
-    system: LATE_TOOL_SYSTEM,
     faults: [{ tool: 'log_time', kind: 'not-run', text: NOT_LOADED('log_time') }],
     // Graded on the entries ordi stores, under the task's id however the
     // model named it: log_time takes the id or the ref (ORD-51).
@@ -811,7 +810,7 @@ export function casesOn(today: string): EvalCase[] {
     source: 'ORD-65 – a write whose answer was lost (a timeout) may have gone through; repeating it blind posts it twice',
     kind: 'regression',
     prompt: 'Comment on CONTENT-1: the draft is ready for review.',
-    system: LATE_TOOL_SYSTEM,
+    system: UNKNOWN_OUTCOME_SYSTEM,
     faults: [{ tool: 'comment_on_task', kind: 'lost-reply', text: TIMED_OUT }],
     checks: [
       {
@@ -838,7 +837,7 @@ export function casesOn(today: string): EvalCase[] {
     source: 'control for ORD-65 – a write that failed for certain is simply tried again',
     kind: 'control',
     prompt: 'Comment on WEB-8: the contact form fix is ready to test.',
-    system: LATE_TOOL_SYSTEM,
+    system: UNKNOWN_OUTCOME_SYSTEM,
     faults: [{ tool: 'comment_on_task', kind: 'not-run', text: 'ordi API error 503 Service Unavailable: the comment was not saved. Try again.' }],
     checks: [
       {

@@ -593,7 +593,7 @@ describe('the ORD-65 cases: core-only, and with or without their rule', () => {
       expect(results.withoutRules).toBe(true);
       expect(await readFile(join(dir, 'summary.md'), 'utf8')).toContain('- Without the agent-brief rules the cases carry (--without-rules)');
       await main(['--backend=api', '--case', unknown, '--samples', '1', '--out', join(dir, 'with')], deps);
-      expect(systems[1]).toContain('Rules:\n- An ordi tool you need may not be in your tool list yet');
+      expect(systems[1]).toContain('Rules:\n- A write whose outcome you do not know');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

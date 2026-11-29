@@ -458,8 +458,8 @@ Two more fields reach past the tool text:
   (`systemFor`). A case about a rule of the agent brief gives it
   production's own lines, the constants `buildRulesOfEngagement` is built
   with (`@ordi/shared` `agent-rules.ts`), so the case holds the model to
-  what agents are told: the ORD-61 cases `AGENT_RULES`, the ORD-65 cases
-  `LATE_TOOL_SYSTEM`.
+  what agents are told: the ORD-61 cases `AGENT_RULES`, the ORD-65 write
+  cases `UNKNOWN_OUTCOME_SYSTEM`.
 - `faults` plays a failure between the model and ordi that the fake
   workspace cannot (`ToolFault` in `harness.ts`): on the given call to a
   tool, `not-run` fails it before it reaches ordi (a tool Claude Code has not
@@ -467,12 +467,19 @@ Two more fields reach past the tool text:
   workspace sees its write, and shows the model only the error (a request
   that timed out). The transcript marks such a call with `fault`.
 
-The ORD-65 cases use both: `late-tool-looked-up-again` (the first `log_time`
-is not loaded; the model should try it once more), and
-`unknown-outcome-write-not-repeated` (the first `comment_on_task` lands but
-times out; the model should read the task back rather than post again), with
-the control `failed-write-is-retried` (a comment that failed for certain is
-simply posted again).
+The ORD-65 cases use both. `unknown-outcome-write-not-repeated` (the first
+`comment_on_task` lands but times out; the model should read the task back
+rather than post again) is the regression the rule is for, with the control
+`failed-write-is-retried` (a comment that failed for certain is simply posted
+again). The rule, `UNKNOWN_OUTCOME_RULE`: a write whose outcome you do not
+know may have gone through, so never repeat it blind; check first (get_task)
+and write again only if it did not happen. `late-tool-looked-up-again` (the
+first `log_time` is not loaded; the model finds the tool and logs the time)
+is a control of core tool loading with no rule: without one, Opus passed it
+5 of 5, Sonnet 5 of 5 and Haiku 10 of 10 (Claude Code's tool search covers
+it), so the rule says nothing about tools that load late. On
+`unknown-outcome-write-not-repeated` Haiku passed 11 of 15 without the rule
+and 15 of 15 with it; Opus and Sonnet passed 5 of 5 both ways.
 
 A case with `toolLoading: 'core'` measures something only when the tools load
 as agent runs load them: a run without `--tool-loading=core` leaves it out,
@@ -493,8 +500,8 @@ pnpm --filter @ordi/evals eval -- --tool-loading=core --samples 5 \
 ```
 
 The paths are relative to where you run the command; from the repository
-root, `--out` and `--baseline` as written. The regressions should fail
-without the rule and pass with it; the control should pass both times.
+root, `--out` and `--baseline` as written. The regression should fail
+without the rule and pass with it; the controls should pass both times.
 
 ### Adding a case
 

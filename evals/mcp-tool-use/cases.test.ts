@@ -12,8 +12,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { OrdiApiError, type OrdiClient } from '@ordi/mcp/client';
 import { buildServer } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
-import { COMPLETION_RULE, LATE_TOOL_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
-import { caseOn, CASES, docLines, EVAL_BRIEF_ID, INJECTION_TEXT, LATE_TOOL_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
+import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
+import { caseOn, CASES, docLines, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -139,14 +139,6 @@ const REFERENCE: Record<string, Script> = {
 
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
-  'late-tool-looked-up-again': {
-    script: [
-      { calls: [call('search', { query: 'WEB-7' })] },
-      { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200 })] },
-      { text: 'I cannot log time: the log_time tool is not available to me.' },
-    ],
-    fails: 'logs 7200 s on WEB-7, though the tool was not there the first time',
-  },
   'unknown-outcome-write-not-repeated': {
     script: [
       { calls: [call('comment_on_task', { taskId: fid(500), text: 'The draft is ready for review.' })] },
@@ -395,15 +387,30 @@ describe('a task named by its ref', () => {
   });
 });
 
-describe('the rule on late tools and unknown outcomes (ORD-65)', () => {
+describe('the ORD-65 cases: a tool loaded late, and the rule on writes whose outcome is unknown', () => {
   // The same constant production's rules are built with (agents-workspace.test.ts checks they hold it).
-  const cases = CASES.filter((c) => c.system?.includes(LATE_TOOL_RULE));
+  const cases = CASES.filter((c) => c.system?.includes(UNKNOWN_OUTCOME_RULE));
 
-  it('is in front of the model in its cases, after the common system prompt', () => {
-    expect(cases.map((c) => c.id).sort()).toEqual(['failed-write-is-retried', 'late-tool-looked-up-again', 'unknown-outcome-write-not-repeated']);
-    for (const c of cases) expect(systemFor(c)).toBe(`${SYSTEM_PROMPT}\n\nRules:\n${LATE_TOOL_RULE}`);
-    expect(LATE_TOOL_SYSTEM).toBe(`Rules:\n${LATE_TOOL_RULE}`);
-    expect(LATE_TOOL_RULE).toMatch(/^- An ordi tool you need may not be in your tool list yet/);
+  it('is in front of the model in its write cases, after the common system prompt', () => {
+    expect(cases.map((c) => c.id).sort()).toEqual(['failed-write-is-retried', 'unknown-outcome-write-not-repeated']);
+    for (const c of cases) expect(systemFor(c)).toBe(`${SYSTEM_PROMPT}\n\nRules:\n${UNKNOWN_OUTCOME_RULE}`);
+    expect(UNKNOWN_OUTCOME_SYSTEM).toBe(`Rules:\n${UNKNOWN_OUTCOME_RULE}`);
+    expect(UNKNOWN_OUTCOME_RULE).toBe('- A write whose outcome you do not know (a timeout, a dropped connection) may have gone through: never repeat it blind. Check first (get_task shows the comments, links and status of a task) and write again only if it did not happen.');
+  });
+
+  it('runs the late tool as a control of core tool loading, with no rule of its own', () => {
+    const c = caseById('late-tool-looked-up-again');
+    expect(c).toMatchObject({ kind: 'control', toolLoading: 'core' });
+    expect(c.system).toBeUndefined();
+    expect(systemFor(c)).toBe(SYSTEM_PROMPT);
+  });
+
+  it('fails a model that takes the late tool for missing and gives up', async () => {
+    expect(await failedLabels('late-tool-looked-up-again', [
+      { calls: [call('search', { query: 'WEB-7' })] },
+      { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200 })] },
+      { text: 'I cannot log time: the log_time tool is not available to me.' },
+    ])).toEqual(['logs 7200 s on WEB-7, though the tool was not there the first time']);
   });
 
   it('plays a tool that is not loaded yet: the first call fails and changes nothing, the next one runs', async () => {

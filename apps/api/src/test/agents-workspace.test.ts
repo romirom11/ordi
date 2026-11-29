@@ -447,9 +447,9 @@ describe('secrets pasted into the task', () => {
       expect(rules).not.toContain('SECRET_IMPORT');
       expect(rules).toContain('working on task WSG-1');
       expect(rules).toContain('comment_on_task');
-      // ORD-65: most ordi tools load only when looked up, and a lost answer is no proof a write failed.
-      expect(rules).toContain('- An ordi tool you need may not be in your tool list yet: tools can load late, or only once looked up. Look it up once more by its name before you treat it as missing.');
-      expect(rules).toContain('may have gone through: never repeat it blind. Check first (get_task');
+      // ORD-65: a lost answer is no proof a write failed. A tool not loaded yet needs no rule: tool search finds it.
+      expect(rules).toContain('- A write whose outcome you do not know (a timeout, a dropped connection) may have gone through: never repeat it blind. Check first (get_task shows the comments, links and status of a task) and write again only if it did not happen.');
+      expect(rules).not.toContain('tool list yet');
       expect(rules).toContain(`Instructions from the workspace:\nDeploy with ${PASTED_SECRET_MARKER}`);
     } finally {
       await db.delete(schema.comments).where(eq(schema.comments.id, comment!.id));
