@@ -13,6 +13,13 @@
  * - destructive – deletes something, replaces a whole text body, or sends
  *   something out of ordi that cannot be called back.
  *
+ * A destructive tool is also what waits for a person's approval when the
+ * token carries the confirm policy `irreversible` (an agent run with "Ask
+ * before irreversible actions"): the call is stored as a proposal instead of
+ * running (packages/mcp/src/proposals.ts, plan 2026-11-28-001 R2). openWorld
+ * alone does not make a call wait: upload_attachment fetching a public url
+ * changes nothing that cannot be removed again.
+ *
  * idempotent: calling it twice with the same arguments leaves the same state
  * as calling it once. openWorld: it reaches past this ordi workspace (sends
  * email, fetches a url).
@@ -191,4 +198,17 @@ export function mcpRunCoreTools(): McpToolName[] {
 /** Tool names of one kind, in catalog order – what Settings → MCP lists. */
 export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
   return (Object.keys(MCP_TOOLS) as McpToolName[]).filter((name) => kinds.includes(MCP_TOOLS[name].kind));
+}
+
+/**
+ * Whether a call to this tool waits for a person's approval on a connection
+ * with the confirm policy `irreversible`: exactly the destructive tools.
+ */
+export function mcpToolNeedsApproval(name: string): boolean {
+  return (MCP_TOOLS as Record<string, McpToolMeta>)[name]?.kind === 'destructive';
+}
+
+/** The tools whose calls wait for approval under that policy, in catalog order. */
+export function mcpApprovalTools(): McpToolName[] {
+  return (Object.keys(MCP_TOOLS) as McpToolName[]).filter(mcpToolNeedsApproval);
 }

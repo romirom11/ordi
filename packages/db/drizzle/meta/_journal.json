@@ -414,6 +414,13 @@
       "when": 1795967066004,
       "tag": "0058_agent_run_subjects",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1795970795732,
+      "tag": "0059_agent_proposals",
+      "breakpoints": true
     }
   ]
 }

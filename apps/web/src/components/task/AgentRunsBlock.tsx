@@ -1,5 +1,7 @@
 /**
- * Agent runs on a task (plan 2026-09-05-001, R31, R33, R50).
+ * Agent runs on a task (plan 2026-09-05-001, R31, R33, R50), with the
+ * agents' proposals on it above them: irreversible actions waiting for a
+ * person's approval (plan 2026-11-28-001, R6), decided on their cards.
  *
  * Visibility follows the task: anyone who can open it sees the runs and the
  * live log. Cancel and retry need task write or `agents.manage`, exactly as
@@ -17,6 +19,8 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useCan } from '../../lib/auth';
+import { useTaskProposals } from '../../lib/queries';
+import { ProposalCard } from './ProposalCard';
 import { Badge, Button, Spinner, cn, fmtMoney, fmtRelative } from '../ui';
 import { toast } from '../overlays';
 import { useT, extendDict } from '../../lib/i18n';
@@ -57,6 +61,8 @@ extendDict({
     'runs.rateLimit': 'Rate limit until {when}',
     'runs.model': 'Model {model}',
     'runs.pr': 'Pull request',
+    'runs.proposals': 'Waiting for approval',
+    'runs.pastProposals': 'Earlier proposals',
   },
   uk: {
     'runs.title': 'Запуски агента',
@@ -93,6 +99,8 @@ extendDict({
     'runs.rateLimit': 'Ліміт до {when}',
     'runs.model': 'Модель {model}',
     'runs.pr': 'Пулреквест',
+    'runs.proposals': 'Чекає на погодження',
+    'runs.pastProposals': 'Попередні пропозиції',
   },
 });
 
@@ -417,8 +425,12 @@ export function AgentRunsBlock({ taskId, canWrite, showWhenEmpty }: {
     [runsQ.data],
   );
   const hasActive = runs.some((r) => ACTIVE.includes(r.status));
+  const proposalsQ = useTaskProposals(taskId);
+  const proposals = proposalsQ.data ?? [];
+  const pending = proposals.filter((p) => p.status === 'pending');
+  const decided = proposals.filter((p) => p.status !== 'pending');
 
-  if (runs.length === 0 && !showWhenEmpty) return null;
+  if (runs.length === 0 && proposals.length === 0 && !showWhenEmpty) return null;
   const canAct = canWrite || can('agents.manage');
 
   return (
@@ -427,6 +439,13 @@ export function AgentRunsBlock({ taskId, canWrite, showWhenEmpty }: {
         <h2 className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
           <Bot size={13} /> {t('runs.title')}
         </h2>
+        {pending.length > 0 && (
+          <div className="mb-2 rounded-lg border border-warning/40 bg-warning/5" aria-label={t('runs.proposals')}>
+            <div className="divide-y divide-border">
+              {pending.map((p) => <ProposalCard key={p.id} proposal={p} />)}
+            </div>
+          </div>
+        )}
         {runs.length === 0 ? (
           <p className="text-[13px] text-faint">{t('runs.none')}</p>
         ) : (
@@ -435,6 +454,14 @@ export function AgentRunsBlock({ taskId, canWrite, showWhenEmpty }: {
               <RunRow key={run.id} run={run} canAct={canAct} canRetry={i === 0} hasActive={hasActive} />
             ))}
           </div>
+        )}
+        {decided.length > 0 && (
+          <details className="mt-2">
+            <summary className="cursor-pointer list-none text-[11px] text-faint hover:text-foreground">{t('runs.pastProposals')} · {decided.length}</summary>
+            <div className="mt-1 divide-y divide-border rounded-lg border border-border bg-card">
+              {decided.map((p) => <ProposalCard key={p.id} proposal={p} />)}
+            </div>
+          </details>
         )}
       </section>
       {/* The block owns its separator: it renders only for tasks agents touch. */}

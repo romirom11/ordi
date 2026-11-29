@@ -28,7 +28,7 @@ import { resolveRunSecrets } from '../domains/secrets/service';
 const MIN_LENGTH = 8;
 
 /** Replace values in keys as well as in string leaves. */
-function scrubDeep(value: unknown, secrets: string[]): unknown {
+export function scrubDeep(value: unknown, secrets: string[]): unknown {
   if (Array.isArray(value)) return value.map((v) => scrubDeep(v, secrets));
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
@@ -65,29 +65,46 @@ function readings(value: unknown): string[] {
   return [all.join(''), keys.join(''), interleaved.join(''), text.join('')];
 }
 
+/** A value split across strings survives scrubDeep: true when one still reads out of the cleaned value. */
+export function stillCarriesSecret(cleaned: unknown, values: string[]): boolean {
+  const joined = readings(cleaned);
+  return values.some((v) => joined.some((r) => r.includes(v)));
+}
+
 async function refuse(c: Parameters<MiddlewareHandler<AppEnv>>[0], runId: string) {
   await recordRunEvent(runId, 'error', { message: `A write to ${c.req.method} ${c.req.path} was refused: it carried a project secret's value.` });
   return c.json({ error: { code: 'domain_rule', message: 'This write contains the value of a project secret. Read secrets from the environment and never write them to ordi.' } }, 422);
 }
 
-export const scrubAgentWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const actor = c.get('actor');
-  if (!actor || actor.actorType !== 'agent' || !actor.apiTokenId || !isMutatingMethod(c.req.method)) return next();
-
+/**
+ * The active run a token belongs to and the secret values its writes must
+ * not carry; null for a token of no active run. Also what a proposal's
+ * stored arguments are cleaned with (domains/agents/proposals.ts).
+ */
+export async function activeRunSecrets(tokenId: string): Promise<{ run: { id: string }; values: string[] } | null> {
   const { db } = getDb();
   const [run] = await db.select({
     id: schema.agentRuns.id, status: schema.agentRuns.status, projectId: schema.agentRuns.projectId,
     agentUserId: schema.agentRuns.agentUserId, taskId: schema.agentRuns.taskId, requestedBy: schema.agentRuns.requestedBy,
-  }).from(schema.agentRuns).where(eq(schema.agentRuns.tokenId, actor.apiTokenId));
-  if (!run || !(AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(run.status)) return next();
+  }).from(schema.agentRuns).where(eq(schema.agentRuns.tokenId, tokenId));
+  if (!run || !(AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(run.status)) return null;
 
   // Project secrets reach only a task's run; a conversation's or an automation's has none.
   const fresh = run.projectId && run.taskId
     ? (await resolveRunSecrets({ ...run, projectId: run.projectId, taskId: run.taskId })).vars.map((v) => v.value)
     : [];
   // The briefs' block ids too (ORD-61), every one of the session, on whichever replica the write lands.
-  const values = [...new Set([...registeredRunSecrets(run.id), ...fresh, ...(await sessionBriefNonces(run.id, actor.apiTokenId))])].filter((v) => v.length >= MIN_LENGTH);
-  if (!values.length) return next();
+  const values = [...new Set([...registeredRunSecrets(run.id), ...fresh, ...(await sessionBriefNonces(run.id, tokenId))])].filter((v) => v.length >= MIN_LENGTH);
+  return values.length ? { run, values } : null;
+}
+
+export const scrubAgentWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const actor = c.get('actor');
+  if (!actor || actor.actorType !== 'agent' || !actor.apiTokenId || !isMutatingMethod(c.req.method)) return next();
+
+  const found = await activeRunSecrets(actor.apiTokenId);
+  if (!found) return next();
+  const { run, values } = found;
 
   // Whatever the content type says: routes parse JSON bodies regardless of
   // it, so a body is read as JSON when it parses as JSON. Anything else – an
@@ -105,8 +122,7 @@ export const scrubAgentWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
   const cleaned = scrubDeep(body, values);
   // A value split across strings – sibling text nodes of a rich-text document,
   // a key and its value – survives per-string replacement: refuse the write.
-  const joined = readings(cleaned);
-  if (values.some((v) => joined.some((r) => r.includes(v)))) return refuse(c, run.id);
+  if (stillCarriesSecret(cleaned, values)) return refuse(c, run.id);
   const text = JSON.stringify(cleaned);
   if (text === JSON.stringify(body)) return next();
 

@@ -49,18 +49,47 @@ export interface InboxApproval {
   halfDay: boolean;
 }
 
+export type ProposalStatus = 'pending' | 'approved' | 'declined' | 'expired' | 'failed';
+
+/** An agent's irreversible action waiting for a person, as GET /inbox and /agent-proposals describe it for the reader. */
+export interface AgentProposal {
+  id: string;
+  status: ProposalStatus;
+  tool: string;
+  title: string;
+  summary: string;
+  target: { label: string | null; context: string | null; link: string | null };
+  arguments: Record<string, unknown> | null;
+  agent: { id: string; name: string };
+  runId: string | null;
+  subject: string | null;
+  taskId: string | null;
+  task: { id: string; projectId: string; ref: string; title: string } | null;
+  waitingOn: { id: string; name: string } | null;
+  decidedBy: { id: string; name: string } | null;
+  decidedAt: string | null;
+  declineReason: string | null;
+  result: string | null;
+  error: string | null;
+  expiresAt: string;
+  createdAt: string;
+  canDecide: boolean;
+}
+
 export interface InboxData {
   waitingOnYou: InboxQuestion[];
   agentStopped: InboxStoppedRun[];
   mentions: InboxMention[];
   approvals: InboxApproval[];
+  /** Agents' irreversible actions waiting for this person's approval. */
+  proposals: AgentProposal[];
   /** The approver's own employee card, where leave is decided; null without one. */
   approverEmployeeId: string | null;
   /** Full counts where a section shows only the newest rows. */
   totals: { waitingOnYou: number };
 }
 
-export interface InboxCount { waitingOnYou: number; approvals: number; total: number }
+export interface InboxCount { waitingOnYou: number; approvals: number; proposals: number; total: number }
 
 export const taskLink = (task: InboxTaskRef): string => `/projects/${task.projectId}/tasks/${task.id}`;
 

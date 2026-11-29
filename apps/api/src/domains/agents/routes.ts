@@ -11,10 +11,10 @@ import {
   agentCredentialInputSchema, updateAgentCredentialSchema, createAgentSchema, updateAgentSchema,
   customMcpConnectorInputSchema, libraryMcpConnectorInputSchema, updateMcpConnectorSchema, listAgentRunsQuerySchema,
   createExternalAgentSchema, updateExternalAgentSchema, issueExternalAgentTokenSchema,
-  myAgentInputSchema, issueMyAgentTokenSchema,
+  myAgentInputSchema, issueMyAgentTokenSchema, listAgentProposalsQuerySchema, declineAgentProposalSchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
-import { requireAuth, currentActor } from '../../core/auth';
+import { requireAuth, requireSession, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
 import { env } from '../../env';
 import { err } from '../../lib/errors';
@@ -24,6 +24,7 @@ import * as external from './external';
 import * as connectors from './connectors';
 import { startConnectorOAuth, revokeConnectorOAuth, connectorCallbackUrl } from './connector-oauth';
 import * as runs from './runs';
+import * as proposals from './proposals';
 import { listWorkers } from './run-service';
 import { runtimeAdapter } from './runtime';
 import { accessibleProjectIds } from '../../core/access';
@@ -206,6 +207,22 @@ export function agentsRoutes() {
 
   app.post('/agent-runs/:id/cancel', async (c) => c.json(await runs.cancelRun(currentActor(c), c.req.param('id'))));
   app.post('/agent-runs/:id/retry', async (c) => c.json(await runs.retryRun(currentActor(c), c.req.param('id')), 201));
+
+  // ── Proposals (plan 2026-11-28-001, R1-R8): an agent's irreversible action
+  // waiting for a person. Like the runs, reading follows the task (or the
+  // person it waits on); deciding needs a signed-in person – an API token,
+  // a run's included, never approves anything.
+  app.get('/agent-proposals', async (c) => {
+    const q = listAgentProposalsQuerySchema.parse(c.req.query());
+    return c.json({ data: await proposals.listTaskProposals(currentActor(c), q.taskId, q.limit) });
+  });
+  app.get('/agent-proposals/:id', async (c) => c.json(await proposals.getProposal(currentActor(c), c.req.param('id'))));
+  app.post('/agent-proposals/:id/approve', requireSession, async (c) =>
+    c.json(await proposals.approveProposal(currentActor(c), c.req.param('id'))));
+  app.post('/agent-proposals/:id/decline', requireSession, async (c) => {
+    const body = declineAgentProposalSchema.parse(await c.req.json().catch(() => ({})));
+    return c.json(await proposals.declineProposal(currentActor(c), c.req.param('id'), body.reason));
+  });
 
   return app;
 }

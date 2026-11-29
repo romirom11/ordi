@@ -1,16 +1,19 @@
 /**
  * Inbox ("Вхідні"): everything waiting on me, in one place – questions put to
- * me on tasks, agent runs that stopped on my work, my mentions and the leave
- * requests waiting on my decision. Each row links to the thing itself; the
- * work is done there, not here. The data and the links live in lib/inbox.ts.
+ * me on tasks, agents' irreversible actions waiting for my approval, agent
+ * runs that stopped on my work, my mentions and the leave requests waiting on
+ * my decision. Each row links to the thing itself; the work is done there,
+ * not here – except a proposal, which is approved or declined on its card.
+ * The data and the links live in lib/inbox.ts.
  */
 import type { ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AtSign, Bot, CalendarCheck, Inbox, MessageCircleQuestion } from 'lucide-react';
+import { AtSign, Bot, CalendarCheck, Inbox, MessageCircleQuestion, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
 import { Link } from '../lib/router';
 import { useT, extendDict } from '../lib/i18n';
 import { EmptySection, EmptyState, PageHeader, Skeleton, cn, fmtDate, fmtRelative } from '../components/ui';
+import { ProposalCard } from '../components/task/ProposalCard';
 import {
   approvalLink, mentionLink, taskLink, useInbox,
   type InboxApproval, type InboxMention, type InboxQuestion, type InboxStoppedRun,
@@ -23,12 +26,14 @@ extendDict({
     'inbox.agentStopped': 'Agent stopped',
     'inbox.mentions': 'Mentions',
     'inbox.approvals': 'Approvals',
+    'inbox.proposals': 'Waiting for your approval',
+    'inbox.emptyProposals': 'No agent is waiting for your approval.',
     'inbox.emptyWaiting': 'Nobody is waiting on an answer from you.',
     'inbox.emptyStopped': 'No agent has stopped on your work.',
     'inbox.emptyMentions': 'No mentions in the last 30 days.',
     'inbox.emptyApprovals': 'Nothing waits on your approval.',
     'inbox.allClear': 'All clear',
-    'inbox.allClearHint': 'Questions put to you, stopped agent runs, mentions and approvals will show up here.',
+    'inbox.allClearHint': 'Questions put to you, agents\' actions waiting for your approval, stopped agent runs, mentions and approvals will show up here.',
     'inbox.loadFailed': 'Could not load the Inbox',
     'inbox.asks': '{name} asks',
     'inbox.failed': 'Failed',
@@ -44,12 +49,14 @@ extendDict({
     'inbox.agentStopped': 'Агент зупинився',
     'inbox.mentions': 'Згадки',
     'inbox.approvals': 'Погодження',
+    'inbox.proposals': 'Чекає на ваше погодження',
+    'inbox.emptyProposals': 'Жоден агент не чекає на ваше погодження.',
     'inbox.emptyWaiting': 'Ніхто не чекає на вашу відповідь.',
     'inbox.emptyStopped': 'Жоден агент не зупинився на вашій роботі.',
     'inbox.emptyMentions': 'Згадок за останні 30 днів немає.',
     'inbox.emptyApprovals': 'Нічого не чекає на ваше погодження.',
     'inbox.allClear': 'Усе розібрано',
-    'inbox.allClearHint': 'Тут з’являться питання до вас, зупинені запуски агентів, згадки та погодження.',
+    'inbox.allClearHint': 'Тут з’являться питання до вас, дії агентів, що чекають на ваше погодження, зупинені запуски агентів, згадки та погодження.',
     'inbox.loadFailed': 'Не вдалося завантажити Вхідні',
     'inbox.asks': '{name} питає',
     'inbox.failed': 'Помилка',
@@ -180,7 +187,7 @@ export function InboxPage() {
   const t = useT();
   const q = useInbox();
   const d = q.data;
-  const total = d ? d.waitingOnYou.length + d.agentStopped.length + d.mentions.length + d.approvals.length : 0;
+  const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length : 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -197,6 +204,9 @@ export function InboxPage() {
         <div className="pb-10">
           <Section icon={<MessageCircleQuestion size={13} />} title={t('inbox.waitingOnYou')} count={Math.max(d.totals?.waitingOnYou ?? 0, d.waitingOnYou.length)} empty={t('inbox.emptyWaiting')}>
             {d.waitingOnYou.map((x) => <QuestionRow key={x.id} q={x} />)}
+          </Section>
+          <Section icon={<ShieldAlert size={13} />} title={t('inbox.proposals')} count={d.proposals?.length ?? 0} empty={t('inbox.emptyProposals')}>
+            {(d.proposals ?? []).map((x) => <li key={x.id}><ProposalCard proposal={x} showTask /></li>)}
           </Section>
           <Section icon={<CalendarCheck size={13} />} title={t('inbox.approvals')} count={d.approvals.length} empty={t('inbox.emptyApprovals')}>
             {d.approvals.map((x) => <ApprovalRow key={x.id} a={x} to={approvalLink(d.approverEmployeeId)} />)}

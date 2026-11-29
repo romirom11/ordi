@@ -14,6 +14,7 @@ import { startEmailDeliveryWorker } from './email-delivery';
 import { runSalesWorkDigests } from './sales-digest';
 import { startAgentRunsWorker } from './agent-runs';
 import { localRunBackend } from '../domains/agents/run-service';
+import { expireAgentProposals } from '../domains/agents/proposals';
 
 let boss: PgBoss | null = null;
 let stopEmailDelivery: (() => void) | null = null;
@@ -50,13 +51,20 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(oauthQueue);
     await boss.work(oauthQueue, async () => { await runOAuthTokenCleanup(); });
     await boss.schedule(oauthQueue, '35 * * * *');
-    logger.info('pg-boss scheduled daily jobs + sales digests + imap polling + oauth clean-up');
+    // Agents' proposals nobody decided in 7 days: reads already treat them as
+    // expired, this marks them so.
+    const proposalQueue = 'agent-proposal-expiry';
+    await boss.createQueue(proposalQueue);
+    await boss.work(proposalQueue, async () => { await expireAgentProposals(); });
+    await boss.schedule(proposalQueue, '40 * * * *');
+    logger.info('pg-boss scheduled daily jobs + sales digests + imap polling + oauth clean-up + proposal expiry');
   } catch (e) {
     logger.warn({ err: e }, 'pg-boss unavailable; using interval fallback for daily jobs');
     setInterval(() => { runAllDailyJobs().catch((err) => logger.error({ err }, 'daily jobs failed')); }, 6 * 3600_000);
     setInterval(() => { runSalesWorkDigests().catch((err) => logger.error({ err }, 'sales digest failed')); }, 60 * 60_000);
     setInterval(() => { pollIntakeMailboxes().catch((err) => logger.error({ err }, 'imap poll failed')); }, 10 * 60_000);
     setInterval(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'oauth clean-up failed')); }, 60 * 60_000);
+    setInterval(() => { expireAgentProposals().catch((err) => logger.error({ err }, 'proposal expiry failed')); }, 60 * 60_000);
   }
 
   // run once shortly after boot so a fresh instance catches up

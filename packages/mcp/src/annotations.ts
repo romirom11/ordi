@@ -20,7 +20,8 @@
  */
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
-import { MCP_PRELOAD_RUN, MCP_TOOLS, type McpToolMeta } from '@ordi/shared';
+import { MCP_PRELOAD_RUN, MCP_TOOLS, mcpToolNeedsApproval, type McpToolMeta } from '@ordi/shared';
+import { proposingHandler, type ConfirmPolicy } from './proposals';
 
 /** The tool `_meta` key Claude Code reads: true keeps the tool out of its tool search, always in the prompt. */
 export const ALWAYS_LOAD_META = 'anthropic/alwaysLoad';
@@ -60,12 +61,16 @@ export type ToolRegistry = ReadonlyMap<string, RegisteredTool>;
  * and, on a `run` connection, a run core tool its loading hint. A tool missing from MCP_TOOLS is refused
  * at startup rather than served bare.
  *
+ * Under a confirm policy (proposals.ts), a destructive tool's handler is
+ * swapped here for one that stores the call as a proposal: the same one
+ * place, so a direct call and tool_call both reach the proposal.
+ *
  * Returns the registry of those tools. It holds the SDK's own registered tool
  * objects, so whatever later wraps a tool – the strict input schema, a handler
  * swapped in with update() – is what a lookup in it finds; the SDK's private
  * table is never read.
  */
-export function annotateTools(server: McpServer, preload: Preload = 'none'): ToolRegistry {
+export function annotateTools(server: McpServer, preload: Preload = 'none', confirm?: ConfirmPolicy): ToolRegistry {
   const registry = new Map<string, RegisteredTool>();
   const register = server.tool.bind(server) as (name: string, ...rest: unknown[]) => RegisteredTool;
   server.tool = ((name: string, ...rest: unknown[]) => {
@@ -74,6 +79,7 @@ export function annotateTools(server: McpServer, preload: Preload = 'none'): Too
     const tool = register(name, ...rest);
     const _meta = toolMeta(meta, preload);
     tool.update({ title: meta.title, annotations: toolAnnotations(meta), ...(_meta ? { _meta } : {}) });
+    if (confirm && mcpToolNeedsApproval(name)) tool.update({ callback: proposingHandler(name, confirm) as never });
     registry.set(name, tool);
     // remove() is update({ name: null }): a tool removed (or renamed away from
     // its catalog name) leaves the registry too, so tool_call cannot reach

@@ -17,6 +17,7 @@ import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { annotateTools, type Preload } from './annotations';
 import { refuseUnknownArguments } from './arguments';
 import { enableToolsOnDemand, type ToolsMode } from './on-demand';
+import type { ConfirmPolicy } from './proposals';
 
 export { decodeEntities, scrub };
 
@@ -29,6 +30,7 @@ export { textToDoc, docToText };
 export { toolsMode, toolsModeOfQuery, type ToolsMode } from './on-demand';
 /** The `_meta` key a run core tool is listed with, so Claude Code loads it up front (annotations.ts). */
 export { ALWAYS_LOAD_META, preloadOfQuery, type Preload } from './annotations';
+export { proposalMessage, proposalResult, type ConfirmPolicy, type ProposedCall, type StoredProposal } from './proposals';
 
 export interface BuildServerOptions {
   /**
@@ -43,11 +45,17 @@ export interface BuildServerOptions {
    * to 'none': no loading hint, every tool left to the client.
    */
   preload?: Preload;
+  /**
+   * The token's confirm policy `irreversible`: destructive tools store the
+   * call as a proposal for a person to approve instead of running it
+   * (proposals.ts). Absent: every tool runs.
+   */
+  confirm?: ConfirmPolicy;
 }
 
 export function buildServer(client: OrdiClient, options: BuildServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'ordi', version: '1.0.0' });
-  const registry = annotateTools(server, options.preload);
+  const registry = annotateTools(server, options.preload, options.confirm);
   refuseUnknownArguments(server);
 
   // Every write goes through one decode pass: whatever tool the text arrives

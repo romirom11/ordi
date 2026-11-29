@@ -12,6 +12,13 @@
  * `?preload=run`, on an agent run's URL, lists the run's core tools as always
  * loaded, so Claude Code has them from the first turn (ORD-65).
  *
+ * A token whose confirm policy is `irreversible` (an agent run with "Ask
+ * before irreversible actions") gets the catalog with a confirm policy: a
+ * destructive tool call is stored as a proposal for a person to approve
+ * instead of running (domains/agents/proposals.ts, plan 2026-11-28-001 KTD2).
+ * Every other token – personal, OAuth, external – has policy `none` and
+ * behaves as before.
+ *
  * `?tools=on-demand` on the URL lists only the core tools plus tool_search
  * and tool_call (packages/mcp/src/on-demand.ts). The option lives in the URL
  * the client was given, so every request carries it, before sign-in and
@@ -30,6 +37,7 @@ import { getDb, schema, eq, and, isNull } from '@ordi/db';
 import { sha256 } from '../../lib/crypto';
 import type { AppEnv } from '../../context';
 import { env } from '../../env';
+import { proposalPolicy } from '../agents/proposals';
 
 /**
  * The origin this request actually arrived on.
@@ -110,7 +118,13 @@ function unauthorized(c: Context) {
   );
 }
 
-async function tokenIsValid(raw: string): Promise<boolean> {
+type TokenRow = typeof schema.apiTokens.$inferSelect;
+
+/**
+ * Whether the bearer is a live credential, and its api_tokens row when it is
+ * one (a desktop session token has none): the row carries the confirm policy.
+ */
+async function resolveBearer(raw: string): Promise<{ valid: boolean; token: TokenRow | null }> {
   const { db } = getDb();
   const [token] = await db.select().from(schema.apiTokens)
     .where(eq(schema.apiTokens.hash, sha256(raw)));
@@ -119,12 +133,12 @@ async function tokenIsValid(raw: string): Promise<boolean> {
     // A client that connects and lists its tools without calling one has
     // still used its sign-in: the clean-up must not take it for an unused one.
     if (valid) db.update(schema.apiTokens).set({ lastUsedAt: new Date() }).where(and(eq(schema.apiTokens.id, token.id), isNull(schema.apiTokens.revokedAt))).catch(() => {});
-    return valid;
+    return { valid, token };
   }
   // Bearer session tokens (desktop) are valid API credentials too.
   const [session] = await db.select().from(schema.sessions)
     .where(eq(schema.sessions.token, raw));
-  return !!session && session.expiresAt > new Date();
+  return { valid: !!session && session.expiresAt > new Date(), token: null };
 }
 
 export function mcpRoutes() {
@@ -134,7 +148,8 @@ export function mcpRoutes() {
     const auth = c.req.header('authorization') ?? '';
     if (!auth.startsWith('Bearer ')) return unauthorized(c);
     const raw = auth.slice(7);
-    if (!(await tokenIsValid(raw))) return unauthorized(c);
+    const bearer = await resolveBearer(raw);
+    if (!bearer.valid) return unauthorized(c);
 
     // Node's req/res, provided by @hono/node-server. Absent under app.request()
     // (tests) – the OAuth flow is tested there, the transport is not.
@@ -149,7 +164,11 @@ export function mcpRoutes() {
     // `?preload=run` (an agent run's URL) lists the run's core tools as
     // always loaded (ORD-65). Only a loading hint: whoever asks for it gets
     // the same tools and permissions as without it.
-    const server = buildServer(client, { tools: toolsModeOfQuery(c.req.query(MCP_TOOLS_PARAM)), preload: preloadOfQuery(c.req.query(MCP_PRELOAD_PARAM)) });
+    const server = buildServer(client, {
+      tools: toolsModeOfQuery(c.req.query(MCP_TOOLS_PARAM)),
+      preload: preloadOfQuery(c.req.query(MCP_PRELOAD_PARAM)),
+      ...(bearer.token?.confirmPolicy === 'irreversible' ? { confirm: proposalPolicy(bearer.token) } : {}),
+    });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true,

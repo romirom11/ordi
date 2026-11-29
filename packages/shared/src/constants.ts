@@ -126,6 +126,26 @@ export const AGENT_RUN_ACTIVE_STATUSES = ['queued', 'claimed', 'running', 'waiti
 export const AGENT_RUN_TRIGGERS = ['assigned', 'comment', 'retry', 'manual'] as const;
 export type AgentRunTrigger = (typeof AGENT_RUN_TRIGGERS)[number];
 
+/**
+ * What an API token is for (plan 2026-11-28-001, KTD4): a person's own or a
+ * connected client's (`personal`, every token made before the column), an
+ * agent run's, the assistant's or an automation's, or the five-minute token
+ * an approved proposal runs with.
+ */
+export const API_TOKEN_PURPOSES = ['personal', 'run', 'assistant', 'automation', 'approval'] as const;
+export type ApiTokenPurpose = (typeof API_TOKEN_PURPOSES)[number];
+/**
+ * `irreversible`: the MCP endpoint stores a call to a destructive tool as a
+ * proposal for a person to approve instead of running it (R2). `none`: every
+ * call runs, as before.
+ */
+export const CONFIRM_POLICIES = ['none', 'irreversible'] as const;
+export type ConfirmPolicyName = (typeof CONFIRM_POLICIES)[number];
+export const AGENT_PROPOSAL_STATUSES = ['pending', 'approved', 'declined', 'expired', 'failed'] as const;
+export type AgentProposalStatus = (typeof AGENT_PROPOSAL_STATUSES)[number];
+/** A proposal nobody decided expires after this many days (R6). */
+export const AGENT_PROPOSAL_TTL_DAYS = 7;
+
 export const MCP_CONNECTOR_SOURCES = ['library', 'custom'] as const;
 export type McpConnectorSource = (typeof MCP_CONNECTOR_SOURCES)[number];
 export const MCP_CONNECTOR_TRANSPORTS = ['http', 'sse', 'stdio'] as const;

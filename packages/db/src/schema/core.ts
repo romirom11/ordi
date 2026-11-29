@@ -170,6 +170,18 @@ export const apiTokens = pgTable('api_tokens', {
    * tokens for scripts. False for every other token.
    */
   forClient: boolean('for_client').notNull().default(false),
+  /**
+   * What the token is for (API_TOKEN_PURPOSES): `personal` for a person's
+   * own and a connected client's, `run` for an agent run's, `approval` for
+   * the five-minute token an approved proposal runs with.
+   */
+  purpose: text('purpose').notNull().default('personal'),
+  /**
+   * `irreversible`: the MCP endpoint stores a call to a destructive tool as a
+   * proposal for a person to approve instead of running it. `none`: every
+   * call runs (plan 2026-11-28-001, R2).
+   */
+  confirmPolicy: text('confirm_policy').notNull().default('none'),
   ...timestamps,
 }, (t) => ({
   hashIdx: uniqueIndex('api_tokens_hash_idx').on(t.hash),
