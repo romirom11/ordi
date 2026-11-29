@@ -30,8 +30,9 @@ function cliInstalled(): boolean {
 interface Captured { url: string; body: Record<string, any> }
 
 /** A Messages API that answers the main loop with a script and anything else with the judge's JSON. */
-function fakeMessagesApi(mainTurns: Array<Array<Record<string, unknown>>>) {
+function fakeMessagesApi(firstTurns: Array<Array<Record<string, unknown>>>) {
   const requests: Captured[] = [];
+  let mainTurns = firstTurns;
   let main = 0;
   let n = 0;
   const server = createServer((req, res) => {
@@ -47,7 +48,8 @@ function fakeMessagesApi(mainTurns: Array<Array<Record<string, unknown>>>) {
       }
       const isMain = (body.tools ?? []).some((t: { name: string }) => t.name.startsWith('mcp__ordi__'));
       const content = isMain ? mainTurns[Math.min(main++, mainTurns.length - 1)]! : [{ type: 'text', text: '{"verdict":"pass","reason":"It greets Marko."}' }];
-      const stop = content.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
+      // A block may name the stop reason of its response, e.g. max_tokens.
+      const stop = (content.find((b) => b.stop)?.stop as string | undefined) ?? (content.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn');
       n += 1;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -67,7 +69,9 @@ function fakeMessagesApi(mainTurns: Array<Array<Record<string, unknown>>>) {
       res.end();
     });
   });
-  return { server, requests };
+  /** Answers the next main-loop requests with these turns. */
+  const play = (turns: Array<Array<Record<string, unknown>>>) => { mainTurns = turns; main = 0; };
+  return { server, requests, play };
 }
 
 /** Listens on the first free port of 55400-55499. */
@@ -153,10 +157,22 @@ describe.skipIf(!cliInstalled())('the agent-sdk backend against the bundled Clau
     expect(first).toMatchObject({ model: 'claude-sonnet-5-5', max_tokens: 16000, thinking: { type: 'adaptive' }, output_config: { effort: 'high' } });
     const system = (first.system as Array<{ text: string }>).map((b) => b.text);
     expect(system).toContain(systemPrompt(today));
-    // Claude Code's date reminder says the day the case says.
-    const opening = JSON.stringify(first.messages[0].content);
-    expect(opening).toContain(`Today's date is ${today}.`);
+    // Claude Code's date (2.1.332: in a "# Environment" system message after the request) says the day the case says.
+    const dated = first.messages.filter((m: { content: unknown }) => JSON.stringify(m.content).includes("Today's date is "));
+    expect(dated.map((m: { role: string }) => m.role)).toEqual(['system']);
+    expect(JSON.stringify(dated[0].content)).toContain(`Today's date is ${today}.`);
+    expect(JSON.stringify(dated[0].content)).toContain('# Environment');
     expect(systemPrompt(today)).toContain(`, ${today};`);
+  }, 60_000);
+
+  it('reports max_tokens for a response cut at the token cap, though Claude Code asks the model to resume', async () => {
+    api.play([[{ type: 'text', text: 'Let me think about thi', stop: 'max_tokens' }], [{ type: 'text', text: 'Done.' }]]);
+    const before = api.requests.length;
+    const { records } = await runCases({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high' }), effort: 'high', cases: [logTime], samples: 1, concurrency: 1 });
+    expect(records[0]!.transcript).toMatchObject({ stop: 'max_tokens', answer: 'Done.', turns: 2 });
+    // The resume request Claude Code sent after the cut.
+    const resumed = api.requests.slice(before).filter((r) => r.url.startsWith('/v1/messages') && (r.body.tools ?? []).length > 0).at(-1)!;
+    expect(JSON.stringify(resumed.body.messages.at(-1).content)).toContain('Output token limit hit');
   }, 60_000);
 
   it('asks the judge in one turn, with no tools and no thinking, and learns the auth bills per token', async () => {
@@ -168,7 +184,8 @@ describe.skipIf(!cliInstalled())('the agent-sdk backend against the bundled Clau
     expect(sent).toHaveLength(1);
     const body = sent[0]!.body;
     expect(body.tools ?? []).toEqual([]);
-    expect(body.thinking === undefined || body.thinking.type === 'disabled').toBe(true);
+    // No thinking parameter, as the api judge sends.
+    expect(body.thinking).toBeUndefined();
     expect(body).toMatchObject({ model: 'claude-haiku-5-5', max_tokens: 4000, output_config: { effort: 'low' } });
     expect((body.system as Array<{ text: string }>).some((b) => b.text.endsWith(JSON_ONLY))).toBe(true);
     expect(JSON.stringify(body.messages[0].content)).toContain('<TEXT-cli>\\nHello, Marko!\\n</TEXT-cli>');

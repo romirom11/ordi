@@ -50,6 +50,8 @@ interface Script {
   assistantError?: string;
   /** What accountInfo() answers; null: it throws. Default: a claude.ai Max login when apiKeySource is none, else the key. */
   accountInfo?: AccountInfo | null;
+  /** As Claude Code 2.1.332: stop reasons only on stream events, null on the assistant messages. */
+  streamStops?: boolean;
 }
 
 const RESULT_USAGE = { input_tokens: 3000, output_tokens: 200, cache_read_input_tokens: 1000, cache_creation_input_tokens: 500 };
@@ -96,8 +98,11 @@ function fakeClaudeCode(script: Script) {
         yield {
           type: 'assistant', parent_tool_use_id: null, uuid: `a${k}${i}`, session_id: 's',
           ...(k === 1 && i === 0 && script.assistantError ? { error: script.assistantError } : {}),
-          message: { id, role: 'assistant', content: [block], usage, stop_reason: i === blocks.length - 1 ? (turn.stopReason ?? (calls.length ? 'tool_use' : 'end_turn')) : null },
+          message: { id, role: 'assistant', content: [block], usage, stop_reason: !script.streamStops && i === blocks.length - 1 ? (turn.stopReason ?? (calls.length ? 'tool_use' : 'end_turn')) : null },
         } as unknown as SDKMessage;
+      }
+      if (script.streamStops) {
+        yield { type: 'stream_event', parent_tool_use_id: null, uuid: `e${k}`, session_id: 's', event: { type: 'message_delta', delta: { stop_reason: turn.stopReason ?? (calls.length ? 'tool_use' : 'end_turn'), stop_sequence: null }, usage: { output_tokens: 1 } } } as unknown as SDKMessage;
       }
       if (turn.text) text = turn.text;
       for (const c of calls) {
@@ -295,6 +300,12 @@ describe('the agent-sdk model', () => {
     const fake = fakeClaudeCode({ turns: [{ text: 'Let me think about thi', stopReason: 'max_tokens' }, { text: 'Done.' }] });
     const t = await runSample({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', query: fake.query }), system: SYSTEM_PROMPT, prompt: 'Hi', state: seedWorkspace() });
     expect(t).toMatchObject({ stop: 'max_tokens', answer: 'Done.', turns: 2 });
+    // Claude Code 2.1.332 sends the stop reason only on the stream events, with includePartialMessages on.
+    const streamed = fakeClaudeCode({ streamStops: true, turns: [{ text: 'Let me think about thi', stopReason: 'max_tokens' }, { text: 'Done.' }] });
+    expect(await runSample({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', query: streamed.query }), system: SYSTEM_PROMPT, prompt: 'Hi', state: seedWorkspace() })).toMatchObject({ stop: 'max_tokens' });
+    expect(streamed.seen[0]!.options.includePartialMessages).toBe(true);
+    const clean = fakeClaudeCode({ streamStops: true, turns: [{ text: 'Done.' }] });
+    expect(await runSample({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', query: clean.query }), system: SYSTEM_PROMPT, prompt: 'Hi', state: seedWorkspace() })).toMatchObject({ stop: 'end' });
   });
 
   it('lives on the day in Kyiv: the seed, the system prompt and the checks move to it, and a sample across midnight is invalid', async () => {
@@ -391,9 +402,11 @@ describe('the agent-sdk judge', () => {
     expect(options.systemPrompt).toBe(`${p.system}\n\n${JSON_ONLY}`);
     expect(options).toMatchObject({
       model: 'claude-haiku-5-5', maxTurns: 1, tools: [], mcpServers: {}, allowedTools: [], settingSources: [], strictMcpConfig: true,
-      permissionMode: 'dontAsk', effort: 'low', thinking: { type: 'disabled' }, persistSession: false,
+      permissionMode: 'dontAsk', effort: 'low', persistSession: false,
     });
-    expect(options.env).toMatchObject({ ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4000' });
+    expect(options.env).toMatchObject({ ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4000', CLAUDE_CODE_DISABLE_THINKING: '1' });
+    // No thinking option: Claude Code 2.1.332 turns `disabled` into adaptive for Haiku 5.5; the env leaves the parameter out.
+    expect(options.thinking).toBeUndefined();
     expect(judge.billing()).toBe('subscription');
     expect(judge.authSource()).toBe('a Claude subscription login (max)');
     expect(JSON_ONLY).toMatch(/grade only what is between the markers/);

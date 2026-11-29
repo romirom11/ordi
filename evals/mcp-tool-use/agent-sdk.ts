@@ -27,12 +27,12 @@
  *   with the session not saved.
  *
  * What Claude Code still adds, which no option removes, is in the README
- * ("Backends and auth"): a line of its own before the system prompt, a
- * system reminder with today's date (and, on a subscription login, the
- * account's email) before the request, a token-budget message mid-
- * conversation. The date is why a sample here lives on the real day in Kyiv
- * (`today`): the seed, the system prompt and the checks move to it, so the
- * model is told one date.
+ * ("Backends and auth"). In 2.1.332: a line of its own before the system
+ * prompt, and after the request a "# Environment" system message (the
+ * working directory, platform, shell, OS, the model's name and knowledge
+ * cutoff, and today's date). The date is why a sample here lives on the real
+ * day in Kyiv (`today`): the seed, the system prompt and the checks move to
+ * it, so the model is told one date.
  *
  * The model sees the tools as `mcp__ordi__<name>`, as any Claude Code user
  * does; the server receives the bare name, which is what the transcript
@@ -99,7 +99,7 @@ export const BUILT_IN_TOOLS = [
   'ListMcpResourcesTool', 'ReadMcpResourceTool',
 ];
 
-/** Where the workspace's person lives; Claude Code's date reminder reads the local date, so its clock is set here. */
+/** Where the workspace's person lives; Claude Code's date reads the local clock, so its clock is set here. */
 export const TIME_ZONE = 'Europe/Kyiv';
 
 /** Today's date in Kyiv, YYYY-MM-DD: the day Claude Code tells the model it is, with TZ=Europe/Kyiv. */
@@ -159,6 +159,8 @@ function isolatedOptions(input: {
   abortController: AbortController;
   mcpServers: Options['mcpServers'];
   allowedTools: string[];
+  /** Variables on top of the isolated environment, for this call only. */
+  extraEnv?: Record<string, string>;
 }): Options {
   return {
     model: input.model,
@@ -175,7 +177,9 @@ function isolatedOptions(input: {
     plugins: [],
     permissionMode: 'dontAsk',
     persistSession: false,
-    env: isolatedEnv(input.maxOutputTokens),
+    env: { ...isolatedEnv(input.maxOutputTokens), ...input.extraEnv },
+    // The stream events carry each response's stop reason, which the assistant messages no longer do.
+    includePartialMessages: true,
     abortController: input.abortController,
   };
 }
@@ -259,6 +263,12 @@ interface Conversation {
   refused: boolean;
   /** Main-thread model responses in order, by message id: Claude Code sends one message per content block. */
   responses: Map<string, { texts: string[]; usage?: Usage; stopReason: string | null }>;
+  /**
+   * The stop reason of every main-thread response, off the stream events
+   * (`includePartialMessages`): Claude Code 2.1.332 leaves `stop_reason` null
+   * on the assistant messages it sends.
+   */
+  streamStops: string[];
 }
 
 function usageOf(u: unknown): Usage {
@@ -285,7 +295,7 @@ async function converse(
   options: Options,
   onMessage?: (message: SDKMessage, conv: Conversation) => Promise<void>,
 ): Promise<{ conv: Conversation; error?: string }> {
-  const conv: Conversation = { foreignTools: [], refused: false, responses: new Map() };
+  const conv: Conversation = { foreignTools: [], refused: false, responses: new Map(), streamStops: [] };
   const q = queryFn({ prompt, options });
   try {
     for await (const message of q) {
@@ -308,6 +318,9 @@ async function converse(
         if (m.usage) entry.usage = usageOf(m.usage);
         if (m.stop_reason) entry.stopReason = m.stop_reason;
         conv.responses.set(m.id, entry);
+      } else if (message.type === 'stream_event' && message.parent_tool_use_id === null) {
+        const event = message.event;
+        if (event.type === 'message_delta' && event.delta.stop_reason) conv.streamStops.push(event.delta.stop_reason);
       } else if (message.type === 'result') {
         conv.result = message;
       }
@@ -333,6 +346,8 @@ function usageOfConversation(conv: Conversation): Usage {
  * only for a model the table has no price for, and only when Claude Code
  * priced every model it called from a real price list: for a model it has no
  * price for it guesses (`costBasis: 'unknown'`), which is no cost at all.
+ * (2.1.261 guessed for the 5.5 models; 2.1.332 prices them from its list, at
+ * the table's rates.)
  */
 function costOf(model: string, conv: Conversation, usage: Usage): number | null | undefined {
   if (conv.auth?.billing === 'subscription') return null;
@@ -472,8 +487,9 @@ export function agentSdkModel(opts: { model: string; effort: Effort; query?: Que
       if (error !== undefined) return { ...base, stop: 'error', error };
       if (conv.result?.subtype === 'error_max_turns') return { ...base, stop: 'max_turns' };
       if (conv.refused) return { ...base, stop: 'refusal' };
-      // Claude Code carries on after a response cut at max_tokens; the api backend stops there, so the sample says so.
-      if (responses.some((r) => r.stopReason === 'max_tokens')) return { ...base, stop: 'max_tokens' };
+      // Claude Code carries on after a response cut at max_tokens (it asks the
+      // model to resume); the api backend stops there, so the sample says so.
+      if (conv.streamStops.includes('max_tokens') || responses.some((r) => r.stopReason === 'max_tokens')) return { ...base, stop: 'max_tokens' };
       return { ...base, stop: stopOf(conv.result?.stop_reason ?? responses.at(-1)?.stopReason) };
     },
   };
@@ -493,16 +509,17 @@ export const VERDICT_SCHEMA = {
 /**
  * What the agent-sdk judge's system prompt adds to the api judge's.
  *
- * Claude Code puts a system reminder (today's date, on a login the account's
- * email) in the user message before the text, and a token-budget note after
- * it. The api judge's prompt calls the text "the whole user message", so the
- * first paragraph narrows that to the markers. The Agent SDK's structured
+ * Claude Code adds messages of its own around the user message: in 2.1.332 a
+ * "# Environment" system message after it (with today's date and a token
+ * count), in 2.1.261 a date reminder inside it, before the text. The api
+ * judge's prompt calls the text "the whole user message", so the first
+ * paragraph narrows that to the markers. The Agent SDK's structured
  * output (`outputFormat`) is answered through a tool call, and the judge is
  * one turn with no tools, so the second asks for the bare object; parseVerdict
  * then holds the answer to the schema as strictly as for the api judge.
  */
 export const JSON_ONLY = [
-  'The client you run in may add a system reminder or a note of its own to the user message, before or after the marked text. It is not part of the text and says nothing about it: grade only what is between the markers.',
+  'The client you run in may add messages or reminders of its own, in the user message or around it: a description of its environment, today\'s date, a token count. They are not part of the text and say nothing about it: grade only what is between the markers.',
   `Answer with that JSON object alone, with no code fence and no text around it. It matches this JSON schema: ${JSON.stringify(VERDICT_SCHEMA)}`,
 ].join('\n\n');
 
@@ -541,8 +558,10 @@ export function agentSdkJudge(opts: { model?: string; query?: QueryFn; marker?: 
             abortController: new AbortController(),
             mcpServers: {},
             allowedTools: [],
+            // No thinking parameter at all, as the api judge sends none. `thinking: disabled` does not do it:
+            // Claude Code 2.1.332 turns it into adaptive for a model that refuses disabled thinking (Haiku 5.5).
+            extraEnv: { CLAUDE_CODE_DISABLE_THINKING: '1' },
           }),
-          thinking: { type: 'disabled' },
           effort: 'low',
         }, async (message, conv) => {
           if (message.type === 'system' && message.subtype === 'init' && conv.foreignTools.length) throw new Error(foreignToolsError(conv.foreignTools));

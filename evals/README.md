@@ -142,25 +142,43 @@ The model sees the tools as `mcp__ordi__<tool>`, as every Claude Code user
 does. The server receives the bare name, which is what the transcript records
 and the graders expect.
 
-What Claude Code still sends that no option removes, as read off the bundled
-CLI (2.1.261) against a local fake Messages API:
+The SDK is `@anthropic-ai/claude-agent-sdk` ^0.3.332, which bundles Claude
+Code 2.1.332; the 5.5 models need Claude Code 2.1.280 or newer (2.1.261
+refuses `claude-opus-5-5` with a 400). What that Claude Code still sends
+that no option removes, as read off it against a local fake Messages API:
 
 - a system block of its own, "You are a Claude agent, built on Anthropic's
   Claude Agent SDK.", before the case's system prompt (and a billing header
   block before that);
-- a system reminder at the start of the request, "As you answer the user's
-  questions, you can use the following context: … Today's date is
-  <date>." and, on a subscription login, the account's email address; a
-  "The date has changed …" reminder if the date turns mid-conversation;
-- a `<total_tokens>… tokens left</total_tokens>` system message after each
-  user turn;
+- right after the request, a `# Environment` system message: the sample's
+  temporary working directory, that it is not a git repository, the
+  platform, shell and OS version, two lines of advice on downloaded files
+  and `curl`, the model's name and knowledge cutoff, and "Today's date is
+  <date>."; the judge's carries a `<total_tokens>… tokens left</total_tokens>`
+  line too. A "The date has changed …" reminder follows if the date turns
+  mid-conversation, and, on a subscription login, a session-context reminder
+  may carry the account's email address (seen in 2.1.261; not observable
+  against the fake API);
+- after a response cut at the token cap, a user-turn reminder ("Output token
+  limit hit. Resume directly …") and another request, where the `api`
+  backend stops: the sample still reports `max_tokens`. 2.1.332 leaves the
+  stop reason off the assistant messages it hands the SDK, so the backend
+  reads it off the stream events (`includePartialMessages`);
+- thinking on the model under test as `{ type: 'adaptive', display:
+  'updates' }` (the `api` backend sends `{ type: 'adaptive' }`); `display`
+  says how thinking comes back, not how much the model thinks;
 - the tool descriptions and schemas as listed, but with the ellipsis
   character `…` rewritten as `...` (it occurs in `upload_attachment` and
   `update_task`), so those two are not byte-identical to what the `api`
   backend sends. `agent-sdk.cli.test.ts` checks that this is the only
   difference.
 
-**The date.** Claude Code's reminder reads the local clock, and nothing sets
+2.1.261 differed: its date was a "As you answer the user's questions …
+Today's date is <date>." reminder inside the first user message, it sent
+`<total_tokens>` after every user turn, it had no prices for the 5.5 models,
+and it set the stop reason on the assistant messages.
+
+**The date.** Claude Code's date reads the local clock, and nothing sets
 it (`CLAUDE_CODE_OVERRIDE_DATE` is ignored). So a sample on `agent-sdk` lives
 on today's date in Kyiv: the child runs with `TZ=Europe/Kyiv`, and the seed,
 the system prompt ("Today is <weekday>, <date>") and the case's dates move
@@ -181,17 +199,21 @@ so. A `results.json` written before there was a choice ran on the `api`
 backend.
 
 The judge on `agent-sdk` is one turn with no tools, no MCP server and no
-thinking (the `api` judge sends no thinking either), at effort `low`, with
-the same prompt as on `api`: the rubric and instructions in the system
-prompt, the text alone between random markers in the user turn. Claude Code
-puts its date reminder in that user message too, before the fenced text, and
-its token note after it, so the system prompt adds that anything outside the
-markers is the client's and not part of the text: the judge grades only what
-is between them. The SDK's structured output is answered through a tool
-call, so the system prompt also asks for the bare `{ verdict, reason }`
-object and gives its schema (`VERDICT_SCHEMA`, checked to be the `api`
-judge's); the answer is then validated as strictly as on `api`, with only
-one code fence around the whole answer taken off.
+thinking parameter, as the `api` judge sends none, at effort `low`, with the
+same prompt as on `api`: the rubric and instructions in the system prompt,
+the text alone between random markers in the user turn. "No thinking" is
+`CLAUDE_CODE_DISABLE_THINKING=1` in the judge's environment: the SDK's
+`thinking: { type: 'disabled' }` does not do it, since Claude Code 2.1.332
+turns it back into adaptive thinking for a model that refuses disabled
+thinking, as it counts Haiku 5.5. Claude Code adds its `# Environment`
+message (with the date and a token count) after the user message, so the
+system prompt adds that anything outside the markers is the client's and not
+part of the text: the judge grades only what is between them. The SDK's
+structured output is answered through a tool call, so the system prompt also
+asks for the bare `{ verdict, reason }` object and gives its schema
+(`VERDICT_SCHEMA`, checked to be the `api` judge's); the answer is then
+validated as strictly as on `api`, with only one code fence around the whole
+answer taken off.
 
 A run writes to its output directory:
 
@@ -228,11 +250,12 @@ paid for:
   and no cost.
 - On `agent-sdk` billed per token (an API key, `ANTHROPIC_AUTH_TOKEN`, a
   gateway or a cloud provider), the model's and the judge's tokens are priced
-  from the same table, as on `api`. Claude Code's own `total_cost_usd` is not
-  used: it has no prices for the 5.5 models and guesses
-  (`costBasis: 'unknown'`). Only for a model the table has no price for is
-  the SDK's figure reported, and only when Claude Code priced every model
-  from a real list.
+  from the same table, as on `api`. Claude Code's own `total_cost_usd` is
+  not used for them: 2.1.261 had no prices for the 5.5 models and guessed
+  (`costBasis: 'unknown'`); 2.1.332 prices them from its list
+  (`costBasis: 'list'`), at the table's rates as far as the local probe
+  shows. Only for a model the table has no price for is the SDK's figure
+  reported, and only when Claude Code priced every model from a real list.
 - On `agent-sdk` with a subscription, there is no per-token cost to report:
   the calls count against the plan's usage limits. The summary prints the
   cost as `n/a (subscription)` and says so, and `results.json` records
@@ -513,8 +536,9 @@ against a fake Messages API on a free local port (55400-55499), with a dummy
 key and a throwaway config dir and `HOME`: it checks the tool list Claude
 Code sends (exactly the prefixed catalog, nothing deferred), the system
 prompt, output tokens, thinking and effort of the model and of the judge,
-that the date reminder names the sample's day, and that a call and a refused
-bare-name call land in the transcript. It takes a second or two and is
+that the date it sends names the sample's day, that a call and a refused
+bare-name call land in the transcript, and that a response cut at the token
+cap reports `max_tokens`. It takes a second or two and is
 skipped when the bundled binary for the platform is not installed. None of
 the tests make a network call beyond 127.0.0.1 or call a model. They also
 run in the root `pnpm typecheck` and `pnpm test`.
