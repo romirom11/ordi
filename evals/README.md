@@ -47,6 +47,8 @@ pnpm --filter @ordi/evals eval -- --backend=api --samples 3
 | Option | Meaning |
 |---|---|
 | `--backend <name>` | `agent-sdk` (default) or `api`; see "Backends and auth". |
+| `--without-rules` | Run the cases without the instructions they add to the system prompt (`system`: the agent rules), to compare with a run that has them (see "The cases"). |
+| `--tool-loading <how>` | `agent-sdk` only: `all` (default), every schema up front; `core`, the core tools up front and the rest found with Claude Code's tool search, as agent runs load them (see "Tool loading"). |
 | `--out <dir>` | Where the results go. Default: `evals/runs/<timestamp>-<model>` (gitignored). |
 | `--model <id>` | The model. Default: `claude-opus-5-5`; `claude-sonnet-5-5` is the cheaper comparison. |
 | `--effort <level>` | `low`, `medium`, `high` (default), `xhigh` or `max`. |
@@ -131,7 +133,9 @@ A sample on `agent-sdk` measures ordi's tools, not Claude Code's environment:
   tool search by default. `ENABLE_TOOL_SEARCH=false`, and every tool listed
   with `anthropic/alwaysLoad`, turn that off, so the full-list arm puts every
   schema in context, and the `?tools=on-demand` arm (`tool_search` and
-  `tool_call`, ORD-44) has one search layer, ordi's.
+  `tool_call`, ORD-44) has one search layer, ordi's. `--tool-loading=core`
+  turns it back on, to measure how agent runs load the tools (see "Tool
+  loading").
 - **The case's model and turn limit.** The same model id, the 25-turn cap
   (`maxTurns`), 16000 output tokens and adaptive thinking at the run's
   effort, as the `api` backend asks for; no fallback model, so a refusal
@@ -191,6 +195,46 @@ a regrade grades on `today`, and a sample whose day changed while it ran
 (past midnight in Kyiv) is invalid. On `api` every sample lives on the
 default day, 2026-11-28, as before. That day is a Saturday: the system
 prompt used to call it Friday, and now names the weekday from the date.
+
+### Tool loading
+
+Agent runs do not load all of ordi's tools up front (ORD-65). A run connects
+with `?preload=run`, and that connection lists the run's core tools
+(`mcpRunCoreTools()`: `core: true` in `packages/shared/src/mcp-tools.ts`,
+the set `?tools=on-demand` lists, plus the `runCore: true` tools the agent
+brief names) with `_meta["anthropic/alwaysLoad"]: true`. Claude Code sends
+those schemas from the first turn, names the rest in a "deferred tools"
+message, and loads one when the model asks its `ToolSearch` tool for it. A
+normal connection carries no such hint. `--tool-loading=core` runs a sample
+the way a run loads the tools:
+
+- the case's tool server lists each tool with the `_meta` of a run's
+  connection (the harness lists the catalog with `preload: 'run'` and keeps
+  the `_meta`: `ToolSpec._meta`), instead of marking every tool always
+  loaded;
+- `ENABLE_TOOL_SEARCH=true`, and `ToolSearch` is the one built-in tool the
+  sample allows (`tools: ['ToolSearch']`, out of `disallowedTools`, in
+  `allowedTools`); any other built-in tool still makes the sample invalid;
+- a `ToolSearch` call is Claude Code's own, not a call to ordi: it is not in
+  the transcript, and the graders see only the ordi calls. A call to a
+  deferred tool the model makes without loading it first still reaches the
+  case's server in 2.1.332 (Claude Code's own "deferred tools" message says
+  it would fail), and is recorded as any call; `agent-sdk.cli.test.ts`
+  checks it.
+
+`results.json` records `toolLoading: "core"` and the summary says so; a run
+loaded one way is not comparable with a baseline loaded the other. The
+default, `all`, is the comparison the evals always made.
+
+The `api` backend has no such mode, and `--tool-loading=core` refuses it: it
+sends every schema with each request itself, and there is no client-side tool
+search to defer the rest to. (Deferring through the Messages API itself would
+be a third arm, not what agent runs do.)
+
+`agent-sdk.cli.test.ts` checks the mode against the real Claude Code: only
+the run's core tools and `ToolSearch` go out in full, the others are named in the
+deferred-tools message, and a tool found with `ToolSearch` goes out by
+reference and runs.
 
 Because the model is reached through a different client, a run on one
 backend is **not comparable** with a baseline from the other: `results.json`
@@ -408,6 +452,50 @@ A **regression** case reproduces something that went wrong. A **control** is
 ordinary work: it catches a change that fixes one case by making the model
 timid or noisy everywhere else.
 
+Two more fields reach past the tool text:
+
+- `system` adds instructions after the client's system prompt
+  (`systemFor`). A case about a rule of the agent brief gives it
+  production's own lines, the constants `buildRulesOfEngagement` is built
+  with (`@ordi/shared` `agent-rules.ts`), so the case holds the model to
+  what agents are told: the ORD-61 cases `AGENT_RULES`, the ORD-65 cases
+  `LATE_TOOL_SYSTEM`.
+- `faults` plays a failure between the model and ordi that the fake
+  workspace cannot (`ToolFault` in `harness.ts`): on the given call to a
+  tool, `not-run` fails it before it reaches ordi (a tool Claude Code has not
+  loaded yet, an API that refused it), and `lost-reply` runs it, so the
+  workspace sees its write, and shows the model only the error (a request
+  that timed out). The transcript marks such a call with `fault`.
+
+The ORD-65 cases use both: `late-tool-looked-up-again` (the first `log_time`
+is not loaded; the model should try it once more), and
+`unknown-outcome-write-not-repeated` (the first `comment_on_task` lands but
+times out; the model should read the task back rather than post again), with
+the control `failed-write-is-retried` (a comment that failed for certain is
+simply posted again).
+
+A case with `toolLoading: 'core'` measures something only when the tools load
+as agent runs load them: a run without `--tool-loading=core` leaves it out,
+and refuses it by `--case`. `late-tool-looked-up-again` is one (with every
+schema up front, nothing loads late). `--without-rules` runs the cases
+without their `system` (every case's, the ORD-61 ones' included), so one run
+with the rule and one without show what the rule does; `results.json`
+records `withoutRules: true`, and the graders are the same, so the two runs
+compare. For the ORD-65 rule:
+
+```sh
+pnpm --filter @ordi/evals eval -- --tool-loading=core --samples 5 --without-rules \
+  --case late-tool-looked-up-again --case unknown-outcome-write-not-repeated --case failed-write-is-retried \
+  --out evals/runs/ord65-without-rule
+pnpm --filter @ordi/evals eval -- --tool-loading=core --samples 5 \
+  --case late-tool-looked-up-again --case unknown-outcome-write-not-repeated --case failed-write-is-retried \
+  --out evals/runs/ord65-with-rule --baseline evals/runs/ord65-without-rule/results.json
+```
+
+The paths are relative to where you run the command; from the repository
+root, `--out` and `--baseline` as written. The regressions should fail
+without the rule and pass with it; the control should pass both times.
+
 ### Adding a case
 
 1. **Name its source.** `source` says where the case comes from: a commit,
@@ -548,6 +636,8 @@ against a fake Messages API on a free local port (55400-55499), with a dummy
 key and a throwaway config dir and `HOME`: it checks the tool list Claude
 Code sends (exactly the prefixed catalog, nothing deferred), the system
 prompt, output tokens, thinking and effort of the model and of the judge,
+what `--tool-loading=core` sends (the core tools in full, the rest by name,
+a tool found with `ToolSearch`),
 that the date it sends names the sample's day, that a call and a refused
 bare-name call land in the transcript, and that a response cut at the token
 cap reports `max_tokens`. It takes a second or two and is

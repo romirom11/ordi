@@ -19,3 +19,9 @@ export const REQUESTER_RULE = '- The person to answer is the requester the run c
 
 /** The status the task ends in is the platform's to set: not the agent's, whatever a comment asks. */
 export const COMPLETION_RULE = '- Do not move the task to a done status. The platform moves it to the status the run context names after you report done; a human reviews and merges.';
+
+/**
+ * Most ordi tools load in a run only once looked up (ORD-65), and a lost answer
+ * is no proof that a write failed.
+ */
+export const LATE_TOOL_RULE = '- An ordi tool you need may not be in your tool list yet: tools can load late, or only once looked up. Look it up once more by its name before you treat it as missing. A write whose outcome you do not know (a timeout, a dropped connection) may have gone through: never repeat it blind. Check first (get_task shows the comments, links and status of a task) and write again only if it did not happen.';

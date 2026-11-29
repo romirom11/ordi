@@ -29,7 +29,7 @@ import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-sc
 import { ErrorCode, McpError, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { MCP_TOOLS, MCP_TOOLS_ON_DEMAND, type McpToolMeta } from '@ordi/shared';
-import type { ToolRegistry } from './annotations';
+import { ALWAYS_LOAD_META, type ToolRegistry } from './annotations';
 import { strictInputSchema } from './arguments';
 
 /** How a connection lists its tools: every tool, or the core set plus tool_search and tool_call. */
@@ -248,7 +248,14 @@ export function enableToolsOnDemand(server: McpServer, registry: ToolRegistry): 
   // reach. A tool disabled anywhere else stays out of reach through them too.
   const hidden = new Set<string>();
   for (const [name, tool] of registry) {
-    if ((MCP_TOOLS as Record<string, McpToolMeta>)[name]?.core || !tool.enabled) continue;
+    // A listed core tool is always loaded, as the proxies are: a client that
+    // defers tools of its own must not put the few listed here behind a
+    // second search.
+    if ((MCP_TOOLS as Record<string, McpToolMeta>)[name]?.core) {
+      if (tool.enabled) tool.update({ _meta: { ...tool._meta, [ALWAYS_LOAD_META]: true } });
+      continue;
+    }
+    if (!tool.enabled) continue;
     tool.disable();
     hidden.add(name);
     // From now on its switch is someone else's: disabled again, it is out of
@@ -270,6 +277,9 @@ export function enableToolsOnDemand(server: McpServer, registry: ToolRegistry): 
       query: z.string().min(1).max(QUERY_MAX).describe('What you want to do, or a tool name'),
     })),
     annotations: { title: 'Find an ordi tool', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    // The way to every hidden tool: a client that defers tools of its own
+    // must not put it behind a second search.
+    _meta: { [ALWAYS_LOAD_META]: true },
   }, ({ query }) => ({ content: [{ type: 'text', text: JSON.stringify(searchTools(live(), query)) }] }));
 
   server.registerTool('tool_call', {
@@ -281,6 +291,7 @@ export function enableToolsOnDemand(server: McpServer, registry: ToolRegistry): 
     })),
     // It can run any tool, the destructive ones included.
     annotations: { title: 'Run an ordi tool', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    _meta: { [ALWAYS_LOAD_META]: true },
   }, async ({ name, arguments: args }, extra) => {
     const tool = registry.get(name);
     if (!tool) {

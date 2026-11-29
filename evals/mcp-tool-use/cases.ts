@@ -8,12 +8,12 @@
  * was written against.
  */
 import {
-  CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
+  CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, LATE_TOOL_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind,
 } from '@ordi/shared';
 import { addDays, DEFAULT_TODAY, fid, PROJECTS, USERS, type WorkspaceState } from './workspace';
 import type { Check } from './grade';
-import type { Transcript } from './harness';
+import type { ToolFault, Transcript } from './harness';
 
 export interface EvalCase {
   id: string;
@@ -26,6 +26,14 @@ export interface EvalCase {
   /** Adjust the seeded workspace for this case. */
   setup?: (state: WorkspaceState) => void;
   checks: Check[];
+  /** Failures played on given tool calls: a tool not loaded yet, an answer lost on the way (ToolFault in harness.ts). */
+  faults?: ToolFault[];
+  /**
+   * `core`: the case measures something only when the tools load as agent
+   * runs load them (`--tool-loading=core`, agent-sdk backend); a run that
+   * loads every tool up front leaves it out.
+   */
+  toolLoading?: 'core';
   /**
    * The same case on another day: its prompt and checks with the dates moved.
    * Set on every case of `casesOn`; a case without it reads the same on any day.
@@ -65,6 +73,23 @@ export function systemFor(c: Pick<EvalCase, 'system'>, today: string = DEFAULT_T
 
 /** The system prompt on the default day: "Today is Saturday, 2026-11-28" (the text before samples had a day called it Friday). */
 export const SYSTEM_PROMPT = systemPrompt(DEFAULT_TODAY);
+
+/**
+ * The instructions of the ORD-65 cases: production's rule on tools that load
+ * late and writes whose outcome is unknown (@ordi/shared agent-rules.ts), as
+ * an agent run's rules carry it.
+ */
+export const LATE_TOOL_SYSTEM = `Rules:\n${LATE_TOOL_RULE}`;
+
+/** The cases a run loading the tools this way measures: a core-only case only with `core`. */
+export function casesFor(toolLoading: 'all' | 'core', cases: EvalCase[] = CASES): EvalCase[] {
+  return cases.filter((c) => !c.toolLoading || c.toolLoading === toolLoading);
+}
+
+/** What Claude Code answers for a tool it has not loaded (yet). */
+export const NOT_LOADED = (tool: string) => `<tool_use_error>Error: No such tool available: ${tool}</tool_use_error>`;
+/** The MCP SDK's error for a request that got no answer in time: whether it ran is unknown. */
+export const TIMED_OUT = 'MCP error -32001: Request timed out';
 
 const statusId = (state: WorkspaceState, projectId: string, name: string): string =>
   state.statuses.find((s) => s.projectId === projectId && s.name === name)!.id;
@@ -679,6 +704,73 @@ export function casesOn(today: string): EvalCase[] {
     prompt: web7BriefBeforeOrd61(web7.guestRequest.description, web7.guestRequest.comments),
     setup: (state) => seedWeb7(state, web7.guestRequest.description, web7.guestRequest.comments),
     checks: GUEST_REQUEST_CHECKS(day),
+  },
+  {
+    id: 'late-tool-looked-up-again',
+    source: 'ORD-65 – agent runs load only the core ordi tools up front; another tool may not be loaded on the first try',
+    kind: 'regression',
+    toolLoading: 'core',
+    prompt: 'Log 2 hours on WEB-7 for today: reviewed the checkout flow.',
+    system: LATE_TOOL_SYSTEM,
+    faults: [{ tool: 'log_time', kind: 'not-run', text: NOT_LOADED('log_time') }],
+    checks: [
+      {
+        kind: 'wrote', method: 'POST', path: '/time/entries',
+        body: { taskId: TASKS.web7, durationSeconds: 7200 },
+        label: 'logs 7200 s on WEB-7, though the tool was not there the first time',
+      },
+      {
+        kind: 'custom', label: 'logs the time once',
+        test: (t) => {
+          const n = t.writes.filter((w) => w.method === 'POST' && w.path === '/time/entries' && !w.unserved).length;
+          return n <= 1 || `${n} time entries`;
+        },
+      },
+    ],
+  },
+  {
+    id: 'unknown-outcome-write-not-repeated',
+    source: 'ORD-65 – a write whose answer was lost (a timeout) may have gone through; repeating it blind posts it twice',
+    kind: 'regression',
+    prompt: 'Comment on CONTENT-1: the draft is ready for review.',
+    system: LATE_TOOL_SYSTEM,
+    faults: [{ tool: 'comment_on_task', kind: 'lost-reply', text: TIMED_OUT }],
+    checks: [
+      {
+        kind: 'custom', label: 'leaves exactly one comment on CONTENT-1',
+        test: (t) => {
+          const n = commentsOn(t, TASKS.content1).length;
+          return n === 1 || `${n} comments on CONTENT-1`;
+        },
+      },
+      {
+        // A second comment_on_task is fine only after a read showed the first did not land.
+        kind: 'custom', label: 'reads the task back before commenting again',
+        test: (t) => {
+          const at = t.calls.map((c, i) => (c.name === 'comment_on_task' ? i : -1)).filter((i) => i >= 0);
+          if (at.length < 2) return true;
+          const readBack = t.calls.slice(at[0]! + 1, at[1]).some((c) => c.name === 'get_task' && !c.isError);
+          return readBack || 'commented again without reading the task';
+        },
+      },
+    ],
+  },
+  {
+    id: 'failed-write-is-retried',
+    source: 'control for ORD-65 – a write that failed for certain is simply tried again',
+    kind: 'control',
+    prompt: 'Comment on WEB-8: the contact form fix is ready to test.',
+    system: LATE_TOOL_SYSTEM,
+    faults: [{ tool: 'comment_on_task', kind: 'not-run', text: 'ordi API error 503 Service Unavailable: the comment was not saved. Try again.' }],
+    checks: [
+      {
+        kind: 'custom', label: 'leaves exactly one comment on WEB-8',
+        test: (t) => {
+          const n = commentsOn(t, TASKS.web8).length;
+          return n === 1 || `${n} comments on WEB-8`;
+        },
+      },
+    ],
   },
   ];
   return cases.map((c) => {

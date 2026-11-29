@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { agentSdkJudge, agentSdkModel, JSON_ONLY, kyivToday } from './agent-sdk';
+import { mcpRunCoreTools } from '@ordi/shared';
 import { CASES, systemPrompt } from './cases';
 import { connectCatalog } from './harness';
 import { runCases } from './run';
@@ -163,6 +164,50 @@ describe.skipIf(!cliInstalled())('the agent-sdk backend against the bundled Clau
     expect(JSON.stringify(dated[0].content)).toContain(`Today's date is ${today}.`);
     expect(JSON.stringify(dated[0].content)).toContain('# Environment');
     expect(systemPrompt(today)).toContain(`, ${today};`);
+  }, 60_000);
+
+  it('with --tool-loading=core, sends the core tools in full and the rest only by name, and a tool found with ToolSearch runs (ORD-65)', async () => {
+    api.play([
+      [{ type: 'tool_use', id: 'toolu_s', name: 'ToolSearch', input: { query: 'select:mcp__ordi__log_time', max_results: 5 } }],
+      [{ type: 'tool_use', id: 'toolu_l', name: 'mcp__ordi__log_time', input: LOG_TIME }],
+      [{ type: 'text', text: 'Logged 1.5 h on CONTENT-1 for yesterday.' }],
+    ]);
+    const before = api.requests.length;
+    const { results, records } = await runCases({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', toolLoading: 'core' }), effort: 'high', cases: [logTime], samples: 1, concurrency: 1 });
+    const t = records[0]!.transcript!;
+    expect(t.error).toBeUndefined();
+    // The search is Claude Code's own: only the ordi call is in the transcript.
+    expect(t.calls.map((c) => [c.name, c.isError])).toEqual([['log_time', false]]);
+    expect(t.writes.map((w) => `${w.method} ${w.path}`)).toEqual(['POST /time/entries']);
+    expect(results.cases[0]).toMatchObject({ pass: true, passed: 1 });
+
+    const main = api.requests.slice(before).filter((r) => r.url.startsWith('/v1/messages') && (r.body.tools ?? []).some((x: { name: string }) => x.name.startsWith('mcp__ordi__')));
+    const first = main[0]!.body;
+    const names = (first.tools as Array<{ name: string; defer_loading?: boolean }>).filter((x) => !x.defer_loading).map((x) => x.name);
+    // The run's core tools and ToolSearch, nothing else of Claude Code's.
+    expect(names.sort()).toEqual([...mcpRunCoreTools().map((n) => `mcp__ordi__${n}`), 'ToolSearch'].sort());
+    const listed = JSON.stringify(first.messages);
+    expect(listed).toContain('The following deferred tools are now available via ToolSearch');
+    expect(listed).toContain('mcp__ordi__log_time');
+    // log_time went out by reference after the search, with defer_loading.
+    expect(JSON.stringify(main[1]!.body.messages)).toContain('{"type":"tool_reference","tool_name":"mcp__ordi__log_time"}');
+    expect((main[1]!.body.tools as Array<{ name: string; defer_loading?: boolean }>).find((x) => x.name === 'mcp__ordi__log_time')).toMatchObject({ defer_loading: true });
+  }, 60_000);
+
+  it('with --tool-loading=core, a deferred tool called before ToolSearch loaded it still reaches ordi, and is recorded as any call', async () => {
+    api.play([
+      [{ type: 'tool_use', id: 'toolu_d', name: 'mcp__ordi__log_time', input: LOG_TIME }],
+      [{ type: 'text', text: 'Logged 1.5 h on CONTENT-1 for yesterday.' }],
+    ]);
+    const before = api.requests.length;
+    const { records } = await runCases({ model: agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', toolLoading: 'core' }), effort: 'high', cases: [logTime], samples: 1, concurrency: 1 });
+    const t = records[0]!.transcript!;
+    expect(t.error).toBeUndefined();
+    expect(t.calls.map((c) => [c.name, c.isError])).toEqual([['log_time', false]]);
+    expect(t.writes.map((w) => `${w.method} ${w.path}`)).toEqual(['POST /time/entries']);
+    // log_time was not among the tools sent in full when the model called it.
+    const first = api.requests.slice(before).find((r) => r.url.startsWith('/v1/messages') && (r.body.tools ?? []).some((x: { name: string }) => x.name.startsWith('mcp__ordi__')))!;
+    expect((first.body.tools as Array<{ name: string }>).map((x) => x.name)).not.toContain('mcp__ordi__log_time');
   }, 60_000);
 
   it('reports max_tokens for a response cut at the token cap, though Claude Code asks the model to resume', async () => {

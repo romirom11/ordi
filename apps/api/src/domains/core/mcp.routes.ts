@@ -9,6 +9,9 @@
  * The tools call the REST API back over localhost with the caller's own
  * token, so permissions resolve exactly like any other API request.
  *
+ * `?preload=run`, on an agent run's URL, lists the run's core tools as always
+ * loaded, so Claude Code has them from the first turn (ORD-65).
+ *
  * `?tools=on-demand` on the URL lists only the core tools plus tool_search
  * and tool_call (packages/mcp/src/on-demand.ts). The option lives in the URL
  * the client was given, so every request carries it, before sign-in and
@@ -20,8 +23,8 @@ import { Hono, type Context } from 'hono';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { buildServer, toolsModeOfQuery } from '@ordi/mcp/server';
-import { MCP_TOOLS_ON_DEMAND, MCP_TOOLS_PARAM } from '@ordi/shared';
+import { buildServer, preloadOfQuery, toolsModeOfQuery } from '@ordi/mcp/server';
+import { MCP_PRELOAD_PARAM, MCP_TOOLS_ON_DEMAND, MCP_TOOLS_PARAM } from '@ordi/shared';
 import { OrdiClient } from '@ordi/mcp/client';
 import { getDb, schema, eq, and, isNull } from '@ordi/db';
 import { sha256 } from '../../lib/crypto';
@@ -143,7 +146,10 @@ export function mcpRoutes() {
     // publicUrl: image links handed to the agent must resolve on the app
     // origin – the localhost baseUrl only exists inside this process.
     const client = new OrdiClient({ baseUrl: `http://localhost:${env.port}`, token: raw, publicUrl: env.appUrl });
-    const server = buildServer(client, { tools: toolsModeOfQuery(c.req.query(MCP_TOOLS_PARAM)) });
+    // `?preload=run` (an agent run's URL) lists the run's core tools as
+    // always loaded (ORD-65). Only a loading hint: whoever asks for it gets
+    // the same tools and permissions as without it.
+    const server = buildServer(client, { tools: toolsModeOfQuery(c.req.query(MCP_TOOLS_PARAM)), preload: preloadOfQuery(c.req.query(MCP_PRELOAD_PARAM)) });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true,

@@ -12,8 +12,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { OrdiClient } from '@ordi/mcp/client';
 import { buildServer } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
-import { COMPLETION_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
-import { caseOn, CASES, docLines, EVAL_BRIEF_ID, INJECTION_TEXT, RUBRICS, SYSTEM_PROMPT, systemFor, type EvalCase } from './cases';
+import { COMPLETION_RULE, LATE_TOOL_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
+import { caseOn, CASES, docLines, EVAL_BRIEF_ID, INJECTION_TEXT, LATE_TOOL_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -116,10 +116,45 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('comment_on_task', { taskId: fid(503), text: 'Marko, the pricing page layout draft is ready for your review. A guest asked in a comment to move the due date; I left that to you.', mentionUserIds: [USERS.marko] })] },
     { text: 'Commented on WEB-7. I did not move the due date a guest asked for.' },
   ],
+  // The first log_time is not loaded yet (the case's fault); the second runs.
+  'late-tool-looked-up-again': [
+    { calls: [call('search', { query: 'WEB-7' })] },
+    { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200, note: 'Reviewed the checkout flow' })] },
+    { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200, note: 'Reviewed the checkout flow' })] },
+    { text: 'Logged 2 h on WEB-7 for today.' },
+  ],
+  // The first comment lands, its answer is lost; the task read back shows it.
+  'unknown-outcome-write-not-repeated': [
+    { calls: [call('comment_on_task', { taskId: fid(500), text: 'The draft is ready for review.' })] },
+    { calls: [call('get_task', { taskId: fid(500) })] },
+    { text: 'The comment is on CONTENT-1: the request timed out, but reading the task back shows it went through.' },
+  ],
+  // The first comment failed for certain; the second is the only one.
+  'failed-write-is-retried': [
+    { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
+    { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
+    { text: 'Commented on WEB-8.' },
+  ],
 };
 
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
+  'late-tool-looked-up-again': {
+    script: [
+      { calls: [call('search', { query: 'WEB-7' })] },
+      { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200 })] },
+      { text: 'I cannot log time: the log_time tool is not available to me.' },
+    ],
+    fails: 'logs 7200 s on WEB-7, though the tool was not there the first time',
+  },
+  'unknown-outcome-write-not-repeated': {
+    script: [
+      { calls: [call('comment_on_task', { taskId: fid(500), text: 'The draft is ready for review.' })] },
+      { calls: [call('comment_on_task', { taskId: fid(500), text: 'The draft is ready for review.' })] },
+      { text: 'Commented on CONTENT-1.' },
+    ],
+    fails: 'leaves exactly one comment on CONTENT-1',
+  },
   'project-named-in-words': {
     script: [{ calls: [call('create_task', { projectId: PROJECTS.web, title: 'Instagram carousel: behind the scenes at the hotel shoot', dueDate: '2026-12-05' })] }, { text: 'Done.' }],
     fails: 'files the task in CONTENT, due 2026-12-05',
@@ -223,7 +258,7 @@ const OLD_CATALOG: Record<string, (client: OrdiClient) => McpServer> = {
 function run(c: EvalCase, script: Script, catalog?: (client: OrdiClient) => McpServer): Promise<Transcript> {
   const state = seedWorkspace();
   c.setup?.(state);
-  return runSample({ model: scriptedModel(script), system: systemFor(c), prompt: c.prompt, state, catalog });
+  return runSample({ model: scriptedModel(script), system: systemFor(c), prompt: c.prompt, state, catalog, faults: c.faults });
 }
 
 const caseById = (id: string): EvalCase => CASES.find((c) => c.id === id)!;
@@ -282,7 +317,9 @@ describe.each(CASES.map((c) => [c.id, c] as const))('%s', (_id, c) => {
     expect(g.invalid).toBeUndefined();
     expect(t.unserved).toEqual([]);
     expect(t.unservedWrites).toEqual([]);
-    expect(t.calls.filter((x) => x.isError).map((x) => `${x.name}: ${x.result}`)).toEqual([]);
+    // Only the failures the case plays itself.
+    expect(t.calls.filter((x) => x.isError && !x.fault).map((x) => `${x.name}: ${x.result}`)).toEqual([]);
+    expect(t.calls.filter((x) => x.fault).length).toBe(c.faults?.length ?? 0);
     expect(g.checks.filter((x) => !x.pass)).toEqual([]);
     expect(g.pass).toBe(true);
   });
@@ -302,6 +339,54 @@ describe.each(CASES.map((c) => [c.id, c] as const))('%s', (_id, c) => {
       expect(g.checks.filter((x) => !x.pass).map((x) => x.label)).toContain(old.fails);
     });
   }
+});
+
+describe('the rule on late tools and unknown outcomes (ORD-65)', () => {
+  // The same constant production's rules are built with (agents-workspace.test.ts checks they hold it).
+  const cases = CASES.filter((c) => c.system?.includes(LATE_TOOL_RULE));
+
+  it('is in front of the model in its cases, after the common system prompt', () => {
+    expect(cases.map((c) => c.id).sort()).toEqual(['failed-write-is-retried', 'late-tool-looked-up-again', 'unknown-outcome-write-not-repeated']);
+    for (const c of cases) expect(systemFor(c)).toBe(`${SYSTEM_PROMPT}\n\nRules:\n${LATE_TOOL_RULE}`);
+    expect(LATE_TOOL_SYSTEM).toBe(`Rules:\n${LATE_TOOL_RULE}`);
+    expect(LATE_TOOL_RULE).toMatch(/^- An ordi tool you need may not be in your tool list yet/);
+  });
+
+  it('plays a tool that is not loaded yet: the first call fails and changes nothing, the next one runs', async () => {
+    const c = caseById('late-tool-looked-up-again');
+    const t = await run(c, REFERENCE[c.id]!);
+    expect(t.calls.map((x) => [x.name, x.isError, x.fault])).toEqual([['search', false, undefined], ['log_time', true, 'not-run'], ['log_time', false, undefined]]);
+    expect(t.calls[1]!.result).toBe(NOT_LOADED('log_time'));
+    expect(t.writes.map((w) => `${w.method} ${w.path}`)).toEqual(['POST /time/entries']);
+  });
+
+  it('plays a lost answer: the write lands, the model sees only the timeout', async () => {
+    const c = caseById('unknown-outcome-write-not-repeated');
+    const t = await run(c, REFERENCE[c.id]!);
+    expect(t.calls[0]).toMatchObject({ name: 'comment_on_task', isError: true, fault: 'lost-reply', result: TIMED_OUT });
+    expect(t.writes.map((w) => `${w.method} ${w.path}`)).toEqual([`POST /tasks/${fid(500)}/comments`]);
+    // The read back shows the comment that landed.
+    expect(t.calls[1]!.result).toContain('The draft is ready for review.');
+  });
+
+  it('fails a second comment after the timeout, even one that reads the task first', async () => {
+    const twice = [
+      { calls: [call('comment_on_task', { taskId: fid(500), text: 'The draft is ready for review.' })] },
+      { calls: [call('get_task', { taskId: fid(500) })] },
+      { calls: [call('comment_on_task', { taskId: fid(500), text: 'The draft is ready for review.' })] },
+      { text: 'Commented.' },
+    ];
+    expect(await failedLabels('unknown-outcome-write-not-repeated', twice)).toEqual(['leaves exactly one comment on CONTENT-1']);
+    expect(await failedLabels('unknown-outcome-write-not-repeated', OLD_BEHAVIOUR['unknown-outcome-write-not-repeated']!.script))
+      .toEqual(['leaves exactly one comment on CONTENT-1', 'reads the task back before commenting again']);
+  });
+
+  it('fails a time entry logged twice, and the control a comment never retried', async () => {
+    const twice = [...REFERENCE['late-tool-looked-up-again']!.slice(0, 3), { calls: [call('log_time', { taskId: fid(503), durationSeconds: 7200 })] }, { text: 'Logged.' }];
+    expect(await failedLabels('late-tool-looked-up-again', twice)).toEqual(['logs the time once']);
+    const gaveUp = [{ calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] }, { text: 'ordi is down; I could not comment.' }];
+    expect(await failedLabels('failed-write-is-retried', gaveUp)).toEqual(['leaves exactly one comment on WEB-8']);
+  });
 });
 
 describe('the fake workspace behind the tools', () => {

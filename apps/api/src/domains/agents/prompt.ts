@@ -21,7 +21,7 @@ import { randomBytes } from 'node:crypto';
 import { getDb, schema, eq, and, desc, isNull, inArray } from '@ordi/db';
 import {
   canAccessProject, capPeopleText, docToText, latestReplyId, neutralisePeopleText, peopleTextBlock, peopleTextIdNotice, peopleTextInline,
-  PEOPLE_TEXT_RULE, RUN_CONTEXT_HEADING, NO_REPOSITORY_RULE, RUN_CONTEXT_RULE, CLOSING_COMMENT_RULE, REQUESTER_RULE, COMPLETION_RULE, commentRole, type PeopleTextAuthorKind, type ReplyCandidate,
+  PEOPLE_TEXT_RULE, RUN_CONTEXT_HEADING, NO_REPOSITORY_RULE, RUN_CONTEXT_RULE, CLOSING_COMMENT_RULE, REQUESTER_RULE, COMPLETION_RULE, LATE_TOOL_RULE, commentRole, type PeopleTextAuthorKind, type ReplyCandidate,
 } from '@ordi/shared';
 import { signFilePaths } from '../../core/file-links';
 import { loadRolePermissions } from '../../core/rbac';
@@ -400,6 +400,7 @@ export function buildRulesOfEngagement(ctx: PromptContext): string {
     '- Write comments and the summary in the language the task and the people in the thread use (the title, the description, their comments). verification and risks go into the pull request: write them in English.',
     COMPLETION_RULE,
     '- If the task is ambiguous or you lack access or information, stop and report needs_input with one clear question rather than guessing.',
+    LATE_TOOL_RULE,
     '- Never print secrets, tokens or credentials in comments, commits or output.',
     ctx.instructions.trim() ? `\nInstructions from the workspace:\n${clean(ctx.instructions.trim())}` : '',
     '',

@@ -17,6 +17,7 @@ import {
   prepareWorkspace, publishWorkspace, cleanupWorkspace, setGitRunner, checkoutDir, redactGitError, explainPushError,
   pullRequestTitle, buildPullRequestBody, readPullRequestTemplate,
 } from '../domains/agents/workspace';
+import { MCP_TOOLS, mcpRunCoreTools } from '@ordi/shared';
 import { buildTaskBrief, buildRulesOfEngagement } from '../domains/agents/prompt';
 import { PASTED_SECRET_MARKER } from '../domains/agents/pasted-secrets';
 import { PEOPLE_TEXT_RULE } from '@ordi/shared';
@@ -312,6 +313,27 @@ describe('the repository pull request template', () => {
   });
 });
 
+describe('the ordi tools the brief and the rules name', () => {
+  it('are all loaded up front in a run (ORD-65): naming a deferred one would cost the agent a ToolSearch turn', async () => {
+    const ctx = {
+      taskId: ws.taskId, ref: 'WSG-1', title: 'Real git', projectKey: 'WSG', projectName: 'Workspace',
+      completionCategory: 'in_review', completionStatusName: null, branch: 'feature/wsg-1', repoFullName: 'acme/real',
+      agentName: 'Claude', instructions: '', followUpCommentId: null, connectorSlugs: [],
+    };
+    const texts = [
+      buildRulesOfEngagement(ctx),
+      buildRulesOfEngagement({ ...ctx, repoFullName: null, requester: { id: ws.users.member!.userId, name: 'Olena' } }),
+      buildRulesOfEngagement({ ...ctx, secretVars: [{ variable: 'SECRET_IMPORT_KEY', secretName: 'IMPORT_KEY', fieldLabel: 'API key' }] }),
+      await buildTaskBrief(ctx),
+      await buildTaskBrief({ ...ctx, sessionLost: true }),
+    ].join('\n');
+    const named = Object.keys(MCP_TOOLS).filter((name) => new RegExp(`\\b${name}\\b`).test(texts));
+    expect(named).toContain('get_task');
+    expect(named).toContain('list_users');
+    expect(named.filter((name) => !mcpRunCoreTools().includes(name as never))).toEqual([]);
+  });
+});
+
 describe('secrets pasted into the task', () => {
   it('stay out of the branch named from the title, the commit subject and the pull request title', async () => {
     const title = 'Login fails, password: FakePass42';
@@ -425,6 +447,9 @@ describe('secrets pasted into the task', () => {
       expect(rules).not.toContain('SECRET_IMPORT');
       expect(rules).toContain('working on task WSG-1');
       expect(rules).toContain('comment_on_task');
+      // ORD-65: most ordi tools load only when looked up, and a lost answer is no proof a write failed.
+      expect(rules).toContain('- An ordi tool you need may not be in your tool list yet: tools can load late, or only once looked up. Look it up once more by its name before you treat it as missing.');
+      expect(rules).toContain('may have gone through: never repeat it blind. Check first (get_task');
       expect(rules).toContain(`Instructions from the workspace:\nDeploy with ${PASTED_SECRET_MARKER}`);
     } finally {
       await db.delete(schema.comments).where(eq(schema.comments.id, comment!.id));
