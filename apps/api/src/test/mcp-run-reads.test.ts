@@ -15,9 +15,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { buildServer } from '@ordi/mcp/server';
 import { OrdiClient, OrdiApiError } from '@ordi/mcp/client';
 import { getDb, schema, eq } from '@ordi/db';
-import { docToText } from '@ordi/shared';
+import { docToText, textToDoc } from '@ordi/shared';
 import { ulid } from 'ulid';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
+import { addProjectMember } from './agents-helpers';
 import { generateToken, sha256 } from '../lib/crypto';
 import { loadRolePermissions } from '../core/rbac';
 import { PASTED_SECRET_MARKER as MARK } from '../domains/agents/pasted-secrets';
@@ -33,6 +34,8 @@ let person: Client;
 let taskRef = '';
 let taskId = '';
 let pageId = '';
+let projectId = '';
+let policyTaskRef = '';
 
 /** An OrdiClient that speaks to the test app with a bearer token. */
 function clientFor(token: string): OrdiClient {
@@ -116,6 +119,8 @@ beforeAll(async () => {
   }));
   taskId = task.id;
   taskRef = task.ref ?? task.id;
+  projectId = project.id;
+  await addProjectMember(users, projectId, users.member!.userId);
   await owner.post(`/tasks/${taskId}/comments`, { body: { type: 'doc', content: [
     { type: 'paragraph', content: [{ type: 'text', text: `Here is the key: ${KEY} – use it for the import.` }] },
   ] } });
@@ -123,9 +128,16 @@ beforeAll(async () => {
   for (let i = 0; i < 20; i++) {
     await owner.post(`/tasks/${taskId}/comments`, { body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Reply ${i}` }] }] } });
   }
+  // The label on one line and the value on the next: a hard break between them.
+  await owner.post(`/tasks/${taskId}/comments`, { body: textToDoc(`Staging login\npassword:\n${PASSWORD}`) });
+  // A password policy is not a password: it reads and writes back as it is.
+  policyTaskRef = (await json(owner.post('/tasks', {
+    projectId: project.id, title: 'Harden the sign-in',
+    description: textToDoc('Password policy: 12-character minimum\nSessions end after 30 minutes.'),
+  }))).ref;
   const space = await json(owner.post('/spaces', { name: 'Handbook', visibility: 'workspace' }));
   pageId = (await json(owner.post('/pages', {
-    spaceId: space.id, title: 'Staging access',
+    spaceId: space.id, title: `Staging access ${KEY}`,
     body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `export ANTHROPIC_API_KEY="${KEY}"` }] }] },
   }))).id;
 
@@ -138,7 +150,40 @@ describe('an agent run reads', () => {
     const comments = await allComments(run);
     expect(JSON.stringify(comments)).not.toContain(KEY);
     expect(comments[0]).toBe(`Here is the key: ${MARK} – use it for the import.`);
-    expect(comments).toHaveLength(21);
+    expect(comments).toHaveLength(22);
+  });
+
+  it('a label and its value on separate lines, the value taken out', async () => {
+    const comments = await allComments(run);
+    expect(comments[21]).toBe(`Staging login\npassword:\n${MARK}`);
+    expect((await allComments(person))[21]).toBe(`Staging login\npassword:\n${PASSWORD}`);
+  });
+
+  it('list_tasks and list_my_tasks with the titles redacted', async () => {
+    const listed = out(await run.callTool({ name: 'list_tasks', arguments: { project: 'SITE' } }));
+    expect(listed.data.find((t: any) => t.id === taskId).title).toBe(`Import the leads with ${MARK}`);
+    expect(JSON.stringify(listed)).not.toContain(KEY);
+    const mine = out(await run.callTool({ name: 'list_my_tasks', arguments: {} }));
+    expect(JSON.stringify(mine)).toContain(MARK);
+    expect(JSON.stringify(mine)).not.toContain(KEY);
+    // A person's list keeps the title.
+    const theirs = out(await person.callTool({ name: 'list_tasks', arguments: { project: 'SITE' } }));
+    expect(theirs.data.find((t: any) => t.id === taskId).title).toContain(KEY);
+  });
+
+  it('update_task_status answering with the stored task, redacted', async () => {
+    const schemaOf = out(await run.callTool({ name: 'get_project_schema', arguments: { project: 'SITE' } }));
+    const todo = schemaOf.statuses.find((s: any) => s.name === 'Todo').id;
+    const res = out(await run.callTool({ name: 'update_task_status', arguments: { taskId: taskRef, statusId: todo } }));
+    expect(res.statusId).toBe(todo);
+    expect(JSON.stringify(res)).not.toContain(KEY);
+    expect(JSON.stringify(res)).not.toContain(PASSWORD);
+  });
+
+  it('list_kb_pages with the titles redacted', async () => {
+    const page = out(await run.callTool({ name: 'get_kb_page', arguments: { pageId } }));
+    const pages = out(await run.callTool({ name: 'list_kb_pages', arguments: { spaceId: page.spaceId } }));
+    expect(pages.data.find((p: any) => p.id === pageId).title).toBe(`Staging access ${MARK}`);
   });
 
   it('the title and the description, a value in a code mark included', async () => {
@@ -171,6 +216,19 @@ describe('a person reads', () => {
   });
 });
 
+describe('list_answered', () => {
+  it('gives a run the answering comment with the pasted key taken out', async () => {
+    out(await run.callTool({ name: 'ask_for_input', arguments: { task: taskRef, question: 'Which key do I import with?', addressee: users.member!.userId } }));
+    const member = reqAs(users.member!.cookie);
+    const answer = await member.post(`/tasks/${taskId}/comments`, { body: textToDoc(`Use this one: ${KEY}`) });
+    expect(answer.status).toBe(201);
+    const answered = out(await run.callTool({ name: 'list_answered', arguments: {} }));
+    const mine = answered.data.find((q: any) => q.taskId === taskId);
+    expect(mine.answer.text).toBe(`Use this one: ${MARK}`);
+    expect(JSON.stringify(answered)).not.toContain(KEY);
+  });
+});
+
 describe('a run writing back what it read', () => {
   it('is refused, and the stored secret stays', async () => {
     const task = out(await run.callTool({ name: 'get_task', arguments: { taskId: taskRef } }));
@@ -187,6 +245,14 @@ describe('a run writing back what it read', () => {
     const stored = await json(owner.get(`/tasks/${taskId}`));
     expect(docToText(stored.description)).toContain(PASSWORD);
     expect(docToText((await json(owner.get(`/pages/${pageId}`))).body)).toContain(KEY);
+  });
+
+  it('round-trips a password policy without a refusal', async () => {
+    const task = out(await run.callTool({ name: 'get_task', arguments: { taskId: policyTaskRef } }));
+    expect(task.text).toBe('Password policy: 12-character minimum\nSessions end after 30 minutes.');
+    out(await run.callTool({ name: 'update_task', arguments: { taskId: policyTaskRef, text: `${task.text}\nLockout after 5 tries.`, expectedVersion: task.version } }));
+    const stored = await json(reqAs(users.owner!.cookie).get(`/tasks/${encodeURIComponent(policyTaskRef)}`));
+    expect(docToText(stored.description)).toBe('Password policy: 12-character minimum\nSessions end after 30 minutes.\nLockout after 5 tries.');
   });
 
   it('still saves a change that leaves the marked text out', async () => {

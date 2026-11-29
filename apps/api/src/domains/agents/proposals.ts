@@ -36,6 +36,8 @@ import { broadcaster } from '../../core/events';
 import { loadRolePermissions } from '../../core/rbac';
 import { accessibleProjectIds, assertProject } from '../../core/access';
 import { activeRunSecrets, scrubDeep, stillCarriesSecret } from '../../core/agent-write-scrub';
+import { MARKER_WRITE_REFUSAL } from '../../core/agent-run-reads';
+import { PASTED_SECRET_MARKER } from './pasted-secrets';
 import { env } from '../../env';
 import { recordRunEvent } from './run-events';
 import { agentActor } from './run-service';
@@ -160,6 +162,9 @@ async function storeProposal(token: TokenRow, call: ProposedCall): Promise<Store
       throw new Error('The arguments contain the value of a project secret. Read secrets from the environment and never write them to ordi.');
     }
   }
+  // Nor the mark a run reads in place of a pasted secret (ORD-74): approved,
+  // the call would store it over the real value.
+  if (token.purpose === 'run' && JSON.stringify(args).includes(PASTED_SECRET_MARKER)) throw new Error(MARKER_WRITE_REFUSAL);
   const waitingOn = await waitingOnFor(token.userId, run ?? null);
   // A proposal nobody can decide would only wait out its week: say so now.
   if (!waitingOn) throw new Error('Nobody in this workspace can approve this action (no active person who can open this project asked for the work or holds agents.manage). Do not try it again; tell the person it needs someone who can approve it.');
