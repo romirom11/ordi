@@ -84,8 +84,11 @@ export function activityLines(events: readonly RunEventLike[]): ActivityLine[] {
   return lines;
 }
 
-/** What the model has written so far in the turn: its latest text. */
+/**
+ * What the model has written so far in the turn: its latest text – a whole
+ * message, or the one it is still writing (`partial`, streamed as it comes).
+ */
 export function streamingText(events: readonly RunEventLike[]): string {
-  const said = [...events].sort((a, b) => a.seq - b.seq).filter((e) => e.type === 'assistant' && typeof e.payload.text === 'string' && e.payload.text.trim());
+  const said = [...events].sort((a, b) => a.seq - b.seq).filter((e) => (e.type === 'assistant' || e.type === 'partial') && typeof e.payload.text === 'string' && e.payload.text.trim());
   return said.length ? String(said[said.length - 1]!.payload.text) : '';
 }

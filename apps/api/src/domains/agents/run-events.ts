@@ -12,7 +12,7 @@ import { env } from '../../env';
 const { agentRunEvents } = schema;
 
 export type RunEventType =
-  | 'status' | 'init' | 'assistant' | 'tool_use' | 'tool_result' | 'connector_call' | 'rate_limit' | 'result' | 'error' | 'log';
+  | 'status' | 'init' | 'assistant' | 'partial' | 'tool_use' | 'tool_result' | 'connector_call' | 'rate_limit' | 'result' | 'error' | 'log';
 
 /** Values that must never reach the log: registered per run by the worker. */
 const secretsByRun = new Map<string, string[]>();

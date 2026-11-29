@@ -46,6 +46,12 @@ describe('a turn\'s activity', () => {
     ]);
   });
 
+  it('streams the message being written, and the whole message replaces it', () => {
+    const partials = [ev(1, 'partial', { text: 'Moving the' }), ev(2, 'partial', { text: 'Moving the four tasks' })];
+    expect(streamingText(partials)).toBe('Moving the four tasks');
+    expect(streamingText([...partials, ev(3, 'assistant', { text: 'Moving the four tasks to Next week.' })])).toBe('Moving the four tasks to Next week.');
+  });
+
   it('shows the latest text the model wrote', () => {
     expect(streamingText([ev(1, 'assistant', { text: 'Looking…' }), ev(3, 'assistant', { text: '' }), ev(2, 'assistant', { text: 'Found 4.' })])).toBe('Found 4.');
   });

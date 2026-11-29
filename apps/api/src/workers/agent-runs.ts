@@ -323,6 +323,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
           await backend.event(runId, 'init', { sessionId: event.sessionId, model: event.model, mcpServers: event.mcpServers });
           break;
         case 'assistant': if (event.text || event.toolUses.length) await backend.event(runId, 'assistant', { text: event.text.slice(0, 8000), toolUses: event.toolUses.map((t) => ({ id: t.id, name: t.name })) }); break;
+        case 'partial': if (event.text) await backend.event(runId, 'partial', { text: event.text.slice(0, 8000) }); break;
         case 'tool_use': await backend.event(runId, 'tool_use', { toolUseId: event.toolUseId, name: event.name, input: truncate(event.input) }); break;
         case 'tool_result': await backend.event(runId, 'tool_result', { toolUseId: event.toolUseId, text: event.text.slice(0, 2000), isError: event.isError }); break;
         case 'rate_limit': await backend.event(runId, 'rate_limit', { status: event.status, resetsAt: epochToIso(event.resetsAt), limitType: event.limitType }); break;
@@ -343,6 +344,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
           maxBudgetUsd: cred.kind === 'api_key' && profile.maxBudgetUsd != null ? profile.maxBudgetUsd : null,
           resume, allowedTools: allowedToolsFor(Object.keys(mcpServers), { mcpOnly }),
           disallowedTools: mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS, ...(mcpOnly ? { builtInTools: false, structuredReport: false } : {}),
+          // A person watches a conversation's answer come: it streams.
+          ...(subject?.kind === 'conversation' ? { streamText: true } : {}),
           // A failed log write (a DB blip, a payload Postgres rejects, the
           // API unreachable for a moment) must not end the agent's session:
           // the line is lost, the run goes on.

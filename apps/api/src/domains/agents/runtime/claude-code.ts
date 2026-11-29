@@ -159,6 +159,9 @@ export function claudeProcessGroups(credential: string, signal?: AbortSignal, ch
   };
 }
 
+/** How often a streaming run sends on the text written so far. */
+export const PARTIAL_FLUSH_MS = 200;
+
 export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown as QueryFn): RuntimeAdapter {
   /**
    * One answer of the cheapest model, with no tools: a branch slug, a
@@ -273,6 +276,9 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
       let lastAssistantLimited = false;
       let retryAt: number | null = null;
       let lastText = '';
+      // streamText: the message being written, sent on at most every PARTIAL_FLUSH_MS.
+      let partial = '';
+      let partialSentAt = 0;
       let outcome: RuntimeOutcome | null = null;
       /**
        * The outcome of the last turn that made a report, and what the turns
@@ -328,6 +334,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         // for the comment and the pull request). Without it the run ends with
         // free text; the assistant (U5) and automations (U6) define theirs.
         ...(input.structuredReport === false ? {} : { outputFormat: { type: 'json_schema' as const, schema: AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> } }),
+        ...(input.streamText ? { includePartialMessages: true } : {}),
         abortController: controller,
         spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
         hooks: {
@@ -391,7 +398,22 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               }
               break;
             }
+            case 'stream_event': {
+              // Only with streamText: the text deltas of the message being
+              // written, coalesced so the run log takes a line per flush, not per token.
+              const event = (message as { event?: { type?: string; delta?: { type?: string; text?: string } } }).event;
+              if (event?.type === 'message_start') partial = '';
+              if (input.streamText && event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
+                partial += event.delta.text;
+                if (Date.now() - partialSentAt >= PARTIAL_FLUSH_MS) {
+                  partialSentAt = Date.now();
+                  await input.onEvent({ type: 'partial', text: partial });
+                }
+              }
+              break;
+            }
             case 'assistant': {
+              partial = '';
               sessionId = message.session_id ?? sessionId;
               const content = (message.message as { content?: unknown }).content;
               const text = textOf(content);
