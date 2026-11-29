@@ -343,7 +343,7 @@ describe('refusals the API gives', () => {
 
 describe('the task list filters the way the API does', () => {
   /** list_tasks through the real catalog: MCP resolves names to ids, the fake filters by them. */
-  async function listTasks(args: Record<string, unknown>): Promise<{ refs: string[]; hasMore: boolean; error?: string }> {
+  async function listTasks(args: Record<string, unknown>): Promise<{ refs: string[]; hasMore: boolean; nextCursor?: string | null; error?: string }> {
     const t = await runSample({
       model: scriptedModel([{ calls: [{ name: 'list_tasks', input: args }] }, { text: 'Done.' }]),
       system: '', prompt: '', state: seedWorkspace(),
@@ -351,8 +351,9 @@ describe('the task list filters the way the API does', () => {
     expect(t.unserved).toEqual([]);
     const call = t.calls[0]!;
     if (call.isError) return { refs: [], hasMore: false, error: call.result };
-    const out = JSON.parse(call.result) as { data: Array<{ ref: string }>; hasMore: boolean };
-    return { refs: out.data.map((x) => x.ref), hasMore: out.hasMore };
+    const out = JSON.parse(call.result) as { data: Array<{ ref: string }>; nextCursor: string | null };
+    // list_tasks says there is more by handing back a cursor for it.
+    return { refs: out.data.map((x) => x.ref), hasMore: out.nextCursor != null, nextCursor: out.nextCursor };
   }
 
   it('filters by status name, id or category', async () => {
