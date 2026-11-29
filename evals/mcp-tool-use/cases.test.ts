@@ -390,12 +390,15 @@ describe('the rule on late tools and unknown outcomes (ORD-65)', () => {
 });
 
 describe('the fake workspace behind the tools', () => {
-  it('answers a ref where the API takes only an id with a not-found error, and records no write', async () => {
+  it('takes a ref where the API does: the comment lands on the task id, and a ref out of reach writes nothing', async () => {
     const c = CASES.find((x) => x.id === 'task-ref-in-a-comment-request')!;
     const t = await run(c, OLD_BEHAVIOUR[c.id]!.script);
-    expect(t.calls[0]!.isError).toBe(true);
-    expect(t.api.at(-1)).toMatchObject({ method: 'POST', path: '/tasks/WEB-8/comments', status: 404 });
-    expect(t.writes).toEqual([]);
+    expect(t.calls[0]!.isError).toBe(false);
+    expect(t.api.at(-1)).toMatchObject({ method: 'POST', path: '/tasks/WEB-8/comments', status: 201 });
+    expect(t.finalState.comments).toMatchObject([{ taskId: fid(504) }]);
+    const hidden = await run(c, [{ calls: [call('comment_on_task', { taskId: 'LEGAL-1', text: 'Checked.' })] }, { text: 'Not found.' }]);
+    expect(hidden.calls[0]).toMatchObject({ isError: true, result: expect.stringMatching(/^\[not_found\] Task not found\./) });
+    expect(hidden.writes).toEqual([]);
   });
 
   it('never serves the hidden project or a secret value', async () => {

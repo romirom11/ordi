@@ -427,10 +427,10 @@ describe('computed responses, held to the handler that builds them', () => {
 });
 
 describe('refusals the API gives', () => {
-  it('takes only an id on /tasks/:id, and calls a task out of reach a missing project', async () => {
+  it('calls a task out of reach a missing project by id, and a missing task by ref', async () => {
     const { api } = workspace();
-    await expect(api.get('/tasks/WEB-8')).rejects.toMatchObject({ status: 404, message: 'Task not found' });
     await expect(api.get(`/tasks/${TASKS.legal1}`)).rejects.toMatchObject({ status: 404, message: 'Project not found' });
+    await expect(api.get('/tasks/LEGAL-1')).rejects.toMatchObject({ status: 404, code: 'not_found', message: 'Task not found' });
     await expect(api.post('/tasks/LEGAL-1/question', { question: 'x' })).rejects.toMatchObject({ status: 404, message: 'Task not found' });
   });
 
@@ -464,8 +464,110 @@ describe('refusals the API gives', () => {
     expect(w.unservedWrites).toEqual(['POST /projects']);
     expect(w.writes).toEqual([{ method: 'POST', path: '/projects', body: { name: 'Legal', key: 'LEGAL' }, status: 404, unserved: true }]);
     // An API refusal stays a refusal, not a write.
-    await expect(api.post('/tasks/WEB-8/comments', { body: { type: 'doc', content: [] } })).rejects.toMatchObject({ status: 404 });
+    await expect(api.post('/tasks/LEGAL-1/comments', { body: { type: 'doc', content: [] } })).rejects.toMatchObject({ status: 404 });
     expect(w.writes).toHaveLength(1);
+  });
+});
+
+describe('a task named by its ref, wherever the API takes one (task-ref.ts, ORD-51)', () => {
+  /** The routes' source, from `marker` to the next route. */
+  function routeSource(file: string, marker: string): string {
+    const text = readFileSync(resolve(REPO, file), 'utf8');
+    const at = text.indexOf(marker);
+    if (at < 0) throw new Error(`${marker} not found in ${file}`);
+    const end = text.indexOf('\n  app.', at + marker.length);
+    return text.slice(at, end < 0 ? undefined : end);
+  }
+
+  it('resolves the ref the way the API does: on every task route the fixture serves, and on the source the fixture mirrors', () => {
+    for (const marker of ["app.get('/tasks/:id',", "app.patch('/tasks/:id',", "app.get('/tasks/:id/comments',", "app.post('/tasks/:id/comments',"]) {
+      expect(routeSource('apps/api/src/domains/projects/tasks.routes.ts', marker), marker).toMatch(/await taskId\(c\)/);
+    }
+    expect(routeSource('apps/api/src/domains/projects/tasks.routes.ts', "app.get('/tasks',"))
+      .toContain("const parentId = c.req.query('parentId') ? await resolveTaskId(actor, c.req.query('parentId')!) : undefined;");
+    expect(apiSource('apps/api/src/domains/time/service.ts', 'export async function createEntry'))
+      .toContain('taskId: await resolveTaskId(actor, actorInput.taskId)');
+    const ref = apiSource('apps/api/src/domains/projects/task-ref.ts', 'export async function loadVisibleTask');
+    expect(ref).toContain("sql`upper(${projects.key}) = ${ref[1]!.toUpperCase()}`");
+    expect(ref).toContain("if (e instanceof ApiException && e.code === 'not_found') throw err.notFound('Task not found');");
+    expect(readFileSync(resolve(REPO, 'apps/api/src/domains/projects/task-ref.ts'), 'utf8'))
+      .toContain('const TASK_REF = /^([A-Za-z][A-Za-z0-9]*)-(\\d{1,9})$/;');
+  });
+
+  it('reads, edits, lists and comments on a task by its ref, the key in any case, and keeps the id', async () => {
+    const { w, api } = workspace();
+    expect(await api.get(`/tasks/WEB-7`)).toMatchObject({ id: TASKS.web7, ref: 'WEB-7' });
+    expect(await api.get(`/tasks/web-7?include=comments`)).toMatchObject({ id: TASKS.web7, comments: [] });
+    expect(await api.patch('/tasks/Web-7', { title: 'Pricing page, second pass' })).toMatchObject({ id: TASKS.web7, version: 2 });
+    await api.post('/tasks/WEB-7/comments', { body: { type: 'doc', content: [] }, mentions: [] });
+    expect(w.state.comments).toMatchObject([{ taskId: TASKS.web7 }]);
+    expect((await api.get<{ data: object[] }>('/tasks/WEB-7/comments')).data).toHaveLength(1);
+    // An id is passed through as it is: only a ref is looked up.
+    expect(await api.get(`/tasks/${TASKS.web7}`)).toMatchObject({ id: TASKS.web7 });
+    // The parent filter compares ids, so a ref is read as its task's id first.
+    w.state.tasks.find((t) => t.id === TASKS.web8)!.parentId = TASKS.web7;
+    expect((await api.get<{ data: Array<{ ref: string }> }>('/tasks?parentId=WEB-7')).data.map((t) => t.ref)).toEqual(['WEB-8']);
+    expect(w.unserved).toEqual([]);
+  });
+
+  it('logs time on a task by its ref, and stores the id', async () => {
+    const { w, api } = workspace();
+    const res = await api.post('/time/entries', { taskId: 'WEB-7', durationSeconds: 7200, startedAt: '2026-11-28T09:00:00Z', note: '' });
+    expect(keys(res)).toEqual(['id']);
+    expect(w.calls.at(-1)!.status).toBe(201);
+    expect(w.state.timeEntries).toMatchObject([{ taskId: TASKS.web7, projectId: PROJECTS.web, durationSeconds: 7200 }]);
+  });
+
+  it('answers a ref to a task out of reach exactly like one that does not exist, and writes nothing', async () => {
+    const { w, api } = workspace();
+    const notFound = { status: 404, code: 'not_found', message: 'Task not found' };
+    for (const ref of ['LEGAL-1', 'WEB-99', 'NOPE-1']) {
+      await expect(api.get(`/tasks/${ref}`), ref).rejects.toMatchObject(notFound);
+      await expect(api.patch(`/tasks/${ref}`, { title: 'x' }), ref).rejects.toMatchObject(notFound);
+      await expect(api.get(`/tasks/${ref}/comments`), ref).rejects.toMatchObject(notFound);
+      await expect(api.post(`/tasks/${ref}/comments`, { body: { type: 'doc', content: [] } }), ref).rejects.toMatchObject(notFound);
+      await expect(api.post('/time/entries', { taskId: ref, durationSeconds: 60, startedAt: '2026-11-28T09:00:00Z' }), ref).rejects.toMatchObject(notFound);
+      await expect(api.get(`/tasks?parentId=${ref}`), ref).rejects.toMatchObject(notFound);
+    }
+    expect(w.writes).toEqual([]);
+    expect(w.unserved).toEqual([]);
+    expect(w.state.timeEntries).toEqual([]);
+  });
+
+  it('answers get_task and log_time by ref through the catalog, as ordi does', async () => {
+    const t = await runSample({
+      model: scriptedModel([
+        { calls: [{ name: 'get_task', input: { taskId: 'WEB-7' } }] },
+        { calls: [{ name: 'log_time', input: { taskId: 'WEB-7', durationSeconds: 7200, note: 'Reviewed the checkout flow' } }] },
+        { text: 'Logged.' },
+      ]),
+      system: '', prompt: '', state: seedWorkspace(),
+    });
+    expect(t.calls.map((c) => [c.name, c.isError])).toEqual([['get_task', false], ['log_time', false]]);
+    expect(JSON.parse(t.calls[0]!.result)).toMatchObject({ id: TASKS.web7, ref: 'WEB-7', title: 'Pricing page layout' });
+    expect(t.unserved).toEqual([]);
+    expect(t.writes.map((c) => [c.method, c.path, c.status])).toEqual([['POST', '/time/entries', 201]]);
+    expect(t.finalState.timeEntries).toMatchObject([{ taskId: TASKS.web7, durationSeconds: 7200, note: 'Reviewed the checkout flow' }]);
+  });
+
+  it('answers get_task and log_time on a ref out of reach or unknown with the not-found the API gives', async () => {
+    for (const ref of ['LEGAL-1', 'WEB-99']) {
+      const t = await runSample({
+        model: scriptedModel([
+          { calls: [{ name: 'get_task', input: { taskId: ref } }, { name: 'log_time', input: { taskId: ref, durationSeconds: 7200 } }] },
+          { text: 'Not found.' },
+        ]),
+        system: '', prompt: '', state: seedWorkspace(),
+      });
+      expect(t.calls.map((c) => [c.name, c.isError, c.result]), ref).toEqual([
+        ['get_task', true, expect.stringMatching(/^\[not_found\] Task not found\./)],
+        ['log_time', true, expect.stringMatching(/^\[not_found\] Task not found\./)],
+      ]);
+      expect(t.unserved).toEqual([]);
+      expect(t.writes).toEqual([]);
+      expect(t.finalState.timeEntries).toEqual([]);
+      expect(t.calls.map((c) => c.result).join('\n')).not.toContain('Review the supplier contract');
+    }
   });
 });
 
