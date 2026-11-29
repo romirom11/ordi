@@ -152,7 +152,18 @@ export function tasksRoutes() {
     c.json(await svc.deleteLink(currentActor(c), await taskId(c), c.req.param('linkId'))));
 
   // ── Comments ──
-  app.get('/tasks/:id/comments', async (c) => c.json({ data: await svc.listComments(currentActor(c), await taskId(c)) }));
+  // Without `limit` or `cursor` the whole thread comes back oldest first, as
+  // the task page reads it. With either, it pages newest first, so an agent
+  // reads the latest replies and asks for older ones only when it needs them.
+  app.get('/tasks/:id/comments', async (c) => {
+    const actor = currentActor(c);
+    const id = await taskId(c);
+    if (c.req.query('limit') === undefined && c.req.query('cursor') === undefined) {
+      return c.json({ data: await svc.listComments(actor, id) });
+    }
+    const { limit } = idPage(c, 20, 100);
+    return c.json(await svc.listCommentsPage(actor, id, { limit, cursor: c.req.query('cursor') }));
+  });
 
   app.post('/tasks/:id/comments', async (c) => {
     const body = commentInputSchema.parse(await c.req.json());
