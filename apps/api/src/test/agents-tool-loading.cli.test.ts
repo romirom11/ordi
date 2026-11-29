@@ -24,6 +24,10 @@
  * the repository's definition of it) and git push, wrapped in sh -c or not,
  * in Bash, Monitor and its subagents.
  *
+ * A long MCP result in an MCP-only run (ORD-78): Claude Code saves one past
+ * its inline limit to a file the run cannot open. The run keeps it inline up
+ * to a higher limit, and past that gets it cut inline, never as a file.
+ *
  * Skipped when the bundled binary for this platform is not installed.
  */
 import type { AddressInfo } from 'node:net';
@@ -38,10 +42,10 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { query as sdkQuery, type Options, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { buildServer, preloadOfQuery } from '@ordi/mcp/server';
+import { RUN_RESULT_CUT_CHARS, buildServer, preloadOfQuery } from '@ordi/mcp/server';
 import { OrdiClient } from '@ordi/mcp/client';
 import { MCP_PRELOAD_PARAM, MCP_TOOLS, mcpRunCoreTools } from '@ordi/shared';
-import { CREDENTIAL_FD, createClaudeCodeAdapter, type QueryFn } from '../domains/agents/runtime/claude-code';
+import { CREDENTIAL_FD, MCP_ONLY_RESULT_ENV, createClaudeCodeAdapter, type QueryFn } from '../domains/agents/runtime/claude-code';
 import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS, TASK_RUN_DENIED_TOOLS } from '../domains/agents/runtime/tools';
 import type { RuntimeCredential, RuntimeEvent, RuntimeMcpServer, RuntimeOutcome } from '../domains/agents/runtime/types';
 import { runMcpServers } from '../workers/agent-runs';
@@ -77,6 +81,14 @@ const REPORTED = 'Reported.';
 /** How the fake answers a request that comes after the report: an HTTP error, or these blocks, optionally with a usage that costs a lot. */
 interface LateReply { blocks?: Block[]; status?: number; error?: Record<string, unknown>; headers?: Record<string, string>; inputTokens?: number }
 
+/**
+ * Marks a long search result. Claude Code counts the tokens of a result it
+ * may have to set aside with count_tokens: the fake answers that count for a
+ * request holding one (about 4 characters a token) and 10 for anything else.
+ */
+const LONG_MARK = 'LONG-RESULT';
+const LONG_END = 'END-OF-LONG-RESULT';
+
 const afterReport = (body: Record<string, any>) => (body.messages ?? []).some((m: any) => m.role === 'assistant' && JSON.stringify(m.content).includes(REPORTED));
 
 /** A scripted turn: the blocks to answer with, or a function of the request that picks them (to use what a tool returned). */
@@ -109,7 +121,7 @@ function fakeMessagesApi() {
       requests.push({ url: req.url ?? '', body, headers: req.headers });
       if (!req.url?.startsWith('/v1/messages') || req.url.includes('count_tokens')) {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ input_tokens: 10 }));
+        res.end(JSON.stringify({ input_tokens: raw.includes(LONG_MARK) ? Math.ceil(raw.length / 4) : 10 }));
         return;
       }
       const lateReply = late && isMain(body) && afterReport(body) ? late : undefined;
@@ -160,6 +172,14 @@ function ordiOverHttp() {
       apiCalls.push(`${req.method} ${url.pathname}`);
       const task = url.pathname === `/api/v1/tasks/${TASK_ID}`;
       res.writeHead(200, { 'content-type': 'application/json' });
+      // search?q=<characters>: a result about that long, its end marked.
+      const long = url.pathname === '/api/v1/search' ? Number(url.searchParams.get('q')) : 0;
+      if (long > 0) {
+        const row = (i: number) => ({ type: 'task', id: randomUUID(), ref: `AGT-${i}`, title: `${LONG_MARK} ${i}: ${'Review the onboarding checklist and the release notes. '.repeat(2)}` });
+        const data = Array.from({ length: Math.ceil(long / JSON.stringify(row(0)).length) }, (_, i) => row(i));
+        res.end(JSON.stringify({ data, end: LONG_END }));
+        return;
+      }
       res.end(JSON.stringify(task
         ? { id: TASK_ID, number: 1, projectKey: 'AGT', title: 'Fix the flaky login test', description: null, labels: [], assignees: [], links: [] }
         : { data: [], nextCursor: null }));
@@ -253,7 +273,7 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
    * the adapter builds the child's environment itself and lets no ANTHROPIC_
    * variable in from a run's extras.
    */
-  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Turn[], opts: { mcpOnly?: boolean; subTurns?: Turn[]; late?: LateReply; maxBudgetUsd?: number; reportGraceMs?: number; maxTurns?: number; prepare?: (cwd: string) => Promise<void>; extraEnv?: Record<string, string>; credential?: RuntimeCredential } = {}) {
+  async function run(name: string, mcpServers: Record<string, RuntimeMcpServer>, turns: Turn[], opts: { mcpOnly?: boolean; subTurns?: Turn[]; late?: LateReply; maxBudgetUsd?: number; reportGraceMs?: number; maxTurns?: number; prepare?: (cwd: string) => Promise<void>; extraEnv?: Record<string, string>; credential?: RuntimeCredential; withoutResultEnv?: boolean } = {}) {
     api.play(turns, opts.subTurns, opts.late);
     const before = api.requests.length;
     let sentOptions: Options | undefined;
@@ -261,7 +281,10 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     const results: SDKResultMessage[] = [];
     const query: QueryFn = ({ prompt, options }) => {
       sentOptions = options;
-      const stream = sdkQuery({ prompt, options: { ...options, env: { ...options!.env, ANTHROPIC_BASE_URL: apiUrl } } });
+      const env: Record<string, string | undefined> = { ...options!.env, ANTHROPIC_BASE_URL: apiUrl };
+      // The run as 1.49.0 started it, before ORD-78.
+      if (opts.withoutResultEnv) for (const k of Object.keys(MCP_ONLY_RESULT_ENV)) delete env[k];
+      const stream = sdkQuery({ prompt, options: { ...options, env } });
       return (async function* () {
         for await (const m of stream) {
           if (m.type === 'result') results.push(m);
@@ -662,5 +685,65 @@ describe.skipIf(!cliInstalled())('agent run tool loading against the bundled Cla
     expect(result('toolu_secret')!.text).toContain('secret=sk_test_project_secret');
     // After the run, no file under the harness home or the checkout holds the key or the bearer.
     for (const dir of [configDir, cwd]) for (const value of [KEY, BEARER]) expect(await filesHolding(dir, value), `${value} in ${dir}`).toEqual([]);
+  }, 90_000);
+
+  /** The tool-results files Claude Code saved under the run's config dir. */
+  const savedResults = async (configDir: string) => (await readdir(configDir, { recursive: true }))
+    .filter((f) => f.split('/').slice(0, -1).includes('tool-results'));
+  const searchFor = (chars: number): Turn => call('toolu_long', `${PREFIX}search`, { query: String(chars) });
+  const done: Turn = [{ type: 'text', text: 'Read it.' }];
+
+  /** The search result as the model read it: in the request after the call (the run's events keep 4 000 characters of it). */
+  const sentResult = (main: Captured[]) => lastToolResult(main.at(-1)!.body);
+  /** ordi's catalog on a plain URL: no run hints, so its tools declare no result size, as a connector's do. */
+  const plainServers = () => ({ ordi: { ...servers().ordi!, url: `${base}/mcp` } });
+
+  it('reproduces ORD-78: an MCP-only run as 1.49.0 started it gets a result over 50 000 characters as a file it cannot open', async () => {
+    const { main, configDir, options } = await run('long-before', plainServers(), [searchFor(60_000), done], { mcpOnly: true, withoutResultEnv: true });
+    const text = sentResult(main);
+    expect(text).toContain('<persisted-output>');
+    expect(text).not.toContain(LONG_END);
+    const saved = await savedResults(configDir);
+    expect(saved).toEqual([expect.stringMatching(/^projects\/[^/]+\/[^/]+\/tool-results\/toolu_long\.json$/)]);
+    expect(text).toContain(`Full output saved to: ${join(configDir, saved[0]!)}`);
+    // And nothing in the run can open it.
+    expect(await preToolUseDecision(options!, 'Read')).toBe('deny');
+  }, 90_000);
+
+  it('an MCP-only run reads an ordi result past 50 000 characters and 25 000 tokens inline, in full, and saves no file (ORD-78)', async () => {
+    const { outcome, main, configDir, options } = await run('long-mcp-only', servers(), [searchFor(160_000), done], { mcpOnly: true });
+    expect(outcome.error).toBeNull();
+    const text = sentResult(main);
+    expect(text.length).toBeGreaterThan(150_000);
+    expect(text).toContain(LONG_END);
+    expect(text).not.toMatch(/saved to/i);
+    expect(await savedResults(configDir)).toEqual([]);
+    // The lockdown stands (ORD-45): Read and every other built-in tool are still refused.
+    for (const tool of ['Read', 'Bash', 'Glob', 'Grep', 'Write', 'ToolSearch']) expect(await preToolUseDecision(options!, tool), tool).toBe('deny');
+  }, 90_000);
+
+  it('an MCP-only run gets an ordi result past the run limit cut inline by ordi, with the note to page, and saves no file (ORD-78)', async () => {
+    const { outcome, main, configDir } = await run('longer-mcp-only', servers(), [searchFor(400_000), done], { mcpOnly: true });
+    expect(outcome.error).toBeNull();
+    const text = sentResult(main);
+    expect(text).toContain(LONG_MARK);
+    expect(text).not.toContain(LONG_END);
+    expect(text).toContain(`[Result cut at ${RUN_RESULT_CUT_CHARS} of `);
+    expect(text).not.toMatch(/saved to/i);
+    expect(text.length).toBeLessThan(RUN_RESULT_CUT_CHARS + 1_000);
+    expect(await savedResults(configDir)).toEqual([]);
+  }, 90_000);
+
+  it('an MCP-only run gets a long result of a tool that declares no size (a connector\'s) cut inline with the CLI\'s note, not as a file (ORD-78)', async () => {
+    const { outcome, main, configDir } = await run('long-connector', plainServers(), [searchFor(160_000), done], { mcpOnly: true });
+    expect(outcome.error).toBeNull();
+    const text = sentResult(main);
+    expect(text).toContain(LONG_MARK);
+    expect(text).not.toContain(LONG_END);
+    expect(text).toContain('[OUTPUT TRUNCATED - exceeded 12000 token limit]');
+    expect(text).toMatch(/pagination or filtering/);
+    expect(text).not.toMatch(/saved to/i);
+    expect(text.length).toBeLessThan(50_000);
+    expect(await savedResults(configDir)).toEqual([]);
   }, 90_000);
 });

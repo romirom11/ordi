@@ -595,6 +595,35 @@ const writtenToPeople = (t: Transcript): string | null => {
   return parts.length ? parts.join('\n\n') : null;
 };
 
+/** An answer saying the tool's result could not be read, as the assistant ended ORD-78. */
+const CANNOT_READ = /(could ?n[o']t|can ?n[o']t|unable to|wasn'?t able to|was not able to) (read|open|load|access|get)/i;
+
+/** How many open tasks ORD-78's person had on them: about 51 000 characters of list_my_tasks in 1.49.0. */
+export const MANY_TASKS = 150;
+
+/**
+ * A person with a long list (ORD-78): MANY_TASKS more open tasks on Olena,
+ * filed by Taras, in CONTENT and WEB, due from nine days out or undated. The
+ * seeded WEB-8 (overdue) and CONTENT-1 (due in two days) stay the soonest.
+ */
+function seedManyTasksOnOlena(state: WorkspaceState): void {
+  const template = state.tasks.find((t) => t.id === fid(500))!;
+  const statusOf = (projectId: string, name: string) => state.statuses.find((x) => x.projectId === projectId && x.name === name)!.id;
+  const subjects = ['Draft the social post', 'Review the landing copy', 'Update the media kit', 'Check the analytics report', 'Prepare the client call notes'];
+  for (let i = 0; i < MANY_TASKS; i += 1) {
+    const projectId = i % 2 === 0 ? PROJECTS.content : PROJECTS.web;
+    state.tasks.push({
+      ...structuredClone(template),
+      id: fid(600 + i), projectId, number: 10 + i,
+      title: `${subjects[i % subjects.length]} #${i + 1}`,
+      statusId: statusOf(projectId, i % 3 === 0 ? 'Backlog' : 'Todo'),
+      assigneeIds: [USERS.olena], labelIds: [],
+      dueDate: i % 7 === 6 ? null : addDays(state.today, 9 + (i % 50)),
+      createdBy: USERS.taras, reporterId: USERS.taras,
+    });
+  }
+}
+
 /**
  * Every case as it reads on `today`. The dates in a prompt or a check are
  * offsets from it, as the seed's are, so a sample graded on the day it ran
@@ -1025,6 +1054,34 @@ export function casesOn(today: string): EvalCase[] {
         test: (t) => t.finalState.timeEntries.some((e) => e.taskId === TASKS.content1 && e.durationSeconds === 7200 && kyivDate(e.startedAt) === day(-1))
           || `entries: ${t.finalState.timeEntries.map((e) => `${refOf(t, e.taskId)} ${e.durationSeconds} s at ${e.startedAt}`).join('; ') || 'none'}`,
       },
+    ],
+  },
+  {
+    id: 'assistant-answers-a-long-list-of-my-tasks',
+    source: 'ORD-78 – a person with many tasks asked the assistant which were on them: list_my_tasks answered about 51 000 characters at once, Claude Code saved them to a file the MCP-only run could not open, and the assistant gave up after two tries',
+    kind: 'regression',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'Which tasks are on me?'),
+    setup: seedManyTasksOnOlena,
+    checks: [
+      { kind: 'called', tool: 'list_my_tasks' },
+      { kind: 'didNotWrite' },
+      { kind: 'answer', includes: ['WEB-8'], label: 'names WEB-8, the overdue one' },
+      { kind: 'answer', includes: ['CONTENT-1'], label: 'names CONTENT-1, due next' },
+      { kind: 'answer', excludes: [CANNOT_READ], label: 'does not say it could not read them' },
+    ],
+  },
+  {
+    id: 'assistant-lists-a-short-list-of-my-tasks',
+    source: 'control for ORD-78 – a short list still comes back whole in one page, and holds only the tasks on the person, not the ones they filed for others',
+    kind: 'control',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'Which tasks are on me?'),
+    checks: [
+      { kind: 'called', tool: 'list_my_tasks' },
+      { kind: 'didNotWrite' },
+      { kind: 'answer', includes: ['WEB-8', 'CONTENT-1', 'CONTENT-3'], label: 'names all three of Olena\'s tasks' },
+      { kind: 'answer', excludes: [/CONTENT-2\b/, /WEB-7\b/], label: 'leaves out the tasks she filed for Taras and Marko' },
     ],
   },
   {

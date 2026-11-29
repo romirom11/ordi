@@ -163,7 +163,9 @@ describe('an agent run reads', () => {
     const listed = out(await run.callTool({ name: 'list_tasks', arguments: { project: 'SITE' } }));
     expect(listed.data.find((t: any) => t.id === taskId).title).toBe(`Import the leads with ${MARK}`);
     expect(JSON.stringify(listed)).not.toContain(KEY);
-    const mine = out(await run.callTool({ name: 'list_my_tasks', arguments: {} }));
+    // The person filed the task and holds it unassigned: list_my_tasks lists it under scope created.
+    const mine = out(await run.callTool({ name: 'list_my_tasks', arguments: { scope: 'created' } }));
+    expect(mine.data.map((t: any) => t.id)).toContain(taskId);
     expect(JSON.stringify(mine)).toContain(MARK);
     expect(JSON.stringify(mine)).not.toContain(KEY);
     // A person's list keeps the title.

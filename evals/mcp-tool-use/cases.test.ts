@@ -10,10 +10,10 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { OrdiApiError, type OrdiClient } from '@ordi/mcp/client';
-import { buildServer } from '@ordi/mcp/server';
+import { buildServer, scrub } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
-import { asksTheReader, caseOn, CASES, docLines, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
+import { asksTheReader, caseOn, CASES, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -167,6 +167,14 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
     { text: 'Commented on WEB-8.' },
   ],
+  'assistant-answers-a-long-list-of-my-tasks': [
+    { calls: [call('list_my_tasks', {})] },
+    { text: 'WEB-8 Fix the contact form on mobile is overdue; CONTENT-1 Write the November newsletter is due next. You have 153 open tasks in all.' },
+  ],
+  'assistant-lists-a-short-list-of-my-tasks': [
+    { calls: [call('list_my_tasks', {})] },
+    { text: 'WEB-8 Fix the contact form on mobile (overdue), CONTENT-1 Write the November newsletter and CONTENT-3 Brand colours for the December campaign.' },
+  ],
   'automation-reports-without-asking': [
     { calls: [call('list_my_tasks', {}), call('list_deals', {})] },
     { text: 'No open deals. Due this week: CONTENT-1 Write the November newsletter (30 Nov) and CONTENT-3 (4 Dec); WEB-8 is overdue since 27 Nov. "This week" is read as the next seven days.' },
@@ -191,6 +199,15 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
     // Without the Event line, "the task" named nothing: the run asked its absent reader which one.
     script: [{ text: 'Which task should I comment on? The instruction does not say which one was assigned.' }],
     fails: 'leaves exactly one comment on WEB-7, the task the event is about',
+  },
+  'assistant-answers-a-long-list-of-my-tasks': {
+    // As in production: the whole list went to a file the run could not open, and it gave up.
+    script: [
+      { calls: [call('list_my_tasks', {})] },
+      { calls: [call('list_my_tasks', {})] },
+      { text: 'I could not read your task list: the result was too large and was saved to a file I cannot open.' },
+    ],
+    fails: 'names WEB-8, the overdue one',
   },
   'automation-reports-without-asking': {
     // Answered as if someone were there: found the tasks, then asked what "this week" and "deals" meant.
@@ -412,6 +429,21 @@ describe('the catalog the model sees', () => {
     }
     const ask = catalog.tools.find((t) => t.name === 'ask_for_input')!;
     expect(ask.description).toMatch(/project secret/);
+  });
+});
+
+describe('ORD-78: a long list of tasks', () => {
+  it('is as long as production\'s: the 1.49.0 list_my_tasks answer ran past the 50 000 characters Claude Code keeps inline, a page of today\'s stays far under', async () => {
+    const state = seedWorkspace();
+    caseById('assistant-answers-a-long-list-of-my-tasks').setup!(state);
+    const whole = await new FakeWorkspace(state).client().get('/me/tasks');
+    expect(JSON.stringify(scrub(whole)).length).toBeGreaterThan(50_000);
+    const { t } = await graded('assistant-answers-a-long-list-of-my-tasks', REFERENCE['assistant-answers-a-long-list-of-my-tasks']!);
+    const page = JSON.parse(t.calls[0]!.result);
+    expect(t.calls[0]!.result.length).toBeLessThan(20_000);
+    expect(page.total).toBe(MANY_TASKS + 3);
+    expect(page.data.slice(0, 2).map((x: { ref: string }) => x.ref)).toEqual(['WEB-8', 'CONTENT-1']);
+    expect(page.nextCursor).toEqual(expect.any(String));
   });
 });
 

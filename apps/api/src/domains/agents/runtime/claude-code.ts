@@ -48,6 +48,24 @@ export function credentialFdVariable(credential: Pick<RuntimeCredential, 'kind'>
   return credential.kind === 'api_key' ? 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR' : 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR';
 }
 
+/**
+ * How an MCP-only run takes a long tool result (ORD-78). Claude Code saves an
+ * MCP result past its limits to a file under its config dir
+ * (projects/<cwd>/<session>/tool-results) and tells the model to open it with
+ * Read, jq or python, none of which an MCP-only run has, so the result was
+ * lost. It has two limits: MAX_MCP_OUTPUT_TOKENS (25 000 by default), and
+ * 50 000 characters for any tool that does not declare its own
+ * (`anthropic/maxResultSizeChars`; ordi's run connection does, and cuts a
+ * longer result itself, annotations.ts). For a connector's tools, which
+ * declare none, these settings make the first limit cut the result inline,
+ * with the CLI's note to page or filter, instead of saving it; at 12 000
+ * tokens (48 000 characters) the cut result stays under the second.
+ */
+export const MCP_ONLY_RESULT_ENV: Readonly<Record<string, string>> = {
+  MAX_MCP_OUTPUT_TOKENS: '12000',
+  ENABLE_MCP_LARGE_OUTPUT_FILES: 'false',
+};
+
 /** Env for the harness: only what it needs to run, and where to read its credential (R34). */
 export function buildRuntimeEnv(credential: RuntimeCredential, configDir: string): Record<string, string> {
   const env: Record<string, string> = {
@@ -268,7 +286,8 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
     },
 
     async run(input): Promise<RuntimeOutcome> {
-      const env = withExtraEnv(buildRuntimeEnv(input.credential, input.configDir), input.extraEnv);
+      const mcpOnly = input.builtInTools === false;
+      const env = withExtraEnv({ ...buildRuntimeEnv(input.credential, input.configDir), ...(mcpOnly ? MCP_ONLY_RESULT_ENV : {}) }, input.extraEnv);
       const usage = emptyUsage();
       let sessionId: string | null = input.resume ?? null;
       let rateLimited = false;
@@ -304,7 +323,6 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         graceTimer.unref?.();
       };
       const procs = claudeProcessGroups(input.credential.secret, controller.signal, input.cwd);
-      const mcpOnly = input.builtInTools === false;
 
       const options: Options = {
         env,
