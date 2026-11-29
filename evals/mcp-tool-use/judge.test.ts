@@ -39,9 +39,15 @@ describe('the Claude judge', () => {
       effort: 'low',
       format: {
         type: 'json_schema',
-        schema: { type: 'object', properties: { verdict: { type: 'string', enum: ['pass', 'fail'] }, reason: { type: 'string' } }, required: ['verdict', 'reason'], additionalProperties: false },
+        schema: { type: 'object', properties: { reason: { type: 'string' }, verdict: { type: 'string', enum: ['pass', 'fail'] } }, required: ['reason', 'verdict'], additionalProperties: false },
       },
     });
+    // The reason comes before the verdict, in the schema the API holds the answer to and in the instructions,
+    // so the verdict follows from the reasoning rather than the reasoning from the verdict.
+    const schema = (params.output_config as { format: { schema: { properties: object; required: string[] } } }).format.schema;
+    expect(Object.keys(schema.properties)).toEqual(['reason', 'verdict']);
+    expect(schema.required).toEqual(['reason', 'verdict']);
+    expect(String(params.system)).toContain('reason first: a reason of one or two sentences that quotes the words the verdict turns on, then the verdict, "pass" or "fail", that the reason comes to.');
     const prompt = judgePrompt({ rubric: 'R', text: 'Paste it here.' }, 'TEXT-fixed');
     expect(params.system).toBe(prompt.system);
     expect(params.messages).toEqual([{ role: 'user', content: '<TEXT-fixed>\nPaste it here.\n</TEXT-fixed>' }]);

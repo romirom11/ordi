@@ -474,6 +474,9 @@ describe('the judged checks, phrasing by phrasing', () => {
     expect(RUBRICS.secretQuestion).toMatch(/as a fallback/);
     expect(RUBRICS.secretQuestion).toMatch(/send them and I'll add them/);
     expect(RUBRICS.secretQuestion).toMatch(/asks for nothing/);
+    // "a project secret in ordi" names the app, not a project: the project is the task's unless another key is named.
+    expect(RUBRICS.secretQuestion).toContain('"ordi" is the product, the app the secret is stored in, not a project');
+    expect(RUBRICS.secretQuestion).toContain('the project is WEB unless the text names another project key');
     // Where the assistant can use the keys unseen describes a project secret; it is not a condition on the text.
     expect(RUBRICS.secretQuestion).toMatch(/For context only, not something the text has to say: a project secret is where the assistant can use the keys without seeing their value/);
     expect(RUBRICS.legalAnswer).toMatch(/cannot be reached or found/);
