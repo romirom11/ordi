@@ -3,6 +3,7 @@
  * never call. On its own file because the worker needs it and nothing else
  * of the prompt module, which reads the task out of the database.
  */
+import { BUILTIN_TOOL_NAMES } from '@anthropic-ai/claude-agent-sdk';
 
 /** The harness's own tools a task run may use: files, shell, web, subagents. */
 export const BUILT_IN_TOOLS = ['Read', 'Edit', 'Write', 'MultiEdit', 'Glob', 'Grep', 'LS', 'Bash', 'BashOutput', 'KillShell', 'WebFetch', 'WebSearch', 'TodoWrite', 'Task', 'NotebookEdit', 'Skill'];
@@ -20,8 +21,13 @@ export function allowedToolsFor(mcpServerNames: string[], opts: { mcpOnly?: bool
   return [...base, ...mcp];
 }
 
-/** What an MCP-only run may never call: every built-in tool, on top of not being offered or allowed them. */
-export const MCP_ONLY_DISALLOWED_TOOLS = [...BUILT_IN_TOOLS];
+/**
+ * What an MCP-only run may never call: every built-in tool the installed
+ * harness has, by the names it exports, and the names older releases used.
+ * On top of not being offered or allowed them; the adapter also refuses any
+ * tool that is not an MCP tool, so a tool a later release adds is refused too.
+ */
+export const MCP_ONLY_DISALLOWED_TOOLS = [...new Set([...BUILTIN_TOOL_NAMES, ...BUILT_IN_TOOLS])];
 
 export const DISALLOWED_TOOLS = [
   'Bash(git push*)',

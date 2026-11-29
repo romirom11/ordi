@@ -94,6 +94,35 @@ describe('claude adapter', () => {
     expect((seen.options!.mcpServers as Record<string, unknown>).ordi).toBeDefined();
   });
 
+  it('an MCP-only run is offered no built-in tool and its hook refuses any tool that is not an MCP tool', async () => {
+    type PreToolUse = NonNullable<NonNullable<Options['hooks']>['PreToolUse']>;
+    const callHook = async (matchers: PreToolUse, toolName: string) => {
+      const outputs = await Promise.all(matchers[0]!.hooks.map((h) => h({
+        hook_event_name: 'PreToolUse', session_id: 'sess-1', transcript_path: '', cwd: CHECKOUT,
+        tool_name: toolName, tool_input: {}, tool_use_id: `tu-${toolName}`,
+      } as never, `tu-${toolName}`, { signal: new AbortController().signal })));
+      return (outputs[0] as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision ?? 'none';
+    };
+
+    const mcpOnly: { options?: Options; prompt?: string } = {};
+    const inp = input({ builtInTools: false });
+    await createClaudeCodeAdapter(scripted([resultOk()], mcpOnly)).run(inp);
+    expect(mcpOnly.options!.tools).toEqual([]);
+    const hooks = mcpOnly.options!.hooks!.PreToolUse!;
+    for (const tool of ['Bash', 'Agent', 'Task', 'WebFetch', 'Read', 'Monitor', 'Workflow', 'CronCreate', 'SomeToolOfALaterRelease']) {
+      expect(await callHook(hooks, tool)).toBe('deny');
+    }
+    expect(await callHook(hooks, 'mcp__ordi__get_task')).toBe('none');
+    expect(await callHook(hooks, 'StructuredOutput')).toBe('none');
+    // The refused call is still in the run log.
+    expect(inp.events.some((e) => e.type === 'tool_use' && e.name === 'Bash')).toBe(true);
+
+    const task: { options?: Options; prompt?: string } = {};
+    await createClaudeCodeAdapter(scripted([resultOk()], task)).run(input());
+    expect('tools' in task.options!).toBe(false);
+    expect(await callHook(task.options!.hooks!.PreToolUse!, 'Bash')).toBe('none');
+  });
+
   it('a subagent the run starts gets the run rules through a SubagentStart hook', async () => {
     const seen: { options?: Options; prompt?: string } = {};
     const adapter = createClaudeCodeAdapter(scripted([resultOk()], seen));

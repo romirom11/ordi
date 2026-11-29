@@ -18,6 +18,17 @@ import {
 
 export type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
 
+/**
+ * What a run without built-in tools may still call: MCP tools, and the tool
+ * the harness answers `outputFormat` through (its structured report).
+ */
+export function mcpOnlyMayCall(toolName: string): boolean {
+  return toolName.startsWith('mcp__') || toolName === STRUCTURED_OUTPUT_TOOL;
+}
+
+/** The harness's own tool for the structured final answer: not a built-in the model can act with. */
+export const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
+
 /** Env for the harness: only what it needs to run and to authenticate (R34). */
 export function buildRuntimeEnv(credential: RuntimeCredential, configDir: string): Record<string, string> {
   const env: Record<string, string> = {
@@ -249,8 +260,19 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         hooks: {
           PreToolUse: [{
             hooks: [async (hookInput) => {
-              if (hookInput.hook_event_name === 'PreToolUse') {
-                await input.onEvent({ type: 'tool_use', toolUseId: hookInput.tool_use_id, name: hookInput.tool_name, input: hookInput.tool_input });
+              if (hookInput.hook_event_name !== 'PreToolUse') return { continue: true };
+              await input.onEvent({ type: 'tool_use', toolUseId: hookInput.tool_use_id, name: hookInput.tool_name, input: hookInput.tool_input });
+              // An MCP-only run refuses every other tool by its name's shape,
+              // whatever the harness calls its tools this release: `tools: []`
+              // and the deny list name them, this does not need to.
+              if (input.builtInTools === false && !mcpOnlyMayCall(hookInput.tool_name)) {
+                return {
+                  continue: true,
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
+                    permissionDecisionReason: `${hookInput.tool_name} is not available in this run: only the MCP tools are.`,
+                  },
+                };
               }
               return { continue: true };
             }],
