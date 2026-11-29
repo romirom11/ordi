@@ -14,7 +14,7 @@ import { emit } from '../../core/events';
 import { loadRolePermissions } from '../../core/rbac';
 import { accessibleProjectIds, assertProject, effectiveProjectRole } from '../../core/access';
 import { assertCanAssignAgents } from './profiles';
-import { recordRunEvent, listRunEvents } from './run-events';
+import { recordRunEvent, listRunEvents, runTokenName } from './run-events';
 import type { RuntimeUsage } from './runtime';
 
 const { agentRuns, agentProfiles, apiTokens, users, tasks, comments } = schema;
@@ -201,7 +201,7 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
   const raw = `ordi_${generateToken(24)}`;
   const tokenId = ulid();
   await db.insert(apiTokens).values({
-    id: tokenId, userId: agent.id, name: `agent run ${runId}`, hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
+    id: tokenId, userId: agent.id, name: runTokenName(runId), hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
   });
   await db.update(agentRuns).set({ status: 'running', startedAt: new Date(), tokenId }).where(eq(agentRuns.id, runId));
   await recordRunEvent(runId, 'status', { status: 'running' });

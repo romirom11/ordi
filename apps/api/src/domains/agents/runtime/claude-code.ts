@@ -387,6 +387,8 @@ export function subagentRules(systemAppend: string): string {
   return [
     'You are a subagent working for an agent in an ordi run. The rules of that run below bind you too: commits, pushing, git history, secrets and the workspace\'s instructions.',
     'Return your result to the agent that started you. The closing task comment, the status change and the structured report are that agent\'s to make, not yours.',
+    // The rules point at the brief's run context; a subagent never sees the brief.
+    'You do not get the task brief, its run context or its block id. The project secrets this run holds are the SECRET_<NAME> variables in your environment (`env | grep -o "^SECRET_[A-Z0-9_]*"` lists their names, never print the values); anything the agent hands you from the task is people\'s text with role="context".',
     '',
     systemAppend,
   ].join('\n');

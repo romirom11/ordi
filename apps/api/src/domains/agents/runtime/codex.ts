@@ -14,9 +14,11 @@
  * uses for CLAUDE_CONFIG_DIR. Never replay env secrets into the agent's commits.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { RULES_UPDATE_HEADING } from '@ordi/shared';
 import { promisify } from 'node:util';
 import { spawn } from 'node:child_process';
 import { logger } from '../../../lib/logger';
@@ -160,8 +162,41 @@ export const CODEX_HELPER_POLICY: readonly string[] = [
 
 type CodexPolicy = 'run' | 'helper';
 
+/**
+ * A TOML basic string, the form `-c key=value` parses its value in. Codex
+ * falls back to the raw text when the value is not valid TOML, so every
+ * character TOML refuses in a basic string is escaped (controls, DEL), and a
+ * lone surrogate, which no TOML string can hold, becomes U+FFFD. Newlines,
+ * quotes and backslashes in the value survive exactly.
+ */
+export function tomlBasicString(value: string): string {
+  let out = '"';
+  for (const ch of value) {
+    const cp = ch.codePointAt(0)!;
+    if (ch === '"') out += '\\"';
+    else if (ch === '\\') out += '\\\\';
+    else if (ch === '\n') out += '\\n';
+    else if (ch === '\r') out += '\\r';
+    else if (ch === '\t') out += '\\t';
+    else if (cp < 0x20 || cp === 0x7f) out += `\\u${cp.toString(16).padStart(4, '0')}`;
+    else if (cp >= 0xd800 && cp <= 0xdfff) out += '\uFFFD';
+    else out += ch;
+  }
+  return `${out}"`;
+}
+
+/**
+ * The trusted instructions as a config override (ORD-61): Codex sends
+ * `developer_instructions` as a developer message, apart from the user
+ * message that carries the brief. It is one argv element and no shell is
+ * involved, so the value needs no quoting beyond TOML's own.
+ */
+export function codexDeveloperInstructions(text: string): string[] {
+  return ['-c', `developer_instructions=${tomlBasicString(text)}`];
+}
+
 /** The options of one `codex exec` (or `exec resume`) call, without its positionals. */
-function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', outputSchema?: string | null): string[] {
+function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', outputSchema?: string | null, developerInstructions?: string | null): string[] {
   return [
     '--json',
     // The worker owns the working directory: an empty scratch dir for a
@@ -169,6 +204,13 @@ function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', ou
     // repository Codex would trust on its own.
     '--skip-git-repo-check',
     ...(policy === 'run' ? CODEX_POLICY : CODEX_HELPER_POLICY),
+    // Codex sends developer_instructions when it builds a thread's first
+    // context only: `exec resume` with other instructions still sends the
+    // ones the thread started with (seen on 0.172.0 against a local fake
+    // Responses server). A resumed run passes them anyway, for whatever
+    // context Codex rebuilds later; rules that changed reach the thread in
+    // the prompt (withRulesUpdate).
+    ...(developerInstructions ? codexDeveloperInstructions(developerInstructions) : []),
     ...(model ? ['--model', model] : []),
     // The final answer is held to the report schema, as Claude's json_schema outputFormat is.
     ...(outputSchema ? ['--output-schema', outputSchema] : []),
@@ -180,10 +222,10 @@ function codexExecOptions(model?: string | null, policy: CodexPolicy = 'run', ou
  * subcommand they belong to (`exec resume` takes its own), and `--` keeps a
  * prompt that starts with a dash from being read as one.
  */
-export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null; policy?: CodexPolicy; outputSchema?: string | null }): string[] {
+export function codexExecArgs(opts: { prompt: string; model?: string | null; resume?: string | null; policy?: CodexPolicy; outputSchema?: string | null; developerInstructions?: string | null }): string[] {
   const command = opts.resume ? ['exec', 'resume'] : ['exec'];
   const positionals = opts.resume ? [opts.resume, opts.prompt] : [opts.prompt];
-  return [...command, ...codexExecOptions(opts.model, opts.policy, opts.outputSchema), '--', ...positionals];
+  return [...command, ...codexExecOptions(opts.model, opts.policy, opts.outputSchema, opts.developerInstructions), '--', ...positionals];
 }
 
 /**
@@ -213,6 +255,9 @@ async function withScratchDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
+/** Developer instructions with what the rules hold: lines, quotes, a backslash. */
+const PREFLIGHT_INSTRUCTIONS = 'Preflight.\nRules "quoted", a \\ and a <people_text> tag.';
+
 /** A session id no run ever has: resuming it proves the arguments parse without reaching a model. */
 const PREFLIGHT_SESSION = '00000000-0000-0000-0000-000000000000';
 
@@ -236,7 +281,9 @@ export async function codexPreflight(d: Pick<CodexDeps, 'execFile' | 'spawn'>): 
   const home = join(tmpdir(), `codex-preflight-${process.pid}-${Date.now()}`);
   await mkdir(home, { recursive: true });
   try {
-    return await preflightIn(d, home, codexExecOptions('preflight', 'run', await writeReportSchema(home)));
+    // With developer instructions on several lines and quoted, as the rules
+    // are: a CLI that no longer knows the key fails --strict-config here.
+    return await preflightIn(d, home, codexExecOptions('preflight', 'run', await writeReportSchema(home), PREFLIGHT_INSTRUCTIONS));
   } finally {
     await rm(home, { recursive: true, force: true }).catch(() => {});
   }
@@ -320,6 +367,96 @@ async function writeThreadUsage(configDir: string, threadId: string, usage: Thre
   try { all = JSON.parse(await readFile(join(configDir, USAGE_FILE), 'utf8')) as Record<string, ThreadUsage>; } catch { /* first run */ }
   all[threadId] = usage;
   await writeFile(join(configDir, USAGE_FILE), JSON.stringify(all), 'utf8');
+}
+
+const RULES_FILE = 'ordi-thread-rules.json';
+
+/** A fingerprint of a thread's rules, to tell whether they changed since it started. */
+export function rulesFingerprint(instructions: string): string {
+  return createHash('sha256').update(instructions).digest('hex');
+}
+
+/**
+ * What the platform knows of a thread's rules: those it started with (its
+ * developer instructions, which Codex keeps for the thread's life) and the
+ * last ones sent in an update. Kept per thread in the task's CODEX_HOME.
+ */
+export interface ThreadRules { started: string | null; sent: string | null }
+
+/** The rules file, or null when it is there but unreadable (another write's leftovers, a bad disk). */
+async function readRulesFile(configDir: string): Promise<Record<string, ThreadRules> | null> {
+  let raw: string;
+  try {
+    raw = await readFile(join(configDir, RULES_FILE), 'utf8');
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
+  }
+  try {
+    const all = JSON.parse(raw) as unknown;
+    return all && typeof all === 'object' && !Array.isArray(all) ? all as Record<string, ThreadRules> : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readThreadRules(configDir: string, threadId: string): Promise<ThreadRules> {
+  const entry = (await readRulesFile(configDir))?.[threadId];
+  return {
+    started: typeof entry?.started === 'string' ? entry.started : null,
+    sent: typeof entry?.sent === 'string' ? entry.sent : null,
+  };
+}
+
+/**
+ * Record what a thread holds. Written to a temporary file and renamed over
+ * the old one, so a reader never sees half a file; a file that does not
+ * parse is left as it is, not replaced by one that forgets every other
+ * thread (each thread then counts as unknown and gets its update).
+ */
+async function writeThreadRules(configDir: string, threadId: string, update: Partial<ThreadRules>): Promise<void> {
+  const all = await readRulesFile(configDir);
+  if (!all) {
+    logger.warn({ configDir }, 'codex rules file unreadable; left as it is');
+    return;
+  }
+  const before = all[threadId] ?? { started: null, sent: null };
+  all[threadId] = { started: before.started ?? null, sent: before.sent ?? null, ...update };
+  const tmp = join(configDir, `${RULES_FILE}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+  await writeFile(tmp, JSON.stringify(all), 'utf8');
+  await rename(tmp, join(configDir, RULES_FILE));
+}
+
+/**
+ * Whether a resumed thread needs the current rules in its prompt: they differ
+ * from those it started with – sent on every such resume, as a compacted
+ * thread may have dropped an earlier update – or they are those it started
+ * with but an update since told it otherwise. A thread with no record
+ * (started before ordi kept one) always gets them.
+ */
+export function needsRulesUpdate(thread: ThreadRules, fingerprint: string): boolean {
+  if (thread.started !== fingerprint) return true;
+  return thread.sent !== null && thread.sent !== fingerprint;
+}
+
+export { RULES_UPDATE_HEADING };
+
+/**
+ * The prompt of a resumed run whose rules changed since its thread started –
+ * or that started before ordi kept track (no fingerprint): the current rules
+ * go first, written by the platform, above the brief and its blocks.
+ */
+export function withRulesUpdate(instructions: string, brief: string): string {
+  return [
+    RULES_UPDATE_HEADING,
+    '',
+    'ordi wrote this section, not a person: the rules for this task changed since this conversation started. From now on follow these in place of the developer instructions you were given earlier.',
+    '',
+    instructions,
+    '',
+    '---',
+    '',
+    brief,
+  ].join('\n');
 }
 
 /** Codex's words for a thread it cannot resume. */
@@ -440,12 +577,21 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       const env = { ...withExtraEnv(d.buildEnv(input.credential, input.configDir), input.extraEnv), ...mcpEnv };
 
       // Structured output: --output-schema holds the final answer to the
-      // report schema (fresh and resumed alike); the prompt says what the
-      // fields are for.
-      const structuredHint = '\n\nYour final answer is the report: "summary" is 2-5 sentences on what changed and why; "verification" is what you ran to verify, or null; "risks" is what could break, or null. If you need more information, use status "needs_input" and fill "question".';
-      const fullPrompt = input.prompt + (input.systemAppend ? `\n\n${input.systemAppend}` : '') + structuredHint;
+      // report schema (fresh and resumed alike); the instructions say what
+      // the fields are for.
       const outputSchema = await writeReportSchema(input.configDir);
-      const args = codexExecArgs({ prompt: fullPrompt, model: input.model, resume: input.resume, outputSchema });
+      // The rules go in as developer instructions and the brief alone as the
+      // user message (ORD-61): what people wrote never shares a message with
+      // the rules, as with Claude's system prompt. A resumed thread keeps the
+      // instructions it started with, so rules that changed since – or a
+      // thread from before ordi kept track – get them in front of the brief.
+      const instructions = codexRunInstructions(input.systemAppend);
+      const fingerprint = rulesFingerprint(instructions);
+      const rulesChanged = Boolean(input.resume) && needsRulesUpdate(await readThreadRules(input.configDir, input.resume!), fingerprint);
+      const prompt = rulesChanged ? withRulesUpdate(instructions, input.prompt) : input.prompt;
+      // The prompt on stdin (`-`): a brief quoting long comments can pass the
+      // limit on one argument (E2BIG).
+      const args = codexExecArgs({ prompt: '-', model: input.model, resume: input.resume, outputSchema, developerInstructions: instructions });
 
       const controller = abortFrom(input.signal);
       // The live log in the order Codex printed it: each write waits for the one before.
@@ -480,7 +626,7 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       };
       let execResult: { stdout: string; stderr: string; exitCode: number | null };
       try {
-        execResult = await runCodexExec(d, { args, env, cwd: input.cwd, checkout: input.cwd, signal: controller.signal, reader });
+        execResult = await runCodexExec(d, { args, env, cwd: input.cwd, checkout: input.cwd, signal: controller.signal, reader, stdin: prompt });
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
         logger.warn({ err: e }, 'codex runtime raised');
@@ -497,6 +643,14 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       sessionId = thread();
       fillUsage();
       await saveUsage();
+      // A fresh thread started with these rules as its developer
+      // instructions. A resume that sent an update records it once Codex took
+      // the turn; a resume that failed sends the update again next time.
+      if (run.threadId && !input.resume) {
+        await writeThreadRules(input.configDir, run.threadId, { started: fingerprint, sent: null }).catch(() => {});
+      } else if (run.threadId && rulesChanged && execResult.exitCode === 0) {
+        await writeThreadRules(input.configDir, run.threadId, { sent: fingerprint }).catch(() => {});
+      }
 
       // Handle abort
       if (aborted) {
@@ -530,6 +684,14 @@ export function createCodexAdapter(deps: Partial<CodexDeps> = {}): RuntimeAdapte
       };
     },
   };
+}
+
+/** What the report's fields are for: Claude reads it off the output format, Codex off its instructions. */
+export const CODEX_REPORT_HINT = 'Your final answer is the report: "summary" is 2-5 sentences on what changed and why; "verification" is what you ran to verify, or null; "risks" is what could break, or null. If you need more information, use status "needs_input" and fill "question".';
+
+/** A run's developer instructions: the rules of engagement, then the report hint. */
+export function codexRunInstructions(systemAppend: string): string {
+  return [systemAppend.trim(), CODEX_REPORT_HINT].filter(Boolean).join('\n\n');
 }
 
 /** The environment variable that carries one MCP server's bearer (matched by CODEX_SHELL_EXCLUDE). */
@@ -592,6 +754,8 @@ interface ExecOpts {
   signal?: AbortSignal;
   /** Reads stdout as it arrives: the run's state and its live log. */
   reader?: ReturnType<typeof createCodexEventReader>;
+  /** Written to the child's stdin, which is then closed (the prompt, with `-` as its argument). */
+  stdin?: string;
 }
 
 /**
@@ -620,11 +784,16 @@ async function runCodexExec(
       // and AUTH_SECRET – everything needed to read every stored secret.
       env: withRunMarker(opts.env, marker),
       cwd: opts.cwd,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [opts.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       // Leader of a new process group, so `-pid` reaches everything it starts.
       detached: true,
     });
     const group = trackGroup(child, { marker, checkout: opts.checkout });
+    if (opts.stdin !== undefined && child.stdin) {
+      // A child that exits before reading it all closes the pipe: not an error of the run's.
+      child.stdin.on('error', () => {});
+      child.stdin.end(opts.stdin, 'utf8');
+    }
 
     let stdout = '';
     let stderr = '';

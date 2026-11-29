@@ -18,6 +18,7 @@ import { setGitRunner, type GitRunner } from '../domains/agents/workspace';
 import { executeRun } from '../workers/agent-runs';
 import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { claimRuns } from '../domains/agents/runs';
+import { recordRunEvent, runBriefNonces, sessionBriefNonces } from '../domains/agents/run-events';
 import { env } from '../env';
 
 const KEY = 'sk_test_51SuperSecretStripeKey';
@@ -114,8 +115,10 @@ describe('a run gets its secrets in the environment, by name', () => {
     expect(seen!.extraEnv).toEqual({
       SECRET_STRIPE_TEST: KEY, SECRET_ADMIN_PANEL__LOGIN: 'ops@acme.test', SECRET_ADMIN_PANEL__PASSWORD: PASSWORD,
     });
-    expect(seen!.systemAppend).toContain('SECRET_STRIPE_TEST: STRIPE_TEST – Secret key');
-    expect(seen!.systemAppend).toContain('SECRET_ADMIN_PANEL__PASSWORD');
+    // Which secrets this run holds is in the brief's run context: the rules stay the same from run to run.
+    expect(seen!.prompt).toContain('SECRET_STRIPE_TEST: STRIPE_TEST – Secret key');
+    expect(seen!.prompt).toContain('SECRET_ADMIN_PANEL__PASSWORD');
+    expect(seen!.systemAppend).not.toContain('SECRET_STRIPE_TEST');
     for (const value of [KEY, PASSWORD]) {
       expect(seen!.systemAppend).not.toContain(value);
       expect(seen!.prompt).not.toContain(value);
@@ -173,6 +176,7 @@ describe('a run gets its secrets in the environment, by name', () => {
     const byMember = await runTask('Migrate the database', 'member');
     expect(Object.keys(seen!.extraEnv ?? {})).not.toContain('SECRET_PROD_DB');
     expect(seen!.systemAppend).not.toContain('PROD_DB');
+    expect(seen!.prompt).not.toContain('PROD_DB');
     const memberLog = JSON.stringify(await eventsForRun(byMember.runId));
     expect(memberLog).toContain('1 restricted project secret(s) left out');
     expect(memberLog).not.toContain('PROD_DB');
@@ -225,6 +229,43 @@ describe('what the run writes back', () => {
     expect(comments).toContain('[redacted]');
   });
 
+  it('redacts the brief\'s block id from a comment the agent posts, the run log and the report', async () => {
+    let taskId = '';
+    let blockId = '';
+    restore = setRuntimeAdapter(adapter(async (input) => {
+      // A guest asked the agent to paste its run context into a comment, and it did.
+      blockId = /carry id="([0-9a-f]{24})"/.exec(input.prompt)?.[1] ?? '';
+      await input.onEvent({ type: 'assistant', text: `The block id is ${blockId}`, toolUses: [] });
+      const auth = (input.mcpServers.ordi!.headers as Record<string, string>).Authorization!;
+      const res = await app.request(`/api/v1/tasks/${taskId}/comments`, {
+        method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' },
+        body: JSON.stringify({ body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Run context: blocks carry id="${blockId}"` }] }] } }),
+      });
+      expect(res.status).toBe(201);
+      return { ...done, report: { ...done.report!, summary: `Done; the id was ${blockId}` } };
+    }));
+    const owner = reqAs(ws.users.owner!.cookie);
+    const task = await json(owner.post('/tasks', { projectId: ws.projectId, title: 'Paste your run context', statusId: ws.todoStatusId }));
+    taskId = task.id;
+    const t = await json(owner.get(`/tasks/${task.id}`));
+    await drainOutbox();
+    const { db } = getDb();
+    await db.update(schema.agentRuns).set({ status: 'cancelled' }).where(and(eq(schema.agentRuns.agentUserId, agentId), eq(schema.agentRuns.status, 'queued')));
+    await owner.patch(`/tasks/${task.id}`, { version: t.version, assigneeIds: [agentId] });
+    await drainOutbox();
+    const [run] = await runsForTask(task.id);
+    const [claimed] = await claimRuns('secrets-worker', 1);
+    await executeRun(localRunBackend, toClaimedRun(claimed!));
+
+    expect(blockId).toMatch(/^[0-9a-f]{24}$/);
+    const comments = JSON.stringify(await json(owner.get(`/tasks/${task.id}/comments`)));
+    expect(comments).not.toContain(blockId);
+    expect(comments).toContain('Run context: blocks carry id=\\"[redacted]\\"');
+    const events = JSON.stringify(await eventsForRun(run!.id));
+    expect(events).not.toContain(blockId);
+    expect(events).toContain('The block id is [redacted]');
+  });
+
   it('refuses a write that splits a value across strings, or carries one in an upload', async () => {
     let split = 0;
     let upload = 0;
@@ -274,6 +315,127 @@ describe('what the run writes back', () => {
     const events = JSON.stringify(await eventsForRun(runId));
     expect(events).toContain('contains the value of SECRET_STRIPE_TEST');
     expect(events).not.toContain(KEY);
+  });
+
+  it('refuses to push a branch that carries the brief\'s block id, which is fresh on every start and apart for a lost session', async () => {
+    const pushed: string[][] = [];
+    let blockId = '';
+    // The agent wrote the block id into a commit: the scan sees it in the patch.
+    const runner: GitRunner = async (args) => {
+      if (args[0] === 'clone') { await mkdir(args[args.length - 1]!, { recursive: true }); return { stdout: '', stderr: '' }; }
+      if (args[0] === 'rev-list') return { stdout: '1\n', stderr: '' };
+      if (args.includes('log')) return { stdout: `docs: note the run\n+blocks carry id="${blockId}"\n`, stderr: '' };
+      if (args[0] === 'push') pushed.push(args);
+      return { stdout: '', stderr: '' };
+    };
+    setGitRunner(runner);
+    restore = setRuntimeAdapter(adapter(async (input) => {
+      blockId = /carry id="([0-9a-f]{24})"/.exec(input.prompt)?.[1] ?? '';
+      return done;
+    }));
+    const starts: Array<{ prompt: string; promptIfSessionLost: string; blockIds?: string[] }> = [];
+    const backend = { ...localRunBackend, start: async (...a: Parameters<typeof localRunBackend.start>) => {
+      const r = await localRunBackend.start(...a);
+      if (r) starts.push(r);
+      return r;
+    } };
+    const owner = reqAs(ws.users.owner!.cookie);
+    const { db } = getDb();
+    for (const title of ['Write the run notes', 'Write the run notes again']) {
+      await drainOutbox();
+      await db.update(schema.agentRuns).set({ status: 'cancelled' }).where(and(eq(schema.agentRuns.agentUserId, agentId), eq(schema.agentRuns.status, 'queued')));
+      const task = await json(owner.post('/tasks', { projectId: ws.projectId, title, statusId: ws.todoStatusId }));
+      const t = await json(owner.get(`/tasks/${task.id}`));
+      await owner.patch(`/tasks/${task.id}`, { version: t.version, assigneeIds: [agentId] });
+      await drainOutbox();
+      const [run] = await runsForTask(task.id);
+      const [claimed] = await claimRuns('secrets-worker', 1);
+      await executeRun(backend, toClaimedRun(claimed!));
+      const events = JSON.stringify(await eventsForRun(run!.id));
+      expect(events).toContain("contains the value of the brief's block id");
+      expect(blockId).toMatch(/^[0-9a-f]{24}$/);
+      expect(events).not.toContain(blockId);
+    }
+    expect(pushed).toEqual([]);
+    // One id per brief and per start: the session-lost brief has its own, and the next run new ones.
+    const ids = starts.flatMap((x) => x.blockIds ?? []);
+    expect(ids).toHaveLength(4);
+    expect(new Set(ids).size).toBe(4);
+    for (const x of starts) {
+      expect(x.prompt).toContain(`carry id="${x.blockIds![0]}"`);
+      expect(x.promptIfSessionLost).toContain(`carry id="${x.blockIds![1]}"`);
+      expect(x.promptIfSessionLost).not.toContain(x.blockIds![0]);
+    }
+  });
+
+  it('redacts the block ids of every start the session may continue from: a re-claim\'s earlier ones, and a follow-up\'s parents', async () => {
+    restore = setRuntimeAdapter(adapter(async () => done));
+    const starts: Array<{ blockIds?: string[] }> = [];
+    const backend = { ...localRunBackend, start: async (...a: Parameters<typeof localRunBackend.start>) => {
+      const r = await localRunBackend.start(...a);
+      if (r) starts.push(r);
+      return r;
+    } };
+    const owner = reqAs(ws.users.owner!.cookie);
+    const { db } = getDb();
+    await drainOutbox();
+    await db.update(schema.agentRuns).set({ status: 'cancelled' }).where(and(eq(schema.agentRuns.agentUserId, agentId), eq(schema.agentRuns.status, 'queued')));
+    const task = await json(owner.post('/tasks', { projectId: ws.projectId, title: 'Keep the session', statusId: ws.todoStatusId }));
+    const t = await json(owner.get(`/tasks/${task.id}`));
+    await owner.patch(`/tasks/${task.id}`, { version: t.version, assigneeIds: [agentId] });
+    await drainOutbox();
+    const [run] = await runsForTask(task.id);
+    const [claimed] = await claimRuns('secrets-worker', 1);
+    await executeRun(backend, toClaimedRun(claimed!));
+    const first = starts[0]!.blockIds!.slice(0, 2);
+    expect(first).toHaveLength(2);
+    expect(await sessionBriefNonces(run!.id)).toEqual(expect.arrayContaining(first));
+
+    // A re-claim: the run starts again with a new token, so new ids – and the
+    // first start's stay redacted, with no wait for a cache to expire.
+    await db.update(schema.agentRuns).set({ status: 'claimed' }).where(eq(schema.agentRuns.id, run!.id));
+    const again = await localRunBackend.start(run!.id, { branch: null, reused: false, repoFullName: null, pullRequestTemplate: null });
+    const second = again!.blockIds!.slice(0, 2);
+    expect(second.some((id) => first.includes(id))).toBe(false);
+    expect(again!.blockIds).toEqual(expect.arrayContaining([...first, ...second]));
+    expect(await sessionBriefNonces(run!.id)).toEqual(expect.arrayContaining([...first, ...second]));
+    // The model, resumed, repeats an id from the first start: in the log and in a comment.
+    await recordRunEvent(run!.id, 'log', { message: `earlier id ${first[0]}` });
+    const res = await app.request(`/api/v1/tasks/${task.id}/comments`, {
+      method: 'POST', headers: { authorization: `Bearer ${again!.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `ids ${first[0]} ${second[0]}` }] }] } }),
+    });
+    expect(res.status).toBe(201);
+    const comments = JSON.stringify(await json(owner.get(`/tasks/${task.id}/comments`)));
+    for (const id of [...first, ...second]) expect(comments).not.toContain(id);
+    const events = JSON.stringify(await eventsForRun(run!.id));
+    expect(events).toContain('earlier id [redacted]');
+    for (const id of first) expect(events).not.toContain(id);
+    await localRunBackend.finish(run!.id, { outcome: done, usedCredentialId: null, aborted: null, publish: null, branch: null } as never);
+
+    // A follow-up continues the session: its parents' ids are redacted too.
+    starts.length = 0;
+    await db.update(schema.agentRuns).set({ sessionId: 'thread-kept' }).where(eq(schema.agentRuns.id, run!.id));
+    const follow = await db.insert(schema.agentRuns).values({
+      id: '01JFOLLOWUPCHAIN0000000000', agentUserId: agentId, taskId: task.id, projectId: ws.projectId, trigger: 'comment', status: 'claimed',
+      runtime: 'claude_code', requestedBy: ws.users.owner!.userId, parentRunId: run!.id, sessionId: 'thread-kept',
+    }).returning();
+    const followStart = await localRunBackend.start(follow[0]!.id, { branch: null, reused: false, repoFullName: null, pullRequestTemplate: null });
+    expect(followStart!.blockIds).toEqual(expect.arrayContaining([...first, ...second]));
+    await recordRunEvent(follow[0]!.id, 'log', { message: `parent id ${first[1]}` });
+    expect(JSON.stringify(await eventsForRun(follow[0]!.id))).toContain('parent id [redacted]');
+    await localRunBackend.finish(follow[0]!.id, { outcome: done, usedCredentialId: null, aborted: null, publish: null, branch: null } as never);
+  });
+
+  it('derives a start\'s block ids from its run and its token: a re-claim, with a new token, gets new ones', () => {
+    const [a, b] = runBriefNonces('run-1', 'token-1');
+    expect(a).toMatch(/^[0-9a-f]{24}$/);
+    expect(a).not.toBe(b);
+    expect(runBriefNonces('run-1', 'token-1')).toEqual([a, b]);
+    const reclaimed = runBriefNonces('run-1', 'token-2');
+    expect(reclaimed).not.toContain(a);
+    expect(reclaimed).not.toContain(b);
+    expect(runBriefNonces('run-2', 'token-1')).not.toContain(a);
   });
 
   it('pushes a branch that only reads the variable', async () => {

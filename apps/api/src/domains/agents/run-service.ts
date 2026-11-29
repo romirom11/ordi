@@ -21,7 +21,7 @@ import { secretValues } from './connectors';
 import { closeRunConnections } from './gateway';
 import { buildRulesOfEngagement, buildTaskBrief, type PromptContext } from './prompt';
 import { resolveRepository } from './repository';
-import { forgetRunScope, forgetRunSecrets, recordRunEvent, registerRunScope, registerRunSecrets } from './run-events';
+import { forgetRunScope, forgetRunSecrets, recordRunEvent, registerRunScope, registerRunSecrets, registeredRunSecrets, runBriefNonces, scrub, sessionBriefNonces } from './run-events';
 import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
 import { redactPastedSecrets } from './pasted-secrets';
 import {
@@ -255,6 +255,9 @@ export async function start(runId: string, input: StartInput): Promise<RunStart 
     completionCategory: profile.completionCategory, completionStatusName: status?.name ?? null,
     branch: input.branch, repoFullName: input.repoFullName, agentName: agent.name, instructions: profile.instructions,
     followUpCommentId: started.run.trigger === 'comment' ? started.run.commentId : null,
+    // Whatever the trigger: a mention on a task with no session yet starts an
+    // `assigned` run that still answers that comment.
+    startedByCommentId: started.run.commentId ?? null,
     requester: await requesterOf(started.run.requestedBy),
     resumedAfterStop: started.run.trigger === 'retry' && Boolean(started.run.sessionId),
     connectorSlugs: connectors.map((c) => c.slug),
@@ -272,13 +275,20 @@ export async function start(runId: string, input: StartInput): Promise<RunStart 
   ctx.secretVars = (await agentSecretPlan(project.id, started.run.agentUserId, started.run.requestedBy)).use
     .flatMap((u) => u.vars).filter((v) => present.has(v.variable));
   const projectValues = resolved.vars.map((v) => v.value);
-  registerRunSecrets(runId, [...(secretsPending.get(runId) ?? []), ...projectValues, started.token]);
+  // The briefs' block ids, fresh for this start and one per brief, redacted
+  // like secrets wherever the agent writes.
+  const [briefId, lostId] = runBriefNonces(runId, started.run.tokenId!);
+  // And those of the earlier starts the conversation may continue from.
+  const sessionIds = await sessionBriefNonces(runId, started.run.tokenId);
+  registerRunSecrets(runId, [...(secretsPending.get(runId) ?? []), ...projectValues, started.token, ...sessionIds]);
   secretsPending.delete(runId);
   return {
     token: started.token,
-    prompt: await buildTaskBrief(ctx),
-    promptIfSessionLost: await buildTaskBrief({ ...ctx, sessionLost: true }),
+    prompt: await buildTaskBrief({ ...ctx, nonce: briefId }),
+    promptIfSessionLost: await buildTaskBrief({ ...ctx, sessionLost: true, nonce: lostId }),
     systemAppend: buildRulesOfEngagement(ctx),
+    // The current start's two first, then the rest of the session's.
+    blockIds: [briefId, lostId, ...sessionIds.filter((id) => id !== briefId && id !== lostId)],
   };
 }
 
@@ -327,7 +337,10 @@ export async function finish(runId: string, report: RunReport): Promise<void> {
 }
 
 async function finalize(runId: string, report: RunReport): Promise<void> {
-  const { outcome, usedCredentialId, aborted, publish } = report;
+  const { usedCredentialId, aborted, publish } = report;
+  // What the run reports is posted as the agent: without the run's secret
+  // values and its brief's block id, as the agent's own writes are.
+  const outcome = scrub(report.outcome, [...registeredRunSecrets(runId), ...(await sessionBriefNonces(runId))]) as RunReport['outcome'];
   const run = await loadRun(runId);
   const { profile, agent, task, project } = await loadSetup(run);
   await recordRunEvent(runId, 'result', {

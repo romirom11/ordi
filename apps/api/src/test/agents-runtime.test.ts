@@ -112,6 +112,9 @@ describe('claude adapter', () => {
     expect(out.hookSpecificOutput?.hookEventName).toBe('SubagentStart');
     expect(out.hookSpecificOutput?.additionalContext).toContain(rules);
     expect(out.hookSpecificOutput?.additionalContext).toMatch(/structured report .* not yours/);
+    // The rules point at the brief's run context, which a subagent never sees: it is told where the secrets are instead.
+    expect(out.hookSpecificOutput?.additionalContext).toContain('You do not get the task brief, its run context or its block id');
+    expect(out.hookSpecificOutput?.additionalContext).toContain('SECRET_<NAME> variables in your environment');
     // The main agent still gets the rules as the system prompt append.
     expect((seen.options!.systemPrompt as { append: string }).append).toBe(rules);
   });

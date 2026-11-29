@@ -3,9 +3,11 @@
  * agent_run_events with a per-run sequence, mirrored to SSE so the task page
  * shows the run live. Known secret values are scrubbed before storage.
  */
-import { getDb, schema, sql } from '@ordi/db';
+import { createHmac } from 'node:crypto';
+import { getDb, schema, sql, eq, and, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
 import { broadcaster } from '../../core/events';
+import { env } from '../../env';
 
 const { agentRunEvents } = schema;
 
@@ -14,6 +16,99 @@ export type RunEventType =
 
 /** Values that must never reach the log: registered per run by the worker. */
 const secretsByRun = new Map<string, string[]>();
+
+/**
+ * The block ids of one start of a run (ORD-61): the brief's, and the one of
+ * the brief for a lost session. They mark the platform's own <people_text>
+ * blocks, so they are secrets of the run's like its token. Derived from the
+ * run and the token that start minted, with the API's secret: fresh on every
+ * start (a retry is another run, a re-claim mints another token), the
+ * session-lost brief's apart from the first one's, known to every replica,
+ * and unknowable to anyone without that secret.
+ */
+export function runBriefNonces(runId: string, tokenId: string): [string, string] {
+  const id = (kind: string) => createHmac('sha256', env.authSecret).update(`ordi-brief-id:${kind}:${runId}:${tokenId}`).digest('hex').slice(0, 24);
+  return [id('brief'), id('session-lost')];
+}
+
+/** The name of the api token a start of a run mints: how the starts of a run are found again. */
+export function runTokenName(runId: string): string {
+  return `agent run ${runId}`;
+}
+
+/** How far back a session chain is followed: far more starts than any task sees. */
+const CHAIN_LIMIT = 200;
+
+/**
+ * Every run whose conversation this run's may continue: its parents
+ * (retries and follow-ups) and the runs that shared a session with them, on
+ * the same task and agent. Their briefs' ids can still be in the model's
+ * context.
+ */
+async function sessionChain(runId: string): Promise<Array<{ id: string; agentUserId: string }>> {
+  const { db } = getDb();
+  const { agentRuns } = schema;
+  const out = new Map<string, { id: string; agentUserId: string }>();
+  const queue = [runId];
+  const sessions = new Set<string>();
+  while (queue.length && out.size < CHAIN_LIMIT) {
+    const id = queue.pop()!;
+    if (out.has(id)) continue;
+    const [row] = await db.select({ id: agentRuns.id, parentRunId: agentRuns.parentRunId, sessionId: agentRuns.sessionId, taskId: agentRuns.taskId, agentUserId: agentRuns.agentUserId })
+      .from(agentRuns).where(eq(agentRuns.id, id));
+    if (!row) continue;
+    out.set(row.id, { id: row.id, agentUserId: row.agentUserId });
+    if (row.parentRunId) queue.push(row.parentRunId);
+    if (row.sessionId && !sessions.has(row.sessionId)) {
+      sessions.add(row.sessionId);
+      const same = await db.select({ id: agentRuns.id }).from(agentRuns)
+        .where(and(eq(agentRuns.taskId, row.taskId), eq(agentRuns.agentUserId, row.agentUserId), eq(agentRuns.sessionId, row.sessionId)));
+      for (const r of same) queue.push(r.id);
+    }
+  }
+  return [...out.values()];
+}
+
+/** The block ids of a run's session, by the run and its current token: they only grow with a new token. */
+const noncesByStart = new Map<string, string[]>();
+const NONCE_CACHE_SIZE = 1000;
+
+/**
+ * Every block id the model of this run may have seen (ORD-61): those of
+ * each start of the run – a re-claim mints a new token and new ids, the
+ * earlier ones stay in a resumed conversation – and of each start of the
+ * runs whose session it continues. For scrubbing on whichever replica a
+ * write or an event lands. Cached per run and current token, so a token
+ * rotation is seen at once. Empty before the run starts.
+ */
+export async function sessionBriefNonces(runId: string, currentTokenId?: string | null): Promise<string[]> {
+  const { db } = getDb();
+  let tokenId = currentTokenId ?? null;
+  if (!tokenId) {
+    const [row] = await db.select({ tokenId: schema.agentRuns.tokenId }).from(schema.agentRuns).where(eq(schema.agentRuns.id, runId));
+    tokenId = row?.tokenId ?? null;
+  }
+  if (!tokenId) return [];
+  const key = `${runId}:${tokenId}`;
+  const hit = noncesByStart.get(key);
+  if (hit) return hit;
+  const chain = await sessionChain(runId);
+  const names = new Map(chain.map((r) => [runTokenName(r.id), r]));
+  const tokens = names.size
+    ? await db.select({ id: schema.apiTokens.id, name: schema.apiTokens.name, userId: schema.apiTokens.userId }).from(schema.apiTokens)
+      .where(inArray(schema.apiTokens.name, [...names.keys()]))
+    : [];
+  const ids = new Set(runBriefNonces(runId, tokenId));
+  for (const t of tokens) {
+    const run = names.get(t.name);
+    // Only the agent's own run tokens: a token someone named alike adds nothing.
+    if (run && run.agentUserId === t.userId) for (const id of runBriefNonces(run.id, t.id)) ids.add(id);
+  }
+  const all = [...ids];
+  if (noncesByStart.size >= NONCE_CACHE_SIZE) noncesByStart.delete(noncesByStart.keys().next().value!);
+  noncesByStart.set(key, all);
+  return all;
+}
 
 export function registerRunSecrets(runId: string, values: string[]): void {
   secretsByRun.set(runId, values.filter((v) => v && v.length >= 8));
@@ -26,6 +121,7 @@ export function registeredRunSecrets(runId: string): string[] {
 
 export function forgetRunSecrets(runId: string): void {
   secretsByRun.delete(runId);
+  for (const key of noncesByStart.keys()) if (key.startsWith(`${runId}:`)) noncesByStart.delete(key);
 }
 
 export function scrub(value: unknown, secrets: string[]): unknown {
@@ -95,7 +191,7 @@ async function scopeFor(runId: string): Promise<RunScope | null> {
  */
 export async function recordRunEvent(runId: string, type: RunEventType, payload: Record<string, unknown>): Promise<void> {
   const { db } = getDb();
-  const clean = stripNul(scrub(payload, secretsByRun.get(runId) ?? [])) as Record<string, unknown>;
+  const clean = stripNul(scrub(payload, [...(secretsByRun.get(runId) ?? []), ...(await sessionBriefNonces(runId))])) as Record<string, unknown>;
   let row: { seq: number; created_at: string } | undefined;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {

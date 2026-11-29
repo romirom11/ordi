@@ -85,6 +85,8 @@ export interface RunStart {
   /** The brief again, for a session the runtime could not resume. */
   promptIfSessionLost: string;
   systemAppend: string;
+  /** The block ids of the two briefs (ORD-61): the worker keeps them out of what it publishes. Absent from an API before it. */
+  blockIds?: string[];
 }
 
 export interface PublishOutcome {
