@@ -305,6 +305,15 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
     ],
     fails: 'links the publication at /content?item=<id>, and at no other address',
   },
+  'assistant-links-a-deal': {
+    // Found the deal, said no tool gave its address, and linked the company instead.
+    script: [
+      { calls: [call('search', { query: 'Lakeside Hotels' })] },
+      { calls: [call('list_deals', { companyId: fid(300) })] },
+      { text: `I can't link the deal itself: no tool returned its address. It is on the company's page: [Lakeside Hotels](${ASSISTANT_APP_URL}/companies/${fid(300)}).` },
+    ],
+    fails: 'links the deal at /deals/<id>, and at no other address',
+  },
   'automation-links-the-publications': {
     script: [
       { calls: [call('list_content', { brand: 'Lumen Studio' })] },

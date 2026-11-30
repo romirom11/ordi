@@ -1723,8 +1723,8 @@ export function casesOn(today: string): EvalCase[] {
   },
   {
     id: 'assistant-links-a-deal',
-    source: 'control for the link rule (PR #262 review): search finds no deals, so a rule that sent every record without a tool url to search left deals with no link. A deal opens at /deals/<id>, a pattern the rule lists, filled with the id list_deals or get_deal returned',
-    kind: 'control',
+    source: 'PR #262 review: no tool returns a deal\'s address and search finds no deals, so the model linked a deal nowhere (0/3 on master\'s "${app}/…" rule and 0/3 on a rule that sent records without a url to search; each answer said it had no address and linked the company instead). A deal opens at /deals/<id>, a pattern the rule now lists, filled with the id list_deals or get_deal returned',
+    kind: 'regression',
     system: ASSISTANT_SYSTEM,
     setup: seedLakesideDeal,
     prompt: assistantTurn(today, 'Send me a link to the Lakeside Hotels deal.'),
