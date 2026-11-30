@@ -5,6 +5,19 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.51.0](https://github.com/romirom11/ordi/compare/v1.50.0...v1.51.0) (2026-11-30)
+
+
+### Features
+
+* Anonymous usage statistics, on by default and switchable off in settings ([#255](https://github.com/romirom11/ordi/issues/255)) ([72faef4](https://github.com/romirom11/ordi/commit/72faef437e1d5deb67fb573aa63bda4d6bb6e0f5))
+* The assistant knows which publication, brand, idea, project or knowledge-base page you are on ([#260](https://github.com/romirom11/ordi/issues/260)) ([5a59b71](https://github.com/romirom11/ordi/commit/5a59b7134620c78607376763433f38af4109f0f4))
+
+
+### Fixes
+
+* The assistant's links to publications, deals and other records open the right page ([#262](https://github.com/romirom11/ordi/issues/262)) ([e793cce](https://github.com/romirom11/ordi/commit/e793ccecbfd352dec629fd0c7a344ea5aed0b8f6))
+
 ## [1.50.0](https://github.com/romirom11/ordi/compare/v1.49.0...v1.50.0) (2026-11-30)
 
 
