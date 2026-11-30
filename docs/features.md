@@ -31,6 +31,7 @@ at v1.43.0.
 | Project secrets from Doppler: connect a service token, link projects, add secrets by name; values fetched on reveal and run start, never stored (plan 2026-11-05-001, U5) | `feature/project-secrets-doppler` |
 | Waiting on: an agent asks one person for input on a task without changing its status (MCP `ask_for_input` / `list_answered`, a badge on the task, a mark and a "waiting on me" filter on the lists; migration `0055`) | `feature/agents-ask-for-input` |
 | Inbox ("Вхідні"): questions waiting on you, agent runs that stopped on your work, mentions and leave approvals in one page, with a count on the nav item | `feature/inbox-gathers-what-waits-on-you` |
+| Content planning, U1: brands with their card (language, positioning, audience, tone, bans, number rules, facts with sources), accounts on editable networks and rubrics with target shares; a Content section, Settings → Content networks, MCP `list_brands` / `get_brand` / `update_brand` (an agent's change waits for a person); the `content` module; migration `0063` (plan 2026-11-30-001) | `feature/content-planning` |
 
 ## Shipped
 
