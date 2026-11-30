@@ -84,7 +84,7 @@ Status runs idea → draft → in review → approved → published, plus paused
 
 Assets attach to publications from the library. Size presets per network help choose the right size.
 
-**CRM:** a comment, DM or reply can be linked to a lead, contact or company. The lead card shows every social touch: what, where, when, its status and link. A lead's new reply is recorded as a sales activity and can create a follow-up. Outreach to leads goes only from accounts marked for outreach (Roman's personal accounts).
+**CRM:** a comment, DM or reply can be linked to a lead, contact or company. The lead card shows every social touch: what, where, when, its status and link. A lead's new reply is recorded as a sales activity and can create a follow-up.
 
 Metrics after publishing and auto-publishing through network APIs are later candidates (see Scope Boundaries).
 
@@ -98,7 +98,7 @@ An earlier tasks-based calendar (PR #39) has no time of day, no thread parts, no
 
 - **KD1. Planning only, no auto-publishing** (session-settled, product owner). Agents publish through a browser and record the link.
 - **KD2. A publication is its own entity in a new `content` domain, not a task** (session-settled direction; Codex second opinion agreed). It needs a time of day, thread parts, an approval snapshot, versions, brand rules and a review action narrower than editing. Attachments, activity and saved views are polymorphic and are reused. Comments are not: `comments.task_id` is a non-null FK (`packages/db/src/schema/projects.ts:252`), so publications get their own comment table.
-- **KD3. A brand belongs to a project, and the project is the access boundary** (proposed). Membership, guests, private projects and `accessibleProjectIds` are reused. A publication, idea and asset inherit their brand's project. The team's brands can sit in one internal project, Personal in a private one, and a client's brand in that client's project, which also covers client approval through guest access. Guests see a brand's publications from `in_review` onward, never ideas or drafts.
+- **KD3. A brand belongs to a project, and the project is the access boundary** (proposed). Membership, guests, private projects and `accessibleProjectIds` are reused. A publication, idea and asset inherit their brand's project. Each brand points to its own project: Solovei to the Solovei project, Ordi to the Ordi project, Personal to a private project of its own, and a client's brand to that client's project (which also covers client approval through guest access). A project can hold more than one brand, but nothing requires it. Guests see a brand's publications from `in_review` onward, never ideas or drafts.
 - **KD4. One publication = one account** (proposed, from the spec's "network and account" in the singular). Cross-posting is a "Duplicate to another account" action that creates a linked sibling. This drops the per-channel variants of the earlier draft of this plan.
 - **KD5. The statuses are fixed in code** (proposed, from the spec): `idea`, `draft`, `in_review`, `approved`, `published`, `paused`. Pausing remembers the status the publication left and resumes to it. "Return with a correction" is not a status: it moves the publication to `draft` with a required comment and a "returned" mark until the next submit. Any change to text, parts, media, account or time on an `approved` publication moves it to `draft` and records why.
 - **KD6. Approving takes a signed-in person, never a token** (proposed, the same rule as proposals in v1.49: `apps/api/src/domains/agents/proposals.ts` "the route takes no API token"):
@@ -108,7 +108,7 @@ An earlier tasks-based calendar (PR #39) has no time of day, no thread parts, no
 - **KD7. The approval snapshot is what gets published** (proposed). Approving stores the parts, media asset versions, account and `publish_at`, together with a hash. `get_content` returns the snapshot of an approved publication. `mark_published` takes the snapshot hash the agent published from and refuses a stale one.
 - **KD8. Brand cards change through proposals** (proposed). `update_brand` exists as an MCP tool, but every agent call to it waits for a person's approval through the existing proposals flow (`mcpToolNeedsApproval`). People edit brand cards directly in the app.
 - **KD9. Editor checks are data, and agents get them too** (proposed). Character limits live on the network (X 280 per part, LinkedIn 3,000 and so on, editable). Banned words and symbols live on the brand card. The web editor shows them as warnings. MCP `create_content` and `update_content` return the same warnings and save anyway: they warn, they do not block, because a person decides at review.
-- **KD10. Social touches are sales activities** (proposed). Linking a comment, DM or reply to a lead creates or links a `sales_activities` row (channel = network, status = completed when published), through a new nullable `sales_activities.content_item_id`. The lead card's existing activity list then shows the touch. Lead Scout fields already exist on `leads` (`signal`, `source_url`, `source_type`, `why_fit`, `score`). The LinkedIn profile and the A/B/C priority become custom fields (data, no code). A comment, DM or reply linked to a lead may only use an account marked `outreach_allowed`.
+- **KD10. Social touches are sales activities** (proposed). Linking a comment, DM or reply to a lead creates or links a `sales_activities` row (channel = network, status = completed when published), through a new nullable `sales_activities.content_item_id`. The lead card's existing activity list then shows the touch. Lead Scout fields already exist on `leads` (`signal`, `source_url`, `source_type`, `why_fit`, `score`). The LinkedIn profile and the A/B/C priority become custom fields (data, no code).
 - **KD11. The daily digest is built in, and automations get content events** (proposed). Each person gets an Inbox digest of tomorrow's publications at a set hour. The events `content.submitted`, `content.approved`, `content.returned` and `content.published` become automation triggers, so an agent can be called on them.
 
 ### Actors
@@ -126,7 +126,7 @@ An earlier tasks-based calendar (PR #39) has no time of day, no thread parts, no
 **Brands, accounts and networks**
 - R1. A **brand** has: name, colour, content language, positioning (one sentence), audience, tone, banned topics, banned words, banned symbols, things never to mention, number rules (allowed, rounding, never), facts (text, source URL, confirmed or unconfirmed), and `project_id`.
 - R2. A **network** has: name, kind (linkedin, x, ...), a character limit per part, size presets, and an icon. The X, LinkedIn, Instagram and Telegram presets are seeded and can be edited.
-- R3. An **account** has: brand, network, handle or page name, URL, kind (personal or page), and `outreach_allowed`.
+- R3. An **account** has: brand, network, handle or page name, URL, and kind (personal or page).
 - R4. A **rubric** has: brand, name, target share (%), colour and position. The targets of one brand need not sum to 100, and the UI shows the sum.
 
 **Publications**
@@ -155,7 +155,6 @@ An earlier tasks-based calendar (PR #39) has no time of day, no thread parts, no
 **CRM**
 - R20. A comment, DM or reply can be linked to a lead, contact or company (KD10). The lead and contact cards list their social touches.
 - R21. Recording a lead's reply (`log_lead_reply`) creates a completed sales activity and optionally a follow-up activity or task.
-- R22. Linking to a lead is refused for an account without `outreach_allowed`.
 
 **Digest and automations**
 - R23. The tomorrow digest arrives in Inbox at a workspace-set hour, per person, for the brands they can open. It lists each publication with its status, and anything not approved stands out.
@@ -176,7 +175,7 @@ An earlier tasks-based calendar (PR #39) has no time of day, no thread parts, no
 - An agent token calls the review route directly and gets 403.
 - An agent calls `update_brand` to add "AgentPass" to the banned list. Roman sees the proposal in Inbox and approves it, and the card changes.
 - Solovei's rubric balance for December shows analytics at 55% against a target of 40%, highlighted.
-- A DM from the Solovei company page linked to a lead is refused. The same DM from Roman's personal LinkedIn is linked, and the lead card shows it.
+- A comment from Roman's personal LinkedIn under a prospect's post is linked to their lead, and the lead card shows it.
 
 ### Success Criteria
 
@@ -252,7 +251,7 @@ Ideas, idea → publication, the balance endpoint and its UI widget, the R27 too
 Assets, versions, presets, the library page, attaching from the library on the card, the R28 tools.
 
 ### U7. CRM touches
-`sales_activities.content_item_id`, linking with the outreach-account rule, touches on the lead and contact cards, `log_lead_reply`, the R29 tools, and the LinkedIn-profile and priority custom fields as seed data.
+`sales_activities.content_item_id`, linking, touches on the lead and contact cards, `log_lead_reply`, the R29 tools, and the LinkedIn-profile and priority custom fields as seed data.
 
 ### U8. Digest, automation events and documentation
 The tomorrow digest, the content events in automations, a PRD section, `docs/features.md`, and a team guide.
