@@ -9,7 +9,7 @@ import { getDb, schema, eq, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import { sha256 } from '../lib/crypto';
 import { resetDb, seedRolesAndUsers, reqAs, anon, json } from './helpers';
-import { SIZE_BUCKETS, buildHeartbeat, heartbeatTimestamp, heartbeatUuid, moduleOfEntity, sendHeartbeat, sizeBucket, uuidV5 } from '../core/telemetry';
+import { SIZE_BUCKETS, TELEMETRY_PROJECT_KEY, buildHeartbeat, heartbeatTimestamp, heartbeatUuid, moduleOfEntity, sendHeartbeat, sizeBucket, uuidV5 } from '../core/telemetry';
 
 const WORKSPACE_NAME = 'Hidden Workspace Name Ltd';
 const COMPANY_NAME = 'Confidential Client Corp';
@@ -324,12 +324,14 @@ describe('sending', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('sends nothing without a project key', async () => {
+  it('sends to the built-in ordi project unless ORDI_TELEMETRY_KEY names another', async () => {
     allow();
+    // Compose passes an unset variable as "": that means the built-in key, not "no key".
     vi.stubEnv('ORDI_TELEMETRY_KEY', '');
     const fetchMock = capture();
-    expect(await sendHeartbeat(now)).toBe('no_key');
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await sendHeartbeat(now)).toBe('sent');
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).api_key).toBe(TELEMETRY_PROJECT_KEY);
+    expect(TELEMETRY_PROJECT_KEY).toMatch(/^phc_/);
   });
 
   it('sends nothing from a development server unless asked', async () => {

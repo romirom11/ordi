@@ -27,7 +27,7 @@ import { SERVER_VERSION } from '../version';
  * a non-empty value (compose passes an unset variable as ""); to stop
  * sending, use ORDI_TELEMETRY=off, not an empty key.
  */
-export const TELEMETRY_PROJECT_KEY = '';
+export const TELEMETRY_PROJECT_KEY = 'phc_Bsy8TGSDBcEykthp25hF8ypmmdquJTKXabdSCWRG3Lwg';
 export const TELEMETRY_DEFAULT_HOST = 'https://eu.i.posthog.com';
 export const TELEMETRY_EVENT = 'instance_heartbeat';
 /** Bumped when a field changes meaning, so old and new installs can be told apart. */
