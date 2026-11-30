@@ -22,7 +22,7 @@ One application with one database covering seven domains:
 4. **Time**: time tracking against tasks, rates, time billing.
 5. **Finance**: quotes, invoices, payments, recurring invoices, reminders, expenses, cost and profitability.
 6. **People (HR)**: employees, lifecycle, leave/absences, hiring, compensation as a cost rate.
-7. **Content**: brands and their cards, accounts, rubrics, the publication plan with approval by a person, ideas, media, social touches on CRM leads (section 12a).
+7. **Content**: brands and their cards, accounts, rubrics, the publication plan with a person's approval, ideas, media, social touches on CRM leads (section 12a).
 
 Plus cross-cutting concerns: RBAC, git integrations, automations on the event bus, search, notifications, audit, MCP agent.
 
@@ -628,11 +628,11 @@ Every access to compensation and read_sensitive is additionally written to the a
 
 Plan: [2026-11-30-001](plans/2026-11-30-001-feature-content-planning-plan.md), units U1-U8. The SMM team's working process is in [content-smm-process.md](content-smm-process.md); moving an old plan in, in [content-plan-migration.md](content-plan-migration.md).
 
-The content plan of the agency's own brands and its clients' brands: what goes out on which social account, when, and in whose words. The process it serves: agents write drafts, the SMM Lead assembles tomorrow's batch, a person approves every publication, and an agent publishes exactly the approved text and records the link. Planning only: ordi does not post to the networks, and metrics after publishing are a later candidate. The module is `content` in Settings → Modules.
+The content plan of the agency's own brands and its clients' brands: what goes out on which social account, when, and in whose words. The process it serves: agents set up brands and write drafts, the SMM Lead assembles tomorrow's batch, a person reads every publication and approves it in the app or tells the agent to, and an agent publishes exactly the approved text and records the link. Planning only: ordi does not post to the networks, and metrics after publishing are a later candidate. The module is `content` in Settings → Modules.
 
 ### 12a.1. Model
 
-- **Brand** (`content_brands`): name, colour, content language, and the card writers read before they write: positioning, audience, tone, banned topics, banned words, banned symbols, things never to mention, number rules, and facts (`content_brand_facts`: text, source URL, confirmed or not). A brand belongs to a project, and the project is its access boundary (12a.3). Only a person edits a card (12a.4).
+- **Brand** (`content_brands`): name, colour, content language, and the card writers read before they write: positioning, audience, tone, banned topics, banned words, banned symbols, things never to mention, number rules, and facts (`content_brand_facts`: text, source URL, confirmed or not). A brand belongs to a project, and the project is its access boundary (12a.3). A person or an agent with member rank on the project edits it (12a.3, 12a.4).
 - **Network** (`content_networks`): workspace data in Settings → Content: kind, name, the character limit per part, image size presets. X (280), LinkedIn (3,000), Instagram (2,200) and Telegram (4,096) are seeded and editable.
 - **Account** (`content_accounts`): one handle or page of a brand on one network, personal or a page. **Rubric** (`content_rubrics`): a brand's heading with a target share; the targets need not sum to 100. Accounts, rubrics and networks are archived, never deleted.
 - **Publication** (`content_items`): one item for one account (cross-posting is "Duplicate to another account", a linked sibling). Type `post`, `thread`, `repost`, `quote`, `comment` or `reply_batch`; `publish_at` with its time zone; topic; text as ordered parts (`content_item_parts`; one for a post, one per tweet for a thread); media note; assignee (a person or an agent); rubric; blocker; source links; target URL (required for a comment or reply batch); published URL; an optional `external_key` per brand for `upsert_content`. Every text change writes a version (`content_item_versions`), shown with a diff. Comments (`content_item_comments`, kind `comment` or `review`) support mentions.
@@ -644,7 +644,7 @@ The content plan of the agency's own brands and its clients' brands: what goes o
 
 - The statuses are fixed: `idea` → `draft` → `in_review` → `approved` → `published`, plus `paused`, which remembers the status it left and resumes to it.
 - **Submitting** needs an active account, a rubric of the brand, `publish_at`, a non-empty part and no blocker.
-- **Only a person approves.** Approving and returning take a person signed in to the app or the desktop app. An API token is refused, an agent is refused whatever its role, and no MCP tool approves. Bulk approval ("1-3 yes") approves each publication against the version the person saw. One that changed meanwhile is listed as changed and left in review.
+- **A person decides; the approval names who recorded it.** Approving and returning take the same project access as any review step (member rank on the brand's project, a guest of it included), from a person in the app or an agent over a token: the owner reads a draft and tells their agent "approved", and the agent approves it with `approve_content`. Every MCP description tells an agent to approve or return only when a person who read the publication told it to, never on its own judgement. Bulk approval ("1-3 yes") approves each publication against the version that was read. One that changed meanwhile is listed as changed and left in review.
 - **The snapshot.** Approving freezes a snapshot of what goes out: the parts, the pinned media versions in order, the account (id, handle, network), the type, `publish_at` and the target URL. It is stored with its SHA-256 hash over a canonical JSON (`content_item_approvals`; the newest row is the live one). `get_content` returns the snapshot and its hash. `mark_published` takes the URL and the hash the agent published from, and refuses a stale one.
 - **Edits after approval** send it back. Any change to the text, account, type, time, target or media of an approved publication moves it to `draft` in the same transaction that bumps its version, and records why. A change to an account's handle or network withdraws the approvals on it.
 - **Returning** takes a comment, stored as a `review` comment. The publication goes back to `draft`, marked returned until the next submit, and its assignee and author are notified.
@@ -661,24 +661,29 @@ A brand, its publications, ideas and media answer to the brand's project: someon
 - they review (approve, return, comment) but do not edit;
 - no CRM.
 
+An agent works here as a person with its project role does: it creates, edits and deletes brands, accounts and rubrics, writes publications, ideas and media, and approves and returns publications, under the same rank checks, and the trail names it. A personal agent (Profile → Connections) holds at most member rank, so deleting or moving a brand stays with a project admin.
+
 The live stream sends publication events to the project's people with `projects.read`. A guest reads publications when they ask, so a draft never reaches them on the stream. A notification about a publication is hidden once its reader could no longer open it.
 
 ### 12a.4. MCP and the proposal policy
 
 | Area | Tools |
 |---|---|
-| Brands | `list_brands`, `get_brand`, `update_brand` |
-| Publications | `list_content`, `get_content`, `create_content`, `update_content`, `upsert_content`, `submit_for_review`, `mark_published`, `duplicate_content` |
-| Ideas | `list_ideas`, `create_idea`, `idea_to_content`, `get_rubric_balance` |
-| Media | `upload_asset`, `list_assets`, `attach_asset_to_content`, `detach_asset_from_content` |
+| Brands | `list_brands`, `get_brand`, `create_brand`, `update_brand`, `delete_brand`, `add_brand_account`, `update_brand_account`, `set_rubrics` |
+| Networks | `list_networks`, `create_network`, `update_network` (settings.manage) |
+| Publications | `list_content`, `get_content`, `create_content`, `update_content`, `upsert_content`, `submit_for_review`, `approve_content`, `return_content`, `mark_published`, `duplicate_content`, `pause_content`, `comment_on_content`, `delete_content` |
+| Ideas | `list_ideas`, `create_idea`, `update_idea`, `delete_idea`, `idea_to_content`, `get_rubric_balance` |
+| Media | `upload_asset`, `list_assets`, `update_asset`, `reject_asset_version`, `delete_asset`, `attach_asset_to_content`, `detach_asset_from_content` |
 | CRM | `link_content_to_lead`, `list_lead_touches`, `log_lead_reply` |
 
-- There is no approve or return tool.
+- Every write route of the module has a tool; a test (`content-mcp-parity.test.ts`) fails on a new route without one.
+- `create_brand` takes the card, accounts and rubrics in one call; `set_rubrics` adds and changes a brand's rubrics with their target shares in one call. Accounts and rubrics are archived, never deleted.
+- `approve_content` and `return_content` are for a person's word: their descriptions, and those of every tool that touches status, say an agent approves or returns only when a person who read the publication told it to.
 - Every write returns the text-check warnings and saves anyway: a part over the network's limit, a word or symbol the brand card bans, the em dash included. The web editor shows the same checks, from one function in `@ordi/shared`.
 - `upsert_content` follows `upsert_task`: a re-run by the same key files no twin, and a person's edit since the last upsert is refused without `force`.
-- **Proposals** (§16.2):
-  - `update_brand` from an agent always waits for a person's approval;
-  - under "Ask before irreversible actions", these wait too: `update_content` when it rewrites text the agent did not write or changes an approved publication; `upsert_content` with `force`; attaching or detaching media on an approved publication.
+- **Proposals** (§16.2): setting a brand up and approving are plain writes and never wait. Under "Ask before irreversible actions" (ordi's own agent runs), these wait for a person:
+  - the deletes: `delete_brand` (proposed by the id of the brand the agent found), `delete_content`, `delete_idea`, `delete_asset`;
+  - `update_content` when it rewrites text the agent did not write or changes an approved publication; `upsert_content` with `force`; attaching or detaching media on an approved publication.
 - The content tools are kept out of a task's run log, which a guest of the project may read. Their lines there name no text.
 
 ### 12a.5. The tomorrow digest

@@ -743,39 +743,47 @@ describe('summaries', () => {
   });
 });
 
-describe('update_brand (content plan KD8)', () => {
-  it('waits for a person, reads as the brand, and changes the card as the approver once approved', async () => {
+describe('brands (content plan KD8, revised 2026-12-01)', () => {
+  it('update_brand runs at once from a run that asks before irreversible actions, and the change is the agent\'s', async () => {
     const owner = reqAs(ws.users.owner!.cookie);
-    const brand = await json(owner.post('/content/brands', { projectId: ws.projectId, name: 'Proposal Brand', bannedWords: ['revolutionary'] }));
-    const { res } = await agentCalls('update_brand', { brand: 'proposal brand', bannedWords: { add: ['AgentPass'] } });
+    const brand = await json(owner.post('/content/brands', { projectId: ws.projectId, name: 'Direct Edit Brand', bannedWords: ['revolutionary'] }));
+    const { res } = await agentCalls('update_brand', { brand: 'direct edit brand', bannedWords: { add: ['AgentPass'] } });
     const body = JSON.parse(textOf(res));
-    expect(body).toMatchObject({ proposed: true, waitingOn: 'Member' });
-    expect((await json(owner.get(`/content/brands/${brand.id}`))).card.bannedWords).toEqual(['revolutionary']);
-
-    // A person adds a word while the proposal waits: approving keeps it.
-    const current = await json(owner.get(`/content/brands/${brand.id}`));
-    await json(owner.patch(`/content/brands/${brand.id}`, { version: current.version, bannedWords: ['revolutionary', 'disrupt'] }));
-
-    const member = reqAs(ws.users.member!.cookie);
-    const card = await json(member.get(`/agent-proposals/${body.proposalId}`));
-    expect(card.summary).toBe('Change a brand card: Proposal Brand – Project AGT');
-    expect(card.target.link).toBe(`/content/brands/${brand.id}`);
-    // A guest of the project reads the proposal on its task, but not the change: it is card content.
-    await owner.post(`/projects/${ws.projectId}/members`, { userId: ws.users.guest!.userId, role: 'member', canWriteTasks: true });
-    const forGuest = await json(reqAs(ws.users.guest!.cookie).get(`/agent-proposals/${body.proposalId}`));
-    expect(forGuest.summary).toBe('Change a brand card: a record you cannot open');
-    expect(forGuest.arguments).toBeNull();
-    expect(JSON.stringify(forGuest)).not.toContain('AgentPass');
-
-    const approved = await json(member.post(`/agent-proposals/${body.proposalId}/approve`));
-    expect(approved.status, approved.error).toBe('approved');
-    const after = await json(owner.get(`/content/brands/${brand.id}`));
-    expect(after.card.bannedWords).toEqual(['revolutionary', 'disrupt', 'AgentPass']);
+    expect(body, textOf(res)).toMatchObject({ action: 'updated', id: brand.id });
+    expect(body.proposed).toBeUndefined();
+    expect((await json(owner.get(`/content/brands/${brand.id}`))).card.bannedWords).toEqual(['revolutionary', 'AgentPass']);
     const trail = (await json(owner.get(`/content/brands/${brand.id}/activity`))).data as any[];
-    expect(trail[0]).toMatchObject({ action: 'updated', actorId: ws.users.member!.userId });
+    expect(trail[0]).toMatchObject({ action: 'updated', actorId: agentId, actorType: 'agent' });
   });
 
-  it('names the brand the agent found by its id: approved, it changes that one, never another the approver sees by the name', async () => {
+  it('create_brand and set_rubrics run at once too', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const { res } = await agentCalls('create_brand', {
+      project: 'AGT', name: 'Agent Made Brand', accounts: [{ network: 'x', handle: '@agentmade' }], rubrics: [{ name: 'Cases', targetShare: 100 }],
+    });
+    const made = JSON.parse(textOf(res));
+    expect(made, textOf(res)).toMatchObject({ action: 'created', name: 'Agent Made Brand', accounts: [{ handle: '@agentmade' }], rubrics: [{ name: 'Cases', targetShare: 100 }] });
+    const { res: set } = await agentCalls('set_rubrics', { brand: made.id, rubrics: [{ name: 'Cases', targetShare: 60 }, { name: 'Analytics', targetShare: 40 }] });
+    expect(JSON.parse(textOf(set)), textOf(set)).toMatchObject({ rubricTargetSum: 100 });
+    expect((await json(owner.get(`/content/brands/${made.id}`))).rubrics.map((r: any) => r.name)).toEqual(['Cases', 'Analytics']);
+  });
+
+  it('delete_brand waits for a person, reads as the brand, and deletes as the approver once approved', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const brand = await json(owner.post('/content/brands', { projectId: ws.projectId, name: 'Doomed Brand' }));
+    const { res } = await agentCalls('delete_brand', { brand: 'doomed brand' }, ws.users.owner!.userId);
+    const body = JSON.parse(textOf(res));
+    expect(body, textOf(res)).toMatchObject({ proposed: true });
+    expect((await owner.get(`/content/brands/${brand.id}`)).status).toBe(200);
+    const card = await json(owner.get(`/agent-proposals/${body.proposalId}`));
+    expect(card.summary).toBe('Delete a content brand: Doomed Brand – Project AGT');
+    expect(card.target.link).toBe(`/content/brands/${brand.id}`);
+    const approved = await json(owner.post(`/agent-proposals/${body.proposalId}/approve`));
+    expect(approved.status, approved.error).toBe('approved');
+    expect((await owner.get(`/content/brands/${brand.id}`)).status).toBe(404);
+  });
+
+  it('delete_brand names the brand the agent found by its id: approved, it deletes that one, never another the approver sees by the name', async () => {
     const owner = reqAs(ws.users.owner!.cookie);
     const type = await json(owner.post('/project-types', { name: 'Twin type', revenueSource: 'none' }));
     // The agent's brand sits in a project the approver cannot open; another
@@ -786,52 +794,36 @@ describe('update_brand (content plan KD8)', () => {
     const meant = await json(owner.post('/content/brands', { projectId: agentsOwn.id, name: 'Twin' }));
     const other = await json(owner.post('/content/brands', { projectId: open.id, name: 'Twin' }));
 
-    const { res } = await agentCalls('update_brand', { brand: 'twin', bannedWords: { add: ['AgentPass'] } });
+    const { res } = await agentCalls('delete_brand', { brand: 'twin' });
     const body = JSON.parse(textOf(res));
     expect(body.proposed, textOf(res)).toBe(true);
     const [row] = await getDb().db.select().from(schema.agentProposals).where(eq(schema.agentProposals.id, body.proposalId));
-    expect(row!.arguments).toEqual({ brand: meant.id, bannedWords: { add: ['AgentPass'] } });
+    expect(row!.arguments).toEqual({ brand: meant.id });
     expect(row!.targetId).toBe(meant.id);
 
-    // The approver cannot open the agent's brand: the card names no brand, and approving changes none.
+    // The approver cannot open the agent's brand: the card names no brand, and approving deletes none.
     const member = reqAs(ws.users.member!.cookie);
     const card = await json(member.get(`/agent-proposals/${body.proposalId}`));
-    expect(card.summary).toBe('Change a brand card: a record you cannot open');
+    expect(card.summary).toBe('Delete a content brand: a record you cannot open');
     const decided = await json(member.post(`/agent-proposals/${body.proposalId}/approve`));
     expect(decided.status).not.toBe('approved');
-    expect((await json(owner.get(`/content/brands/${other.id}`))).card.bannedWords).toEqual([]);
-    expect((await json(owner.get(`/content/brands/${meant.id}`))).card.bannedWords).toEqual([]);
+    expect((await owner.get(`/content/brands/${other.id}`)).status).toBe(200);
+    expect((await owner.get(`/content/brands/${meant.id}`)).status).toBe(200);
   });
 
-  it('keeps a receipt as the decided proposal\'s result, not the card', async () => {
+  it('an agent token with no confirm policy edits a brand directly', async () => {
     const owner = reqAs(ws.users.owner!.cookie);
-    const brand = await json(owner.post('/content/brands', {
-      projectId: ws.projectId, name: 'Receipt Brand', positioning: 'Confidential positioning line', neverMention: ['the 2023 pivot'],
-    }));
-    const { res } = await agentCalls('update_brand', { brand: brand.id, tone: 'Dry' });
-    const { proposalId } = JSON.parse(textOf(res));
-    const member = reqAs(ws.users.member!.cookie);
-    const approved = await json(member.post(`/agent-proposals/${proposalId}/approve`));
-    expect(approved.status, approved.error).toBe('approved');
-    expect(JSON.parse(approved.result)).toEqual({ action: 'updated', brandId: brand.id, version: brand.version + 1 });
-    const [row] = await getDb().db.select().from(schema.agentProposals).where(eq(schema.agentProposals.id, proposalId));
-    expect(row!.result).not.toContain('Confidential positioning');
-    expect(row!.result).not.toContain('2023 pivot');
-  });
-
-  it('is refused outright for an agent whose run does not ask first', async () => {
-    const owner = reqAs(ws.users.owner!.cookie);
-    const brand = await json(owner.post('/content/brands', { projectId: ws.projectId, name: 'Direct Brand' }));
+    const brand = await json(owner.post('/content/brands', { projectId: ws.projectId, name: 'Token Brand' }));
     const { db } = getDb();
     const minted = generateToken();
-    await db.insert(schema.apiTokens).values({ id: ulid(), userId: agentId, name: 'direct', hash: sha256(minted), prefix: minted.slice(0, 8), scopes: [] });
+    await db.insert(schema.apiTokens).values({ id: ulid(), userId: agentId, name: 'direct', hash: sha256(minted), prefix: minted.slice(0, 8), scopes: ['projects.read', 'projects.write'] });
     const res = await app.request(`/api/v1/content/brands/${brand.id}`, {
       method: 'PATCH',
       headers: { authorization: `Bearer ${minted}`, 'content-type': 'application/json' },
       body: JSON.stringify({ bannedWords: ['AgentPass'], version: brand.version }),
     });
-    expect(res.status).toBe(403);
-    expect((await json(owner.get(`/content/brands/${brand.id}`))).card.bannedWords).toEqual([]);
+    expect(res.status).toBe(200);
+    expect((await json(owner.get(`/content/brands/${brand.id}`))).card.bannedWords).toEqual(['AgentPass']);
   });
 });
 

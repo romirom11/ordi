@@ -104,8 +104,8 @@ export type ToolRegistry = ReadonlyMap<string, RegisteredTool>;
 
 /**
  * Tools that store their proposal themselves, once they have looked up what
- * the call names (MCP_SELF_PROPOSING_TOOLS): update_brand proposes by the id
- * of the brand the proposer found (content.ts), not by a name the approver
+ * the call names (MCP_SELF_PROPOSING_TOOLS): delete_brand proposes by the id
+ * of the brand the proposer found (content-brands.ts), not by a name the approver
  * could read as another brand; upsert_task, update_content and
  * upsert_content decide whether the call waits at all only after reading
  * the record it would overwrite.

@@ -52,8 +52,26 @@ describe('tool annotations', () => {
 
   it('does not call update_brand idempotent: a fact it adds is added again on a second call', async () => {
     const byName = new Map((await listTools()).map((t) => [t.name, t.annotations]));
-    expect(byName.get('update_brand')).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+    expect(byName.get('update_brand')).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false });
     expect(byName.get('get_brand')?.idempotentHint).toBe(true);
+  });
+
+  it('marks setting a brand up as plain writes, deletes as destructive, and approving a publication a write (content plan KD6, KD8 revised)', async () => {
+    const byName = new Map((await listTools()).map((t) => [t.name, t]));
+    for (const name of ['create_brand', 'update_brand', 'add_brand_account', 'update_brand_account', 'set_rubrics', 'create_network', 'update_network',
+      'approve_content', 'return_content', 'pause_content', 'comment_on_content', 'update_idea', 'update_asset', 'reject_asset_version']) {
+      expect(byName.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: false, openWorldHint: false });
+    }
+    for (const name of ['delete_brand', 'delete_content', 'delete_idea', 'delete_asset']) {
+      expect(byName.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    }
+    // Setting the same rubrics, account or asset fields again leaves the same state.
+    for (const name of ['set_rubrics', 'update_brand_account', 'update_network', 'update_idea', 'update_asset']) {
+      expect(byName.get(name)?.annotations?.idempotentHint, name).toBe(true);
+    }
+    expect(byName.get('list_networks')?.annotations).toMatchObject({ title: 'List content networks', readOnlyHint: true });
+    expect(byName.get('approve_content')?.title).toBe('Approve publications');
+    expect(byName.get('set_rubrics')?.title).toBe('Set a brand\'s rubrics');
   });
 
   it('marks the idea and balance lookups read-only, and adding or taking an idea a plain write (content plan U5)', async () => {

@@ -2,8 +2,9 @@
  * Profile → Connections → Your agent, the first thing on the page: one agent
  * of your own for Claude Code, Codex and the like. It works your tasks under
  * its own name – it asks you instead of writing as you – and can do only what
- * you can, as a member at most: tasks and the knowledge base, never finance,
- * people, settings or secrets. Its clients are connected below and listed
+ * you can, as a member at most: tasks, the content plan, the knowledge base
+ * and the CRM's leads, contacts and companies, never finance, deals, people,
+ * settings or secrets. Its clients are connected below and listed
  * under Connected clients, so this card is only the agent itself: its name,
  * its switch, one line on what it does, and what it can do behind a disclosure.
  */
@@ -25,7 +26,7 @@ extendDict({
     'myAgent.summary': 'Works your tasks under its own name, and asks you when it is unsure instead of writing as you.',
     'myAgent.summaryOff': 'Switched off: no client can work as it until you switch it back on.',
     'myAgent.details': 'What it can do',
-    'myAgent.desc': 'It can only do what you can with tasks and the knowledge base – never finance, people, settings or secrets – and no more than a member. A client connected as you instead works with everything your role allows.',
+    'myAgent.desc': 'It can only do what you can with tasks, the content plan, the knowledge base and CRM leads, contacts and companies – never finance, deals, people, settings or secrets – and no more than a member. A client connected as you instead works with everything your role allows.',
     'myAgent.toolsHint': 'The tools ordi offers a connected client; each one still checks what it works as may do.',
     'myAgent.readTools': 'Read',
     'myAgent.actionTools': 'Actions',
@@ -48,7 +49,7 @@ extendDict({
     'myAgent.summary': 'Працює над вашими задачами під власним іменем і питає вас, коли не впевнений, а не пише від вашого імені.',
     'myAgent.summaryOff': 'Вимкнений: жоден клієнт не може працювати як він, доки ви його не ввімкнете.',
     'myAgent.details': 'Що він уміє',
-    'myAgent.desc': 'Він може лише те, що й ви, із задачами та базою знань – ніколи фінанси, людей, налаштування чи секрети – і не більше, ніж учасник. Клієнт, підключений як ви, натомість працює з усім, що дозволяє ваша роль.',
+    'myAgent.desc': 'Він може лише те, що й ви, із задачами, контент-планом, базою знань і лідами, контактами та компаніями CRM – ніколи фінанси, угоди, людей, налаштування чи секрети – і не більше, ніж учасник. Клієнт, підключений як ви, натомість працює з усім, що дозволяє ваша роль.',
     'myAgent.toolsHint': 'Інструменти, які ordi надає підключеному клієнту; кожен із них перевіряє, що дозволено тому, як він працює.',
     'myAgent.readTools': 'Читання',
     'myAgent.actionTools': 'Дії',

@@ -29,7 +29,7 @@ import type { salesWork } from '../../apps/api/src/domains/crm/work';
 import type { listSocialTouches, SocialTouchView } from '../../apps/api/src/domains/crm/touches';
 import type { SecretView } from '../../apps/api/src/domains/secrets/service';
 import type { unbilled } from '../../apps/api/src/domains/time/service';
-import type { AccountView, BrandCard, BrandView, RubricView } from '../../apps/api/src/domains/content/service';
+import type { AccountView, BrandCard, BrandView, NetworkView, RubricView } from '../../apps/api/src/domains/content/service';
 import type { ContentItemView, ContentUpsertResult } from '../../apps/api/src/domains/content/items';
 import type { ContentAssetFile, ContentAssetVersionView, ContentAssetView, ContentItemAssetView } from '../../apps/api/src/domains/content/media';
 import { runSample } from './harness';
@@ -773,15 +773,43 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
     expect(src).toContain('was not written by upsert');
   });
 
-  it('refuses a stale hash with 409, and approving from a token with 403, as the routes do', async () => {
+  it('refuses a stale hash with 409, and approves from a token with the snapshot and hash, as the routes do', async () => {
     const { api } = content();
     await expect(api.post(`/content/items/${ITEM}/published`, { url: 'https://x.com/a/status/1', snapshotHash: 'b'.repeat(64) }))
       .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/changed since it was approved/) });
-    await expect(api.post(`/content/items/${ITEM}/approve`, { version: 1 })).rejects.toMatchObject({ status: 403 });
+    // An approved one is not approved again; a fresh one in review is, against its version.
+    await expect(api.post(`/content/items/${ITEM}/approve`, { version: 1 })).rejects.toMatchObject({ status: 422 });
+    const draft = await api.post<Record<string, any>>('/content/items', { accountId: CONTENT.lumenX, rubricId: CONTENT.cases, publishAt: '2026-12-02T10:00:00.000Z', parts: [{ body: 'Ready' }] });
+    const inReview = await api.post<Record<string, any>>(`/content/items/${draft.id}/submit`, { version: draft.version });
+    await expect(api.post(`/content/items/${draft.id}/approve`, { version: draft.version })).rejects.toMatchObject({ status: 409 });
+    const approved = await api.post<Record<string, any>>(`/content/items/${draft.id}/approve`, { version: inReview.version });
+    expect(approved).toMatchObject({ status: 'approved', approvedBy: { id: USERS.olena }, snapshotHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
     const routes = readFileSync(resolve(REPO, 'apps/api/src/domains/content/routes.ts'), 'utf8');
-    expect(routes).toContain("app.post('/content/items/:id/approve', requireReviewSession");
+    expect(routes).toContain("app.post('/content/items/:id/approve', async");
+    expect(routes).not.toContain('requireReviewSession');
     const src = readFileSync(resolve(REPO, 'apps/api/src/domains/content/items.ts'), 'utf8');
     expect(src).toContain('This publication changed since it was approved');
+    expect(src).toContain('Only a publication in review is approved');
+  });
+
+  it('sets a brand up as service.ts does: networks, a brand, its accounts and rubrics, by their views', async () => {
+    const { api } = content();
+    const nets = await api.get<{ data: Record<string, any>[] }>('/content/networks');
+    expectTypeOf<keyof NetworkView>().toEqualTypeOf<'id' | 'kind' | 'name' | 'charLimit' | 'sizePresets' | 'position' | 'archived'>();
+    expect(keys(nets.data[0])).toEqual(['archived', 'charLimit', 'id', 'kind', 'name', 'position', 'sizePresets']);
+    const b = await api.post<Record<string, any>>('/content/brands', { projectId: PROJECTS.web, name: 'Northwind', bannedWords: ['cheap'] });
+    expect(keys(b)).toEqual(['access', 'accounts', 'card', 'color', 'id', 'name', 'position', 'project', 'rubrics', 'updatedAt', 'version']);
+    await expect(api.post('/content/brands', { projectId: PROJECTS.web, name: 'northwind' })).rejects.toMatchObject({ status: 422 });
+    const a = await api.post<Record<string, any>>(`/content/brands/${b.id}/accounts`, { networkId: 'cnet_x', handle: '@northwind' });
+    expect(keys(a)).toEqual(['archived', 'brandId', 'handle', 'id', 'kind', 'network', 'position', 'url']);
+    const r = await api.post<Record<string, any>>(`/content/brands/${b.id}/rubrics`, { name: 'Product', targetShare: 50 });
+    expect(keys(r)).toEqual(['archived', 'brandId', 'color', 'id', 'name', 'position', 'targetShare']);
+    expect((await api.patch<Record<string, any>>(`/content/rubrics/${r.id}`, { targetShare: 60 })).targetShare).toBe(60);
+    expect((await api.patch<Record<string, any>>(`/content/accounts/${a.id}`, { archived: true })).archived).toBe(true);
+    await expect(api.patch(`/content/brands/${b.id}`, { tone: 'x', version: 9 })).rejects.toMatchObject({ status: 409 });
+    expect((await api.patch<Record<string, any>>(`/content/brands/${b.id}`, { tone: 'Warm', version: b.version })).card.tone).toBe('Warm');
+    const src = readFileSync(resolve(REPO, 'apps/api/src/domains/content/service.ts'), 'utf8');
+    expect(src).toContain('This project already has a brand named');
   });
 
   it('holds a submit to the API\'s preconditions, listing every problem', async () => {

@@ -8,10 +8,14 @@
  *   only the projects they were added to) reads a brand's name, colour and
  *   accounts, never the card – positioning, bans, number rules and facts are
  *   the agency's working notes.
- * - The brand card is written by people. An agent's change to it reaches the
- *   API only as a proposal a person approved, which then runs as that person
- *   (agents/proposals.ts), so an agent actor is refused here outright. A
- *   guest, who cannot read the card, cannot write it either.
+ * - A guest, who cannot read the card, cannot write it either: not the
+ *   brand, its accounts or its rubrics.
+ *
+ * An agent works here as a person with the same project role does (KD8,
+ * revised 2026-12-01): it creates, edits and deletes brands, accounts and
+ * rubrics under the same project-rank checks, and its writes are logged with
+ * it as the actor. It reviews the same way too (KD6, revised): approving and
+ * returning a publication take the project access a person's review takes.
  */
 import { getDb, schema, eq, and, or, asc, isNull, inArray } from '@ordi/db';
 import { contentItemVisibleToGuest } from '@ordi/shared';
@@ -31,14 +35,11 @@ export function isGuest(actor: Actor): boolean {
 }
 
 /**
- * Brand writes are a person's: an agent proposes, a person approves (KD8).
- * A guest writes none of it either: they cannot read the card they would
+ * Who writes a brand, its accounts and rubrics, on top of the project role:
+ * anyone, person or agent, but a guest, who cannot read the card they would
  * be changing.
  */
-export function assertPerson(actor: Actor): void {
-  if (actor.actorType !== 'user') {
-    throw err.forbidden('A brand, its accounts and rubrics are changed by people only. An agent run that asks before irreversible actions proposes the change with update_brand, and a person approves it in ordi; otherwise tell a person what to change.');
-  }
+export function assertBrandWriter(actor: Actor): void {
   if (isGuest(actor)) {
     throw err.forbidden('A guest of the project cannot change its brands.', 'projects.read');
   }
@@ -142,22 +143,6 @@ export async function assertItem(actor: Actor, itemId: string, minRole: ProjectR
 export function assertItemWriter(actor: Actor): void {
   if (isGuest(actor)) {
     throw err.forbidden('A guest of the project reviews publications but does not edit them.', 'projects.read');
-  }
-}
-
-/**
- * Approving and returning take a person signed in to ordi (KD6): never an
- * agent, whatever it holds, and never an API token, the same rule as agent
- * proposal decisions (requireSession on /agent-proposals/:id/approve). The
- * routes refuse a token before this runs; the service checks again, since
- * it is the rule and not the route's.
- */
-export function assertReviewer(actor: Actor): void {
-  if (actor.actorType !== 'user') {
-    throw err.forbidden('A publication is approved or returned by a person in ordi, never by an agent. Submit it for review and a person decides.');
-  }
-  if (actor.tokenScopes !== null) {
-    throw err.forbidden('Approving or returning a publication takes a person signed in to ordi; an API token cannot do it.');
   }
 }
 

@@ -5,8 +5,9 @@
  * sees it only from review on (KD3) – on every read path. It moves idea →
  * draft → in review → approved → published, plus paused (KD5); an approved
  * one whose text, account, type, time or target changes falls back to
- * draft. Only a person signed in to ordi approves or returns it – never a
- * token, never an agent (KD6). Approving freezes a snapshot, and marking
+ * draft. Whoever reviews in the brand's project approves or returns it – a
+ * person in the app, an API token, an agent the owner told to (KD6, revised
+ * 2026-12-01); someone off the project cannot. Approving freezes a snapshot, and marking
  * published takes that snapshot's hash and refuses a stale one (KD7, R9).
  * The text checks come back as warnings and never block a save (KD9).
  */
@@ -299,35 +300,42 @@ describe('an edit to an approved publication', () => {
 });
 
 describe('who approves', () => {
-  it('refuses an API token on approve, return and bulk, even the owner\'s', async () => {
-    const item = await inReview();
-    const tries = [
-      ownerToken.post(`/content/items/${item.id}/approve`, { version: item.version }),
-      ownerToken.post(`/content/items/${item.id}/return`, { version: item.version, comment: 'Fix it' }),
-      ownerToken.post('/content/items/approve-bulk', { items: [{ id: item.id, version: item.version }] }),
-    ];
-    for (const res of await Promise.all(tries)) {
-      expect(res.status).toBe(403);
-      expect((await json(res)).error.message).toContain('API token');
-    }
-    expect((await json(owner.get(`/content/items/${item.id}`))).status).toBe('in_review');
+  it('lets an API token approve, return and bulk-approve, with the project access a person needs', async () => {
+    const one = await inReview();
+    const approvedByToken = await ownerToken.post(`/content/items/${one.id}/approve`, { version: one.version });
+    expect(approvedByToken.status).toBe(200);
+    expect(await json(approvedByToken)).toMatchObject({ status: 'approved', approvedBy: { id: users.owner!.userId }, snapshotHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    const two = await inReview();
+    const returned = await json(ownerToken.post(`/content/items/${two.id}/return`, { version: two.version, comment: 'Fix it' }));
+    expect(returned).toMatchObject({ status: 'draft', returned: true });
+    const three = await inReview();
+    expect(await json(ownerToken.post('/content/items/approve-bulk', { items: [{ id: three.id, version: three.version }] })))
+      .toEqual({ approved: [three.id], changed: [], refused: [] });
   });
 
-  it('refuses an agent signed in with a session, on approve, return and bulk', async () => {
-    const item = await inReview(agent);
-    const tries = [
-      agent.post(`/content/items/${item.id}/approve`, { version: item.version }),
-      agent.post(`/content/items/${item.id}/return`, { version: item.version, comment: 'Fix it' }),
-      agent.post('/content/items/approve-bulk', { items: [{ id: item.id, version: item.version }] }),
-    ];
-    for (const res of await Promise.all(tries)) {
-      expect(res.status).toBe(403);
-      expect((await json(res)).error.message).toContain('never by an agent');
-    }
-    const after = await json(owner.get(`/content/items/${item.id}`));
-    expect(after.status).toBe('in_review');
-    expect(after.access.review).toBe(true);
-    expect((await json(agent.get(`/content/items/${item.id}`))).access.review).toBe(false);
+  it('lets an agent on the project approve and return; the approval and the trail name the agent', async () => {
+    const item = await inReview();
+    expect((await json(agent.get(`/content/items/${item.id}`))).access.review).toBe(true);
+    const ok = await json(agent.post(`/content/items/${item.id}/approve`, { version: item.version }));
+    expect(ok).toMatchObject({ status: 'approved', approvedBy: { id: users.agent!.userId } });
+    const trail = (await json(owner.get(`/content/items/${item.id}/activity`))).data as any[];
+    expect(trail[0]).toMatchObject({ action: 'approved', actorId: users.agent!.userId, actorType: 'agent' });
+    // The approval is held to its hash as always: the publisher marks it published with it.
+    expect((await agent.post(`/content/items/${item.id}/published`, { url: 'https://x.com/s/9', snapshotHash: ok.snapshotHash })).status).toBe(200);
+    const other = await inReview();
+    expect(await json(agent.post(`/content/items/${other.id}/return`, { version: other.version, comment: 'Shorter' }))).toMatchObject({ status: 'draft', returned: true });
+    const bulk = await inReview();
+    expect((await json(agent.post('/content/items/approve-bulk', { items: [{ id: bulk.id, version: bulk.version }] }))).approved).toEqual([bulk.id]);
+  });
+
+  it('refuses an agent off the brand\'s project, as it would a person', async () => {
+    const draft = await json(owner.post('/content/items', { accountId: ordiAccount, rubricId: ordiRubric, publishAt: PUBLISH_AT, topic: 'Beta', parts: [{ body: 'Beta post' }] }));
+    const item = await json(owner.post(`/content/items/${draft.id}/submit`, { version: draft.version }));
+    expect((await agent.post(`/content/items/${item.id}/approve`, { version: item.version })).status).toBe(404);
+    expect((await agent.post(`/content/items/${item.id}/return`, { version: item.version, comment: 'x' })).status).toBe(404);
+    expect((await json(agent.post('/content/items/approve-bulk', { items: [{ id: item.id, version: item.version }] }))).refused)
+      .toEqual([{ id: item.id, reason: expect.any(String) }]);
+    expect((await json(owner.get(`/content/items/${item.id}`))).status).toBe('in_review');
   });
 
   it('lets an agent create, edit and submit, and mark published', async () => {

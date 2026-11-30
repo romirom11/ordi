@@ -4,8 +4,10 @@
  * Everyone who reads a task reads its runs, a guest of the project included,
  * and the run log carries each tool's arguments and the start of its result.
  * The brand tools carry the brand card, which a guest may never read: their
- * arguments (update_brand's are card content) and their results are recorded
- * as a neutral line, with the tool's name and nothing else.
+ * arguments (create_brand's and update_brand's are card content, set_rubrics'
+ * the brand's plan) and their results are recorded as a neutral line, with
+ * the tool's name and nothing else. The network tools go the same way, with
+ * the rest of the brand setup.
  *
  * The publication tools (U4) are kept out the same way: their arguments and
  * results carry a publication's text, which a guest reads only from review
@@ -35,7 +37,15 @@ const LINES: Record<string, (input: unknown) => string> = {
     // An id names nothing; a name is the brand's, so it is left out.
     return /^[0-9a-hjkmnp-tv-z]{26}$/i.test(ref) ? `read brand ${ref}` : 'read a brand';
   },
-  update_brand: () => 'proposed a brand change',
+  create_brand: () => 'created a brand',
+  update_brand: () => 'changed a brand',
+  delete_brand: () => 'deleted a brand',
+  list_networks: () => 'listed networks',
+  create_network: () => 'added a network',
+  update_network: () => 'changed a network',
+  add_brand_account: () => 'added an account to a brand',
+  update_brand_account: () => "changed a brand's account",
+  set_rubrics: () => "set a brand's rubrics",
   list_content: () => 'listed publications',
   get_content: (input) => byId(input, 'read publication', 'read a publication'),
   create_content: () => 'created a publication',
@@ -44,8 +54,17 @@ const LINES: Record<string, (input: unknown) => string> = {
   submit_for_review: (input) => byId(input, 'submitted publication', 'submitted a publication'),
   mark_published: (input) => byId(input, 'marked published publication', 'marked a publication published'),
   duplicate_content: (input) => byId(input, 'copied publication', 'copied a publication'),
+  approve_content: () => 'approved publications',
+  return_content: (input) => byId(input, 'returned publication', 'returned a publication'),
+  pause_content: (input) => ((input as { resume?: unknown } | null)?.resume === true
+    ? byId(input, 'resumed publication', 'resumed a publication')
+    : byId(input, 'paused publication', 'paused a publication')),
+  comment_on_content: (input) => byId(input, 'commented on publication', 'commented on a publication'),
+  delete_content: (input) => byId(input, 'deleted publication', 'deleted a publication'),
   list_ideas: () => 'listed ideas',
   create_idea: () => 'added an idea',
+  update_idea: () => 'changed an idea',
+  delete_idea: () => 'deleted an idea',
   idea_to_content: (input) => byId(input, 'made a publication of idea', 'made a publication of an idea'),
   get_rubric_balance: () => 'read a rubric balance',
   link_content_to_lead: (input) => ((input as { unlink?: unknown } | null)?.unlink === true
@@ -55,6 +74,9 @@ const LINES: Record<string, (input: unknown) => string> = {
   log_lead_reply: () => "logged a lead's reply",
   upload_asset: () => 'uploaded a media asset',
   list_assets: () => 'listed media assets',
+  update_asset: () => 'changed a media asset',
+  reject_asset_version: () => 'rejected a version of a media asset',
+  delete_asset: () => 'deleted a media asset',
   attach_asset_to_content: (input) => byId(input, 'attached media to publication', 'attached media to a publication'),
   detach_asset_from_content: (input) => byId(input, 'detached media from publication', 'detached media from a publication'),
 };
@@ -81,12 +103,15 @@ export function isPrivateTool(name: unknown): boolean {
 /** A line this module wrote: the worker's, which the API keeps as it is. */
 const WRITTEN = new RegExp(`^(${[
   'listed brands', 'read a brand', 'read brand [0-9a-hjkmnp-tv-z]{26}', 'proposed a brand change',
-  'listed publications', 'created a publication', 'wrote a publication by key',
-  '(?:read|changed|submitted|marked published|copied) publication [0-9a-hjkmnp-tv-z]{26}',
+  'created a brand', 'changed a brand', 'deleted a brand', 'listed networks', 'added a network', 'changed a network',
+  'added an account to a brand', "changed a brand's account", "set a brand's rubrics",
+  'listed publications', 'created a publication', 'wrote a publication by key', 'approved publications',
+  '(?:read|changed|submitted|marked published|copied|returned|resumed|paused|commented on|deleted) publication [0-9a-hjkmnp-tv-z]{26}',
   'read a publication', 'changed a publication', 'submitted a publication', 'marked a publication published', 'copied a publication',
-  'listed ideas', 'added an idea', 'made a publication of idea [0-9a-hjkmnp-tv-z]{26}', 'made a publication of an idea', 'read a rubric balance',
+  'returned a publication', 'resumed a publication', 'paused a publication', 'commented on a publication', 'deleted a publication',
+  'listed ideas', 'added an idea', 'changed an idea', 'deleted an idea', 'made a publication of idea [0-9a-hjkmnp-tv-z]{26}', 'made a publication of an idea', 'read a rubric balance',
   'linked a publication to the CRM', 'unlinked a publication from the CRM', 'listed social touches', "logged a lead's reply",
-  'uploaded a media asset', 'listed media assets',
+  'uploaded a media asset', 'listed media assets', 'changed a media asset', 'rejected a version of a media asset', 'deleted a media asset',
   '(?:attached media to|detached media from) publication [0-9a-hjkmnp-tv-z]{26}',
   'attached media to a publication', 'detached media from a publication',
 ].join('|')})$`, 'i');

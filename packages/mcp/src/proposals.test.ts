@@ -20,7 +20,7 @@ function recordingApi() {
   const client = new OrdiClient({ baseUrl: 'http://test', token: 't' });
   const answer = (method: string) => async (path: string): Promise<any> => {
     requests.push(`${method} ${path}`);
-    // update_brand looks its brand up before it proposes (content.ts).
+    // delete_brand looks its brand up before it proposes (content-brands.ts).
     if (method === 'GET' && path === `/content/brands/${BRAND_ID}`) return { id: BRAND_ID, name: 'Solovei', version: 1, card: { bannedWords: [] } };
     return { data: [] };
   };
@@ -55,7 +55,8 @@ describe('which tools wait for approval', () => {
   it('every call: exactly the destructive ones but those that wait only sometimes, and openWorld alone is not enough', () => {
     expect(mcpApprovalTools()).toEqual([
       'update_project', 'delete_workflow_status', 'remove_project_resource',
-      'update_note', 'update_kb_page', 'send_invoice', 'update_brand',
+      'update_note', 'update_kb_page', 'send_invoice', 'delete_brand', 'delete_content',
+      'delete_idea', 'delete_asset',
     ]);
     const sometimes = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
     for (const [name, meta] of Object.entries(MCP_TOOLS)) expect(mcpToolNeedsApproval(name), name).toBe(meta.kind === 'destructive' && !sometimes.has(name));
@@ -111,14 +112,17 @@ describe('a destructive call under the confirm policy', () => {
       update_note: { noteId: 'n1', text: 'X' },
       update_kb_page: { pageId: 'pg1', text: 'X' },
       send_invoice: { invoiceId: 'inv1' },
-      update_brand: { brand: BRAND_ID, bannedWords: { add: ['AgentPass'] } },
+      delete_brand: { brand: BRAND_ID },
+      delete_content: { id: 'i1', version: 3 },
+      delete_idea: { id: 'd1', version: 2 },
+      delete_asset: { id: 'a1' },
     };
     for (const name of mcpApprovalTools()) {
       const res = await client.callTool({ name, arguments: args[name]! });
       expect(JSON.parse(textOf(res)).proposed, name).toBe(true);
     }
     expect(proposed.map((p) => p.tool)).toEqual(mcpApprovalTools());
-    // update_brand reads the brand it names first; nothing is written.
+    // delete_brand reads the brand it names first; nothing is written.
     expect(api.requests).toEqual([`GET /content/brands/${BRAND_ID}`]);
   });
 

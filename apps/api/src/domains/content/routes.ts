@@ -5,16 +5,17 @@
  * project (access.ts), the way task routes decide by theirs, so these routes
  * carry no guard() of their own; networks are workspace settings.
  *
- * Approving and returning a publication refuse an API token here, the same
- * mechanism agent proposal decisions use (requireSession): only a person
- * signed in to ordi decides (KD6). Marking published takes a token: it is
- * the publisher agent's step, held to the approved snapshot's hash instead.
+ * Approving and returning a publication take the same project access as any
+ * other review step, from a person in the app or an agent over a token (KD6,
+ * revised 2026-12-01): the owner reads a draft and tells their agent to
+ * approve it. The approval records who approved and pins the snapshot and
+ * its hash as before, and marking published is held to that hash (KD7).
  * The upsert by external key is the MCP's repeatable write (upsert_content).
  *
  * The media library (U6): assets and their versions, and a publication's
  * media. A file is uploaded through /attachments first; a version claims it.
  */
-import { Hono, type MiddlewareHandler } from 'hono';
+import { Hono } from 'hono';
 import {
   contentAccountInputSchema, contentAccountPatchSchema, contentBrandInputSchema, contentBrandPatchSchema,
   contentNetworkInputSchema, contentNetworkPatchSchema, contentRubricInputSchema, contentRubricPatchSchema,
@@ -36,15 +37,6 @@ import * as items from './items';
 import * as ideas from './ideas';
 import * as crmLinks from './crm-links';
 import * as media from './media';
-
-/** A signed-in session, never an API token: the review routes' gate (KD6). */
-const requireReviewSession: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const actor = currentActor(c);
-  if (actor.tokenScopes !== null) {
-    throw err.forbidden('Approving or returning a publication takes a person signed in to ordi; an API token cannot do it.');
-  }
-  await next();
-};
 
 /** A JSON body, or {} when the request sends none: the schema then names what is missing. */
 async function body(c: { req: { text: () => Promise<string> } }): Promise<unknown> {
@@ -108,7 +100,7 @@ export function contentRoutes() {
     return c.json(out, out.action === 'created' ? 201 : 200);
   });
   // Before /content/items/:id, which would take "approve-bulk" for an id.
-  app.post('/content/items/approve-bulk', requireReviewSession, async (c) =>
+  app.post('/content/items/approve-bulk', async (c) =>
     c.json(await items.approveBulk(currentActor(c), contentItemBulkApproveSchema.parse(await c.req.json()).items)));
   app.get('/content/items/:id', async (c) => c.json(await items.getItem(currentActor(c), c.req.param('id'))));
   app.patch('/content/items/:id', async (c) =>
@@ -120,9 +112,9 @@ export function contentRoutes() {
   });
   app.post('/content/items/:id/submit', async (c) =>
     c.json(await items.submitItem(currentActor(c), c.req.param('id'), contentItemActionSchema.parse(await body(c)).version)));
-  app.post('/content/items/:id/approve', requireReviewSession, async (c) =>
+  app.post('/content/items/:id/approve', async (c) =>
     c.json(await items.approveItem(currentActor(c), c.req.param('id'), contentItemApproveSchema.parse(await body(c)).version)));
-  app.post('/content/items/:id/return', requireReviewSession, async (c) =>
+  app.post('/content/items/:id/return', async (c) =>
     c.json(await items.returnItem(currentActor(c), c.req.param('id'), contentItemReturnSchema.parse(await body(c)))));
   app.post('/content/items/:id/pause', async (c) =>
     c.json(await items.pauseItem(currentActor(c), c.req.param('id'), contentItemActionSchema.parse(await body(c)).version)));
