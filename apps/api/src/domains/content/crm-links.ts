@@ -25,7 +25,7 @@
  * A DM is never a publication: it is logged on the lead as a reply or an
  * outreach activity (crm/touches.ts, logLeadReply).
  */
-import { getDb, schema, eq, and, ne, isNull, desc, notInArray } from '@ordi/db';
+import { getDb, schema, eq, and, ne, isNull, desc, inArray, notInArray } from '@ordi/db';
 import { ulid } from 'ulid';
 import type { z } from 'zod';
 import { CONTENT_ITEM_TYPES_WITH_TARGET, SOCIAL_TOUCH_ACTIVITY_TYPE, type contentCrmLinkSchema } from '@ordi/shared';
@@ -33,11 +33,11 @@ import type { Actor } from '../../context';
 import { writeActivity } from '../../core/activity';
 import { assertVersion, assertUpdated } from '../../core/locking';
 import { err } from '../../lib/errors';
-import { assertContactCompany } from '../crm/common';
+import { assertContactCompany, wakeNurtureLead } from '../crm/common';
 import { assertSalesWrite } from '../crm/sales-access';
 import { assertItem, isGuest, type ItemRow } from './access';
 
-const { salesActivities, leads, deals, dealStages, contacts, companies, contentAccounts, contentNetworks, users } = schema;
+const { salesActivities, leads, deals, dealStages, contacts, companies, contentItems, contentAccounts, contentNetworks, users } = schema;
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>['db']['transaction']>[0]>[0];
 type ActivityRow = typeof salesActivities.$inferSelect;
@@ -181,35 +181,41 @@ export async function linkItemToCrm(actor: Actor, itemId: string, input: z.infer
       await assertContactCompany(parent.companyId, parent.contactId, tx);
       const existing = await liveTouch(tx, itemId);
       if (existing) throw err.conflict('This publication is already linked to the CRM: unlink it first to link it elsewhere.', await linkViewFor(tx, actor, existing));
-      const [net] = await tx.select({ kind: contentNetworks.kind }).from(contentAccounts)
-        .innerJoin(contentNetworks, eq(contentNetworks.id, contentAccounts.networkId))
-        .where(eq(contentAccounts.id, item.accountId));
       // The owner is the person who writes the comment; an agent's touch is owned by whoever linked it.
       const [assignee] = item.assigneeId
         ? await tx.select({ id: users.id, actorType: users.actorType }).from(users).where(eq(users.id, item.assigneeId))
         : [];
       const ownerId = assignee?.actorType === 'user' ? assignee.id : actor.userId;
       const published = item.status === 'published';
+      const dueAt = item.publishAt ?? item.publishedAt ?? new Date();
       const id = ulid();
+      // A step planned ahead on a nurture lead brings it back, as scheduling one does (createSalesActivity).
+      if (parent.leadId && !published && dueAt.getTime() > Date.now()) {
+        const [lead] = await tx.select({ id: leads.id, status: leads.status, nurtureUntil: leads.nurtureUntil })
+          .from(leads).where(eq(leads.id, parent.leadId));
+        if (lead) await wakeNurtureLead(tx, actor, lead);
+      }
       await tx.insert(salesActivities).values({
         id, ...parent,
         type: SOCIAL_TOUCH_ACTIVITY_TYPE,
         status: published ? 'completed' : 'planned',
-        channel: net?.kind ?? null,
+        channel: await networkKindOf(tx, item.accountId),
         subject: item.topic || null,
         context: item.targetUrl,
         outcome: published ? item.publishedUrl : null,
-        dueAt: item.publishAt ?? item.publishedAt ?? new Date(),
+        dueAt,
         completedAt: published ? (item.publishedAt ?? new Date()) : null,
         ownerId,
         contentItemId: item.id,
         createdBy: actor.userId,
       });
       // The trails name records by id: the topic is the brand project's to read.
+      // The CRM's trail does not name the publication either: every CRM reader
+      // reads it, not only those who can open the brand's project.
       await writeActivity(tx, {
         entityType: parent.leadId ? 'lead' : 'deal', entityId: parent.leadId ?? parent.dealId!,
         action: 'sales_activity_created',
-        after: { activityId: id, type: SOCIAL_TOUCH_ACTIVITY_TYPE, contentItemId: item.id },
+        after: { activityId: id, type: SOCIAL_TOUCH_ACTIVITY_TYPE },
         actorId: actor.userId, actorType: actor.actorType,
       });
       await writeActivity(tx, {
@@ -253,8 +259,8 @@ export async function unlinkItemFromCrm(actor: Actor, itemId: string, version?: 
     await writeActivity(tx, {
       entityType: touch.leadId ? 'lead' : 'deal', entityId: touch.leadId ?? touch.dealId!,
       action: planned ? 'sales_activity_cancelled' : 'sales_activity_updated',
-      before: { activityId: touch.id, status: touch.status, contentItemId: itemId },
-      after: planned ? { activityId: touch.id, status: 'cancelled' } : { activityId: touch.id, contentItemId: null },
+      before: { activityId: touch.id, status: touch.status, linked: true },
+      after: planned ? { activityId: touch.id, status: 'cancelled', linked: false } : { activityId: touch.id, status: touch.status, linked: false },
       actorId: actor.userId, actorType: actor.actorType,
     });
     await writeActivity(tx, {
@@ -282,21 +288,47 @@ export async function completeTouchOnPublish(tx: Tx, actor: Actor, item: ItemRow
     entityType: done.leadId ? 'lead' : 'deal', entityId: done.leadId ?? done.dealId!,
     action: 'sales_activity_completed',
     before: { activityId: done.id, status: 'planned' },
-    after: { activityId: done.id, status: 'completed', contentItemId: item.id },
+    after: { activityId: done.id, status: 'completed' },
     actorId: actor.userId, actorType: actor.actorType,
   });
 }
 
-/** Its topic, target or time changed: a planned touch follows, so the CRM shows what goes out and when. */
+/** The network kind an account posts to: a touch's channel. */
+async function networkKindOf(tx: Tx, accountId: string): Promise<string | null> {
+  const [net] = await tx.select({ kind: contentNetworks.kind }).from(contentAccounts)
+    .innerJoin(contentNetworks, eq(contentNetworks.id, contentAccounts.networkId))
+    .where(eq(contentAccounts.id, accountId));
+  return net?.kind ?? null;
+}
+
+/**
+ * Its topic, target, time or account changed: a planned touch follows, so the
+ * CRM shows what goes out, where and when. Another account may post to
+ * another network, which is the touch's channel.
+ */
 export async function syncTouchOnEdit(tx: Tx, after: ItemRow, changed: ReadonlySet<string>): Promise<void> {
-  if (!changed.has('topic') && !changed.has('targetUrl') && !changed.has('publishAt')) return;
+  if (!changed.has('topic') && !changed.has('targetUrl') && !changed.has('publishAt') && !changed.has('accountId')) return;
   await tx.update(salesActivities)
     .set({
       ...(changed.has('topic') ? { subject: after.topic || null } : {}),
       ...(changed.has('targetUrl') ? { context: after.targetUrl } : {}),
       ...(changed.has('publishAt') && after.publishAt ? { dueAt: after.publishAt } : {}),
+      ...(changed.has('accountId') ? { channel: await networkKindOf(tx, after.accountId) } : {}),
     })
     .where(and(eq(salesActivities.contentItemId, after.id), eq(salesActivities.status, 'planned'), isNull(salesActivities.deletedAt)));
+}
+
+/**
+ * An account moved to another network (service.ts, updateAccount): the
+ * planned touches of its publications take the new network as their channel.
+ */
+export async function syncTouchChannelOnAccount(tx: Tx, accountId: string): Promise<void> {
+  await tx.update(salesActivities)
+    .set({ channel: await networkKindOf(tx, accountId) })
+    .where(and(
+      inArray(salesActivities.contentItemId, tx.select({ id: contentItems.id }).from(contentItems).where(eq(contentItems.accountId, accountId))),
+      eq(salesActivities.status, 'planned'), isNull(salesActivities.deletedAt),
+    ));
 }
 
 /** A linked publication stays a comment or a reply batch: a post is not a touch on a lead. */
@@ -310,8 +342,24 @@ export async function assertTypeKeepsLink(itemId: string, nextType: string): Pro
 
 /** Deleted: its planned touch is cancelled with it; a completed one is history and stays. */
 export async function cancelTouchOnDelete(tx: Tx, actor: Actor, itemId: string): Promise<void> {
+  await cancelPlannedTouches(tx, actor, eq(salesActivities.contentItemId, itemId));
+}
+
+/**
+ * A brand deleted (service.ts, deleteBrand): its publications' planned
+ * touches are cancelled with it, so none is left in the Work queue for a
+ * publication that will not go out. Completed ones are history and stay.
+ */
+export async function cancelTouchesOnBrandDelete(tx: Tx, actor: Actor, brandId: string): Promise<void> {
+  await cancelPlannedTouches(tx, actor, inArray(
+    salesActivities.contentItemId,
+    tx.select({ id: contentItems.id }).from(contentItems).where(eq(contentItems.brandId, brandId)),
+  ));
+}
+
+async function cancelPlannedTouches(tx: Tx, actor: Actor, which: ReturnType<typeof eq>): Promise<void> {
   const cancelled = await tx.update(salesActivities).set({ status: 'cancelled' })
-    .where(and(eq(salesActivities.contentItemId, itemId), eq(salesActivities.status, 'planned'), isNull(salesActivities.deletedAt)))
+    .where(and(which, eq(salesActivities.status, 'planned'), isNull(salesActivities.deletedAt)))
     .returning({ id: salesActivities.id, leadId: salesActivities.leadId, dealId: salesActivities.dealId });
   for (const a of cancelled) {
     await writeActivity(tx, {

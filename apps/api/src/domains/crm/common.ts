@@ -3,6 +3,8 @@
  * belongs to a single entity lives in that entity's module instead.
  */
 import { getDb, schema, eq, and, isNull, type Database } from '@ordi/db';
+import type { Actor } from '../../context';
+import { writeActivity } from '../../core/activity';
 import { err } from '../../lib/errors';
 
 /** A `select`-only view of the db handle, so helpers accept a tx or the pool. */
@@ -13,6 +15,30 @@ export type DbWriter = Pick<Database, 'select' | 'insert' | 'update' | 'delete'>
 
 /** Lead statuses that end active work and therefore clear planned activities. */
 export const CANCELS_PLANNED_LEAD_STATUSES = new Set(['nurture', 'disqualified', 'no_response']);
+
+/**
+ * Planning a lead's next step brings it out of nurture: it is ready again,
+ * with no return date. Every way of planning one goes through here:
+ * createSalesActivity, a lead's reply with a follow-up, and a publication's
+ * touch planned on the lead. Inside the caller's transaction.
+ */
+export async function wakeNurtureLead(
+  tx: DbWriter,
+  actor: Actor,
+  lead: Pick<typeof schema.leads.$inferSelect, 'id' | 'status' | 'nurtureUntil'>,
+): Promise<void> {
+  if (lead.status !== 'nurture') return;
+  await tx.update(schema.leads).set({ status: 'ready', nurtureUntil: null }).where(eq(schema.leads.id, lead.id));
+  await writeActivity(tx, {
+    entityType: 'lead',
+    entityId: lead.id,
+    action: 'updated',
+    before: { status: lead.status, nurtureUntil: lead.nurtureUntil },
+    after: { status: 'ready', nurtureUntil: null },
+    actorId: actor.userId,
+    actorType: actor.actorType,
+  });
+}
 
 export function boundedLimit(value: number | undefined, fallback: number, maximum: number): number {
   return Number.isFinite(value) ? Math.max(1, Math.min(Math.trunc(value!), maximum)) : fallback;

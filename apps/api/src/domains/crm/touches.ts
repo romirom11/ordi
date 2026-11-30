@@ -29,7 +29,7 @@ import type { Actor } from '../../context';
 import { writeActivity } from '../../core/activity';
 import { err } from '../../lib/errors';
 import { isGuest, visibleBrands } from '../content/access';
-import { assertContactCompany, boundedLimit } from './common';
+import { assertContactCompany, boundedLimit, wakeNurtureLead } from './common';
 import { assertSalesWrite } from './sales-access';
 
 const { salesActivities, contentItems, contentAccounts, contentNetworks, contentBrands, leads } = schema;
@@ -204,14 +204,7 @@ export async function logLeadReply(actor: Actor, leadId: string, input: z.infer<
     let followUpActivityId: string | null = null;
     if (input.followUp) {
       // Planning the next step brings a lead out of nurture, as scheduling one does (createSalesActivity).
-      if (lead.status === 'nurture') {
-        await tx.update(leads).set({ status: 'ready', nurtureUntil: null }).where(eq(leads.id, lead.id));
-        await writeActivity(tx, {
-          entityType: 'lead', entityId: lead.id, action: 'updated',
-          before: { status: lead.status, nurtureUntil: lead.nurtureUntil }, after: { status: 'ready', nurtureUntil: null },
-          actorId: actor.userId, actorType: actor.actorType,
-        });
-      }
+      await wakeNurtureLead(tx, actor, lead);
       followUpActivityId = ulid();
       await tx.insert(salesActivities).values({
         id: followUpActivityId,

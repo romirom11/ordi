@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { getDb, schema, eq, and, sql } from '@ordi/db';
+import { getDb, schema, eq, and, inArray, sql } from '@ordi/db';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { isPrivateTool, privateToolLine } from '../domains/agents/private-tools';
 
@@ -59,6 +59,26 @@ async function approvedComment(extra: Record<string, unknown> = {}) {
 async function touchOf(itemId: string) {
   const { db } = getDb();
   return db.select().from(schema.salesActivities).where(eq(schema.salesActivities.contentItemId, itemId));
+}
+
+/** Everything the CRM's own trail (lead and deal entries) holds, as text. */
+async function crmTrail(): Promise<string> {
+  const { db } = getDb();
+  const rows = await db.select().from(schema.activityLog).where(inArray(schema.activityLog.entityType, ['lead', 'deal']));
+  return JSON.stringify(rows);
+}
+
+async function nurtureLead(title: string): Promise<string> {
+  const id = await newLead(title);
+  const { db } = getDb();
+  await db.update(schema.leads).set({ status: 'nurture', nurtureUntil: '2027-03-01' }).where(eq(schema.leads.id, id));
+  return id;
+}
+
+async function leadRow(id: string) {
+  const { db } = getDb();
+  const [row] = await db.select().from(schema.leads).where(eq(schema.leads.id, id));
+  return row!;
 }
 
 async function newLead(title: string, extra: Record<string, unknown> = {}) {
@@ -202,6 +222,39 @@ describe('the touch follows its publication', () => {
     expect((await json(owner.get(`/content/items/${item.id}/crm-link`))).data).toBeNull();
   });
 
+  it('keeps the publication\'s id out of the CRM\'s trail on link, completion and unlink', async () => {
+    const approved = await approvedComment();
+    const linked = await json(owner.post(`/content/items/${approved.id}/crm-link`, { leadId: lead }));
+    await json(owner.post(`/content/items/${approved.id}/published`, { url: 'https://x.com/solovei/status/101', snapshotHash: approved.snapshotHash }));
+    expect((await owner.del(`/content/items/${approved.id}/crm-link`)).status).toBe(200);
+    const planned = await comment();
+    await json(owner.post(`/content/items/${planned.id}/crm-link`, { leadId: lead }));
+    expect((await owner.del(`/content/items/${planned.id}/crm-link`)).status).toBe(200);
+    const trail = await crmTrail();
+    expect(trail).toContain(linked.activityId);
+    for (const id of [approved.id, planned.id]) expect(trail).not.toContain(id);
+    expect(trail).not.toContain('contentItemId');
+    // The publication's own trail still names where it was linked.
+    const { db } = getDb();
+    const own = await db.select().from(schema.activityLog).where(and(eq(schema.activityLog.entityType, 'content_item'), eq(schema.activityLog.entityId, approved.id)));
+    expect(own.map((r) => r.action)).toEqual(expect.arrayContaining(['crm_linked', 'crm_unlinked']));
+  });
+
+  it('takes the new network as its channel when its account changes, or its account moves to another network', async () => {
+    const item = await comment();
+    await json(owner.post(`/content/items/${item.id}/crm-link`, { leadId: lead }));
+    expect((await touchOf(item.id))[0]!.channel).toBe('x');
+    await json(owner.patch(`/content/items/${item.id}`, { version: item.version, accountId: linkedinAccount }));
+    expect((await touchOf(item.id))[0]!.channel).toBe('linkedin');
+
+    // The account itself moves to another network: its publications' planned touches follow.
+    const account = (await json(owner.post(`/content/brands/${solovei}/accounts`, { networkId: 'cnet_x', handle: '@solovei_moves' }))).id;
+    const onAccount = await comment({ accountId: account });
+    await json(owner.post(`/content/items/${onAccount.id}/crm-link`, { leadId: lead }));
+    expect((await owner.patch(`/content/accounts/${account}`, { networkId: 'cnet_linkedin' })).status).toBe(200);
+    expect((await touchOf(onAccount.id))[0]!.channel).toBe('linkedin');
+  });
+
   it('links an already published comment as a completed touch', async () => {
     const approved = await approvedComment();
     const url = 'https://x.com/solovei/status/100';
@@ -232,6 +285,58 @@ describe('the touch follows its publication', () => {
     expect(retype.status).toBe(422);
     expect((await owner.del(`/content/items/${item.id}`)).status).toBe(200);
     expect((await touchOf(item.id))[0]!.status).toBe('cancelled');
+  });
+
+  it('cancels the planned touches of a deleted brand\'s publications, and keeps the completed ones', async () => {
+    const brand = (await json(owner.post('/content/brands', { projectId: acme, name: 'Short-lived' }))).id;
+    const account = (await json(owner.post(`/content/brands/${brand}/accounts`, { networkId: 'cnet_x', handle: '@short' }))).id;
+    const brandRubric = (await json(owner.post(`/content/brands/${brand}/rubrics`, { name: 'Short', targetShare: 100 }))).id;
+    const brandLead = await newLead('Short-lived brand lead');
+    const planned = await comment({ accountId: account, rubricId: brandRubric });
+    await json(owner.post(`/content/items/${planned.id}/crm-link`, { leadId: brandLead }));
+    const approved = await approvedComment({ accountId: account, rubricId: brandRubric });
+    await json(owner.post(`/content/items/${approved.id}/published`, { url: 'https://x.com/short/status/1', snapshotHash: approved.snapshotHash }));
+    await json(owner.post(`/content/items/${approved.id}/crm-link`, { leadId: brandLead }));
+    // Another brand's touch on the same lead is left alone.
+    const other = await comment();
+    await json(owner.post(`/content/items/${other.id}/crm-link`, { leadId: brandLead }));
+
+    expect((await owner.del(`/content/brands/${brand}`)).status).toBe(200);
+    expect((await touchOf(planned.id))[0]!.status).toBe('cancelled');
+    expect((await touchOf(approved.id))[0]!.status).toBe('completed');
+    expect((await touchOf(other.id))[0]!.status).toBe('planned');
+    const work = await json(owner.get('/sales-work?scope=all&limit=200'));
+    const next = Object.values(work).flatMap((b: any) => b.rows).find((r: any) => r.id === brandLead)?.nextActivity;
+    expect(next?.contentItemId ?? null).not.toBe(planned.id);
+    const { db } = getDb();
+    const cancelled = await db.select().from(schema.activityLog).where(and(
+      eq(schema.activityLog.entityType, 'lead'), eq(schema.activityLog.entityId, brandLead), eq(schema.activityLog.action, 'sales_activity_cancelled'),
+    ));
+    expect(cancelled).toHaveLength(1);
+  });
+
+  it('brings a nurture lead back when a touch is planned ahead on it, as scheduling a step does', async () => {
+    const asleep = await nurtureLead('Nurture lead for a touch');
+    const item = await comment({ publishAt: '2030-01-15T09:00:00.000Z' });
+    await json(owner.post(`/content/items/${item.id}/crm-link`, { leadId: asleep }));
+    expect(await leadRow(asleep)).toMatchObject({ status: 'ready', nurtureUntil: null });
+    const { db } = getDb();
+    const [woken] = await db.select().from(schema.activityLog).where(and(
+      eq(schema.activityLog.entityType, 'lead'), eq(schema.activityLog.entityId, asleep), eq(schema.activityLog.action, 'updated'),
+    ));
+    expect(woken).toBeDefined();
+
+    // A touch that already happened is history: the lead sleeps on.
+    const stillAsleep = await nurtureLead('Nurture lead for a published comment');
+    const approved = await approvedComment();
+    await json(owner.post(`/content/items/${approved.id}/published`, { url: 'https://x.com/solovei/status/102', snapshotHash: approved.snapshotHash }));
+    await json(owner.post(`/content/items/${approved.id}/crm-link`, { leadId: stillAsleep }));
+    expect(await leadRow(stillAsleep)).toMatchObject({ status: 'nurture', nurtureUntil: '2027-03-01' });
+
+    // A reply's follow-up wakes it the same way.
+    const replied = await nurtureLead('Nurture lead that replied');
+    await json(sales.post(`/leads/${replied}/replies`, { channel: 'x', text: 'Ping me in spring', followUp: { dueAt: '2030-03-01T09:00:00.000Z' } }));
+    expect(await leadRow(replied)).toMatchObject({ status: 'ready', nurtureUntil: null });
   });
 
   it('leaves a touch to its publication: the sales-activity routes refuse to edit, complete or cancel it', async () => {
@@ -357,17 +462,33 @@ describe('the seeded CRM fields', () => {
     await db.execute(sql.raw(inserts[1]!));
     const [priority] = await db.select().from(defs).where(eq(defs.entityType, 'leads'));
     expect(priority).toMatchObject({ key: 'priority', type: 'select', options: [{ value: 'A', label: 'A' }, { value: 'B', label: 'B' }, { value: 'C', label: 'C' }] });
+
+    // A project's own field of either key is not shadowed by a workspace-wide one.
+    await db.delete(defs).where(eq(defs.entityType, 'leads'));
+    await db.delete(defs).where(eq(defs.entityType, 'contacts'));
+    await db.insert(defs).values([
+      { id: 'cfd_project_priority', entityType: 'leads', key: 'priority', label: 'Project priority', type: 'text', projectId: acme },
+      { id: 'cfd_project_linkedin', entityType: 'contacts', key: 'linkedin_profile', label: 'Project LinkedIn', type: 'text', projectId: acme },
+    ]);
+    for (const statement of inserts) await db.execute(sql.raw(statement));
+    expect((await db.select().from(defs).where(eq(defs.entityType, 'leads'))).map((d) => d.id)).toEqual(['cfd_project_priority']);
+    expect((await db.select().from(defs).where(eq(defs.entityType, 'contacts'))).map((d) => d.id)).toEqual(['cfd_project_linkedin']);
   });
 });
 
 describe('the run log', () => {
-  it('keeps the touch tools\' publication text out, naming a publication only by id', () => {
+  it('keeps the touch tools to a neutral line, with no id and no text', () => {
     const id = '01JABCDEFGHJKMNPQRSTVWXYZ0';
-    expect(isPrivateTool('mcp__ordi__link_content_to_lead')).toBe(true);
-    expect(isPrivateTool('list_lead_touches')).toBe(true);
-    expect(privateToolLine('link_content_to_lead', { id, leadId: 'x' })).toBe(`linked publication ${id} to the CRM`);
-    expect(privateToolLine('list_lead_touches', { leadId: 'x' })).toBe('listed social touches');
-    // A lead's reply is CRM data, as every other CRM tool's is.
-    expect(isPrivateTool('log_lead_reply')).toBe(false);
+    const leadId = '01JLEADLEADLEADLEADLEADLE0';
+    for (const tool of ['mcp__ordi__link_content_to_lead', 'list_lead_touches', 'mcp__ordi__log_lead_reply']) expect(isPrivateTool(tool), tool).toBe(true);
+    expect(privateToolLine('link_content_to_lead', { id, leadId })).toBe('linked a publication to the CRM');
+    expect(privateToolLine('link_content_to_lead', { id, unlink: true })).toBe('unlinked a publication from the CRM');
+    expect(privateToolLine('list_lead_touches', { leadId })).toBe('listed social touches');
+    // A prospect's DM is their words, not the run log's.
+    expect(privateToolLine('log_lead_reply', { leadId, channel: 'linkedin', text: 'DM: our budget is 40k' })).toBe('logged a lead\'s reply');
+    // A line the worker already wrote is kept as it is; anything else is rewritten.
+    expect(privateToolLine('log_lead_reply', 'logged a lead\'s reply')).toBe('logged a lead\'s reply');
+    expect(privateToolLine('log_lead_reply', 'DM: our budget is 40k')).toBe('logged a lead\'s reply');
+    expect(privateToolLine('link_content_to_lead', `linked publication ${id} to the CRM`)).toBe('linked a publication to the CRM');
   });
 });

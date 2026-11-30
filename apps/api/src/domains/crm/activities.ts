@@ -23,6 +23,7 @@ import {
   boundedLimit,
   CANCELS_PLANNED_LEAD_STATUSES,
   pickDefined,
+  wakeNurtureLead,
   type DbReader,
 } from './common';
 
@@ -142,9 +143,7 @@ async function activityParent(dbOrTx: DbReader, input: SalesActivityInput) {
         ownerId: input.ownerId ?? lead.ownerId,
       },
       title: lead.title,
-      nurture: lead.status === 'nurture'
-        ? { status: lead.status, nurtureUntil: lead.nurtureUntil }
-        : null,
+      lead,
     };
   }
   // salesActivityInputSchema already enforces exactly one parent; restate it here
@@ -172,31 +171,17 @@ async function activityParent(dbOrTx: DbReader, input: SalesActivityInput) {
       ownerId: input.ownerId ?? deal.ownerId,
     },
     title: deal.title,
-    nurture: null,
+    lead: null,
   };
 }
 
 export async function createSalesActivity(actor: Actor, input: SalesActivityInput) {
   const { db } = getDb();
   return db.transaction(async (tx) => {
-    const { parent, nurture, title } = await activityParent(tx, input);
+    const { parent, lead, title } = await activityParent(tx, input);
     assertSalesWrite(actor, parent.dealId);
     const id = ulid();
-    if (nurture && parent.leadId) {
-      await tx.update(schema.leads).set({
-        status: 'ready',
-        nurtureUntil: null,
-      }).where(eq(schema.leads.id, parent.leadId));
-      await writeActivity(tx, {
-        entityType: 'lead',
-        entityId: parent.leadId,
-        action: 'updated',
-        before: nurture,
-        after: { status: 'ready', nurtureUntil: null },
-        actorId: actor.userId,
-        actorType: actor.actorType,
-      });
-    }
+    if (lead) await wakeNurtureLead(tx, actor, lead);
     const copy = await resolveActivityTemplate(tx, { ...parent, title }, input);
     await tx.insert(schema.salesActivities).values({
       id,
