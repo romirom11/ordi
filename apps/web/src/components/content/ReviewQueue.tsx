@@ -120,7 +120,7 @@ export function ReviewQueue({ items }: { items: ContentItem[] }) {
           </section>
         );
       })}
-      <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border bg-background/90 py-2 backdrop-blur">
+      <div className="flex items-center justify-end gap-2 pt-1">
         {selected.length === 1 && (
           <Link to={`/content?item=${selected[0]!.id}`} className="text-xs text-primary hover:underline">{t('content.review.open')}</Link>
         )}

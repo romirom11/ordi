@@ -9,7 +9,7 @@
  * caller's (`onDrop`), so the views only say where it landed.
  */
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { toDayValue, today as todayDate, isSameDay, weekdayLabels } from '../../lib/dates';
+import { appLocale, toDayValue, today as todayDate, isSameDay, weekdayLabels } from '../../lib/dates';
 import { useT } from '../../lib/i18n';
 import type { ContentItem } from '../../lib/queries';
 import { cn } from '../ui';
@@ -132,6 +132,8 @@ function MonthCell({ day, outside, items, onOpen, onDrop }: {
 }
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
+/** An hour of the week view's gutter, in the locale's clock like the chips' times. */
+const fmtHour = (h: number) => new Date(2000, 0, 1, h).toLocaleTimeString(appLocale(), { hour: 'numeric' });
 
 export function WeekView({ days, items, onOpen, onDrop }: {
   days: Date[]; items: ContentItem[]; onOpen: (id: string) => void; onDrop: (id: string, target: DropTarget) => void;
@@ -166,7 +168,7 @@ function HourRow({ hour, days, grouped, onOpen, onDrop }: {
 }) {
   return (
     <>
-      <div className="h-12 border-b border-border pr-1.5 pt-0.5 text-right text-[10px] tabular-nums text-faint">{String(hour).padStart(2, '0')}:00</div>
+      <div className="h-12 border-b border-border pr-1.5 pt-0.5 text-right text-[10px] tabular-nums text-faint">{fmtHour(hour)}</div>
       {days.map((d) => (
         <HourCell
           key={toDayValue(d)}

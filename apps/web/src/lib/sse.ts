@@ -164,6 +164,16 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     inv(['tasks']);
     inv(['me-tasks']);
     inv(['inbox']); // a run that stopped, or one that started again
+  } else if (type.startsWith('content.')) {
+    // A publication submitted, approved, returned or published: the plan, its
+    // card and the Inbox review queue (all under ['content-items']).
+    inv(['content-items']);
+    const itemId = data?.itemId ?? (data?.aggregateType === 'content_item' ? data?.aggregateId : undefined);
+    if (itemId) {
+      inv(['content-item', itemId]);
+      inv(['content-item-comments', itemId]);
+      inv(['content-item-activity', itemId]);
+    }
   } else if (type === 'role.updated') {
     inv(['me']);
   }
