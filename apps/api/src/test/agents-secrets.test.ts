@@ -580,7 +580,44 @@ describe('brand tools in the run log', () => {
     ]);
   });
 
-    it('rewrites them in the API too, whoever sends the events: a worker that sends the raw result', async () => {
+  it('keeps the CRM touch tools to their names and a line with no id or text, a prospect\'s DM included (content plan U7)', async () => {
+    const ITEM = '01JCXNTENT0000000000000002';
+    const LEAD = '01JLEADLEADLEADLEADLEADLE0';
+    const DM = 'DM from a prospect: our budget is 40k, call me on +380 50 000 0000';
+    const TOPIC = 'A touch topic off the project';
+    restore = setRuntimeAdapter(adapter(async (input) => {
+      await input.onEvent({ type: 'assistant', text: '', toolUses: [{ id: 't1', name: 'mcp__ordi__log_lead_reply', input: { leadId: LEAD, channel: 'linkedin', text: DM } }] });
+      const calls: Array<[string, string, Record<string, unknown>, string]> = [
+        ['t1', 'log_lead_reply', { leadId: LEAD, channel: 'linkedin', text: DM }, `{"activityId":"${ITEM}","context":"${DM}"}`],
+        ['t2', 'link_content_to_lead', { id: ITEM, leadId: LEAD }, `{"lead":{"id":"${LEAD}"},"subject":"${TOPIC}"}`],
+        ['t3', 'link_content_to_lead', { id: ITEM, unlink: true }, `{"activityId":"${ITEM}"}`],
+        ['t4', 'list_lead_touches', { leadId: LEAD }, `[{"subject":"${TOPIC}","context":"${DM}"}]`],
+      ];
+      for (const [id, name, args, result] of calls) {
+        await input.onEvent({ type: 'tool_use', toolUseId: id, name: `mcp__ordi__${name}`, input: args });
+        await input.onEvent({ type: 'tool_result', toolUseId: id, text: result, isError: false });
+      }
+      return done;
+    }));
+    const { result: { runId }, streamed } = await capture(() => runTask('Log the prospect\'s reply'));
+    const events = await eventsForRun(runId);
+    const stored = JSON.stringify(events);
+    for (const text of [stored, streamed]) {
+      for (const secret of [DM, TOPIC, ITEM, LEAD, 'budget']) expect(text).not.toContain(secret);
+    }
+    expect(events.filter((e) => e.type === 'tool_use').map((e) => (e.payload as { input: unknown }).input)).toEqual([
+      'logged a lead\'s reply', 'linked a publication to the CRM', 'unlinked a publication from the CRM', 'listed social touches',
+    ]);
+
+    // The API rewrites them too, when a worker sends the raw call and result.
+    const { streamed: again } = await capture(async () => {
+      await recordRunEvent(runId, 'tool_use', { toolUseId: 'w1', name: 'log_lead_reply', input: { leadId: LEAD, channel: 'x', text: DM } });
+      await recordRunEvent(runId, 'tool_result', { toolUseId: 'w1', text: DM, isError: false });
+    });
+    for (const text of [JSON.stringify(await eventsForRun(runId)), again]) expect(text).not.toContain(DM);
+  });
+
+  it('rewrites them in the API too, whoever sends the events: a worker that sends the raw result', async () => {
     restore = setRuntimeAdapter(adapter(async () => done));
     const { runId } = await runTask('A run whose log a remote worker writes');
     const { streamed } = await capture(async () => {

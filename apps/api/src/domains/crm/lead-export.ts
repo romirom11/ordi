@@ -14,6 +14,7 @@
 import { getDb, schema, eq, and, isNull, inArray, asc, desc } from '@ordi/db';
 import { leadFilter, type LeadFilters } from './leads';
 import { nextSalesActivities } from './activities';
+import type { Actor } from '../../context';
 
 /** A spreadsheet: the header row and the data rows, in column order. */
 export interface ExportTable {
@@ -56,7 +57,7 @@ function optionsOf(raw: unknown): CustomFieldOption[] {
   return Array.isArray(raw) ? (raw as CustomFieldOption[]) : [];
 }
 
-export async function exportLeads(params: LeadFilters): Promise<ExportTable> {
+export async function exportLeads(viewer: Actor, params: LeadFilters): Promise<ExportTable> {
   const { db } = getDb();
   const rows = await db.select({
     lead: schema.leads,
@@ -97,7 +98,7 @@ export async function exportLeads(params: LeadFilters): Promise<ExportTable> {
           isNull(schema.deals.deletedAt),
         ))
       : [],
-    nextSalesActivities({ leadIds }),
+    nextSalesActivities(viewer, { leadIds }),
     db.select({
       key: schema.customFieldDefinitions.key,
       label: schema.customFieldDefinitions.label,

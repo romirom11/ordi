@@ -20,6 +20,7 @@ import {
   contentCommentInputSchema, contentItemListQuerySchema, contentItemDeleteQuerySchema, contentItemUpsertSchema,
   contentIdeaInputSchema, contentIdeaPatchSchema, contentIdeaListQuerySchema, contentIdeaToContentSchema,
   contentIdeaDeleteQuerySchema, contentRubricBalanceQuerySchema,
+  contentCrmLinkSchema, contentCrmUnlinkQuerySchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
@@ -28,6 +29,7 @@ import { err } from '../../lib/errors';
 import * as svc from './service';
 import * as items from './items';
 import * as ideas from './ideas';
+import * as crmLinks from './crm-links';
 
 /** A signed-in session, never an API token: the review routes' gate (KD6). */
 const requireReviewSession: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -150,6 +152,15 @@ export function contentRoutes() {
     c.json(await ideas.ideaToContent(currentActor(c), c.req.param('id'), contentIdeaToContentSchema.parse(await body(c))), 201));
   app.get('/content/brands/:id/rubric-balance', async (c) =>
     c.json(await ideas.rubricBalance(currentActor(c), c.req.param('id'), contentRubricBalanceQuerySchema.parse(c.req.query()))));
+  // ── The publication's touch on a CRM lead (U7, KD10) ──
+  app.get('/content/items/:id/crm-link', async (c) =>
+    c.json({ data: await crmLinks.getCrmLink(currentActor(c), c.req.param('id')) }));
+  app.post('/content/items/:id/crm-link', async (c) =>
+    c.json(await crmLinks.linkItemToCrm(currentActor(c), c.req.param('id'), contentCrmLinkSchema.parse(await body(c))), 201));
+  app.delete('/content/items/:id/crm-link', async (c) => {
+    const { version } = contentCrmUnlinkQuerySchema.parse(c.req.query());
+    return c.json(await crmLinks.unlinkItemFromCrm(currentActor(c), c.req.param('id'), version));
+  });
 
   return app;
 }

@@ -200,6 +200,12 @@ export const MCP_TOOLS = {
   create_idea: { title: 'Add a content idea', kind: 'write' },
   idea_to_content: { title: 'Make a publication of an idea', kind: 'write' },
   get_rubric_balance: { title: 'Get a brand\'s rubric balance', kind: 'read' },
+  // CRM touches (U7 of the content plan): a comment or reply linked to a
+  // lead, and a lead's reply logged as it arrives. A DM is never a
+  // publication: it is logged with log_lead_reply or the sales-activity tools.
+  link_content_to_lead: { title: 'Link a comment or reply to a lead', kind: 'write' },
+  list_lead_touches: { title: 'List a lead\'s social touches', kind: 'read' },
+  log_lead_reply: { title: 'Log a lead\'s reply', kind: 'write' },
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;

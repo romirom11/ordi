@@ -40,6 +40,7 @@ import { ContactDialog, NewDealDialog, NewLeadDialog } from '../components/crm/d
 import { NewProjectModal } from './Projects';
 import { useWorkspaceSettings, financeEnabled } from '../components/finance/workspace';
 import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
+import { SocialTouchesSection } from '../components/crm/SocialTouches';
 
 interface Project { id: string; name: string; key?: string | null; status?: string | null }
 
@@ -145,6 +146,7 @@ export function CompanyDetailPage({ id }: { id: string }) {
             {can('deals.read') && <DealsSection companyId={id} canWrite={canAddDeal} onAdd={() => setAddingDeal(true)} />}
             <InvoicesSection companyId={id} />
             <ContactsSection companyId={id} canWrite={canWrite} />
+            <SocialTouchesSection companyId={id} canWrite={canWrite} />
             <NotesSection companyId={id} canWrite={canWrite} />
             <CompanyActivity companyId={id} users={usersQ.data ?? []} />
           </div>

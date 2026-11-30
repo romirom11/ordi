@@ -723,7 +723,7 @@ export class FakeWorkspace {
         return this.companyOverview(seg[1]!);
       // The CRM's sales side is empty here: no leads, deals, contacts, notes or
       // sales activities. Each list answers as the API does over empty tables.
-      case 'GET /sales-work': // crm/routes.ts → salesWork (work.ts): every bucket, empty
+      case 'GET /sales-work': // crm/routes.ts → salesWork (work.ts): every bucket, empty, so nothing for the route to hide
         return SALES_WORK_BUCKETS.reduce<Row>((out, b) => ({ ...out, [b]: { rows: [], total: 0 } }), {});
       case 'GET /leads': // listLeads: { data, truncated }
         return { data: [], truncated: false };
@@ -736,6 +736,11 @@ export class FakeWorkspace {
         return { data: [] };
       case 'GET /notes':
       case 'GET /sales-activities':
+        return { data: [] };
+      case 'GET /sales-touches': // listSocialTouches (crm/touches.ts): exactly one of the three, in { data }
+        if (['leadId', 'contactId', 'companyId'].filter((k) => qs.get(k)).length !== 1) {
+          throw validation('Give exactly one of leadId, contactId or companyId');
+        }
         return { data: [] };
       // No employees, leave or allocations either.
       case 'GET /leave-requests':

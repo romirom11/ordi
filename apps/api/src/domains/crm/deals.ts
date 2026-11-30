@@ -40,7 +40,7 @@ export async function assertProjectExists(dbOrTx: DbReader, projectId: string): 
 }
 
 /** Cursor-paged on `id desc`; see `idPage` in lib/http for why the key is the id. */
-export async function listDeals(params: {
+export async function listDeals(viewer: Actor, params: {
   companyId?: string;
   /** A ulid narrows to that project, the literal 'none' to unlinked deals. */
   projectId?: string;
@@ -59,7 +59,7 @@ export async function listDeals(params: {
     params.cursor?.id ? lte(schema.deals.id, params.cursor.id) : undefined,
   )).orderBy(desc(schema.deals.id)).limit(limit + 1);
 
-  const activities = await nextSalesActivities({ dealIds: rows.map((row) => row.id) });
+  const activities = await nextSalesActivities(viewer, { dealIds: rows.map((row) => row.id) });
   const nextByDeal = new Map(activities.map((activity) => [activity.dealId, activity]));
   return rows.map((row) => ({ ...row, nextActivity: nextByDeal.get(row.id) ?? null }));
 }

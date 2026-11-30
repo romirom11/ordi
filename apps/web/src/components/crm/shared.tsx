@@ -159,6 +159,8 @@ export interface SalesActivity {
   subject?: string | null;
   context?: string | null;
   outcome?: string | null;
+  /** The publication this activity is the touch of; absent when the reader cannot open its brand. */
+  contentItemId?: string | null;
   dueAt?: string | null;
   completedAt?: string | null;
   ownerId?: string | null;
@@ -314,6 +316,46 @@ export function useSalesActivities(params: {
   return useQuery<SalesActivity[]>({
     queryKey: ['sales-activities', params],
     queryFn: () => api.get<{ data: SalesActivity[] }>(`/sales-activities${qs(params)}`).then((r) => r.data),
+  });
+}
+
+/**
+ * One social touch (content plan U7): a comment or reply from the content
+ * plan linked to the record, or a reply they sent back. `hidden` is a
+ * publication of a brand the reader cannot open: channel, date and status only.
+ */
+export interface SocialTouch {
+  id: string;
+  type: string;
+  status: 'planned' | 'completed' | 'cancelled';
+  channel: string | null;
+  subject: string | null;
+  context: string | null;
+  outcome: string | null;
+  dueAt: string;
+  completedAt: string | null;
+  leadId: string | null;
+  dealId: string | null;
+  companyId: string;
+  contactId: string | null;
+  version: number;
+  hidden: boolean;
+  publication: {
+    id: string;
+    type: string;
+    status: string;
+    topic: string;
+    targetUrl: string | null;
+    publishedUrl: string | null;
+    brand: { id: string; name: string; color: string };
+    account: { handle: string; network: { kind: string; name: string } };
+  } | null;
+}
+
+export function useSocialTouches(params: { leadId?: string; contactId?: string; companyId?: string }) {
+  return useQuery<SocialTouch[]>({
+    queryKey: ['sales-touches', params],
+    queryFn: () => api.get<{ data: SocialTouch[] }>(`/sales-touches${qs(params)}`).then((r) => r.data),
   });
 }
 

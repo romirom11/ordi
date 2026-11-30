@@ -19,6 +19,7 @@ import { writeActivity } from '../../core/activity';
 import { assertVersion, assertUpdated } from '../../core/locking';
 import { err } from '../../lib/errors';
 import { assertBrand, assertPerson, isGuest, visibleBrands, type BrandRow } from './access';
+import { cancelTouchesOnBrandDelete, syncTouchChannelOnAccount } from './crm-links';
 
 const { contentNetworks, contentBrands, contentAccounts, contentRubrics, contentItems, projects } = schema;
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>['db']['transaction']>[0]>[0];
@@ -334,10 +335,14 @@ export async function deleteBrand(actor: Actor, id: string): Promise<void> {
   assertPerson(actor);
   await assertBrand(actor, id, 'admin');
   const { db } = getDb();
-  await db.update(contentBrands).set({ deletedAt: new Date() }).where(eq(contentBrands.id, id));
-  await writeActivity(db, {
-    entityType: 'content_brand', entityId: id, action: 'deleted',
-    before: { name: brand.name }, actorId: actor.userId, actorType: actor.actorType,
+  await db.transaction(async (tx) => {
+    await tx.update(contentBrands).set({ deletedAt: new Date() }).where(eq(contentBrands.id, id));
+    // Its publications will not go out: their planned touches leave the Work queue with it.
+    await cancelTouchesOnBrandDelete(tx, actor, id);
+    await writeActivity(tx, {
+      entityType: 'content_brand', entityId: id, action: 'deleted',
+      before: { name: brand.name }, actorId: actor.userId, actorType: actor.actorType,
+    });
   });
 }
 
@@ -416,6 +421,8 @@ export async function updateAccount(actor: Actor, id: string, input: z.infer<typ
       actorId: actor.userId, actorType: actor.actorType,
     });
     if (destination.length) await withdrawApprovalsOn(tx, actor, id, [...destination]);
+    // Another network is another channel for the planned touches of its publications.
+    if (patch.networkId !== undefined) await syncTouchChannelOnAccount(tx, id);
     return updated!;
   });
   return accountView(row);

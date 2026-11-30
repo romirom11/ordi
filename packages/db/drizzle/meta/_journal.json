@@ -470,6 +470,13 @@
       "when": 1796051433663,
       "tag": "0066_content_ideas",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796053805994,
+      "tag": "0067_content_crm_touches",
+      "breakpoints": true
     }
   ]
 }

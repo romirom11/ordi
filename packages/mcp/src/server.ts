@@ -16,6 +16,7 @@ import { registerAttachmentTools } from './attachments';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
 import { registerContentTools } from './content';
+import { registerContentCrmTools } from './content-crm';
 import { annotateTools, type Preload } from './annotations';
 import { apiPath, queryOf, raw } from './paths';
 import { refuseUnknownArguments } from './arguments';
@@ -662,6 +663,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerAttachmentTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
+  registerContentCrmTools(server, client);
 
   if (options.tools === 'on-demand') enableToolsOnDemand(server, registry);
 

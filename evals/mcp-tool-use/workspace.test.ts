@@ -26,6 +26,7 @@ import type { askForInput } from '../../apps/api/src/domains/projects/questions'
 import type { addComment, getProject, listComments, listCommentsPage, listProjects, listTasks, myTasks } from '../../apps/api/src/domains/projects/service';
 import type { listLeads } from '../../apps/api/src/domains/crm/leads';
 import type { salesWork } from '../../apps/api/src/domains/crm/work';
+import type { listSocialTouches, SocialTouchView } from '../../apps/api/src/domains/crm/touches';
 import type { SecretView } from '../../apps/api/src/domains/secrets/service';
 import type { unbilled } from '../../apps/api/src/domains/time/service';
 import type { AccountView, BrandCard, BrandView, RubricView } from '../../apps/api/src/domains/content/service';
@@ -250,10 +251,15 @@ describe('the empty sales, people and knowledge-base side, as the API answers ov
     expectTypeOf<keyof Out<typeof salesWork>['overdue']>().toEqualTypeOf<'rows' | 'total'>();
     const route = apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/sales-work'");
     expect(route).toContain("const scope = c.req.query('scope') === 'all' ? 'all' : 'mine';");
-    expect(route).toContain('return c.json(await svc.salesWork(');
+    // The route hides publications' touches inside each bucket's rows and
+    // answers with salesWork's own object, so the buckets and their keys stay.
+    expect(route).toContain('const work = await svc.salesWork(actor, {');
+    expect(route).toContain('for (const bucket of Object.values(work)) {');
+    expect(route).toContain('bucket.rows = bucket.rows.map(');
+    expect(route).toContain('return c.json(work);');
   });
 
-  it('leads, deals, contacts, notes and sales activities: the lists\' envelopes', async () => {
+  it('leads, deals, contacts, notes, sales activities and social touches: the lists\' envelopes', async () => {
     const { w, api } = workspace();
     expect(await api.get('/leads?status=new')).toEqual({ data: [], truncated: false });
     expectTypeOf<keyof Out<typeof listLeads>>().toEqualTypeOf<'data' | 'truncated'>();
@@ -267,7 +273,17 @@ describe('the empty sales, people and knowledge-base side, as the API answers ov
     expect(await api.get(`/notes?companyId=${fid(300)}`)).toEqual({ data: [] });
     expect(apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/notes'")).toContain('return c.json({ data: rows });');
     expect(await api.get(`/sales-activities?companyId=${fid(300)}`)).toEqual({ data: [] });
-    expect(apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/sales-activities'")).toContain('return c.json({ data: await svc.listSalesActivities({');
+    expect(apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/sales-activities'")).toContain('return c.json({ data: await svc.listSalesActivities(actor, {');
+    // The social touches of exactly one lead, contact or company.
+    expect(await api.get(`/sales-touches?leadId=${fid(300)}`)).toEqual({ data: [] });
+    await expect(api.get('/sales-touches')).rejects.toMatchObject({ status: 400 });
+    await expect(api.get(`/sales-touches?leadId=${fid(300)}&companyId=${fid(300)}`)).rejects.toMatchObject({ status: 400 });
+    const touches = apiSource('apps/api/src/domains/crm/routes.ts', "  app.get('/sales-touches'");
+    expect(touches).toContain('data: await listSocialTouches(currentActor(c), {');
+    expect(literalKeys(touches, 'c.json(')).toEqual(['data']);
+    expect(apiSource('apps/api/src/domains/crm/touches.ts', 'export async function listSocialTouches('))
+      .toContain("if (given !== 1) throw err.validation('Give exactly one of leadId, contactId or companyId');");
+    expectTypeOf<Out<typeof listSocialTouches>>().toEqualTypeOf<SocialTouchView[]>();
     expect(w.unserved).toEqual([]);
   });
 

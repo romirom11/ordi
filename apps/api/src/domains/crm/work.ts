@@ -40,6 +40,7 @@ interface WorkQueryRow {
   activityChannel: string | null;
   activitySubject: string | null;
   activityContext: string | null;
+  activityContentItemId: string | null;
   activityDueAt: Date | null;
   activityOwnerId: string | null;
   activityCreatedAt: Date | null;
@@ -65,6 +66,8 @@ interface WorkItem {
     channel: string | null;
     subject: string | null;
     context: string | null;
+    /** The publication this step is the touch of (content plan U7); hidden from a reader off its project. */
+    contentItemId: string | null;
     dueAt: Date;
     ownerId: string | null;
     createdAt: Date;
@@ -186,6 +189,7 @@ async function queryWork(
         a.channel as activity_channel,
         a.subject as activity_subject,
         a.context as activity_context,
+        a.content_item_id as activity_content_item_id,
         a.due_at as activity_due_at,
         a.owner_id as activity_owner_id,
         a.created_at as activity_created_at,
@@ -204,7 +208,7 @@ async function queryWork(
       cross join work_clock
       left join lateral (
         select sa.id, sa.lead_id, sa.deal_id, sa.company_id, sa.contact_id, sa.type,
-               sa.channel, sa.subject, sa.context, sa.due_at, sa.owner_id, sa.created_at, sa.version
+               sa.channel, sa.subject, sa.context, sa.content_item_id, sa.due_at, sa.owner_id, sa.created_at, sa.version
         from sales_activities sa
         where sa.lead_id = l.id and sa.status = 'planned' and sa.deleted_at is null
         order by sa.due_at, sa.created_at
@@ -234,6 +238,7 @@ async function queryWork(
         a.channel as activity_channel,
         a.subject as activity_subject,
         a.context as activity_context,
+        a.content_item_id as activity_content_item_id,
         a.due_at as activity_due_at,
         a.owner_id as activity_owner_id,
         a.created_at as activity_created_at,
@@ -250,7 +255,7 @@ async function queryWork(
       cross join work_clock
       left join lateral (
         select sa.id, sa.lead_id, sa.deal_id, sa.company_id, sa.contact_id, sa.type,
-               sa.channel, sa.subject, sa.context, sa.due_at, sa.owner_id, sa.created_at, sa.version
+               sa.channel, sa.subject, sa.context, sa.content_item_id, sa.due_at, sa.owner_id, sa.created_at, sa.version
         from sales_activities sa
         where sa.deal_id = d.id and sa.status = 'planned' and sa.deleted_at is null
         order by sa.due_at, sa.created_at
@@ -302,6 +307,7 @@ async function queryWork(
       activity_channel as "activityChannel",
       activity_subject as "activitySubject",
       activity_context as "activityContext",
+      activity_content_item_id as "activityContentItemId",
       activity_due_at as "activityDueAt",
       activity_owner_id as "activityOwnerId",
       activity_created_at as "activityCreatedAt",
@@ -334,6 +340,7 @@ async function queryWork(
         channel: row.activityChannel,
         subject: row.activitySubject,
         context: row.activityContext,
+        contentItemId: row.activityContentItemId,
         dueAt: row.activityDueAt!,
         ownerId: row.activityOwnerId,
         createdAt: row.activityCreatedAt!,

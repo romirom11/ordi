@@ -8,7 +8,7 @@ import {
   salesActivityUpdateSchema, salesActivityCancelSchema, salesActivityCompleteSchema, leadConvertSchema,
   salesMessageTemplateInputSchema, salesMessageTemplateUpdateSchema,
   salesSequenceInputSchema, salesSequenceUpdateSchema, salesSequenceEnrollSchema, salesSequenceStopSchema,
-  type CustomFieldFilter,
+  leadReplyInputSchema, type CustomFieldFilter,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
@@ -19,6 +19,7 @@ import { idPage, pageById } from '../../lib/http';
 import * as svc from './service';
 import * as playbooks from './playbooks';
 import { assertSalesWrite } from './sales-access';
+import { hideUnseenTouches, listSocialTouches, logLeadReply } from './touches';
 import { parseCustomFieldFilters } from '../../core/customfields';
 
 function parseCfFilters(c: any): CustomFieldFilter[] {
@@ -97,7 +98,7 @@ export function crmRoutes() {
   // ── Leads ──
   app.get('/leads', guard('crm.read'), async (c) => {
     // listLeads returns { data, truncated } – the bounded list says when it is cut.
-    return c.json(await svc.listLeads({
+    return c.json(await svc.listLeads(currentActor(c), {
       q: c.req.query('q'),
       status: c.req.query('status'),
       companyId: c.req.query('companyId'),
@@ -170,7 +171,7 @@ export function crmRoutes() {
   // ── Deals ──
   app.get('/deals', guard('deals.read'), async (c) => {
     const { limit, cursor } = idPage(c, 100, 200);
-    const rows = await svc.listDeals({
+    const rows = await svc.listDeals(currentActor(c), {
       companyId: c.req.query('companyId'),
       projectId: c.req.query('projectId'),
       cursor, limit,
@@ -203,11 +204,19 @@ export function crmRoutes() {
 
   // ── Sales activities and Work queue ──
   app.get('/sales-work', guard('crm.read'), async (c) => {
+    const actor = currentActor(c);
     const scope = c.req.query('scope') === 'all' ? 'all' : 'mine';
-    return c.json(await svc.salesWork(currentActor(c), {
+    const work = await svc.salesWork(actor, {
       scope,
       limit: Number(c.req.query('limit') ?? 50),
-    }));
+    });
+    // A publication's touch shows to a reader off its brand's project as type, channel and date only.
+    for (const bucket of Object.values(work)) {
+      const next = bucket.rows.map((row) => row.nextActivity).filter((a): a is NonNullable<typeof a> => !!a);
+      const shown = new Map((await hideUnseenTouches(actor, next)).map((a) => [a.id, a]));
+      bucket.rows = bucket.rows.map((row) => (row.nextActivity ? { ...row, nextActivity: shown.get(row.nextActivity.id)! } : row));
+    }
+    return c.json(work);
   });
 
   app.get('/sales-analytics', guard('crm.read'), async (c) => {
@@ -226,7 +235,7 @@ export function crmRoutes() {
     if (leadId && !canReadLeads) throw err.forbidden('Missing permission crm.read', 'crm.read');
     if (dealId && !canReadDeals) throw err.forbidden('Missing permission deals.read', 'deals.read');
     if (!canReadLeads && !canReadDeals) throw err.forbidden('Missing CRM or deals read permission');
-    return c.json({ data: await svc.listSalesActivities({
+    return c.json({ data: await svc.listSalesActivities(actor, {
       leadId,
       dealId,
       companyId: c.req.query('companyId'),
@@ -236,6 +245,21 @@ export function crmRoutes() {
       includeDeals: canReadDeals,
       limit: Number(c.req.query('limit') ?? 100),
     }) });
+  });
+
+  // ── Social touches (content plan U7): publications linked to the CRM, and lead replies ──
+  app.get('/sales-touches', guard('crm.read'), async (c) => c.json({
+    data: await listSocialTouches(currentActor(c), {
+      leadId: c.req.query('leadId') || undefined,
+      contactId: c.req.query('contactId') || undefined,
+      companyId: c.req.query('companyId') || undefined,
+      limit: Number(c.req.query('limit') ?? 100),
+    }),
+  }));
+
+  app.post('/leads/:id/replies', guard('crm.write'), async (c) => {
+    const body = leadReplyInputSchema.parse(await c.req.json());
+    return c.json(await logLeadReply(currentActor(c), c.req.param('id'), body), 201);
   });
 
   // ── Sales playbooks: reusable copy and manual-action sequences ──

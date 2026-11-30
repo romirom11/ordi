@@ -15,6 +15,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Copy, ExternalLink, Megaphone, MoreHorizontal } from 'lucide-react';
 import { CONTENT_ITEM_TYPES, CONTENT_ITEM_TYPES_WITH_TARGET, checkContentText } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
+import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import {
   activeUsers, byName, useContentBrands, useContentItem, useUsersLookup, useWorkspaceTimeZone,
@@ -27,6 +28,7 @@ import { fill } from './i18n';
 import { AccountLabel, StatusBadge, fmtWhen, itemTitle, partLabel } from './itemBits';
 import { PartsEditor } from './PartsEditor';
 import { ItemThread } from './ItemThread';
+import { CrmLinkSection } from './CrmLinkSection';
 import { fromZonedInput, timeZones, toZonedInput } from './schedule';
 import {
   MULTI_PART_TYPES, followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, withdrawsApproval,
@@ -89,6 +91,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
   const qc = useQueryClient();
   const brands = useContentBrands();
   const users = useUsersLookup();
+  const can = useCan();
   const workspaceTz = useWorkspaceTimeZone();
   const [state, setState] = useState<ItemDraftState>(() => startItemDraft(item));
   const [conflict, setConflict] = useState(false);
@@ -376,6 +379,11 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
       )}
 
       {item.snapshot && <Snapshot item={item} />}
+
+      {/* A comment or reply under someone's post is a touch on their lead (U7); never a guest's to see. */}
+      {!guest && can('crm.read') && (CONTENT_ITEM_TYPES_WITH_TARGET as readonly string[]).includes(item.type) && (
+        <CrmLinkSection itemId={item.id} itemVersion={item.version} canWrite={can('crm.write')} />
+      )}
 
       <ItemThread itemId={item.id} guest={guest} canComment={item.access.comment} />
 

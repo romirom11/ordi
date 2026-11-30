@@ -36,6 +36,7 @@ import { sha256 } from '../../lib/crypto';
 import { err } from '../../lib/errors';
 import { extractMentions } from '../kb/service';
 import { assertBrand, assertItem, assertItemWriter, assertReviewer, isGuest, visibleBrands, type BrandRow, type ItemRow } from './access';
+import { assertTypeKeepsLink, cancelTouchOnDelete, completeTouchOnPublish, syncTouchOnEdit } from './crm-links';
 
 const {
   contentItems, contentItemParts, contentItemVersions, contentItemApprovals, contentItemComments,
@@ -540,7 +541,11 @@ export async function updateItem(
     patch.accountId = account.id;
     changed.add('accountId');
   }
-  if (input.type !== undefined && input.type !== before.type) { patch.type = input.type; changed.add('type'); }
+  if (input.type !== undefined && input.type !== before.type) {
+    await assertTypeKeepsLink(id, input.type);
+    patch.type = input.type;
+    changed.add('type');
+  }
   if (input.publishAt !== undefined) {
     const next = input.publishAt ? new Date(input.publishAt) : null;
     if ((next?.getTime() ?? null) !== (before.publishAt?.getTime() ?? null)) { patch.publishAt = next; changed.add('publishAt'); }
@@ -624,6 +629,7 @@ export async function updateItem(
         .returning();
       const done = assertUpdated(row, null);
       if (changed.has('parts')) await writeParts(tx, actor, id, nextParts!, true);
+      await syncTouchOnEdit(tx, done, changed);
       const fields = [...changed].filter((f) => f !== 'parts' && f !== 'customFields');
       await writeActivity(tx, {
         entityType: 'content_item', entityId: id, action: 'updated',
@@ -1032,6 +1038,8 @@ export async function markPublished(actor: Actor, id: string, input: z.infer<typ
       .where(and(eq(contentItems.id, id), eq(contentItems.version, item.version), eq(contentItems.status, 'approved')))
       .returning();
     if (!row) throw err.conflict(CHANGED_SINCE_APPROVAL, { status: item.status });
+    // Its touch on a lead, if it has one, happened now (KD10).
+    await completeTouchOnPublish(tx, actor, row);
     await publishEvent(tx, {
       type: 'content.published', aggregateType: 'content_item', aggregateId: id,
       payload: eventPayload(row, brand, { snapshotHash: input.snapshotHash, publishedUrl: input.url }),
@@ -1068,6 +1076,7 @@ export async function deleteItem(actor: Actor, id: string, version?: number): Pr
       ))
       .returning({ id: contentItems.id });
     assertUpdated(row, null);
+    await cancelTouchOnDelete(tx, actor, id);
     await writeActivity(tx, {
       entityType: 'content_item', entityId: id, action: 'deleted',
       before: { status: item.status, topic: item.topic }, actorId: actor.userId, actorType: actor.actorType,
