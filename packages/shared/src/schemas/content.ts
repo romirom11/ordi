@@ -577,3 +577,51 @@ export function assetSizeMatches(
   if (!actual || !wanted || !wanted.width || !wanted.height) return null;
   return actual.width === wanted.width && actual.height === wanted.height;
 }
+
+/* ─────────────────────────── The tomorrow digest (U8, R23) ─────────────────────────── */
+
+/** The local hour the digest of tomorrow's publications goes out: workspace setting contentDigestHour. */
+export const CONTENT_DIGEST_HOUR_DEFAULT = 17;
+
+/** Statuses a publication can go out in; anything else on tomorrow's list is flagged. */
+export const CONTENT_DIGEST_READY_STATUSES: readonly ContentItemStatus[] = ['approved', 'published'];
+
+/** One publication of tomorrow, as the digest lists it: what goes out when, never its text. */
+export interface ContentDigestItem {
+  id: string;
+  publishAt: string;
+  account: string;
+  /** The account's network kind (CONTENT_NETWORK_KINDS). */
+  network: string;
+  type: ContentItemType;
+  topic: string;
+  status: ContentItemStatus;
+  /** Back in draft with a correction to make. */
+  returned: boolean;
+  /** Has a blocker set. */
+  blocked: boolean;
+  /** Not approved yet: it cannot go out as it stands. */
+  notApproved: boolean;
+}
+
+export interface ContentDigestBrand {
+  id: string;
+  name: string;
+  color: string;
+  items: ContentDigestItem[];
+}
+
+/**
+ * The payload of a `content.digest` notification: one person's publications
+ * of `date`, a local day in `timeZone` (the workspace's), grouped by brand.
+ * `projectIds` are the brands' projects, for the bell to hide the row from
+ * someone who has since lost one of them.
+ */
+export interface ContentDigestPayload {
+  date: string;
+  timeZone: string;
+  total: number;
+  notApproved: number;
+  brands: ContentDigestBrand[];
+  projectIds: string[];
+}

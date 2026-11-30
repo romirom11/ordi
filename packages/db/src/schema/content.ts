@@ -333,3 +333,18 @@ export const contentItemAssets = pgTable('content_item_assets', {
   pk: primaryKey({ columns: [t.itemId, t.assetVersionId] }),
   versionIdx: index('content_item_assets_version_idx').on(t.assetVersionId),
 }));
+
+/**
+ * The tomorrow digest's ledger (U8, R23): one row per person and workspace-local
+ * day it was sent for, claimed before the digest is queued, so a second tick,
+ * a second worker or a restart never sends a person a second one that day.
+ */
+export const contentDigestRuns = pgTable('content_digest_runs', {
+  id: pk(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  /** The workspace-local day the digest went out on (yyyy-MM-dd); it lists the day after. */
+  localDate: text('local_date').notNull(),
+  ...timestamps,
+}, (t) => ({
+  userDateIdx: uniqueIndex('content_digest_runs_user_date_idx').on(t.userId, t.localDate),
+}));
