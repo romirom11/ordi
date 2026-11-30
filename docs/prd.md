@@ -637,7 +637,7 @@ The content plan of the agency's own brands and its clients' brands: what goes o
 - **Account** (`content_accounts`): one handle or page of a brand on one network, personal or a page. **Rubric** (`content_rubrics`): a brand's heading with a target share; the targets need not sum to 100. Accounts, rubrics and networks are archived, never deleted.
 - **Publication** (`content_items`): one item for one account (cross-posting is "Duplicate to another account", a linked sibling). Type `post`, `thread`, `repost`, `quote`, `comment` or `reply_batch`; `publish_at` with its time zone; topic; text as ordered parts (`content_item_parts`; one for a post, one per tweet for a thread); media note; assignee (a person or an agent); rubric; blocker; source links; target URL (required for a comment or reply batch); published URL; an optional `external_key` per brand for `upsert_content`. Every text change writes a version (`content_item_versions`), shown with a diff. Comments (`content_item_comments`, kind `comment` or `review`) support mentions.
 - **Idea** (`content_ideas`): brand, rubric, topic, description, source URL, priority, who proposed it, status `new`, `taken` or `dropped`. "Make a publication" writes the publication through the publication rules, links the two and marks the idea taken, in one transaction. The **rubric balance** compares each rubric's share of a brand's published and planned publications in a period with its target, and marks a rubric drifting past a workspace threshold (`content_rubric_drift_pp`, 10 points).
-- **Media library** (`content_assets`, `content_asset_versions`, `content_item_assets`; U6, PR #258): an asset has a brand, a type (cover, banner, card, screenshot, video, other), networks, a size preset or width and height, tags, a status (draft, approved, in use, archived), "used at", and versions. A version is a file with a comment, and a person can reject it with a reason. A publication pins asset versions in order. A new version changes no publication until a person re-attaches it. Attaching a draft or archived asset, or a rejected version, warns.
+- **Media library** (`content_assets`, `content_asset_versions`, `content_item_assets`; U6, merged in #258): an asset has a brand, a type (cover, banner, card, screenshot, video, other), networks, a size preset or width and height, tags, a status (draft, approved, in use, archived), "used at", and versions. A version is a file with a comment, and a person can reject it with a reason. A publication pins asset versions in order. A new version changes no publication until a person re-attaches it. Attaching a draft or archived asset, or a rejected version, warns.
 - **CRM touches** (U7): a comment or reply batch can be linked to a lead, a contact or a company. Linking writes a `social_comment` sales activity (`sales_activities.content_item_id`) on the lead, or on its open deal. The touch follows the publication: planned until it is published, completed with the URL when it is. The lead and company cards list the social touches. `log_lead_reply` records a lead's reply, a DM included, as a completed sales activity, with an optional follow-up. A DM is never a publication. A CRM reader who cannot open the brand's project sees a touch's type, channel, date and status, never its topic or links.
 
 ### 12a.2. Statuses and approval
@@ -652,7 +652,7 @@ The content plan of the agency's own brands and its clients' brands: what goes o
 
 ### 12a.3. Access and guest visibility
 
-A brand, its publications, ideas and media answer to the brand's project: someone who cannot open the project gets 404, and someone below member rank is refused writes. One helper resolves this on every read path: lists, cards, the calendar, search, files, notifications and MCP. A **guest** (a role without `projects.read`: a client or contractor on the project) gets less:
+A brand, its publications, ideas and media answer to the brand's project: someone who cannot open the project gets 404, and someone below member rank is refused writes. One helper resolves this on every read path: lists, cards, the calendar, the plan's text filter, files, notifications and MCP. A **guest** (a role without `projects.read`: a client or contractor on the project) gets less:
 
 - a brand's name, colour and accounts, never its card;
 - publications from `in_review` on (a paused one by the status it left), never ideas or drafts;
@@ -670,7 +670,7 @@ The live stream sends publication events to the project's people with `projects.
 | Brands | `list_brands`, `get_brand`, `update_brand` |
 | Publications | `list_content`, `get_content`, `create_content`, `update_content`, `upsert_content`, `submit_for_review`, `mark_published`, `duplicate_content` |
 | Ideas | `list_ideas`, `create_idea`, `idea_to_content`, `get_rubric_balance` |
-| Media (PR #258) | `upload_asset`, `list_assets`, `attach_asset_to_content`, `detach_asset_from_content` |
+| Media | `upload_asset`, `list_assets`, `attach_asset_to_content`, `detach_asset_from_content` |
 | CRM | `link_content_to_lead`, `list_lead_touches`, `log_lead_reply` |
 
 - There is no approve or return tool.
