@@ -8,6 +8,7 @@ import { getDb, schema, sql, eq, and, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
 import { broadcaster } from '../../core/events';
 import { env } from '../../env';
+import { PRIVATE_RESULT_TEXT, isPrivateTool, privateToolLine } from './private-tools';
 
 const { agentRunEvents } = schema;
 
@@ -206,8 +207,30 @@ async function scopeFor(runId: string): Promise<RunScope | null> {
  * gateway write concurrently, so a collision on (run_id, seq) is retried
  * rather than surfacing as a failed tool call.
  */
+/**
+ * A brand tool's call as the log keeps it (private-tools.ts): its name and a
+ * neutral line instead of its arguments, and no result text. A result names
+ * only its call's id, so the call is looked up in the log: the runtimes
+ * record a call before it runs (a hook, or one ordered stream), and the
+ * worker already sends such a result without its text.
+ */
+async function withoutPrivateToolContent(runId: string, type: RunEventType, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (type === 'tool_use') {
+    const line = privateToolLine(payload.name, payload.input);
+    return line === null ? payload : { toolUseId: payload.toolUseId ?? null, name: payload.name, input: line };
+  }
+  if (type !== 'tool_result' || typeof payload.toolUseId !== 'string' || !payload.toolUseId) return payload;
+  const { db } = getDb();
+  const [call] = await db.select({ payload: agentRunEvents.payload }).from(agentRunEvents)
+    .where(and(eq(agentRunEvents.runId, runId), eq(agentRunEvents.type, 'tool_use'), sql`${agentRunEvents.payload}->>'toolUseId' = ${payload.toolUseId}`))
+    .orderBy(sql`${agentRunEvents.seq} desc`).limit(1);
+  if (!isPrivateTool((call?.payload as { name?: unknown } | undefined)?.name)) return payload;
+  return { toolUseId: payload.toolUseId, text: PRIVATE_RESULT_TEXT, isError: payload.isError === true };
+}
+
 export async function recordRunEvent(runId: string, type: RunEventType, payload: Record<string, unknown>): Promise<void> {
   const { db } = getDb();
+  payload = await withoutPrivateToolContent(runId, type, payload);
   const clean = stripNul(scrub(payload, [...(secretsByRun.get(runId) ?? []), ...(await sessionBriefNonces(runId))])) as Record<string, unknown>;
   let row: { seq: number; created_at: string } | undefined;
   for (let attempt = 0; attempt < 5; attempt++) {

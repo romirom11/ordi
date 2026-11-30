@@ -21,6 +21,7 @@ import { claimRuns } from '../domains/agents/runs';
 import { recordRunEvent, runBriefNonces, sessionBriefNonces } from '../domains/agents/run-events';
 import { env } from '../env';
 import { mcpInternalHeaders } from '../core/mcp-internal';
+import { broadcaster } from '../core/events';
 
 /**
  * The agent's writes reach this API through ordi's MCP server, whose client
@@ -452,5 +453,88 @@ describe('what the run writes back', () => {
     restore = setRuntimeAdapter(adapter(async () => done));
     await runTask('Read the key from the environment');
     expect(pushed.length).toBe(1);
+  });
+});
+
+/**
+ * The brand tools' calls in the run log (content plan, U1): everyone who
+ * reads the task reads its runs, a guest of the project included, and the
+ * card is not theirs to read. A call is logged by its tool's name and a
+ * neutral line; neither its arguments nor its result text are stored or
+ * streamed.
+ */
+describe('brand tools in the run log', () => {
+  const BRAND = '01JBRANDRVN000000000000001';
+  const CARD = 'Never mention the 2023 pivot; round revenue to tens';
+  const ARG = 'SecretBannedWordFromArgs';
+
+  async function capture<T>(fn: () => Promise<T>): Promise<{ result: T; streamed: string }> {
+    const seen: unknown[] = [];
+    const off = broadcaster.subscribe((msg) => { if (msg.event === 'agent.run_event') seen.push(msg.data); });
+    try {
+      const result = await fn();
+      return { result, streamed: JSON.stringify(seen) };
+    } finally {
+      off();
+    }
+  }
+
+  it('keeps get_brand, list_brands and update_brand to their names and a neutral line, stored and streamed', async () => {
+    restore = setRuntimeAdapter(adapter(async (input) => {
+      await input.onEvent({ type: 'assistant', text: '', toolUses: [{ id: 'b1', name: 'mcp__ordi__get_brand', input: { brand: BRAND } }] });
+      await input.onEvent({ type: 'tool_use', toolUseId: 'b1', name: 'mcp__ordi__get_brand', input: { brand: BRAND } });
+      await input.onEvent({ type: 'tool_result', toolUseId: 'b1', text: JSON.stringify({ card: { neverMention: [CARD] } }), isError: false });
+      await input.onEvent({ type: 'tool_use', toolUseId: 'b2', name: 'mcp__ordi__get_brand', input: { brand: 'Solovei Private' } });
+      await input.onEvent({ type: 'tool_result', toolUseId: 'b2', text: CARD, isError: false });
+      await input.onEvent({ type: 'tool_use', toolUseId: 'b3', name: 'mcp__ordi__list_brands', input: {} });
+      await input.onEvent({ type: 'tool_result', toolUseId: 'b3', text: `[{"language":"uk","positioning":"${CARD}"}]`, isError: false });
+      await input.onEvent({ type: 'tool_use', toolUseId: 'b4', name: 'mcp__ordi__update_brand', input: { brand: BRAND, bannedWords: { add: [ARG] } } });
+      await input.onEvent({ type: 'tool_result', toolUseId: 'b4', text: `{"proposed":true,"arguments":{"bannedWords":["${ARG}"]}}`, isError: false });
+      // Any other tool keeps its arguments and result.
+      await input.onEvent({ type: 'tool_use', toolUseId: 'o1', name: 'mcp__ordi__get_task', input: { taskId: 'SEC-1' } });
+      await input.onEvent({ type: 'tool_result', toolUseId: 'o1', text: 'the task as it is', isError: false });
+      return done;
+    }));
+    const { result: { runId }, streamed } = await capture(() => runTask('Write a post for the brand'));
+    const events = await eventsForRun(runId);
+    const stored = JSON.stringify(events);
+    for (const text of [stored, streamed]) {
+      expect(text).not.toContain(CARD);
+      expect(text).not.toContain(ARG);
+      expect(text).not.toContain('Solovei Private');
+    }
+    const uses = events.filter((e) => e.type === 'tool_use').map((e) => e.payload);
+    expect(uses).toEqual(expect.arrayContaining([
+      { toolUseId: 'b1', name: 'mcp__ordi__get_brand', input: `read brand ${BRAND}` },
+      { toolUseId: 'b2', name: 'mcp__ordi__get_brand', input: 'read a brand' },
+      { toolUseId: 'b3', name: 'mcp__ordi__list_brands', input: 'listed brands' },
+      { toolUseId: 'b4', name: 'mcp__ordi__update_brand', input: 'proposed a brand change' },
+      { toolUseId: 'o1', name: 'mcp__ordi__get_task', input: { taskId: 'SEC-1' } },
+    ]));
+    expect(stored).toContain('the task as it is');
+  });
+
+  it('rewrites them in the API too, whoever sends the events: a worker that sends the raw result', async () => {
+    restore = setRuntimeAdapter(adapter(async () => done));
+    const { runId } = await runTask('A run whose log a remote worker writes');
+    const { streamed } = await capture(async () => {
+      await recordRunEvent(runId, 'tool_use', { toolUseId: 'r1', name: 'get_brand', input: { brand: 'Solovei Private' } });
+      await recordRunEvent(runId, 'tool_result', { toolUseId: 'r1', text: CARD, isError: false });
+      await recordRunEvent(runId, 'tool_use', { toolUseId: 'r2', name: 'mcp__ordi__update_brand', input: { brand: BRAND, bannedWords: { add: [ARG] } } });
+      await recordRunEvent(runId, 'tool_result', { toolUseId: 'r2', text: ARG, isError: true });
+      // A result whose call is another tool's is kept.
+      await recordRunEvent(runId, 'tool_use', { toolUseId: 'r3', name: 'Bash', input: { command: 'ls' } });
+      await recordRunEvent(runId, 'tool_result', { toolUseId: 'r3', text: 'README.md', isError: false });
+    });
+    const events = await eventsForRun(runId);
+    const stored = JSON.stringify(events);
+    for (const text of [stored, streamed]) {
+      expect(text).not.toContain(CARD);
+      expect(text).not.toContain(ARG);
+      expect(text).not.toContain('Solovei Private');
+    }
+    const results = events.filter((e) => e.type === 'tool_result').map((e) => e.payload as Record<string, unknown>);
+    expect(results.find((r) => r.toolUseId === 'r2')).toMatchObject({ isError: true });
+    expect(results.find((r) => r.toolUseId === 'r3')).toMatchObject({ text: 'README.md' });
   });
 });
