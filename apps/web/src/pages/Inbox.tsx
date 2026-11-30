@@ -8,12 +8,15 @@
  */
 import type { ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AtSign, Bot, CalendarCheck, Inbox, MessageCircleQuestion, Repeat, ShieldAlert } from 'lucide-react';
+import { AtSign, Bot, CalendarCheck, Inbox, Megaphone, MessageCircleQuestion, Repeat, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
 import { Link } from '../lib/router';
 import { useT, extendDict } from '../lib/i18n';
 import { EmptySection, EmptyState, PageHeader, Skeleton, cn, fmtDate, fmtRelative } from '../components/ui';
 import { ProposalCard } from '../components/task/ProposalCard';
+import { useModules } from '../components/ModuleGate';
+import { ReviewQueue } from '../components/content/ReviewQueue';
+import { useContentReviewQueue } from '../lib/queries';
 import {
   approvalLink, automationRunLink, mentionLink, taskLink, useInbox,
   type InboxApproval, type InboxAutomationReport, type InboxMention, type InboxQuestion, type InboxStoppedRun,
@@ -215,8 +218,11 @@ export function InboxPage() {
   const t = useT();
   const q = useInbox();
   const d = q.data;
+  const modules = useModules();
+  // Publications in review this person may approve (content plan, R13).
+  const review = useContentReviewQueue(!modules.loading && modules.enabled('content')).data ?? [];
   const reports = d?.automationReports ?? [];
-  const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length : 0;
+  const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length + review.length : 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -237,6 +243,17 @@ export function InboxPage() {
           <Section icon={<ShieldAlert size={13} />} title={t('inbox.proposals')} count={Math.max(d.totals?.proposals ?? 0, d.proposals?.length ?? 0)} empty={t('inbox.emptyProposals')}>
             {(d.proposals ?? []).map((x) => <li key={x.id}><ProposalCard proposal={x} showTask /></li>)}
           </Section>
+          {/* Only for someone who reviews publications, like the automation reports below. */}
+          {review.length > 0 && (
+            <section className="px-6 pt-5">
+              <header className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <Megaphone size={13} />
+                <h2>{t('content.review.section')}</h2>
+                <span className="font-normal tabular-nums text-faint">{review.length}</span>
+              </header>
+              <ReviewQueue items={review} />
+            </section>
+          )}
           <Section icon={<CalendarCheck size={13} />} title={t('inbox.approvals')} count={d.approvals.length} empty={t('inbox.emptyApprovals')}>
             {d.approvals.map((x) => <ApprovalRow key={x.id} a={x} to={approvalLink(d.approverEmployeeId)} />)}
           </Section>
