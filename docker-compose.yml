@@ -61,6 +61,10 @@ services:
       S3_SECRET_KEY: ordi-secret
       # Local development: SMTP_URL: smtp://mailpit:1025
       SMTP_URL: ${SMTP_URL:-}
+      # Anonymous usage statistics, on by default (docs/telemetry.md):
+      # ORDI_TELEMETRY=off or DO_NOT_TRACK=1 in .env switches them off.
+      ORDI_TELEMETRY: ${ORDI_TELEMETRY:-}
+      DO_NOT_TRACK: ${DO_NOT_TRACK:-}
       # AI agent employees: runs execute in the agent-worker container below,
       # the same way as in production; the api's own worker stays off. The
       # secret only has to match between the two services.

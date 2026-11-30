@@ -129,6 +129,12 @@ services:
       SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
       SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}
       SENTRY_DSN: ${SENTRY_DSN:-}
+      # Anonymous usage statistics, on by default (docs/telemetry.md):
+      # ORDI_TELEMETRY=off or DO_NOT_TRACK=1 switches them off for good.
+      ORDI_TELEMETRY: ${ORDI_TELEMETRY:-}
+      DO_NOT_TRACK: ${DO_NOT_TRACK:-}
+      ORDI_TELEMETRY_HOST: ${ORDI_TELEMETRY_HOST:-}
+      ORDI_TELEMETRY_KEY: ${ORDI_TELEMETRY_KEY:-}
       # AI agent employees: runs execute in the agent-worker container below,
       # never here. The api's own in-process worker stays off; the secret
       # opens /api/v1/agent-worker/* to the worker container. To run

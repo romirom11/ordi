@@ -531,6 +531,24 @@ onto the generated key. If you keep the old compose file, set a key in
 `.env` (`ENCRYPTION_KEY=…` and `ENCRYPTION_KEY_PREVIOUS=000…0`, 64 zeros)
 and do the same.
 
+## 3d. Anonymous usage statistics
+
+Once a day the api sends one anonymous event to the ordi maintainers'
+PostHog project: counts of active people and of changes per module, the
+version, which modules are on and how much goes through agents and MCP
+clients – never a name, an email, the workspace name or domain, an entity
+id, any content or an IP address. [`docs/telemetry.md`](telemetry.md)
+lists every field.
+
+It is on by default. To switch it off:
+
+- in the app: Settings → Workspace → Usage statistics;
+- for good, on the server: `ORDI_TELEMETRY=off` (or `DO_NOT_TRACK=1`) in
+  the api's environment. Both compose files pass it through from `.env`.
+
+`ORDI_TELEMETRY_HOST` and `ORDI_TELEMETRY_KEY` send the event to a PostHog
+of your own instead.
+
 ## 4. Required for production (checklist)
 
 - [ ] `AUTH_SECRET`, `ENCRYPTION_KEY` and `AGENT_WORKER_SECRET` – random
@@ -554,6 +572,8 @@ and do the same.
 
 - [ ] (Optional) `SENTRY_DSN` (API) and `VITE_SENTRY_DSN` (web, set at
       web image build time) for error reports.
+- [ ] Decide on the anonymous usage statistics (§3d): on by default, off
+      with `ORDI_TELEMETRY=off` or in Settings → Workspace.
 - [ ] Invoice and quote PDFs need no additional binaries: the branded
       document (logo, accent colour, both parties' details, payment details,
       Cyrillic) is rendered by the API itself. The logo, details and default

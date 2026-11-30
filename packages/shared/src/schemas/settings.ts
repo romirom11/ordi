@@ -82,6 +82,8 @@ export const workspaceSettingsUpdateSchema = z.object({
   modules: modulesSchema.optional(),
   integrations: integrationsSchema.optional(),
   invoiceSettings: invoiceSettingsSchema.optional(),
+  /** Send the daily anonymous usage statistics (docs/telemetry.md). */
+  telemetryEnabled: z.boolean().optional(),
 });
 
 /**
