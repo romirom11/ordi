@@ -407,6 +407,12 @@ function contentRefusal(e: unknown, reread: string): never {
 }
 
 const REREAD = 'Read it again with get_content and apply your change to what it says now.';
+const UPSERT_REREAD = 'Read it with get_content and merge your change with update_content, or call again with force to replace it.';
+
+/** upsert_content's answer when the publication already holds what the call asks for. */
+function unchangedReceipt(out: Row) {
+  return { action: 'unchanged' as const, id: out.itemId, version: out.item?.version ?? out.version, status: out.item?.status, warnings: out.item ? warningLines(out.item) : [] };
+}
 const STALE_SNAPSHOT = 'Do not publish it: the text you have is no longer what a person approved. Read it again with get_content; it goes out only once a person approves it again. If you already posted it, tell a person at once what went out and where.';
 
 /** The fields create, update and upsert take, by the names an agent uses. */
@@ -460,8 +466,10 @@ const samePartsText = (a: Row[], b: Array<{ body: string }>) => a.length === b.l
 
 /**
  * Whether an update_content call waits for a person under the confirm
- * policy, and why: it rewrites text the caller did not write, or changes
- * what an approved publication's snapshot holds. Null: it runs.
+ * policy, and why: it rewrites text the caller did not write, changes what
+ * an approved publication's snapshot holds, or moves an approved one's
+ * status (back to draft, or to idea): each withdraws a person's approval.
+ * Null: it runs.
  */
 export function updateNeedsApproval(current: Row, body: Record<string, unknown>): string | null {
   const parts = body.parts as Array<{ body: string }> | undefined;
@@ -478,6 +486,7 @@ export function updateNeedsApproval(current: Row, body: Record<string, unknown>)
       return body[k] !== current[k];
     });
     if (touches) return 'it changes an approved publication, which takes it back to draft';
+    if (body.status !== undefined && body.status !== current.status) return 'it moves an approved publication out of approved';
   }
   return null;
 }
@@ -661,12 +670,14 @@ export function registerContentTools(
     ...upsertFields,
     status: z.enum(['idea', 'draft']).optional().describe('When it creates: idea or draft (the default). An existing publication keeps its status.'),
     force: z.boolean().optional().describe('Overwrite even when it was changed in ordi since the last upsert, or is in review or approved'),
+    version: z.number().int().optional().describe('With force: the version get_content gave when you read the publication. If it changed since, the call is refused, so a later edit is not overwritten.'),
   }, (input) => wrap(async () => {
-    const { brand: brandRef, key, account: accountRef, status, force, ...fields } = input;
+    const { brand: brandRef, key, account: accountRef, status, force, version, ...fields } = input;
     const { brand, account } = await resolveAccount(client, accountRef, brandRef);
     const body: Record<string, unknown> = {
       externalKey: key, accountId: account.id, ...writeBody(fields, brand),
       ...(status ? { status } : {}), ...(force ? { force: true } : {}),
+      ...(version !== undefined ? { expectVersion: version } : {}),
     };
     if (pinnedUpsertTarget !== undefined) body.expectItemId = pinnedUpsertTarget;
     else if (confirm) {
@@ -675,20 +686,25 @@ export function registerContentTools(
       try {
         plan = await client.post<Row>('/content/items/upsert', { ...body, dryRun: true });
       } catch (e) {
-        return contentRefusal(e, 'Read it with get_content and merge your change with update_content, or call again with force to replace it.');
+        return contentRefusal(e, UPSERT_REREAD);
       }
+      // Nothing to write: no second request, which could only land on a change made since.
+      if (plan.action === 'unchanged') return unchangedReceipt(plan);
       if (plan.action === 'would_update' && force) {
-        return proposeCall(confirm, { tool: 'upsert_content', arguments: input as Record<string, unknown>, target: String(plan.itemId) });
+        // Approved later, it runs only on the version decided on here.
+        return proposeCall(confirm, { tool: 'upsert_content', arguments: { ...input, version: plan.version }, target: String(plan.itemId) });
       }
+      // The write that follows holds to what the dry run read.
       body.expectItemId = plan.itemId ?? null;
+      if (typeof plan.version === 'number') body.expectVersion = plan.version;
     }
     let out: Row;
     try {
       out = await client.post<Row>('/content/items/upsert', body);
     } catch (e) {
-      return contentRefusal(e, 'Read it with get_content and merge your change with update_content, or call again with force to replace it.');
+      return contentRefusal(e, UPSERT_REREAD);
     }
-    if (out.action === 'unchanged') return { action: 'unchanged', id: out.itemId, version: out.item?.version, status: out.item?.status, warnings: out.item ? warningLines(out.item) : [] };
+    if (out.action === 'unchanged') return unchangedReceipt(out);
     return { action: out.action, changed: out.changed, ...writeReceipt(out.item) };
   }, VERSIONED));
 

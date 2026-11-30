@@ -299,6 +299,18 @@ describe('update_content', () => {
       expect(writes(calls)).toHaveLength(1);
     });
 
+    it('waits when it would only move an approved publication\'s status, which withdraws the approval', async () => {
+      for (const current of [item({ status: 'approved' }), item({ status: 'paused', pausedFrom: 'approved' })]) {
+        const { api, calls } = fake({}, current);
+        const { proposed, confirm } = confirming();
+        const client = await connect(api, { confirm });
+        const res = body(await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 3, status: 'draft' } }));
+        expect(res).toMatchObject({ proposed: true });
+        expect(proposed).toEqual([{ tool: 'update_content', arguments: { id: ITEM, version: 3, status: 'draft' }, target: ITEM }]);
+        expect(writes(calls)).toEqual([]);
+      }
+    });
+
     it('refuses a stale version instead of proposing a call that would fail', async () => {
       const { api } = fake({}, item({ textBy: { id: 'u-roman', name: 'Roman', actorType: 'user', you: false } }));
       const { proposed, confirm } = confirming();
@@ -345,6 +357,7 @@ describe('upsert_content', () => {
 
   describe('under the confirm policy', () => {
     function planned(dry: Record<string, unknown>) {
+      if (dry.action === 'would_update' && dry.version === undefined) dry = { ...dry, version: 3 };
       return fake({ 'POST /content/items/upsert': (c) => (c.body.dryRun ? dry : upserted(dry.action === 'would_create' ? 'created' : 'updated')) });
     }
 
@@ -357,18 +370,45 @@ describe('upsert_content', () => {
         expect(proposed).toEqual([]);
         expect(writes(calls).map((c) => c.body)).toEqual([
           { externalKey: 'k1', accountId: 'acc-x', parts: [{ body: 'x' }], dryRun: true },
-          { externalKey: 'k1', accountId: 'acc-x', parts: [{ body: 'x' }], expectItemId },
+          { externalKey: 'k1', accountId: 'acc-x', parts: [{ body: 'x' }], expectItemId, ...(expectItemId ? { expectVersion: 3 } : {}) },
         ]);
       }
     });
 
+    it('answers unchanged from the dry run and sends no second request, even with force', async () => {
+      for (const force of [undefined, true]) {
+        const { api, calls } = fake({ 'POST /content/items/upsert': () => ({ action: 'unchanged', itemId: ITEM, changed: [], version: 3, item: item({ externalKey: 'k1' }) }) });
+        const { proposed, confirm } = confirming();
+        const client = await connect(api, { confirm });
+        const res = body(await client.callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'], ...(force ? { force } : {}) } }));
+        expect(res).toMatchObject({ action: 'unchanged', id: ITEM, version: 3, status: 'draft', warnings: ['Part 2 contains the banned symbol "—".'] });
+        expect(proposed).toEqual([]);
+        expect(writes(calls).map((c) => c.body.dryRun)).toEqual([true]);
+      }
+    });
+
+    it('turns a version that moved after the dry run into a re-read, not an overwrite', async () => {
+      const { api } = fake({
+        'POST /content/items/upsert': (c) => {
+          if (c.body.dryRun) return { action: 'would_update', itemId: ITEM, changed: ['parts'], version: 3 };
+          if (c.body.expectVersion === 3) throw new OrdiApiError(409, 'version_conflict', 'The record was modified by someone else', { itemId: ITEM, version: 4 });
+          return upserted('updated');
+        },
+      });
+      const { confirm } = confirming();
+      const res: any = await (await connect(api, { confirm })).callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'] } });
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toMatch(/changed after you read it\. Its version is 4 now/);
+    });
+
     it('waits when it would overwrite with force, naming the publication its key found', async () => {
-      const { api, calls } = planned({ action: 'would_update', itemId: ITEM, changed: ['parts'] });
+      const { api, calls } = planned({ action: 'would_update', itemId: ITEM, changed: ['parts'], version: 3 });
       const { proposed, confirm } = confirming();
       const client = await connect(api, { confirm });
       const res = body(await client.callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'], force: true } }));
       expect(res).toMatchObject({ proposed: true });
-      expect(proposed).toEqual([{ tool: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'], force: true }, target: ITEM }]);
+      // Bound to the version the dry run read: approved later, it runs only on that one.
+      expect(proposed).toEqual([{ tool: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'], force: true, version: 3 }, target: ITEM }]);
       // Only the dry run reached the API.
       expect(writes(calls).map((c) => c.body.dryRun)).toEqual([true]);
     });
@@ -387,11 +427,11 @@ describe('upsert_content', () => {
       expect(writes(fresh.calls)).toHaveLength(2);
     });
 
-    it('an approved proposal runs pinned to its target, with no dry run of its own', async () => {
+    it('an approved proposal runs pinned to its target and the version it was decided on, with no dry run of its own', async () => {
       const { api, calls } = fake({ 'POST /content/items/upsert': () => upserted('updated') });
       const client = await connect(api, { pinnedUpsertTarget: ITEM });
-      await client.callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'], force: true } });
-      expect(writes(calls).map((c) => c.body)).toEqual([{ externalKey: 'k1', accountId: 'acc-x', parts: [{ body: 'x' }], force: true, expectItemId: ITEM }]);
+      await client.callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'], force: true, version: 3 } });
+      expect(writes(calls).map((c) => c.body)).toEqual([{ externalKey: 'k1', accountId: 'acc-x', parts: [{ body: 'x' }], force: true, expectVersion: 3, expectItemId: ITEM }]);
     });
   });
 });
@@ -456,5 +496,10 @@ describe('updateNeedsApproval', () => {
     expect(updateNeedsApproval(approved, { accountId: 'acc-x', type: 'thread' })).toBeNull();
     expect(updateNeedsApproval(item({ status: 'paused', pausedFrom: 'approved' }), { type: 'post' })).toMatch(/approved/);
     expect(updateNeedsApproval(approved, { blocker: 'wait' })).toBeNull();
+    // A status move alone withdraws the approval too.
+    expect(updateNeedsApproval(approved, { status: 'draft' })).toMatch(/out of approved/);
+    expect(updateNeedsApproval(approved, { status: 'idea' })).toMatch(/out of approved/);
+    expect(updateNeedsApproval(item({ status: 'paused', pausedFrom: 'approved' }), { status: 'draft' })).toMatch(/out of approved/);
+    expect(updateNeedsApproval(mine, { status: 'idea' })).toBeNull();
   });
 });
