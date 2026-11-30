@@ -5,6 +5,19 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.52.0](https://github.com/romirom11/ordi/compare/v1.51.0...v1.52.0) (2026-11-30)
+
+
+### Features
+
+* CRM tabs and their search, filters and actions share one compact line ([#264](https://github.com/romirom11/ordi/issues/264)) ([a9f6c02](https://github.com/romirom11/ordi/commit/a9f6c02f36f64ae3a661dc18f7898ee1960d42d4))
+* The Content section uses the same compact toolbar, filters and views as the Tasks list ([#263](https://github.com/romirom11/ordi/issues/263)) ([0b91021](https://github.com/romirom11/ordi/commit/0b91021e85ee2b232555e747b61932355e0e2a34))
+
+
+### Fixes
+
+* Publications in the month calendar stay inside their day on phones ([#265](https://github.com/romirom11/ordi/issues/265)) ([5771ff5](https://github.com/romirom11/ordi/commit/5771ff5c06f7c5c3dd2bf5adf09426e85ed51813))
+
 ## [1.51.0](https://github.com/romirom11/ordi/compare/v1.50.0...v1.51.0) (2026-11-30)
 
 
