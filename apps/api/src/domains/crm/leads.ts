@@ -115,7 +115,7 @@ export function leadFilter(params: LeadFilters) {
  * silently stops at the cap looks complete when it is not – the same lie the
  * pipeline board already refuses to tell.
  */
-export async function listLeads(params: LeadFilters & { limit?: number }) {
+export async function listLeads(viewer: Actor, params: LeadFilters & { limit?: number }) {
   const { db } = getDb();
   const limit = boundedLimit(params.limit, 100, 200);
   const rows = await db.select().from(schema.leads)
@@ -125,7 +125,7 @@ export async function listLeads(params: LeadFilters & { limit?: number }) {
   if (truncated) rows.length = limit;
   const [enriched, activities] = await Promise.all([
     enrichLeads(rows),
-    nextSalesActivities({ leadIds: rows.map((row) => row.id) }),
+    nextSalesActivities(viewer, { leadIds: rows.map((row) => row.id) }),
   ]);
   const nextByLead = new Map(activities.map((activity) => [activity.leadId, activity]));
   return {

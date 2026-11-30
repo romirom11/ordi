@@ -17,6 +17,7 @@ import {
   stopSequenceForActivity,
 } from './playbooks';
 import { assertSalesWrite } from './sales-access';
+import { hideUnseenTouches } from './touches';
 import {
   assertContactCompany,
   boundedLimit,
@@ -37,7 +38,12 @@ const ACTIVITY_UPDATE_FIELDS = [
   'ownerId',
 ] as const satisfies readonly (keyof SalesActivityUpdate)[];
 
-export async function listSalesActivities(params: {
+/**
+ * A publication's touch reaches a reader who cannot open its brand's project
+ * as its type, channel, date and status only (hideUnseenTouches): `viewer`
+ * is whom the rows are for.
+ */
+export async function listSalesActivities(viewer: Actor, params: {
   leadId?: string;
   dealId?: string;
   companyId?: string;
@@ -49,7 +55,7 @@ export async function listSalesActivities(params: {
 }) {
   const { db } = getDb();
   const limit = boundedLimit(params.limit, 100, 200);
-  return db.select().from(schema.salesActivities).where(and(
+  const rows = await db.select().from(schema.salesActivities).where(and(
     isNull(schema.salesActivities.deletedAt),
     params.leadId ? eq(schema.salesActivities.leadId, params.leadId) : undefined,
     params.dealId ? eq(schema.salesActivities.dealId, params.dealId) : undefined,
@@ -63,9 +69,11 @@ export async function listSalesActivities(params: {
     asc(schema.salesActivities.dueAt),
     desc(schema.salesActivities.createdAt),
   ).limit(limit);
+  return hideUnseenTouches(viewer, rows);
 }
 
-export async function nextSalesActivities(params: { leadIds?: string[]; dealIds?: string[] }) {
+/** The next planned step of each lead and deal, cut down for `viewer` as listSalesActivities is. */
+export async function nextSalesActivities(viewer: Actor, params: { leadIds?: string[]; dealIds?: string[] }) {
   const { db } = getDb();
   const leadIds = [...new Set(params.leadIds ?? [])];
   const dealIds = [...new Set(params.dealIds ?? [])];
@@ -85,7 +93,7 @@ export async function nextSalesActivities(params: { leadIds?: string[]; dealIds?
       )).orderBy(schema.salesActivities.dealId, asc(schema.salesActivities.dueAt), asc(schema.salesActivities.createdAt))
       : [],
   ]);
-  return [...leadActivities, ...dealActivities];
+  return hideUnseenTouches(viewer, [...leadActivities, ...dealActivities]);
 }
 
 export async function getSalesActivity(id: string) {
@@ -205,6 +213,9 @@ export async function updateSalesActivity(actor: Actor, id: string, input: Sales
     assertSalesWrite(actor, before.dealId);
     assertVersion(before, input.version, before);
     if (before.status !== 'planned') throw err.domain('Only planned activities can be edited');
+    if (before.contentItemId) {
+      throw err.domain('This is a publication\'s touch: its topic, link and time follow the publication. Change the publication in the content plan, or unlink it there.');
+    }
     const patch = pickDefined(input, ACTIVITY_UPDATE_FIELDS);
     if (input.dueAt !== undefined) patch.dueAt = new Date(input.dueAt);
     if (!Object.keys(patch).length) return before;

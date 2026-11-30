@@ -16,6 +16,11 @@
  * of the project never sees, and the rubric balance lists the topics of
  * publications without a rubric, drafts among them.
  *
+ * The CRM touch tools (U7) that carry a publication's topic and links are
+ * kept out too: link_content_to_lead and list_lead_touches. log_lead_reply
+ * carries a lead's own words, CRM data like every other CRM tool's, and is
+ * logged as they are.
+ *
  * Pure, so the worker and the API share it: the worker keeps the result of
  * such a call out of what it sends, and the API (run-events.ts) rewrites the
  * events again before they are stored or streamed, whoever sent them.
@@ -41,14 +46,18 @@ const LINES: Record<string, (input: unknown) => string> = {
   create_idea: () => 'added an idea',
   idea_to_content: (input) => byId(input, 'made a publication of idea', 'made a publication of an idea'),
   get_rubric_balance: () => 'read a rubric balance',
+  link_content_to_lead: (input) => ((input as { unlink?: unknown } | null)?.unlink === true
+    ? byId(input, 'unlinked publication', 'unlinked a publication', ' from the CRM')
+    : byId(input, 'linked publication', 'linked a publication', ' to the CRM')),
+  list_lead_touches: () => 'listed social touches',
 };
 
 const ID = /^[0-9a-hjkmnp-tv-z]{26}$/i;
 
 /** "<verb> <id>" when the call names its publication by an id, else the line without one. */
-function byId(input: unknown, verb: string, otherwise: string): string {
+function byId(input: unknown, verb: string, otherwise: string, tail = ''): string {
   const id = typeof (input as { id?: unknown } | null)?.id === 'string' ? (input as { id: string }).id.trim() : '';
-  return ID.test(id) ? `${verb} ${id}` : otherwise;
+  return ID.test(id) ? `${verb} ${id}${tail}` : `${otherwise}${tail}`;
 }
 
 /** The tool's own name, whatever the runtime prefixed it with (`mcp__ordi__get_brand`). */
@@ -69,6 +78,8 @@ const WRITTEN = new RegExp(`^(${[
   '(?:read|changed|submitted|marked published|copied) publication [0-9a-hjkmnp-tv-z]{26}',
   'read a publication', 'changed a publication', 'submitted a publication', 'marked a publication published', 'copied a publication',
   'listed ideas', 'added an idea', 'made a publication of idea [0-9a-hjkmnp-tv-z]{26}', 'made a publication of an idea', 'read a rubric balance',
+  '(?:linked|unlinked) publication [0-9a-hjkmnp-tv-z]{26} (?:to|from) the CRM', '(?:linked|unlinked) a publication (?:to|from) the CRM',
+  'listed social touches',
 ].join('|')})$`, 'i');
 
 /** The line that stands for such a call's arguments, or null for any other tool. */

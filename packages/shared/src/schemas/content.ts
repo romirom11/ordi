@@ -164,6 +164,28 @@ export function contentItemVisibleToGuest(status: string, pausedFrom: string | n
   return !!s && (CONTENT_GUEST_STATUSES as readonly string[]).includes(s);
 }
 
+/**
+ * Linking a comment or reply to the CRM (KD10): exactly one of a lead, a
+ * contact or a company. A contact or company is linked through its open
+ * lead (or open deal), since a sales activity hangs on one of those.
+ * `version` is the publication's, as the card showed it.
+ */
+export const contentCrmLinkSchema = z.object({
+  leadId: idSchema.optional(),
+  contactId: idSchema.optional(),
+  companyId: idSchema.optional(),
+  version: z.number().int().optional(),
+}).superRefine((v, ctx) => {
+  if ((v.leadId ? 1 : 0) + (v.contactId ? 1 : 0) + (v.companyId ? 1 : 0) !== 1) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Give exactly one of leadId, contactId or companyId' });
+  }
+});
+
+/** Unlinking: `version` is the touch's (the sales activity's), as the card showed it. */
+export const contentCrmUnlinkQuerySchema = z.object({
+  version: z.coerce.number().int().optional(),
+});
+
 /** An IANA zone ("Europe/Kyiv"). */
 const timeZoneSchema = z.string().trim().min(1).max(64).refine((tz) => {
   try {
