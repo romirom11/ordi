@@ -225,7 +225,7 @@ export function isBlockedFilename(filename: string): boolean {
 }
 
 /** Workspace feature modules (PRD §14.7). Missing key or true = enabled. */
-export const MODULE_KEYS = ['crm', 'kb', 'time', 'finance', 'people', 'resourcing', 'dashboards'] as const;
+export const MODULE_KEYS = ['crm', 'kb', 'time', 'finance', 'people', 'resourcing', 'dashboards', 'content'] as const;
 export type ModuleKey = (typeof MODULE_KEYS)[number];
 
 /**

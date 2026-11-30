@@ -12,3 +12,4 @@ export * from './resources';
 export * from './secrets';
 export * from './assistant';
 export * from './automations';
+export * from './content';
