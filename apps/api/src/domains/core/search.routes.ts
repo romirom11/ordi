@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import { getDb, sql } from '@ordi/db';
-import { docToText, snippet } from '@ordi/shared';
+import { companyPath, dealPath, docToText, invoicePath, kbPagePath, leadPath, projectPath, snippet, taskPath } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 
 /**
  * Global search (PRD §14.2): FTS + trigram, permission-filtered. Ranking:
- * exact number > title > body. Results limited to what the actor can access.
+ * exact number > title > body; a task whose ref is the whole query (WEB-8)
+ * comes before the refs it is the start of (WEB-80…WEB-89). Results limited to what the actor can access.
  */
 export function searchRoutes() {
   const app = new Hono<AppEnv>();
@@ -28,7 +29,7 @@ export function searchRoutes() {
         select id, name as title, 'company' as kind from companies
         where deleted_at is null and (${tsq ? sql`search_vector @@ to_tsquery('simple', ${tsq})` : sql`false`} or name ilike ${'%' + q + '%'})
         limit 6`);
-      results.push(...(rows as any[]).map((r) => ({ ...r, url: `/companies/${r.id}` })));
+      results.push(...(rows as any[]).map((r) => ({ ...r, url: companyPath(r.id) })));
     }
 
     if (perms.has('crm.read')) {
@@ -44,7 +45,7 @@ export function searchRoutes() {
         id: r.id,
         title: r.title,
         kind: 'lead',
-        url: `/leads/${r.id}`,
+        url: leadPath(r.id),
       })));
     }
 
@@ -55,7 +56,7 @@ export function searchRoutes() {
         and (name ilike ${'%' + q + '%'} or key ilike ${'%' + q + '%'})
         order by case when key ilike ${'%' + q + '%'} then 0 else 1 end, name
         limit 6`);
-      results.push(...(rows as any[]).map((r) => ({ id: r.id, title: `${r.key} ${r.name}`, kind: 'project', url: `/projects/${r.id}` })));
+      results.push(...(rows as any[]).map((r) => ({ id: r.id, title: `${r.key} ${r.name}`, kind: 'project', url: projectPath(r.id) })));
     }
 
     if (projectIds.length) {
@@ -66,9 +67,10 @@ export function searchRoutes() {
         and (${tsq ? sql`t.search_vector @@ to_tsquery('simple', ${tsq})` : sql`false`}
           or t.title ilike ${'%' + q + '%'}
           or (p.key || '-' || t.number) ilike ${'%' + q + '%'})
-        order by case when (p.key || '-' || t.number) ilike ${'%' + q + '%'} then 0 else 1 end, t.number desc
+        order by case when lower(p.key || '-' || t.number) = lower(${q}) then 0
+                      when (p.key || '-' || t.number) ilike ${'%' + q + '%'} then 1 else 2 end, t.number desc
         limit 8`);
-      results.push(...(rows as any[]).map((r) => ({ id: r.id, title: `${r.ref} ${r.title}`, kind: 'task', url: `/projects/${r.project_id}/tasks/${r.id}` })));
+      results.push(...(rows as any[]).map((r) => ({ id: r.id, title: `${r.ref} ${r.title}`, kind: 'task', url: taskPath(r.project_id, r.id) })));
     }
 
     // Notes carry the qualitative half of the CRM (call summaries, prospect
@@ -93,7 +95,7 @@ export function searchRoutes() {
         title: snippet(docToText(r.body), q),
         kind: 'note',
         parentTitle: r.parent_title ?? null,
-        url: r.lead_id ? `/leads/${r.lead_id}` : r.deal_id ? `/deals/${r.deal_id}` : r.owner_company_id ? `/companies/${r.owner_company_id}` : '/crm',
+        url: r.lead_id ? leadPath(r.lead_id) : r.deal_id ? dealPath(r.deal_id) : r.owner_company_id ? companyPath(r.owner_company_id) : '/crm',
       })));
     }
 
@@ -101,7 +103,7 @@ export function searchRoutes() {
       const rows = await db.execute(sql`
         select id, number as title, 'invoice' as kind from invoices
         where deleted_at is null and number ilike ${'%' + q + '%'} limit 5`);
-      results.push(...(rows as any[]).map((r) => ({ ...r, url: `/finance/invoices/${r.id}` })));
+      results.push(...(rows as any[]).map((r) => ({ ...r, url: invoicePath(r.id) })));
     }
 
     // Pages live in spaces, and a space can be private – searching them without
@@ -120,7 +122,7 @@ export function searchRoutes() {
           or (pg.published = true and (pg.visibility = 'public' or pg.created_by = ${actor.userId})))
         and (${tsq ? sql`pg.search_vector @@ to_tsquery('simple', ${tsq})` : sql`false`} or pg.title ilike ${'%' + q + '%'})
         limit 6`);
-      results.push(...(rows as any[]).map((r) => ({ id: r.id, title: r.title, kind: 'page', url: `/kb/${r.space_id}/${r.id}` })));
+      results.push(...(rows as any[]).map((r) => ({ id: r.id, title: r.title, kind: 'page', url: kbPagePath(r.space_id, r.id) })));
     }
 
     return c.json({ data: results });

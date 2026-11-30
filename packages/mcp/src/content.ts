@@ -180,7 +180,7 @@ async function resolveBrand(client: OrdiClient, ref: string): Promise<Row> {
 
 const accountOut = (a: Row) => ({
   id: a.id, network: a.network?.name, networkKind: a.network?.kind, charLimit: a.network?.charLimit ?? null,
-  handle: a.handle, url: a.url ?? null, kind: a.kind, archived: !!a.archived,
+  handle: a.handle, profileUrl: a.url ?? null, kind: a.kind, archived: !!a.archived,
 });
 
 /** What get_brand answers: the card for writers, accounts, rubrics with their targets. */
@@ -616,8 +616,8 @@ export function registerContentTools(
   }, VERSIONED));
 
   server.tool('get_content', 'Read one publication in full: its text part by part with each part\'s length against the network\'s limit, the text-check warnings, sources, target link, blocker, the review comments a person left when returning it, and the version to send with update_content and submit_for_review. '
-    + 'media lists the files attached to it, in order, each with a url to download it. '
-    + 'Once a person has approved it, snapshot holds what they approved, with its hash. To publish, post exactly snapshot.parts, in order, from snapshot.account, with exactly the files of snapshot.media attached, in that order (download each from its url), and nothing else: not the current parts, not a newer version of a file or another file from the library, not a fix of your own, nothing added or left out. A snapshot with no media is posted as text alone. Then call mark_published with the post\'s URL and snapshot.hash. '
+    + 'media lists the files attached to it, in order, each with a fileUrl to download it. '
+    + 'Once a person has approved it, snapshot holds what they approved, with its hash. To publish, post exactly snapshot.parts, in order, from snapshot.account, with exactly the files of snapshot.media attached, in that order (download each from its fileUrl), and nothing else: not the current parts, not a newer version of a file or another file from the library, not a fix of your own, nothing added or left out. A snapshot with no media is posted as text alone. Then call mark_published with the post\'s URL and snapshot.hash. '
     + 'A publication that is not approved has no snapshot and is not published. ' + APPROVAL_IS_A_PERSONS, {
     id: z.string().describe('The publication\'s id (list_content)'),
   }, ({ id }) => wrap(async () => {

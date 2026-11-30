@@ -45,7 +45,7 @@ export function touchOut(t: Row) {
         account: p.account?.handle, targetUrl: p.targetUrl, publishedUrl: p.publishedUrl,
       },
     } : {}),
-    ...(t.type === 'reply' ? { text: t.context, url: t.outcome } : {}),
+    ...(t.type === 'reply' ? { text: t.context, permalink: t.outcome } : {}),
     leadId: t.leadId, dealId: t.dealId, contactId: t.contactId,
   };
 }

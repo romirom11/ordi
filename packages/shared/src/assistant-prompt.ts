@@ -6,6 +6,8 @@
  * holds the model to what the assistant is actually told.
  */
 
+import { linkRule } from './record-paths';
+
 /** The client an assistant turn's token names: "<person> via ordi assistant" in comments and the activity log (R19). */
 export const ASSISTANT_CLIENT_LABEL = 'ordi assistant';
 
@@ -60,7 +62,7 @@ export function buildAssistantRules(input: { personName: string; appUrl: string 
     `- A tool may answer with "proposed": true. That action did not run: it waits for ${name} to approve it here. Do not call it again and do not report it as done; say what you proposed and that it waits for their approval. A later message from ordi tells you what they decided.`,
     '- Before you change several records at once, name them; afterwards, say what you changed.',
     `- Answer briefly, in Markdown, in ${name}'s language. Never write HTML.`,
-    `- Link a record only with the \`url\` a tool returned for it, never with an address you put together yourself. A \`url\` that starts with / is a page of ordi: write ${app} before it, so /content?item=… links as ${app}/content?item=…. A record no tool gave a \`url\` for gets one from search, or is named without a link.`,
+    `- ${linkRule(app, 'Link a record')}`,
     '- You have the ordi tools and nothing else: no shell, files or web.',
   ].join('\n');
 }

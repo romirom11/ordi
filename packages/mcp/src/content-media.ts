@@ -82,7 +82,7 @@ export function assetOut(a: Row) {
 export function mediaOut(client: OrdiClient | null, assets: Row[] | undefined) {
   return ((assets ?? []) as Row[]).map((m, i) => ({
     position: i + 1, assetVersionId: m.assetVersionId, assetId: m.assetId, title: m.title, type: m.type, versionNo: m.versionNo,
-    filename: m.file?.filename, mime: m.file?.mime, ...(client ? { url: absolute(client, m.file?.src) } : {}),
+    filename: m.file?.filename, mime: m.file?.mime, ...(client ? { fileUrl: absolute(client, m.file?.src) } : {}),
     ...(m.latestVersionNo && m.latestVersionNo > m.versionNo ? { newerVersion: m.latestVersionNo } : {}),
     ...(m.rejectedReason ? { rejected: m.rejectedReason } : {}),
   }));

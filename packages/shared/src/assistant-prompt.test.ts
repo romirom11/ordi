@@ -5,6 +5,7 @@
  * their turns with these functions; what they say is pinned here.
  */
 import { describe, expect, it } from 'vitest';
+import { recordPathList } from './record-paths';
 import {
   ASSISTANT_HISTORY_CHARS, buildAssistantContext, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
 } from './assistant-prompt';
@@ -95,11 +96,15 @@ describe('the rules', () => {
     expect(rules).toContain('Never write HTML');
   });
 
-  it('link a record with the url a tool returned, after the app\'s address, and never with one it built', () => {
+  it('links a record at a tool\'s url, or at a listed pattern, after the app\'s address, and nowhere else', () => {
     const rules = buildAssistantRules({ personName: 'Olena', appUrl: 'https://ordi.example.test/' });
-    expect(rules).toContain('Link a record only with the `url` a tool returned for it, never with an address you put together yourself.');
-    expect(rules).toContain('so /content?item=… links as https://ordi.example.test/content?item=…');
-    expect(rules).toContain('gets one from search, or is named without a link');
+    expect(rules).toContain('Link a record with its page in ordi. A `url` a tool returned for the record that starts with / is that page: use it.');
+    expect(rules).toContain('A `url` that does not start with / (a file, a profile, a post) is not a page of ordi.');
+    // Search finds no deals or people, so the rule lists the addresses instead of sending the model there.
+    expect(rules).toContain(recordPathList());
+    expect(rules).toContain('a deal /deals/<id>');
+    expect(rules).toContain('so /deals/<id> links as https://ordi.example.test/deals/<id>');
+    expect(rules).toContain('Never put together any other address');
     // The old rule offered a pattern to fill in, and the model filled it with /content/<id>, which no route matches.
     expect(rules).not.toContain('https://ordi.example.test/…');
   });

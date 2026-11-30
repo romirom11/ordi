@@ -292,7 +292,7 @@ describe('get_content', () => {
     });
     const client = await connect(fake({}, approved).api);
     const card = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM } }));
-    expect(card.media).toEqual([expect.objectContaining({ position: 1, assetVersionId: V1, versionNo: 1, newerVersion: 2, url: `http://test${SRC1}` })]);
+    expect(card.media).toEqual([expect.objectContaining({ position: 1, assetVersionId: V1, versionNo: 1, newerVersion: 2, fileUrl: `http://test${SRC1}` })]);
     expect(card.snapshot.media).toEqual([expect.objectContaining({ assetVersionId: V1, filename: 'cover.png' })]);
     expect(card.note).toMatch(/with snapshot\.media attached in that order/);
   });

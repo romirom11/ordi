@@ -126,7 +126,7 @@ describe('the catalog', () => {
   it('tells a publisher to post exactly the snapshot, and what a stale refusal means', async () => {
     const client = await connect(fake().api);
     const desc = new Map((await client.listTools()).tools.map((t) => [t.name, t.description ?? '']));
-    expect(desc.get('get_content')).toMatch(/post exactly snapshot\.parts, in order, from snapshot\.account, with exactly the files of snapshot\.media attached, in that order \(download each from its url\), and nothing else/);
+    expect(desc.get('get_content')).toMatch(/post exactly snapshot\.parts, in order, from snapshot\.account, with exactly the files of snapshot\.media attached, in that order \(download each from its fileUrl\), and nothing else/);
     expect(desc.get('get_content')).toMatch(/mark_published with the post's URL and snapshot\.hash/);
     expect(desc.get('mark_published')).toMatch(/changed after it was approved.*read it again with get_content and do not publish it/);
     expect(desc.get('create_content')).toMatch(/fix every warning with update_content before you submit_for_review/);

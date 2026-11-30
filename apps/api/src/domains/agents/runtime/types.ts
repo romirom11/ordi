@@ -217,7 +217,7 @@ export const AUTOMATION_REPORT_SCHEMA = {
   required: ['status', 'summary'],
   properties: {
     status: { type: 'string', enum: ['done', 'needs_input', 'blocked'], description: 'done when the job is done, including when it found nothing to do; needs_input or blocked only when it could not be done without a person.' },
-    summary: { type: 'string', description: 'What the run did and found, for the automation\'s owner to read in their Inbox: brief, in Markdown, each record linked by the url a tool returned for it, as the rules say.' },
+    summary: { type: 'string', description: 'What the run did and found, for the automation\'s owner to read in their Inbox: brief, in Markdown, each record linked to its ordi page as the rules say.' },
     question: { type: ['string', 'null'], description: 'When status is needs_input: the one question that unblocks the job. Null otherwise.' },
   },
 } as const;

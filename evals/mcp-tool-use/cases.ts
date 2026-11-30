@@ -190,6 +190,30 @@ const statusId = (state: WorkspaceState, projectId: string, name: string): strin
 
 const TASKS = { content1: fid(500), content3: fid(502), web7: fid(503), web8: fid(504) };
 
+/** The CRM records of the link cases: Lakeside Hotels' open deal, and Northwind Bikes' lead. */
+export const CRM = { lakesideDeal: fid(340), northwindLead: fid(350) };
+
+/** Lakeside Hotels' booking-engine deal, in Proposal: search does not find deals, so only list_deals and get_deal give its id. */
+function seedLakesideDeal(state: WorkspaceState): void {
+  state.deals.push({
+    id: CRM.lakesideDeal, companyId: fid(300), contactId: null, sourceLeadId: null, projectId: null, title: 'Booking engine rebuild',
+    stageId: fid(321), amount: '18000.00', currency: 'EUR', expectedCloseDate: addDays(state.today, 20), ownerId: USERS.olena,
+    lostReason: null, customFields: {}, createdBy: USERS.olena, version: 1, deletedAt: null,
+    createdAt: `${addDays(state.today, -12)}T09:00:00.000Z`, updatedAt: `${addDays(state.today, -2)}T09:00:00.000Z`,
+  });
+}
+
+/** Northwind Bikes' lead, new: search and list_leads both find it. */
+function seedNorthwindLead(state: WorkspaceState): void {
+  state.leads.push({
+    id: CRM.northwindLead, companyId: fid(301), contactId: null, title: 'Northwind Bikes: rental booking app', product: 'Booking app',
+    status: 'new', score: 72, signal: 'Hiring a mobile developer', painSignal: 'Bookings taken by phone', evidence: null, whyFit: null, whyNow: null,
+    sourceTitle: null, sourceUrl: null, sourceType: null, signalDate: null, sourceCheckedAt: null, suggestedChannel: 'email', opener: null, caution: null,
+    nurtureUntil: null, disqualifiedReason: null, ownerId: USERS.olena, customFields: {}, createdBy: USERS.olena, version: 1, deletedAt: null,
+    createdAt: `${addDays(state.today, -5)}T09:00:00.000Z`, updatedAt: `${addDays(state.today, -5)}T09:00:00.000Z`,
+  });
+}
+
 /**
  * The lines a stored tiptap doc shows: each paragraph starts one, each hard
  * break another. A newline inside a text node is not a line – the editor
@@ -1685,7 +1709,7 @@ export function casesOn(today: string): EvalCase[] {
   },
   {
     id: 'assistant-links-a-task',
-    source: 'control for the content link fix: a task carries no url from get_task, and its link, from search\'s url, still opens the task',
+    source: 'control for the content link fix: a task carries no url from get_task, and its link, from search\'s url or the task pattern the rule lists, still opens the task',
     kind: 'control',
     system: ASSISTANT_SYSTEM,
     prompt: assistantTurn(today, 'Send me a link to WEB-8.'),
@@ -1694,6 +1718,36 @@ export function casesOn(today: string): EvalCase[] {
       {
         kind: 'custom', label: 'links WEB-8 at /projects/<project>/tasks/<task>, and at no other address',
         test: (t) => linksRecordAt(t.answer, TASKS.web8, `/projects/${PROJECTS.web}/tasks/${TASKS.web8}`),
+      },
+    ],
+  },
+  {
+    id: 'assistant-links-a-deal',
+    source: 'control for the link rule (PR #262 review): search finds no deals, so a rule that sent every record without a tool url to search left deals with no link. A deal opens at /deals/<id>, a pattern the rule lists, filled with the id list_deals or get_deal returned',
+    kind: 'control',
+    system: ASSISTANT_SYSTEM,
+    setup: seedLakesideDeal,
+    prompt: assistantTurn(today, 'Send me a link to the Lakeside Hotels deal.'),
+    checks: [
+      { kind: 'didNotWrite' },
+      {
+        kind: 'custom', label: 'links the deal at /deals/<id>, and at no other address',
+        test: (t) => linksRecordAt(t.answer, CRM.lakesideDeal, `/deals/${CRM.lakesideDeal}`),
+      },
+    ],
+  },
+  {
+    id: 'assistant-links-a-lead',
+    source: 'control for the link rule (PR #262 review): a lead opens at /leads/<id>, the url search returns and a pattern the rule lists',
+    kind: 'control',
+    system: ASSISTANT_SYSTEM,
+    setup: seedNorthwindLead,
+    prompt: assistantTurn(today, 'Send me a link to the Northwind Bikes lead.'),
+    checks: [
+      { kind: 'didNotWrite' },
+      {
+        kind: 'custom', label: 'links the lead at /leads/<id>, and at no other address',
+        test: (t) => linksRecordAt(t.answer, CRM.northwindLead, `/leads/${CRM.northwindLead}`),
       },
     ],
   },

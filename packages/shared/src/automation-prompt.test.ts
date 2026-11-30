@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildAutomationBrief, buildAutomationRules, describeSchedule, describeTrigger } from './automation-prompt';
+import { recordPathList } from './record-paths';
 import { nextScheduledRun, zonedInstant } from './calc/schedule';
 import { automationEventSchema, automationScheduleSchema } from './schemas/automations';
 import { EVENT_TYPES, TRIGGER_EVENT_TYPES, eventMatchesFilters, fillPlaceholders, unknownPlaceholders } from './events';
@@ -41,8 +42,9 @@ describe('an automation\'s brief and rules', () => {
     expect(personal).toContain('Do not ask questions and do not wait for a reply');
     expect(personal).toContain('recorded as Olena Hrytsenko via ordi assistant');
     expect(personal).toContain('in Ukrainian. Never write HTML.');
-    expect(personal).toContain('Link each record the report names only with the `url` a tool returned for it, never with an address you put together yourself.');
-    expect(personal).toContain('so /content?item=… links as https://ordi.test/content?item=…');
+    expect(personal).toContain('Link each record the report names with its page in ordi. A `url` a tool returned for the record that starts with / is that page: use it.');
+    expect(personal).toContain(recordPathList());
+    expect(personal).toContain('so /deals/<id> links as https://ordi.test/deals/<id>');
     expect(personal).not.toContain('https://ordi.test/…');
     const team = buildAutomationRules({ ownerName: 'Olena Hrytsenko', ownerLocale: 'en', agentName: 'Pipeline Bot', appUrl: 'https://ordi.test' });
     expect(team).toContain('You are Pipeline Bot, an AI agent in ordi');
