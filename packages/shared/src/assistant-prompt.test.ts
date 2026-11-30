@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ASSISTANT_HISTORY_CHARS, buildAssistantContext, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
 } from './assistant-prompt';
-import { assistantPageSchema, type AssistantPageEntityType } from './schemas/assistant';
+import { ASSISTANT_PAGE_LABEL_MAX, assistantMessageInputSchema, assistantPageSchema, type AssistantPageEntityType } from './schemas/assistant';
 
 const person = { name: 'Olena Hrytsenko', locale: 'uk', timezone: 'Europe/Kyiv' };
 
@@ -52,6 +52,22 @@ describe('a turn', () => {
       expect(assistantPageSchema.safeParse({ entityType, entityId: 'id1', label: 'x' }).success, entityType).toBe(true);
     }
     expect(assistantPageSchema.safeParse({ entityType: 'content_asset', entityId: 'id1' }).success).toBe(false);
+  });
+
+  it('cuts a long page name instead of refusing the message', () => {
+    // A publication or idea topic may be 500 characters; KB titles and project names have no cap.
+    const topic = `${'Launch week recap '.repeat(28)}`.slice(0, 500);
+    expect(topic).toHaveLength(500);
+    const parsed = assistantMessageInputSchema.parse({ text: 'Make this post shorter', page: { entityType: 'content_item', entityId: 'id1', label: `  ${topic}  ` } });
+    expect(parsed.page?.label).toBe(topic.slice(0, ASSISTANT_PAGE_LABEL_MAX).trimEnd());
+    expect(parsed.page?.label?.length).toBeLessThanOrEqual(ASSISTANT_PAGE_LABEL_MAX);
+    // The cut never splits a character outside the Basic Multilingual Plane.
+    const emoji = assistantPageSchema.parse({ entityType: 'content_idea', entityId: 'id1', label: `${'a'.repeat(199)}🚀🚀` });
+    expect(emoji.label).toBe(`${'a'.repeat(199)}🚀`);
+    // A short name, a null and a missing one pass as before.
+    expect(assistantPageSchema.parse({ entityType: 'task', entityId: 'id1', label: ' WEB-7 Pricing page ' }).label).toBe('WEB-7 Pricing page');
+    expect(assistantPageSchema.parse({ entityType: 'task', entityId: 'id1', label: null }).label).toBeNull();
+    expect(assistantPageSchema.parse({ entityType: 'task', entityId: 'id1' }).label).toBeUndefined();
   });
 
   it('says there is no page when the message comes from none', () => {

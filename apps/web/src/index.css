@@ -563,9 +563,10 @@ body {
   [data-style='glass'][data-theme='light'] { --glass: 90 16% 96% / 0.94; --glass-float: 0 0% 100% / 0.98; }
 }
 
-/* A side panel opened while the assistant is open keeps clear of it on a
-   wide screen, so both show (SidePanel reads the inset, AssistantPanel sets
-   the attribute). The assistant is 420px wide, 8px off the edge. */
+/* A side panel or dialog opened while the assistant is open keeps clear of it
+   on a wide screen, so both show (SidePanel and Dialog read the inset,
+   AssistantPanel sets the attribute). The assistant is 420px wide, 8px off
+   the edge. Below 1024px the assistant sits under modals instead (z-40). */
 @media (min-width: 1024px) {
   :root[data-assistant-open] { --assistant-inset: 428px; }
 }

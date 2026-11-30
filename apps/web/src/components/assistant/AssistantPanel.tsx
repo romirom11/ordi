@@ -220,7 +220,10 @@ function Panel() {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
   };
 
-  // A side panel opened meanwhile keeps clear of this one on a wide screen (index.css).
+  // A side panel or dialog opened meanwhile keeps clear of this one on a wide
+  // screen (index.css), so there the assistant sits above modals (z-55, under
+  // menus and toasts). On a narrow screen nothing makes room, so it goes under
+  // them (z-40) and never covers a panel's header or a dialog's buttons.
   useEffect(() => {
     document.documentElement.setAttribute('data-assistant-open', '');
     return () => document.documentElement.removeAttribute('data-assistant-open');
@@ -232,7 +235,7 @@ function Panel() {
       aria-label={t('assistant.title')}
       {...{ [KEEP_ATTR]: '' }}
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); ctx.close(); } }}
-      className="fixed bottom-2 right-2 top-2 z-[55] flex w-[min(420px,calc(100vw-1rem))] flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-lg"
+      className="fixed bottom-2 right-2 top-2 z-40 flex lg:z-[55] w-[min(420px,calc(100vw-1rem))] flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-lg"
     >
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-3">
         <Sparkles size={15} className="shrink-0 text-primary" aria-hidden />

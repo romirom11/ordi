@@ -252,6 +252,8 @@ export function Dialog({ open, onClose, children, width = 480, title, hideClose,
       className="modal-backdrop fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 pt-[12vh]"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
       style={{
+        // Centre in the space the open assistant leaves (index.css), as SidePanel does.
+        paddingRight: 'calc(1rem + var(--assistant-inset, 0px))',
         background: 'hsl(var(--overlay) / 0.55)',
         animation: `${closing ? 'overlay-out' : 'overlay-in'} ${closing ? 'var(--duration-quick)' : 'var(--duration-fast)'} var(--ease-smooth-out) both`,
       }}
