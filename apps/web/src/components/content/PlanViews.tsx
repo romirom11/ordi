@@ -199,15 +199,24 @@ function HourCell({ day, hour, items, onOpen, onDrop }: {
 }
 
 /** Day by day, every publication with its whole text: the batch as it will go out. */
-export function DayList({ days, items, onOpen }: { days: Date[]; items: ContentItem[]; onOpen: (id: string) => void }) {
+/**
+ * Every day of the week with its publications in full. `focus`, a day the
+ * link named (the tomorrow digest opens its day), is scrolled into view.
+ */
+export function DayList({ days, items, onOpen, focus }: { days: Date[]; items: ContentItem[]; onOpen: (id: string) => void; focus?: string | null }) {
   const t = useT();
   const grouped = byDay(items);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!focus) return;
+    ref.current?.querySelector(`[data-day="${focus}"]`)?.scrollIntoView({ block: 'start' });
+  }, [focus]);
   return (
-    <div className="space-y-5" data-testid="content-list">
+    <div ref={ref} className="space-y-5" data-testid="content-list">
       {days.map((d) => {
         const list = grouped.get(toDayValue(d)) ?? [];
         return (
-          <section key={toDayValue(d)}>
+          <section key={toDayValue(d)} data-day={toDayValue(d)} className="scroll-mt-4">
             <h3 className={cn('mb-2 flex items-baseline gap-2 text-[13px] font-semibold', isSameDay(d, todayDate()) && 'text-primary')}>
               {fmtDayHeading(d)}
               <span className="text-xs font-normal text-faint">{list.length ? fill(t('content.dayCount'), { n: list.length }) : ''}</span>

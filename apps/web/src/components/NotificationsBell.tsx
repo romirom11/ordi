@@ -9,7 +9,7 @@ import { useState, useEffect, useId, useLayoutEffect, useRef, type ReactNode } f
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Bell, Inbox, CheckSquare, AtSign, Receipt, CalendarRange, FileCheck2, BookText, CheckCheck,
-  GitPullRequest, X,
+  GitPullRequest, Megaphone, X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useNavigate, usePathname } from '../lib/router';
@@ -20,6 +20,7 @@ import { cn, fmtRelative, IconButton } from './ui';
 import { ContextMenu, useOverlayLayer } from './overlays';
 import { focusIsLost, restoreFocus, tabbables, wrapTabIndex } from '../lib/overlayA11y';
 import { QueryFeedback } from './QueryFeedback';
+import { DigestSummary } from './content/DigestList';
 
 /** Icon per notification type family. */
 function notifIcon(type: string): ReactNode {
@@ -30,6 +31,7 @@ function notifIcon(type: string): ReactNode {
   if (type.startsWith('invoice.') || type.startsWith('payment.')) return <Receipt size={14} />;
   if (type.startsWith('quote.')) return <FileCheck2 size={14} />;
   if (type.startsWith('leave.')) return <CalendarRange size={14} />;
+  if (type.startsWith('content.')) return <Megaphone size={14} />;
   return <Bell size={14} />;
 }
 
@@ -194,6 +196,7 @@ export function NotificationsBell({ visible = true }: { visible?: boolean }) {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-medium">{t(`notif.${n.type}`, n.type.replace(/[._]/g, ' '))}</div>
                     {n.entityRef && <div className="truncate font-mono text-[11px] text-muted-foreground">{n.entityRef}</div>}
+                    {n.type === 'content.digest' && <DigestSummary payload={n.payload} />}
                   </div>
                   <span className="shrink-0 pt-px text-[11px] tabular-nums text-faint">{fmtRelative(n.createdAt)}</span>
                 </button>

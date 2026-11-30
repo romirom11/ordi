@@ -85,6 +85,7 @@ const NOTIFICATION_TYPES: { type: string; label: string }[] = [
   { type: 'leave.requested', label: 'profile.notifLeaveRequested' },
   { type: 'leave.decided', label: 'profile.notifLeaveDecided' },
   { type: 'sales.work_digest', label: 'profile.notifSalesDigest' },
+  { type: 'content.digest', label: 'profile.notifContentDigest' },
 ];
 
 /**

@@ -343,6 +343,8 @@ describe('notification delivery', () => {
     expect(notificationPath('invoice.paid', {})).toBe('/finance');
     expect(notificationPath('quote.accepted', {})).toBe('/finance');
     expect(notificationPath('quote.declined', {})).toBe('/finance');
+    expect(notificationPath('content.digest', { date: '2026-12-02' })).toBe('/content?mode=list&date=2026-12-02');
+    expect(notificationPath('content.returned', { itemId: 'c1' })).toBe('/content?item=c1');
     expect(notificationPath('leave.requested', {})).toBe('/people');
     expect(notificationPath('leave.decided', {})).toBe('/people');
     expect(notificationPath('sales.work_digest', {})).toBe('/crm/work');
