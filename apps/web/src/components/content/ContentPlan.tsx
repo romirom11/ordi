@@ -7,30 +7,35 @@
  */
 import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, CalendarDays, ChevronLeft, ChevronRight, Inbox as InboxIcon, Plus } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Inbox as InboxIcon } from 'lucide-react';
 import { CONTENT_ITEM_TYPES, type ContentItemType } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { useNavigate, useSearchParams } from '../../lib/router';
 import { formatMonthTitle, today as todayDate, weekStartsOn } from '../../lib/dates';
 import { useContentItems, type ContentBrand, type ContentItem } from '../../lib/queries';
-import { Button, EmptyState, IconButton, Input, SegmentedControl, Select, Skeleton } from '../ui';
+import { Button, EmptyState, IconButton, Input, Select, Skeleton, Tooltip } from '../ui';
 import { ConfirmDialog, Dialog, toast } from '../overlays';
 import type { SavedView } from '../views/SavedViewsBar';
 import { fill } from './i18n';
 import { fmtDayHeading, fmtWhen, itemTitle } from './itemBits';
 import { ItemPanel } from './ItemPanel';
 import { RubricBalancePanel } from './RubricBalancePanel';
-import { PlanFiltersBar, PlanSavedViews } from './PlanFiltersBar';
+import { FilterChipsRow, FilterMenu, ViewFab } from '../views/ViewControls';
+import { PlanDisplayMenu, PlanSavedViews, usePlanFilters } from './PlanViewControls';
 import { DayList, MonthView, UndatedTray, WeekView, type DropTarget } from './PlanViews';
 import {
   anchorFromParams, dayParam, filtersFromParams, filtersQuery, modeFromParams, paramsFromSavedView, withFilters, type PlanFilters,
 } from './planFilters';
-import { moveToDay, moveToHour, placeOnDay, stepAnchor, viewRange, type CalendarMode } from './schedule';
+import { moveToDay, moveToHour, placeOnDay, stepAnchor, viewRange } from './schedule';
 import './planI18n';
 import './ideasI18n';
 
-export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[]; brandsLoading: boolean }) {
+export function ContentPlan({ brands, brandsLoading, creating, onCreating }: {
+  brands: ContentBrand[]; brandsLoading: boolean;
+  /** The New publication dialog: opened from the page header's primary action. */
+  creating: boolean; onCreating: (open: boolean) => void;
+}) {
   const t = useT();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -43,7 +48,6 @@ export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[];
   // The rubric balance beside the calendar (U5): in the URL, so a planner's link keeps it open.
   const showBalance = sp.get('balance') === '1';
   const seesBalance = brands.some((b) => b.rubrics !== undefined);
-  const [creating, setCreating] = useState(false);
   const [pendingMove, setPendingMove] = useState<{ item: ContentItem; publishAt: string } | null>(null);
 
   const go = (next: URLSearchParams, replace = true) => {
@@ -96,56 +100,56 @@ export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[];
   };
 
   const setFilters = (f: PlanFilters) => go(withFilters(sp, f));
+  const filterKit = usePlanFilters(filters, brands, setFilters);
   const applyView = (v: SavedView) => go(paramsFromSavedView(sp, v.filters as Record<string, unknown> | null));
   const step = (dir: -1 | 1) => setParam('date', dayParam(stepAnchor(mode, anchor, dir)));
   const title = mode === 'month' ? formatMonthTitle(anchor) : `${fmtDayHeading(days[0]!)} – ${fmtDayHeading(days[days.length - 1]!)}`;
-  const writable = brands.filter((b) => b.access.edit && b.accounts.some((a) => !a.archived));
+  const writable = writableBrands(brands);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* One toolbar, two rows, like CRM's: where in time, then what is shown. */}
-      <div className="space-y-2 border-b border-border px-4 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <SegmentedControl<CalendarMode>
-            value={mode}
-            onChange={(m) => setParam('mode', m === 'month' ? null : m)}
-            options={[
-              { key: 'month', label: t('content.mode.month') },
-              { key: 'week', label: t('content.mode.week') },
-              { key: 'list', label: t('content.mode.list') },
-            ]}
-            className="w-56"
-          />
-          <div className="flex items-center gap-0.5">
-            <IconButton size="sm" onClick={() => step(-1)} aria-label={t('content.prev')}><ChevronLeft size={15} /></IconButton>
-            <Button size="xs" variant="outline" onClick={() => setParam('date', null)}>{t('content.today')}</Button>
-            <IconButton size="sm" onClick={() => step(1)} aria-label={t('content.next')}><ChevronRight size={15} /></IconButton>
-          </div>
-          <h2 className="text-sm font-semibold capitalize" data-testid="content-range">{title}</h2>
-          <div className="ml-auto flex items-center gap-2">
-            {seesBalance && (
-              <Button size="sm" variant={showBalance ? 'outline' : 'ghost'} onClick={() => setParam('balance', showBalance ? null : '1')} aria-pressed={showBalance} data-testid="balance-toggle">
-                <BarChart3 size={14} /> {t('balance.toggle')}
-              </Button>
-            )}
-            <Button size="sm" variant={showUndated ? 'outline' : 'ghost'} onClick={() => setShowUndated((v) => !v)} aria-pressed={showUndated}>
-              <InboxIcon size={14} /> {t('content.undated')} <span className="tabular-nums text-faint">{undated.length}</span>
-            </Button>
-            {writable.length > 0 && (
-              <Button size="sm" variant="primary" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newItem')}</Button>
-            )}
-          </div>
+      {/* One quiet line: where in time on the leading side, the undated tray
+          as the one quiet item on the trailing side. The primary action is
+          the page header's; filters, saved views and the display options sit
+          behind the floating pill (progressive disclosure, like the project
+          Tasks list). */}
+      <div className="flex min-h-[44px] flex-wrap items-center gap-2 border-b border-border px-4 py-1.5">
+        <div className="flex items-center gap-0.5">
+          <Tooltip label={t('content.prev')}>
+            <IconButton onClick={() => step(-1)} aria-label={t('content.prev')}><ChevronLeft size={15} /></IconButton>
+          </Tooltip>
+          <Button size="sm" variant="outline" onClick={() => setParam('date', null)}>{t('content.today')}</Button>
+          <Tooltip label={t('content.next')}>
+            <IconButton onClick={() => step(1)} aria-label={t('content.next')}><ChevronRight size={15} /></IconButton>
+          </Tooltip>
         </div>
-
-        <PlanFiltersBar
-          filters={filters}
-          brands={brands}
-          onChange={setFilters}
-          trailing={<PlanSavedViews className="ml-auto" current={{ filters, mode }} onApply={applyView} />}
-        />
+        <h2 className="text-sm font-semibold capitalize" data-testid="content-range">{title}</h2>
+        <Button
+          size="sm"
+          variant={showUndated ? 'outline' : 'ghost'}
+          className="ml-auto"
+          onClick={() => setShowUndated((v) => !v)}
+          aria-pressed={showUndated}
+          title={t('content.undatedTitle')}
+        >
+          <InboxIcon size={14} /> {t('content.undated')} <span className="tabular-nums text-faint">{undated.length}</span>
+        </Button>
       </div>
 
-      <div className="p-4">
+      <FilterChipsRow chips={filterKit.chips} onClear={filterKit.clear} />
+
+      <ViewFab>
+        <PlanSavedViews current={{ filters, mode }} onApply={applyView} />
+        <FilterMenu dims={filterKit.dims} active={filterKit.chips.length > 0} side="top" />
+        <PlanDisplayMenu
+          mode={mode}
+          onMode={(m) => setParam('mode', m === 'month' ? null : m)}
+          balance={seesBalance ? { on: showBalance, onChange: (on) => setParam('balance', on ? '1' : null) } : undefined}
+        />
+      </ViewFab>
+
+      {/* pb-16: room under the last row for the floating view controls. */}
+      <div className="p-4 pb-16">
         {!brandsLoading && brands.every((b) => !b.accounts.length) ? (
           <div className="rounded-lg border border-border bg-card">
             <EmptyState icon={<CalendarDays size={18} />} title={t('content.planEmpty')} hint={t('content.noAccountsYet')} />
@@ -178,7 +182,7 @@ export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[];
       </div>
 
       <ItemPanel itemId={itemId} onClose={close} />
-      <NewItemDialog open={creating} onClose={() => setCreating(false)} brands={writable} onCreated={(id) => { setCreating(false); open(id); }} />
+      <NewItemDialog open={creating} onClose={() => onCreating(false)} brands={writable} onCreated={(id) => { onCreating(false); open(id); }} />
       <ConfirmDialog
         open={!!pendingMove}
         onClose={() => setPendingMove(null)}
@@ -190,6 +194,11 @@ export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[];
       />
     </div>
   );
+}
+
+/** The brands a publication can be created for: writable, with an account in use. */
+export function writableBrands(brands: ContentBrand[]): ContentBrand[] {
+  return brands.filter((b) => b.access.edit && b.accounts.some((a) => !a.archived));
 }
 
 function NewItemDialog({ open, onClose, brands, onCreated }: {

@@ -13,12 +13,9 @@ import { useMe } from '../../lib/auth';
 import type { ProjectOption } from '../../lib/projectRoles';
 import { brandProjects } from './brandProjects';
 
-/* The filter rows of the Content tabs: every filter is the same pill (a
- * SearchSelect, or a SelectTrigger for a multi-pick), and a long brand or
- * handle truncates instead of stretching the row. A filter in use gets the
- * accent border, so a glance tells which of the row narrow what is shown. */
+/* A SearchSelect in a Content toolbar (the media library's Upload to): a
+ * long brand truncates instead of stretching the row. */
 export const FILTER_PILL = 'max-w-[14rem]';
-export const filterPillTrigger = (active: boolean): string | undefined => (active ? 'border-primary/50' : undefined);
 
 /**
  * The projects where the user may create a brand (`member`) or move one to

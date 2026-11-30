@@ -9,7 +9,7 @@
  */
 import { useRef, useState, type DragEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ImagePlus, Search } from 'lucide-react';
+import { CircleDot, Globe, ImagePlus, Search, Shapes, Tag } from 'lucide-react';
 import { CONTENT_ASSET_STATUSES, CONTENT_ASSET_TYPES, type ContentAssetStatus, type ContentAssetType } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
@@ -18,7 +18,8 @@ import { useContentAssets, useContentNetworks, type ContentAsset, type ContentBr
 import { Badge, EmptyState, Input, Skeleton, Spinner, cn } from '../ui';
 import { toast } from '../overlays';
 import { SearchSelect } from '../SearchSelect';
-import { BrandDot, FILTER_PILL, NetworkIcon, filterPillTrigger } from './shared';
+import { FilterChipsRow, FilterMenu, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
+import { BrandDot, FILTER_PILL, NetworkIcon } from './shared';
 import { fill } from './i18n';
 import { MediaThumb } from './MediaThumb';
 import { titleFromFilename, typeForUpload } from './mediaHelpers';
@@ -91,66 +92,58 @@ export function MediaLibrary({ brands, onOpen }: { brands: ContentBrand[]; onOpe
     if (target) void upload([...e.dataTransfer.files]);
   };
 
+  // The filters, in the shared Filter popover; picking the picked value again takes it back.
+  const nets = networks.data ?? [];
+  const dims: FilterDim[] = [
+    {
+      key: 'brand', label: t('content.filter.brand'), icon: <Tag size={14} />, count: brandId ? 1 : 0,
+      options: brands.map((b) => ({ key: b.id, icon: <BrandDot color={b.color} size={9} />, label: b.name, selected: brandId === b.id, toggle: () => setBrandId(brandId === b.id ? '' : b.id) })),
+    },
+    {
+      key: 'type', label: t('content.asset.type'), icon: <Shapes size={14} />, count: type ? 1 : 0,
+      options: CONTENT_ASSET_TYPES.map((ty) => ({ key: ty, icon: <Shapes size={14} />, label: t(`content.assetType.${ty}`), selected: type === ty, toggle: () => setType(type === ty ? '' : ty) })),
+    },
+    {
+      key: 'network', label: t('content.asset.networks'), icon: <Globe size={14} />, count: networkId ? 1 : 0,
+      options: nets.map((n) => ({ key: n.id, icon: <NetworkIcon kind={n.kind} size={14} />, label: n.name, selected: networkId === n.id, toggle: () => setNetworkId(networkId === n.id ? '' : n.id) })),
+    },
+    {
+      key: 'status', label: t('content.asset.status'), icon: <CircleDot size={14} />, count: status ? 1 : 0,
+      options: CONTENT_ASSET_STATUSES.map((st) => ({ key: st, icon: <CircleDot size={14} />, label: t(`content.assetStatus.${st}`), selected: status === st, toggle: () => setStatus(status === st ? '' : st) })),
+    },
+  ];
+  const chipBrand = brands.find((b) => b.id === brandId);
+  const chipNet = nets.find((n) => n.id === networkId);
+  const chips: ChipSpec[] = [
+    ...(brandId ? [{ key: 'brand', icon: chipBrand ? <BrandDot color={chipBrand.color} size={8} /> : <Tag size={12} />, label: chipBrand?.name ?? t('content.filter.brand'), onRemove: () => setBrandId('') }] : []),
+    ...(type ? [{ key: 'type', icon: <Shapes size={12} className="text-muted-foreground" />, label: t(`content.assetType.${type}`), onRemove: () => setType('') }] : []),
+    ...(networkId ? [{ key: 'network', icon: chipNet ? <NetworkIcon kind={chipNet.kind} size={12} /> : <Globe size={12} />, label: chipNet?.name ?? t('content.asset.networks'), onRemove: () => setNetworkId('') }] : []),
+    ...(status ? [{ key: 'status', icon: <CircleDot size={12} className="text-muted-foreground" />, label: t(`content.assetStatus.${status}`), onRemove: () => setStatus('') }] : []),
+  ];
+
   const list = assets.data ?? [];
   const filtered = !!(brandId || type || networkId || status || tag.trim() || text.trim());
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
+      {/* One quiet line with the two text fields; the other filters sit behind
+          the floating Filter button and show as chips once set, as on the plan. */}
+      <div className="flex min-h-[44px] flex-wrap items-center gap-2 border-b border-border px-4 py-1.5">
         <div className="relative w-56">
           <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" aria-hidden />
           <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('content.media.search')} aria-label={t('content.media.search')} className="pl-7" />
         </div>
-        <SearchSelect
-          className={FILTER_PILL}
-          triggerClassName={filterPillTrigger(!!brandId)}
-          ariaLabel={t('content.filter.brand')}
-          value={brandId}
-          onChange={setBrandId}
-          options={[
-            { value: '', label: t('content.media.allBrands') },
-            ...brands.map((b) => ({ value: b.id, label: b.name, icon: <BrandDot color={b.color} size={8} /> })),
-          ]}
-        />
-        <SearchSelect
-          className={FILTER_PILL}
-          triggerClassName={filterPillTrigger(!!type)}
-          ariaLabel={t('content.asset.type')}
-          value={type}
-          onChange={(v) => setType(v as ContentAssetType | '')}
-          options={[
-            { value: '', label: t('content.media.allTypes') },
-            ...CONTENT_ASSET_TYPES.map((ty) => ({ value: ty, label: t(`content.assetType.${ty}`) })),
-          ]}
-        />
-        <SearchSelect
-          className={FILTER_PILL}
-          triggerClassName={filterPillTrigger(!!networkId)}
-          ariaLabel={t('content.asset.networks')}
-          value={networkId}
-          onChange={setNetworkId}
-          options={[
-            { value: '', label: t('content.media.allNetworks') },
-            ...(networks.data ?? []).map((n) => ({ value: n.id, label: n.name, icon: <NetworkIcon kind={n.kind} size={13} /> })),
-          ]}
-        />
-        <SearchSelect
-          className={FILTER_PILL}
-          triggerClassName={filterPillTrigger(!!status)}
-          ariaLabel={t('content.asset.status')}
-          value={status}
-          onChange={(v) => setStatus(v as ContentAssetStatus | '')}
-          options={[
-            { value: '', label: t('content.media.allStatuses') },
-            ...CONTENT_ASSET_STATUSES.map((st) => ({ value: st, label: t(`content.assetStatus.${st}`) })),
-          ]}
-        />
         <div className="w-32">
           <Input value={tag} onChange={(e) => setTag(e.target.value)} placeholder={t('content.media.tag')} aria-label={t('content.media.tag')} />
         </div>
       </div>
+      <FilterChipsRow chips={chips} onClear={() => { setBrandId(''); setType(''); setNetworkId(''); setStatus(''); }} />
+      <ViewFab>
+        <FilterMenu dims={dims} active={chips.length > 0} side="top" />
+      </ViewFab>
 
-      <div className="space-y-4 p-4">
+      {/* pb-16: room under the last row for the floating filter button. */}
+      <div className="space-y-4 p-4 pb-16">
         {writable.length > 0 ? (
           <div
             onDragOver={(e) => { e.preventDefault(); setDragging(true); }}

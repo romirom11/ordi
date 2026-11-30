@@ -11,7 +11,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Bot, ExternalLink, Lightbulb, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Bot, CircleDot, ExternalLink, Hash, Lightbulb, Plus, Search, SignalHigh, Sparkles, Tag, Trash2, UserCircle2 } from 'lucide-react';
 import { CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
@@ -22,8 +22,8 @@ import {
 } from '../../lib/queries';
 import { Avatar, Button, EmptyState, IconButton, Input, Select, Skeleton, Textarea, cn } from '../ui';
 import { ConfirmDialog, Dialog, SidePanel, toast } from '../overlays';
-import { SearchSelect } from '../SearchSelect';
-import { BrandDot, FILTER_PILL, filterPillTrigger } from './shared';
+import { FilterChipsRow, FilterMenu, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
+import { BrandDot } from './shared';
 import { fill } from './i18n';
 import { StatusBadge } from './itemBits';
 import { fromZonedInput } from './schedule';
@@ -69,6 +69,10 @@ function RubricChip({ rubric }: { rubric: NonNullable<ContentIdea['rubric']> }) 
     </Chip>
   );
 }
+
+const rubricDot = (color: string, size = 8) => (
+  <span aria-hidden className="mx-0.5 block shrink-0 rounded-full" style={{ width: size, height: size, background: color }} />
+);
 
 /** What a failed idea write tells the reader. */
 function ideaError(e: unknown, t: (k: string) => string): string {
@@ -124,6 +128,59 @@ export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; b
   const people = byName(activeUsers(users.data));
   const openIdea = (id: string | null) => setParam('idea', id);
 
+  // The filters, in the shared Filter popover: picking the picked value again
+  // takes it back; a brand change clears the rubric (setParam does).
+  const pick = (k: string, cur: string, v: string) => setParam(k, cur === v ? null : v);
+  const rubrics = (brand?.rubrics ?? []).filter((r) => !r.archived || r.id === rubricId);
+  const statusLabel = (st: string) => (st === 'all' ? t('content.filter.anyStatus') : t(`idea.status.${st}`));
+  const dims: FilterDim[] = [
+    {
+      key: 'brand', label: t('content.filter.brand'), icon: <Tag size={14} />, count: brandId ? 1 : 0,
+      options: own.map((b) => ({ key: b.id, icon: <BrandDot color={b.color} size={9} />, label: b.name, selected: brandId === b.id, toggle: () => pick('brand', brandId, b.id) })),
+    },
+    // Rubrics belong to a brand: the kind appears once a brand is picked.
+    ...(brand ? [{
+      key: 'rubric', label: t('content.filter.rubric'), icon: <Hash size={14} />, count: rubricId ? 1 : 0,
+      options: rubrics.map((r) => ({ key: r.id, icon: rubricDot(r.color), label: r.name, selected: rubricId === r.id, toggle: () => pick('rubric', rubricId, r.id) })),
+    }] : []),
+    {
+      // "New" is the default: picking it, or the picked one again, goes back to it.
+      key: 'status', label: t('content.filter.status'), icon: <CircleDot size={14} />, count: status !== 'new' ? 1 : 0,
+      options: [...CONTENT_IDEA_STATUSES, 'all'].map((st) => ({
+        key: st, icon: <CircleDot size={14} />, label: statusLabel(st), selected: status === st,
+        toggle: () => setParam('status', st === 'new' || status === st ? null : st),
+      })),
+    },
+    {
+      key: 'priority', label: t('idea.priorityLabel'), icon: <SignalHigh size={14} />, count: priority ? 1 : 0,
+      options: [...CONTENT_IDEA_PRIORITIES].reverse().map((p) => ({ key: p, icon: <SignalHigh size={14} />, label: t(`idea.priority.${p}`), selected: priority === p, toggle: () => pick('priority', priority, p) })),
+    },
+    {
+      key: 'by', label: t('idea.proposedBy'), icon: <UserCircle2 size={14} />, count: proposedBy ? 1 : 0,
+      options: people.map((u) => ({
+        key: u.id, icon: <Avatar name={u.name} src={u.avatar} size={16} agent={u.actorType === 'agent'} />, label: u.name,
+        selected: proposedBy === u.id, toggle: () => pick('by', proposedBy, u.id),
+      })),
+    },
+  ];
+  const chips: ChipSpec[] = [];
+  if (brandId) chips.push({ key: 'brand', icon: brand ? <BrandDot color={brand.color} size={8} /> : <Tag size={12} />, label: brand?.name ?? t('content.filter.brand'), onRemove: () => setParam('brand', null) });
+  if (rubricId) {
+    const r = brand?.rubrics?.find((x) => x.id === rubricId);
+    chips.push({ key: 'rubric', icon: r ? rubricDot(r.color, 7) : <Hash size={12} />, label: r?.name ?? t('content.filter.rubric'), onRemove: () => setParam('rubric', null) });
+  }
+  if (status !== 'new') chips.push({ key: 'status', icon: <CircleDot size={12} className="text-muted-foreground" />, label: statusLabel(status), onRemove: () => setParam('status', null) });
+  if (priority) chips.push({ key: 'priority', icon: <SignalHigh size={12} className="text-muted-foreground" />, label: t(`idea.priority.${priority}`), onRemove: () => setParam('priority', null) });
+  if (proposedBy) {
+    const u = (users.data ?? []).find((x) => x.id === proposedBy);
+    chips.push({ key: 'by', icon: <Avatar name={u?.name ?? '?'} src={u?.avatar} size={14} agent={u?.actorType === 'agent'} />, label: u?.name ?? '?', onRemove: () => setParam('by', null) });
+  }
+  const clearFilters = () => {
+    const next = new URLSearchParams(sp);
+    for (const k of ['brand', 'rubric', 'status', 'priority', 'by']) next.delete(k);
+    go(next);
+  };
+
   if (!brandsLoading && !own.length) {
     return (
       <div className="p-4">
@@ -136,72 +193,21 @@ export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; b
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2" data-testid="idea-filters">
+      {/* One quiet line with the search; the filters sit behind the floating
+          Filter button and show as chips once set, as on the plan. */}
+      <div className="flex min-h-[44px] items-center gap-2 border-b border-border px-4 py-1.5" data-testid="idea-filters">
         <div className="relative w-56">
           <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
           <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('idea.search')} className="pl-7" aria-label={t('idea.search')} />
         </div>
-        <SearchSelect
-          className={FILTER_PILL}
-          triggerClassName={filterPillTrigger(!!brandId)}
-          ariaLabel={t('content.filter.brand')}
-          value={brandId}
-          onChange={(v) => setParam('brand', v || null)}
-          options={[
-            { value: '', label: t('content.filter.allBrands') },
-            ...own.map((b) => ({ value: b.id, label: b.name, icon: <BrandDot color={b.color} size={8} /> })),
-          ]}
-        />
-        {brand && (
-          <SearchSelect
-            className={FILTER_PILL}
-            triggerClassName={filterPillTrigger(!!rubricId)}
-            ariaLabel={t('content.filter.rubric')}
-            value={rubricId}
-            onChange={(v) => setParam('rubric', v || null)}
-            options={[
-              { value: '', label: t('content.filter.allRubrics') },
-              ...(brand.rubrics ?? []).filter((r) => !r.archived || r.id === rubricId).map((r) => ({ value: r.id, label: r.name })),
-            ]}
-          />
-        )}
-        <SearchSelect
-          className={FILTER_PILL}
-          triggerClassName={filterPillTrigger(status !== 'new')}
-          ariaLabel={t('content.filter.status')}
-          value={status}
-          onChange={(v) => setParam('status', v === 'new' ? null : v)}
-          options={[
-            ...CONTENT_IDEA_STATUSES.map((st) => ({ value: st, label: t(`idea.status.${st}`) })),
-            { value: 'all', label: t('content.filter.anyStatus') },
-          ]}
-        />
-        <SearchSelect
-          className={FILTER_PILL}
-          triggerClassName={filterPillTrigger(!!priority)}
-          ariaLabel={t('idea.priorityLabel')}
-          value={priority}
-          onChange={(v) => setParam('priority', v || null)}
-          options={[
-            { value: '', label: t('idea.anyPriority') },
-            ...[...CONTENT_IDEA_PRIORITIES].reverse().map((p) => ({ value: p, label: t(`idea.priority.${p}`) })),
-          ]}
-        />
-        <SearchSelect
-          className={FILTER_PILL}
-          triggerClassName={filterPillTrigger(!!proposedBy)}
-          width={220}
-          ariaLabel={t('idea.proposedBy')}
-          value={proposedBy}
-          onChange={(v) => setParam('by', v || null)}
-          options={[
-            { value: '', label: t('idea.anyone') },
-            ...people.map((u) => ({ value: u.id, label: u.name, icon: <Avatar name={u.name} src={u.avatar} size={16} agent={u.actorType === 'agent'} /> })),
-          ]}
-        />
       </div>
+      <FilterChipsRow chips={chips} onClear={clearFilters} />
+      <ViewFab>
+        <FilterMenu dims={dims} active={chips.length > 0} side="top" />
+      </ViewFab>
 
-      <div className="flex items-start gap-3 p-4">
+      {/* pb-16: room under the last row for the floating filter button. */}
+      <div className="flex items-start gap-3 p-4 pb-16">
         <div className="min-w-0 flex-1 space-y-3">
           {/* A brand picked in the filter is where a quick add goes: none when the reader only reads it. */}
           {writable.length > 0 && (!brand || brand.access.edit) && <QuickAdd brands={writable} brandId={brand?.id} />}

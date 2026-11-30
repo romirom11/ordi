@@ -24,7 +24,7 @@ import { Dialog, toast } from '../components/overlays';
 import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel';
 import { BrandDot, NetworkIcon, useBrandProjects } from '../components/content/shared';
 import { fill } from '../components/content/i18n';
-import { ContentPlan } from '../components/content/ContentPlan';
+import { ContentPlan, writableBrands } from '../components/content/ContentPlan';
 import { IdeasView } from '../components/content/IdeasView';
 import { MediaLibrary } from '../components/content/MediaLibrary';
 import { AssetPanel } from '../components/content/AssetPanel';
@@ -45,6 +45,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
   const library = can('projects.read');
   const brands = useContentBrands();
   const [creating, setCreating] = useState(false);
+  const [creatingItem, setCreatingItem] = useState(false);
   // A brand is created in a project where the user is a member or admin; a
   // guest of a project reads its brands but never creates one.
   const targets = useBrandProjects('member').projects;
@@ -59,7 +60,14 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
         title={t('nav.content')}
         subtitle={tab === 'plan' ? t('content.planSubtitle') : tab === 'ideas' ? t('content.ideasSubtitle') : tab === 'media' ? t('content.media.subtitle') : t('content.subtitle')}
         breadcrumbs={<Breadcrumbs items={[{ label: t('nav.content') }]} />}
-        actions={tab === 'brands' && mayCreate && <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>}
+        actions={
+          // The one primary action of the tab, as CRM's New deal.
+          tab === 'plan' ? (writableBrands(list).length > 0 && (
+            <Button size="sm" onClick={() => setCreatingItem(true)}><Plus size={14} /> {t('content.newItem')}</Button>
+          )) : tab === 'brands' ? (mayCreate && (
+            <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>
+          )) : undefined
+        }
       />
       <div className="border-b border-border px-4">
         <Tabs<ContentTab>
@@ -75,7 +83,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
       </div>
 
       {tab === 'plan' ? (
-        <ContentPlan brands={list} brandsLoading={brands.isLoading} />
+        <ContentPlan brands={list} brandsLoading={brands.isLoading} creating={creatingItem} onCreating={setCreatingItem} />
       ) : tab === 'ideas' ? (
         <IdeasView brands={list} brandsLoading={brands.isLoading} />
       ) : tab === 'media' ? (

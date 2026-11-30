@@ -154,8 +154,12 @@ test('media from the library is attached to a publication and pinned into its ap
 
   // Upload into the brand's library from the Media tab.
   await page.goto('/content/media');
+  // The brand filter, behind the floating Filter button; the upload goes to the brand filtered to.
+  await page.getByRole('button', { name: 'Filter', exact: true }).click();
   await page.getByRole('button', { name: 'Brand', exact: true }).click();
-  await page.getByRole('menuitemradio', { name: `Solovei ${stamp}` }).click();
+  await page.getByRole('button', { name: `Solovei ${stamp}` }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('filter-chips')).toContainText(`Solovei ${stamp}`);
   await page.getByTestId('media-file-input').setInputFiles([
     { name: 'launch-cover.png', mimeType: 'image/png', buffer: png(1600, 900, [217, 72, 15]) },
     { name: 'december-banner.png', mimeType: 'image/png', buffer: png(1500, 500, [31, 111, 235]) },
