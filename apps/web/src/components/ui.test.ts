@@ -8,7 +8,7 @@
  * rather than exact strings — the point is that past and future differ.
  */
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { fmtDate, fmtRelative } from './ui';
+import { cn, fmtDate, fmtRelative } from './ui';
 
 const NOW = new Date('2026-07-29T12:00:00.000Z');
 
@@ -60,5 +60,45 @@ describe('fmtRelative', () => {
   it('renders nothing for a missing value', () => {
     expect(fmtRelative(null)).toBe('');
     expect(fmtRelative(undefined)).toBe('');
+  });
+});
+
+/*
+ * cn merges, so a caller's class overrides the component's base class of the
+ * same kind. With plain clsx both stayed and the stylesheet's order decided,
+ * which is how `<Input className="w-40" />` stayed full width.
+ */
+describe('cn', () => {
+  it('lets a caller override the base size of a control', () => {
+    expect(cn('h-8 w-full px-2.5', 'w-40')).toBe('h-8 px-2.5 w-40');
+    expect(cn('h-8 w-full', 'h-7 w-24')).toBe('h-7 w-24');
+    expect(cn('px-2.5 py-1', 'px-4')).toBe('py-1 px-4');
+    expect(cn('p-3', 'px-4 pb-4 pt-1')).toBe('p-3 px-4 pb-4 pt-1');
+  });
+
+  it('keeps the size and the colour of text apart', () => {
+    expect(cn('text-[13px] text-foreground', 'text-xs')).toBe('text-foreground text-xs');
+    expect(cn('text-sm text-muted-foreground', 'text-faint')).toBe('text-sm text-faint');
+    expect(cn('text-xs', 'text-primary-foreground')).toBe('text-xs text-primary-foreground');
+  });
+
+  it('merges the theme colours by kind', () => {
+    expect(cn('bg-transparent', 'bg-elevated')).toBe('bg-elevated');
+    expect(cn('bg-surface', 'bg-muted/40')).toBe('bg-muted/40');
+    expect(cn('border border-input', 'border-border-strong')).toBe('border border-border-strong');
+    expect(cn('focus:ring-2 focus:ring-ring/25', 'focus:ring-0')).toBe('focus:ring-ring/25 focus:ring-0');
+  });
+
+  it('knows the theme shadows and easings', () => {
+    expect(cn('shadow-pop', 'shadow-modal')).toBe('shadow-modal');
+    expect(cn('shadow-sm', 'shadow-pop')).toBe('shadow-pop');
+    expect(cn('shadow-pop', 'shadow-primary/20')).toBe('shadow-pop shadow-primary/20');
+    expect(cn('ease-out', 'ease-smooth-out')).toBe('ease-smooth-out');
+    expect(cn('ease-smooth-out', 'ease-bounce')).toBe('ease-bounce');
+  });
+
+  it('leaves classes it does not know alone', () => {
+    expect(cn('row-enter anim-pop-in', 'page-enter')).toBe('row-enter anim-pop-in page-enter');
+    expect(cn('h-8', false, undefined, { 'w-full': true })).toBe('h-8 w-full');
   });
 });
