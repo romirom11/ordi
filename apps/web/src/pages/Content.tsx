@@ -81,8 +81,11 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
             ...(library ? [{ key: 'media' as const, label: t('content.tab.media'), icon: <ImageIcon size={15} /> }] : []),
           ]}
         />
-        {/* The plan's date navigation renders here (ContentPlan's toolbarSlot). */}
-        <div ref={setToolbarSlot} className="flex min-w-0 flex-1 flex-wrap items-center gap-2 empty:hidden" />
+        {/* The plan's date navigation renders here (ContentPlan's toolbarSlot). It
+            starts at its natural width (grow, not flex-1), so when the line is
+            too narrow it drops under the tabs as a whole instead of squeezing
+            into a column beside them. */}
+        <div ref={setToolbarSlot} className="flex min-w-0 grow flex-wrap items-center gap-2 empty:hidden" />
       </div>
 
       {tab === 'plan' ? (
