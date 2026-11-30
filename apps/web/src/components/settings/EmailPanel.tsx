@@ -4,7 +4,7 @@ import { Mail, MoreHorizontal, Pencil, Plus, Plug, Send, ShieldCheck, Receipt, T
 import { api, ApiError } from '../../lib/api';
 import { useT, extendDict } from '../../lib/i18n';
 import { Button, EmptyState, Input, Skeleton, Spinner, Switch } from '../ui';
-import { ConfirmDialog, Dialog, DropdownMenu, MenuItem, MenuSeparator, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuSeparator, toast } from '../overlays';
 import { AnimatedRow, Field, RowList, SectionHead } from './primitives';
 
 extendDict({
@@ -236,8 +236,7 @@ function SenderDialog({ sender, onClose, onSaved }: { sender: MailSenderView | '
 
   return (
     <Dialog open={sender !== null} onClose={onClose} title={editing ? t('email.edit') : t('email.add')} width={540}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-3"
+      <DialogBody
         onSubmit={(e) => { e.preventDefault(); if (valid) save.mutate(); }}
       >
         <div className="grid grid-cols-2 gap-3">
@@ -274,11 +273,11 @@ function SenderDialog({ sender, onClose, onSaved }: { sender: MailSenderView | '
           <Switch checked={form.secure} onChange={(v) => { set('secure', v); if (v && form.port === 587) set('port', 465); if (!v && form.port === 465) set('port', 587); }} label={t('email.secure')} />
           <span className="text-[13px]">{t('email.secure')}</span>
         </div>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" disabled={!valid || save.isPending}>{save.isPending ? <Spinner /> : null} {t('common.save')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

@@ -11,7 +11,7 @@ import { useCan } from '../../lib/auth';
 import {
   Button, IconButton, Input, Select, Badge, Skeleton, Spinner, fmtDate, cn,
 } from '../ui';
-import { Dialog, ConfirmDialog, SidePanel, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, SidePanel, toast } from '../overlays';
 import { SectionHead, Field, RowList, Disclosure, StatusChip } from './primitives';
 import { OAuthCredentials } from './integrationsConfig';
 import { DopplerCard, useDopplerConnections } from './DopplerCard';
@@ -910,7 +910,7 @@ function AddWebhookDialog({ open, onClose }: { open: boolean; onClose: () => voi
 
   return (
     <Dialog open={open} onClose={onClose} title={t('settings.addWebhook')} width={520}>
-      <div className="space-y-3 p-4">
+      <DialogBody>
         <Field label="URL"><Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/hooks/ordi" autoFocus /></Field>
         <Field label={t('settings.webhookSecret')}>
           <Input value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="whsec_…" />
@@ -930,13 +930,13 @@ function AddWebhookDialog({ open, onClose }: { open: boolean; onClose: () => voi
             ))}
           </div>
         </div>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button size="sm" onClick={() => add.mutate()} disabled={!valid || add.isPending}>
             {add.isPending ? <Spinner /> : <Plus size={14} />} {t('common.add')}
           </Button>
-        </div>
-      </div>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

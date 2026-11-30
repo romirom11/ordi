@@ -72,6 +72,10 @@ line looks strange but is deliberate, that is worth a comment.
   goes through the tokens.
 - Reuse the primitives in `components/ui.tsx` and `components/overlays.tsx`
   before writing a new one.
+- A dialog puts its content in `DialogBody` (a `<form>` when given `onSubmit`,
+  `scroll` for tall content) and its buttons in `DialogFooter`, and never pads
+  itself: `className` on the body is for layout only. `dialogLayout.test.tsx`
+  enforces it.
 - Register translations with `extendDict` at the top of your module, in both
   `en` and `uk`. Never leave a user-visible string untranslated.
 - Shared query hooks belong in `lib/queries.ts`. Two components fetching the same

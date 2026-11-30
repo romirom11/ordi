@@ -21,7 +21,7 @@ import {
   Skeleton, Spinner, Tooltip, cn, fmtMoney, fmtDate,
 } from '../components/ui';
 import { SearchSelect } from '../components/SearchSelect';
-import { ConfirmDialog, Dialog, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, toast } from '../components/overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, toast } from '../components/overlays';
 import { EntityActivity } from '../components/EntityActivity';
 import { useT } from '../lib/i18n';
 import { RailResizeHandle, useRailWidth } from '../components/RailResize';
@@ -760,7 +760,7 @@ function ProjectsRail({ companyId }: { companyId: string }) {
       />
 
       <Dialog open={linking} onClose={() => { setLinking(false); setLinkId(''); }} title={t('crm.linkExistingProject')} width={420}>
-        <div className="space-y-3 px-4 pb-4 pt-1">
+        <DialogBody>
           {allQ.isLoading ? (
             <Skeleton className="h-8" />
           ) : candidates.length === 0 ? (
@@ -776,7 +776,7 @@ function ProjectsRail({ companyId }: { companyId: string }) {
               }))}
             />
           )}
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button variant="ghost" size="sm" onClick={() => { setLinking(false); setLinkId(''); }}>{t('common.cancel')}</Button>
             <Button
               size="sm"
@@ -785,8 +785,8 @@ function ProjectsRail({ companyId }: { companyId: string }) {
             >
               {link.isPending ? <Spinner /> : t('crm.linkProject')}
             </Button>
-          </div>
-        </div>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
     </div>
   );

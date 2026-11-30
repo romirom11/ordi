@@ -12,7 +12,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, Plus, Sun, Trash2 } from 'lucide-react';
 import { api, ApiError, qs } from '../../lib/api';
 import { Button, IconButton, Input, Spinner, Skeleton, EmptyState, cn, fmtDate } from '../ui';
-import { Dialog, ConfirmDialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../overlays';
 import { DateField } from '../DatePicker';
 import { SectionHead, Field, RowList, AnimatedRow } from './primitives';
 import { useT, extendDict } from '../../lib/i18n';
@@ -223,20 +223,19 @@ function CalendarDialog({ open, onClose, onCreated }: { open: boolean; onClose: 
 
   return (
     <Dialog open={open} onClose={onClose} title={t('holidays.newCalendar')} width={380}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) save.mutate(); }}
       >
         <Field label={t('holidays.calendarName')}>
           <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Ukraine 2026" />
         </Field>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!name.trim() || save.isPending}>
             {save.isPending ? <Spinner /> : null} {t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -261,8 +260,7 @@ function HolidayDialog({ open, calendar, onClose }: { open: boolean; calendar: H
 
   return (
     <Dialog open={open} onClose={onClose} title={t('holidays.add')} width={380}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e: FormEvent) => { e.preventDefault(); if (date && name.trim()) save.mutate(); }}
       >
         <Field label={t('holidays.date')}>
@@ -271,13 +269,13 @@ function HolidayDialog({ open, calendar, onClose }: { open: boolean; calendar: H
         <Field label={t('common.name')}>
           <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Independence Day" />
         </Field>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!date || !name.trim() || save.isPending}>
             {save.isPending ? <Spinner /> : null} {t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

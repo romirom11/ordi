@@ -4,7 +4,7 @@ import { api, ApiError } from '../../lib/api';
 import {
   Avatar, Select, SegmentedControl, Skeleton, Spinner, EmptyState, cn,
 } from '../ui';
-import { Dialog, DropdownMenu, MenuItem, toast } from '../overlays';
+import { Dialog, DialogBody, DropdownMenu, MenuItem, toast } from '../overlays';
 import { Globe, Lock, X, UserPlus, Users } from 'lucide-react';
 import { activeUsers, useUsersLookup } from '../../lib/queries';
 import { useT, extendDict } from '../../lib/i18n';
@@ -122,7 +122,7 @@ export function SpaceAccessDialog({ space, open, onClose }: { space: AccessSpace
         <span className="truncate">{t('kb.spaceAccess')}</span>
       </span>
     }>
-      <div className="space-y-4 px-4 pb-4 pt-1 text-[13px]">
+      <DialogBody space="loose" className="text-[13px]">
         {/* Visibility */}
         <div className="space-y-2">
           <SegmentedControl
@@ -214,7 +214,7 @@ export function SpaceAccessDialog({ space, open, onClose }: { space: AccessSpace
             </div>
           )}
         </div>
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }

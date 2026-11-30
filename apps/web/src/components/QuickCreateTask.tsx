@@ -18,7 +18,7 @@ import { useMe } from '../lib/auth';
 import { draftStorageKey } from '../lib/draftSync';
 import { appDraftStore } from '../lib/useDraftSync';
 import { Avatar, Button, Kbd, PriorityIcon, Spinner, StatusIcon, Switch, cn, fmtDate } from './ui';
-import { Dialog, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, toast, useMenuClose } from './overlays';
+import { Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, toast, useMenuClose } from './overlays';
 import { ProjectIcon } from './project/ProjectIcon';
 import { RichEditor, EMPTY_DOC } from './richtext/RichEditor';
 import { docIsEmpty } from './richtext/RichText';
@@ -362,7 +362,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
   return (
     <Dialog open={open} onClose={onClose} title={t('tasks.newTask')} width={640}>
       <>
-        <div className="px-4 pt-2">
+        <DialogBody space="none">
           {/* Title */}
           <input
             ref={titleRef}
@@ -387,7 +387,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
           </div>
 
           {/* Property chips */}
-          <div className="mt-3 flex flex-wrap items-center gap-1.5 pb-3.5">
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
             {/* Status */}
             <DropdownMenu
               width={220}
@@ -572,32 +572,33 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
               )}
             </DropdownMenu>
           </div>
-        </div>
 
-        {hasText && (restored || !draftStored) && (
-          <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-xs text-muted-foreground">
-            <span role="status">{draftStored ? t('draft.restored') : t('draft.notStored')}</span>
-            <Button type="button" size="xs" variant="ghost" onClick={discardDraft}>{t('draft.discard')}</Button>
-          </div>
-        )}
+          {hasText && (restored || !draftStored) && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span role="status">{draftStored ? t('draft.restored') : t('draft.notStored')}</span>
+              <Button type="button" size="xs" variant="ghost" onClick={discardDraft}>{t('draft.discard')}</Button>
+            </div>
+          )}
+        </DialogBody>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-border px-4 py-3">
-          <label className="flex cursor-pointer select-none items-center gap-2 text-[12px] text-muted-foreground">
-            <Switch checked={createMore} onChange={setCreateMore} label={t('qc.createMore')} />
-            {t('qc.createMore')}
-          </label>
-          <div className="flex items-center gap-3">
-            <span className="hidden items-center gap-1 text-[11px] text-faint sm:flex">
-              <Kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</Kbd>
-              <Kbd>↵</Kbd>
-            </span>
-            <Button size="sm" disabled={!canCreate} onClick={submit}>
-              {create.isPending && <Spinner className="h-3 w-3 border-white/40 border-t-white" />}
-              {t('qc.createTask')}
-            </Button>
-          </div>
-        </div>
+        <DialogFooter
+          divided
+          start={(
+            <label className="flex cursor-pointer select-none items-center gap-2 text-[12px] text-muted-foreground">
+              <Switch checked={createMore} onChange={setCreateMore} label={t('qc.createMore')} />
+              {t('qc.createMore')}
+            </label>
+          )}
+        >
+          <span className="mr-1 hidden items-center gap-1 text-[11px] text-faint sm:flex">
+            <Kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</Kbd>
+            <Kbd>↵</Kbd>
+          </span>
+          <Button size="sm" disabled={!canCreate} onClick={submit}>
+            {create.isPending && <Spinner className="h-3 w-3 border-white/40 border-t-white" />}
+            {t('qc.createTask')}
+          </Button>
+        </DialogFooter>
       </>
     </Dialog>
   );

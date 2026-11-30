@@ -16,7 +16,7 @@ import { EXTERNAL_AGENT_TOKEN_DAYS, MY_AGENT_TOKEN_DEFAULT_DAYS } from '@ordi/sh
 import { appOrigin, api, ApiError } from '../../lib/api';
 import { useMe } from '../../lib/auth';
 import { Button, Input, Badge, Checkbox, SegmentedControl, Select, Switch, Skeleton, Spinner, fmtDate, fmtRelative, cn } from '../ui';
-import { Dialog, ConfirmDialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../overlays';
 import { SectionHead, SubHead, Field, RowList, Disclosure } from './primitives';
 import { useLocale, useT, extendDict } from '../../lib/i18n';
 import { MyAgentSection, useMyAgent } from './MyAgentSection';
@@ -717,7 +717,7 @@ function CreateTokenDialog({ open, onClose, onCreated }: { open: boolean; onClos
 
   return (
     <Dialog open={open} onClose={onClose} title={t('mcp.createToken')} width={480}>
-      <form className="space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); if (valid && !create.isPending) create.mutate(); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (valid && !create.isPending) create.mutate(); }}>
         <Field label={t('mcp.tokenName')}>
           <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('mcp.tokenNamePlaceholder')} autoFocus />
         </Field>
@@ -751,13 +751,13 @@ function CreateTokenDialog({ open, onClose, onCreated }: { open: boolean; onClos
           {scopes.length === 0 && <p className="mt-1 text-[11px] text-faint">{t('mcp.scopeRequired')}</p>}
         </div>
 
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!valid || create.isPending}>
             {create.isPending ? <Spinner /> : <Plus size={14} aria-hidden />} {t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

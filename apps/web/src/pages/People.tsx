@@ -8,7 +8,7 @@ import {
   Button, Input, Select, Textarea, Card, Badge, PageHeader, EmptyState, Skeleton, Spinner,
   Avatar, SegmentedControl, fmtMoney, fmtDate, cn,
 } from '../components/ui';
-import { Dialog, DropdownMenu, MenuItem, ContextMenu, toast, type ContextMenuEntry } from '../components/overlays';
+import { Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, ContextMenu, toast, type ContextMenuEntry } from '../components/overlays';
 import {
   Plus, Check, X, UserPlus, Users, CalendarClock, CalendarDays, Briefcase,
   ChevronRight, LayoutGrid, ExternalLink, Copy, FilePlus, IdCard, Link2, Network,
@@ -801,8 +801,7 @@ function NewOpeningDialog({ open, onClose, onCreated }: {
 
   return (
     <Dialog open={open} onClose={onClose} width={440} title={t('people.newOpening')}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e) => { e.preventDefault(); if (title.trim() && !create.isPending) create.mutate(); }}
       >
         <div className="space-y-1">
@@ -838,13 +837,13 @@ function NewOpeningDialog({ open, onClose, onCreated }: {
             <Input type="number" min={1} value={positionsCount} onChange={(e) => setPositionsCount(e.target.value)} />
           </div>
         </div>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!title.trim() || create.isPending}>
             {create.isPending ? <Spinner /> : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -880,8 +879,7 @@ function AddApplicantDialog({ open, jobOpeningId, onClose }: {
 
   return (
     <Dialog open={open} onClose={onClose} width={400} title={t('people.addApplicant')}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e) => { e.preventDefault(); if (valid && !create.isPending) create.mutate(); }}
       >
         <div className="space-y-1">
@@ -896,13 +894,13 @@ function AddApplicantDialog({ open, jobOpeningId, onClose }: {
           {label(t('people.applicantPhone'))}
           <Input value={phone} onChange={(e) => setPhone(e.target.value)} />
         </div>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!valid || create.isPending}>
             {create.isPending ? <Spinner /> : t('common.add')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

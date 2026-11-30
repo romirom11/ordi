@@ -3,7 +3,7 @@
  * lib/shortcuts, so a shortcut can never exist without being documented – and
  * a documented one can never claim keys the handlers don't actually bind.
  */
-import { Dialog } from './overlays';
+import { Dialog, DialogBody } from './overlays';
 import { Kbd } from './ui';
 import { extendDict, useT } from '../lib/i18n';
 import { GO_TO, SHORTCUTS, SHORTCUT_GROUPS } from '../lib/shortcuts';
@@ -115,7 +115,7 @@ export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () 
 
   return (
     <Dialog open={open} onClose={onClose} title={t('keys.title')} width={720}>
-      <div className="max-h-[70vh] overflow-y-auto px-4 pb-4 pt-1">
+      <DialogBody space="none" scroll>
         <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
           {groups.map(({ key, items }) => (
             <section key={key}>
@@ -139,7 +139,7 @@ export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () 
             </section>
           ))}
         </div>
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }

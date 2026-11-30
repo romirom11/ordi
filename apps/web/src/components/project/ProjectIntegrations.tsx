@@ -8,7 +8,7 @@ import { Link } from '../../lib/router';
 import {
   Badge, Button, Input, Spinner, cn,
 } from '../ui';
-import { Dialog, DropdownMenu, MenuItem, MenuLabel, toast } from '../overlays';
+import { Dialog, DialogBody, DropdownMenu, MenuItem, MenuLabel, toast } from '../overlays';
 import { useT, extendDict } from '../../lib/i18n';
 import { BitbucketIcon } from '../BitbucketIcon';
 
@@ -284,7 +284,7 @@ function ConnectRepoDialog({ projectId, open, onClose, boundIds }: {
 
   return (
     <Dialog open={open} onClose={onClose} title={t('projects.connectRepo')} width={460}>
-      <div className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody>
         {connectionsQ.isLoading ? (
           <div className="flex items-center gap-2 py-6 text-[13px] text-muted-foreground"><Spinner /> {t('common.loading')}</div>
         ) : connections.length === 0 ? (
@@ -355,7 +355,7 @@ function ConnectRepoDialog({ projectId, open, onClose, boundIds }: {
             </div>
           </>
         )}
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }

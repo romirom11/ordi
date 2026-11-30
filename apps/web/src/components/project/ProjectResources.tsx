@@ -20,7 +20,7 @@ import { useOpen, useSearchParams } from '../../lib/router';
 import { useCan } from '../../lib/auth';
 import { UploadError, resolveFileSrc, uploadAttachment } from '../../lib/uploads';
 import { Button, IconButton, Input, Skeleton, Spinner, Tooltip, cn } from '../ui';
-import { ConfirmDialog, Dialog, DropdownMenu, MenuItem, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, toast } from '../overlays';
 import { FilePreviewDialog } from '../FilePreview';
 import { RenameInput, fmtSize, type FileRow } from '../FilesSection';
 import { useT, extendDict } from '../../lib/i18n';
@@ -516,7 +516,7 @@ function LinkDialog({ projectId, resource, onClose, onSaved }: {
 
   return (
     <Dialog open={resource != null} onClose={onClose} title={editing ? t('projects.editResource') : t('projects.newLink')} width={420}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         <div className="space-y-1">
           <label className="text-xs text-muted-foreground" htmlFor="resource-url">{t('projects.resourceUrl')}</label>
           <Input id="resource-url" autoFocus={!editing} value={url} placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
@@ -526,11 +526,11 @@ function LinkDialog({ projectId, resource, onClose, onSaved }: {
           <Input id="resource-label" autoFocus={!!editing} value={label} placeholder={t('projects.resourceLabelPh')} onChange={(e) => setLabel(e.target.value)} />
         </div>
         {error && <p className="text-sm text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={save.isPending}>{save.isPending ? <Spinner /> : t('common.save')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -568,7 +568,7 @@ function PagePickerDialog({ projectId, open, pinned, onClose, onPinned }: {
 
   return (
     <Dialog open={open} onClose={close} title={t('projects.pickPage')} width={480}>
-      <div className="space-y-2 px-4 pb-4 pt-1">
+      <DialogBody space="tight">
         <div className="relative">
           <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
           <Input autoFocus value={q} placeholder={t('projects.pickPagePh')} onChange={(e) => onQuery(e.target.value)} className="pl-8" />
@@ -598,7 +598,7 @@ function PagePickerDialog({ projectId, open, pinned, onClose, onPinned }: {
             </ul>
           )}
         </div>
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }

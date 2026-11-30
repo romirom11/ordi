@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
 import { Button, Input, Select, Spinner } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { useT, extendDict } from '../../lib/i18n';
 import { DateField } from '../DatePicker';
 
@@ -119,8 +119,7 @@ export function EditEmployeeDialog({ employee, open, onClose }: {
 
   return (
     <Dialog open={open} onClose={onClose} width={480} title={t('people.editEmployee')}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e) => { e.preventDefault(); if (form.firstName.trim() && !save.isPending) save.mutate(); }}
       >
         <div className="grid grid-cols-2 gap-3">
@@ -182,13 +181,13 @@ export function EditEmployeeDialog({ employee, open, onClose }: {
             />
           </div>
         </div>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={save.isPending || !form.firstName.trim()}>
             {save.isPending ? <Spinner /> : t('common.save')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

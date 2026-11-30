@@ -16,6 +16,7 @@ You implement React 19 page components under `apps/web/src/pages/`. Each page is
 - Permissions form the UI: hide sections/actions the user can't use (`can(...)`). Don't render finance tiles without `finance.read`, etc.
 - Use `useQueryClient().invalidateQueries({queryKey:[...]})` after mutations. Optimistic where easy; always show errors (a simple inline message or `alert` is acceptable, prefer inline).
 - Keep components typecheck-clean (strict). Type API responses loosely with interfaces at the top of the file; `any` is acceptable for nested JSON.
+- Dialogs: `import { Dialog, DialogBody, DialogFooter, ConfirmDialog } from '../components/overlays'`. Content goes in `DialogBody` (pass `onSubmit` to make it the form), buttons in `DialogFooter`; never pad a dialog's content yourself.
 - Peek panels: for task/invoice detail you may use a right-side drawer (fixed right panel) or a full page – your call; keep it simple.
 
 ## API endpoints (all under /api/v1, cookie auth)

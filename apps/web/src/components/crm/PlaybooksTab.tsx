@@ -5,7 +5,7 @@ import { api, ApiError } from '../../lib/api';
 import { extendDict, useT } from '../../lib/i18n';
 import { useCan } from '../../lib/auth';
 import { Badge, Button, Card, EmptySection, Input, Spinner, Textarea } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { SearchSelect } from '../SearchSelect';
 import {
   SALES_ACTIVITY_TYPES,
@@ -281,8 +281,7 @@ function TemplateDialog({ value, onClose }: {
       title={editing ? t('crm.editTemplate') : t('crm.newTemplate')}
       width={520}
     >
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(event) => { event.preventDefault(); save.mutate(); }}
       >
         <Field label={t('crm.templateName')}>
@@ -313,13 +312,13 @@ function TemplateDialog({ value, onClose }: {
           {t('crm.active')}
         </label>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={save.isPending || !name.trim() || !body.trim()}>
             {save.isPending ? <Spinner /> : t('common.save')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -423,8 +422,7 @@ function SequenceDialog({ value, onClose }: {
       title={editing ? t('crm.editSequence') : t('crm.newSequence')}
       width={640}
     >
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(event: FormEvent) => { event.preventDefault(); save.mutate(); }}
       >
         <Field label={t('crm.sequenceName')}>
@@ -527,15 +525,15 @@ function SequenceDialog({ value, onClose }: {
           <p className="text-[11px] text-faint">{t('crm.usedSequenceLocked')}</p>
         )}
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={() => { reset(); onClose(); }}>
             {t('common.cancel')}
           </Button>
           <Button type="submit" size="sm" disabled={save.isPending || !name.trim() || !steps.length}>
             {save.isPending ? <Spinner /> : t(editing ? 'common.save' : 'common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

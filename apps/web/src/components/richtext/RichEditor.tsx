@@ -36,7 +36,7 @@ import {
   Strikethrough, Trash2, Underline as UnderlineIcon, X,
 } from 'lucide-react';
 import { Button, Input, Spinner, cn } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, toast } from '../overlays';
 import { IMAGE_MIME, uploadErrorKey, uploadImage } from '../../lib/uploads';
 import { extendDict, useT } from '../../lib/i18n';
 import { useEntityRefClick } from './entityRefClick';
@@ -783,7 +783,7 @@ export function RichEditor({ value, onChange, placeholder, editable = true, comp
       {editor && editable && inCode && <CodeToolbar editor={editor} />}
       <EditorContent editor={editor} />
       <Dialog open={!!imageFor} onClose={() => { if (!uploading) setImageFor(null); }} title={t('editor.block.image')} width={420}>
-        <div className="space-y-3 px-4 pb-4 pt-1">
+        <DialogBody>
           <input
             ref={fileRef}
             type="file"
@@ -806,7 +806,7 @@ export function RichEditor({ value, onChange, placeholder, editable = true, comp
             <Button size="sm" onClick={insertImageUrl} disabled={uploading || !imageUrl.trim()}>{t('editor.imageInsert')}</Button>
           </div>
           <p className="text-[11px] text-faint">{t('editor.imageHint')}</p>
-        </div>
+        </DialogBody>
       </Dialog>
     </div>
   );

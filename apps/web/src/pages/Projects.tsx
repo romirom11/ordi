@@ -13,7 +13,7 @@ import {
 } from '../components/ui';
 import { Calendar } from '../components/DatePicker';
 import { activeUsers, byName, useLabels, useUsersLookup } from '../lib/queries';
-import { Dialog, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, useMenuClose } from '../components/overlays';
+import { Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, useMenuClose } from '../components/overlays';
 import { SearchMultiSelect, SearchSelect } from '../components/SearchSelect';
 import { toast } from '../components/overlays';
 import { ProjectIcon } from '../components/project/ProjectIcon';
@@ -521,7 +521,7 @@ export function NewProjectModal({ open, onClose, onCreated, defaultCompanyId }: 
         </span>
       )}
     >
-      <form onSubmit={submit} className="px-5 pb-4 pt-3">
+      <DialogBody onSubmit={submit} space="none">
         <div className="flex items-start gap-3">
           <ProjectIcon seed={key || name || 'new'} size={36} radius={9} className="mt-1.5" />
           <div className="min-w-0 flex-1">
@@ -733,19 +733,21 @@ export function NewProjectModal({ open, onClose, onCreated, defaultCompanyId }: 
           </p>
         )}
         {error && <p className="text-sm text-destructive">{error}</p>}
-      </form>
+      </DialogBody>
 
-      <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3">
-        <span className="truncate text-xs text-muted-foreground">
-          {visibility === 'private' ? t('projects.visPrivateHint') : t('projects.visWorkspaceHint')}
-        </span>
-        <span className="flex shrink-0 items-center gap-2">
-          <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
-          <Button size="sm" onClick={submit} disabled={mut.isPending}>
-            {mut.isPending ? <Spinner /> : t('projects.createProject')}
-          </Button>
-        </span>
-      </div>
+      <DialogFooter
+        divided
+        start={(
+          <span className="truncate text-xs text-muted-foreground">
+            {visibility === 'private' ? t('projects.visPrivateHint') : t('projects.visWorkspaceHint')}
+          </span>
+        )}
+      >
+        <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
+        <Button size="sm" onClick={submit} disabled={mut.isPending}>
+          {mut.isPending ? <Spinner /> : t('projects.createProject')}
+        </Button>
+      </DialogFooter>
     </Dialog>
   );
 }

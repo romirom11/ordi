@@ -8,7 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Repeat, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { Button, Input, PriorityIcon, Select, Skeleton, Spinner, Switch, fmtDate } from '../ui';
-import { ConfirmDialog, Dialog, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { PRIORITIES, PRIORITY_LABEL_KEY } from './taskViewPrefs';
 import { useT, extendDict } from '../../lib/i18n';
 
@@ -269,8 +269,7 @@ function NewTemplateDialog({ projectId, onClose, onCreated }: {
 
   return (
     <Dialog open onClose={onClose} title={t('automation.newTemplate')} width={420}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(event: FormEvent) => {
           event.preventDefault();
           if (!name.trim()) { setError(t('common.nameRequired')); return; }
@@ -293,13 +292,13 @@ function NewTemplateDialog({ projectId, onClose, onCreated }: {
           </Select>
         </div>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={create.isPending}>
             {create.isPending ? <Spinner /> : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -320,8 +319,7 @@ function NewRecurringDialog({ projectId, templates, onClose, onCreated }: {
 
   return (
     <Dialog open onClose={onClose} title={t('automation.newRecurring')} width={420}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(event: FormEvent) => { event.preventDefault(); if (templateId) create.mutate(); }}
       >
         <div className="space-y-1">
@@ -337,13 +335,13 @@ function NewRecurringDialog({ projectId, templates, onClose, onCreated }: {
           </Select>
         </div>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={create.isPending || !templateId}>
             {create.isPending ? <Spinner /> : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

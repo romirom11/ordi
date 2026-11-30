@@ -16,7 +16,7 @@ import { api, ApiError, appOrigin } from '../../lib/api';
 import { activeUsers, useUsersLookup } from '../../lib/queries';
 import { useMe } from '../../lib/auth';
 import { Button, Input, Select, Spinner, Switch, cn, fmtDate, fmtRelative } from '../ui';
-import { ConfirmDialog, Dialog, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { Field } from './primitives';
 import { mcpUrlFor, tokenSetup } from './mcpClients';
 import { OnDemandOption } from './OnDemandOption';
@@ -171,7 +171,7 @@ export function CreateTeamBotDialog({ open, onClose, onCreated }: { open: boolea
 
   return (
     <Dialog open={open} onClose={onClose} title={t('extAgents.new')} width={440}>
-      <form className="space-y-3.5 px-4 pb-4 pt-1" onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) create.mutate(); }}>
+      <DialogBody onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) create.mutate(); }}>
         <Field label={t('common.name')}>
           <Input autoFocus value={name} maxLength={120} onChange={(e) => setName(e.target.value)} placeholder="Claude Code – content" />
         </Field>
@@ -179,13 +179,13 @@ export function CreateTeamBotDialog({ open, onClose, onCreated }: { open: boolea
           <OwnerSelect value={ownerUserId} onChange={setOwnerUserId} />
           <span className="mt-1 block text-xs text-muted-foreground">{t('extAgents.ownerHint')}</span>
         </Field>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!name.trim() || create.isPending}>
             {create.isPending ? <Spinner /> : null} {t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -227,7 +227,7 @@ function ManageDialog({ agent, onClose }: { agent: ExternalAgent; onClose: () =>
 
   return (
     <Dialog open onClose={onClose} title={agent.name} width={560}>
-      <div className="space-y-5 px-4 pb-4 pt-1">
+      <DialogBody space="loose">
         <div className="grid grid-cols-2 gap-3">
           <Field label={t('common.name')}>
             <Input value={name} maxLength={120} onChange={(e) => setName(e.target.value)}
@@ -287,7 +287,7 @@ function ManageDialog({ agent, onClose }: { agent: ExternalAgent; onClose: () =>
             ))}
           </div>
         </div>
-      </div>
+      </DialogBody>
 
       <ConfirmDialog
         open={!!revoking}

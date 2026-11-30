@@ -9,7 +9,7 @@ import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useTaskStatuses, type TaskStatusLookup } from '../../lib/queries';
 import { Badge, Button, IconButton, Input, Select, Skeleton, Spinner, StatusIcon, Switch, cn } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { Field } from '../settings/primitives';
 import { useT, extendDict } from '../../lib/i18n';
 
@@ -199,8 +199,7 @@ function StatusDialog({ projectId, open, status, onClose }: {
 
   return (
     <Dialog open={open} onClose={onClose} title={status ? t('tstatus.edit') : t('tstatus.new')} width={440}>
-      <form
-        className="space-y-3.5 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) save.mutate(); }}
       >
         <Field label={t('common.name')}>
@@ -241,13 +240,13 @@ function StatusDialog({ projectId, open, status, onClose }: {
           <Switch checked={isDefault} disabled={defaultLocked} onChange={setIsDefault} label={t('tstatus.default')} />
         </div>
 
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!name.trim() || save.isPending}>
             {save.isPending ? <Spinner /> : null} {status ? t('common.save') : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -281,7 +280,7 @@ function DeleteStatusDialog({ projectId, status, others, onClose }: {
 
   return (
     <Dialog open={!!status} onClose={onClose} title={t('tstatus.deleteTitle').replace('{name}', status?.name ?? '')} width={420}>
-      <div className="space-y-3.5 px-4 pb-4 pt-2">
+      <DialogBody>
         <p className="text-[13px] text-muted-foreground">
           {t('tstatus.deleteBody')} {status?.isDefault && t('tstatus.deleteDefault')}
         </p>
@@ -290,13 +289,13 @@ function DeleteStatusDialog({ projectId, status, others, onClose }: {
             {others.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </Select>
         </Field>
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="button" variant="destructive" size="sm" disabled={!moveTo || del.isPending} onClick={() => del.mutate()}>
             {del.isPending ? <Spinner /> : null} {t('common.delete')}
           </Button>
-        </div>
-      </div>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

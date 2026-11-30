@@ -9,7 +9,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, FolderKanban, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { Badge, Button, IconButton, Input, Select, Spinner, Switch, Skeleton, EmptyState, cn } from '../ui';
-import { Dialog, ConfirmDialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../overlays';
 import { SectionHead, Field, RowList, AnimatedRow } from './primitives';
 import { useT, extendDict } from '../../lib/i18n';
 
@@ -202,8 +202,7 @@ function TypeDialog({ open, type, nextPosition, onClose }: { open: boolean; type
 
   return (
     <Dialog open={open} onClose={onClose} title={type ? t('ptypes.edit') : t('ptypes.new')} width={440}>
-      <form
-        className="space-y-3.5 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) save.mutate(); }}
       >
         <Field label={t('common.name')}>
@@ -259,13 +258,13 @@ function TypeDialog({ open, type, nextPosition, onClose }: { open: boolean; type
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!name.trim() || save.isPending}>
             {save.isPending ? <Spinner /> : null} {type ? t('common.save') : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

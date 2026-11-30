@@ -8,7 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { Button, ProgressBar, Select, Skeleton, Spinner, fmtDate } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, toast } from '../overlays';
 import { useT, extendDict } from '../../lib/i18n';
 
 extendDict({
@@ -139,7 +139,7 @@ export function CycleDetailsDialog({ cycleId, cycles, isAdmin, onClose, onComple
 
   return (
     <Dialog open onClose={onClose} title={cycle?.name ?? '…'} width={620}>
-      <div className="space-y-5 px-4 pb-4 pt-1">
+      <DialogBody space="loose">
         {cycle && (
           <p className="text-xs text-muted-foreground">
             {fmtDate(cycle.startDate)} – {fmtDate(cycle.endDate)}
@@ -200,7 +200,7 @@ export function CycleDetailsDialog({ cycleId, cycles, isAdmin, onClose, onComple
             </div>
           </section>
         )}
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }

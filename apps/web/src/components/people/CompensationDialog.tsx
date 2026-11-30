@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
 import { Button, Input, Select, Spinner } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { useT, extendDict } from '../../lib/i18n';
 import { DateField } from '../DatePicker';
 
@@ -67,7 +67,7 @@ export function CompensationDialog({ employeeId, open, onClose }: { employeeId: 
 
   return (
     <Dialog open={open} onClose={onClose} width={400} title={t('people.addCompensation')}>
-      <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(e) => { e.preventDefault(); if (valid) create.mutate(); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (valid) create.mutate(); }}>
         <div className="space-y-1">
           <label className="text-xs font-medium text-muted-foreground">{t('people.compType')}</label>
           <Select className="w-full" value={form.compType} onChange={(e) => setForm((f) => ({ ...f, compType: e.target.value }))}>
@@ -88,11 +88,11 @@ export function CompensationDialog({ employeeId, open, onClose }: { employeeId: 
           <label className="text-xs font-medium text-muted-foreground">{t('people.effectiveFrom')}</label>
           <DateField value={form.effectiveFrom} onChange={(v) => setForm((f) => ({ ...f, effectiveFrom: v ?? '' }))} clearable={false} />
         </div>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={create.isPending || !valid}>{create.isPending ? <Spinner /> : t('common.add')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
