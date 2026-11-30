@@ -12,6 +12,7 @@ import { api } from '../../lib/api';
 import { useMe } from '../../lib/auth';
 import type { ProjectOption } from '../../lib/projectRoles';
 import { brandProjects } from './brandProjects';
+import type { ContentBrand } from '../../lib/queries';
 
 /* A SearchSelect in a Content toolbar (the media library's Upload to): a
  * long brand truncates instead of stretching the row. */
@@ -45,6 +46,20 @@ export function NetworkIcon({ kind, size = 13, className }: { kind: string; size
     case 'tiktok': return <Music2 {...props} />;
     default: return <AtSign {...props} />;
   }
+}
+
+/**
+ * Accounts as picker options: the network's icon, the handle and the network,
+ * led by the brand's name where accounts of several brands are offered, so a
+ * search for either finds it.
+ */
+export function accountOptions(accounts: { brand?: Pick<ContentBrand, 'name'>; account: ContentBrand['accounts'][number] }[]) {
+  return accounts.map(({ brand, account }) => ({
+    value: account.id,
+    label: brand ? `${brand.name} · ${account.handle}` : account.handle,
+    hint: account.network.name,
+    icon: <NetworkIcon kind={account.network.kind} size={14} />,
+  }));
 }
 
 /** A brand's colour as a dot: data, not theme, so it is the one raw colour here. */

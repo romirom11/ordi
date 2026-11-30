@@ -53,7 +53,8 @@ test('an idea becomes a publication, and the rubric balance moves with it', asyn
   await expect(row.getByText('No rubric')).toBeVisible();
   await row.getByText('A customer story').click();
   const panel = page.getByRole('dialog', { name: 'A customer story' });
-  await panel.locator('label', { hasText: 'Rubric' }).locator('select').selectOption({ label: 'Cases' });
+  await panel.getByRole('button', { name: 'Rubric', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Cases', exact: true }).click();
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Idea saved').first()).toBeVisible();
   await page.keyboard.press('Escape');

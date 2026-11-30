@@ -15,7 +15,9 @@ import { AlertTriangle, BarChart3 } from 'lucide-react';
 import { useT } from '../../lib/i18n';
 import { today as todayDate, weekStartsOn } from '../../lib/dates';
 import { useRubricBalance, type ContentBrand, type RubricBalanceRow } from '../../lib/queries';
-import { Input, SegmentedControl, Select, Skeleton, cn } from '../ui';
+import { SegmentedControl, Skeleton, cn } from '../ui';
+import { DateField } from '../DatePicker';
+import { SearchSelect } from '../SearchSelect';
 import { BrandDot } from './shared';
 import { fill } from './i18n';
 import { barScale, barWidth, dayValue, periodRange, signed, type BalancePeriod } from './balance';
@@ -67,9 +69,13 @@ export function RubricBalancePanel({ brands, brandId: preferred, refreshAt, onOp
         <h3 className="text-xs font-semibold">{t('balance.title')}</h3>
       </div>
       {own.length > 1 ? (
-        <Select value={brandId ?? ''} onChange={(e) => setPicked(e.target.value)} className="mb-2 w-full" aria-label={t('content.filter.brand')}>
-          {own.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-        </Select>
+        <SearchSelect
+          className="mb-2 w-full"
+          value={brandId ?? ''}
+          onChange={setPicked}
+          ariaLabel={t('content.filter.brand')}
+          options={own.map((b) => ({ value: b.id, label: b.name, icon: <BrandDot color={b.color} size={8} /> }))}
+        />
       ) : (
         <p className="mb-2 flex items-center gap-1.5 text-[13px] font-medium"><BrandDot color={own[0]!.color} size={10} />{own[0]!.name}</p>
       )}
@@ -87,11 +93,11 @@ export function RubricBalancePanel({ brands, brandId: preferred, refreshAt, onOp
         <div className="mb-2 grid grid-cols-2 gap-2">
           <label className="block">
             <span className="mb-0.5 block text-[11px] text-muted-foreground">{t('balance.from')}</span>
-            <Input type="date" value={custom.from} onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))} />
+            <DateField size="sm" clearable={false} value={custom.from} onChange={(v) => setCustom((c) => ({ ...c, from: v ?? '' }))} aria-label={t('balance.from')} />
           </label>
           <label className="block">
             <span className="mb-0.5 block text-[11px] text-muted-foreground">{t('balance.to')}</span>
-            <Input type="date" value={custom.to} onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))} />
+            <DateField size="sm" clearable={false} value={custom.to} onChange={(v) => setCustom((c) => ({ ...c, to: v ?? '' }))} aria-label={t('balance.to')} />
           </label>
         </div>
       )}

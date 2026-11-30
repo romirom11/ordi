@@ -38,8 +38,10 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await expect(page.getByTestId('content-month')).toBeVisible();
   await page.getByRole('button', { name: 'New publication' }).click();
   const dialog = page.getByRole('dialog', { name: 'New publication' });
-  await dialog.locator('select').first().selectOption({ label: `Ordi ${stamp} · X · @ordi_${stamp.toLowerCase()}` });
-  await dialog.locator('select').nth(1).selectOption('thread');
+  await dialog.getByRole('button', { name: 'Account', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: `Ordi ${stamp} · @ordi_${stamp.toLowerCase()}` }).click();
+  await dialog.getByRole('button', { name: 'Type', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Thread', exact: true }).click();
   await dialog.getByPlaceholder('What it is about, in a few words').fill('Launch thread');
   await dialog.getByRole('button', { name: 'Create' }).click();
 
@@ -58,7 +60,8 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await expect(card.getByText('Uses "—", which the brand bans.')).toHaveCount(0);
 
   await card.locator('input[type="datetime-local"]').fill(tomorrowAtTen());
-  await card.locator('label', { hasText: 'Rubric' }).locator('select').selectOption({ label: 'Product' });
+  await card.getByRole('button', { name: 'Rubric', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Product', exact: true }).click();
   await card.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Saved', { exact: true }).first()).toBeVisible();
 
@@ -175,7 +178,8 @@ test('media from the library is attached to a publication and pinned into its ap
   const panel = page.getByRole('dialog', { name: 'launch-cover' });
   await panel.getByRole('button', { name: 'X', exact: true }).click();
   await panel.getByRole('button', { name: 'Use Header, 1500×500' }).click();
-  await panel.locator('label', { hasText: 'Status' }).locator('select').selectOption({ label: 'Approved' });
+  await panel.getByRole('button', { name: 'Status', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Approved', exact: true }).click();
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Asset saved').first()).toBeVisible();
   await expect(panel.getByTestId('asset-size-warning')).toContainText('1600×900');
