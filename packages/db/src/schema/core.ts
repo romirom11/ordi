@@ -49,6 +49,12 @@ export const sessions = pgTable('sessions', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   ipAddress: text('ip_address'),
   userAgent: text('user_agent'),
+  /**
+   * Which client signed in: 'desktop' (the Tauri app) or 'web'. Null when
+   * unknown: sessions made before it was recorded, or a sign-in that did not
+   * say. Read only by the usage statistics.
+   */
+  client: text('client'),
   ...timestamps,
 });
 
@@ -429,6 +435,14 @@ export const workspaceSettings = pgTable('workspace_settings', {
   invoiceSettings: jsonb('invoice_settings').notNull().default({}),
   /** IANA zone schedules are read in unless they name their own (automations, plan 2026-11-28-001 R30). */
   timezone: text('timezone').notNull().default('Europe/Kyiv'),
+  /**
+   * A random id for this installation, made once by the database and never
+   * derived from the domain or the workspace name: the anonymous usage
+   * statistics (docs/telemetry.md) count installs by it.
+   */
+  instanceId: text('instance_id').notNull().default(sql`gen_random_uuid()::text`),
+  /** Send the daily anonymous usage statistics (docs/telemetry.md). ORDI_TELEMETRY=off overrides it. */
+  telemetryEnabled: boolean('telemetry_enabled').notNull().default(true),
   /**
    * How far, in percentage points, a rubric's actual share of a brand's
    * publications may stray from its target before the rubric balance marks

@@ -28,6 +28,7 @@ import { ModulesPanel } from '../components/settings/ModulesPanel';
 import { ContentNetworksPanel } from '../components/settings/ContentNetworksPanel';
 import { ContentBalanceSetting } from '../components/settings/ContentBalanceSetting';
 import { ContentDigestSetting } from '../components/settings/ContentDigestSetting';
+import { TelemetrySection } from '../components/settings/TelemetrySection';
 import { ChartOfAccountsBlock, ExpenseCategoriesBlock } from '../components/finance/accounts';
 import { ProjectTypesPanel } from '../components/settings/ProjectTypesPanel';
 import { LeaveTypesPanel } from '../components/settings/LeaveTypesPanel';
@@ -619,6 +620,8 @@ function WorkspacePanel() {
       <div className="mt-5 flex h-8 items-center gap-3">
         {dirty && <Button size="sm" onClick={saveForm} disabled={patch.isPending}>{patch.isPending ? <Spinner /> : null} {t('common.save')}</Button>}
       </div>
+
+      <TelemetrySection />
     </div>
   );
 }

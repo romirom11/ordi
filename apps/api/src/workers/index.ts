@@ -16,6 +16,7 @@ import { runContentDigests } from '../domains/content/digest';
 import { startAgentRunsWorker } from './agent-runs';
 import { localRunBackend } from '../domains/agents/run-service';
 import { sweepAgentProposals } from '../domains/agents/proposals';
+import { sendHeartbeat } from '../core/telemetry';
 
 let boss: PgBoss | null = null;
 let stopEmailDelivery: (() => void) | null = null;
@@ -68,7 +69,14 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(automationQueue);
     await boss.work(automationQueue, async () => { await runAutomations(); });
     await boss.schedule(automationQueue, '* * * * *');
-    logger.info('pg-boss scheduled daily jobs + sales and content digests + imap polling + oauth clean-up + proposal expiry + automations');
+    // Anonymous usage statistics (docs/telemetry.md), once a day. Every
+    // replica may send: the event's uuid is the same for an install and a
+    // day, so PostHog keeps one.
+    const telemetryQueue = 'usage-heartbeat';
+    await boss.createQueue(telemetryQueue);
+    await boss.work(telemetryQueue, async () => { await sendHeartbeat(); });
+    await boss.schedule(telemetryQueue, '20 3 * * *');
+    logger.info('pg-boss scheduled daily jobs + sales and content digests + imap polling + oauth clean-up + proposal expiry + automations + usage statistics');
   } catch (e) {
     logger.warn({ err: e }, 'pg-boss unavailable; using interval fallback for daily jobs');
     setInterval(() => { runAllDailyJobs().catch((err) => logger.error({ err }, 'daily jobs failed')); }, 6 * 3600_000);
@@ -78,6 +86,7 @@ export async function startWorkers(): Promise<void> {
     setInterval(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'oauth clean-up failed')); }, 60 * 60_000);
     setInterval(() => { sweepAgentProposals().catch((err) => logger.error({ err }, 'proposal sweep failed')); }, 60 * 60_000);
     setInterval(() => { runAutomations().catch((err) => logger.error({ err }, 'automation ticker failed')); }, 60_000);
+    setInterval(() => { void sendHeartbeat(); }, 24 * 3600_000);
   }
 
   // run once shortly after boot so a fresh instance catches up
@@ -85,6 +94,8 @@ export async function startWorkers(): Promise<void> {
   setTimeout(() => { runSalesWorkDigests().catch((err) => logger.error({ err }, 'initial sales digest failed')); }, 7_000);
   setTimeout(() => { runContentDigests().catch((err) => logger.error({ err }, 'initial content digest failed')); }, 8_000);
   setTimeout(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'initial oauth clean-up failed')); }, 9_000);
+  // A new install shows up the day it starts; a restart the same day sends the same event again.
+  setTimeout(() => { void sendHeartbeat(); }, 60_000);
 }
 
 export async function stopWorkers(): Promise<void> {

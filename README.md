@@ -247,6 +247,11 @@ anything – updating is `docker compose pull` or a redeploy from the panel.
 [`docs/operations.md`](docs/operations.md) covers backup/PITR targets,
 monitoring and the restore runbook.
 
+Each server sends one anonymous event a day with usage counts – active
+people, changes per module, the version – and nothing that says who uses it.
+[`docs/telemetry.md`](docs/telemetry.md) lists every field; switch it off in
+Settings → Workspace or with `ORDI_TELEMETRY=off`.
+
 The desktop app connects to your instance – download it from
 [ordi.one/download](https://ordi.one/download), from
 [Releases](https://github.com/romirom11/ordi/releases/latest), or from inside the web

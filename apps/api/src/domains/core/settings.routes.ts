@@ -17,6 +17,7 @@ import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
 import { listDeletedProjects } from '../projects/service';
 import { accessibleProjectIds } from '../../core/access';
+import { buildHeartbeat, telemetryStatus } from '../../core/telemetry';
 
 /**
  * Mask a secret webhook URL for GET responses shown to non-managers: keep the
@@ -49,7 +50,9 @@ export function settingsRoutes() {
     const safeIntegrations = full
       ? integrations
       : { ...integrations, slackWebhookUrl: maskWebhookUrl(integrations.slackWebhookUrl) };
-    return c.json({ ...ws, integrations: safeIntegrations });
+    // The install's id is only for the usage statistics; their preview shows it to admins.
+    const { instanceId: _instanceId, ...rest } = ws;
+    return c.json({ ...rest, integrations: safeIntegrations });
   });
 
   app.patch('/workspace', guard('settings.manage'), async (c) => {
@@ -58,7 +61,7 @@ export function settingsRoutes() {
     const [existing] = await db.select().from(schema.workspaceSettings).where(eq(schema.workspaceSettings.id, 'workspace'));
 
     const allowed: Record<string, unknown> = {};
-    for (const k of ['name', 'logo', 'legalDetails', 'workingDays', 'defaultCurrency', 'defaultBillable', 'defaultEstimateUnit', 'sensitiveAuditRetentionMonths', 'timezone', 'contentRubricDriftPp', 'contentDigestHour']) {
+    for (const k of ['name', 'logo', 'legalDetails', 'workingDays', 'defaultCurrency', 'defaultBillable', 'defaultEstimateUnit', 'sensitiveAuditRetentionMonths', 'timezone', 'contentRubricDriftPp', 'contentDigestHour', 'telemetryEnabled']) {
       if ((patch as Record<string, unknown>)[k] !== undefined) allowed[k] = (patch as Record<string, unknown>)[k];
     }
     // modules + integrations are merged (not replaced) so partial patches keep other keys.
@@ -81,7 +84,21 @@ export function settingsRoutes() {
       await db.insert(schema.workspaceSettings).values({ id: 'workspace', ...(allowed as any) });
     }
     if (patch.modules !== undefined) invalidateModuleCache();
+    if (patch.telemetryEnabled !== undefined && patch.telemetryEnabled !== existing?.telemetryEnabled) {
+      await writeActivity(db, {
+        entityType: 'workspace', entityId: 'workspace', action: 'telemetry_updated',
+        actorId: currentActor(c).userId, actorType: currentActor(c).actorType,
+        diff: { telemetryEnabled: patch.telemetryEnabled },
+      });
+    }
     return c.json({ ok: true });
+  });
+
+  // Anonymous usage statistics (docs/telemetry.md): whether they are sent,
+  // and the exact event the next daily send would post.
+  app.get('/telemetry', guard('settings.manage'), async (c) => {
+    const [status, payload] = await Promise.all([telemetryStatus(), buildHeartbeat()]);
+    return c.json({ ...status, payload });
   });
 
   // Is outgoing mail actually working? Blocked SMTP ports are the single most
