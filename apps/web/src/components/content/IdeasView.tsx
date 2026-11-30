@@ -1,0 +1,532 @@
+/**
+ * The idea bank (plan 2026-11-30-001, U5, R15-R16) at /content/ideas: ideas
+ * grouped by brand, with filters, a quick add, and an idea's side panel at
+ * `?idea=<id>`. "Make a publication" writes a publication from the idea and
+ * opens its card on the plan. The rubric balance sits beside the list, so
+ * the planner picks ideas from the rubrics under their target.
+ *
+ * Ideas are working material: a guest of a brand's project is offered none
+ * (the API returns none to them), and every write goes with the version the
+ * reader saw.
+ */
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Bot, ExternalLink, Lightbulb, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES } from '@ordi/shared';
+import { api, ApiError } from '../../lib/api';
+import { useT } from '../../lib/i18n';
+import { useNavigate, useSearchParams } from '../../lib/router';
+import {
+  activeUsers, byName, useContentIdea, useContentIdeas, useUsersLookup, useWorkspaceTimeZone,
+  type ContentBrand, type ContentIdea, type ContentItem,
+} from '../../lib/queries';
+import { Button, EmptyState, IconButton, Input, Select, Skeleton, Textarea, cn } from '../ui';
+import { ConfirmDialog, Dialog, SidePanel, toast } from '../overlays';
+import { BrandDot } from './shared';
+import { fill } from './i18n';
+import { StatusBadge } from './itemBits';
+import { fromZonedInput } from './schedule';
+import { RubricBalancePanel } from './RubricBalancePanel';
+import './ideasI18n';
+import './planI18n';
+
+type IdeaStatus = ContentIdea['status'];
+type IdeaPriority = ContentIdea['priority'];
+
+const PRIORITY_TONE: Record<IdeaPriority, string> = {
+  high: 'bg-destructive/10 text-destructive',
+  medium: 'bg-warning/15 text-warning',
+  low: 'bg-muted text-muted-foreground',
+};
+const STATUS_TONE: Record<IdeaStatus, string> = {
+  new: 'bg-primary/10 text-primary',
+  taken: 'bg-success/15 text-success',
+  dropped: 'bg-muted text-faint',
+};
+
+function Chip({ className, children, title }: { className?: string; children: ReactNode; title?: string }) {
+  return <span title={title} className={cn('inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px text-[11px] font-medium', className)}>{children}</span>;
+}
+
+export function PriorityChip({ priority }: { priority: IdeaPriority }) {
+  const t = useT();
+  return <Chip className={PRIORITY_TONE[priority]}>{t(`idea.priority.${priority}`)}</Chip>;
+}
+
+export function IdeaStatusChip({ status }: { status: IdeaStatus }) {
+  const t = useT();
+  return <Chip className={STATUS_TONE[status]}>{t(`idea.status.${status}`)}</Chip>;
+}
+
+function RubricChip({ rubric }: { rubric: NonNullable<ContentIdea['rubric']> }) {
+  return (
+    <Chip className="bg-muted text-foreground/80">
+      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: rubric.color }} aria-hidden />
+      {rubric.name}
+    </Chip>
+  );
+}
+
+/** What a failed idea write tells the reader. */
+function ideaError(e: unknown, t: (k: string) => string): string {
+  if (e instanceof ApiError && e.status === 409) return t('idea.conflict');
+  return e instanceof ApiError ? e.message : t('content.action.failed');
+}
+
+export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; brandsLoading: boolean }) {
+  const t = useT();
+  const navigate = useNavigate();
+  const sp = useSearchParams();
+  const users = useUsersLookup();
+  // Brands whose ideas this reader sees: a guest's brands carry no rubrics, and no ideas.
+  const own = brands.filter((b) => b.rubrics !== undefined);
+  const writable = own.filter((b) => b.access.edit);
+  const brandId = sp.get('brand') ?? '';
+  const rubricId = sp.get('rubric') ?? '';
+  const status = sp.get('status') ?? 'new';
+  const priority = sp.get('priority') ?? '';
+  const proposedBy = sp.get('by') ?? '';
+  const ideaId = sp.get('idea');
+  const [text, setText] = useState(sp.get('q') ?? '');
+  const brand = own.find((b) => b.id === brandId);
+
+  const go = (next: URLSearchParams, replace = true) => {
+    const s = next.toString();
+    navigate(`/content/ideas${s ? `?${s}` : ''}`, { replace });
+  };
+  const setParam = (k: string, v: string | null) => {
+    const next = new URLSearchParams(sp);
+    if (v) next.set(k, v); else next.delete(k);
+    if (k === 'brand') next.delete('rubric');
+    go(next);
+  };
+  // The search box writes the URL once typing pauses.
+  useEffect(() => {
+    const h = setTimeout(() => { if ((sp.get('q') ?? '') !== text.trim()) setParam('q', text.trim() || null); }, 250);
+    return () => clearTimeout(h);
+  }, [text]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const ideas = useContentIdeas({
+    brandId: brandId || undefined, rubricId: rubricId || undefined,
+    status: status === 'all' ? undefined : status, priority: priority || undefined,
+    proposedBy: proposedBy || undefined, q: sp.get('q') || undefined,
+  }, own.length > 0);
+  const groups = useMemo(() => {
+    const list = ideas.data ?? [];
+    return own
+      .map((b) => ({ brand: b, ideas: list.filter((i) => i.brand.id === b.id) }))
+      .filter((g) => g.ideas.length > 0);
+  }, [ideas.data, brands]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [making, setMaking] = useState<ContentIdea | null>(null);
+  const people = byName(activeUsers(users.data));
+  const openIdea = (id: string | null) => setParam('idea', id);
+
+  if (!brandsLoading && !own.length) {
+    return (
+      <div className="rounded-lg border border-border bg-card">
+        <EmptyState icon={<Lightbulb size={18} />} title={t('idea.noBrands')} hint={t('idea.noBrandsHint')} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-start gap-3">
+      <div className="min-w-0 flex-1 space-y-3">
+        <div className="flex flex-wrap items-center gap-2" data-testid="idea-filters">
+          <div className="relative w-56">
+            <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
+            <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('idea.search')} className="pl-7" aria-label={t('idea.search')} />
+          </div>
+          <Select value={brandId} onChange={(e) => setParam('brand', e.target.value || null)} aria-label={t('content.filter.brand')}>
+            <option value="">{t('content.filter.allBrands')}</option>
+            {own.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </Select>
+          {brand && (
+            <Select value={rubricId} onChange={(e) => setParam('rubric', e.target.value || null)} aria-label={t('content.filter.rubric')}>
+              <option value="">{t('content.filter.allRubrics')}</option>
+              {(brand.rubrics ?? []).filter((r) => !r.archived || r.id === rubricId).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </Select>
+          )}
+          <Select value={status} onChange={(e) => setParam('status', e.target.value === 'new' ? null : e.target.value)} aria-label={t('content.filter.status')}>
+            {CONTENT_IDEA_STATUSES.map((s) => <option key={s} value={s}>{t(`idea.status.${s}`)}</option>)}
+            <option value="all">{t('content.filter.anyStatus')}</option>
+          </Select>
+          <Select value={priority} onChange={(e) => setParam('priority', e.target.value || null)} aria-label={t('idea.priorityLabel')}>
+            <option value="">{t('idea.anyPriority')}</option>
+            {[...CONTENT_IDEA_PRIORITIES].reverse().map((p) => <option key={p} value={p}>{t(`idea.priority.${p}`)}</option>)}
+          </Select>
+          <Select value={proposedBy} onChange={(e) => setParam('by', e.target.value || null)} aria-label={t('idea.proposedBy')}>
+            <option value="">{t('idea.anyone')}</option>
+            {people.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </Select>
+        </div>
+
+        {writable.length > 0 && <QuickAdd brands={writable} brandId={brand && brand.access.edit ? brand.id : undefined} />}
+
+        {ideas.isLoading || brandsLoading ? (
+          <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+        ) : ideas.isError ? (
+          <p className="text-sm text-destructive">{t('idea.loadFailed')}</p>
+        ) : groups.length === 0 ? (
+          <div className="rounded-lg border border-border bg-card">
+            <EmptyState icon={<Lightbulb size={18} />} title={t('idea.empty')} hint={t('idea.emptyHint')} />
+          </div>
+        ) : (
+          <div className="space-y-4" data-testid="idea-list">
+            {groups.map((g) => (
+              <section key={g.brand.id} aria-label={g.brand.name}>
+                <h3 className="mb-1.5 flex items-center gap-2 px-1 text-xs font-semibold">
+                  <BrandDot color={g.brand.color} size={10} />
+                  {g.brand.name}
+                  <span className="font-normal tabular-nums text-faint">{g.ideas.length}</span>
+                </h3>
+                <div className="divide-y divide-border rounded-lg border border-border bg-card">
+                  {g.ideas.map((i) => (
+                    <IdeaRow key={i.id} idea={i} onOpen={() => openIdea(i.id)} onMake={() => setMaking(i)}
+                      onOpenItem={(id) => navigate(`/content?item=${id}`)} />
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <RubricBalancePanel
+        brands={own}
+        brandId={brandId || undefined}
+        refreshAt={ideas.dataUpdatedAt}
+        onOpenItem={(id) => navigate(`/content?item=${id}`)}
+        className="sticky top-3 hidden lg:block"
+      />
+
+      <IdeaPanel ideaId={ideaId} brands={own} onClose={() => openIdea(null)} onMake={(i) => setMaking(i)} />
+      <MakePublicationDialog idea={making} brands={own} onClose={() => setMaking(null)} />
+    </div>
+  );
+}
+
+function IdeaRow({ idea: i, onOpen, onMake, onOpenItem }: {
+  idea: ContentIdea; onOpen: () => void; onMake: () => void; onOpenItem: (id: string) => void;
+}) {
+  const t = useT();
+  return (
+    <div className="group flex items-start gap-3 px-3 py-2.5" data-testid="idea-row">
+      <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left">
+        <div className="flex min-w-0 items-center gap-2">
+          <PriorityChip priority={i.priority} />
+          <span className="truncate text-[13px] font-medium">{i.topic}</span>
+        </div>
+        {i.description.trim() && <p className="mt-0.5 truncate text-xs text-muted-foreground">{i.description.split('\n')[0]}</p>}
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+          <IdeaStatusChip status={i.status} />
+          {i.rubric ? <RubricChip rubric={i.rubric} /> : <Chip className="bg-muted text-faint">{t('idea.noRubric')}</Chip>}
+          {i.proposedBy && (
+            <span className="inline-flex items-center gap-1" title={t('idea.proposedBy')}>
+              {i.proposedBy.actorType === 'agent' && <Bot size={11} aria-hidden />}
+              {i.proposedBy.name}
+            </span>
+          )}
+          {i.sourceUrl && <span className="inline-flex items-center gap-0.5 text-faint"><ExternalLink size={10} aria-hidden />{hostOf(i.sourceUrl)}</span>}
+        </div>
+      </button>
+      <div className="flex shrink-0 items-center gap-1 pt-0.5">
+        {i.contentItem ? (
+          <Button size="xs" variant="ghost" onClick={() => onOpenItem(i.contentItem!.id)}>
+            <StatusBadge status={i.contentItem.status} /> {t('idea.openPublication')}
+          </Button>
+        ) : i.status === 'new' && i.access.edit ? (
+          <Button size="xs" variant="outline" onClick={onMake} data-testid="idea-make"><Sparkles size={12} /> {t('idea.make')}</Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function hostOf(url: string): string {
+  try { return new URL(url).host.replace(/^www\./, ''); } catch { return url; }
+}
+
+function QuickAdd({ brands, brandId }: { brands: ContentBrand[]; brandId?: string }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const [picked, setPicked] = useState('');
+  const [topic, setTopic] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const target = brandId ?? (brands.some((b) => b.id === picked) ? picked : brands[0]!.id);
+  const add = useMutation({
+    mutationFn: () => api.post<ContentIdea>('/content/ideas', { brandId: target, topic: topic.trim() }),
+    onSuccess: () => {
+      setTopic('');
+      qc.invalidateQueries({ queryKey: ['content-ideas'] });
+      toast(t('idea.added'));
+      input.current?.focus();
+    },
+    onError: (e) => toast.error(ideaError(e, t)),
+  });
+  return (
+    <form
+      className="flex items-center gap-2 rounded-lg border border-dashed border-border bg-card px-2 py-1.5"
+      onSubmit={(e) => { e.preventDefault(); if (topic.trim()) add.mutate(); }}
+      data-testid="idea-quick-add"
+    >
+      <Plus size={14} className="shrink-0 text-faint" />
+      <Input
+        ref={input}
+        value={topic}
+        onChange={(e) => setTopic(e.target.value)}
+        maxLength={500}
+        placeholder={t('idea.quickAdd')}
+        aria-label={t('idea.quickAdd')}
+        className="border-0 bg-transparent shadow-none focus-visible:ring-0"
+      />
+      {!brandId && brands.length > 1 && (
+        <Select value={target} onChange={(e) => setPicked(e.target.value)} aria-label={t('content.filter.brand')} className="w-36 shrink-0">
+          {brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+        </Select>
+      )}
+      <Button type="submit" size="sm" variant="primary" disabled={!topic.trim() || add.isPending}>{t('idea.add')}</Button>
+    </form>
+  );
+}
+
+interface IdeaDraft {
+  topic: string;
+  description: string;
+  sourceUrl: string;
+  rubricId: string;
+  priority: IdeaPriority;
+  status: IdeaStatus;
+  proposedBy: string;
+}
+
+const draftOf = (i: ContentIdea): IdeaDraft => ({
+  topic: i.topic, description: i.description, sourceUrl: i.sourceUrl ?? '', rubricId: i.rubric?.id ?? '',
+  priority: i.priority, status: i.status, proposedBy: i.proposedBy?.id ?? '',
+});
+
+/** The fields the reader changed, as the API takes them. */
+export function ideaChanges(base: IdeaDraft, d: IdeaDraft): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (d.topic.trim() !== base.topic) out.topic = d.topic.trim();
+  if (d.description !== base.description) out.description = d.description;
+  if (d.sourceUrl.trim() !== base.sourceUrl) out.sourceUrl = d.sourceUrl.trim() || null;
+  if (d.rubricId !== base.rubricId) out.rubricId = d.rubricId || null;
+  if (d.priority !== base.priority) out.priority = d.priority;
+  if (d.status !== base.status) out.status = d.status;
+  if (d.proposedBy !== base.proposedBy) out.proposedBy = d.proposedBy || null;
+  return out;
+}
+
+function IdeaPanel({ ideaId, brands, onClose, onMake }: {
+  ideaId: string | null; brands: ContentBrand[]; onClose: () => void; onMake: (i: ContentIdea) => void;
+}) {
+  const t = useT();
+  const q = useContentIdea(ideaId);
+  const idea = q.data;
+  return (
+    <SidePanel
+      open={!!ideaId}
+      onClose={onClose}
+      width={520}
+      icon={idea ? <BrandDot color={idea.brand.color} size={14} /> : <Lightbulb size={16} />}
+      title={idea ? idea.topic : t('idea.title')}
+      subtitle={idea ? `${idea.brand.name} · ${t('idea.title')}` : undefined}
+    >
+      {q.isLoading ? (
+        <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
+      ) : !idea ? (
+        <p className="text-sm text-muted-foreground">{t('idea.notFound')}</p>
+      ) : (
+        <IdeaBody key={`${idea.id}:${idea.version}`} idea={idea} brand={brands.find((b) => b.id === idea.brand.id)} onGone={onClose} onMake={() => onMake(idea)} />
+      )}
+    </SidePanel>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="block min-w-0">
+      <span className="mb-1 block text-xs font-medium text-muted-foreground">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function IdeaBody({ idea, brand, onGone, onMake }: { idea: ContentIdea; brand?: ContentBrand; onGone: () => void; onMake: () => void }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const users = useUsersLookup();
+  const base = useMemo(() => draftOf(idea), [idea]);
+  const [d, setD] = useState<IdeaDraft>(base);
+  const [deleting, setDeleting] = useState(false);
+  const changes = ideaChanges(base, d);
+  const dirty = Object.keys(changes).length > 0;
+  const edit = idea.access.edit;
+  const set = <K extends keyof IdeaDraft>(k: K, v: IdeaDraft[K]) => setD((s) => ({ ...s, [k]: v }));
+  const rubrics = (brand?.rubrics ?? []).filter((r) => !r.archived || r.id === d.rubricId);
+  const people = byName(activeUsers(users.data));
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['content-ideas'] });
+    qc.invalidateQueries({ queryKey: ['content-idea', idea.id] });
+  };
+
+  const save = useMutation({
+    mutationFn: () => api.patch<ContentIdea>(`/content/ideas/${idea.id}`, { ...changes, version: idea.version }),
+    onSuccess: (next) => { qc.setQueryData(['content-idea', idea.id], next); refresh(); toast(t('idea.saved')); },
+    onError: (e) => { toast.error(ideaError(e, t)); if (e instanceof ApiError && e.status === 409) refresh(); },
+  });
+  const remove = useMutation({
+    mutationFn: () => api.del(`/content/ideas/${idea.id}?version=${idea.version}`),
+    onSuccess: () => { setDeleting(false); refresh(); toast(t('idea.deleted')); onGone(); },
+    onError: (e) => { setDeleting(false); toast.error(ideaError(e, t)); },
+  });
+
+  return (
+    <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (dirty && d.topic.trim()) save.mutate(); }}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <IdeaStatusChip status={idea.status} />
+        <PriorityChip priority={idea.priority} />
+        {idea.rubric && <RubricChip rubric={idea.rubric} />}
+      </div>
+      {idea.contentItem && (
+        <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+          <StatusBadge status={idea.contentItem.status} />
+          <span className="min-w-0 flex-1 truncate">{idea.contentItem.topic || t('content.untitled')}</span>
+          <Button type="button" size="xs" variant="outline" onClick={() => navigate(`/content?item=${idea.contentItem!.id}`)}>{t('idea.openPublication')}</Button>
+        </div>
+      )}
+      <Field label={t('idea.topic')}>
+        <Input value={d.topic} onChange={(e) => set('topic', e.target.value)} maxLength={500} disabled={!edit} />
+      </Field>
+      <Field label={t('idea.description')}>
+        <Textarea value={d.description} onChange={(e) => set('description', e.target.value)} rows={5} maxLength={5000} disabled={!edit} placeholder={t('idea.descriptionHint')} />
+      </Field>
+      <Field label={t('idea.source')}>
+        <Input value={d.sourceUrl} onChange={(e) => set('sourceUrl', e.target.value)} placeholder="https://" disabled={!edit} type="url" />
+      </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label={t('content.filter.rubric')}>
+          <Select value={d.rubricId} onChange={(e) => set('rubricId', e.target.value)} className="w-full" disabled={!edit}>
+            <option value="">{t('idea.noRubric')}</option>
+            {rubrics.map((r) => <option key={r.id} value={r.id}>{r.name}{r.archived ? ` (${t('content.archived')})` : ''}</option>)}
+          </Select>
+        </Field>
+        <Field label={t('idea.priorityLabel')}>
+          <Select value={d.priority} onChange={(e) => set('priority', e.target.value as IdeaPriority)} className="w-full" disabled={!edit}>
+            {[...CONTENT_IDEA_PRIORITIES].reverse().map((p) => <option key={p} value={p}>{t(`idea.priority.${p}`)}</option>)}
+          </Select>
+        </Field>
+        <Field label={t('content.filter.status')}>
+          {idea.status === 'taken' ? (
+            <p className="py-1.5 text-xs text-muted-foreground">{t('idea.takenNote')}</p>
+          ) : (
+            <Select value={d.status} onChange={(e) => set('status', e.target.value as IdeaStatus)} className="w-full" disabled={!edit}>
+              <option value="new">{t('idea.status.new')}</option>
+              <option value="dropped">{t('idea.status.dropped')}</option>
+            </Select>
+          )}
+        </Field>
+        <Field label={t('idea.proposedBy')}>
+          <Select value={d.proposedBy} onChange={(e) => set('proposedBy', e.target.value)} className="w-full" disabled={!edit}>
+            <option value="">{t('idea.nobody')}</option>
+            {idea.proposedBy && !people.some((u) => u.id === idea.proposedBy!.id) && <option value={idea.proposedBy.id}>{idea.proposedBy.name}</option>}
+            {people.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </Select>
+        </Field>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+        {edit && <Button type="submit" size="sm" variant="primary" disabled={!dirty || !d.topic.trim() || save.isPending}>{t('idea.save')}</Button>}
+        {edit && idea.status === 'new' && (
+          <Button type="button" size="sm" variant="outline" onClick={onMake} disabled={dirty}><Sparkles size={13} /> {t('idea.make')}</Button>
+        )}
+        {dirty && <Button type="button" size="sm" variant="ghost" onClick={() => setD(base)}>{t('idea.discard')}</Button>}
+        {idea.access.delete && (
+          <IconButton size="sm" className="ml-auto" aria-label={t('idea.delete')} onClick={() => setDeleting(true)}><Trash2 size={14} /></IconButton>
+        )}
+      </div>
+      <ConfirmDialog
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        onConfirm={() => remove.mutate()}
+        title={t('idea.deleteTitle')}
+        body={fill(t('idea.deleteBody'), { topic: idea.topic })}
+        confirmLabel={t('idea.delete')}
+        danger
+        pending={remove.isPending}
+      />
+    </form>
+  );
+}
+
+/**
+ * Make a publication of an idea: the account it goes out from (the brand's
+ * only one, or a choice), whether it starts as an idea or a draft, and an
+ * optional time. Done, its card opens on the plan.
+ */
+function MakePublicationDialog({ idea, brands, onClose }: { idea: ContentIdea | null; brands: ContentBrand[]; onClose: () => void }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const workspaceTz = useWorkspaceTimeZone();
+  const tz = workspaceTz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const brand = idea ? brands.find((b) => b.id === idea.brand.id) : undefined;
+  const accounts = (brand?.accounts ?? []).filter((a) => !a.archived);
+  const [accountId, setAccountId] = useState('');
+  const [status, setStatus] = useState<'draft' | 'idea'>('draft');
+  const [when, setWhen] = useState('');
+  useEffect(() => { setAccountId(''); setStatus('draft'); setWhen(''); }, [idea?.id]);
+  const chosen = accountId || accounts[0]?.id || '';
+  const make = useMutation({
+    mutationFn: () => api.post<{ idea: ContentIdea; item: ContentItem }>(`/content/ideas/${idea!.id}/to-content`, {
+      version: idea!.version, accountId: chosen, status, publishAt: when ? fromZonedInput(when, tz) : null,
+    }),
+    onSuccess: ({ item }) => {
+      qc.invalidateQueries({ queryKey: ['content-ideas'] });
+      qc.invalidateQueries({ queryKey: ['content-idea', idea!.id] });
+      qc.invalidateQueries({ queryKey: ['content-items'] });
+      qc.invalidateQueries({ queryKey: ['content-rubric-balance'] });
+      toast(t('idea.made'));
+      onClose();
+      navigate(`/content?item=${item.id}`);
+    },
+    onError: (e) => {
+      toast.error(ideaError(e, t));
+      if (e instanceof ApiError && e.status === 409) qc.invalidateQueries({ queryKey: ['content-ideas'] });
+    },
+  });
+  return (
+    <Dialog open={!!idea} onClose={onClose} title={t('idea.makeTitle')} width={460}>
+      {idea && (
+        <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(e) => { e.preventDefault(); if (chosen) make.mutate(); }} data-testid="idea-make-dialog">
+          <p className="text-xs text-muted-foreground">{fill(t('idea.makeBody'), { topic: idea.topic })}</p>
+          {accounts.length === 0 ? (
+            <p className="text-xs text-destructive">{t('idea.noAccounts')}</p>
+          ) : (
+            <Field label={t('content.filter.account')}>
+              <Select value={chosen} onChange={(e) => setAccountId(e.target.value)} className="w-full">
+                {accounts.map((a) => <option key={a.id} value={a.id}>{a.network.name} · {a.handle}</option>)}
+              </Select>
+            </Field>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={t('content.new.startAs')}>
+              <Select value={status} onChange={(e) => setStatus(e.target.value as 'draft' | 'idea')} className="w-full">
+                <option value="draft">{t('content.status.draft')}</option>
+                <option value="idea">{t('content.status.idea')}</option>
+              </Select>
+            </Field>
+            <Field label={fill(t('idea.when'), { tz })}>
+              <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+            </Field>
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
+            <Button type="submit" size="sm" variant="primary" disabled={!chosen || make.isPending}>{t('idea.makeConfirm')}</Button>
+          </div>
+        </form>
+      )}
+    </Dialog>
+  );
+}

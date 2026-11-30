@@ -675,3 +675,82 @@ export function useContentItem(id: string | null): UseQueryResult<ContentItem> {
     enabled: !!id,
   });
 }
+
+/* ────────────────────────── Idea bank and rubric balance (U5) ────────────────────────── */
+
+/** An idea in a brand's idea bank, as GET /content/ideas describes it; guests see none. */
+export interface ContentIdea {
+  id: string;
+  brand: { id: string; name: string; color: string; projectId: string };
+  rubric: { id: string; name: string; color: string; archived: boolean } | null;
+  topic: string;
+  description: string;
+  sourceUrl: string | null;
+  priority: 'low' | 'medium' | 'high';
+  status: 'new' | 'taken' | 'dropped';
+  proposedBy: { id: string; name: string; actorType: string } | null;
+  /** The publication it became, while that publication lives. */
+  contentItem: { id: string; status: ContentItemStatus; topic: string; publishAt: string | null } | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+  access: { edit: boolean; delete: boolean };
+}
+
+/** Ideas by the filters in `query` (brandId, rubricId, status, priority, proposedBy, q). */
+export function useContentIdeas(query: Record<string, string | number | undefined>, enabled = true): UseQueryResult<ContentIdea[]> {
+  const q = qs(query);
+  return useQuery({
+    queryKey: ['content-ideas', q],
+    queryFn: () => api.get<{ data: ContentIdea[] }>(`/content/ideas${q}`).then((r) => r.data),
+    enabled,
+  });
+}
+
+/** One idea, for its side panel. */
+export function useContentIdea(id: string | null): UseQueryResult<ContentIdea> {
+  return useQuery({
+    queryKey: ['content-idea', id],
+    queryFn: () => api.get<ContentIdea>(`/content/ideas/${id}`),
+    enabled: !!id,
+  });
+}
+
+export interface RubricBalanceRow {
+  id: string;
+  name: string;
+  color: string;
+  targetShare: number | null;
+  count: number;
+  share: number | null;
+  drift: number | null;
+  drifting: boolean;
+}
+
+/** GET /content/brands/:id/rubric-balance: each live rubric's share of the period against its target. */
+export interface RubricBalance {
+  brand: { id: string; name: string; color: string };
+  from: string;
+  to: string;
+  threshold: number;
+  statuses: ContentItemStatus[];
+  total: number;
+  targetSum: number;
+  rubrics: RubricBalanceRow[];
+  archivedRubrics: { count: number; share: number | null };
+  withoutRubric: {
+    count: number;
+    share: number | null;
+    items: Array<{ id: string; topic: string; status: ContentItemStatus; publishAt: string | null; account: string }>;
+  };
+}
+
+/** A brand's rubric balance for publish times from `from` (inclusive) to `to` (exclusive). */
+export function useRubricBalance(brandId: string | null, from: string, to: string): UseQueryResult<RubricBalance> {
+  return useQuery({
+    queryKey: ['content-rubric-balance', brandId, from, to],
+    queryFn: () => api.get<RubricBalance>(`/content/brands/${brandId}/rubric-balance${qs({ from, to })}`),
+    enabled: !!brandId,
+  });
+}

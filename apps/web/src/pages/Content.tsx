@@ -1,8 +1,10 @@
 /**
- * Content (plan 2026-11-30-001). Two tabs:
+ * Content (plan 2026-11-30-001). Three tabs:
  * - the Plan (U3) at /content: the calendar and day list of publications,
  *   with a publication's card at /content?item=<id>, which notifications
  *   link to;
+ * - Ideas (U5) at /content/ideas: the idea bank beside the rubric balance,
+ *   with an idea's panel at /content/ideas?idea=<id>;
  * - Brands (U1) at /content/brands: every brand the reader can see, with
  *   its project and accounts; a brand opens in a side panel at
  *   /content/brands/:id, which an Inbox proposal links to as well.
@@ -21,9 +23,13 @@ import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel'
 import { BrandDot, NetworkIcon, useBrandProjects } from '../components/content/shared';
 import { fill } from '../components/content/i18n';
 import { ContentPlan } from '../components/content/ContentPlan';
+import { IdeasView } from '../components/content/IdeasView';
 import '../components/content/planI18n';
+import '../components/content/ideasI18n';
 
-type ContentTab = 'plan' | 'brands';
+type ContentTab = 'plan' | 'ideas' | 'brands';
+
+const TAB_PATHS: Record<ContentTab, string> = { plan: '/content', ideas: '/content/ideas', brands: '/content/brands' };
 
 export function ContentPage({ brandId, tab = 'plan' }: { brandId?: string; tab?: ContentTab }) {
   const t = useT();
@@ -35,12 +41,14 @@ export function ContentPage({ brandId, tab = 'plan' }: { brandId?: string; tab?:
   const targets = useBrandProjects('member').projects;
   const mayCreate = targets.length > 0;
   const list = brands.data ?? [];
+  // The idea bank is working material: a guest's brands carry no rubrics, and no ideas.
+  const seesIdeas = list.some((b) => b.rubrics !== undefined);
 
   return (
     <div>
       <PageHeader
         title={t('nav.content')}
-        subtitle={tab === 'plan' ? t('content.planSubtitle') : t('content.subtitle')}
+        subtitle={tab === 'plan' ? t('content.planSubtitle') : tab === 'ideas' ? t('content.ideasSubtitle') : t('content.subtitle')}
         breadcrumbs={<Breadcrumbs items={[{ label: t('nav.content') }]} />}
         actions={tab === 'brands' && mayCreate && <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>}
       />
@@ -48,11 +56,17 @@ export function ContentPage({ brandId, tab = 'plan' }: { brandId?: string; tab?:
         <Tabs<ContentTab>
           className="mb-4"
           value={tab}
-          onChange={(next) => navigate(next === 'plan' ? '/content' : '/content/brands')}
-          tabs={[{ key: 'plan', label: t('content.tab.plan') }, { key: 'brands', label: t('content.tab.brands') }]}
+          onChange={(next) => navigate(TAB_PATHS[next])}
+          tabs={[
+            { key: 'plan', label: t('content.tab.plan') },
+            ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas') }] : []),
+            { key: 'brands', label: t('content.tab.brands') },
+          ]}
         />
         {tab === 'plan' ? (
           <ContentPlan brands={list} brandsLoading={brands.isLoading} />
+        ) : tab === 'ideas' ? (
+          <IdeasView brands={list} brandsLoading={brands.isLoading} />
         ) : brands.isLoading ? (
           <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
         ) : brands.isError ? (
