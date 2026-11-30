@@ -20,6 +20,7 @@ import {
 import { AUTOMATION_REPORT_SCHEMA, runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type RuntimeMcpServer, type RuntimeOutcome } from '../domains/agents/runtime';
 import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
 import { redactPastedSecrets } from '../domains/agents/pasted-secrets';
+import { PRIVATE_RESULT_TEXT, isPrivateTool, privateToolLine } from '../domains/agents/private-tools';
 import { holdCheckout } from '../domains/agents/runtime/process-group';
 import { sweepCodexCredentials } from '../domains/agents/runtime/codex';
 
@@ -315,8 +316,15 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     let usedCredentialId: string | null = null;
     let resume = claimed.sessionId ?? null;
     let prompt = started.prompt;
+    /**
+     * The brand tools' calls in this run (private-tools.ts): their results
+     * are not sent at all, and the API rewrites their arguments again.
+     */
+    const privateCalls = new Set<string>();
     /** One runtime event into the run log. */
     const recordEvent = async (event: RuntimeEvent): Promise<void> => {
+      if (event.type === 'assistant') for (const t of event.toolUses) if (isPrivateTool(t.name)) privateCalls.add(t.id);
+      if (event.type === 'tool_use' && isPrivateTool(event.name) && event.toolUseId) privateCalls.add(event.toolUseId);
       switch (event.type) {
         case 'init':
           await backend.progress(runId, { sessionId: event.sessionId });
@@ -324,8 +332,10 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
           break;
         case 'assistant': if (event.text || event.toolUses.length) await backend.event(runId, 'assistant', { text: event.text.slice(0, 8000), toolUses: event.toolUses.map((t) => ({ id: t.id, name: t.name })) }); break;
         case 'partial': if (event.text) await backend.event(runId, 'partial', { text: event.text.slice(0, 8000) }); break;
-        case 'tool_use': await backend.event(runId, 'tool_use', { toolUseId: event.toolUseId, name: event.name, input: truncate(event.input) }); break;
-        case 'tool_result': await backend.event(runId, 'tool_result', { toolUseId: event.toolUseId, text: event.text.slice(0, 2000), isError: event.isError }); break;
+        case 'tool_use': await backend.event(runId, 'tool_use', { toolUseId: event.toolUseId, name: event.name, input: privateToolLine(event.name, event.input) ?? truncate(event.input) }); break;
+        case 'tool_result': await backend.event(runId, 'tool_result', {
+          toolUseId: event.toolUseId, text: event.toolUseId && privateCalls.has(event.toolUseId) ? PRIVATE_RESULT_TEXT : event.text.slice(0, 2000), isError: event.isError,
+        }); break;
         case 'rate_limit': await backend.event(runId, 'rate_limit', { status: event.status, resetsAt: epochToIso(event.resetsAt), limitType: event.limitType }); break;
         case 'log': await backend.event(runId, 'log', { message: event.message }); break;
       }

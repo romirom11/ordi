@@ -5,7 +5,7 @@ import {
   Clock, Receipt, Users, Settings, Search, LogOut, LayoutGrid, CalendarRange,
   SquarePen, Sun, Moon, Monitor, ChevronDown, ChevronRight, GripVertical, User as UserIcon,
   SquareArrowOutUpRight, Link as LinkIcon, ArrowUp, ArrowDown,
-  MonitorDown, UserPlus, PanelLeft, X, Square, Sparkles, Inbox, Repeat,
+  MonitorDown, UserPlus, PanelLeft, X, Square, Sparkles, Inbox, Repeat, Megaphone,
 } from 'lucide-react';
 import { Link, usePathname, useNavigate } from '../lib/router';
 import { useMe, useCan } from '../lib/auth';
@@ -83,6 +83,8 @@ const NAV_DEFS: NavDef[] = [
   { key: 'inbox', to: '/inbox', labelKey: 'nav.inbox', icon: <Inbox size={16} />, anyAuth: true, section: 'main' },
   { key: 'projects', to: '/projects', labelKey: 'nav.projects', icon: <FolderKanban size={16} />, anyAuth: true, section: 'work' },
   { key: 'crm', to: '/crm', labelKey: 'nav.crm', icon: <Handshake size={16} />, perm: 'crm.read', section: 'work', module: 'crm' },
+  // anyAuth: a guest reads the brands of the projects they are on (the API decides which).
+  { key: 'content', to: '/content', labelKey: 'nav.content', icon: <Megaphone size={16} />, anyAuth: true, section: 'work', module: 'content' },
   { key: 'kb', to: '/kb', labelKey: 'nav.knowledge', icon: <BookText size={16} />, perm: 'kb.read', section: 'work', module: 'kb' },
   { key: 'time', to: '/time', labelKey: 'nav.time', icon: <Clock size={16} />, perm: 'time.track', section: 'operations', module: 'time' },
   { key: 'finance', to: '/finance', labelKey: 'nav.finance', icon: <Receipt size={16} />, perm: 'finance.read', section: 'operations', module: 'finance' },

@@ -48,6 +48,7 @@ const NAV_COMMANDS: { labelKey: string; to: string; module?: ModuleKey }[] = [
   { labelKey: 'nav.inbox', to: '/inbox' },
   { labelKey: 'nav.projects', to: '/projects' },
   { labelKey: 'nav.crm', to: '/crm', module: 'crm' },
+  { labelKey: 'nav.content', to: '/content', module: 'content' },
   { labelKey: 'nav.knowledge', to: '/kb', module: 'kb' },
   { labelKey: 'nav.time', to: '/time', module: 'time' },
   { labelKey: 'nav.finance', to: '/finance', module: 'finance' },

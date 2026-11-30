@@ -485,3 +485,94 @@ export function useAutomationRunEvents(automationId: string, runId: string, acti
     refetchInterval: active ? 5000 : false,
   });
 }
+
+/* ── Content planning (plan 2026-11-30-001) ── */
+
+export interface ContentSizePreset { label: string; width: number; height: number }
+
+export interface ContentNetwork {
+  id: string;
+  kind: string;
+  name: string;
+  charLimit: number | null;
+  sizePresets: ContentSizePreset[];
+  position: number;
+  archived: boolean;
+}
+
+export interface ContentAccount {
+  id: string;
+  brandId: string;
+  network: { id: string; kind: string; name: string; charLimit: number | null };
+  handle: string;
+  url: string | null;
+  kind: 'personal' | 'page' | string;
+  position: number;
+  archived: boolean;
+}
+
+export interface ContentRubric {
+  id: string;
+  brandId: string;
+  name: string;
+  targetShare: number | null;
+  color: string;
+  position: number;
+  archived: boolean;
+}
+
+export interface ContentBrandFact { id?: string; text: string; sourceUrl: string | null; confirmed: boolean }
+
+export interface ContentBrandCard {
+  language: string;
+  positioning: string;
+  audience: string;
+  tone: string;
+  bannedTopics: string[];
+  bannedWords: string[];
+  bannedSymbols: string[];
+  neverMention: string[];
+  numberRules: string;
+  facts: ContentBrandFact[];
+}
+
+export interface ContentBrand {
+  id: string;
+  project: { id: string; key: string; name: string };
+  name: string;
+  color: string;
+  position: number;
+  version: number;
+  accounts: ContentAccount[];
+  /** Absent for a guest of the brand's project, with the card. */
+  rubrics?: ContentRubric[];
+  card?: ContentBrandCard;
+  access: { edit: boolean; admin: boolean };
+  updatedAt: string;
+}
+
+/** The networks accounts live on; archived ones only when asked (Settings). */
+export function useContentNetworks(includeArchived = false): UseQueryResult<ContentNetwork[]> {
+  return useQuery({
+    queryKey: ['content-networks', includeArchived ? 'all' : 'live'],
+    queryFn: () => api.get<{ data: ContentNetwork[] }>(`/content/networks${includeArchived ? '?archived=1' : ''}`).then((r) => r.data),
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** Every brand the reader can see, across their projects. */
+export function useContentBrands(): UseQueryResult<ContentBrand[]> {
+  return useQuery({
+    queryKey: ['content-brands'],
+    queryFn: () => api.get<{ data: ContentBrand[] }>('/content/brands').then((r) => r.data),
+  });
+}
+
+/** One brand with its card, accounts and rubrics. */
+export function useContentBrand(id: string | null): UseQueryResult<ContentBrand> {
+  return useQuery({
+    queryKey: ['content-brand', id],
+    queryFn: () => api.get<ContentBrand>(`/content/brands/${id}`),
+    enabled: !!id,
+  });
+}

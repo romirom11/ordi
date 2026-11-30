@@ -20,6 +20,7 @@ export * from './schemas/agents';
 export * from './schemas/secrets';
 export * from './schemas/assistant';
 export * from './schemas/automations';
+export * from './schemas/content';
 export * from './mcp-library';
 export * from './mcp-tools';
 export * from './people-text';

@@ -50,6 +50,12 @@ describe('tool annotations', () => {
     expect(byName.get('list_tasks')?.openWorldHint).toBe(false);
   });
 
+  it('does not call update_brand idempotent: a fact it adds is added again on a second call', async () => {
+    const byName = new Map((await listTools()).map((t) => [t.name, t.annotations]));
+    expect(byName.get('update_brand')).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+    expect(byName.get('get_brand')?.idempotentHint).toBe(true);
+  });
+
   it('lists no loading hint on a normal connection: a person\'s Claude Code defers every ordi tool (ORD-65)', async () => {
     for (const tool of await listTools()) expect(tool._meta, tool.name).toBeUndefined();
   });

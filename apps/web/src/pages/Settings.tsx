@@ -8,7 +8,7 @@ import {
   Building2, ArrowLeftRight, Users as UsersIcon, Shield, SlidersHorizontal, Wallet, Plug,
   ScrollText, Inbox, Plus, Copy, Upload, Trash2, Lock, Globe, ImageIcon, ChevronRight,
   ChevronLeft, MoreHorizontal, Check, RotateCcw, Boxes, Receipt, FolderKanban, Bot, CalendarClock,
-  KeyRound, Sun, Plug2, Mail,
+  KeyRound, Sun, Plug2, Mail, Megaphone,
 } from 'lucide-react';
 import { api, qs, ApiError } from '../lib/api';
 import { Link } from '../lib/router';
@@ -25,6 +25,7 @@ import { AgentsPanel } from '../components/settings/AgentsPanel';
 import { McpConnectorsPanel } from '../components/settings/McpConnectorsPanel';
 import { InvoicesPanel } from '../components/settings/InvoicesPanel';
 import { ModulesPanel } from '../components/settings/ModulesPanel';
+import { ContentNetworksPanel } from '../components/settings/ContentNetworksPanel';
 import { ChartOfAccountsBlock, ExpenseCategoriesBlock } from '../components/finance/accounts';
 import { ProjectTypesPanel } from '../components/settings/ProjectTypesPanel';
 import { LeaveTypesPanel } from '../components/settings/LeaveTypesPanel';
@@ -318,6 +319,7 @@ const GROUPS: NavGroup[] = [
       { id: 'leave-types', label: 'settings.leaveTypes', perm: 'people.manage_leave', icon: CalendarClock },
       { id: 'holidays', label: 'settings.holidays', perm: 'people.manage_leave', icon: Sun },
       { id: 'custom-fields', label: 'settings.customFields', perm: 'settings.manage', icon: SlidersHorizontal },
+      { id: 'content', label: 'settings.contentNetworks', perm: 'settings.manage', icon: Megaphone },
       { id: 'finance', label: 'nav.finance', perm: 'finance.settings', icon: Wallet },
       { id: 'invoices', label: 'settings.invoices', perm: 'finance.settings', icon: Receipt },
       { id: 'email', label: 'email.title', perm: 'settings.manage', icon: Mail },
@@ -439,6 +441,7 @@ export function SettingsPage({ section }: { section?: string }) {
             {active.id === 'leave-types' && <LeaveTypesPanel />}
             {active.id === 'holidays' && <HolidaysPanel />}
             {active.id === 'custom-fields' && <CustomFieldsPanel />}
+            {active.id === 'content' && <ContentNetworksPanel />}
             {active.id === 'finance' && <FinancePanel />}
             {active.id === 'invoices' && <InvoicesPanel />}
             {active.id === 'email' && <EmailPanel />}

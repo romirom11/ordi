@@ -103,6 +103,14 @@ export function toolAnnotations(meta: McpToolMeta): ToolAnnotations {
 export type ToolRegistry = ReadonlyMap<string, RegisteredTool>;
 
 /**
+ * Tools that always wait, but store their proposal themselves, once they
+ * have looked up what the call names: update_brand proposes by the id of the
+ * brand the proposer found (content.ts), not by a name the approver could
+ * read as another brand.
+ */
+const PROPOSES_ITSELF = new Set(['update_brand']);
+
+/**
  * From here on, every server.tool() registration carries its annotations,
  * and, on a `run` connection, its result size, a run core tool its loading
  * hint, and a handler that cuts a result past RUN_RESULT_CUT_CHARS. A tool
@@ -128,7 +136,7 @@ export function annotateTools(server: McpServer, preload: Preload = 'none', conf
     const tool = register(name, ...rest);
     const _meta = toolMeta(meta, preload);
     tool.update({ title: meta.title, annotations: toolAnnotations(meta), ...(_meta ? { _meta } : {}) });
-    if (confirm && mcpToolNeedsApproval(name)) tool.update({ callback: proposingHandler(name, confirm) as never });
+    if (confirm && mcpToolNeedsApproval(name) && !PROPOSES_ITSELF.has(name)) tool.update({ callback: proposingHandler(name, confirm) as never });
     else if (confirm && name !== 'upsert_task' && (MCP_SOMETIMES_APPROVAL_TOOLS as readonly string[]).includes(name)) {
       // Waits only when this call does (mcpCallNeedsApproval): update_task
       // rewriting a task's text or title is proposed, moving it runs.

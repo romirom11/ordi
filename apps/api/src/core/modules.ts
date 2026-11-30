@@ -61,6 +61,7 @@ const OWNER: Record<string, ModuleKey> = {
   allocations: 'resourcing',
   resourcing: 'resourcing',
   dashboards: 'dashboards',
+  content: 'content',
 };
 
 let cache: { at: number; value: Record<string, boolean> } | null = null;

@@ -20,6 +20,7 @@ import { EmployeePage } from './pages/EmployeePage';
 import { SettingsPage } from './pages/Settings';
 import { DashboardsPage } from './pages/Dashboards';
 import { ResourcingPage } from './pages/Resourcing';
+import { ContentPage } from './pages/Content';
 import { ProfilePage } from './pages/Profile';
 import { DownloadPage } from './pages/Download';
 import { ModuleGate } from './components/ModuleGate';
@@ -53,6 +54,8 @@ const routes: RouteDef[] = [
   { pattern: '/dashboards', render: () => <ModuleGate module="dashboards"><DashboardsPage /></ModuleGate> },
   { pattern: '/dashboards/:id', render: (p) => <ModuleGate module="dashboards"><DashboardsPage id={p.id} /></ModuleGate> },
   { pattern: '/resourcing', render: () => <ModuleGate module="resourcing"><ResourcingPage /></ModuleGate> },
+  { pattern: '/content', render: () => <ModuleGate module="content"><ContentPage /></ModuleGate> },
+  { pattern: '/content/brands/:id', render: (p) => <ModuleGate module="content"><ContentPage brandId={p.id} /></ModuleGate> },
   { pattern: '/profile', render: () => <ProfilePage /> },
   { pattern: '/profile/:section', render: (p) => <ProfilePage section={p.section} /> },
   { pattern: '/download', render: () => <DownloadPage /> },

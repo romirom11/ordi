@@ -1,7 +1,8 @@
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api } from './api';
-import { projectAccessRank, type AccessContext, type MeResponse } from '@ordi/shared';
+import type { MeResponse } from '@ordi/shared';
+import { accessContextOf, projectRoleOf, type ProjectRole } from './projectRoles';
 
 export function useMeQuery(): UseQueryResult<MeResponse> {
   return useQuery({
@@ -30,8 +31,7 @@ export function useCan(): (permission: string) => boolean {
   return (permission: string) => set.has(permission);
 }
 
-export type ProjectRole = 'admin' | 'member' | 'viewer' | null;
-const ROLE_OF_RANK: ProjectRole[] = [null, 'viewer', 'member', 'admin'];
+export type { ProjectRole } from './projectRoles';
 
 /**
  * What the current user may do inside one project – the membership row, or what
@@ -45,13 +45,5 @@ const ROLE_OF_RANK: ProjectRole[] = [null, 'viewer', 'member', 'admin'];
  */
 export function useProjectRole(projectId: string, visibility?: 'workspace' | 'private'): ProjectRole {
   const me = useMe();
-  return useMemo(() => {
-    const ctx: AccessContext = {
-      permissions: new Set(me.permissions),
-      projectMemberships: new Map(me.projectMemberships.map((m) => [m.projectId, m.role as 'admin' | 'member' | 'viewer'])),
-      spaceMemberships: new Map(me.spaceMemberships.map((m) => [m.spaceId, m.role as 'editor' | 'viewer'])),
-    };
-    const rank = projectAccessRank(ctx, { visibility: visibility ?? 'private', projectId });
-    return ROLE_OF_RANK[rank] ?? null;
-  }, [me, projectId, visibility]);
+  return useMemo(() => projectRoleOf(accessContextOf(me), projectId, visibility), [me, projectId, visibility]);
 }

@@ -175,6 +175,13 @@ export const MCP_TOOLS = {
   get_recruitment_pipeline: { title: 'Get the recruitment pipeline', kind: 'read' },
   create_job_opening: { title: 'Create a job opening', kind: 'write' },
   move_applicant: { title: 'Move an applicant to a stage', kind: 'write', idempotent: true },
+
+  // ── Content ──
+  list_brands: { title: 'List content brands', kind: 'read' },
+  get_brand: { title: 'Get a brand card', kind: 'read' },
+  // Destructive so that an agent's call always waits for a person (KD8 of
+  // the content plan): a brand card is the rulebook every writer follows.
+  update_brand: { title: 'Change a brand card', kind: 'destructive' },
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;

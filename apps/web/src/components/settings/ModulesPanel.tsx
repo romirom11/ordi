@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { MODULE_KEYS, type ModuleKey } from '@ordi/shared';
 import {
-  Handshake, BookText, Clock, Receipt, Users, CalendarRange, LayoutGrid, type LucideIcon,
+  Handshake, BookText, Clock, Receipt, Users, CalendarRange, LayoutGrid, Megaphone, type LucideIcon,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { Switch, Skeleton } from '../ui';
@@ -30,6 +30,8 @@ extendDict({
     'settings.mod.resourcingDesc': 'Plan team capacity and allocation.',
     'settings.mod.dashboards': 'Dashboards',
     'settings.mod.dashboardsDesc': 'Reports and data visualisations.',
+    'settings.mod.content': 'Content',
+    'settings.mod.contentDesc': 'Brands, their accounts and rubrics for planning social-media posts.',
   },
   uk: {
     'settings.modules': 'Модулі',
@@ -50,6 +52,8 @@ extendDict({
     'settings.mod.resourcingDesc': 'Планування завантаження команди.',
     'settings.mod.dashboards': 'Дашборди',
     'settings.mod.dashboardsDesc': 'Звіти та візуалізації по даних.',
+    'settings.mod.content': 'Контент',
+    'settings.mod.contentDesc': 'Бренди, їхні акаунти й рубрики для планування дописів у соцмережах.',
   },
 });
 
@@ -61,6 +65,7 @@ const MODULE_META: Record<ModuleKey, { icon: LucideIcon }> = {
   people: { icon: Users },
   resourcing: { icon: CalendarRange },
   dashboards: { icon: LayoutGrid },
+  content: { icon: Megaphone },
 };
 
 interface WorkspaceModules { modules?: Record<string, boolean | undefined> }

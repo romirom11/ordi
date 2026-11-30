@@ -311,6 +311,7 @@ const SEGMENT_TITLE_KEYS: Record<string, string> = {
   people: 'nav.people',
   resourcing: 'nav.resourcing',
   dashboards: 'nav.dashboards',
+  content: 'nav.content',
   settings: 'nav.settings',
   profile: 'nav.profile',
 };

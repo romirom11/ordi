@@ -1,0 +1,462 @@
+/**
+ * Content planning, unit U1 (plan 2026-11-30-001): networks, brands with
+ * their card, accounts and rubrics.
+ *
+ * Every read goes through access.ts: a brand is visible exactly when its
+ * project is, and a guest sees its name, colour and accounts only.
+ */
+import { getDb, schema, eq, and, asc, inArray, isNull, desc, sql } from '@ordi/db';
+import { ulid } from 'ulid';
+import type { z } from 'zod';
+import type {
+  contentAccountInputSchema, contentAccountPatchSchema, contentBrandInputSchema, contentBrandPatchSchema,
+  contentNetworkInputSchema, contentNetworkPatchSchema, contentRubricInputSchema, contentRubricPatchSchema,
+  ContentBrandFact,
+} from '@ordi/shared';
+import type { Actor } from '../../context';
+import { assertProject, effectiveProjectRole } from '../../core/access';
+import { writeActivity } from '../../core/activity';
+import { assertVersion, assertUpdated } from '../../core/locking';
+import { err } from '../../lib/errors';
+import { assertBrand, assertPerson, isGuest, visibleBrands, type BrandRow } from './access';
+
+const { contentNetworks, contentBrands, contentAccounts, contentRubrics, projects } = schema;
+
+type NetworkRow = typeof contentNetworks.$inferSelect;
+type AccountRow = typeof contentAccounts.$inferSelect;
+type RubricRow = typeof contentRubrics.$inferSelect;
+
+export interface SizePreset { label: string; width: number; height: number }
+
+export interface NetworkView {
+  id: string;
+  kind: string;
+  name: string;
+  charLimit: number | null;
+  sizePresets: SizePreset[];
+  position: number;
+  archived: boolean;
+}
+
+export interface AccountView {
+  id: string;
+  brandId: string;
+  network: { id: string; kind: string; name: string; charLimit: number | null };
+  handle: string;
+  url: string | null;
+  kind: string;
+  position: number;
+  archived: boolean;
+}
+
+export interface RubricView {
+  id: string;
+  brandId: string;
+  name: string;
+  targetShare: number | null;
+  color: string;
+  position: number;
+  archived: boolean;
+}
+
+export interface BrandCard {
+  language: string;
+  positioning: string;
+  audience: string;
+  tone: string;
+  bannedTopics: string[];
+  bannedWords: string[];
+  bannedSymbols: string[];
+  neverMention: string[];
+  numberRules: string;
+  facts: ContentBrandFact[];
+}
+
+export interface BrandView {
+  id: string;
+  project: { id: string; key: string; name: string };
+  name: string;
+  color: string;
+  position: number;
+  version: number;
+  accounts: AccountView[];
+  /** Left out for a guest, with the card (access.ts). */
+  rubrics?: RubricView[];
+  /** The rules writers follow; left out for a guest. */
+  card?: BrandCard;
+  /** What this reader may do: edit the card, accounts and rubrics; delete or move the brand. */
+  access: { edit: boolean; admin: boolean };
+  updatedAt: string;
+}
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
+function networkView(n: NetworkRow): NetworkView {
+  return {
+    id: n.id, kind: n.kind, name: n.name, charLimit: n.charLimit,
+    sizePresets: Array.isArray(n.sizePresets) ? (n.sizePresets as SizePreset[]) : [],
+    position: n.position, archived: !!n.archivedAt,
+  };
+}
+
+function rubricView(r: RubricRow): RubricView {
+  return {
+    id: r.id, brandId: r.brandId, name: r.name, targetShare: r.targetShare, color: r.color,
+    position: r.position, archived: !!r.archivedAt,
+  };
+}
+
+function cardOf(b: BrandRow): BrandCard {
+  return {
+    language: b.language, positioning: b.positioning, audience: b.audience, tone: b.tone,
+    bannedTopics: strings(b.bannedTopics), bannedWords: strings(b.bannedWords),
+    bannedSymbols: strings(b.bannedSymbols), neverMention: strings(b.neverMention),
+    numberRules: b.numberRules,
+    facts: Array.isArray(b.facts) ? (b.facts as ContentBrandFact[]) : [],
+  };
+}
+
+/** Facts keep their ids across edits; a new one gets one here. */
+function withFactIds(facts: Array<Omit<ContentBrandFact, 'id'> & { id?: string }>): ContentBrandFact[] {
+  return facts.map((f) => ({
+    id: f.id ?? ulid(), text: f.text, sourceUrl: f.sourceUrl ?? null, confirmed: !!f.confirmed,
+  }));
+}
+
+// ── Networks: workspace data ──
+
+export async function listNetworks(includeArchived: boolean): Promise<NetworkView[]> {
+  const { db } = getDb();
+  const rows = await db.select().from(contentNetworks)
+    .where(includeArchived ? undefined : isNull(contentNetworks.archivedAt))
+    .orderBy(asc(contentNetworks.position), asc(contentNetworks.name));
+  return rows.map(networkView);
+}
+
+async function loadNetwork(id: string): Promise<NetworkRow> {
+  const { db } = getDb();
+  const [row] = await db.select().from(contentNetworks).where(eq(contentNetworks.id, id));
+  if (!row) throw err.notFound('Network not found');
+  return row;
+}
+
+export async function createNetwork(actor: Actor, input: z.infer<typeof contentNetworkInputSchema>): Promise<NetworkView> {
+  const { db } = getDb();
+  const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentNetworks.position})` }).from(contentNetworks);
+  const [row] = await db.insert(contentNetworks).values({
+    id: ulid(), kind: input.kind, name: input.name, charLimit: input.charLimit ?? null,
+    sizePresets: input.sizePresets ?? [], position: (max ?? -1) + 1,
+  }).returning();
+  await writeActivity(db, {
+    entityType: 'content_network', entityId: row!.id, action: 'created',
+    after: { name: row!.name, kind: row!.kind }, actorId: actor.userId, actorType: actor.actorType,
+  });
+  return networkView(row!);
+}
+
+export async function updateNetwork(actor: Actor, id: string, input: z.infer<typeof contentNetworkPatchSchema>): Promise<NetworkView> {
+  const before = await loadNetwork(id);
+  const patch: Partial<NetworkRow> = {};
+  if (input.kind !== undefined) patch.kind = input.kind;
+  if (input.name !== undefined) patch.name = input.name;
+  if (input.charLimit !== undefined) patch.charLimit = input.charLimit;
+  if (input.sizePresets !== undefined) patch.sizePresets = input.sizePresets;
+  if (input.position !== undefined) patch.position = input.position;
+  if (input.archived !== undefined) patch.archivedAt = input.archived ? (before.archivedAt ?? new Date()) : null;
+  if (!Object.keys(patch).length) return networkView(before);
+  const { db } = getDb();
+  const [row] = await db.update(contentNetworks).set(patch).where(eq(contentNetworks.id, id)).returning();
+  await writeActivity(db, {
+    entityType: 'content_network', entityId: id, action: 'updated',
+    before: { name: before.name, charLimit: before.charLimit, archived: !!before.archivedAt },
+    after: { name: row!.name, charLimit: row!.charLimit, archived: !!row!.archivedAt },
+    actorId: actor.userId, actorType: actor.actorType,
+  });
+  return networkView(row!);
+}
+
+// ── Brands ──
+
+async function accountsOf(brandIds: string[]): Promise<Map<string, AccountView[]>> {
+  const out = new Map<string, AccountView[]>();
+  if (!brandIds.length) return out;
+  const { db } = getDb();
+  const rows = await db
+    .select({ account: contentAccounts, network: contentNetworks })
+    .from(contentAccounts)
+    .innerJoin(contentNetworks, eq(contentNetworks.id, contentAccounts.networkId))
+    .where(inArray(contentAccounts.brandId, brandIds))
+    .orderBy(asc(contentAccounts.position), asc(contentAccounts.createdAt));
+  for (const { account: a, network: n } of rows) {
+    const list = out.get(a.brandId) ?? [];
+    list.push({
+      id: a.id, brandId: a.brandId,
+      network: { id: n.id, kind: n.kind, name: n.name, charLimit: n.charLimit },
+      handle: a.handle, url: a.url, kind: a.kind, position: a.position, archived: !!a.archivedAt,
+    });
+    out.set(a.brandId, list);
+  }
+  return out;
+}
+
+async function rubricsOf(brandIds: string[]): Promise<Map<string, RubricView[]>> {
+  const out = new Map<string, RubricView[]>();
+  if (!brandIds.length) return out;
+  const { db } = getDb();
+  const rows = await db.select().from(contentRubrics)
+    .where(inArray(contentRubrics.brandId, brandIds))
+    .orderBy(asc(contentRubrics.position), asc(contentRubrics.createdAt));
+  for (const r of rows) {
+    const list = out.get(r.brandId) ?? [];
+    list.push(rubricView(r));
+    out.set(r.brandId, list);
+  }
+  return out;
+}
+
+async function brandViews(actor: Actor, brands: BrandRow[]): Promise<BrandView[]> {
+  if (!brands.length) return [];
+  const ids = brands.map((b) => b.id);
+  const { db } = getDb();
+  const projectIds = [...new Set(brands.map((b) => b.projectId))];
+  const [accounts, rubrics, projectRows] = await Promise.all([
+    accountsOf(ids),
+    isGuest(actor) ? Promise.resolve(new Map<string, RubricView[]>()) : rubricsOf(ids),
+    db.select({ id: projects.id, key: projects.key, name: projects.name, visibility: projects.visibility })
+      .from(projects).where(inArray(projects.id, projectIds)),
+  ]);
+  const projectById = new Map(projectRows.map((p) => [p.id, p]));
+  const guest = isGuest(actor);
+  // The same rule the writes apply (assertPerson, then the project role).
+  const writer = actor.actorType === 'user' && !guest;
+  const roleOf = (projectId: string) => {
+    const p = projectById.get(projectId);
+    return p ? effectiveProjectRole(actor, { id: p.id, visibility: p.visibility as 'workspace' | 'private' }) : null;
+  };
+  return brands.map((b) => ({
+    id: b.id,
+    project: (({ id, key, name }) => ({ id, key, name }))(projectById.get(b.projectId) ?? { id: b.projectId, key: '', name: '' }),
+    name: b.name, color: b.color, position: b.position, version: b.version,
+    accounts: accounts.get(b.id) ?? [],
+    ...(guest ? {} : { rubrics: rubrics.get(b.id) ?? [], card: cardOf(b) }),
+    access: {
+      edit: writer && (roleOf(b.projectId) === 'member' || roleOf(b.projectId) === 'admin'),
+      admin: writer && roleOf(b.projectId) === 'admin',
+    },
+    updatedAt: b.updatedAt.toISOString(),
+  }));
+}
+
+export async function listBrands(actor: Actor, opts: { projectId?: string }): Promise<BrandView[]> {
+  return brandViews(actor, await visibleBrands(actor, opts.projectId));
+}
+
+export async function getBrand(actor: Actor, id: string): Promise<BrandView> {
+  const brand = await assertBrand(actor, id, 'viewer');
+  return (await brandViews(actor, [brand]))[0]!;
+}
+
+function nameTaken(e: unknown): boolean {
+  return (e as { code?: string; constraint_name?: string })?.code === '23505';
+}
+
+export async function createBrand(actor: Actor, input: z.infer<typeof contentBrandInputSchema>): Promise<BrandView> {
+  await assertProject(actor, input.projectId, 'member');
+  assertPerson(actor);
+  const { db } = getDb();
+  const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentBrands.position})` })
+    .from(contentBrands).where(isNull(contentBrands.deletedAt));
+  let row: BrandRow | undefined;
+  try {
+    [row] = await db.insert(contentBrands).values({
+      id: ulid(), projectId: input.projectId, name: input.name, color: input.color, language: input.language,
+      positioning: input.positioning ?? '', audience: input.audience ?? '', tone: input.tone ?? '',
+      bannedTopics: input.bannedTopics ?? [], bannedWords: input.bannedWords ?? [],
+      bannedSymbols: input.bannedSymbols ?? [], neverMention: input.neverMention ?? [],
+      numberRules: input.numberRules ?? '', facts: withFactIds(input.facts ?? []),
+      position: (max ?? -1) + 1, createdBy: actor.userId,
+    }).returning();
+  } catch (e) {
+    if (nameTaken(e)) throw err.domain(`This project already has a brand named "${input.name}"`);
+    throw e;
+  }
+  await writeActivity(db, {
+    entityType: 'content_brand', entityId: row!.id, action: 'created',
+    after: { name: row!.name, projectId: row!.projectId }, actorId: actor.userId, actorType: actor.actorType,
+  });
+  return (await brandViews(actor, [row!]))[0]!;
+}
+
+/** The card fields as stored, for the activity diff. */
+function auditable(b: BrandRow): Record<string, unknown> {
+  return { name: b.name, color: b.color, projectId: b.projectId, ...cardOf(b) };
+}
+
+export async function updateBrand(actor: Actor, id: string, input: z.infer<typeof contentBrandPatchSchema>): Promise<BrandView> {
+  const before = await assertBrand(actor, id, 'member');
+  assertPerson(actor);
+  assertVersion(before, input.version, (await brandViews(actor, [before]))[0]);
+  const patch: Partial<BrandRow> = {};
+  const fields = ['name', 'color', 'language', 'positioning', 'audience', 'tone', 'bannedTopics', 'bannedWords',
+    'bannedSymbols', 'neverMention', 'numberRules', 'position'] as const;
+  for (const f of fields) {
+    if (input[f] !== undefined) (patch as Record<string, unknown>)[f] = input[f];
+  }
+  if (input.facts !== undefined) patch.facts = withFactIds(input.facts);
+  if (input.projectId !== undefined && input.projectId !== before.projectId) {
+    // Moving a brand changes who sees it: admin on both sides.
+    await assertProject(actor, before.projectId, 'admin');
+    await assertProject(actor, input.projectId, 'admin');
+    patch.projectId = input.projectId;
+  }
+  if (!Object.keys(patch).length) return (await brandViews(actor, [before]))[0]!;
+  const { db } = getDb();
+  let row: BrandRow | undefined;
+  try {
+    [row] = await db.update(contentBrands).set(patch)
+      .where(and(eq(contentBrands.id, id), eq(contentBrands.version, before.version)))
+      .returning();
+  } catch (e) {
+    if (nameTaken(e)) throw err.domain(`This project already has a brand named "${input.name}"`);
+    throw e;
+  }
+  const updated = assertUpdated(row, (await brandViews(actor, [before]))[0]);
+  await writeActivity(db, {
+    entityType: 'content_brand', entityId: id, action: 'updated',
+    before: auditable(before), after: auditable(updated), actorId: actor.userId, actorType: actor.actorType,
+  });
+  return (await brandViews(actor, [updated]))[0]!;
+}
+
+export async function deleteBrand(actor: Actor, id: string): Promise<void> {
+  const brand = await assertBrand(actor, id, 'viewer');
+  assertPerson(actor);
+  await assertBrand(actor, id, 'admin');
+  const { db } = getDb();
+  await db.update(contentBrands).set({ deletedAt: new Date() }).where(eq(contentBrands.id, id));
+  await writeActivity(db, {
+    entityType: 'content_brand', entityId: id, action: 'deleted',
+    before: { name: brand.name }, actorId: actor.userId, actorType: actor.actorType,
+  });
+}
+
+/** A brand's own trail, under the brand's access rule (it is kept out of the general feeds). */
+export async function brandActivity(actor: Actor, id: string) {
+  await assertBrand(actor, id, 'viewer');
+  if (isGuest(actor)) return [];
+  const { db } = getDb();
+  return db.select().from(schema.activityLog)
+    .where(and(eq(schema.activityLog.entityType, 'content_brand'), eq(schema.activityLog.entityId, id)))
+    .orderBy(desc(schema.activityLog.createdAt)).limit(200);
+}
+
+// ── Accounts ──
+
+async function liveNetwork(networkId: string): Promise<NetworkRow> {
+  const n = await loadNetwork(networkId);
+  if (n.archivedAt) throw err.domain(`The network "${n.name}" is archived`);
+  return n;
+}
+
+async function loadAccount(id: string): Promise<AccountRow> {
+  const { db } = getDb();
+  const [row] = await db.select().from(contentAccounts).where(eq(contentAccounts.id, id));
+  if (!row) throw err.notFound('Account not found');
+  return row;
+}
+
+async function accountView(row: AccountRow): Promise<AccountView> {
+  return (await accountsOf([row.brandId])).get(row.brandId)!.find((a) => a.id === row.id)!;
+}
+
+export async function createAccount(actor: Actor, brandId: string, input: z.infer<typeof contentAccountInputSchema>): Promise<AccountView> {
+  await assertBrand(actor, brandId, 'member');
+  assertPerson(actor);
+  await liveNetwork(input.networkId);
+  const { db } = getDb();
+  const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentAccounts.position})` })
+    .from(contentAccounts).where(eq(contentAccounts.brandId, brandId));
+  const [row] = await db.insert(contentAccounts).values({
+    id: ulid(), brandId, networkId: input.networkId, handle: input.handle, url: input.url ?? null,
+    kind: input.kind, position: (max ?? -1) + 1, createdBy: actor.userId,
+  }).returning();
+  await writeActivity(db, {
+    entityType: 'content_brand', entityId: brandId, action: 'account_added',
+    after: { handle: row!.handle, networkId: row!.networkId, kind: row!.kind }, actorId: actor.userId, actorType: actor.actorType,
+  });
+  return accountView(row!);
+}
+
+export async function updateAccount(actor: Actor, id: string, input: z.infer<typeof contentAccountPatchSchema>): Promise<AccountView> {
+  const before = await loadAccount(id);
+  await assertBrand(actor, before.brandId, 'member');
+  assertPerson(actor);
+  const patch: Partial<AccountRow> = {};
+  if (input.networkId !== undefined && input.networkId !== before.networkId) {
+    await liveNetwork(input.networkId);
+    patch.networkId = input.networkId;
+  }
+  if (input.handle !== undefined) patch.handle = input.handle;
+  if (input.url !== undefined) patch.url = input.url;
+  if (input.kind !== undefined) patch.kind = input.kind;
+  if (input.position !== undefined) patch.position = input.position;
+  if (input.archived !== undefined) patch.archivedAt = input.archived ? (before.archivedAt ?? new Date()) : null;
+  if (!Object.keys(patch).length) return accountView(before);
+  const { db } = getDb();
+  const [row] = await db.update(contentAccounts).set(patch).where(eq(contentAccounts.id, id)).returning();
+  await writeActivity(db, {
+    entityType: 'content_brand', entityId: before.brandId, action: 'account_updated',
+    before: { handle: before.handle, url: before.url, kind: before.kind, archived: !!before.archivedAt },
+    after: { handle: row!.handle, url: row!.url, kind: row!.kind, archived: !!row!.archivedAt },
+    actorId: actor.userId, actorType: actor.actorType,
+  });
+  return accountView(row!);
+}
+
+// ── Rubrics ──
+
+async function loadRubric(id: string): Promise<RubricRow> {
+  const { db } = getDb();
+  const [row] = await db.select().from(contentRubrics).where(eq(contentRubrics.id, id));
+  if (!row) throw err.notFound('Rubric not found');
+  return row;
+}
+
+export async function createRubric(actor: Actor, brandId: string, input: z.infer<typeof contentRubricInputSchema>): Promise<RubricView> {
+  const brand = await assertBrand(actor, brandId, 'member');
+  assertPerson(actor);
+  const { db } = getDb();
+  const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentRubrics.position})` })
+    .from(contentRubrics).where(eq(contentRubrics.brandId, brandId));
+  const [row] = await db.insert(contentRubrics).values({
+    id: ulid(), brandId, name: input.name, targetShare: input.targetShare ?? null,
+    color: input.color ?? brand.color, position: (max ?? -1) + 1, createdBy: actor.userId,
+  }).returning();
+  await writeActivity(db, {
+    entityType: 'content_brand', entityId: brandId, action: 'rubric_added',
+    after: { name: row!.name, targetShare: row!.targetShare }, actorId: actor.userId, actorType: actor.actorType,
+  });
+  return rubricView(row!);
+}
+
+export async function updateRubric(actor: Actor, id: string, input: z.infer<typeof contentRubricPatchSchema>): Promise<RubricView> {
+  const before = await loadRubric(id);
+  await assertBrand(actor, before.brandId, 'member');
+  assertPerson(actor);
+  const patch: Partial<RubricRow> = {};
+  if (input.name !== undefined) patch.name = input.name;
+  if (input.targetShare !== undefined) patch.targetShare = input.targetShare;
+  if (input.color !== undefined) patch.color = input.color;
+  if (input.position !== undefined) patch.position = input.position;
+  if (input.archived !== undefined) patch.archivedAt = input.archived ? (before.archivedAt ?? new Date()) : null;
+  if (!Object.keys(patch).length) return rubricView(before);
+  const { db } = getDb();
+  const [row] = await db.update(contentRubrics).set(patch).where(eq(contentRubrics.id, id)).returning();
+  await writeActivity(db, {
+    entityType: 'content_brand', entityId: before.brandId, action: 'rubric_updated',
+    before: { name: before.name, targetShare: before.targetShare, archived: !!before.archivedAt },
+    after: { name: row!.name, targetShare: row!.targetShare, archived: !!row!.archivedAt },
+    actorId: actor.userId, actorType: actor.actorType,
+  });
+  return rubricView(row!);
+}

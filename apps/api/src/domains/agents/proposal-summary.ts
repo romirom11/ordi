@@ -14,7 +14,7 @@ import { MCP_TOOLS, canSeePage, type McpToolMeta } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 
-const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices } = schema;
+const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, contentBrands } = schema;
 
 /** What a reader who may not open the record sees in its place. */
 export const HIDDEN_RECORD = 'a record you cannot open';
@@ -151,6 +151,23 @@ const RESOLVERS: Record<string, Resolver> = {
     if (!pg || !(await scope.spaceIds()).has(pg.spaceId)) return hidden;
     if (!canSeePage(pg, actor.userId, (await scope.editorSpaceIds()).has(pg.spaceId))) return hidden;
     return { label: pg.title, context: pg.space, link: `/kb/${pg.spaceId}/${pg.id}` };
+  },
+
+  // The brand by the id the proposal carries: update_brand resolves the
+  // name it was given with the proposer's access before it proposes
+  // (packages/mcp/src/content.ts), and the approved call changes that id.
+  // The arguments carry card content, which a guest of the project may not
+  // read.
+  update_brand: async (actor, args, scope) => {
+    if (!actor.access.permissions.has('projects.read')) return hidden;
+    const id = str(args.brand);
+    if (!id) return hidden;
+    const { db } = getDb();
+    const [b] = await db.select({ id: contentBrands.id, name: contentBrands.name, projectId: contentBrands.projectId, project: projects.name })
+      .from(contentBrands).innerJoin(projects, eq(projects.id, contentBrands.projectId))
+      .where(and(eq(contentBrands.id, id), isNull(contentBrands.deletedAt), isNull(projects.deletedAt)));
+    if (!b || !(await scope.projectIds()).has(b.projectId)) return hidden;
+    return { label: b.name, context: b.project, link: `/content/brands/${b.id}` };
   },
 
   send_invoice: async (actor, args) => {
