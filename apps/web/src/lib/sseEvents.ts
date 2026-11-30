@@ -1,0 +1,22 @@
+/**
+ * The live-stream events the app acts on (lib/sse.ts). Anything else on the
+ * stream is ignored, so an event type the UI should follow has to be named
+ * here.
+ */
+export const HANDLED_EVENTS: ReadonlySet<string> = new Set([
+  'notification.created',
+  'deal.stage_changed', 'deal.won', 'deal.lost', 'project.created', 'project.completed',
+  'task.created', 'task.updated', 'task.status_changed', 'task.assigned',
+  'task.input_requested', 'task.input_answered', 'task.input_withdrawn',
+  'comment.created', 'comment.mentioned',
+  'cycle.completed', 'page.published', 'page.updated', 'page.mentioned', 'time.entry_created',
+  'quote.accepted', 'quote.declined', 'invoice.created', 'invoice.sent', 'invoice.viewed',
+  'invoice.overdue', 'invoice.paid', 'payment.recorded',
+  'git.branch_created', 'git.pr_opened', 'git.pr_merged', 'git.pr_closed',
+  'employee.onboarded', 'employee.exited', 'leave.requested', 'leave.decided',
+  'applicant.hired', 'role.updated',
+  'agent.run_queued', 'agent.run_started', 'agent.run_finished', 'agent.needs_input',
+  'agent.run_event', 'agent.proposal', 'assistant.conversation',
+  // Publications (content plan): the plan, the open card and the Inbox review queue.
+  'content.submitted', 'content.approved', 'content.returned', 'content.published', 'content.mentioned',
+]);

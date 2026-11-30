@@ -10,7 +10,9 @@ import { useMemo } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, qs } from './api';
 import type { AgentProposal } from './inbox';
-import { AGENT_RUN_ACTIVE_STATUSES, type AutomationEvent, type AutomationSchedule } from '@ordi/shared';
+import {
+  AGENT_RUN_ACTIVE_STATUSES, type AutomationEvent, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
+} from '@ordi/shared';
 
 export interface UserLookup {
   id: string;
@@ -573,6 +575,103 @@ export function useContentBrand(id: string | null): UseQueryResult<ContentBrand>
   return useQuery({
     queryKey: ['content-brand', id],
     queryFn: () => api.get<ContentBrand>(`/content/brands/${id}`),
+    enabled: !!id,
+  });
+}
+
+/* ────────────────────────── Content publications (U3) ────────────────────────── */
+
+export interface ContentItemPart { body: string }
+
+/** What a person approved and the publisher posts (KD7); held to its hash. */
+export interface ContentSnapshot {
+  accountId: string;
+  accountHandle: string;
+  networkId: string;
+  type: string;
+  publishAt: string | null;
+  targetUrl: string | null;
+  parts: ContentItemPart[];
+  assets: string[];
+}
+
+export interface ContentTextWarningView {
+  kind: 'too_long' | 'banned_symbol' | 'banned_word' | 'never_mention';
+  part: number;
+  text: string;
+  length?: number;
+  limit?: number;
+  message: string;
+}
+
+/** A publication as GET /content/items and /content/items/:id describe it to the reader. */
+export interface ContentItem {
+  id: string;
+  brand: { id: string; name: string; color: string; projectId: string };
+  account: { id: string; handle: string; archived: boolean; network: { id: string; kind: string; name: string; charLimit: number | null } };
+  type: ContentItemType;
+  status: ContentItemStatus;
+  pausedFrom: ContentItemStatus | null;
+  returned: boolean;
+  publishAt: string | null;
+  timezone: string;
+  topic: string;
+  mediaNote: string | null;
+  blocker: string | null;
+  sources: string[];
+  targetUrl: string | null;
+  publishedUrl: string | null;
+  publishedAt: string | null;
+  assignee: { id: string; name: string; actorType: string } | null;
+  /** Absent for a guest of the brand's project. */
+  rubric?: { id: string; name: string; color: string; archived: boolean } | null;
+  ideaId: string | null;
+  siblingOf: string | null;
+  externalKey: string | null;
+  parts: ContentItemPart[];
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+  /** The card only. */
+  snapshot?: ContentSnapshot | null;
+  snapshotHash?: string | null;
+  approvedBy?: { id: string; name: string } | null;
+  approvedAt?: string | null;
+  warnings?: ContentTextWarningView[];
+  /** `comment`: may post a comment, by the rule the comments route applies (member of the brand's project). */
+  access: { edit: boolean; review: boolean; delete: boolean; admin: boolean; comment: boolean };
+}
+
+/** Publications for the calendar and the day list, by the filters and range in `query`. */
+export function useContentItems(query: Record<string, string | number | undefined>, enabled = true): UseQueryResult<ContentItem[]> {
+  const q = qs(query);
+  return useQuery({
+    queryKey: ['content-items', q],
+    queryFn: () => api.get<{ data: ContentItem[] }>(`/content/items${q}`).then((r) => r.data),
+    enabled,
+  });
+}
+
+/**
+ * The Inbox review queue (R13): publications in review this person may
+ * approve. The list says per item whether the reader may review it, by the
+ * rule the approve route applies.
+ */
+export function useContentReviewQueue(enabled = true): UseQueryResult<ContentItem[]> {
+  return useQuery({
+    queryKey: ['content-items', 'review'],
+    queryFn: () => api.get<{ data: ContentItem[] }>('/content/items?status=in_review&undated=1&limit=500')
+      .then((r) => r.data.filter((i) => i.access.review)),
+    enabled,
+  });
+}
+
+/** One publication's card: parts, snapshot, warnings and what the reader may do. */
+export function useContentItem(id: string | null): UseQueryResult<ContentItem> {
+  return useQuery({
+    queryKey: ['content-item', id],
+    queryFn: () => api.get<ContentItem>(`/content/items/${id}`),
     enabled: !!id,
   });
 }

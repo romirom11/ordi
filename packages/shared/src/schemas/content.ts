@@ -242,6 +242,11 @@ export const contentItemApproveSchema = z.object({
   version: z.number().int().min(1),
 });
 
+/** DELETE /content/items/:id?version=: the version the confirmation showed. Optional; a stale one answers 409. */
+export const contentItemDeleteQuerySchema = z.object({
+  version: z.coerce.number().int().min(1).optional(),
+});
+
 export const contentItemBulkApproveSchema = z.object({
   items: z.array(z.object({ id: idSchema, version: z.number().int().min(1) })).min(1).max(100),
 });

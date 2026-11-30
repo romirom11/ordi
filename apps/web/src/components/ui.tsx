@@ -126,12 +126,13 @@ export function Switch({ checked, onChange, disabled, label }: {
 }
 
 /** Animated checkbox – box fills, then the checkmark path draws (transitions.dev №25). */
-export function Checkbox({ checked, onChange, disabled }: { checked: boolean; onChange?: (v: boolean) => void; disabled?: boolean }) {
+export function Checkbox({ checked, onChange, disabled, ariaLabel }: { checked: boolean; onChange?: (v: boolean) => void; disabled?: boolean; ariaLabel?: string }) {
   return (
     <button
       type="button"
       role="checkbox"
       aria-checked={checked}
+      aria-label={ariaLabel}
       disabled={disabled}
       onClick={(e) => { e.stopPropagation(); onChange?.(!checked); }}
       className={cn(
