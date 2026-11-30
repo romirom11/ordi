@@ -79,6 +79,8 @@ export const workspaceSettingsUpdateSchema = z.object({
       return false;
     }
   }, 'Not a time zone').optional(),
+  /** Percentage points a rubric may stray from its target share before the rubric balance marks it drifting. */
+  contentRubricDriftPp: z.number().int().min(1).max(100).optional(),
   modules: modulesSchema.optional(),
   integrations: integrationsSchema.optional(),
   invoiceSettings: invoiceSettingsSchema.optional(),

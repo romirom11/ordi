@@ -1,7 +1,7 @@
 /**
  * Content planning (plan 2026-11-30-001): brands, the networks their accounts
  * live on, accounts and rubrics (U1); publications, their statuses and
- * approval (U2).
+ * approval (U2); the idea bank and the rubric balance (U5).
  *
  * A brand belongs to a project; the project decides who sees it (KD3).
  */
@@ -204,7 +204,7 @@ const contentItemFields = {
   assigneeId: idSchema.nullable(),
   /** One of the brand's rubrics; required before review. */
   rubricId: idSchema.nullable(),
-  /** The idea it came from (the idea bank comes in a later unit). */
+  /** The idea it came from: one of the same brand's (U5). */
   ideaId: z.string().trim().min(1).max(40).nullable(),
   /** A key of the caller's own, unique per brand, for repeated imports and generation runs. */
   externalKey: z.string().trim().min(1).max(200).nullable(),
@@ -348,3 +348,88 @@ export const contentItemListQuerySchema = z.object({
   undated: z.enum(['0', '1']).optional(),
   limit: z.coerce.number().int().min(1).max(2000).default(500),
 });
+
+/* ─────────────────────────────── Idea bank and rubric balance (U5) ─────────────────────────────── */
+
+/** new: in the bank; taken: became a publication; dropped: decided against. */
+export const CONTENT_IDEA_STATUSES = ['new', 'taken', 'dropped'] as const;
+export type ContentIdeaStatus = (typeof CONTENT_IDEA_STATUSES)[number];
+
+export const CONTENT_IDEA_PRIORITIES = ['low', 'medium', 'high'] as const;
+export type ContentIdeaPriority = (typeof CONTENT_IDEA_PRIORITIES)[number];
+
+const ideaFields = {
+  /** One of the brand's rubrics, or none yet. */
+  rubricId: idSchema.nullable(),
+  topic: z.string().trim().min(1).max(500),
+  description: z.string().max(5000),
+  /** Where the idea comes from: a post, an article, a thread. */
+  sourceUrl: urlSchema.nullable(),
+  priority: z.enum(CONTENT_IDEA_PRIORITIES),
+  /** Who came up with it, a person or an agent user; the caller when left out. */
+  proposedBy: idSchema.nullable(),
+};
+
+export const contentIdeaInputSchema = z.object({
+  brandId: idSchema,
+  ...ideaFields,
+  priority: ideaFields.priority.default('medium'),
+}).partial({ rubricId: true, description: true, sourceUrl: true, proposedBy: true });
+
+export const contentIdeaPatchSchema = z.object({
+  ...ideaFields,
+  /** new ↔ dropped. An idea becomes taken only by turning into a publication. */
+  status: z.enum(['new', 'dropped']),
+}).partial().extend({
+  /** The version read: an idea someone changed meanwhile is a 409, not an overwrite. */
+  version: z.number().int().min(1),
+});
+
+/** POST /content/ideas/:id/to-content: make a publication of the idea. */
+export const contentIdeaToContentSchema = z.object({
+  /** The publication starts as an idea or a draft. */
+  status: z.enum(['idea', 'draft']).default('draft'),
+  /** The account it goes out from; needed when the brand has more than one active account. */
+  accountId: idSchema.optional(),
+  publishAt: z.string().datetime({ offset: true }).nullable().optional(),
+  /** The idea's version as read. */
+  version: z.number().int().min(1),
+});
+
+/** DELETE /content/ideas/:id?version=: the version the confirmation showed. */
+export const contentIdeaDeleteQuerySchema = contentItemDeleteQuerySchema;
+
+/** GET /content/ideas. */
+export const contentIdeaListQuerySchema = z.object({
+  brandId: idSchema.optional(),
+  rubricId: idSchema.optional(),
+  status: z.preprocess(csv, z.array(z.enum(CONTENT_IDEA_STATUSES)).optional()),
+  priority: z.preprocess(csv, z.array(z.enum(CONTENT_IDEA_PRIORITIES)).optional()),
+  proposedBy: idSchema.optional(),
+  /** Words in the topic or the description, any case. */
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(1000).default(500),
+});
+
+/**
+ * The publications the rubric balance counts (R17): published, and planned –
+ * a draft, one in review or approved, or one paused from any of these. An
+ * idea, in the bank or as a publication in status idea, is not counted.
+ */
+export const CONTENT_BALANCE_STATUSES: readonly ContentItemStatus[] = ['draft', 'in_review', 'approved', 'published'];
+
+/** Whether the rubric balance counts a publication in this status; a paused one by the status it left. */
+export function contentItemCountsInBalance(status: string, pausedFrom: string | null | undefined): boolean {
+  if (status === 'paused') return !!pausedFrom && (CONTENT_BALANCE_STATUSES as readonly string[]).includes(pausedFrom);
+  return (CONTENT_BALANCE_STATUSES as readonly string[]).includes(status);
+}
+
+/** GET /content/brands/:id/rubric-balance?from&to: publish_at from (inclusive) to (exclusive). */
+export const contentRubricBalanceQuerySchema = z.object({
+  from: z.string().datetime({ offset: true }),
+  to: z.string().datetime({ offset: true }),
+}).refine((v) => new Date(v.to).getTime() > new Date(v.from).getTime(), { message: 'to must be after from', path: ['to'] })
+  .refine((v) => new Date(v.to).getTime() - new Date(v.from).getTime() <= 400 * 86_400_000, { message: 'A period of at most 400 days', path: ['to'] });
+
+/** The drift threshold's default, in percentage points: workspace setting contentRubricDriftPp. */
+export const CONTENT_RUBRIC_DRIFT_PP_DEFAULT = 10;

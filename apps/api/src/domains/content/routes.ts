@@ -1,6 +1,7 @@
 /**
  * Content planning routes (plan 2026-11-30-001): networks, brands, accounts,
- * rubrics (U1) and publications (U2). Access is decided by the brand's
+ * rubrics (U1), publications (U2), the idea bank and the rubric balance
+ * (U5). Access is decided by the brand's
  * project (access.ts), the way task routes decide by theirs, so these routes
  * carry no guard() of their own; networks are workspace settings.
  *
@@ -17,6 +18,8 @@ import {
   contentItemInputSchema, contentItemPatchSchema, contentItemActionSchema, contentItemApproveSchema,
   contentItemBulkApproveSchema, contentItemReturnSchema, contentItemPublishedSchema, contentItemDuplicateSchema,
   contentCommentInputSchema, contentItemListQuerySchema, contentItemDeleteQuerySchema, contentItemUpsertSchema,
+  contentIdeaInputSchema, contentIdeaPatchSchema, contentIdeaListQuerySchema, contentIdeaToContentSchema,
+  contentIdeaDeleteQuerySchema, contentRubricBalanceQuerySchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
@@ -24,6 +27,7 @@ import { guard, rejectReadOnlyWrites } from '../../core/rbac';
 import { err } from '../../lib/errors';
 import * as svc from './service';
 import * as items from './items';
+import * as ideas from './ideas';
 
 /** A signed-in session, never an API token: the review routes' gate (KD6). */
 const requireReviewSession: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -128,6 +132,24 @@ export function contentRoutes() {
     c.json(await items.addComment(currentActor(c), c.req.param('id'), contentCommentInputSchema.parse(await c.req.json())), 201));
   app.get('/content/items/:id/activity', async (c) =>
     c.json({ data: await items.itemActivity(currentActor(c), c.req.param('id')) }));
+
+  // ── Ideas and the rubric balance (U5) ──
+  app.get('/content/ideas', async (c) =>
+    c.json({ data: await ideas.listIdeas(currentActor(c), contentIdeaListQuerySchema.parse(c.req.query())) }));
+  app.post('/content/ideas', async (c) =>
+    c.json(await ideas.createIdea(currentActor(c), contentIdeaInputSchema.parse(await c.req.json())), 201));
+  app.get('/content/ideas/:id', async (c) => c.json(await ideas.getIdea(currentActor(c), c.req.param('id'))));
+  app.patch('/content/ideas/:id', async (c) =>
+    c.json(await ideas.updateIdea(currentActor(c), c.req.param('id'), contentIdeaPatchSchema.parse(await c.req.json()))));
+  app.delete('/content/ideas/:id', async (c) => {
+    const { version } = contentIdeaDeleteQuerySchema.parse(c.req.query());
+    await ideas.deleteIdea(currentActor(c), c.req.param('id'), version);
+    return c.json({ ok: true });
+  });
+  app.post('/content/ideas/:id/to-content', async (c) =>
+    c.json(await ideas.ideaToContent(currentActor(c), c.req.param('id'), contentIdeaToContentSchema.parse(await body(c))), 201));
+  app.get('/content/brands/:id/rubric-balance', async (c) =>
+    c.json(await ideas.rubricBalance(currentActor(c), c.req.param('id'), contentRubricBalanceQuerySchema.parse(c.req.query()))));
 
   return app;
 }

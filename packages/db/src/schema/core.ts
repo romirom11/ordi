@@ -429,5 +429,11 @@ export const workspaceSettings = pgTable('workspace_settings', {
   invoiceSettings: jsonb('invoice_settings').notNull().default({}),
   /** IANA zone schedules are read in unless they name their own (automations, plan 2026-11-28-001 R30). */
   timezone: text('timezone').notNull().default('Europe/Kyiv'),
+  /**
+   * How far, in percentage points, a rubric's actual share of a brand's
+   * publications may stray from its target before the rubric balance marks
+   * it drifting (content plan 2026-11-30-001, R17).
+   */
+  contentRubricDriftPp: integer('content_rubric_drift_pp').notNull().default(10),
   ...timestamps,
 });
