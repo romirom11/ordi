@@ -13,11 +13,24 @@ execution: code
 
 ## Goal Capsule
 
-- **Objective:** Give the agency one place to plan social-media posts for its clients and for its own channels: a calendar of posts with a publish date and time, channels, text per channel, media, a status pipeline with client approval, and tools that let an agent plan a month without filing duplicates or overwriting hand edits.
-- **Product authority:** This plan owns the `content` domain: posts, channels, rubrics, per-channel variants, post comments, the review (approval) flow, the Content section of the web app and the content MCP tools. It does not change tasks, task statuses, the task MCP tools or the tasks-based content calendar from PR #39. Those keep working as they are.
-- **Execution profile:** Additive, one PR per implementation unit. New tables only; no existing table changes shape.
-- **Stop conditions:** Stop before a post, its media, comments or search hits become visible to someone who cannot open the post's project. Stop before a guest can see a post that is still an idea or a draft. Stop before an agent's re-run can overwrite a post someone edited by hand without `force`.
-- **Open blockers:** None. KD1-KD3 were settled with the product owner on 2026-11-30. The rest are proposed and can change in review.
+- **Objective:** Move the SMM team's content plan into ordi. Today it lives in a spreadsheet and a static `content-plan.html`. The process the module serves: agents write drafts → the Lead assembles tomorrow's batch → a person approves every publication → an agent publishes exactly the approved text and records the link.
+- **Product authority:** This plan owns the `content` domain:
+  - brands and the brand card;
+  - accounts, rubrics and the idea bank;
+  - publications, their versions and approval snapshots;
+  - the media library;
+  - the link between publications and CRM leads;
+  - the Content section of the web app;
+  - the content MCP tools.
+
+  It reuses, and does not change, attachments, activity, saved views, Inbox notifications, agent proposals (v1.49), automations, and the CRM's leads, contacts and sales activities. The tasks-based content calendar from PR #39 keeps working.
+- **Execution profile:** Additive, one PR per implementation unit. New tables only, plus one nullable column on `sales_activities` (U7).
+- **Stop conditions:** Stop before any of these becomes possible:
+  - an approval made by an API token or an agent;
+  - an agent publishing, or marking published, text that differs from the approved snapshot;
+  - a publication, asset or brand card visible to someone who cannot open its brand's project;
+  - an agent changing a brand card without a person approving the change.
+- **Open blockers:** None. The product requirements come from the SMM team's spec (2026-11-30). The decisions marked *proposed* below are how this plan fits that spec onto ordi and can change in review.
 - **Tail ownership:** Each unit owns its tests, docs and changelog line. A PR is opened when its unit is done.
 
 ---
@@ -26,100 +39,158 @@ execution: code
 
 ### Summary
 
-A new **Content** module. A post belongs to a project: a client's project, or an internal project with no company for the agency's own channels. A post has a publish date and time in a time zone, one or more channels (Instagram, Telegram, LinkedIn and so on, configured as data), base text, an optional text variant per channel, media, a rubric, an assignee, and a status: Idea → Draft → In review → Approved or Changes requested → Scheduled → Published, or Cancelled. Once a post is published, each channel keeps its permalink. Production work such as design or copywriting stays in ordinary tasks, which the post links to.
+A **brand** (Solovei, Ordi, Personal; more can be added) carries a card that agents read before they write:
+- language, colour;
+- positioning, audience and tone;
+- bans on topics, words and symbols;
+- rules for numbers;
+- confirmed and unconfirmed facts, each with its source;
+- its accounts;
+- its rubrics with a target share.
 
-The Content section shows posts from every project the person can open, on a month or week calendar and in a list, filtered by project, channel, rubric, status and assignee. A project also has a Content tab with the same views, narrowed to that project.
+Only a person edits a brand card. An agent can propose a change, and a person approves it.
 
-Clients approve through ordi's existing guest access. A guest who belongs to the project sees its posts once they reach review and can approve them or ask for changes with a comment. They never see ideas and drafts.
+A **publication** is one item for one account, and has:
+- type: post, thread, repost, quote, comment, reply batch or DM;
+- date and time in a time zone;
+- topic and full text, which for a thread is ordered parts `1/`, `2/` and so on;
+- media from the library, plus a note on what media is still needed;
+- assignee (a person or an agent);
+- rubric;
+- blocker;
+- fact sources;
+- target link (whose post or profile a comment or DM goes to);
+- published link.
 
-Agents plan through MCP the same way they plan tasks today. They read the calendar for a date window and write posts with their own key, so a re-run updates the same posts, and a post someone changed in ordi is refused until the caller passes `force`.
+Status runs idea → draft → in review → approved → published, plus paused. Changing the text of an approved publication sends it back to draft.
 
-ordi does not publish to social networks. People publish; ordi records when and where.
+**Approval** happens only in the web or desktop app, by a signed-in person: one at a time, or in bulk for a selection ("1-3 yes"). Approving freezes a snapshot of the text, the media and the account. An agent reads the snapshot, publishes it, and marks it published with the URL. Marking a publication published fails if the publication changed since approval. Returning a publication with a correction needs a comment and sends it back to draft. Every text version and every reviewer comment is kept.
+
+**Views:**
+- a week and month calendar coloured by brand;
+- a day-by-day list with full text and filters for brand, account/network, status, rubric and assignee;
+- the In review queue in Inbox;
+- a daily digest of tomorrow's publications.
+
+**The editor** counts characters against each network's limit (each part of an X thread against 280, LinkedIn against 3,000) and warns about anything the brand card bans, the em and en dash included. The same checks come back to agents as warnings from the MCP write tools.
+
+**The idea bank** holds ideas per brand and rubric. One click turns an idea into a publication, and the two stay linked. The rubric balance compares the actual share of published and planned publications in a period with each rubric's target and highlights where they drift apart.
+
+**The media library** holds covers, banners, cards, screenshots and video, each with:
+- tags (brand, type, network, size);
+- a status (draft, approved, in use, archived);
+- where it is used now;
+- versions, with the reason a version was rejected.
+
+Assets attach to publications from the library. Size presets per network help choose the right size.
+
+**CRM:** a comment, DM or reply can be linked to a lead, contact or company. The lead card shows every social touch: what, where, when, its status and link. A lead's new reply is recorded as a sales activity and can create a follow-up. Outreach to leads goes only from accounts marked for outreach (Roman's personal accounts).
+
+Metrics after publishing and auto-publishing through network APIs are later candidates (see Scope Boundaries).
 
 ### Problem Frame
 
-Today a content plan lives in a project's tasks (PR #39): the due date stands in for the publish date, custom fields stand in for the platform and the rubric, and the status of a task stands in for approval. That works, but:
-- it has no time of day;
-- it cannot hold different text for Instagram and LinkedIn;
-- it has no permalink per channel;
-- it has no approval step a client can take without being able to edit the task;
-- it is not one calendar across clients.
+The plan lives in a spreadsheet and a static HTML file. Agents cannot read or write it through ordi, approvals happen in chat ("1-3 yes"), nothing guarantees the published text is the approved one, brand rules live in prompts, and social conversations with leads never reach the CRM.
 
-The product owner asked for a separate planning module.
+An earlier tasks-based calendar (PR #39) has no time of day, no thread parts, no approval snapshot and no brand context.
 
 ### Key Decisions
 
-- **KD1. Planning only, no auto-publishing** (session-settled: product owner, 2026-11-30). ordi stores the plan and the permalinks. Connecting to social networks is out of scope and may become a later plan.
-- **KD2. Approval through guest access, not a public link** (session-settled: product owner, "if the client has guest access, they can see it anyway"). No tokenised public page. A client is a guest member of the project.
-- **KD3. Plans for clients and for the agency's own channels** (session-settled: product owner). Resolved by KD4: own channels live in an internal project.
-- **KD4. Every post belongs to a project** (proposed; second opinion from Codex agreed). Project membership, guests, visibility, `accessibleProjectIds`, activity and search scoping are reused as they are. An internal project with no company (`projects.company_id` is nullable) holds the agency's own channels.
-- **KD5. A post is its own entity in a new `content` domain, not a task** (proposed; Codex review agreed). The reasons:
-  - A post needs a time of day and a time zone, which a task's `due_date` (a date string) does not have.
-  - It needs a variant and a permalink per channel.
-  - Its review action must be narrower than task editing: a guest may approve without being able to rewrite the post.
-  - A post's status pipeline is the same in every project, while task statuses are per project.
-
-  The cost is that comments are rebuilt: `comments.task_id` is a non-null FK to tasks (`packages/db/src/schema/projects.ts:252`). Attachments, activity and saved views are already polymorphic by `entity_type` and are reused.
-- **KD6. The status pipeline is fixed in code, like invoices** (proposed). The statuses are `idea`, `draft`, `in_review`, `changes_requested`, `approved`, `scheduled`, `published` and `cancelled`, with a transition map in `@ordi/shared` (`CONTENT_POST_TRANSITIONS`). The approval logic, guest visibility and calendar colours depend on these states. The labels are translated, not configured. Channels and rubrics are data (KD7).
-- **KD7. Channels and rubrics are workspace-level lists** (proposed). They are managed in Settings → Content (`settings.manage`): each channel has a name, an icon or network kind, a colour and a character limit; each rubric has a name and a colour. A project uses any of them. Per-project lists can come later if someone needs them.
-- **KD8. No new global permission in the first slice** (proposed). Like task routes (`apps/api/src/domains/projects/tasks.routes.ts:48`), access is decided by the project:
-  - viewer: reads and reviews;
-  - member: creates, edits and moves posts;
-  - admin: everything, including deleting.
-
-  The workspace module toggle (Settings → Modules, `ModuleGate`) switches the whole section off. A `content.*` permission set can be added later if a role must be kept out of Content while still seeing tasks.
-- **KD9. Guests see a post from `in_review` onward** (proposed). An actor whose access to the project comes only from membership and who lacks `projects.read` (the Guest role) does not see `idea`, `draft` or `cancelled` posts. This rule is enforced in the service for every read path: list, get, calendar, search, attachments, MCP.
-- **KD10. Review is a separate action on the version that was read** (proposed). `POST /content/posts/:id/review { decision: approve | request_changes, comment?, version }` is open to any project role, including viewer. It only works on a post in `in_review`, and a stale version is a 409. This keeps a client from approving text that changed under them.
+- **KD1. Planning only, no auto-publishing** (session-settled, product owner). Agents publish through a browser and record the link.
+- **KD2. A publication is its own entity in a new `content` domain, not a task** (session-settled direction; Codex second opinion agreed). It needs a time of day, thread parts, an approval snapshot, versions, brand rules and a review action narrower than editing. Attachments, activity and saved views are polymorphic and are reused. Comments are not: `comments.task_id` is a non-null FK (`packages/db/src/schema/projects.ts:252`), so publications get their own comment table.
+- **KD3. A brand belongs to a project, and the project is the access boundary** (proposed). Membership, guests, private projects and `accessibleProjectIds` are reused. A publication, idea and asset inherit their brand's project. The team's brands can sit in one internal project, Personal in a private one, and a client's brand in that client's project, which also covers client approval through guest access. Guests see a brand's publications from `in_review` onward, never ideas or drafts.
+- **KD4. One publication = one account** (proposed, from the spec's "network and account" in the singular). Cross-posting is a "Duplicate to another account" action that creates a linked sibling. This drops the per-channel variants of the earlier draft of this plan.
+- **KD5. The statuses are fixed in code** (proposed, from the spec): `idea`, `draft`, `in_review`, `approved`, `published`, `paused`. Pausing remembers the status the publication left and resumes to it. "Return with a correction" is not a status: it moves the publication to `draft` with a required comment and a "returned" mark until the next submit. Any change to text, parts, media, account or time on an `approved` publication moves it to `draft` and records why.
+- **KD6. Approving takes a signed-in person, never a token** (proposed, the same rule as proposals in v1.49: `apps/api/src/domains/agents/proposals.ts` "the route takes no API token"):
+  - The review routes refuse API tokens and agent actors.
+  - No MCP tool approves.
+  - Bulk approval approves each selected publication against the version shown, and the response lists those that changed meanwhile instead of approving them.
+- **KD7. The approval snapshot is what gets published** (proposed). Approving stores the parts, media asset versions, account and `publish_at`, together with a hash. `get_content` returns the snapshot of an approved publication. `mark_published` takes the snapshot hash the agent published from and refuses a stale one.
+- **KD8. Brand cards change through proposals** (proposed). `update_brand` exists as an MCP tool, but every agent call to it waits for a person's approval through the existing proposals flow (`mcpToolNeedsApproval`). People edit brand cards directly in the app.
+- **KD9. Editor checks are data, and agents get them too** (proposed). Character limits live on the network (X 280 per part, LinkedIn 3,000 and so on, editable). Banned words and symbols live on the brand card. The web editor shows them as warnings. MCP `create_content` and `update_content` return the same warnings and save anyway: they warn, they do not block, because a person decides at review.
+- **KD10. Social touches are sales activities** (proposed). Linking a comment, DM or reply to a lead creates or links a `sales_activities` row (channel = network, status = completed when published), through a new nullable `sales_activities.content_item_id`. The lead card's existing activity list then shows the touch. Lead Scout fields already exist on `leads` (`signal`, `source_url`, `source_type`, `why_fit`, `score`). The LinkedIn profile and the A/B/C priority become custom fields (data, no code). A comment, DM or reply linked to a lead may only use an account marked `outreach_allowed`.
+- **KD11. The daily digest is built in, and automations get content events** (proposed). Each person gets an Inbox digest of tomorrow's publications at a set hour. The events `content.submitted`, `content.approved`, `content.returned` and `content.published` become automation triggers, so an agent can be called on them.
 
 ### Actors
 
-- **Content manager / SMM (project member):** plans posts, writes text, sends posts to review, marks them scheduled and published, pastes permalinks.
-- **Designer / copywriter (project member):** works in the linked production tasks and sees the post they serve.
-- **Client (guest, project viewer or member):** sees posts in review and later, approves or requests changes, comments.
-- **Agency lead (project admin, `settings.manage`):** configures channels and rubrics, deletes posts, sees every client's calendar.
-- **Agent (MCP token or an ordi agent run):** reads the calendar and plans or updates posts within its token's access.
+- **Roman (approver):** approves, one at a time or in bulk, and returns publications with a correction; edits brand cards; approves agent proposals to change a brand.
+- **Lead (SMM lead, person or agent):** assembles tomorrow's batch, moves drafts to review, migrates the old plan through MCP.
+- **Writer agents:** read the brand card, create ideas and drafts, attach media, submit for review.
+- **Publisher agent:** reads approved snapshots, publishes through a browser, marks published with the URL.
+- **Lead Scout agent:** creates leads in the CRM and links touches.
+- **Designer (person or agent):** maintains the media library and asset versions.
+- **Client guest (for client brands):** sees and reviews publications in review and later.
 
 ### Requirements
 
-**Posts**
-- R1. A post has: `project_id` (required); `title` (a short working name); `body` (rich text, the base copy); `publish_at` (timestamptz, nullable until scheduled); `timezone` (IANA, default the workspace's); `status`; `rubric_id?`; `assignee_id?`; `external_key?`; `custom_fields`; `version`; soft delete.
-- R2. A post has one or more channels. Each post/channel pair (`content_post_channels`) can carry `variant_body` (overrides the base text for that channel), `permalink` and `published_at`.
-- R3. Media are attachments with `entity_type = 'content_post'`, reusing `attachments` and the upload flow. Reading a file resolves post → project and applies KD9.
-- R4. A post links to production tasks (`content_post_tasks`). The post shows their status, and the task shows the posts it serves.
-- R5. Post comments (`content_post_comments`) support mentions and notifications like task comments. A comment can be marked as the reason for a change request.
-- R6. Every mutation writes activity (`entity_type = 'content_post'`) and moves through the outbox events `content_post.created`, `content_post.updated`, `content_post.status_changed` and `content_post.reviewed`. These events also become automation triggers.
+**Brands, accounts and networks**
+- R1. A **brand** has: name, colour, content language, positioning (one sentence), audience, tone, banned topics, banned words, banned symbols, things never to mention, number rules (allowed, rounding, never), facts (text, source URL, confirmed or unconfirmed), and `project_id`.
+- R2. A **network** has: name, kind (linkedin, x, ...), a character limit per part, size presets, and an icon. The X, LinkedIn, Instagram and Telegram presets are seeded and can be edited.
+- R3. An **account** has: brand, network, handle or page name, URL, kind (personal or page), and `outreach_allowed`.
+- R4. A **rubric** has: brand, name, target share (%), colour and position. The targets of one brand need not sum to 100, and the UI shows the sum.
 
-**Status and review**
-- R7. Transitions follow `CONTENT_POST_TRANSITIONS`. Moving to `scheduled` requires `publish_at` and at least one channel. Moving to `published` stamps `published_at` on the channels that have a permalink.
-- R8. Sending a post to review notifies the project's reviewers: guests who belong to the project, plus anyone named on the post. A review decision notifies the assignee and the author.
-- R9. `request_changes` requires a comment and moves the post to `changes_requested`. Editing the text of an approved post moves it back to `draft`, and the activity log records why.
+**Publications**
+- R5. A publication has: brand (via its account), account, type (post, thread, repost, quote, comment, reply_batch, dm), `publish_at` (timestamptz) with `timezone`, topic, parts (ordered rich-text blocks; one for a post, several for a thread or a reply batch), media note, assignee (user or agent), rubric (required from `in_review` on), blocker, source links, target URL (required for comment and dm), published URL, `idea_id?`, `sibling_of?`, `external_key?`, version, soft delete.
+- R6. Every change to the parts writes a `content_item_versions` row (parts, author, created_at). The card shows the history with a diff.
+- R7. The transitions follow KD5. Submitting needs a rubric, an account, `publish_at`, at least one non-empty part, and no blocker.
+- R8. Approval follows KD6 and KD7, one at a time or in bulk. Returning a publication needs a comment, which is stored as a content comment with `kind = review`.
+- R9. `mark_published` needs `approved`, a published URL and the current snapshot hash. It stamps `published_at`.
+- R10. Comments on a publication support mentions and Inbox notifications.
 
-**Calendar and list**
-- R10. The Content section shows a month view (default), a week view with time slots, and a list. Filters cover project, channel, rubric, status and assignee and are kept in `saved_views` (`entity_type = 'content_post'`).
-- R11. Dragging a post to another day keeps its time of day. In the week view, dragging also changes the time. Both use optimistic locking.
-- R12. A post opens in a side panel (peek), like tasks. The panel has text with a tab per channel, a character count against each channel's limit, media, comments, linked tasks and activity.
-- R13. A project's Content tab shows the same views, narrowed to that project.
+**Views**
+- R11. The Content section has week and month calendars coloured by brand and a day-by-day list with full text. The filters are brand, network, account, status, rubric, assignee and type, and they are kept in `saved_views`.
+- R12. The card opens in a side panel: text parts with a counter each, warnings (KD9), media, a version history, comments, linked lead or contact, and the snapshot once approved.
+- R13. The In review queue appears in Inbox for whoever may approve the brand's project, with checkboxes for bulk approval.
+- R14. Dragging a publication on the calendar keeps its time of day. Dragging an approved publication sends it back to draft (KD5).
+
+**Ideas and rubric balance**
+- R15. An idea has: brand, rubric, topic, short description, source URL, priority, proposed_by (person or agent), and status (new, taken, dropped).
+- R16. "Make a publication" from an idea creates a publication in `idea` or `draft`, linked to the idea, and marks the idea taken.
+- R17. The rubric balance takes a brand and a period and compares each rubric's share of published plus planned publications with its target. A rubric drifts when its share differs from the target by more than 10 percentage points (a workspace setting).
+
+**Media library**
+- R18. An asset has: brand, type (cover, banner, card, screenshot, video, other), networks, size preset or width × height, tags, status (draft, approved, in use, archived), "used at" (free text, for example "X @romirom11 banner"), and versions. Each version is an attachment with a comment and an optional rejection reason.
+- R19. A publication attaches assets from the library, pinned to a version. Attaching an asset in `draft` warns.
+
+**CRM**
+- R20. A comment, DM or reply can be linked to a lead, contact or company (KD10). The lead and contact cards list their social touches.
+- R21. Recording a lead's reply (`log_lead_reply`) creates a completed sales activity and optionally a follow-up activity or task.
+- R22. Linking to a lead is refused for an account without `outreach_allowed`.
+
+**Digest and automations**
+- R23. The tomorrow digest arrives in Inbox at a workspace-set hour, per person, for the brands they can open. It lists each publication with its status, and anything not approved stands out.
+- R24. The events from KD11 are added to the event catalogue and the automation triggers.
 
 **MCP**
-- R14. The tools are `list_content_posts` (date window, project, channel, status, rubric), `get_content_post`, `create_content_post`, `update_content_post`, `upsert_content_post`, `review_content_post` and `get_content_schema` (channels, rubrics, statuses, transitions).
-- R15. `upsert_content_post` follows the contract of `upsert_task` (`packages/mcp/src/tasks.ts`): a unique `(project_id, external_key)`, a fingerprint over every field it writes (title, body, publish_at, status, channels, variants, rubric), refusal when a person changed any of them unless `force`, and optimistic locking on update.
-
-**Settings**
-- R16. Settings → Content lets an admin add, rename, recolour, reorder and archive channels and rubrics. An archived channel stays on old posts.
-- R17. Content is a workspace module in Settings → Modules, on by default.
+- R25. Brands: `list_brands`, `get_brand` (the full card, rubrics with targets, accounts), `update_brand` (always waits for approval, KD8).
+- R26. Publications: `list_content` (period, brand, account, status, rubric, assignee), `get_content` (with the snapshot when approved), `create_content`, `update_content` (text, parts, media, blocker, status up to `in_review`), `submit_for_review`, `mark_published` (URL + snapshot hash), `add_content_media`. Writes return the KD9 warnings. There is no approve tool. `upsert_content` with an `external_key` follows the contract of `upsert_task` (no duplicates on re-run, hand edits refused without `force`), for the migration and repeated generation runs.
+- R27. Ideas: `list_ideas`, `create_idea`, `idea_to_content`, `get_rubric_balance`.
+- R28. Media: `upload_asset`, `list_assets`, `attach_asset_to_content`.
+- R29. CRM: `link_content_to_lead`, `list_lead_touches`, `log_lead_reply`. `create_lead` already exists.
 
 ### Acceptance Examples
 
-- A content manager plans 12 posts for client "Kvitka" in December, sends four to review, and the guest from Kvitka sees exactly those four. The guest approves three and asks for changes on one with a comment, and the content manager is notified.
-- The same guest opens the URL of a draft post directly and gets a 404.
-- An agent runs "plan January for Kvitka" twice. The second run updates the same 12 posts. One post a person had moved to another day is refused with `edited_by_human` until the agent passes `force`.
-- An approved post's Instagram text is edited, and the post moves back to draft with a line in its activity.
-- The agency's own LinkedIn plan lives in the internal project "KDN" and shows on the same calendar, filtered by channel.
+- An agent drafts a five-part X thread for Ordi, and part 3 has 291 characters and an em dash. `create_content` saves it and returns two warnings. The agent fixes them and submits.
+- Roman selects three publications in the Inbox queue and approves them in bulk. One was edited by an agent a minute earlier, so the response says so and leaves it in review. The other two are approved with snapshots.
+- The publisher agent calls `mark_published` with a stale hash after the Lead tweaked an approved post. The call is refused: the post went back to draft and needs approval again.
+- An agent token calls the review route directly and gets 403.
+- An agent calls `update_brand` to add "AgentPass" to the banned list. Roman sees the proposal in Inbox and approves it, and the card changes.
+- Solovei's rubric balance for December shows analytics at 55% against a target of 40%, highlighted.
+- A DM from the Solovei company page linked to a lead is refused. The same DM from Roman's personal LinkedIn is linked, and the lead card shows it.
+
+### Success Criteria
+
+The Lead migrates the whole current plan through MCP, the team stops using the spreadsheet, and for one month every published post matches its approved snapshot.
 
 ### Scope Boundaries
 
-- Out: publishing to networks, OAuth to Meta, Telegram or LinkedIn, metrics pulled back from networks, a public approval link, per-project channel lists, a feed-style preview per network, migrating PR #39 task-based content calendars (they keep working, and a one-off import can be a follow-up).
-- Later candidates: a `content.*` permission set; recurring post slots ("every Tuesday 10:00, rubric Tips"); an import of task-based calendars.
+- Out:
+  - metrics after publishing;
+  - auto-publishing and network OAuth;
+  - a public approval link;
+  - image editing or resizing in ordi (presets only describe sizes);
+  - migrating PR #39 task calendars.
+- Later candidates: metrics (manual first, then from APIs); auto-publishing; recurring publication slots.
 
 ---
 
@@ -127,47 +198,70 @@ The product owner asked for a separate planning module.
 
 ### Key Technical Decisions
 
-- New domain `apps/api/src/domains/content/` (`routes.ts`, `service.ts`, `access.ts`), mounted beside the others. Schema in `packages/db/src/schema/content.ts`, with one additive migration.
+- Domain folder `apps/api/src/domains/content/`; schema in `packages/db/src/schema/content.ts`. Each unit adds one additive migration.
 - Tables:
-  - `content_channels`: id, name, kind, color, char_limit, position, archived_at.
-  - `content_rubrics`: id, name, color, position, archived_at.
-  - `content_posts`: as in R1, plus the indexes `(project_id, publish_at)` and `(status)`, and a unique `(project_id, external_key) where deleted_at is null`.
-  - `content_post_channels`: post_id, channel_id, variant_body, permalink, published_at; primary key (post_id, channel_id).
-  - `content_post_comments`: post_id, author_id, via, body, reactions, edited_at, timestamps, version, soft delete.
-  - `content_post_tasks`: post_id, task_id; primary key on both.
-  - `content_post_reviews`: post_id, reviewer_id, decision, comment_id, post_version, created_at. This keeps the review history, not only the latest decision.
-- One access helper, `assertPost(actor, postId, minRole)`, does project access plus the KD9 guest filter. Every read path calls it or a list equivalent (`visiblePostsWhere(actor)`) that combines `accessibleProjectIds` with the guest status filter. File access (`apps/api/src/core/file-access.ts`) gets a `content_post` resolver.
-- Shared: Zod schemas, `CONTENT_POST_STATUSES`, `CONTENT_POST_TRANSITIONS`, event types, the `content_post` aggregate, the `content` module key, the MCP tool titles in `mcp-tools.ts`.
+  - `content_brands`;
+  - `content_brand_facts`;
+  - `content_networks`;
+  - `content_accounts`;
+  - `content_rubrics`;
+  - `content_items`;
+  - `content_item_parts` (item_id, position, body);
+  - `content_item_versions`;
+  - `content_item_approvals` (item_id, approver_id, snapshot JSONB, snapshot_hash, item_version, created_at; the latest row is the live snapshot);
+  - `content_item_comments` (kind: comment or review);
+  - `content_item_sources`;
+  - `content_ideas`;
+  - `content_assets`;
+  - `content_asset_versions` (attachment_id, comment, rejected_reason);
+  - `content_item_assets` (item_id, asset_version_id, position);
+  - `sales_activities.content_item_id` (nullable, U7).
+- One access helper, `assertContent(actor, kind, id, minRole)`, resolves brand → project, applies project access and the guest status rule (KD3), and is used by every read path: lists, cards, calendar, search, file access (`apps/api/src/core/file-access.ts` gains `content_asset` and `content_item` resolvers), notifications and MCP.
+- The review routes `POST /content/items/:id/approve`, `/return` and `/content/items/approve-bulk` reject API tokens and agent actors, the same way proposal decisions do.
+- The text checks live in one pure function in `@ordi/shared` (`checkContentText(parts, network, brand) → warnings[]`), which the web editor and the API share.
+- The snapshot hash is the SHA-256 of a canonical JSON of the parts, asset version ids, account id and `publish_at`.
 
 ### Risks and Mitigations
 
-- **Leaking a private project's post** through media, search, notifications or MCP (Codex: the biggest risk). Mitigation: one access helper, plus a test matrix with two projects, a guest in exactly one of them, and a post in each status, run against every read endpoint, file download, search and MCP read.
-- **The time zone and the date on the calendar disagree.** `publish_at` is absolute. The calendar renders it in the viewer's time zone and shows the post's own zone when they differ. Tests cover dragging a post across a day boundary and across DST.
-- **Comments rebuilt beside task comments drift in behaviour.** Mitigation: the rich-text editor, mention parsing and notification code are shared, and only the table differs.
+- **Leaking across projects** through media, search, notifications or MCP. One helper, plus a test matrix with two projects, a guest in exactly one of them, and every status, run against every read path.
+- **Approval racing an edit.** Approvals carry the version the person saw. An edit after approval resets the status in the same transaction that bumps the version.
+- **The scope is large.** The units ship one at a time, and U1-U4 alone are enough to migrate (see Sequencing).
 
 ### Sequencing
 
-U1 → U2 → U3 → U4. U3 (MCP) needs only U1 and can run in parallel with U2.
+U1 → U2 → (U3 ∥ U4) → U5 → U6 → U7 → U8. **U1-U4 are the migration point:** brands, publications, approval, calendar and MCP. The Lead can move the plan then. U5-U8 add ideas, media, CRM and the digest without blocking the move.
 
 ## Implementation Units
 
-### U1. Schema, API and review flow
-Tables and migration; the content domain service and routes (posts CRUD, status transitions, review, channels and variants, task links, comments, settings for channels and rubrics); activity, events and notifications; the file-access resolver; the module key. Tests: the access matrix (KD9), transitions, review on a stale version, the upsert fingerprint helper, and `publish_at` and time-zone handling.
+### U1. Brands, networks, accounts and rubrics
+Schema, API, Settings → Content (networks), a Brands page with the brand card editor, the `get_brand`/`list_brands` MCP tools, `update_brand` behind proposals, and the access helper with its matrix tests.
 
-### U2. Web: the Content section
-The sidebar entry and route behind `ModuleGate`; month, week and list views; filters and saved views; the post peek panel with channel tabs and character counts, media, comments, linked tasks and activity; drag to reschedule; the review bar for guests; the project's Content tab; Settings → Content. Run `pnpm check:query-shapes`, plus Playwright: plan, send to review, guest approves.
+### U2. Publications and approval
+Items, parts, versions, sources, comments, transitions, the approve/return/bulk routes (session-only), snapshots, `mark_published`, the shared text checks, activity, events, and tests for the token refusal, stale hash, bulk partial result and guest visibility.
 
-### U3. MCP tools
-The tools from R14 with descriptions, titles and kinds in `packages/shared/src/mcp-tools.ts`; annotation tests; an eval case in `evals/mcp-tool-use` for "plan a month twice without duplicates", plus a control case. This is model-facing text, so it ships with the proof AGENTS.md asks for.
+### U3. Web: Content section
+Calendar (week and month, brand colours), the day list with full text, filters and saved views, the card panel with part editors, counters, warnings, history, snapshot and comments, drag to reschedule, the Inbox review queue with bulk approval. `pnpm check:query-shapes`; Playwright: draft → submit → bulk approve.
 
-### U4. Documentation
-A PRD section ("Content module"), `docs/features.md`, a short guide for setting up a client's guest access for approvals.
+### U4. MCP for publications
+The R26 tools with titles and kinds in `packages/shared/src/mcp-tools.ts`; annotation tests; eval cases: "draft a thread, fix the warnings, submit" and "publish only the approved snapshot", plus a control case. The migration runbook for the Lead.
+
+### U5. Idea bank and rubric balance
+Ideas, idea → publication, the balance endpoint and its UI widget, the R27 tools.
+
+### U6. Media library
+Assets, versions, presets, the library page, attaching from the library on the card, the R28 tools.
+
+### U7. CRM touches
+`sales_activities.content_item_id`, linking with the outreach-account rule, touches on the lead and contact cards, `log_lead_reply`, the R29 tools, and the LinkedIn-profile and priority custom fields as seed data.
+
+### U8. Digest, automation events and documentation
+The tomorrow digest, the content events in automations, a PRD section, `docs/features.md`, and a team guide.
 
 ## Verification Contract
 
-- API tests against a throwaway Postgres (AGENTS.md "How to verify") for U1. `pnpm --filter @ordi/mcp test` and the eval run for U3. Typecheck for every touched package.
-- The guest access matrix passes for list, get, calendar, search, files, notifications and MCP.
+- API tests against a throwaway Postgres (AGENTS.md "How to verify") for U1, U2 and U5-U8. `pnpm --filter @ordi/mcp test` and the eval run for U4. Typecheck for every touched package.
+- The access matrix passes for every read path. No route or MCP tool can approve with a token.
 
 ## Definition of Done
 
-All four units are merged; a guest can approve a post in review and sees nothing earlier; an agent can plan a month twice with no duplicates and no lost hand edits; and the PRD and features register describe the module.
+U1-U8 merged. The Lead has migrated the plan through MCP. An agent cannot approve, and cannot mark published anything other than the approved snapshot. Brand cards change only through a person. The PRD and the features register describe the module.
