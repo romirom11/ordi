@@ -11,12 +11,13 @@
  * reader may see the document, and the paths in it are signed for them there.
  */
 import { getDb, schema, eq, and, isNull } from '@ordi/db';
-import type { Permission } from '@ordi/shared';
+import { CONTENT_ASSET_FILE_ENTITY, type Permission } from '@ordi/shared';
 import type { Actor } from '../context';
 import { assertProject } from './access';
 import { ATTACHMENT_READ_PERM } from './activity';
 import { ApiException, err } from '../lib/errors';
 import { getPage } from '../domains/kb/service';
+import { canReadAssetVersionFile } from '../domains/content/access';
 
 /** Which permission covers files hanging off each entity type (shared with the activity feed's rule). */
 export const READ_PERM: Record<string, Permission> = ATTACHMENT_READ_PERM;
@@ -120,6 +121,12 @@ async function readableThroughRecord(actor: Actor, attachmentId: string): Promis
 
 /** Whether the actor may open this file by its id, outside any document. */
 export async function canReadAttachment(actor: Actor, att: AttachmentRef): Promise<boolean> {
+  // A media library file answers to its asset's brand, and to the
+  // publications that pin it, with no workspace permission in front: a
+  // guest holds none, yet sees the media of a publication in review.
+  if (att.entityType === CONTENT_ASSET_FILE_ENTITY) {
+    return !!att.entityId && canReadAssetVersionFile(actor, att.entityId);
+  }
   if (att.entityType) {
     const needed = READ_PERM[att.entityType];
     if (!needed || !actor.access.permissions.has(needed)) return false;

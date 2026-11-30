@@ -15,6 +15,10 @@
  *   version, so an approval never covers text nobody approved.
  * - Marking published takes the hash of the snapshot the publisher posted,
  *   and refuses one that is no longer the approved one (R9).
+ * - Media from the library (U6) are pinned asset versions, in order, and
+ *   part of the snapshot and its hash: attaching, detaching, reordering or
+ *   swapping one on an approved publication sends it back to draft, as a
+ *   text edit does. A newer version of an asset changes no publication.
  * - The text checks (KD9) come back as warnings and never block a save.
  */
 import { getDb, schema, eq, and, asc, desc, inArray, isNull, isNotNull, gte, lt, or, sql, type SQL } from '@ordi/db';
@@ -25,7 +29,8 @@ import {
   CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_GUEST_STATUSES, CONTENT_UPSERT_FIELDS,
   type contentItemInputSchema, type contentItemPatchSchema, type contentItemListQuerySchema, type contentItemUpsertSchema,
   type contentItemReturnSchema, type contentItemPublishedSchema, type contentCommentInputSchema,
-  type ContentItemStatus, type ContentItemType, type ContentTextWarning,
+  type contentItemAssetAttachSchema, type contentItemAssetOrderSchema,
+  type ContentItemStatus, type ContentItemType, type ContentTextWarning, type ContentMediaWarning,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { effectiveProjectRole, userCanOpenProject } from '../../core/access';
@@ -37,10 +42,12 @@ import { err } from '../../lib/errors';
 import { extractMentions } from '../kb/service';
 import { assertBrand, assertItem, assertItemWriter, assertReviewer, isGuest, visibleBrands, type BrandRow, type ItemRow } from './access';
 import { assertTypeKeepsLink, cancelTouchOnDelete, completeTouchOnPublish, syncTouchOnEdit } from './crm-links';
+import { itemMediaViews, type ContentItemAssetView } from './media';
 
 const {
   contentItems, contentItemParts, contentItemVersions, contentItemApprovals, contentItemComments,
   contentAccounts, contentNetworks, contentBrands, contentRubrics, contentIdeas, users, projects,
+  contentItemAssets, contentAssets, contentAssetVersions,
 } = schema;
 
 type AccountRow = typeof contentAccounts.$inferSelect;
@@ -58,7 +65,7 @@ export interface ContentSnapshot {
   publishAt: string | null;
   targetUrl: string | null;
   parts: Part[];
-  /** Pinned asset versions; the media library comes in U6. */
+  /** The media: pinned asset version ids, in order (U6). */
   assets: string[];
 }
 
@@ -98,6 +105,8 @@ export interface ContentItemView {
   snapshotHash?: string | null;
   approvedBy?: { id: string; name: string } | null;
   approvedAt?: string | null;
+  /** The card only: the media pinned on it, in order, with their files (U6). */
+  assets?: ContentItemAssetView[];
   /** The card and writes, for people who read the brand card: what the text checks found (KD9). */
   warnings?: ContentTextWarning[];
   /**
@@ -216,7 +225,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
   const accountIds = [...new Set(items.map((i) => i.accountId))];
   const rubricIds = [...new Set(items.map((i) => i.rubricId).filter((x): x is string => !!x))];
   const guest = isGuest(actor);
-  const [brands, accounts, rubrics, parts, approvals, textAuthors] = await Promise.all([
+  const [brands, accounts, rubrics, parts, approvals, textAuthors, media] = await Promise.all([
     db.select({ brand: contentBrands, visibility: projects.visibility }).from(contentBrands)
       .innerJoin(projects, eq(projects.id, contentBrands.projectId)).where(inArray(contentBrands.id, brandIds)),
     db.select({ account: contentAccounts, network: contentNetworks }).from(contentAccounts)
@@ -225,6 +234,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
     partsOf(ids),
     opts.card ? latestApprovals(ids.filter((id) => snapshotStands(items.find((i) => i.id === id)!))) : Promise.resolve(new Map<string, ApprovalRow>()),
     opts.card && !guest ? latestTextAuthors(ids) : Promise.resolve(new Map<string, TextAuthor>()),
+    opts.card ? itemMediaViews(actor, ids) : Promise.resolve(new Map<string, ContentItemAssetView[]>()),
   ]);
   const userIds = [...new Set([
     ...items.map((i) => i.assigneeId),
@@ -292,6 +302,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
       view.snapshotHash = approval?.snapshotHash ?? null;
       view.approvedBy = approval ? { id: approval.approverId, name: people.get(approval.approverId)?.name ?? '' } : null;
       view.approvedAt = approval ? approval.createdAt.toISOString() : null;
+      view.assets = media.get(i.id) ?? [];
       // The checks quote the card's bans, which a guest does not read.
       if (!guest) view.warnings = checkContentText(itemParts, { name: a.network.name, charLimit: a.network.charLimit }, brandCard(b.brand));
       if (!guest) {
@@ -472,6 +483,8 @@ export interface NewItem {
   parts: Part[];
   /** Set by an upsert: the fingerprint of what it wrote, computed once the time zone is known. */
   upsert?: boolean;
+  /** Pinned asset versions to carry over (a duplicate on the same brand). */
+  media?: string[];
 }
 
 /**
@@ -507,6 +520,9 @@ export async function insertItem(
         customFields: v.customFields, createdBy: actor.userId, upsertFingerprint,
       }).returning();
       await writeParts(tx, actor, id, v.parts, false);
+      if (v.media?.length) {
+        await tx.insert(contentItemAssets).values(v.media.map((assetVersionId, position) => ({ itemId: id, assetVersionId, position })));
+      }
       await writeActivity(tx, {
         entityType: 'content_item', entityId: id, action: trail.action,
         after: { status: v.status, type: v.type, accountId: account.id, publishAt: iso(v.publishAt), parts: v.parts.length },
@@ -863,11 +879,13 @@ export async function submitItem(actor: Actor, id: string, version: number): Pro
 }
 
 /** The snapshot of an item as it stands, and its hash: SHA-256 of the canonical JSON (KD7). */
-export function snapshotOf(item: ItemRow, account: Pick<AccountRow, 'id' | 'handle' | 'networkId'>, parts: Part[]): { snapshot: ContentSnapshot; hash: string } {
+export function snapshotOf(
+  item: ItemRow, account: Pick<AccountRow, 'id' | 'handle' | 'networkId'>, parts: Part[], assets: string[] = [],
+): { snapshot: ContentSnapshot; hash: string } {
   const snapshot: ContentSnapshot = {
     accountId: account.id, accountHandle: account.handle, networkId: account.networkId,
     type: item.type, publishAt: iso(item.publishAt), targetUrl: item.targetUrl,
-    parts: parts.map((p) => ({ body: p.body })), assets: [],
+    parts: parts.map((p) => ({ body: p.body })), assets: [...assets],
   };
   return { snapshot, hash: sha256(canonicalJson(snapshot)) };
 }
@@ -886,12 +904,13 @@ async function approveLoaded(actor: Actor, item: ItemRow, brand: BrandRow): Prom
     // takes them (account, then its items): an edit to its handle or network
     // either waits for this approval and then withdraws it, or commits first
     // and moves the item's version, which fails the guarded update below.
-    // Parts are read after that update has locked the row: an edit committed
-    // in between bumped the version and fails it too.
+    // Parts and media are read after that update has locked the row: an
+    // edit committed in between bumped the version and fails it too.
     const [account] = await tx.select().from(contentAccounts).where(eq(contentAccounts.id, item.accountId)).for('share');
     const row = await moveStatus(tx, item, { status: 'approved' });
     const parts = await tx.select().from(contentItemParts).where(eq(contentItemParts.itemId, item.id)).orderBy(asc(contentItemParts.position));
-    const { snapshot, hash } = snapshotOf(item, account!, parts.map((p) => ({ body: p.body })));
+    const media = await pinnedMedia(tx, item.id);
+    const { snapshot, hash } = snapshotOf(item, account!, parts.map((p) => ({ body: p.body })), media);
     await tx.insert(contentItemApprovals).values({
       id: ulid(), itemId: item.id, approverId: actor.userId, snapshot, snapshotHash: hash, itemVersion: item.version,
     });
@@ -1095,6 +1114,8 @@ export async function duplicateItem(actor: Actor, id: string, accountId: string)
   const brand = await assertBrand(actor, account.brandId, 'member');
   const parts = (await partsOf([id])).get(id) ?? [];
   const sameBrand = account.brandId === item.brandId;
+  // The media are the brand's library: kept only on the same brand.
+  const media = sameBrand ? await pinnedMedia(getDb().db, id) : [];
   return insertItem(actor, brand, account, {
     status: 'draft', type: item.type as ContentItemType, publishAt: item.publishAt, timezone: item.timezone,
     topic: item.topic, mediaNote: item.mediaNote, blocker: item.blocker, sources: strings(item.sources),
@@ -1105,7 +1126,7 @@ export async function duplicateItem(actor: Actor, id: string, accountId: string)
     // On the same brand only while the idea is still there: an older row may
     // name one that is gone (the foreign key is NOT VALID), or deleted since.
     ideaId: sameBrand ? await liveIdea(item.brandId, item.ideaId) : null, externalKey: null, customFields: (item.customFields as Record<string, unknown>) ?? {},
-    siblingOf: item.siblingOf ?? item.id, parts,
+    siblingOf: item.siblingOf ?? item.id, parts, media,
   }, { action: 'created', diff: { duplicatedFrom: item.id } });
 }
 
@@ -1209,3 +1230,147 @@ export async function itemLabel(itemId: string): Promise<{ ref: string; title: s
   return { ref: row.brand, title };
 }
 
+
+// ── Media (U6) ──
+
+/** The asset versions pinned on a publication, in order: what its snapshot holds. */
+async function pinnedMedia(reader: Pick<Tx, 'select'>, itemId: string): Promise<string[]> {
+  const rows = await reader.select({ id: contentItemAssets.assetVersionId }).from(contentItemAssets)
+    .where(eq(contentItemAssets.itemId, itemId)).orderBy(asc(contentItemAssets.position), asc(contentItemAssets.assetVersionId));
+  return rows.map((r) => r.id);
+}
+
+/** A media change's answer: the card, what to look at on what was attached, and whether an approval went. */
+export type ContentMediaResult = ContentItemView & { mediaWarnings: ContentMediaWarning[]; approvalWithdrawn: boolean };
+
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Every media change goes through here: the publication's version guards it,
+ * and on an approved publication (or one paused from approved) the change
+ * withdraws the approval in the same transaction that bumps the version –
+ * the snapshot pins the media, so an approval never covers media nobody
+ * approved (KD5, KD7). A published publication keeps its media.
+ */
+async function changeMedia(
+  actor: Actor, id: string, version: number,
+  plan: (item: ItemRow, current: string[]) => Promise<{ next: string[]; action: string; diff: Record<string, unknown>; warnings?: ContentMediaWarning[] }>,
+): Promise<ContentMediaResult> {
+  const { item: before } = await assertItem(actor, id, 'member');
+  assertItemWriter(actor);
+  assertVersion(before, version, await cardView(actor, before));
+  if (before.status === 'published') throw err.domain('This publication is already published; its media can no longer change');
+  const { db } = getDb();
+  const current = await pinnedMedia(db, id);
+  const { next, action, diff, warnings = [] } = await plan(before, current);
+  if (sameList(current, next)) return { ...(await cardView(actor, before)), mediaWarnings: warnings, approvalWithdrawn: false };
+
+  const patch: Partial<ItemRow> = {};
+  let fellBack = false;
+  if (before.status === 'approved') { patch.status = 'draft'; fellBack = true; }
+  if (before.status === 'paused' && before.pausedFrom === 'approved') { patch.pausedFrom = 'draft'; fellBack = true; }
+  let updated: ItemRow;
+  try {
+    updated = await db.transaction(async (tx) => {
+      // The row is written so the version moves: an approval made against
+      // the old one, or a mark-published on its snapshot, is refused.
+      const [row] = await tx.update(contentItems).set({ ...patch, updatedAt: new Date() })
+        .where(and(eq(contentItems.id, id), eq(contentItems.version, before.version)))
+        .returning();
+      const done = assertUpdated(row, null);
+      await tx.delete(contentItemAssets).where(eq(contentItemAssets.itemId, id));
+      if (next.length) await tx.insert(contentItemAssets).values(next.map((assetVersionId, position) => ({ itemId: id, assetVersionId, position })));
+      await writeActivity(tx, {
+        entityType: 'content_item', entityId: id, action,
+        before: { assets: current }, after: { assets: next }, diff,
+        actorId: actor.userId, actorType: actor.actorType,
+      });
+      if (fellBack) {
+        await writeActivity(tx, {
+          entityType: 'content_item', entityId: id, action: 'approval_withdrawn',
+          diff: { reason: 'changed_after_approval', fields: ['assets'] },
+          actorId: actor.userId, actorType: actor.actorType,
+        });
+      }
+      return done;
+    });
+  } catch (e) {
+    if ((e as { code?: string }).code === 'version_conflict') throw err.conflict('The record was modified by someone else', await cardView(actor, before));
+    throw e;
+  }
+  return { ...(await cardView(actor, updated)), mediaWarnings: warnings, approvalWithdrawn: fellBack };
+}
+
+/** What to look at on a version being attached: it is attached anyway (R19). */
+function mediaWarnings(asset: { id: string; title: string; status: string }, v: { id: string; versionNo: number; rejectedReason: string | null }): ContentMediaWarning[] {
+  const out: ContentMediaWarning[] = [];
+  const base = { assetId: asset.id, assetVersionId: v.id };
+  if (asset.status === 'draft') out.push({ ...base, code: 'asset_draft', message: `"${asset.title}" is still a draft in the media library: make sure it is ready before this goes to review.` });
+  if (asset.status === 'archived') out.push({ ...base, code: 'asset_archived', message: `"${asset.title}" is archived in the media library.` });
+  if (v.rejectedReason) out.push({ ...base, code: 'version_rejected', message: `Version ${v.versionNo} of "${asset.title}" was rejected: ${v.rejectedReason}` });
+  return out;
+}
+
+/**
+ * Attach an asset of the publication's brand: its newest version, or the
+ * version named. With `replaces` it takes that pinned version's place (a
+ * swap); with `position` it goes there; otherwise to the end. A version
+ * already pinned moves instead of doubling.
+ */
+export async function attachAsset(actor: Actor, id: string, input: z.infer<typeof contentItemAssetAttachSchema>): Promise<ContentMediaResult> {
+  return changeMedia(actor, id, input.version, async (item, current) => {
+    const { db } = getDb();
+    const notHere = () => err.notFound('Asset not found in this brand\'s media library');
+    let asset: typeof contentAssets.$inferSelect | undefined;
+    let v: typeof contentAssetVersions.$inferSelect | undefined;
+    if (input.assetVersionId) {
+      const [row] = await db.select({ v: contentAssetVersions, asset: contentAssets }).from(contentAssetVersions)
+        .innerJoin(contentAssets, eq(contentAssets.id, contentAssetVersions.assetId))
+        .where(eq(contentAssetVersions.id, input.assetVersionId));
+      asset = row?.asset;
+      v = row?.v;
+    } else {
+      [asset] = await db.select().from(contentAssets).where(eq(contentAssets.id, input.assetId!));
+      if (asset) {
+        [v] = await db.select().from(contentAssetVersions).where(eq(contentAssetVersions.assetId, asset.id))
+          .orderBy(desc(contentAssetVersions.versionNo)).limit(1);
+        if (!v && asset.brandId === item.brandId && !asset.deletedAt) throw err.domain(`"${asset.title}" has no file yet: upload one first`);
+      }
+    }
+    // Another brand's asset is not there for this publication, whatever the caller can see.
+    if (!asset || !v || asset.deletedAt || asset.brandId !== item.brandId) throw notHere();
+    let next = current.filter((x) => x !== v.id);
+    let at = input.position ?? next.length;
+    if (input.replaces) {
+      const i = current.indexOf(input.replaces);
+      if (i < 0) throw err.notFound('The media to replace is not on this publication');
+      if (input.replaces !== v.id) next = next.filter((x) => x !== input.replaces);
+      at = input.position ?? i;
+    }
+    next.splice(Math.min(at, next.length), 0, v.id);
+    return {
+      next,
+      action: input.replaces ? 'media_swapped' : 'media_attached',
+      diff: { assetId: asset.id, assetVersionId: v.id, versionNo: v.versionNo, ...(input.replaces ? { replaces: input.replaces } : {}) },
+      warnings: mediaWarnings(asset, v),
+    };
+  });
+}
+
+export async function detachAsset(actor: Actor, id: string, assetVersionId: string, version: number): Promise<ContentMediaResult> {
+  return changeMedia(actor, id, version, async (_item, current) => {
+    if (!current.includes(assetVersionId)) throw err.notFound('That media is not on this publication');
+    return { next: current.filter((x) => x !== assetVersionId), action: 'media_detached', diff: { assetVersionId } };
+  });
+}
+
+/** The same media in a new order: every pinned version, each once. */
+export async function reorderAssets(actor: Actor, id: string, input: z.infer<typeof contentItemAssetOrderSchema>): Promise<ContentMediaResult> {
+  return changeMedia(actor, id, input.version, async (_item, current) => {
+    const next = input.assetVersionIds;
+    if (next.length !== current.length || new Set(next).size !== next.length || next.some((x) => !current.includes(x))) {
+      throw err.domain('Send every media of the publication, each once, in the new order; attach or detach to change which');
+    }
+    return { next, action: 'media_reordered', diff: {} };
+  });
+}

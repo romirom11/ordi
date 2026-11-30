@@ -10,6 +10,9 @@
  * signed in to ordi decides (KD6). Marking published takes a token: it is
  * the publisher agent's step, held to the approved snapshot's hash instead.
  * The upsert by external key is the MCP's repeatable write (upsert_content).
+ *
+ * The media library (U6): assets and their versions, and a publication's
+ * media. A file is uploaded through /attachments first; a version claims it.
  */
 import { Hono, type MiddlewareHandler } from 'hono';
 import {
@@ -21,6 +24,8 @@ import {
   contentIdeaInputSchema, contentIdeaPatchSchema, contentIdeaListQuerySchema, contentIdeaToContentSchema,
   contentIdeaDeleteQuerySchema, contentRubricBalanceQuerySchema,
   contentCrmLinkSchema, contentCrmUnlinkQuerySchema,
+  contentAssetInputSchema, contentAssetPatchSchema, contentAssetListQuerySchema, contentAssetVersionInputSchema,
+  contentAssetRejectSchema, contentItemAssetAttachSchema, contentItemAssetOrderSchema, contentItemAssetDetachQuerySchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
@@ -30,6 +35,7 @@ import * as svc from './service';
 import * as items from './items';
 import * as ideas from './ideas';
 import * as crmLinks from './crm-links';
+import * as media from './media';
 
 /** A signed-in session, never an API token: the review routes' gate (KD6). */
 const requireReviewSession: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -161,6 +167,36 @@ export function contentRoutes() {
     const { version } = contentCrmUnlinkQuerySchema.parse(c.req.query());
     return c.json(await crmLinks.unlinkItemFromCrm(currentActor(c), c.req.param('id'), version));
   });
+
+  // ── A publication's media (U6): each change sends the publication's version ──
+  app.post('/content/items/:id/assets', async (c) =>
+    c.json(await items.attachAsset(currentActor(c), c.req.param('id'), contentItemAssetAttachSchema.parse(await c.req.json()))));
+  app.put('/content/items/:id/assets', async (c) =>
+    c.json(await items.reorderAssets(currentActor(c), c.req.param('id'), contentItemAssetOrderSchema.parse(await c.req.json()))));
+  app.delete('/content/items/:id/assets/:assetVersionId', async (c) => {
+    const { version } = contentItemAssetDetachQuerySchema.parse(c.req.query());
+    return c.json(await items.detachAsset(currentActor(c), c.req.param('id'), c.req.param('assetVersionId'), version));
+  });
+
+  // ── Media library (U6) ──
+  app.get('/content/assets', async (c) =>
+    c.json({ data: await media.listAssets(currentActor(c), contentAssetListQuerySchema.parse(c.req.query())) }));
+  app.post('/content/assets', async (c) =>
+    c.json(await media.createAsset(currentActor(c), contentAssetInputSchema.parse(await c.req.json())), 201));
+  app.get('/content/assets/:id', async (c) => c.json(await media.getAsset(currentActor(c), c.req.param('id'))));
+  app.patch('/content/assets/:id', async (c) =>
+    c.json(await media.updateAsset(currentActor(c), c.req.param('id'), contentAssetPatchSchema.parse(await c.req.json()))));
+  app.delete('/content/assets/:id', async (c) => {
+    const { version } = contentItemDeleteQuerySchema.parse(c.req.query());
+    await media.deleteAsset(currentActor(c), c.req.param('id'), version);
+    return c.json({ ok: true });
+  });
+  app.post('/content/assets/:id/versions', async (c) =>
+    c.json(await media.addAssetVersion(currentActor(c), c.req.param('id'), contentAssetVersionInputSchema.parse(await c.req.json())), 201));
+  app.post('/content/asset-versions/:id/reject', async (c) =>
+    c.json(await media.rejectAssetVersion(currentActor(c), c.req.param('id'), contentAssetRejectSchema.parse(await c.req.json()))));
+  app.get('/content/assets/:id/activity', async (c) =>
+    c.json({ data: await media.assetActivity(currentActor(c), c.req.param('id')) }));
 
   return app;
 }
