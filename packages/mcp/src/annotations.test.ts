@@ -69,6 +69,15 @@ describe('tool annotations', () => {
     expect(byName.get('get_rubric_balance')?.title).toBe('Get a brand\'s rubric balance');
   });
 
+  it('marks the media library tools: listing reads, uploading writes, attaching and detaching may withdraw an approval', async () => {
+    const byName = new Map((await listTools()).map((t) => [t.name, t]));
+    expect(byName.get('list_assets')).toMatchObject({ title: 'List media assets', annotations: { readOnlyHint: true, destructiveHint: false } });
+    expect(byName.get('upload_asset')).toMatchObject({ title: 'Upload a media asset', annotations: { readOnlyHint: false, destructiveHint: false } });
+    for (const name of ['attach_asset_to_content', 'detach_asset_from_content']) {
+      expect(byName.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false });
+    }
+  });
+
   it('lists no loading hint on a normal connection: a person\'s Claude Code defers every ordi tool (ORD-65)', async () => {
     for (const tool of await listTools()) expect(tool._meta, tool.name).toBeUndefined();
   });

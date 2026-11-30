@@ -19,6 +19,7 @@ import type { Actor } from '../../context';
 import { assertProjectRank, effectiveProjectRole, userCanOpenProject } from '../../core/access';
 import { loadRolePermissions } from '../../core/rbac';
 import { err } from '../../lib/errors';
+import { moduleEnabled } from '../../core/modules';
 
 export type BrandRow = typeof schema.contentBrands.$inferSelect;
 export type ItemRow = typeof schema.contentItems.$inferSelect;
@@ -218,4 +219,88 @@ export async function assertIdea(actor: Actor, ideaId: string, minRole: ProjectR
   }
   if (minRole !== 'viewer') assertProjectRank(actor, project, minRole);
   return { idea: row.idea, brand: row.brand, role: effectiveProjectRole(actor, project) ?? 'viewer' };
+}
+
+/* ─────────────────────────────── Media library (U6) ─────────────────────────────── */
+
+export type AssetRow = typeof schema.contentAssets.$inferSelect;
+
+export interface AssetAccess {
+  asset: AssetRow;
+  brand: BrandRow;
+  role: ProjectRole;
+}
+
+const ASSET_NOT_FOUND = 'Asset not found';
+
+/**
+ * A live asset of the media library and the actor's right to it. The
+ * library answers to its brand's project, and a guest of that project sees
+ * none of it: 404, as for a project they cannot open. What a guest does see
+ * is the file a publication they can see carries (canReadAssetVersionFile).
+ */
+export async function assertAsset(actor: Actor, assetId: string, minRole: ProjectRole = 'viewer'): Promise<AssetAccess> {
+  const { db } = getDb();
+  const [row] = await db
+    .select({ asset: schema.contentAssets, brand: schema.contentBrands, visibility: schema.projects.visibility })
+    .from(schema.contentAssets)
+    .innerJoin(schema.contentBrands, eq(schema.contentBrands.id, schema.contentAssets.brandId))
+    .innerJoin(schema.projects, eq(schema.projects.id, schema.contentBrands.projectId))
+    .where(and(
+      eq(schema.contentAssets.id, assetId), isNull(schema.contentAssets.deletedAt),
+      isNull(schema.contentBrands.deletedAt), isNull(schema.projects.deletedAt),
+    ));
+  if (!row || isGuest(actor)) throw err.notFound(ASSET_NOT_FOUND);
+  const project = { id: row.brand.projectId, visibility: row.visibility as 'workspace' | 'private' };
+  try {
+    assertProjectRank(actor, project, 'viewer');
+  } catch (e) {
+    if ((e as { code?: string }).code === 'not_found') throw err.notFound(ASSET_NOT_FOUND);
+    throw e;
+  }
+  if (minRole !== 'viewer') assertProjectRank(actor, project, minRole);
+  return { asset: row.asset, brand: row.brand, role: effectiveProjectRole(actor, project) ?? 'viewer' };
+}
+
+/** The library is the team's: a guest of the project neither reads nor writes it. */
+export function assertLibraryReader(actor: Actor): void {
+  if (isGuest(actor)) {
+    throw err.forbidden('A guest of a project does not see its media library; the files a publication carries show on the publication.', 'projects.read');
+  }
+}
+
+/**
+ * Whether the actor may open the file of this asset version (core/file-access):
+ * - someone who reads the brand's project, guests aside, opens every file of
+ *   its library;
+ * - a guest opens a version only while a publication they can see pins it:
+ *   one of that brand's, live, from review on (KD3). A draft's media, and
+ *   the rest of the library, stay closed to them.
+ * With the Content module turned off, nobody opens one: the file routes are
+ * not the module's (core/modules), so the switch is held here.
+ */
+export async function canReadAssetVersionFile(actor: Actor, versionId: string): Promise<boolean> {
+  if (!(await moduleEnabled('content'))) return false;
+  const { db } = getDb();
+  const [row] = await db
+    .select({ projectId: schema.contentBrands.projectId, visibility: schema.projects.visibility, brandId: schema.contentBrands.id })
+    .from(schema.contentAssetVersions)
+    .innerJoin(schema.contentAssets, eq(schema.contentAssets.id, schema.contentAssetVersions.assetId))
+    .innerJoin(schema.contentBrands, eq(schema.contentBrands.id, schema.contentAssets.brandId))
+    .innerJoin(schema.projects, eq(schema.projects.id, schema.contentBrands.projectId))
+    .where(and(eq(schema.contentAssetVersions.id, versionId), isNull(schema.contentBrands.deletedAt), isNull(schema.projects.deletedAt)));
+  if (!row) return false;
+  const role = effectiveProjectRole(actor, { id: row.projectId, visibility: row.visibility as 'workspace' | 'private' });
+  if (!role) return false;
+  if (!isGuest(actor)) return true;
+  const pinned = await db
+    .select({ status: schema.contentItems.status, pausedFrom: schema.contentItems.pausedFrom })
+    .from(schema.contentItemAssets)
+    .innerJoin(schema.contentItems, eq(schema.contentItems.id, schema.contentItemAssets.itemId))
+    .where(and(
+      eq(schema.contentItemAssets.assetVersionId, versionId), isNull(schema.contentItems.deletedAt),
+      // Only the asset's own brand's publications: an attach keeps them one brand (item-media.ts).
+      eq(schema.contentItems.brandId, row.brandId),
+    ));
+  return pinned.some((p) => contentItemVisibleToGuest(p.status, p.pausedFrom));
 }

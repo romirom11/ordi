@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { getDb, schema, eq, and, desc } from '@ordi/db';
 import { ulid } from 'ulid';
-import { MAX_FILENAME_LENGTH, MAX_UPLOAD_BYTES, attachmentPatchSchema, isBlockedFilename } from '@ordi/shared';
+import { CONTENT_ASSET_FILE_ENTITY, MAX_FILENAME_LENGTH, MAX_UPLOAD_BYTES, attachmentPatchSchema, isBlockedFilename } from '@ordi/shared';
 import { z } from 'zod';
 import type { Actor, AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
@@ -191,7 +191,9 @@ export function attachmentsRoutes() {
     // here for its uploader and for readers of a record that names it; a
     // document's readers get its embedded files signed with the document
     // itself (core/file-links). Knowing the id used to be enough.
-    if (att.entityType) {
+    // A media library file answers to its asset and the publications that
+    // pin it (content/access canReadAssetVersionFile), not to a permission.
+    if (att.entityType && att.entityType !== CONTENT_ASSET_FILE_ENTITY) {
       requireEntityPerm(actor.access.permissions, READ_PERM, att.entityType);
       await assertEntityAccess(actor, att.entityType, att.entityId, 'viewer');
     } else if (!(await canReadAttachment(actor, att))) {

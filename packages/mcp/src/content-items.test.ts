@@ -126,7 +126,7 @@ describe('the catalog', () => {
   it('tells a publisher to post exactly the snapshot, and what a stale refusal means', async () => {
     const client = await connect(fake().api);
     const desc = new Map((await client.listTools()).tools.map((t) => [t.name, t.description ?? '']));
-    expect(desc.get('get_content')).toMatch(/post exactly snapshot\.parts, in order, from snapshot\.account, and nothing else/);
+    expect(desc.get('get_content')).toMatch(/post exactly snapshot\.parts, in order, from snapshot\.account, with exactly the files of snapshot\.media attached, in that order \(download each from its url\), and nothing else/);
     expect(desc.get('get_content')).toMatch(/mark_published with the post's URL and snapshot\.hash/);
     expect(desc.get('mark_published')).toMatch(/changed after it was approved.*read it again with get_content and do not publish it/);
     expect(desc.get('create_content')).toMatch(/fix every warning with update_content before you submit_for_review/);
@@ -181,7 +181,7 @@ describe('get_content', () => {
     const card = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM } }));
     expect(card.snapshot).toEqual({
       hash: HASH, account: '@ordi_one', type: 'thread', publishAt: '2026-12-03T08:00:00.000Z', targetUrl: null,
-      parts: ['1/ Approved one', '2/ Approved two'], approvedBy: 'Roman', approvedAt: '2026-12-02T10:00:00.000Z',
+      parts: ['1/ Approved one', '2/ Approved two'], media: [], approvedBy: 'Roman', approvedAt: '2026-12-02T10:00:00.000Z',
     });
     expect(card.note).toMatch(/post exactly snapshot\.parts/);
     expect(card.version).toBe(3);

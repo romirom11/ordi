@@ -13,10 +13,10 @@
  * publications point at them.
  */
 import { sql } from 'drizzle-orm';
-import { pgTable, text, integer, jsonb, timestamp, boolean, index, uniqueIndex, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { pgTable, text, integer, jsonb, timestamp, boolean, index, uniqueIndex, primaryKey, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { pk, timestamps, createdBy, version, deletedAt, customFields } from './_shared';
 import { projects } from './projects';
-import { users } from './core';
+import { users, attachments } from './core';
 
 export const contentNetworks = pgTable('content_networks', {
   id: pk(),
@@ -258,4 +258,78 @@ export const contentIdeas = pgTable('content_ideas', {
 }, (t) => ({
   brandStatusIdx: index('content_ideas_brand_status_idx').on(t.brandId, t.status),
   itemIdx: index('content_ideas_content_item_idx').on(t.contentItemId),
+}));
+
+/* ─────────────────────────────── Media library (U6) ─────────────────────────────── */
+
+/**
+ * An asset of a brand's media library: a cover, banner, card, screenshot or
+ * video, with the networks and size it is made for. Its files are its
+ * versions; the asset itself carries what people sort and find it by.
+ * It answers to its brand's project, as the brand's publications do.
+ */
+export const contentAssets = pgTable('content_assets', {
+  id: pk(),
+  brandId: text('brand_id').notNull().references(() => contentBrands.id),
+  title: text('title').notNull(),
+  /** CONTENT_ASSET_TYPES: cover | banner | card | screenshot | video | other */
+  type: text('type').notNull().default('other'),
+  /** [networkId, …]: the networks it is made for. */
+  networks: jsonb('networks').notNull().default([]),
+  /** The label of one of those networks' size presets, when it is made to one. */
+  sizePreset: text('size_preset'),
+  width: integer('width'),
+  height: integer('height'),
+  /** [tag, …], free words. */
+  tags: jsonb('tags').notNull().default([]),
+  /** CONTENT_ASSET_STATUSES: draft | approved | in_use | archived */
+  status: text('status').notNull().default('draft'),
+  /** Where it is used now, as people say it: "X @romirom11 banner". */
+  usedAt: text('used_at'),
+  description: text('description').notNull().default(''),
+  createdBy: createdBy(),
+  ...timestamps,
+  version: version(),
+  deletedAt: deletedAt(),
+}, (t) => ({
+  brandIdx: index('content_assets_brand_idx').on(t.brandId, t.updatedAt),
+}));
+
+/**
+ * One file of an asset. A version is never changed or removed once
+ * uploaded, only rejected with a reason, so a publication that pinned it
+ * keeps exactly the file a person approved. Its attachment hangs off it
+ * (entity type content_asset_version) and opens by the asset's rule
+ * (core/file-access).
+ */
+export const contentAssetVersions = pgTable('content_asset_versions', {
+  id: pk(),
+  assetId: text('asset_id').notNull().references(() => contentAssets.id, { onDelete: 'cascade' }),
+  /** 1, 2, 3… within the asset. */
+  versionNo: integer('version_no').notNull(),
+  attachmentId: text('attachment_id').notNull().references(() => attachments.id),
+  comment: text('comment'),
+  /** Set when someone rejected this version, with why. */
+  rejectedReason: text('rejected_reason'),
+  rejectedBy: text('rejected_by').references(() => users.id),
+  rejectedAt: timestamp('rejected_at', { withTimezone: true }),
+  createdBy: createdBy(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  assetNoIdx: uniqueIndex('content_asset_versions_asset_no_idx').on(t.assetId, t.versionNo),
+  attachmentIdx: uniqueIndex('content_asset_versions_attachment_idx').on(t.attachmentId),
+}));
+
+/**
+ * The media of a publication: asset versions, in order (R19). Pinned to a
+ * version, so a newer version of the asset changes no publication until
+ * someone attaches it. Part of what an approval covers (KD7).
+ */
+export const contentItemAssets = pgTable('content_item_assets', {
+  itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
+  assetVersionId: text('asset_version_id').notNull().references(() => contentAssetVersions.id),
+  position: integer('position').notNull(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.itemId, t.assetVersionId] }),
+  versionIdx: index('content_item_assets_version_idx').on(t.assetVersionId),
 }));
