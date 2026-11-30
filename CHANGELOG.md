@@ -5,6 +5,21 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.53.0](https://github.com/romirom11/ordi/compare/v1.52.0...v1.53.0) (2026-11-30)
+
+
+### Features
+
+* Agents create and edit brands, accounts and rubrics over MCP ([#273](https://github.com/romirom11/ordi/issues/273)) ([bce1efd](https://github.com/romirom11/ordi/commit/bce1efd81794655a276adf0175e66ba647380bdf))
+
+
+### Fixes
+
+* Pickers in the Content section search long lists ([#271](https://github.com/romirom11/ordi/issues/271)) ([4ccbe78](https://github.com/romirom11/ordi/commit/4ccbe78c0e558c87bb48817a76a68b6dc3d10138))
+* The Content section's toolbars, panels and empty states match the rest of the app ([#272](https://github.com/romirom11/ordi/issues/272)) ([b628b4a](https://github.com/romirom11/ordi/commit/b628b4a4c789b355e965f51a7b4199f03fa21a43))
+* The new brand dialog has the same inner spacing as other dialogs ([#267](https://github.com/romirom11/ordi/issues/267)) ([e07850d](https://github.com/romirom11/ordi/commit/e07850d7270ec8b3dcf1cb96b3fd8721af5a8590))
+* Width and height set on a form field take effect ([#270](https://github.com/romirom11/ordi/issues/270)) ([32e11ee](https://github.com/romirom11/ordi/commit/32e11ee6b29158b85be1d5780c0b975756b0bf8d))
+
 ## [1.52.0](https://github.com/romirom11/ordi/compare/v1.51.0...v1.52.0) (2026-11-30)
 
 
