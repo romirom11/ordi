@@ -2,16 +2,18 @@ import { Hono } from 'hono';
 import { getDb, schema, eq, and, isNull, desc, sql, type SQL } from '@ordi/db';
 import type { AppEnv, Actor } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
+import { CONTENT_GUEST_STATUSES } from '@ordi/shared';
 import { accessibleProjectIds, spaceAccessSets } from '../../core/access';
 
 /**
  * Notification types about a project's work, stored with its projectId in the
  * payload: the ones the notifications consumer gates by project before
  * writing (workers/consumers.ts, aboutProjectWork), plus the secret reminders
- * and overrides the secrets service writes itself. Finance, leave and sales
+ * and overrides the secrets service writes itself, and the content news about
+ * a brand's publications. Finance, leave and sales
  * news may name a project its audience cannot open, and stays.
  */
-const PROJECT_WORK_TYPES = ['task', 'comment', 'agent', 'git', 'secret'];
+const PROJECT_WORK_TYPES = ['task', 'comment', 'agent', 'git', 'secret', 'content'];
 
 /**
  * `col = any($1)` with the ids as one array parameter: a workspace's project
@@ -34,6 +36,13 @@ const anyOf = (col: SQL, ids: string[]): SQL => (ids.length ? sql`${col} = any($
  * published page that is not private to its author, unless they edit the
  * space.
  *
+ * A row about a publication (content.*) follows the publication as it is now,
+ * by the rule of GET /content/items/:id (content/access.ts, assertItem): live,
+ * its brand live, the brand's project – where it is now – one the caller can
+ * open, and for a guest, a status from review on (a paused one by the status
+ * it left). So a guest's mention on an item that went back to draft, or whose
+ * brand moved to a project they are not on, is hidden.
+ *
  * The Inbox's Mentions section reads the bell through this same rule
  * (inbox.routes.ts), so the two never disagree on what a person may open.
  */
@@ -49,8 +58,20 @@ export async function visibleToCaller(actor: Actor): Promise<SQL> {
           and (${anyOf(sql`pg.space_id`, spaces.editor)}
             or (pg.published and (pg.visibility <> 'private' or pg.created_by = ${actor.userId}))))`
     : sql`false`;
+  const guest = !actor.access.permissions.has('projects.read');
+  const guestStatuses = sql.param([...CONTENT_GUEST_STATUSES]);
+  const contentOk = projectIds.length
+    ? sql`exists (select 1 from content_items ci
+        join content_brands cb on cb.id = ci.brand_id
+        join projects p on p.id = cb.project_id
+        where ci.id = ${n.payload}->>'itemId' and ci.deleted_at is null and cb.deleted_at is null and p.deleted_at is null
+          and ${anyOf(sql`cb.project_id`, projectIds)}
+          ${guest ? sql`and (ci.status = any(${guestStatuses}::text[])
+            or (ci.status = 'paused' and ci.paused_from = any(${guestStatuses}::text[])))` : sql``})`
+    : sql`false`;
   return sql`(
-    (${n.payload}->>'pageId' is null or ${pageOk})
+    (split_part(${n.type}, '.', 1) <> 'content' or ${n.payload}->>'itemId' is null or ${contentOk})
+    and (${n.payload}->>'pageId' is null or ${pageOk})
     and (${n.payload}->>'pageId' is not null
       or split_part(${n.type}, '.', 1) <> all(${sql.param(PROJECT_WORK_TYPES)}::text[])
       or ${projectOf} is null or ${anyOf(projectOf, projectIds)})

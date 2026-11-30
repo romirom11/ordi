@@ -1,0 +1,942 @@
+/**
+ * Publications, unit U2 (plan 2026-11-30-001): items with their parts, text
+ * versions, the move from idea to published, approval snapshots, comments,
+ * and the item's own trail.
+ *
+ * The rules that carry the weight:
+ * - Access is the brand's project, read through assertItem (access.ts) on
+ *   every path; a guest sees a publication from review on (KD3).
+ * - Approving and returning take a signed-in person (KD6). Approving freezes
+ *   a snapshot – parts, account with its handle and network, type, time,
+ *   target – and its hash (KD7). An edit to the account's handle or network
+ *   withdraws the approvals on it (service.ts, updateAccount).
+ * - An approved publication whose text, account, type, time or target
+ *   changes falls back to draft in the same transaction that bumps its
+ *   version, so an approval never covers text nobody approved.
+ * - Marking published takes the hash of the snapshot the publisher posted,
+ *   and refuses one that is no longer the approved one (R9).
+ * - The text checks (KD9) come back as warnings and never block a save.
+ */
+import { getDb, schema, eq, and, asc, desc, inArray, isNull, isNotNull, gte, lt, or, sql, type SQL } from '@ordi/db';
+import { ulid } from 'ulid';
+import type { z } from 'zod';
+import {
+  canMoveContentItem, canonicalJson, checkContentText, docToText, contentItemVisibleToGuest,
+  CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_GUEST_STATUSES,
+  type contentItemInputSchema, type contentItemPatchSchema, type contentItemListQuerySchema,
+  type contentItemReturnSchema, type contentItemPublishedSchema, type contentCommentInputSchema,
+  type ContentItemStatus, type ContentItemType, type ContentTextWarning,
+} from '@ordi/shared';
+import type { Actor } from '../../context';
+import { effectiveProjectRole, userCanOpenProject } from '../../core/access';
+import { writeActivity } from '../../core/activity';
+import { publishEvent } from '../../core/events';
+import { assertVersion, assertUpdated } from '../../core/locking';
+import { sha256 } from '../../lib/crypto';
+import { err } from '../../lib/errors';
+import { extractMentions } from '../kb/service';
+import { assertBrand, assertItem, assertItemWriter, assertReviewer, isGuest, visibleBrands, type BrandRow, type ItemRow } from './access';
+
+const {
+  contentItems, contentItemParts, contentItemVersions, contentItemApprovals, contentItemComments,
+  contentAccounts, contentNetworks, contentBrands, contentRubrics, users, projects,
+} = schema;
+
+type AccountRow = typeof contentAccounts.$inferSelect;
+type ApprovalRow = typeof contentItemApprovals.$inferSelect;
+type Tx = Parameters<Parameters<ReturnType<typeof getDb>['db']['transaction']>[0]>[0];
+type Part = { body: string };
+
+/** What a person approved, and what the publisher agent posts (KD7). */
+export interface ContentSnapshot {
+  accountId: string;
+  /** Where it goes out, as the account read at approval: a renamed or re-networked account is another destination. */
+  accountHandle: string;
+  networkId: string;
+  type: string;
+  publishAt: string | null;
+  targetUrl: string | null;
+  parts: Part[];
+  /** Pinned asset versions; the media library comes in U6. */
+  assets: string[];
+}
+
+export interface ContentItemView {
+  id: string;
+  brand: { id: string; name: string; color: string; projectId: string };
+  account: { id: string; handle: string; archived: boolean; network: { id: string; kind: string; name: string; charLimit: number | null } };
+  type: string;
+  status: ContentItemStatus;
+  pausedFrom: ContentItemStatus | null;
+  /** Returned with a correction and not submitted since. */
+  returned: boolean;
+  publishAt: string | null;
+  timezone: string;
+  topic: string;
+  mediaNote: string | null;
+  blocker: string | null;
+  sources: string[];
+  targetUrl: string | null;
+  publishedUrl: string | null;
+  publishedAt: string | null;
+  assignee: { id: string; name: string; actorType: string } | null;
+  /** Left out for a guest, as the brand's rubrics are. */
+  rubric?: { id: string; name: string; color: string; archived: boolean } | null;
+  ideaId: string | null;
+  siblingOf: string | null;
+  externalKey: string | null;
+  customFields: Record<string, unknown>;
+  parts: Part[];
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+  /** The card only: the approved snapshot, once there is one that still stands. */
+  snapshot?: ContentSnapshot | null;
+  snapshotHash?: string | null;
+  approvedBy?: { id: string; name: string } | null;
+  approvedAt?: string | null;
+  /** The card and writes, for people who read the brand card: what the text checks found (KD9). */
+  warnings?: ContentTextWarning[];
+  /** What this reader may do with it. */
+  access: { edit: boolean; review: boolean; delete: boolean; admin: boolean };
+}
+
+/** The statuses a publication cannot be in without a rubric: from review on (R7). */
+const RUBRIC_REQUIRED: readonly ContentItemStatus[] = ['in_review', 'approved', 'published'];
+
+/** The fields whose change on an approved publication sends it back to draft: what the snapshot holds. */
+const SNAPSHOT_FIELDS = ['parts', 'accountId', 'type', 'publishAt', 'targetUrl'] as const;
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
+const sameParts = (a: Part[], b: Part[]): boolean => a.length === b.length && a.every((p, i) => p.body === b[i]!.body);
+
+function uniqueViolation(e: unknown): boolean {
+  const x = e as { code?: string; cause?: { code?: string } };
+  return x?.code === '23505' || x?.cause?.code === '23505';
+}
+
+/** A comment's text as task comments store it: a rich-text document. Plain text becomes paragraphs. */
+function asDoc(body: string | Record<string, unknown>): Record<string, unknown> {
+  if (typeof body !== 'string') return body;
+  return {
+    type: 'doc',
+    content: body.split('\n').map((line) => (line ? { type: 'paragraph', content: [{ type: 'text', text: line }] } : { type: 'paragraph' })),
+  };
+}
+
+// ── Reading ──
+
+async function partsOf(itemIds: string[]): Promise<Map<string, Part[]>> {
+  const out = new Map<string, Part[]>();
+  if (!itemIds.length) return out;
+  const { db } = getDb();
+  const rows = await db.select().from(contentItemParts)
+    .where(inArray(contentItemParts.itemId, itemIds))
+    .orderBy(asc(contentItemParts.itemId), asc(contentItemParts.position));
+  for (const r of rows) {
+    const list = out.get(r.itemId) ?? [];
+    list.push({ body: r.body });
+    out.set(r.itemId, list);
+  }
+  return out;
+}
+
+/** The newest approval of each item: the live snapshot of an approved one. */
+async function latestApprovals(itemIds: string[], reader: Pick<Tx, 'select'> = getDb().db): Promise<Map<string, ApprovalRow>> {
+  const out = new Map<string, ApprovalRow>();
+  if (!itemIds.length) return out;
+  const rows = await reader.select().from(contentItemApprovals)
+    .where(inArray(contentItemApprovals.itemId, itemIds))
+    .orderBy(asc(contentItemApprovals.itemId), desc(contentItemApprovals.createdAt), desc(contentItemApprovals.id));
+  for (const r of rows) if (!out.has(r.itemId)) out.set(r.itemId, r);
+  return out;
+}
+
+/** Whether the item's newest approval still stands: approved, published, or paused from approved. */
+function snapshotStands(item: ItemRow): boolean {
+  return item.status === 'approved' || item.status === 'published' || (item.status === 'paused' && item.pausedFrom === 'approved');
+}
+
+function brandCard(b: BrandRow) {
+  return { bannedSymbols: strings(b.bannedSymbols), bannedWords: strings(b.bannedWords), neverMention: strings(b.neverMention) };
+}
+
+async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean } = {}): Promise<ContentItemView[]> {
+  if (!items.length) return [];
+  const { db } = getDb();
+  const ids = items.map((i) => i.id);
+  const brandIds = [...new Set(items.map((i) => i.brandId))];
+  const accountIds = [...new Set(items.map((i) => i.accountId))];
+  const rubricIds = [...new Set(items.map((i) => i.rubricId).filter((x): x is string => !!x))];
+  const guest = isGuest(actor);
+  const [brands, accounts, rubrics, parts, approvals] = await Promise.all([
+    db.select({ brand: contentBrands, visibility: projects.visibility }).from(contentBrands)
+      .innerJoin(projects, eq(projects.id, contentBrands.projectId)).where(inArray(contentBrands.id, brandIds)),
+    db.select({ account: contentAccounts, network: contentNetworks }).from(contentAccounts)
+      .innerJoin(contentNetworks, eq(contentNetworks.id, contentAccounts.networkId)).where(inArray(contentAccounts.id, accountIds)),
+    rubricIds.length && !guest ? db.select().from(contentRubrics).where(inArray(contentRubrics.id, rubricIds)) : Promise.resolve([]),
+    partsOf(ids),
+    opts.card ? latestApprovals(ids.filter((id) => snapshotStands(items.find((i) => i.id === id)!))) : Promise.resolve(new Map<string, ApprovalRow>()),
+  ]);
+  const userIds = [...new Set([
+    ...items.map((i) => i.assigneeId),
+    ...[...approvals.values()].map((a) => a.approverId),
+  ].filter((x): x is string => !!x))];
+  const people = userIds.length
+    ? new Map((await db.select({ id: users.id, name: users.name, actorType: users.actorType }).from(users).where(inArray(users.id, userIds))).map((u) => [u.id, u]))
+    : new Map<string, { id: string; name: string; actorType: string }>();
+  const brandById = new Map(brands.map((b) => [b.brand.id, b]));
+  const accountById = new Map(accounts.map((a) => [a.account.id, a]));
+  const rubricById = new Map(rubrics.map((r) => [r.id, r]));
+  const person = actor.actorType === 'user' && actor.tokenScopes === null;
+
+  return items.map((i) => {
+    const b = brandById.get(i.brandId)!;
+    const a = accountById.get(i.accountId)!;
+    const role = effectiveProjectRole(actor, { id: b.brand.projectId, visibility: b.visibility as 'workspace' | 'private' });
+    const member = role === 'member' || role === 'admin';
+    const itemParts = parts.get(i.id) ?? [];
+    const rubric = i.rubricId ? rubricById.get(i.rubricId) : null;
+    const approval = approvals.get(i.id);
+    const view: ContentItemView = {
+      id: i.id,
+      brand: { id: b.brand.id, name: b.brand.name, color: b.brand.color, projectId: b.brand.projectId },
+      account: {
+        id: a.account.id, handle: a.account.handle, archived: !!a.account.archivedAt,
+        network: { id: a.network.id, kind: a.network.kind, name: a.network.name, charLimit: a.network.charLimit },
+      },
+      type: i.type,
+      status: i.status as ContentItemStatus,
+      pausedFrom: (i.pausedFrom as ContentItemStatus | null) ?? null,
+      returned: i.returned,
+      publishAt: iso(i.publishAt),
+      timezone: i.timezone,
+      topic: i.topic,
+      mediaNote: i.mediaNote,
+      blocker: i.blocker,
+      sources: strings(i.sources),
+      targetUrl: i.targetUrl,
+      publishedUrl: i.publishedUrl,
+      publishedAt: iso(i.publishedAt),
+      assignee: i.assigneeId ? (people.get(i.assigneeId) ?? { id: i.assigneeId, name: '', actorType: 'user' }) : null,
+      ...(guest ? {} : { rubric: rubric ? { id: rubric.id, name: rubric.name, color: rubric.color, archived: !!rubric.archivedAt } : null }),
+      ideaId: i.ideaId,
+      siblingOf: i.siblingOf,
+      externalKey: i.externalKey,
+      customFields: (i.customFields as Record<string, unknown>) ?? {},
+      parts: itemParts,
+      createdBy: i.createdBy,
+      createdAt: i.createdAt.toISOString(),
+      updatedAt: i.updatedAt.toISOString(),
+      version: i.version,
+      access: {
+        edit: !guest && member && i.status !== 'published',
+        review: person && member && (i.status === 'in_review' || i.status === 'approved'),
+        delete: !guest && (role === 'admin' || (member && i.createdBy === actor.userId && (i.status === 'idea' || i.status === 'draft'))),
+        admin: !guest && role === 'admin',
+      },
+    };
+    if (opts.card) {
+      view.snapshot = approval ? (approval.snapshot as ContentSnapshot) : null;
+      view.snapshotHash = approval?.snapshotHash ?? null;
+      view.approvedBy = approval ? { id: approval.approverId, name: people.get(approval.approverId)?.name ?? '' } : null;
+      view.approvedAt = approval ? approval.createdAt.toISOString() : null;
+      // The checks quote the card's bans, which a guest does not read.
+      if (!guest) view.warnings = checkContentText(itemParts, { name: a.network.name, charLimit: a.network.charLimit }, brandCard(b.brand));
+    }
+    return view;
+  });
+}
+
+async function cardView(actor: Actor, item: ItemRow): Promise<ContentItemView> {
+  return (await itemViews(actor, [item], { card: true }))[0]!;
+}
+
+/** What an action answers when its actor can no longer see the publication it moved. */
+export interface ContentItemReceipt {
+  ok: true;
+  id: string;
+  status: ContentItemStatus;
+}
+
+/**
+ * The answer to an action: the card, or only a receipt when the move took
+ * the publication out of the actor's sight – a guest who returns it to draft
+ * is told it went, not shown the draft (KD3).
+ */
+async function actionResult(actor: Actor, item: ItemRow): Promise<ContentItemView | ContentItemReceipt> {
+  if (isGuest(actor) && !contentItemVisibleToGuest(item.status, item.pausedFrom)) {
+    return { ok: true, id: item.id, status: item.status as ContentItemStatus };
+  }
+  return cardView(actor, item);
+}
+
+export async function getItem(actor: Actor, id: string): Promise<ContentItemView> {
+  const { item } = await assertItem(actor, id, 'viewer');
+  return cardView(actor, item);
+}
+
+export async function listItems(actor: Actor, q: z.infer<typeof contentItemListQuerySchema>): Promise<ContentItemView[]> {
+  let brandIds = (await visibleBrands(actor)).map((b) => b.id);
+  if (q.brandId) brandIds = brandIds.filter((id) => id === q.brandId);
+  if (!brandIds.length) return [];
+  const { db } = getDb();
+  const conds: (SQL | undefined)[] = [inArray(contentItems.brandId, brandIds), isNull(contentItems.deletedAt)];
+  // A guest sees publications from review on, a paused one by the status it left (KD3).
+  if (isGuest(actor)) {
+    conds.push(or(
+      inArray(contentItems.status, [...CONTENT_GUEST_STATUSES]),
+      and(eq(contentItems.status, 'paused'), inArray(contentItems.pausedFrom, [...CONTENT_GUEST_STATUSES])),
+    ));
+  }
+  if (q.accountId) conds.push(eq(contentItems.accountId, q.accountId));
+  if (q.networkId) {
+    conds.push(inArray(contentItems.accountId,
+      db.select({ id: contentAccounts.id }).from(contentAccounts).where(eq(contentAccounts.networkId, q.networkId))));
+  }
+  if (q.status?.length) conds.push(inArray(contentItems.status, q.status));
+  if (q.type?.length) conds.push(inArray(contentItems.type, q.type));
+  if (q.rubricId) conds.push(eq(contentItems.rubricId, q.rubricId));
+  if (q.assigneeId) conds.push(eq(contentItems.assigneeId, q.assigneeId));
+  const dated = and(
+    isNotNull(contentItems.publishAt),
+    q.from ? gte(contentItems.publishAt, new Date(q.from)) : undefined,
+    q.to ? lt(contentItems.publishAt, new Date(q.to)) : undefined,
+  );
+  conds.push(q.undated === '1' ? or(dated, isNull(contentItems.publishAt)) : dated);
+  const rows = await db.select().from(contentItems).where(and(...conds))
+    .orderBy(sql`${contentItems.publishAt} asc nulls last`, asc(contentItems.createdAt), asc(contentItems.id))
+    .limit(q.limit);
+  return itemViews(actor, rows);
+}
+
+// ── Validation of references ──
+
+async function loadAccount(id: string): Promise<AccountRow> {
+  const { db } = getDb();
+  const [row] = await db.select().from(contentAccounts).where(eq(contentAccounts.id, id));
+  if (!row) throw err.notFound('Account not found');
+  return row;
+}
+
+/** A rubric of this brand; an archived one takes no new publications. */
+async function checkRubric(brandId: string, rubricId: string): Promise<void> {
+  const { db } = getDb();
+  const [r] = await db.select().from(contentRubrics).where(eq(contentRubrics.id, rubricId));
+  if (!r || r.brandId !== brandId) throw err.domain('The rubric is not one of this brand\'s', { field: 'rubricId' });
+  if (r.archivedAt) throw err.domain(`The rubric "${r.name}" is archived`, { field: 'rubricId' });
+}
+
+/** A person or agent who can open the brand's project. */
+async function checkAssignee(projectId: string, userId: string): Promise<void> {
+  if (!(await userCanOpenProject(userId, projectId))) {
+    throw err.domain('The assignee cannot open this brand\'s project', { field: 'assigneeId' });
+  }
+}
+
+async function workspaceTimezone(): Promise<string> {
+  const { db } = getDb();
+  const [ws] = await db.select({ timezone: schema.workspaceSettings.timezone }).from(schema.workspaceSettings).limit(1);
+  return ws?.timezone ?? 'Europe/Kyiv';
+}
+
+// ── Writing ──
+
+async function writeParts(tx: Tx, actor: Actor, itemId: string, parts: Part[], replace: boolean): Promise<void> {
+  if (replace) await tx.delete(contentItemParts).where(eq(contentItemParts.itemId, itemId));
+  if (parts.length) {
+    await tx.insert(contentItemParts).values(parts.map((p, position) => ({ id: ulid(), itemId, position, body: p.body })));
+  }
+  // Every change to the text is kept (R6).
+  await tx.insert(contentItemVersions).values({ id: ulid(), itemId, parts: parts.map((p) => ({ body: p.body })), authorId: actor.userId });
+}
+
+function externalKeyTaken(key: string | null | undefined) {
+  return err.domain(`This brand already has a publication with the external key "${key}"`, { field: 'externalKey' });
+}
+
+export async function createItem(actor: Actor, input: z.infer<typeof contentItemInputSchema>): Promise<ContentItemView> {
+  const account = await loadAccount(input.accountId);
+  const brand = await assertBrand(actor, account.brandId, 'member');
+  assertItemWriter(actor);
+  return insertItem(actor, brand, account, {
+    status: input.status, type: input.type, publishAt: input.publishAt ? new Date(input.publishAt) : null,
+    timezone: input.timezone, topic: input.topic ?? '', mediaNote: input.mediaNote ?? null, blocker: input.blocker || null,
+    sources: input.sources ?? [], targetUrl: input.targetUrl ?? null, assigneeId: input.assigneeId ?? null,
+    rubricId: input.rubricId ?? null, ideaId: input.ideaId ?? null, externalKey: input.externalKey ?? null,
+    customFields: input.customFields ?? {}, siblingOf: null, parts: input.parts ?? [],
+  }, { action: 'created' });
+}
+
+interface NewItem {
+  status: 'idea' | 'draft';
+  type: ContentItemType;
+  publishAt: Date | null;
+  timezone?: string;
+  topic: string;
+  mediaNote: string | null;
+  blocker: string | null;
+  sources: string[];
+  targetUrl: string | null;
+  assigneeId: string | null;
+  rubricId: string | null;
+  ideaId: string | null;
+  externalKey: string | null;
+  customFields: Record<string, unknown>;
+  siblingOf: string | null;
+  parts: Part[];
+}
+
+async function insertItem(actor: Actor, brand: BrandRow, account: AccountRow, v: NewItem, trail: { action: string; diff?: Record<string, unknown> }): Promise<ContentItemView> {
+  if (account.archivedAt) throw err.domain(`The account ${account.handle} is archived and takes no new publications`, { field: 'accountId' });
+  if (v.rubricId) await checkRubric(brand.id, v.rubricId);
+  if (v.assigneeId) await checkAssignee(brand.projectId, v.assigneeId);
+  const timezone = v.timezone ?? (await workspaceTimezone());
+  const { db } = getDb();
+  const id = ulid();
+  let row: ItemRow | undefined;
+  try {
+    row = await db.transaction(async (tx) => {
+      const [created] = await tx.insert(contentItems).values({
+        id, brandId: brand.id, accountId: account.id, type: v.type, status: v.status, publishAt: v.publishAt, timezone,
+        topic: v.topic, mediaNote: v.mediaNote, blocker: v.blocker, sources: v.sources, targetUrl: v.targetUrl,
+        assigneeId: v.assigneeId, rubricId: v.rubricId, ideaId: v.ideaId, siblingOf: v.siblingOf, externalKey: v.externalKey,
+        customFields: v.customFields, createdBy: actor.userId,
+      }).returning();
+      await writeParts(tx, actor, id, v.parts, false);
+      await writeActivity(tx, {
+        entityType: 'content_item', entityId: id, action: trail.action,
+        after: { status: v.status, type: v.type, accountId: account.id, publishAt: iso(v.publishAt), parts: v.parts.length },
+        ...(trail.diff ? { diff: trail.diff } : {}),
+        actorId: actor.userId, actorType: actor.actorType,
+      });
+      return created;
+    });
+  } catch (e) {
+    if (uniqueViolation(e)) throw externalKeyTaken(v.externalKey);
+    throw e;
+  }
+  return cardView(actor, row!);
+}
+
+export async function updateItem(actor: Actor, id: string, input: z.infer<typeof contentItemPatchSchema>): Promise<ContentItemView> {
+  const { item: before, brand } = await assertItem(actor, id, 'member');
+  assertItemWriter(actor);
+  assertVersion(before, input.version, await cardView(actor, before));
+  const patch: Partial<ItemRow> = {};
+  const changed = new Set<string>();
+
+  if (input.accountId !== undefined && input.accountId !== before.accountId) {
+    const account = await loadAccount(input.accountId);
+    if (account.brandId !== before.brandId) {
+      throw err.domain('The account belongs to another brand: duplicate the publication to it instead', { field: 'accountId' });
+    }
+    if (account.archivedAt) throw err.domain(`The account ${account.handle} is archived`, { field: 'accountId' });
+    patch.accountId = account.id;
+    changed.add('accountId');
+  }
+  if (input.type !== undefined && input.type !== before.type) { patch.type = input.type; changed.add('type'); }
+  if (input.publishAt !== undefined) {
+    const next = input.publishAt ? new Date(input.publishAt) : null;
+    if ((next?.getTime() ?? null) !== (before.publishAt?.getTime() ?? null)) { patch.publishAt = next; changed.add('publishAt'); }
+  }
+  if (input.targetUrl !== undefined && input.targetUrl !== before.targetUrl) { patch.targetUrl = input.targetUrl; changed.add('targetUrl'); }
+  const currentParts = (await partsOf([id])).get(id) ?? [];
+  const nextParts = input.parts?.map((p) => ({ body: p.body }));
+  if (nextParts && !sameParts(currentParts, nextParts)) changed.add('parts');
+
+  if (input.timezone !== undefined && input.timezone !== before.timezone) { patch.timezone = input.timezone; changed.add('timezone'); }
+  if (input.topic !== undefined && input.topic !== before.topic) { patch.topic = input.topic; changed.add('topic'); }
+  if (input.mediaNote !== undefined && input.mediaNote !== before.mediaNote) { patch.mediaNote = input.mediaNote; changed.add('mediaNote'); }
+  if (input.blocker !== undefined && (input.blocker || null) !== before.blocker) { patch.blocker = input.blocker || null; changed.add('blocker'); }
+  if (input.sources !== undefined && JSON.stringify(input.sources) !== JSON.stringify(strings(before.sources))) { patch.sources = input.sources; changed.add('sources'); }
+  if (input.assigneeId !== undefined && input.assigneeId !== before.assigneeId) {
+    if (input.assigneeId) await checkAssignee(brand.projectId, input.assigneeId);
+    patch.assigneeId = input.assigneeId;
+    changed.add('assigneeId');
+  }
+  if (input.rubricId !== undefined && input.rubricId !== before.rubricId) {
+    if (input.rubricId) await checkRubric(before.brandId, input.rubricId);
+    patch.rubricId = input.rubricId;
+    changed.add('rubricId');
+  }
+  if (input.ideaId !== undefined && input.ideaId !== before.ideaId) { patch.ideaId = input.ideaId; changed.add('ideaId'); }
+  if (input.externalKey !== undefined && input.externalKey !== before.externalKey) { patch.externalKey = input.externalKey; changed.add('externalKey'); }
+  if (input.customFields !== undefined) { patch.customFields = input.customFields; changed.add('customFields'); }
+
+  const snapshotChanged = SNAPSHOT_FIELDS.filter((f) => changed.has(f));
+  if (before.status === 'published' && snapshotChanged.length) {
+    throw err.domain(`This publication is already published; its ${snapshotChanged.join(', ')} can no longer change`);
+  }
+  if (input.status !== undefined && input.status !== before.status) {
+    if (before.status === 'paused') throw err.domain('Resume the publication before changing its status');
+    if (!canMoveContentItem(before.status as ContentItemStatus, input.status)) {
+      throw err.domain(`A publication cannot move from ${before.status} to ${input.status} here`, { field: 'status' });
+    }
+    patch.status = input.status;
+    changed.add('status');
+  }
+  // What the approval covered changed: it no longer stands (KD5). A paused
+  // publication that was approved resumes to draft instead.
+  let fellBack = false;
+  if (snapshotChanged.length && before.status === 'approved' && patch.status === undefined) {
+    patch.status = 'draft';
+    fellBack = true;
+  }
+  if (snapshotChanged.length && before.status === 'paused' && before.pausedFrom === 'approved') {
+    patch.pausedFrom = 'draft';
+    fellBack = true;
+  }
+  // A rubric is required from review on (R7): judged on where this edit
+  // leaves the publication, a paused one by the status it resumes to.
+  const status = patch.status ?? before.status;
+  const standing = status === 'paused' ? (patch.pausedFrom !== undefined ? patch.pausedFrom : before.pausedFrom) : status;
+  const rubricAfter = patch.rubricId !== undefined ? patch.rubricId : before.rubricId;
+  if (!rubricAfter && standing && RUBRIC_REQUIRED.includes(standing as ContentItemStatus)) {
+    throw err.domain(`A publication that is ${standing.replace('_', ' ')} keeps its rubric; move it back to draft to clear it`, { field: 'rubricId' });
+  }
+  if (!changed.size) return cardView(actor, before);
+
+  const { db } = getDb();
+  let updated: ItemRow;
+  try {
+    updated = await db.transaction(async (tx) => {
+      // The row is written even when only the parts change, so the version
+      // moves and an approval made against the old one is refused.
+      const [row] = await tx.update(contentItems).set({ ...patch, updatedAt: new Date() })
+        .where(and(eq(contentItems.id, id), eq(contentItems.version, before.version)))
+        .returning();
+      const done = assertUpdated(row, null);
+      if (changed.has('parts')) await writeParts(tx, actor, id, nextParts!, true);
+      const fields = [...changed].filter((f) => f !== 'parts' && f !== 'customFields');
+      await writeActivity(tx, {
+        entityType: 'content_item', entityId: id, action: 'updated',
+        before: { ...Object.fromEntries(fields.map((f) => [f, auditValue(before, f)])), ...(changed.has('parts') ? { parts: currentParts.length } : {}) },
+        after: { ...Object.fromEntries(fields.map((f) => [f, auditValue(done, f)])), ...(changed.has('parts') ? { parts: nextParts!.length } : {}) },
+        actorId: actor.userId, actorType: actor.actorType,
+      });
+      if (fellBack) {
+        await writeActivity(tx, {
+          entityType: 'content_item', entityId: id, action: 'approval_withdrawn',
+          diff: { reason: 'changed_after_approval', fields: snapshotChanged },
+          actorId: actor.userId, actorType: actor.actorType,
+        });
+      }
+      return done;
+    });
+  } catch (e) {
+    if (uniqueViolation(e)) throw externalKeyTaken(input.externalKey);
+    if ((e as { code?: string }).code === 'version_conflict') throw err.conflict('The record was modified by someone else', await cardView(actor, before));
+    throw e;
+  }
+  return cardView(actor, updated);
+}
+
+function auditValue(row: ItemRow, field: string): unknown {
+  const v = (row as Record<string, unknown>)[field];
+  return v instanceof Date ? v.toISOString() : v;
+}
+
+/** Moves the item's status with its version as the guard; 409 when it moved meanwhile. */
+async function moveStatus(tx: Tx, item: ItemRow, set: { [K in keyof ItemRow]?: ItemRow[K] | SQL }): Promise<ItemRow> {
+  const [row] = await tx.update(contentItems).set({ ...set, updatedAt: new Date() })
+    .where(and(eq(contentItems.id, item.id), eq(contentItems.version, item.version)))
+    .returning();
+  return assertUpdated(row, null);
+}
+
+function eventPayload(item: ItemRow, brand: BrandRow, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { itemId: item.id, brandId: item.brandId, projectId: brand.projectId, accountId: item.accountId, status: item.status, version: item.version, ...extra };
+}
+
+/** What stands between a publication and review (R7); empty when it is ready. */
+async function readinessProblems(item: ItemRow): Promise<string[]> {
+  const { db } = getDb();
+  const problems: string[] = [];
+  const [account] = await db.select().from(contentAccounts).where(eq(contentAccounts.id, item.accountId));
+  if (!account || account.archivedAt) problems.push('its account is archived: pick an active one');
+  if (!item.rubricId) {
+    problems.push('it has no rubric');
+  } else {
+    const [r] = await db.select().from(contentRubrics).where(eq(contentRubrics.id, item.rubricId));
+    if (!r || r.brandId !== item.brandId) problems.push('its rubric is not one of the brand\'s');
+    else if (r.archivedAt) problems.push(`its rubric "${r.name}" is archived`);
+  }
+  if (!item.publishAt) problems.push('it has no publish time');
+  const parts = (await partsOf([item.id])).get(item.id) ?? [];
+  if (!parts.some((p) => p.body.trim())) problems.push('it has no text');
+  if (item.blocker) problems.push(`it is blocked: ${item.blocker}`);
+  if ((CONTENT_ITEM_TYPES_WITH_TARGET as readonly string[]).includes(item.type) && !item.targetUrl) {
+    problems.push(`a ${item.type === 'comment' ? 'comment' : 'reply batch'} needs the link to the post it answers`);
+  }
+  return problems;
+}
+
+function notReady(problems: string[]) {
+  return err.domain(`This publication is not ready for review: ${problems.join('; ')}.`, { problems });
+}
+
+export async function submitItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
+  const { item, brand } = await assertItem(actor, id, 'member');
+  assertItemWriter(actor);
+  assertVersion(item, version, await cardView(actor, item));
+  if (item.status !== 'draft') throw err.domain(`A publication goes to review from draft; this one is ${item.status}`);
+  const problems = await readinessProblems(item);
+  if (problems.length) throw notReady(problems);
+  const { db } = getDb();
+  const updated = await db.transaction(async (tx) => {
+    // The first time in review is when a guest's view of the comments starts.
+    const row = await moveStatus(tx, item, {
+      status: 'in_review', returned: false, firstSubmittedAt: sql`coalesce(${contentItems.firstSubmittedAt}, now())`,
+    });
+    await publishEvent(tx, {
+      type: 'content.submitted', aggregateType: 'content_item', aggregateId: id,
+      payload: eventPayload(row, brand), actorId: actor.userId, actorType: actor.actorType,
+    });
+    await writeActivity(tx, {
+      entityType: 'content_item', entityId: id, action: 'submitted',
+      before: { status: item.status }, after: { status: row.status }, actorId: actor.userId, actorType: actor.actorType,
+    });
+    return row;
+  });
+  return actionResult(actor, updated);
+}
+
+/** The snapshot of an item as it stands, and its hash: SHA-256 of the canonical JSON (KD7). */
+export function snapshotOf(item: ItemRow, account: Pick<AccountRow, 'id' | 'handle' | 'networkId'>, parts: Part[]): { snapshot: ContentSnapshot; hash: string } {
+  const snapshot: ContentSnapshot = {
+    accountId: account.id, accountHandle: account.handle, networkId: account.networkId,
+    type: item.type, publishAt: iso(item.publishAt), targetUrl: item.targetUrl,
+    parts: parts.map((p) => ({ body: p.body })), assets: [],
+  };
+  return { snapshot, hash: sha256(canonicalJson(snapshot)) };
+}
+
+/**
+ * Approve one item the caller has already been cleared for: in review, at
+ * the version the person saw, and still ready. The status move, the
+ * snapshot, the event and the trail commit together.
+ */
+async function approveLoaded(actor: Actor, item: ItemRow, brand: BrandRow): Promise<ItemRow> {
+  const problems = await readinessProblems(item);
+  if (problems.length) throw notReady(problems);
+  const { db } = getDb();
+  return db.transaction(async (tx) => {
+    // The account first, under a share lock, in the order updateAccount
+    // takes them (account, then its items): an edit to its handle or network
+    // either waits for this approval and then withdraws it, or commits first
+    // and moves the item's version, which fails the guarded update below.
+    // Parts are read after that update has locked the row: an edit committed
+    // in between bumped the version and fails it too.
+    const [account] = await tx.select().from(contentAccounts).where(eq(contentAccounts.id, item.accountId)).for('share');
+    const row = await moveStatus(tx, item, { status: 'approved' });
+    const parts = await tx.select().from(contentItemParts).where(eq(contentItemParts.itemId, item.id)).orderBy(asc(contentItemParts.position));
+    const { snapshot, hash } = snapshotOf(item, account!, parts.map((p) => ({ body: p.body })));
+    await tx.insert(contentItemApprovals).values({
+      id: ulid(), itemId: item.id, approverId: actor.userId, snapshot, snapshotHash: hash, itemVersion: item.version,
+    });
+    await publishEvent(tx, {
+      type: 'content.approved', aggregateType: 'content_item', aggregateId: item.id,
+      payload: eventPayload(row, brand, { snapshotHash: hash }), actorId: actor.userId, actorType: actor.actorType,
+    });
+    await writeActivity(tx, {
+      entityType: 'content_item', entityId: item.id, action: 'approved',
+      before: { status: item.status }, after: { status: 'approved', snapshotHash: hash, version: item.version },
+      actorId: actor.userId, actorType: actor.actorType,
+    });
+    return row;
+  });
+}
+
+export async function approveItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
+  assertReviewer(actor);
+  const { item, brand } = await assertItem(actor, id, 'member');
+  assertVersion(item, version, await cardView(actor, item));
+  if (item.status !== 'in_review') throw err.domain(`Only a publication in review is approved; this one is ${item.status}`);
+  return actionResult(actor, await approveLoaded(actor, item, brand));
+}
+
+export interface BulkApproveResult {
+  approved: string[];
+  /** Changed since the version the person saw: left as they are, to be looked at again. */
+  changed: string[];
+  refused: Array<{ id: string; reason: string }>;
+}
+
+/**
+ * "1-3 yes" (KD6): each item is approved against the version the person saw.
+ * One that moved meanwhile is listed as changed and never approved; one the
+ * person may not approve, or that is not in review, is refused with why.
+ * Each approval commits on its own, so one refusal leaves the rest standing.
+ */
+export async function approveBulk(actor: Actor, items: Array<{ id: string; version: number }>): Promise<BulkApproveResult> {
+  assertReviewer(actor);
+  const out: BulkApproveResult = { approved: [], changed: [], refused: [] };
+  const seen = new Set<string>();
+  for (const { id, version } of items) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    try {
+      const { item, brand } = await assertItem(actor, id, 'member');
+      if (item.version !== version) { out.changed.push(id); continue; }
+      if (item.status !== 'in_review') { out.refused.push({ id, reason: `It is ${item.status}, not in review` }); continue; }
+      await approveLoaded(actor, item, brand);
+      out.approved.push(id);
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      if (code === 'version_conflict') out.changed.push(id);
+      else if (code === 'not_found' || code === 'forbidden' || code === 'domain_rule') out.refused.push({ id, reason: (e as Error).message });
+      else throw e;
+    }
+  }
+  return out;
+}
+
+export async function returnItem(actor: Actor, id: string, input: z.infer<typeof contentItemReturnSchema>): Promise<ContentItemView | ContentItemReceipt> {
+  assertReviewer(actor);
+  const { item, brand } = await assertItem(actor, id, 'member');
+  assertVersion(item, input.version, await cardView(actor, item));
+  if (item.status !== 'in_review' && item.status !== 'approved') {
+    throw err.domain(`Only a publication in review or approved is returned; this one is ${item.status}`);
+  }
+  const body = asDoc(input.comment);
+  if (!docToText(body).trim()) throw err.validation('Say what to correct: the comment is empty', { field: 'comment' });
+  const { db } = getDb();
+  const updated = await db.transaction(async (tx) => {
+    const row = await moveStatus(tx, item, { status: 'draft', returned: true });
+    const commentId = await insertComment(tx, actor, row, brand, body, 'review', []);
+    await publishEvent(tx, {
+      type: 'content.returned', aggregateType: 'content_item', aggregateId: id,
+      payload: eventPayload(row, brand, { commentId, assigneeId: row.assigneeId, createdBy: row.createdBy }),
+      actorId: actor.userId, actorType: actor.actorType,
+    });
+    await writeActivity(tx, {
+      entityType: 'content_item', entityId: id, action: 'returned',
+      before: { status: item.status }, after: { status: 'draft', commentId }, actorId: actor.userId, actorType: actor.actorType,
+    });
+    return row;
+  });
+  return actionResult(actor, updated);
+}
+
+export async function pauseItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
+  const { item } = await assertItem(actor, id, 'member');
+  assertItemWriter(actor);
+  assertVersion(item, version, await cardView(actor, item));
+  if (!canMoveContentItem(item.status as ContentItemStatus, 'paused')) {
+    throw err.domain(`A ${item.status} publication cannot be paused`);
+  }
+  const { db } = getDb();
+  const updated = await db.transaction(async (tx) => {
+    const row = await moveStatus(tx, item, { status: 'paused', pausedFrom: item.status });
+    await writeActivity(tx, {
+      entityType: 'content_item', entityId: id, action: 'paused',
+      before: { status: item.status }, after: { status: 'paused' }, actorId: actor.userId, actorType: actor.actorType,
+    });
+    return row;
+  });
+  return actionResult(actor, updated);
+}
+
+export async function resumeItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
+  const { item } = await assertItem(actor, id, 'member');
+  assertItemWriter(actor);
+  assertVersion(item, version, await cardView(actor, item));
+  if (item.status !== 'paused') throw err.domain(`Only a paused publication resumes; this one is ${item.status}`);
+  const to = (item.pausedFrom as ContentItemStatus | null) ?? 'draft';
+  const { db } = getDb();
+  const updated = await db.transaction(async (tx) => {
+    const row = await moveStatus(tx, item, { status: to, pausedFrom: null });
+    await writeActivity(tx, {
+      entityType: 'content_item', entityId: id, action: 'resumed',
+      before: { status: 'paused' }, after: { status: to }, actorId: actor.userId, actorType: actor.actorType,
+    });
+    return row;
+  });
+  return actionResult(actor, updated);
+}
+
+const CHANGED_SINCE_APPROVAL = 'This publication changed since it was approved: the snapshot you published from is not the approved one. Do not publish it; read the publication again, and it goes out once a person approves it again.';
+
+/**
+ * The publisher agent's step (R9): it posted the approved snapshot and says
+ * where. The hash proves which snapshot it posted; one that is not the live
+ * snapshot's – the text was edited, or approved again since – is a 409.
+ */
+export async function markPublished(actor: Actor, id: string, input: z.infer<typeof contentItemPublishedSchema>): Promise<ContentItemView | ContentItemReceipt> {
+  const { item, brand } = await assertItem(actor, id, 'member');
+  assertItemWriter(actor);
+  if (item.status === 'published') throw err.conflict('This publication is already marked published', { status: item.status, publishedUrl: item.publishedUrl });
+  if (item.status !== 'approved') throw err.conflict(`${CHANGED_SINCE_APPROVAL} (It is ${item.status} now.)`, { status: item.status });
+  const live = (await latestApprovals([id])).get(id);
+  if (!live || live.snapshotHash !== input.snapshotHash) throw err.conflict(CHANGED_SINCE_APPROVAL, { status: item.status });
+  const { db } = getDb();
+  const updated = await db.transaction(async (tx) => {
+    // The version guard: an edit between the read above and this write moved it.
+    const [row] = await tx.update(contentItems)
+      .set({ status: 'published', publishedUrl: input.url, publishedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(contentItems.id, id), eq(contentItems.version, item.version), eq(contentItems.status, 'approved')))
+      .returning();
+    if (!row) throw err.conflict(CHANGED_SINCE_APPROVAL, { status: item.status });
+    await publishEvent(tx, {
+      type: 'content.published', aggregateType: 'content_item', aggregateId: id,
+      payload: eventPayload(row, brand, { snapshotHash: input.snapshotHash, publishedUrl: input.url }),
+      actorId: actor.userId, actorType: actor.actorType,
+    });
+    await writeActivity(tx, {
+      entityType: 'content_item', entityId: id, action: 'published',
+      before: { status: 'approved' }, after: { status: 'published', publishedUrl: input.url, snapshotHash: input.snapshotHash },
+      actorId: actor.userId, actorType: actor.actorType,
+    });
+    return row;
+  });
+  return actionResult(actor, updated);
+}
+
+/** Project admin, or the creator while it is still an idea or a draft. */
+export async function deleteItem(actor: Actor, id: string): Promise<void> {
+  const { item, role } = await assertItem(actor, id, 'viewer');
+  assertItemWriter(actor);
+  const own = item.createdBy === actor.userId && (item.status === 'idea' || item.status === 'draft') && role !== 'viewer';
+  if (role !== 'admin' && !own) {
+    throw err.forbidden('Deleting a publication needs project admin, or being its creator while it is an idea or a draft.');
+  }
+  const { db } = getDb();
+  await db.transaction(async (tx) => {
+    // Guarded by what was checked: the version read, still live, and – for a
+    // creator who is not admin – still theirs and still an idea or a draft.
+    const [row] = await tx.update(contentItems).set({ deletedAt: new Date() })
+      .where(and(
+        eq(contentItems.id, id), eq(contentItems.version, item.version), isNull(contentItems.deletedAt),
+        role === 'admin' ? undefined : and(eq(contentItems.createdBy, actor.userId), inArray(contentItems.status, ['idea', 'draft'])),
+      ))
+      .returning({ id: contentItems.id });
+    assertUpdated(row, null);
+    await writeActivity(tx, {
+      entityType: 'content_item', entityId: id, action: 'deleted',
+      before: { status: item.status, topic: item.topic }, actorId: actor.userId, actorType: actor.actorType,
+    });
+  });
+}
+
+/** Cross-post (KD4): a draft copy for another account, linked to its siblings. */
+export async function duplicateItem(actor: Actor, id: string, accountId: string): Promise<ContentItemView> {
+  const { item } = await assertItem(actor, id, 'viewer');
+  assertItemWriter(actor);
+  const account = await loadAccount(accountId);
+  const brand = await assertBrand(actor, account.brandId, 'member');
+  const parts = (await partsOf([id])).get(id) ?? [];
+  const sameBrand = account.brandId === item.brandId;
+  return insertItem(actor, brand, account, {
+    status: 'draft', type: item.type as ContentItemType, publishAt: item.publishAt, timezone: item.timezone,
+    topic: item.topic, mediaNote: item.mediaNote, blocker: item.blocker, sources: strings(item.sources),
+    targetUrl: item.targetUrl,
+    // The assignee and rubric are the brand's: kept only on the same brand.
+    assigneeId: sameBrand ? item.assigneeId : null, rubricId: sameBrand ? item.rubricId : null,
+    ideaId: item.ideaId, externalKey: null, customFields: (item.customFields as Record<string, unknown>) ?? {},
+    siblingOf: item.siblingOf ?? item.id, parts,
+  }, { action: 'created', diff: { duplicatedFrom: item.id } });
+}
+
+// ── Versions, comments, trail ──
+
+/** The text's history; a guest reviews the text as it is, not its drafts (KD3): an empty list. */
+export async function listVersions(actor: Actor, id: string) {
+  await assertItem(actor, id, 'viewer');
+  if (isGuest(actor)) return [];
+  const { db } = getDb();
+  const rows = await db.select({ version: contentItemVersions, authorName: users.name })
+    .from(contentItemVersions)
+    .leftJoin(users, eq(users.id, contentItemVersions.authorId))
+    .where(eq(contentItemVersions.itemId, id))
+    .orderBy(desc(contentItemVersions.createdAt), desc(contentItemVersions.id));
+  return rows.map(({ version: v, authorName }) => ({
+    id: v.id, parts: v.parts as Part[], author: v.authorId ? { id: v.authorId, name: authorName ?? '' } : null, createdAt: v.createdAt.toISOString(),
+  }));
+}
+
+/**
+ * One comment, its mention event and its trail line, in the caller's
+ * transaction. Mentions come from the explicit list and the rich-text body,
+ * as on task comments; whether a mentioned person may see the publication is
+ * decided when the notification is delivered.
+ */
+async function insertComment(
+  tx: Tx, actor: Actor, item: ItemRow, brand: BrandRow, body: Record<string, unknown>, kind: 'comment' | 'review', extraMentions: string[],
+): Promise<string> {
+  const id = ulid();
+  const mentions = [...new Set<string>([...extraMentions, ...extractMentions(body).users])].filter((u) => u !== actor.userId);
+  await tx.insert(contentItemComments).values({ id, itemId: item.id, authorId: actor.userId, via: actor.clientLabel ?? null, body, kind });
+  if (mentions.length) {
+    await publishEvent(tx, {
+      type: 'content.mentioned', aggregateType: 'content_item', aggregateId: item.id,
+      payload: eventPayload(item, brand, { commentId: id, mentions }), actorId: actor.userId, actorType: actor.actorType,
+    });
+  }
+  await writeActivity(tx, {
+    entityType: 'content_item', entityId: item.id, action: 'commented',
+    after: { commentId: id, kind }, actorId: actor.userId, actorType: actor.actorType,
+  });
+  return id;
+}
+
+/**
+ * The comments. A guest reads those made from the moment the publication
+ * first went to review on: what the team said about it while drafting is
+ * the team's (KD3).
+ */
+export async function listComments(actor: Actor, id: string) {
+  await assertItem(actor, id, 'viewer');
+  const { db } = getDb();
+  // Compared in SQL, at the database's precision; never submitted (null): none.
+  const sinceReview = sql`${contentItemComments.createdAt} >= (select ci.first_submitted_at from content_items ci where ci.id = ${id})`;
+  return db.select().from(contentItemComments)
+    .where(and(
+      eq(contentItemComments.itemId, id), isNull(contentItemComments.deletedAt),
+      isGuest(actor) ? sinceReview : undefined,
+    ))
+    .orderBy(asc(contentItemComments.createdAt), asc(contentItemComments.id));
+}
+
+/** A guest of the project comments too: that is how a client reviews. */
+export async function addComment(actor: Actor, id: string, input: z.infer<typeof contentCommentInputSchema>): Promise<{ id: string }> {
+  const { item, brand } = await assertItem(actor, id, 'member');
+  const body = asDoc(input.body);
+  if (!docToText(body).trim()) throw err.validation('The comment is empty', { field: 'body' });
+  const { db } = getDb();
+  const commentId = await db.transaction((tx) => insertComment(tx, actor, item, brand, body, 'comment', input.mentions));
+  return { id: commentId };
+}
+
+/**
+ * The publication's trail, under its own rule: it is kept out of the general
+ * feeds (core/activity.ts). A guest gets an empty list, as on the brand's
+ * trail: it is the team's working record.
+ */
+export async function itemActivity(actor: Actor, id: string) {
+  await assertItem(actor, id, 'viewer');
+  if (isGuest(actor)) return [];
+  const { db } = getDb();
+  return db.select().from(schema.activityLog)
+    .where(and(eq(schema.activityLog.entityType, 'content_item'), eq(schema.activityLog.entityId, id)))
+    .orderBy(desc(schema.activityLog.createdAt), desc(schema.activityLog.id)).limit(200);
+}
+
+/** For the notifications consumer: the brand name and a title for a publication. */
+export async function itemLabel(itemId: string): Promise<{ ref: string; title: string } | null> {
+  const { db } = getDb();
+  const [row] = await db.select({ topic: contentItems.topic, brand: contentBrands.name })
+    .from(contentItems).innerJoin(contentBrands, eq(contentBrands.id, contentItems.brandId))
+    .where(eq(contentItems.id, itemId));
+  if (!row) return null;
+  let title = row.topic;
+  if (!title) {
+    const [first] = await db.select({ body: contentItemParts.body }).from(contentItemParts)
+      .where(eq(contentItemParts.itemId, itemId)).orderBy(asc(contentItemParts.position)).limit(1);
+    title = (first?.body ?? '').split('\n')[0]!.slice(0, 80);
+  }
+  return { ref: row.brand, title };
+}
+

@@ -1,18 +1,48 @@
 /**
- * Content planning routes (plan 2026-11-30-001), unit U1: networks, brands,
- * accounts, rubrics. Brand access is decided by the brand's project
- * (access.ts), the way task routes decide by theirs, so these routes carry
- * no guard() of their own; networks are workspace settings.
+ * Content planning routes (plan 2026-11-30-001): networks, brands, accounts,
+ * rubrics (U1) and publications (U2). Access is decided by the brand's
+ * project (access.ts), the way task routes decide by theirs, so these routes
+ * carry no guard() of their own; networks are workspace settings.
+ *
+ * Approving and returning a publication refuse an API token here, the same
+ * mechanism agent proposal decisions use (requireSession): only a person
+ * signed in to ordi decides (KD6). Marking published takes a token: it is
+ * the publisher agent's step, held to the approved snapshot's hash instead.
  */
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import {
   contentAccountInputSchema, contentAccountPatchSchema, contentBrandInputSchema, contentBrandPatchSchema,
   contentNetworkInputSchema, contentNetworkPatchSchema, contentRubricInputSchema, contentRubricPatchSchema,
+  contentItemInputSchema, contentItemPatchSchema, contentItemActionSchema, contentItemApproveSchema,
+  contentItemBulkApproveSchema, contentItemReturnSchema, contentItemPublishedSchema, contentItemDuplicateSchema,
+  contentCommentInputSchema, contentItemListQuerySchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { guard, rejectReadOnlyWrites } from '../../core/rbac';
+import { err } from '../../lib/errors';
 import * as svc from './service';
+import * as items from './items';
+
+/** A signed-in session, never an API token: the review routes' gate (KD6). */
+const requireReviewSession: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const actor = currentActor(c);
+  if (actor.tokenScopes !== null) {
+    throw err.forbidden('Approving or returning a publication takes a person signed in to ordi; an API token cannot do it.');
+  }
+  await next();
+};
+
+/** A JSON body, or {} when the request sends none: the schema then names what is missing. */
+async function body(c: { req: { text: () => Promise<string> } }): Promise<unknown> {
+  const raw = await c.req.text();
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw err.validation('The request body is not JSON');
+  }
+}
 
 export function contentRoutes() {
   const app = new Hono<AppEnv>();
@@ -53,6 +83,44 @@ export function contentRoutes() {
     c.json(await svc.createRubric(currentActor(c), c.req.param('id'), contentRubricInputSchema.parse(await c.req.json())), 201));
   app.patch('/content/rubrics/:id', async (c) =>
     c.json(await svc.updateRubric(currentActor(c), c.req.param('id'), contentRubricPatchSchema.parse(await c.req.json()))));
+
+  // ── Publications (U2) ──
+  app.get('/content/items', async (c) =>
+    c.json({ data: await items.listItems(currentActor(c), contentItemListQuerySchema.parse(c.req.query())) }));
+  app.post('/content/items', async (c) =>
+    c.json(await items.createItem(currentActor(c), contentItemInputSchema.parse(await c.req.json())), 201));
+  // Before /content/items/:id, which would take "approve-bulk" for an id.
+  app.post('/content/items/approve-bulk', requireReviewSession, async (c) =>
+    c.json(await items.approveBulk(currentActor(c), contentItemBulkApproveSchema.parse(await c.req.json()).items)));
+  app.get('/content/items/:id', async (c) => c.json(await items.getItem(currentActor(c), c.req.param('id'))));
+  app.patch('/content/items/:id', async (c) =>
+    c.json(await items.updateItem(currentActor(c), c.req.param('id'), contentItemPatchSchema.parse(await c.req.json()))));
+  app.delete('/content/items/:id', async (c) => {
+    await items.deleteItem(currentActor(c), c.req.param('id'));
+    return c.json({ ok: true });
+  });
+  app.post('/content/items/:id/submit', async (c) =>
+    c.json(await items.submitItem(currentActor(c), c.req.param('id'), contentItemActionSchema.parse(await body(c)).version)));
+  app.post('/content/items/:id/approve', requireReviewSession, async (c) =>
+    c.json(await items.approveItem(currentActor(c), c.req.param('id'), contentItemApproveSchema.parse(await body(c)).version)));
+  app.post('/content/items/:id/return', requireReviewSession, async (c) =>
+    c.json(await items.returnItem(currentActor(c), c.req.param('id'), contentItemReturnSchema.parse(await body(c)))));
+  app.post('/content/items/:id/pause', async (c) =>
+    c.json(await items.pauseItem(currentActor(c), c.req.param('id'), contentItemActionSchema.parse(await body(c)).version)));
+  app.post('/content/items/:id/resume', async (c) =>
+    c.json(await items.resumeItem(currentActor(c), c.req.param('id'), contentItemActionSchema.parse(await body(c)).version)));
+  app.post('/content/items/:id/published', async (c) =>
+    c.json(await items.markPublished(currentActor(c), c.req.param('id'), contentItemPublishedSchema.parse(await c.req.json()))));
+  app.post('/content/items/:id/duplicate', async (c) =>
+    c.json(await items.duplicateItem(currentActor(c), c.req.param('id'), contentItemDuplicateSchema.parse(await c.req.json()).accountId), 201));
+  app.get('/content/items/:id/versions', async (c) =>
+    c.json({ data: await items.listVersions(currentActor(c), c.req.param('id')) }));
+  app.get('/content/items/:id/comments', async (c) =>
+    c.json({ data: await items.listComments(currentActor(c), c.req.param('id')) }));
+  app.post('/content/items/:id/comments', async (c) =>
+    c.json(await items.addComment(currentActor(c), c.req.param('id'), contentCommentInputSchema.parse(await c.req.json())), 201));
+  app.get('/content/items/:id/activity', async (c) =>
+    c.json({ data: await items.itemActivity(currentActor(c), c.req.param('id')) }));
 
   return app;
 }

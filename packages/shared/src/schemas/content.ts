@@ -1,6 +1,7 @@
 /**
  * Content planning (plan 2026-11-30-001): brands, the networks their accounts
- * live on, accounts and rubrics. Publications come in a later unit.
+ * live on, accounts and rubrics (U1); publications, their statuses and
+ * approval (U2).
  *
  * A brand belongs to a project; the project decides who sees it (KD3).
  */
@@ -112,4 +113,183 @@ export const contentRubricInputSchema = z.object({
 export const contentRubricPatchSchema = contentRubricInputSchema.partial().extend({
   position: z.number().int().min(0).optional(),
   archived: z.boolean().optional(),
+});
+
+/* ─────────────────────────────── Publications (U2) ─────────────────────────────── */
+
+/** What a publication is on its network. A DM is not one: it is a CRM sales activity (KD10). */
+export const CONTENT_ITEM_TYPES = ['post', 'thread', 'repost', 'quote', 'comment', 'reply_batch'] as const;
+export type ContentItemType = (typeof CONTENT_ITEM_TYPES)[number];
+
+/** Types that answer someone else's post, and so need the link to it before review. */
+export const CONTENT_ITEM_TYPES_WITH_TARGET: readonly ContentItemType[] = ['comment', 'reply_batch'];
+
+/**
+ * A publication's statuses, fixed in code (KD5). "Returned with a correction"
+ * is not a status: it is a draft with `returned` set until the next submit.
+ */
+export const CONTENT_ITEM_STATUSES = ['idea', 'draft', 'in_review', 'approved', 'published', 'paused'] as const;
+export type ContentItemStatus = (typeof CONTENT_ITEM_STATUSES)[number];
+
+/**
+ * The moves between statuses, and only these. Each has its own route:
+ * - idea ↔ draft, in_review → draft (withdraw), approved → draft: an edit of
+ *   `status`; an approved publication also falls back to draft by itself when
+ *   its text, account, type, time or target changes;
+ * - draft → in_review: submit, with its preconditions;
+ * - in_review → approved: approve, by a signed-in person only (KD6);
+ * - in_review | approved → draft with a comment: return with a correction;
+ * - approved → published: mark published, against the snapshot hash (KD7);
+ * - any but published → paused, and paused back to the status it left.
+ */
+export const CONTENT_ITEM_TRANSITIONS: Readonly<Record<ContentItemStatus, readonly ContentItemStatus[]>> = {
+  idea: ['draft', 'paused'],
+  draft: ['idea', 'in_review', 'paused'],
+  in_review: ['draft', 'approved', 'paused'],
+  approved: ['draft', 'published', 'paused'],
+  published: [],
+  paused: ['idea', 'draft', 'in_review', 'approved'],
+};
+
+export function canMoveContentItem(from: ContentItemStatus, to: ContentItemStatus): boolean {
+  return CONTENT_ITEM_TRANSITIONS[from].includes(to);
+}
+
+/** The statuses a guest of the brand's project sees (KD3): from review on, never ideas or drafts. */
+export const CONTENT_GUEST_STATUSES: readonly ContentItemStatus[] = ['in_review', 'approved', 'published'];
+
+/** Whether a guest sees a publication in this status; a paused one by the status it left. */
+export function contentItemVisibleToGuest(status: string, pausedFrom: string | null | undefined): boolean {
+  const s = status === 'paused' ? pausedFrom : status;
+  return !!s && (CONTENT_GUEST_STATUSES as readonly string[]).includes(s);
+}
+
+/** An IANA zone ("Europe/Kyiv"). */
+const timeZoneSchema = z.string().trim().min(1).max(64).refine((tz) => {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz }).format();
+    return true;
+  } catch {
+    return false;
+  }
+}, 'Not a time zone');
+
+/**
+ * One part of a publication: a post has one, a thread or a reply batch has
+ * several. Plain text, as the network gets it: line breaks are kept.
+ */
+export const contentItemPartSchema = z.object({
+  body: z.string().max(20000),
+});
+export type ContentItemPart = z.infer<typeof contentItemPartSchema>;
+
+const contentItemFields = {
+  /** The account it goes out from; the brand is the account's. */
+  accountId: idSchema,
+  type: z.enum(CONTENT_ITEM_TYPES),
+  /** When it goes out. Null while it is an idea or not yet scheduled. */
+  publishAt: z.string().datetime({ offset: true }).nullable(),
+  /** The zone publishAt is planned in; the workspace's when left out. */
+  timezone: timeZoneSchema,
+  topic: z.string().trim().max(500),
+  /** What media is still needed ("a chart of the funnel"). */
+  mediaNote: z.string().max(2000).nullable(),
+  /** Why it cannot go to review yet. Set: submit is refused. */
+  blocker: z.string().trim().max(2000).nullable(),
+  /** Where the facts in it come from. */
+  sources: z.array(urlSchema).max(50),
+  /** The post a comment or reply answers; required for those before review. */
+  targetUrl: urlSchema.nullable(),
+  /** A person or an agent user. */
+  assigneeId: idSchema.nullable(),
+  /** One of the brand's rubrics; required before review. */
+  rubricId: idSchema.nullable(),
+  /** The idea it came from (the idea bank comes in a later unit). */
+  ideaId: z.string().trim().min(1).max(40).nullable(),
+  /** A key of the caller's own, unique per brand, for repeated imports and generation runs. */
+  externalKey: z.string().trim().min(1).max(200).nullable(),
+  customFields: z.record(z.unknown()),
+  /** The whole text, in order; replaces what was there. */
+  parts: z.array(contentItemPartSchema).max(100),
+};
+
+export const contentItemInputSchema = z.object({
+  ...contentItemFields,
+  type: contentItemFields.type.default('post'),
+  /** A new publication starts as an idea or a draft; review and approval have their own routes. */
+  status: z.enum(['idea', 'draft']).default('draft'),
+}).partial({
+  publishAt: true, timezone: true, topic: true, mediaNote: true, blocker: true, sources: true, targetUrl: true,
+  assigneeId: true, rubricId: true, ideaId: true, externalKey: true, customFields: true, parts: true,
+});
+
+export const contentItemPatchSchema = z.object({
+  ...contentItemFields,
+  /** idea ↔ draft, or back to draft from review or approval; other moves have their own routes. */
+  status: z.enum(['idea', 'draft']),
+}).partial().extend({
+  /** The version read: a publication someone changed meanwhile is a 409, not an overwrite. */
+  version: z.number().int().min(1),
+});
+
+/** The version the caller saw: a publication someone changed meanwhile is a 409, not a move it was not read for. */
+export const contentItemActionSchema = z.object({
+  version: z.number().int().min(1),
+});
+
+/** Approve exactly the version the person saw (KD6). */
+export const contentItemApproveSchema = z.object({
+  version: z.number().int().min(1),
+});
+
+export const contentItemBulkApproveSchema = z.object({
+  items: z.array(z.object({ id: idSchema, version: z.number().int().min(1) })).min(1).max(100),
+});
+
+/** A comment's text: plain text, or a rich-text document like a task comment's. */
+const commentBodySchema = z.union([z.string().trim().min(1).max(10000), z.record(z.unknown())]);
+
+/** Return with a correction: the comment says what to fix, and is kept as a review comment. */
+export const contentItemReturnSchema = z.object({
+  comment: commentBodySchema,
+  version: z.number().int().min(1),
+});
+
+/** What the publisher agent posted, and from which approved snapshot (KD7, R9). */
+export const contentItemPublishedSchema = z.object({
+  url: urlSchema,
+  snapshotHash: z.string().trim().regex(/^[0-9a-f]{64}$/, 'The snapshot hash, 64 hex characters'),
+});
+
+/** Cross-post: a linked copy for another account, as a draft (KD4). */
+export const contentItemDuplicateSchema = z.object({
+  accountId: idSchema,
+});
+
+export const CONTENT_COMMENT_KINDS = ['comment', 'review'] as const;
+export type ContentCommentKind = (typeof CONTENT_COMMENT_KINDS)[number];
+
+export const contentCommentInputSchema = z.object({
+  body: commentBodySchema,
+  /** People to notify, on top of those @-mentioned in a rich-text body. */
+  mentions: z.array(idSchema).max(50).default([]),
+});
+
+const csv = (v: unknown) => (typeof v === 'string' && v.trim() ? v.split(',').map((x) => x.trim()).filter(Boolean) : undefined);
+
+/** GET /content/items: the calendar and the day list read through this. */
+export const contentItemListQuerySchema = z.object({
+  /** publishAt from (inclusive) and to (exclusive). */
+  from: z.string().datetime({ offset: true }).optional(),
+  to: z.string().datetime({ offset: true }).optional(),
+  brandId: idSchema.optional(),
+  accountId: idSchema.optional(),
+  networkId: idSchema.optional(),
+  status: z.preprocess(csv, z.array(z.enum(CONTENT_ITEM_STATUSES)).optional()),
+  rubricId: idSchema.optional(),
+  assigneeId: idSchema.optional(),
+  type: z.preprocess(csv, z.array(z.enum(CONTENT_ITEM_TYPES)).optional()),
+  /** 1: include publications that have no publishAt yet. */
+  undated: z.enum(['0', '1']).optional(),
+  limit: z.coerce.number().int().min(1).max(2000).default(500),
 });

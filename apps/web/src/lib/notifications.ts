@@ -84,6 +84,7 @@ export function notifLink(n: NotifRef): string | null {
     || n.type === 'agent.run_finished' || n.type === 'agent.needs_input') {
     return projectId && taskId ? `/projects/${projectId}/tasks/${taskId}` : '/my-tasks';
   }
+  if (n.type.startsWith('content.')) return p.itemId ? `/content?item=${p.itemId as string}` : '/content';
   if (n.type.startsWith('secret.')) {
     return projectId && p.secretId ? `/projects/${projectId}?secret=${p.secretId as string}` : null;
   }
