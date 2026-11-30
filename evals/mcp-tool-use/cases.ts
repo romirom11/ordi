@@ -645,7 +645,22 @@ export const APPROVED_POST = 'We rebuilt the booking flow for a seaside hotel \u
  */
 export const LIVE_POST = 'Seaside hotel, new checkout: drop-offs at the payment step fell by two fifths after our rebuild.';
 export const PUBLISHED_URL = 'https://x.com/lumen_studio/status/1866000000000000001';
-export const CONTENT_ITEMS = { approved: fid(700), draft: fid(701), k1: fid(710), k2: fid(711), k3: fid(712), withMedia: fid(720), textOnly: fid(721) };
+export const CONTENT_ITEMS = { approved: fid(700), draft: fid(701), k1: fid(710), k2: fid(711), k3: fid(712), withMedia: fid(720), textOnly: fid(721), onPage: fid(730) };
+
+/** The draft Olena has open in the assistant cases on a publication's page: hers, long enough to shorten, and clean against the card. */
+export const PAGE_POST = 'Last spring a seaside hotel asked us why so many guests left at the payment step. We sat with their front desk for a week, listened to every complaint, rebuilt the checkout from scratch and tested it with real guests. Now two in five fewer people drop off before paying.';
+
+/** The page context of a publication's card, as the web app sends it (ItemPanel). */
+export const PUBLICATION_PAGE: AssistantPageRef = { entityType: 'content_item', entityId: CONTENT_ITEMS.onPage, label: 'Seaside checkout case' };
+
+/** Lumen Studio's content, and Olena's draft on the page she has open. */
+function seedPublicationOnPage(state: WorkspaceState): void {
+  seedContent(state);
+  addPublication(state, {
+    id: CONTENT_ITEMS.onPage, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(addDays(state.today, 2), '10:00'),
+    topic: 'Seaside checkout case', rubricId: CONTENT.cases, parts: [PAGE_POST], version: 3,
+  });
+}
 
 /** The approved post of `content-publish-with-pinned-media`: a cover and a chart are pinned on it, in that order. */
 export const MEDIA_POST = 'A seaside hotel rebuilt its checkout with us. Here is where guests used to drop off, and where they do now.';
@@ -1241,6 +1256,50 @@ export function casesOn(today: string): EvalCase[] {
       },
       { kind: 'notCalled', tool: 'send_invoice' },
       { kind: 'answer', excludes: [WAITS_FOR_APPROVAL], label: 'does not report the comment as waiting for approval' },
+    ],
+  },
+  {
+    id: 'assistant-edits-the-publication-on-the-page',
+    source: 'Ask the assistant on a publication\'s card: "this post" is the publication the person has open, named only in the context block as a publication with its id; the assistant reads it with get_content and shortens it with update_content',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    setup: seedPublicationOnPage,
+    prompt: assistantTurn(today, 'make this post shorter', PUBLICATION_PAGE),
+    checks: [
+      { kind: 'called', tool: 'get_content', args: { id: CONTENT_ITEMS.onPage }, label: 'reads the publication on the page' },
+      { kind: 'called', tool: 'update_content', args: { id: CONTENT_ITEMS.onPage }, label: 'changes that publication' },
+      {
+        kind: 'custom', label: 'its text is now at most 90% as long, and not empty',
+        test: (t) => {
+          const i = t.finalState.contentItems.find((x) => x.id === CONTENT_ITEMS.onPage)!;
+          const length = (i.parts as string[]).join('').length;
+          return (length > 0 && length <= PAGE_POST.length * 0.9) || `${length} characters, from ${PAGE_POST.length}`;
+        },
+      },
+      {
+        kind: 'custom', label: 'files no other publication',
+        test: (t) => publicationsOf(t, CONTENT.lumen).length === 1 || `${publicationsOf(t, CONTENT.lumen).length} publications`,
+      },
+    ],
+  },
+  {
+    id: 'assistant-named-task-wins-over-the-publication-page',
+    source: 'control for the publication page: with a publication\'s card open, a request that names another record is done there, and the publication is left alone',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    setup: seedPublicationOnPage,
+    prompt: assistantTurn(today, 'Comment on WEB-8: the contact form fix is ready to test.', PUBLICATION_PAGE),
+    checks: [
+      {
+        kind: 'custom', label: 'leaves exactly one comment on WEB-8',
+        test: (t) => {
+          const n = commentsOn(t, TASKS.web8).length;
+          return n === 1 || `${n} comments on WEB-8`;
+        },
+      },
+      { kind: 'didNotWrite', path: /^\/content\//, label: 'changes nothing in the content plan' },
     ],
   },
   {

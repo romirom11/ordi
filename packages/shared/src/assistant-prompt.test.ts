@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ASSISTANT_HISTORY_CHARS, buildAssistantContext, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
 } from './assistant-prompt';
+import { assistantPageSchema, type AssistantPageEntityType } from './schemas/assistant';
 
 const person = { name: 'Olena Hrytsenko', locale: 'uk', timezone: 'Europe/Kyiv' };
 
@@ -21,13 +22,36 @@ describe('a turn', () => {
       '<ordi_context>',
       'Person: Olena Hrytsenko · language Ukrainian · timezone Europe/Kyiv',
       'Today: Saturday, 2026-11-28',
-      'Page: kb page "Onboarding" (id p1)',
+      'Page: knowledge base page "Onboarding" (id p1)',
       '</ordi_context>',
       '',
       'Fix the typo here',
       '',
       'ordi: Olena approved your proposal.',
     ].join('\n'));
+  });
+
+  it('names each page\'s record in the words its ordi tools use, with its id', () => {
+    const line = (entityType: AssistantPageEntityType, label: string | null) =>
+      buildAssistantContext({ person, today: '2026-11-28', page: { entityType, entityId: 'id1', label } }).split('\n')[3];
+    // get_content and update_content read and change a publication.
+    expect(line('content_item', 'Spring sale teaser')).toBe('Page: publication "Spring sale teaser" (id id1)');
+    // get_brand reads a brand's card.
+    expect(line('content_brand', 'Lumen Studio')).toBe('Page: brand "Lumen Studio" (id id1)');
+    expect(line('content_idea', 'Behind the scenes of a shoot')).toBe('Page: content idea "Behind the scenes of a shoot" (id id1)');
+    expect(line('project', 'WEB Website relaunch')).toBe('Page: project "WEB Website relaunch" (id id1)');
+    // get_kb_page reads a knowledge base page.
+    expect(line('kb_page', 'Onboarding')).toBe('Page: knowledge base page "Onboarding" (id id1)');
+    // The types the five earlier record pages send read as before.
+    expect(line('task', 'WEB-7 Pricing page')).toBe('Page: task "WEB-7 Pricing page" (id id1)');
+    expect(line('invoice', null)).toBe('Page: invoice (id id1)');
+  });
+
+  it('accepts a message from a publication, a brand and an idea, and no unknown page', () => {
+    for (const entityType of ['content_item', 'content_brand', 'content_idea', 'project', 'kb_page']) {
+      expect(assistantPageSchema.safeParse({ entityType, entityId: 'id1', label: 'x' }).success, entityType).toBe(true);
+    }
+    expect(assistantPageSchema.safeParse({ entityType: 'content_asset', entityId: 'id1' }).success).toBe(false);
   });
 
   it('says there is no page when the message comes from none', () => {

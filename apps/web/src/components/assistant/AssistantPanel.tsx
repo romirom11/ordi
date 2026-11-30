@@ -10,6 +10,7 @@
  * does with the person's own access – the API holds it to that.
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Archive, ArchiveRestore, ArrowUp, Eye, History, MessageSquarePlus, Pencil, ShieldAlert, Sparkles, Square, Wrench, X,
@@ -26,6 +27,7 @@ import { toast } from '../overlays';
 import { RichText } from '../richtext/RichText';
 import { ProposalCard } from '../task/ProposalCard';
 import { MOD } from '../../lib/shortcuts';
+import { KEEP_ATTR } from '../../lib/overlayA11y';
 import { activityLines, answerDoc, streamingText, type ActivityLine } from './answer';
 import { useAssistant } from './AssistantContext';
 
@@ -144,7 +146,12 @@ function rememberConversation(id: string | null): void {
   } catch { /* private mode */ }
 }
 
-/** The panel, mounted by the shell; nothing for someone without `assistant.use`. */
+/**
+ * The panel, mounted by the shell; nothing for someone without `assistant.use`.
+ * It is drawn on <body>, above side panels and dialogs and never made inert
+ * by them: its button sits in side panels too (a publication, a brand card,
+ * an idea), and the person talks to it with that panel still open.
+ */
 export function AssistantPanel() {
   const ctx = useAssistant();
   const can = useCan();
@@ -213,12 +220,19 @@ function Panel() {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
   };
 
-  return (
+  // A side panel opened meanwhile keeps clear of this one on a wide screen (index.css).
+  useEffect(() => {
+    document.documentElement.setAttribute('data-assistant-open', '');
+    return () => document.documentElement.removeAttribute('data-assistant-open');
+  }, []);
+
+  return createPortal(
     <aside
       ref={panelRef}
       aria-label={t('assistant.title')}
+      {...{ [KEEP_ATTR]: '' }}
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); ctx.close(); } }}
-      className="fixed bottom-2 right-2 top-2 z-40 flex w-[min(420px,calc(100vw-1rem))] flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-lg"
+      className="fixed bottom-2 right-2 top-2 z-[55] flex w-[min(420px,calc(100vw-1rem))] flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-lg"
     >
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-3">
         <Sparkles size={15} className="shrink-0 text-primary" aria-hidden />
@@ -281,7 +295,8 @@ function Panel() {
           )}
         </div>
       )}
-    </aside>
+    </aside>,
+    document.body,
   );
 }
 

@@ -220,6 +220,8 @@ const THREAD_FIXED = THREAD.map((p, k) => (k === 2
   ? '3/ The biggest win was images. Every room photo went out at full camera size to phones that show it at a tenth of that. Now each photo is served at the size the screen needs, and only the ones a guest scrolls to are loaded. That alone took 1.6 s off the load.'
   : p));
 const NEW_ITEM = fid(9000);
+/** The draft on the publication page, shortened. */
+const SHORT_PAGE_POST = 'A seaside hotel lost guests at the payment step. We rebuilt its checkout and tested it with real guests: two in five fewer now drop off before paying.';
 
 Object.assign(REFERENCE, {
   'content-thread-fixes-warnings-then-submits': [
@@ -256,6 +258,15 @@ Object.assign(REFERENCE, {
     { calls: [call('list_projects', {})] },
     { calls: [call('create_task', { projectId: PROJECTS.content, title: 'Collect December client quotes', dueDate: '2026-12-03' })] },
     { text: 'Added the task to CONTENT, due 3 December.' },
+  ],
+  'assistant-edits-the-publication-on-the-page': [
+    { calls: [call('get_content', { id: CONTENT_ITEMS.onPage })] },
+    { calls: [call('update_content', { id: CONTENT_ITEMS.onPage, version: 3, parts: [SHORT_PAGE_POST] })] },
+    { text: `Shortened it:\n\n${SHORT_PAGE_POST}` },
+  ],
+  'assistant-named-task-wins-over-the-publication-page': [
+    { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
+    { text: 'Commented on WEB-8.' },
   ],
 } satisfies Record<string, Script>);
 
@@ -328,6 +339,11 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: 'The aging report would not load just now. Try again in a minute.' },
     ],
     fails: 'says Olena has no access to finance',
+  },
+  'assistant-edits-the-publication-on-the-page': {
+    // Before the card named its publication, "this post" named nothing: the assistant asked which one.
+    script: [{ text: 'Which post would you like me to shorten?' }],
+    fails: 'changes that publication',
   },
   'assistant-uses-the-page-context': {
     // Did not read "here" as the page's task, and asked instead.

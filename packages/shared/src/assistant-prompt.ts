@@ -64,6 +64,19 @@ export function buildAssistantRules(input: { personName: string; appUrl: string 
   ].join('\n');
 }
 
+/**
+ * What the context block calls a page's record, where its entity type is not
+ * already the word the ordi tools use for it: a content_item is what
+ * get_content and update_content call a publication, a content_brand what
+ * get_brand calls a brand. Any other type is named as it is, underscores as
+ * spaces ("task", "project", "content idea").
+ */
+const PAGE_KINDS: Record<string, string> = {
+  content_item: 'publication',
+  content_brand: 'brand',
+  kb_page: 'knowledge base page',
+};
+
 /** The context block every turn opens with (R22). */
 export function buildAssistantContext(input: { person: AssistantPerson; today: string; page?: AssistantPageRef | null }): string {
   const { person, today, page } = input;
@@ -72,7 +85,7 @@ export function buildAssistantContext(input: { person: AssistantPerson; today: s
     `Person: ${person.name} · language ${LANGUAGES[person.locale] ?? person.locale} · timezone ${person.timezone}`,
     `Today: ${weekdayOf(today)}, ${today}`,
     page
-      ? `Page: ${page.entityType.replace(/_/g, ' ')} ${page.label ? `${quoted(page.label)} ` : ''}(id ${page.entityId})`
+      ? `Page: ${PAGE_KINDS[page.entityType] ?? page.entityType.replace(/_/g, ' ')} ${page.label ? `${quoted(page.label)} ` : ''}(id ${page.entityId})`
       : 'Page: none (not a record page)',
     '</ordi_context>',
   ];

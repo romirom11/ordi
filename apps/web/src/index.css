@@ -562,3 +562,10 @@ body {
   [data-style='glass'] { --glass: 165 7% 11% / 0.94; --glass-float: 168 7% 13% / 0.98; }
   [data-style='glass'][data-theme='light'] { --glass: 90 16% 96% / 0.94; --glass-float: 0 0% 100% / 0.98; }
 }
+
+/* A side panel opened while the assistant is open keeps clear of it on a
+   wide screen, so both show (SidePanel reads the inset, AssistantPanel sets
+   the attribute). The assistant is 420px wide, 8px off the edge. */
+@media (min-width: 1024px) {
+  :root[data-assistant-open] { --assistant-inset: 428px; }
+}

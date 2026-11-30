@@ -30,6 +30,7 @@ import { PartsEditor } from './PartsEditor';
 import { ItemThread } from './ItemThread';
 import { CrmLinkSection } from './CrmLinkSection';
 import { ItemMedia } from './ItemMedia';
+import { AskAssistantButton } from '../assistant/AskAssistantButton';
 import { MediaThumb, OpenableThumb } from './MediaThumb';
 import { fromZonedInput, timeZones, toZonedInput } from './schedule';
 import {
@@ -67,6 +68,8 @@ export function ItemPanel({ itemId, onClose }: { itemId: string | null; onClose:
           {item.brand.name} · <AccountLabel account={item.account} /> · {t(`content.type.${item.type}`)}
         </span>
       ) : undefined}
+      // Named by what the card's title shows: the topic, or the text's first line when a guest's card or a draft has none.
+      actions={item && <AskAssistantButton layer="panel" page={{ entityType: 'content_item', entityId: item.id, label: itemTitle(item, t('content.untitled')) }} />}
     >
       {q.isLoading ? (
         <div className="space-y-3">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>

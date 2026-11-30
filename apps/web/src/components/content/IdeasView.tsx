@@ -28,6 +28,7 @@ import { StatusBadge } from './itemBits';
 import { fromZonedInput } from './schedule';
 import { RubricBalancePanel } from './RubricBalancePanel';
 import { followIdea, ideaDraftChanges, isIdeaStale, startIdeaDraft, type IdeaDraft, type IdeaDraftState } from './ideaDraft';
+import { AskAssistantButton } from '../assistant/AskAssistantButton';
 import './ideasI18n';
 import './planI18n';
 
@@ -318,6 +319,7 @@ function IdeaPanel({ ideaId, brands, onClose, onMake }: {
       icon={idea ? <BrandDot color={idea.brand.color} size={14} /> : <Lightbulb size={16} />}
       title={idea ? idea.topic : t('idea.title')}
       subtitle={idea ? `${idea.brand.name} · ${t('idea.title')}` : undefined}
+      actions={idea && <AskAssistantButton layer="panel" page={{ entityType: 'content_idea', entityId: idea.id, label: idea.topic }} />}
     >
       {q.isLoading ? (
         <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>

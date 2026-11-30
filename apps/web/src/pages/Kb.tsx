@@ -26,6 +26,7 @@ import { SpaceAccessDialog, type AccessSpace } from '../components/kb/SpaceAcces
 import { uploadPdf, resolveFileSrc, uploadErrorKey, UploadError } from '../lib/uploads';
 import { freshFileHref } from '../lib/fileLinks';
 import { openExternal } from '../lib/desktop';
+import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 import { useT, extendDict } from '../lib/i18n';
 
 extendDict({
@@ -898,6 +899,7 @@ function PageDetailView({ pageId, spaceId, canWrite }: { pageId: string; spaceId
               )}
             </>
           )}
+          <AskAssistantButton page={{ entityType: 'kb_page', entityId: page.data.id, label: page.data.title || t('kb.untitled') }} />
           <IconButton
             ref={historyRef}
             size="sm"

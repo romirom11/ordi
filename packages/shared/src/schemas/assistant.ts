@@ -5,9 +5,14 @@
 import { z } from 'zod';
 import { idSchema } from './common';
 
-/** The records a message can be sent from (R22): what "here" means in it. */
+/**
+ * The records a message can be sent from (R22): what "here" means in it.
+ * content_item is a publication of the content plan, content_brand a brand
+ * card, content_idea an idea in the idea bank.
+ */
 export const ASSISTANT_PAGE_ENTITY_TYPES = [
   'task', 'project', 'company', 'contact', 'deal', 'lead', 'invoice', 'quote', 'kb_page', 'employee',
+  'content_item', 'content_brand', 'content_idea',
 ] as const;
 export type AssistantPageEntityType = (typeof ASSISTANT_PAGE_ENTITY_TYPES)[number];
 
