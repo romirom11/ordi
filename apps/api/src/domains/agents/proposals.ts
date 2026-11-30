@@ -27,7 +27,7 @@ import { buildServer, type ConfirmPolicy, type ProposedCall, type StoredProposal
 import { OrdiClient } from '@ordi/mcp/client';
 import { getDb, schema, eq, and, desc, sql, inArray, lte, lt, isNull, or, asc } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AGENT_PROPOSAL_TTL_DAYS, ASSISTANT_CLIENT_LABEL, type AgentProposalStatus } from '@ordi/shared';
+import { AGENT_PROPOSAL_TTL_DAYS, ASSISTANT_CLIENT_LABEL, MCP_PINNED_UPSERT_TOOLS, type AgentProposalStatus } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { generateToken, sha256 } from '../../lib/crypto';
@@ -442,9 +442,9 @@ function outcomeOf(answer: { result?: unknown; error?: { message?: string } }): 
 /**
  * Runs one call of the catalog as the approver: a token of theirs, the same
  * buildServer an MCP client gets (no confirm policy: the person is the
- * confirmation), over an in-memory transport. A proposed upsert_task is
- * pinned to the task its key found, so the tool itself refuses once the key
- * names another one – in the same lookup it writes by.
+ * confirmation), over an in-memory transport. A proposed upsert_task or
+ * upsert_content is pinned to the record its key found, so the tool itself
+ * refuses once the key names another one – in the same lookup it writes by.
  *
  * A call that does not answer within the timeout has an unknown outcome: it
  * may still be running. Its token is revoked only once the handler has
@@ -471,7 +471,7 @@ async function runAsApprover(
   });
   const revoke = () => db.update(apiTokens).set({ revokedAt: new Date() }).where(eq(apiTokens.id, tokenId)).then(() => {}, () => {});
   const api = new OrdiClient({ baseUrl: `http://localhost:${env.port}`, token: raw, publicUrl: env.appUrl });
-  const server = buildServer(api, proposal.tool === 'upsert_task' ? { pinnedUpsertTarget: proposal.targetId } : {});
+  const server = buildServer(api, (MCP_PINNED_UPSERT_TOOLS as readonly string[]).includes(proposal.tool) ? { pinnedUpsertTarget: proposal.targetId } : {});
   const client = new Client({ name: 'ordi-approval', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   // The handler is done when the server answers the tools/call request. On

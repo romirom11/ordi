@@ -55,8 +55,9 @@ export interface BuildServerOptions {
    */
   confirm?: ConfirmPolicy;
   /**
-   * Set when an approved upsert_task proposal runs: the task its key named
-   * when it was proposed. The tool refuses when the key now finds another.
+   * Set when an approved upsert_task or upsert_content proposal runs: the
+   * task or publication its key named when it was proposed. The tool refuses
+   * when the key now finds another.
    */
   pinnedUpsertTarget?: string | null;
 }
@@ -660,7 +661,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   // Upload + project/task cards need their own machinery (multipart, name resolution, fingerprints).
   registerAttachmentTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
-  registerContentTools(server, client, { confirm: options.confirm });
+  registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
 
   if (options.tools === 'on-demand') enableToolsOnDemand(server, registry);
 

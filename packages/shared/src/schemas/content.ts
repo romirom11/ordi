@@ -232,6 +232,56 @@ export const contentItemPatchSchema = z.object({
   version: z.number().int().min(1),
 });
 
+/**
+ * The fields an upsert writes (U4, the content MCP plan's upsert_content), and
+ * so the ones its fingerprint covers: whatever an upsert sets, it can later
+ * tell whether someone changed since.
+ */
+export const CONTENT_UPSERT_FIELDS = [
+  'accountId', 'type', 'publishAt', 'timezone', 'topic', 'rubricId', 'targetUrl', 'mediaNote', 'sources', 'assigneeId', 'parts',
+] as const;
+export type ContentUpsertField = (typeof CONTENT_UPSERT_FIELDS)[number];
+
+/**
+ * POST /content/items/upsert: create or update the brand's publication with
+ * this external key, the repeatable write a migration or a generation run
+ * makes. The brand is the account's. A field left out keeps what is there.
+ */
+export const contentItemUpsertSchema = z.object({
+  externalKey: contentItemFields.externalKey.unwrap(),
+  accountId: contentItemFields.accountId,
+  type: contentItemFields.type,
+  publishAt: contentItemFields.publishAt,
+  timezone: contentItemFields.timezone,
+  topic: contentItemFields.topic,
+  rubricId: contentItemFields.rubricId,
+  targetUrl: contentItemFields.targetUrl,
+  mediaNote: contentItemFields.mediaNote,
+  sources: contentItemFields.sources,
+  assigneeId: contentItemFields.assigneeId,
+  parts: contentItemFields.parts,
+  /** Only when it creates: an upsert never moves a publication's status. */
+  status: z.enum(['idea', 'draft']),
+  /** Write even over a change made another way since the last upsert, or a publication past draft. */
+  force: z.boolean(),
+  /** Decide, and say what it would do, without writing. */
+  dryRun: z.boolean(),
+  /**
+   * The publication the key named when the call was decided (an approved
+   * proposal's): refused when it now names another one, or none (null).
+   */
+  expectItemId: idSchema.nullable(),
+  /**
+   * The version the publication had when the call was decided (a dry run's,
+   * or the one the agent read): refused when it moved since, so a forced
+   * write never lands on an edit made after that read.
+   */
+  expectVersion: z.number().int().min(1),
+}).partial({
+  type: true, publishAt: true, timezone: true, topic: true, rubricId: true, targetUrl: true, mediaNote: true,
+  sources: true, assigneeId: true, parts: true, status: true, force: true, dryRun: true, expectItemId: true, expectVersion: true,
+});
+
 /** The version the caller saw: a publication someone changed meanwhile is a 409, not a move it was not read for. */
 export const contentItemActionSchema = z.object({
   version: z.number().int().min(1),

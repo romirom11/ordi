@@ -22,6 +22,7 @@
  * Everything here is invented: no customer, person or project is real.
  */
 import { OrdiApiError, OrdiClient } from '@ordi/mcp/client';
+import { ContentRoutes, contentFingerprint, contentItemRow, contentSnapshot, emptyContent, type ContentState } from './workspace-content';
 import {
   commentInputSchema, computeAging, LABEL_SCOPES, taskInputSchema, taskQuestionInputSchema, taskUpdateSchema,
   textToDoc, timeEntryInputSchema, type AgingRow,
@@ -70,7 +71,7 @@ export interface ApiCall {
  * of a task; `memberIds` of a project), which the views below put where the
  * API puts them.
  */
-export interface WorkspaceState {
+export interface WorkspaceState extends ContentState {
   /** The day the workspace lives on (YYYY-MM-DD): what the API's clock would say. */
   today: string;
   me: string;
@@ -224,7 +225,87 @@ export function seedWorkspace(today: string = DEFAULT_TODAY): WorkspaceState {
       },
     ],
     timeEntries: [],
+    // The content plan starts empty; a case adds it (seedContent).
+    ...emptyContent(),
   };
+}
+
+/** The content plan's fixture ids. */
+export const CONTENT = {
+  lumen: fid(600), aurora: fid(601),
+  lumenX: fid(610), lumenLinkedIn: fid(611), auroraX: fid(612),
+  product: fid(620), cases: fid(621), behindTheScenes: fid(622), rooms: fid(623),
+};
+
+/**
+ * The content plan of a case (content plan 2026-11-30-001): the studio's own
+ * brand, Lumen Studio, in CONTENT, with its X and LinkedIn accounts and
+ * three rubrics, and a client's brand, Hotel Aurora, in WEB. Its card bans
+ * the em dash and two words, as the SMM team's cards do. No publications:
+ * a case adds its own with `addPublication`.
+ */
+export function seedContent(state: WorkspaceState): void {
+  const at = `${addDays(state.today, -20)}T09:00:00.000Z`;
+  state.contentNetworks.push(
+    { id: 'cnet_x', kind: 'x', name: 'X', charLimit: 280, sizePresets: [], position: 0, archivedAt: null },
+    { id: 'cnet_linkedin', kind: 'linkedin', name: 'LinkedIn', charLimit: 3000, sizePresets: [], position: 1, archivedAt: null },
+  );
+  const brand = (id: string, projectId: string, name: string, card: Row, position: number): Row => ({
+    id, projectId, name, color: '#1f6feb', position, version: 3, language: 'en', positioning: '', audience: '', tone: '',
+    bannedTopics: [], bannedWords: [], bannedSymbols: [], neverMention: [], numberRules: '', facts: [],
+    createdBy: USERS.olena, createdAt: at, updatedAt: at, deletedAt: null, ...card,
+  });
+  state.contentBrands.push(
+    brand(CONTENT.lumen, PROJECTS.content, 'Lumen Studio', {
+      positioning: 'A small studio that builds fast booking sites for independent hotels.',
+      audience: 'Owners and managers of independent hotels', tone: 'Plain and concrete. Numbers over adjectives. No hype.',
+      bannedTopics: ['politics'], bannedWords: ['revolutionary', 'game-changer'], bannedSymbols: ['—'], neverMention: ['the Aurora lawsuit'],
+      numberRules: 'Round client counts down to tens. Never publish revenue or prices.',
+      facts: [
+        { id: 'fact-1', text: 'Over 30 hotel sites shipped', sourceUrl: 'https://lumen.example.test/work', confirmed: true },
+        { id: 'fact-2', text: 'Average page load under one second', sourceUrl: null, confirmed: false },
+      ],
+    }, 0),
+    brand(CONTENT.aurora, PROJECTS.web, 'Hotel Aurora', { tone: 'Warm, welcoming' }, 1),
+  );
+  const account = (id: string, brandId: string, networkId: string, handle: string, position: number): Row => ({
+    id, brandId, networkId, handle, url: null, kind: 'page', position, archived: false,
+  });
+  state.contentAccounts.push(
+    account(CONTENT.lumenX, CONTENT.lumen, 'cnet_x', '@lumen_studio', 0),
+    account(CONTENT.lumenLinkedIn, CONTENT.lumen, 'cnet_linkedin', 'Lumen Studio', 1),
+    account(CONTENT.auroraX, CONTENT.aurora, 'cnet_x', '@hotel_aurora', 0),
+  );
+  const rubric = (id: string, brandId: string, name: string, targetShare: number, position: number): Row => ({
+    id, brandId, name, targetShare, color: '#6b7280', position, archived: false,
+  });
+  state.contentRubrics.push(
+    rubric(CONTENT.product, CONTENT.lumen, 'Product', 40, 0),
+    rubric(CONTENT.cases, CONTENT.lumen, 'Cases', 40, 1),
+    rubric(CONTENT.behindTheScenes, CONTENT.lumen, 'Behind the scenes', 20, 2),
+    rubric(CONTENT.rooms, CONTENT.aurora, 'Rooms', 100, 0),
+  );
+}
+
+/**
+ * A publication as the API would hold it after its history: `upsert` stores
+ * the fingerprint of what it holds (written by upsert_content), `approvedBy`
+ * approves it with the snapshot and hash `approveItem` stores.
+ */
+export function addPublication(state: WorkspaceState, fields: Row & { upsert?: boolean; approvedBy?: string }): Row {
+  const { upsert, approvedBy, ...rest } = fields;
+  const at = `${addDays(state.today, -3)}T09:00:00.000Z`;
+  const row = contentItemRow({ createdBy: USERS.olena, textBy: USERS.olena, createdAt: at, updatedAt: at, ...rest });
+  if (upsert) row.upsertFingerprint = contentFingerprint(row);
+  if (approvedBy) {
+    const account = state.contentAccounts.find((a) => a.id === row.accountId)!;
+    const { snapshot, hash } = contentSnapshot(row, account);
+    row.status = 'approved';
+    row.firstSubmittedAt = at;
+    row.approval = { snapshot, hash, approverId: approvedBy, createdAt: at };
+  }
+  state.contentItems.push(row);
+  return row;
 }
 
 /** A tasks row with its join tables; the caller stamps createdAt and updatedAt. */
@@ -312,8 +393,17 @@ export class FakeWorkspace {
   /** Writes to routes the fixture does not serve: attempted writes, a fixture gap only when no check refuses them. */
   readonly unservedWrites: string[] = [];
   private seq = 9000;
+  private readonly content: ContentRoutes;
 
-  constructor(readonly state: WorkspaceState) {}
+  constructor(readonly state: WorkspaceState) {
+    this.content = new ContentRoutes({
+      state: this.state,
+      now: () => this.now,
+      nextId: () => this.nextId(),
+      visible: (projectId) => this.visible(projectId),
+      created: (b) => created(b),
+    });
+  }
 
   /** The workspace's day: what the API reads off its clock (UTC). */
   private get today(): string {
@@ -516,6 +606,12 @@ export class FakeWorkspace {
     const seg = path!.split('/').filter(Boolean).map(decodeURIComponent);
     const s = this.state;
     const key = `${method} /${seg.map((x, i) => (i % 2 === 1 ? ':' : x)).join('/')}`;
+
+    // The content plan (domains/content/routes.ts): its paths carry a verb after the id.
+    if (seg[0] === 'content') {
+      const out = this.content.route(method, seg, qs, body);
+      if (out !== undefined) return out;
+    }
 
     switch (key) {
       case 'GET /users/:': // /users/lookup (users.routes.ts)

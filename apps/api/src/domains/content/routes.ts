@@ -8,6 +8,7 @@
  * mechanism agent proposal decisions use (requireSession): only a person
  * signed in to ordi decides (KD6). Marking published takes a token: it is
  * the publisher agent's step, held to the approved snapshot's hash instead.
+ * The upsert by external key is the MCP's repeatable write (upsert_content).
  */
 import { Hono, type MiddlewareHandler } from 'hono';
 import {
@@ -15,7 +16,7 @@ import {
   contentNetworkInputSchema, contentNetworkPatchSchema, contentRubricInputSchema, contentRubricPatchSchema,
   contentItemInputSchema, contentItemPatchSchema, contentItemActionSchema, contentItemApproveSchema,
   contentItemBulkApproveSchema, contentItemReturnSchema, contentItemPublishedSchema, contentItemDuplicateSchema,
-  contentCommentInputSchema, contentItemListQuerySchema, contentItemDeleteQuerySchema,
+  contentCommentInputSchema, contentItemListQuerySchema, contentItemDeleteQuerySchema, contentItemUpsertSchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
@@ -89,6 +90,11 @@ export function contentRoutes() {
     c.json({ data: await items.listItems(currentActor(c), contentItemListQuerySchema.parse(c.req.query())) }));
   app.post('/content/items', async (c) =>
     c.json(await items.createItem(currentActor(c), contentItemInputSchema.parse(await c.req.json())), 201));
+  // By the caller's own key, for repeated imports and generation runs (U4).
+  app.post('/content/items/upsert', async (c) => {
+    const out = await items.upsertItem(currentActor(c), contentItemUpsertSchema.parse(await c.req.json()));
+    return c.json(out, out.action === 'created' ? 201 : 200);
+  });
   // Before /content/items/:id, which would take "approve-bulk" for an id.
   app.post('/content/items/approve-bulk', requireReviewSession, async (c) =>
     c.json(await items.approveBulk(currentActor(c), contentItemBulkApproveSchema.parse(await c.req.json()).items)));

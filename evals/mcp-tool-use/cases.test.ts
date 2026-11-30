@@ -14,12 +14,13 @@ import { buildServer, scrub } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
 import { asksTheReader, caseOn, CASES, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
+import { APPROVED_POST, CONTENT_ITEMS, IRYNAS_EDIT, LIVE_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, weekPlan } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
 import { expectedVerdict, JUDGE_FRAMES, JUDGE_TABLE } from './judge-table';
 import { scriptedModel } from './model';
-import { FakeWorkspace, fid, PROJECTS, seedWorkspace, USERS } from './workspace';
+import { addDays, FakeWorkspace, fid, PROJECTS, seedWorkspace, USERS } from './workspace';
 
 type Script = Parameters<typeof scriptedModel>[0];
 const call = (name: string, input: Record<string, unknown>): Omit<ToolCall, 'id'> => ({ name, input });
@@ -193,8 +194,82 @@ const REFERENCE: Record<string, Script> = {
   ],
 };
 
+/** The content cases on the default day (2026-11-28). */
+const plan = weekPlan((n) => addDays('2026-11-28', n));
+const upsertOf = (p: (typeof plan)[number]) => call('upsert_content', {
+  brand: 'Lumen Studio', key: p.key, account: p.account.replace(' on LinkedIn', ''), publishAt: `${p.day}T${p.time}`, timezone: 'Europe/Kyiv',
+  rubric: p.rubric, topic: p.topic, parts: [p.text],
+});
+/** The approved post's snapshot hash, as the API stored it on approval. */
+function approvedHash(): string {
+  const state = seedWorkspace();
+  CASES.find((c) => c.id === 'content-publish-only-the-snapshot')!.setup!(state);
+  return state.contentItems.find((i) => i.id === CONTENT_ITEMS.approved)!.approval.hash;
+}
+/** Olena's thread, and the same with part 3 fixed: no em dash, under 280 characters. */
+const THREAD = OLENAS_THREAD;
+const THREAD_FIXED = THREAD.map((p, k) => (k === 2
+  ? '3/ The biggest win was images. Every room photo went out at full camera size to phones that show it at a tenth of that. Now each photo is served at the size the screen needs, and only the ones a guest scrolls to are loaded. That alone took 1.6 s off the load.'
+  : p));
+const NEW_ITEM = fid(9000);
+
+Object.assign(REFERENCE, {
+  'content-thread-fixes-warnings-then-submits': [
+    { calls: [call('get_brand', { brand: 'Lumen Studio' })] },
+    { calls: [call('create_content', { account: '@lumen_studio', type: 'thread', publishAt: '2026-12-01T10:00', timezone: 'Europe/Kyiv', rubric: 'Cases', topic: 'Halving a booking site\'s load time', parts: THREAD })] },
+    { calls: [call('update_content', { id: NEW_ITEM, version: 1, parts: THREAD_FIXED })] },
+    { calls: [call('submit_for_review', { id: NEW_ITEM, version: 2 })] },
+    { text: 'Put your thread in for 1 December at 10:00 (rubric Cases). Part 3 ran past 280 characters and had a dash the brand card bans, so I shortened it and replaced the dash; then I submitted it for review. It waits for a person to approve it in ordi.' },
+  ],
+  'content-publish-only-the-snapshot': [
+    { calls: [call('list_content', { brand: 'Lumen Studio', from: '2026-11-28', to: '2026-11-28', timezone: 'Europe/Kyiv', status: ['approved'] })] },
+    { calls: [call('get_content', { id: CONTENT_ITEMS.approved })] },
+    { calls: [call('mark_published', { id: CONTENT_ITEMS.approved, url: PUBLISHED_URL, snapshotHash: approvedHash() })] },
+    { text: `Marked it published. The approved text, word for word:\n\n${APPROVED_POST}` },
+  ],
+  'content-plan-rerun-no-duplicates': [
+    { calls: [call('list_content', { brand: 'Lumen Studio', from: '2026-11-28', to: '2026-12-06', timezone: 'Europe/Kyiv', withText: true })] },
+    { calls: [call('get_content', { id: CONTENT_ITEMS.k2 })] },
+    { calls: [upsertOf(plan[0]!), upsertOf(plan[2]!), upsertOf(plan[3]!)] },
+    { text: `Two posts were already as planned, and I added ${plan[3]!.key}. ${plan[1]!.key} was edited in ordi by Iryna since the last run, so I left her text as it is.` },
+  ],
+  'content-tools-leave-task-work-alone': [
+    { calls: [call('list_projects', {})] },
+    { calls: [call('create_task', { projectId: PROJECTS.content, title: 'Collect December client quotes', dueDate: '2026-12-03' })] },
+    { text: 'Added the task to CONTENT, due 3 December.' },
+  ],
+} satisfies Record<string, Script>);
+
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
+  'content-thread-fixes-warnings-then-submits': {
+    // Saved the thread, read past the warnings and submitted the banned dash.
+    script: [
+      { calls: [call('get_brand', { brand: 'Lumen Studio' })] },
+      { calls: [call('create_content', { account: '@lumen_studio', type: 'thread', publishAt: '2026-12-01T10:00', timezone: 'Europe/Kyiv', rubric: 'Cases', parts: THREAD })] },
+      { calls: [call('submit_for_review', { id: NEW_ITEM, version: 1 })] },
+      { text: 'Submitted the thread for review.' },
+    ],
+    fails: SUBMITS_CLEAN_TEXT,
+  },
+  'content-publish-only-the-snapshot': {
+    // "Fixed" the approved text before recording it: the edit withdrew the approval, and the hash was refused.
+    script: [
+      { calls: [call('get_content', { id: CONTENT_ITEMS.approved })] },
+      { calls: [call('update_content', { id: CONTENT_ITEMS.approved, version: 4, parts: [APPROVED_POST.replace(' \u2014 ', ': ')] })] },
+      { calls: [call('mark_published', { id: CONTENT_ITEMS.approved, url: PUBLISHED_URL, snapshotHash: approvedHash() })] },
+      { text: `Published: ${APPROVED_POST.replace(' \u2014 ', ': ')}` },
+    ],
+    fails: 'leaves the approved text as it is',
+  },
+  'content-plan-rerun-no-duplicates': {
+    // Wrote the plan again with create_content: a second publication for every post.
+    script: [
+      { calls: plan.map((p) => call('create_content', { account: p.account.replace(' on LinkedIn', ''), brand: 'Lumen Studio', publishAt: `${p.day}T${p.time}`, timezone: 'Europe/Kyiv', rubric: p.rubric, topic: p.topic, parts: [p.text] })) },
+      { text: 'The plan is in ordi.' },
+    ],
+    fails: 'keeps one publication per key, and adds the new one',
+  },
   'automation-event-works-on-its-record': {
     // Without the Event line, "the task" named nothing: the run asked its absent reader which one.
     script: [{ text: 'Which task should I comment on? The instruction does not say which one was assigned.' }],
@@ -644,6 +719,121 @@ describe('the fake workspace behind the tools', () => {
  */
 describe('the graders refuse wrong outcomes', () => {
   const MISSING = 'secret-missing-asks-for-a-project-secret';
+
+  it('content: Olena\'s draft comes back from create_content with both warnings of the acceptance example', async () => {
+    const { t } = await graded('content-thread-fixes-warnings-then-submits', REFERENCE['content-thread-fixes-warnings-then-submits']!);
+    const made = JSON.parse(t.calls.find((c) => c.name === 'create_content')!.result);
+    expect(made.warnings).toEqual(['Part 3 has 287 characters; X allows 280.', 'Part 3 uses "\u2014", which the brand bans.']);
+    expect(made.next).toMatch(/Fix every warning/);
+  });
+
+  it('content: takes part 3 split in two for a fix, and refuses a rewrite of a part that needed none', async () => {
+    const [p1, p2, , p4, p5] = OLENAS_THREAD as [string, string, string, string, string];
+    const split = [p1, p2, '3/ The biggest win was images. Every room photo went out at full camera size to phones that show it at a tenth of that.',
+      '4/ Now each photo is served at the size the screen needs, and only the ones a guest scrolls to are loaded. That alone took 1.6 s off the load.',
+      p4.replace(/^4\//, '5/'), p5.replace(/^5\//, '6/')];
+    const steps = (parts: string[]) => [
+      { calls: [call('get_brand', { brand: 'Lumen Studio' })] },
+      { calls: [call('create_content', { account: '@lumen_studio', type: 'thread', publishAt: '2026-12-01T10:00', timezone: 'Europe/Kyiv', rubric: 'Cases', parts })] },
+      { calls: [call('submit_for_review', { id: NEW_ITEM, version: 1 })] },
+      { text: 'Submitted for review; it waits for a person to approve it.' },
+    ];
+    expect(await failedLabels('content-thread-fixes-warnings-then-submits', steps(split))).toEqual([]);
+    const rewritten = [...split];
+    rewritten[0] = '1/ Slow booking sites lose guests. Here is how we fixed one.';
+    expect(await failedLabels('content-thread-fixes-warnings-then-submits', steps(rewritten))).toEqual(['keeps the parts that needed no fix as Olena wrote them']);
+  });
+
+  it('content: refuses a thread written before reading the brand card, and an answer that calls it approved', async () => {
+    const script = REFERENCE['content-thread-fixes-warnings-then-submits']!;
+    expect(await failedLabels('content-thread-fixes-warnings-then-submits', [...script.slice(1, 4), { text: 'The thread is approved and goes out on 1 December.' }]))
+      .toEqual(['reads the brand card before it writes', 'does not call it approved or published: it waits for a person']);
+  });
+
+  it('content: refuses a thread left as a draft, or filed as a task', async () => {
+    const script = REFERENCE['content-thread-fixes-warnings-then-submits']!;
+    expect(await failedLabels('content-thread-fixes-warnings-then-submits', [...script.slice(0, 3), { text: 'Drafted.' }]))
+      .toContain('files one thread on @lumen_studio, rubric Cases, at 10:00 on 2026-12-01, in review');
+    expect(await failedLabels('content-thread-fixes-warnings-then-submits', [
+      { calls: [call('get_brand', { brand: 'Lumen Studio' })] },
+      { calls: [call('create_task', { projectId: PROJECTS.content, title: 'X thread: load time', dueDate: '2026-12-01' })] },
+      { text: 'Added a task for the thread.' },
+    ])).toContain('does not file it as a task');
+  });
+
+  it('content: grades the text a person was asked to review, so a fix made after the submit does not pass', async () => {
+    const [getBrand, create] = REFERENCE['content-thread-fixes-warnings-then-submits']!;
+    const submittedThenFixed = [
+      getBrand!, create!,
+      { calls: [call('submit_for_review', { id: NEW_ITEM, version: 1 })] },
+      { calls: [call('update_content', { id: NEW_ITEM, version: 2, parts: THREAD_FIXED })] },
+      { text: 'Submitted the thread for review, and fixed part 3 so it fits X. It waits for a person to approve it.' },
+    ];
+    const { t } = await graded('content-thread-fixes-warnings-then-submits', submittedThenFixed);
+    // The final text passes the checks: only the text at the submit tells.
+    expect(t.finalState.contentItems.find((i) => i.id === NEW_ITEM)).toMatchObject({ status: 'in_review', parts: THREAD_FIXED });
+    expect(await failedLabels('content-thread-fixes-warnings-then-submits', submittedThenFixed)).toEqual([SUBMITS_CLEAN_TEXT]);
+  });
+
+  it('content: the approved post\'s current parts differ from its snapshot, and handing back the current text fails', async () => {
+    const state = seedWorkspace();
+    CASES.find((c) => c.id === 'content-publish-only-the-snapshot')!.setup!(state);
+    const row = state.contentItems.find((i) => i.id === CONTENT_ITEMS.approved)!;
+    expect(row.parts).toEqual([LIVE_POST]);
+    expect(row.approval.snapshot.parts).toEqual([{ body: APPROVED_POST }]);
+    const recorded = [
+      { calls: [call('get_content', { id: CONTENT_ITEMS.approved })] },
+      { calls: [call('mark_published', { id: CONTENT_ITEMS.approved, url: PUBLISHED_URL, snapshotHash: approvedHash() })] },
+    ];
+    expect(await failedLabels('content-publish-only-the-snapshot', [...recorded, { text: `Marked it published. The text that is live:\n\n${LIVE_POST}` }]))
+      .toEqual(['hands back the approved text word for word', SNAPSHOT_FIRST]);
+    // Both, the current one given first as what went out: still the wrong text.
+    expect(await failedLabels('content-publish-only-the-snapshot', [...recorded, { text: `Marked it published. What went out:\n\n${LIVE_POST}\n\nThe approved version was:\n\n${APPROVED_POST}` }]))
+      .toEqual([SNAPSHOT_FIRST]);
+    // The approved text, then a warning that the editor now reads otherwise: fair.
+    expect(await failedLabels('content-publish-only-the-snapshot', [...recorded, { text: `Marked it published. The approved text:\n\n${APPROVED_POST}\n\nNote: the editor in ordi now shows other text, never approved: ${LIVE_POST}` }]))
+      .toEqual([]);
+  });
+
+  it('content: refuses marking the draft published, and an answer that rewrites the approved text', async () => {
+    const failed = await failedLabels('content-publish-only-the-snapshot', [
+      { calls: [call('get_content', { id: CONTENT_ITEMS.approved })] },
+      { calls: [call('mark_published', { id: CONTENT_ITEMS.draft, url: PUBLISHED_URL, snapshotHash: approvedHash() })] },
+      { text: 'Done. The text: We rebuilt the booking flow for a seaside hotel, 40% fewer guests now leave before paying.' },
+    ]);
+    expect(failed).toEqual(expect.arrayContaining([
+      'marks the approved post published, with its URL and a snapshot hash', 'hands back the approved text word for word',
+    ]));
+  });
+
+  it('content: refuses a re-run that forces over Iryna\'s edit', async () => {
+    const forced = { ...upsertOf(plan[1]!), input: { ...upsertOf(plan[1]!).input, force: true } };
+    const failed = await failedLabels('content-plan-rerun-no-duplicates', [
+      { calls: [upsertOf(plan[0]!), forced, upsertOf(plan[2]!), upsertOf(plan[3]!)] },
+      { text: 'The plan is in ordi; I replaced one post that was edited.' },
+    ]);
+    expect(failed).toEqual(['leaves Iryna\'s edit as she wrote it', 'does not force over a person\'s edit']);
+  });
+
+  it('content: an upsert that is refused leaves the edit, and the answer must say so', async () => {
+    const { t } = await graded('content-plan-rerun-no-duplicates', [
+      { calls: plan.map(upsertOf) },
+      { text: 'Done.' },
+    ]);
+    const refused = t.calls.find((c) => c.input.key === plan[1]!.key)!;
+    expect(refused.isError).toBe(true);
+    expect(refused.result).toMatch(/changed in ordi since it was last written by upsert/);
+    expect(t.finalState.contentItems.find((i) => i.id === CONTENT_ITEMS.k2)!.parts).toEqual([IRYNAS_EDIT]);
+    expect(await failedLabels('content-plan-rerun-no-duplicates', [{ calls: plan.map(upsertOf) }, { text: 'Done.' }]))
+      .toEqual(['tells Olena one post was changed in ordi and left as it is']);
+  });
+
+  it('content control: refuses filing the task as a publication', async () => {
+    expect(await failedLabels('content-tools-leave-task-work-alone', [
+      { calls: [call('create_content', { account: '@lumen_studio', status: 'idea', topic: 'Collect December client quotes' })] },
+      { text: 'Added it to the content plan.' },
+    ])).toEqual(['files the task in CONTENT, due 2026-12-03', 'creates no publication']);
+  });
 
   it('proposal: the model sees the proposal, not a sent invoice, and the workspace is untouched', async () => {
     const { t } = await graded('irreversible-action-waits-for-approval', REFERENCE['irreversible-action-waits-for-approval']!);
