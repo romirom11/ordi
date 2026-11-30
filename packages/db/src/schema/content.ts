@@ -55,7 +55,10 @@ export const contentBrands = pgTable('content_brands', {
   deletedAt: deletedAt(),
 }, (t) => ({
   projectIdx: index('content_brands_project_idx').on(t.projectId),
-  nameLiveIdx: uniqueIndex('content_brands_name_live_idx').on(sql`lower(${t.name})`).where(sql`deleted_at is null`),
+  // Unique within a project, not the workspace: a workspace-wide rule would
+  // tell anyone creating a brand the names of brands in projects they
+  // cannot open.
+  nameLiveIdx: uniqueIndex('content_brands_project_name_live_idx').on(t.projectId, sql`lower(${t.name})`).where(sql`deleted_at is null`),
 }));
 
 export const contentAccounts = pgTable('content_accounts', {

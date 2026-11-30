@@ -102,7 +102,16 @@ describe('reading brands', () => {
     expect(calls).toEqual([{ method: 'GET', path: `/content/brands/${BRAND_ID}` }]);
     const res: any = await client.callTool({ name: 'get_brand', arguments: { brand: 'Personal' } });
     expect(res.isError).toBe(true);
-    expect(res.content[0].text).toContain('Solovei, Ordi');
+    expect(res.content[0].text).toContain('Solovei (SOL), Ordi (ORD)');
+  });
+
+  it('asks for the id when two visible projects each have a brand of that name', async () => {
+    const { api } = fake();
+    api.get = async <T>(): Promise<T> => ({ data: [brand(), brand({ id: '01JBRAND000000000000000003', project: { id: 'p-3', key: 'CLI', name: 'Client' } })] } as T);
+    const client = await connect(api);
+    const res: any = await client.callTool({ name: 'get_brand', arguments: { brand: 'Solovei' } });
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toMatch(/More than one brand.*Solovei \(SOL\).*Solovei \(CLI\).*Pass the id/);
   });
 
   it('says so when the token reaches the brand as a guest, who never gets the card', async () => {

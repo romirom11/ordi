@@ -160,12 +160,14 @@ const RESOLVERS: Record<string, Resolver> = {
     const ref = str(args.brand);
     if (!ref) return hidden;
     const { db } = getDb();
-    const [b] = await db.select({ id: contentBrands.id, name: contentBrands.name, projectId: contentBrands.projectId, project: projects.name })
+    const rows = await db.select({ id: contentBrands.id, name: contentBrands.name, projectId: contentBrands.projectId, project: projects.name })
       .from(contentBrands).innerJoin(projects, eq(projects.id, contentBrands.projectId))
       .where(and(isNull(contentBrands.deletedAt), isNull(projects.deletedAt),
-        sql`(${contentBrands.id} = ${ref} or lower(${contentBrands.name}) = lower(${ref}))`))
-      .limit(1);
-    if (!b || !(await scope.projectIds()).has(b.projectId)) return hidden;
+        sql`(${contentBrands.id} = ${ref} or lower(${contentBrands.name}) = lower(${ref}))`));
+    // Names repeat across projects; only one the reader can open names it.
+    const visible = await scope.projectIds();
+    const b = rows.find((r) => visible.has(r.projectId));
+    if (!b) return hidden;
     return { label: b.name, context: b.project, link: `/content/brands/${b.id}` };
   },
 

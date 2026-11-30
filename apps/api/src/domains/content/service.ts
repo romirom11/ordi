@@ -14,7 +14,7 @@ import type {
   ContentBrandFact,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { assertProject } from '../../core/access';
+import { assertProject, effectiveProjectRole } from '../../core/access';
 import { writeActivity } from '../../core/activity';
 import { assertVersion, assertUpdated } from '../../core/locking';
 import { err } from '../../lib/errors';
@@ -84,6 +84,8 @@ export interface BrandView {
   rubrics?: RubricView[];
   /** The rules writers follow; left out for a guest. */
   card?: BrandCard;
+  /** What this reader may do: edit the card, accounts and rubrics; delete or move the brand. */
+  access: { edit: boolean; admin: boolean };
   updatedAt: string;
 }
 
@@ -220,16 +222,27 @@ async function brandViews(actor: Actor, brands: BrandRow[]): Promise<BrandView[]
   const [accounts, rubrics, projectRows] = await Promise.all([
     accountsOf(ids),
     isGuest(actor) ? Promise.resolve(new Map<string, RubricView[]>()) : rubricsOf(ids),
-    db.select({ id: projects.id, key: projects.key, name: projects.name }).from(projects).where(inArray(projects.id, projectIds)),
+    db.select({ id: projects.id, key: projects.key, name: projects.name, visibility: projects.visibility })
+      .from(projects).where(inArray(projects.id, projectIds)),
   ]);
   const projectById = new Map(projectRows.map((p) => [p.id, p]));
   const guest = isGuest(actor);
+  // The same rule the writes apply (assertPerson, then the project role).
+  const writer = actor.actorType === 'user' && !guest;
+  const roleOf = (projectId: string) => {
+    const p = projectById.get(projectId);
+    return p ? effectiveProjectRole(actor, { id: p.id, visibility: p.visibility as 'workspace' | 'private' }) : null;
+  };
   return brands.map((b) => ({
     id: b.id,
-    project: projectById.get(b.projectId) ?? { id: b.projectId, key: '', name: '' },
+    project: (({ id, key, name }) => ({ id, key, name }))(projectById.get(b.projectId) ?? { id: b.projectId, key: '', name: '' }),
     name: b.name, color: b.color, position: b.position, version: b.version,
     accounts: accounts.get(b.id) ?? [],
     ...(guest ? {} : { rubrics: rubrics.get(b.id) ?? [], card: cardOf(b) }),
+    access: {
+      edit: writer && (roleOf(b.projectId) === 'member' || roleOf(b.projectId) === 'admin'),
+      admin: writer && roleOf(b.projectId) === 'admin',
+    },
     updatedAt: b.updatedAt.toISOString(),
   }));
 }
@@ -270,7 +283,7 @@ export async function createBrand(actor: Actor, input: z.infer<typeof contentBra
       position: (max ?? -1) + 1, createdBy: actor.userId,
     }).returning();
   } catch (e) {
-    if (nameTaken(e)) throw err.domain(`A brand named "${input.name}" already exists`);
+    if (nameTaken(e)) throw err.domain(`This project already has a brand named "${input.name}"`);
     throw e;
   }
   await writeActivity(db, {
@@ -310,7 +323,7 @@ export async function updateBrand(actor: Actor, id: string, input: z.infer<typeo
       .where(and(eq(contentBrands.id, id), eq(contentBrands.version, before.version)))
       .returning();
   } catch (e) {
-    if (nameTaken(e)) throw err.domain(`A brand named "${input.name}" already exists`);
+    if (nameTaken(e)) throw err.domain(`This project already has a brand named "${input.name}"`);
     throw e;
   }
   const updated = assertUpdated(row, (await brandViews(actor, [before]))[0]);

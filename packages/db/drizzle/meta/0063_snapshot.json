@@ -1,5 +1,5 @@
 {
-  "id": "24a58e1b-7deb-4963-8d54-a9e0b95cca5a",
+  "id": "fc3c0737-9013-4807-a0e5-a5b9b261b886",
   "prevId": "af607274-be83-435c-baca-226ae84fe998",
   "version": "7",
   "dialect": "postgresql",
@@ -16040,9 +16040,15 @@
           "method": "btree",
           "with": {}
         },
-        "content_brands_name_live_idx": {
-          "name": "content_brands_name_live_idx",
+        "content_brands_project_name_live_idx": {
+          "name": "content_brands_project_name_live_idx",
           "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "lower(\"name\")",
               "asc": true,

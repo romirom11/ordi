@@ -69,7 +69,7 @@ ALTER TABLE "content_brands" ADD CONSTRAINT "content_brands_project_id_projects_
 ALTER TABLE "content_rubrics" ADD CONSTRAINT "content_rubrics_brand_id_content_brands_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."content_brands"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "content_accounts_brand_idx" ON "content_accounts" USING btree ("brand_id");--> statement-breakpoint
 CREATE INDEX "content_brands_project_idx" ON "content_brands" USING btree ("project_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "content_brands_name_live_idx" ON "content_brands" USING btree (lower("name")) WHERE deleted_at is null;--> statement-breakpoint
+CREATE UNIQUE INDEX "content_brands_project_name_live_idx" ON "content_brands" USING btree ("project_id",lower("name")) WHERE deleted_at is null;--> statement-breakpoint
 CREATE INDEX "content_rubrics_brand_idx" ON "content_rubrics" USING btree ("brand_id");--> statement-breakpoint
 -- The networks most teams start with; each is data the workspace can edit or archive.
 INSERT INTO "content_networks" ("id", "kind", "name", "char_limit", "size_presets", "position") VALUES

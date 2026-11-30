@@ -68,12 +68,20 @@ describe('a brand and its card', () => {
     expect(b.rubrics).toEqual([expect.objectContaining({ name: 'Analytics', targetShare: 40, color: '#1f6feb' })]);
   });
 
-  it('refuses a second brand of the same name, whatever its case or project', async () => {
-    const res = await owner.post('/content/brands', { projectId: beta, name: 'solovei' });
+  it('refuses a second brand of the same name in one project, whatever its case', async () => {
+    const res = await owner.post('/content/brands', { projectId: acme, name: 'solovei' });
     expect(res.status).toBe(422);
     expect((await json(res)).error.code).toBe('domain_rule');
-    const rename = await owner.patch(`/content/brands/${ordi.id}`, { name: 'SOLOVEI', version: 1 });
+    const other = await json(owner.post('/content/brands', { projectId: acme, name: 'Other' }));
+    const rename = await owner.patch(`/content/brands/${other.id}`, { name: 'SOLOVEI', version: 1 });
     expect(rename.status).toBe(422);
+    await owner.del(`/content/brands/${other.id}`);
+  });
+
+  it('allows the same name in another project, so a name tells nothing about projects one cannot open', async () => {
+    const twin = await owner.post('/content/brands', { projectId: beta, name: 'Solovei' });
+    expect(twin.status).toBe(201);
+    await owner.del(`/content/brands/${(await json(twin)).id}`);
   });
 
   it('refuses an edit made against a stale version', async () => {
@@ -118,6 +126,9 @@ describe('who sees a brand', () => {
     expect(own.name).toBe('Solovei');
     expect(own).not.toHaveProperty('card');
     expect(own).not.toHaveProperty('rubrics');
+    expect(own.access).toEqual({ edit: false, admin: false });
+    expect((await json(owner.get(`/content/brands/${solovei.id}`))).access).toEqual({ edit: true, admin: true });
+    expect((await json(agent.get(`/content/brands/${solovei.id}`))).access).toEqual({ edit: false, admin: false });
   });
 
   it('gives a guest no brand trail', async () => {

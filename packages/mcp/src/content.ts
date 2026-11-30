@@ -125,17 +125,26 @@ export function brandPatch(current: { name: string; color: string; card: BrandCa
   return patch;
 }
 
-/** A brand by id, or by its name in any case; the error lists the names this token can see. */
+const brandLabel = (b: Row) => `${b.name} (${b.project?.key ?? '?'})`;
+
+/**
+ * A brand by id, or by its name in any case. Names are unique per project,
+ * so a name two visible projects share needs the id; the errors list what
+ * this token can see.
+ */
 async function resolveBrand(client: OrdiClient, ref: string): Promise<Row> {
   const wanted = ref.trim();
   if (isId(wanted)) return client.get<Row>(apiPath`/content/brands/${wanted}`);
   const res = await client.get<{ data: Row[] }>('/content/brands');
-  const hit = res.data.find((b) => same(String(b.name ?? ''), wanted));
-  if (!hit) {
-    const names = res.data.map((b) => b.name).join(', ');
+  const hits = res.data.filter((b) => same(String(b.name ?? ''), wanted));
+  if (hits.length > 1) {
+    throw new Error(`More than one brand is named "${ref}": ${hits.map((b) => `${brandLabel(b)} id ${b.id}`).join('; ')}. Pass the id.`);
+  }
+  if (!hits.length) {
+    const names = res.data.map(brandLabel).join(', ');
     throw new Error(`Brand "${ref}" not found, or this token cannot see it. Brands it can see: ${names || '(none)'}.`);
   }
-  return hit;
+  return hits[0]!;
 }
 
 const accountOut = (a: Row) => ({
