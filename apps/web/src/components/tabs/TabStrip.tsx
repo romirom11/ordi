@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft, ArrowRight, BookText, CalendarRange, CheckSquare, Clock, FolderKanban, Handshake,
-  LayoutDashboard, LayoutGrid, Plus, Receipt, Settings, User as UserIcon,
+  LayoutDashboard, LayoutGrid, Megaphone, Plus, Receipt, Settings, User as UserIcon,
   Users, X,
 } from 'lucide-react';
 import { extendDict, useT } from '../../lib/i18n';
@@ -84,6 +84,7 @@ function tabIcon(url: string): ReactNode {
     case 'people': return <Users size={13} />;
     case 'resourcing': return <CalendarRange size={13} />;
     case 'dashboards': return <LayoutGrid size={13} />;
+    case 'content': return <Megaphone size={13} />;
     case 'settings': return <Settings size={13} />;
     case 'profile': return <UserIcon size={13} />;
     default: return <LayoutDashboard size={13} />;

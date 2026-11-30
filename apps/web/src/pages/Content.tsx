@@ -1,0 +1,159 @@
+/**
+ * Content (plan 2026-11-30-001). Unit U1 is the Brands view: every brand
+ * the reader can see, with its project and accounts; a brand opens in a side
+ * panel at /content/brands/:id, which an Inbox proposal links to as well.
+ * The calendar and the publications come with later units.
+ */
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Megaphone, Plus } from 'lucide-react';
+import { api, ApiError } from '../lib/api';
+import { useCan } from '../lib/auth';
+import { useT } from '../lib/i18n';
+import { useNavigate } from '../lib/router';
+import { useContentBrands, type ContentBrand } from '../lib/queries';
+import { useProjectsLookup } from '../components/crm/shared';
+import { Breadcrumbs, Button, EmptyState, Input, PageBody, PageHeader, Select, Skeleton } from '../components/ui';
+import { Dialog, toast } from '../components/overlays';
+import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel';
+import { BrandDot, NetworkIcon } from '../components/content/shared';
+import { fill } from '../components/content/i18n';
+
+export function ContentPage({ brandId }: { brandId?: string }) {
+  const t = useT();
+  const can = useCan();
+  const navigate = useNavigate();
+  const brands = useContentBrands();
+  const [creating, setCreating] = useState(false);
+  // A guest of a project reads its brands but never creates one.
+  const mayCreate = can('projects.read');
+  const list = brands.data ?? [];
+
+  return (
+    <div>
+      <PageHeader
+        title={t('nav.content')}
+        subtitle={t('content.subtitle')}
+        breadcrumbs={<Breadcrumbs items={[{ label: t('nav.content') }]} />}
+        actions={mayCreate && <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>}
+      />
+      <PageBody width="wide">
+        <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-faint">{t('content.brands')}</h2>
+        {brands.isLoading ? (
+          <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+        ) : brands.isError ? (
+          <p className="text-sm text-destructive">{t('content.loadFailed')}</p>
+        ) : list.length === 0 ? (
+          <div className="rounded-lg border border-border bg-card">
+            <EmptyState
+              icon={<Megaphone size={18} />}
+              title={t('content.empty')}
+              hint={mayCreate ? t('content.emptyHint') : t('content.emptyGuestHint')}
+              action={mayCreate ? <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button> : undefined}
+            />
+          </div>
+        ) : (
+          <div className="divide-y divide-border rounded-lg border border-border bg-card">
+            {list.map((b) => <BrandRow key={b.id} brand={b} onOpen={() => navigate(`/content/brands/${b.id}`)} />)}
+          </div>
+        )}
+      </PageBody>
+
+      <BrandPanel brandId={brandId ?? null} onClose={() => navigate('/content')} />
+      <NewBrandDialog open={creating} onClose={() => setCreating(false)} />
+    </div>
+  );
+}
+
+function BrandRow({ brand: b, onOpen }: { brand: ContentBrand; onOpen: () => void }) {
+  const t = useT();
+  const accounts = b.accounts.filter((a) => !a.archived);
+  const rubrics = (b.rubrics ?? []).filter((r) => !r.archived);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-muted/50"
+    >
+      <BrandDot color={b.color} size={12} />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-[13px] font-medium">{b.name}</span>
+          <span className="shrink-0 font-mono text-[11px] text-faint">{b.project.key}</span>
+          <span className="truncate text-xs text-muted-foreground">{b.project.name}</span>
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {accounts.length === 0
+            ? <span className="text-faint">{t('content.noAccounts')}</span>
+            : accounts.map((a) => (
+              <span key={a.id} className="flex items-center gap-1" title={a.network.name}>
+                <NetworkIcon kind={a.network.kind} size={12} />
+                {a.handle}
+              </span>
+            ))}
+        </div>
+      </div>
+      {b.rubrics && <span className="shrink-0 text-xs text-faint">{fill(t('content.rubricCount'), { n: rubrics.length })}</span>}
+    </button>
+  );
+}
+
+function NewBrandDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const projects = useProjectsLookup();
+  const [name, setName] = useState('');
+  const [projectId, setProjectId] = useState('');
+  const [color, setColor] = useState('#6b7280');
+  const [language, setLanguage] = useState('uk');
+
+  const create = useMutation({
+    mutationFn: () => api.post<ContentBrand>('/content/brands', { name: name.trim(), projectId, color, language }),
+    onSuccess: (b) => {
+      qc.invalidateQueries({ queryKey: ['content-brands'] });
+      toast(t('content.created'));
+      setName('');
+      onClose();
+      navigate(`/content/brands/${b.id}`);
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.saveFailed')),
+  });
+
+  return (
+    <Dialog open={open} onClose={onClose} title={t('content.newBrand')}>
+      <form
+        className="space-y-3"
+        onSubmit={(e) => { e.preventDefault(); if (name.trim() && projectId) create.mutate(); }}
+      >
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.name')}</span>
+          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.project')}</span>
+          <Select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="w-full">
+            <option value="" disabled>{t('content.pickProject')}</option>
+            {(projects.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.key ? `${p.key} · ` : ''}{p.name}</option>)}
+          </Select>
+        </label>
+        <div className="flex items-end gap-3">
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.color')}</span>
+            <input type="color" value={color} onChange={(e) => setColor(e.target.value)} className="h-8 w-12 cursor-pointer rounded-md border border-input bg-transparent p-0.5" />
+          </label>
+          <label className="block flex-1">
+            <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.language')}</span>
+            <Select value={language} onChange={(e) => setLanguage(e.target.value)} className="w-full">
+              {CONTENT_LANGUAGES.map((l) => <option key={l} value={l}>{t(`content.lang.${l}`, l)}</option>)}
+            </Select>
+          </label>
+        </div>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
+          <Button type="submit" size="sm" variant="primary" disabled={!name.trim() || !projectId || create.isPending}>{t('content.create')}</Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

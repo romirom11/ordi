@@ -14,6 +14,7 @@ import { Link } from '../../lib/router';
 import { useT, extendDict } from '../../lib/i18n';
 import { Badge, Button, Input, Spinner, cn, fmtRelative } from '../ui';
 import { toast } from '../overlays';
+import '../content/i18n';
 
 extendDict({
   en: {
@@ -25,6 +26,9 @@ extendDict({
     'proposal.tool.update_note': 'Rewrite a CRM note',
     'proposal.tool.update_kb_page': 'Rewrite a knowledge base page',
     'proposal.tool.send_invoice': 'Email an invoice to the client',
+    'proposal.tool.update_brand': 'Change a brand card',
+    'proposal.brand.factsEdited': 'edits {n}',
+    'proposal.brand.factsRemoved': 'removes {n}',
     'proposal.hidden': 'a record you cannot open',
     'proposal.by': 'Proposed by {agent}',
     'proposal.waitingOn': 'waits for {name}',
@@ -57,6 +61,9 @@ extendDict({
     'proposal.tool.update_note': 'Переписування нотатки CRM',
     'proposal.tool.update_kb_page': 'Переписування сторінки бази знань',
     'proposal.tool.send_invoice': 'Надсилання рахунку клієнтові',
+    'proposal.tool.update_brand': 'Зміна картки бренду',
+    'proposal.brand.factsEdited': 'змінює: {n}',
+    'proposal.brand.factsRemoved': 'прибирає: {n}',
     'proposal.hidden': 'запис, до якого у вас немає доступу',
     'proposal.by': 'Пропонує {agent}',
     'proposal.waitingOn': 'чекає на {name}',
@@ -158,6 +165,7 @@ export function ProposalCard({ proposal: p, showTask = false }: {
         </p>
         {p.declineReason && <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">{p.declineReason}</p>}
         {p.error && <p className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs text-destructive">{p.error}</p>}
+        {p.tool === 'update_brand' && p.arguments && <BrandChanges args={p.arguments} />}
         {p.arguments && (
           <details className="mt-1">
             <summary className="cursor-pointer list-none text-xs text-muted-foreground hover:text-foreground">{t('proposal.details')}</summary>
@@ -196,5 +204,49 @@ export function ProposalCard({ proposal: p, showTask = false }: {
         </div>
       )}
     </div>
+  );
+}
+
+const BRAND_TEXTS = ['name', 'color', 'language', 'positioning', 'audience', 'tone', 'numberRules'] as const;
+const BRAND_LISTS = ['bannedTopics', 'bannedWords', 'bannedSymbols', 'neverMention'] as const;
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+const clip = (s: string, n = 140) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/**
+ * What an update_brand proposal changes, in the card's own words: texts it
+ * replaces, entries it adds (+) or removes (−), facts it adds, edits or
+ * removes. The raw arguments stay behind "What it will change".
+ */
+function BrandChanges({ args }: { args: Record<string, unknown> }) {
+  const t = useT();
+  const lines: { label: string; text: string }[] = [];
+  for (const f of BRAND_TEXTS) {
+    if (typeof args[f] === 'string') lines.push({ label: t(`content.${f}`, f), text: clip(args[f] as string) || '–' });
+  }
+  for (const f of BRAND_LISTS) {
+    const change = args[f] as { add?: unknown; remove?: unknown } | undefined;
+    if (!change || typeof change !== 'object') continue;
+    const parts = [...strs(change.add).map((x) => `+ ${x}`), ...strs(change.remove).map((x) => `− ${x}`)];
+    if (parts.length) lines.push({ label: t(`content.${f}`, f), text: parts.join(', ') });
+  }
+  const facts = args.facts as { add?: unknown; update?: unknown; remove?: unknown } | undefined;
+  if (facts && typeof facts === 'object') {
+    const parts: string[] = [];
+    for (const a of Array.isArray(facts.add) ? facts.add as { text?: unknown; confirmed?: unknown }[] : []) {
+      if (typeof a?.text === 'string') parts.push(`+ «${clip(a.text, 80)}» (${a.confirmed ? t('content.factConfirmed') : t('content.factUnconfirmed')})`);
+    }
+    if (Array.isArray(facts.update) && facts.update.length) parts.push(fill(t('proposal.brand.factsEdited'), { n: String(facts.update.length) }));
+    if (Array.isArray(facts.remove) && facts.remove.length) parts.push(fill(t('proposal.brand.factsRemoved'), { n: String(facts.remove.length) }));
+    if (parts.length) lines.push({ label: t('content.facts'), text: parts.join('; ') });
+  }
+  if (!lines.length) return null;
+  return (
+    <ul className="mt-1 space-y-0.5 text-xs">
+      {lines.map((l) => (
+        <li key={l.label} className="break-words [overflow-wrap:anywhere]">
+          <span className="text-muted-foreground">{l.label}:</span> {l.text}
+        </li>
+      ))}
+    </ul>
   );
 }
