@@ -484,6 +484,13 @@
       "when": 1796054520969,
       "tag": "0068_content_media",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1796055462919,
+      "tag": "0069_content_digest",
+      "breakpoints": true
     }
   ]
 }

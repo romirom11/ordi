@@ -158,7 +158,7 @@ export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[];
                 <EmptyState icon={<CalendarDays size={18} />} title={t('content.planEmpty')} hint={t('content.planEmptyHint')} />
               </div>
             ) : (
-              <DayList days={days} items={dated} onOpen={open} />
+              <DayList days={days} items={dated} onOpen={open} focus={sp.get('date')} />
             )}
           </div>
           {showUndated && <UndatedTray items={undated} onOpen={open} />}

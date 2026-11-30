@@ -81,6 +81,8 @@ export const workspaceSettingsUpdateSchema = z.object({
   }, 'Not a time zone').optional(),
   /** Percentage points a rubric may stray from its target share before the rubric balance marks it drifting. */
   contentRubricDriftPp: z.number().int().min(1).max(100).optional(),
+  /** The local hour (workspace time zone) each person's digest of tomorrow's publications goes out. */
+  contentDigestHour: z.number().int().min(0).max(23).optional(),
   modules: modulesSchema.optional(),
   integrations: integrationsSchema.optional(),
   invoiceSettings: invoiceSettingsSchema.optional(),

@@ -22,6 +22,7 @@ import { userCanOpenPage, userCanOpenProject } from '../core/access';
 import { startFromEvent } from '../domains/automations/service';
 import { userCanSeeContentItem } from '../domains/content/access';
 import { itemLabel } from '../domains/content/items';
+import { contentDigestFor } from '../domains/content/digest';
 
 export interface Consumer {
   name: string;
@@ -109,6 +110,8 @@ async function notify(
         dueToday: Number(payload.dueToday ?? 0),
         upcoming: Number(payload.upcoming ?? 0),
         waitingReply: Number(payload.waitingReply ?? 0),
+        notApproved: Number(payload.notApproved ?? 0),
+        date: (payload.date as string) ?? '',
         nurtureDue: Number(payload.nurtureDue ?? 0),
         noNextAction: Number(payload.noNextAction ?? 0),
         outcome: (payload.outcome as string) ?? '',
@@ -172,7 +175,7 @@ const NOTIFY_KEYS = new Set([
   'task.assigned', 'comment.mentioned', 'comment.created', 'task.status_changed', 'task.input_requested',
   'invoice.paid', 'payment.recorded', 'quote.accepted', 'quote.declined',
   'leave.requested', 'leave.decided',
-  'sales.work_digest', 'agent.run_finished', 'agent.needs_input', 'content.returned',
+  'sales.work_digest', 'agent.run_finished', 'agent.needs_input', 'content.returned', 'content.digest',
 ]);
 
 /**
@@ -204,6 +207,8 @@ export function notificationPath(type: string, payload: Record<string, unknown>)
   const spaceId = payload.spaceId as string | undefined;
   // A KB mention lands on the page, not on an unrelated task list.
   if (pageId && spaceId) return `/kb/${spaceId}/${pageId}`;
+  // The digest opens tomorrow's day in the plan's list.
+  if (type === 'content.digest') return payload.date ? `/content?mode=list&date=${payload.date as string}` : '/content?mode=list';
   if (type.startsWith('content.')) return payload.itemId ? `/content?item=${payload.itemId as string}` : '/content';
   if (type.startsWith('task.') || type.startsWith('comment.') || type.startsWith('git.')
     || type === 'agent.run_finished' || type === 'agent.needs_input') {
@@ -481,6 +486,12 @@ const notifications: Consumer = {
       case 'sales.work_digest_due': {
         const digest = await liveSalesDigest(p.userId, p.localDate);
         if (digest) await notify(ev.id, [p.userId], 'sales.work_digest', null, digest, self);
+        break;
+      }
+      // Tomorrow's publications, read as they stand now and with the person's access now (content/digest.ts).
+      case 'content.digest_due': {
+        const digest = await contentDigestFor(p.userId, p.date, p.timeZone);
+        if (digest) await notify(ev.id, [p.userId], 'content.digest', null, { ...digest }, self);
         break;
       }
       default:

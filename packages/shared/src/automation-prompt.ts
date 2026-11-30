@@ -106,6 +106,19 @@ export interface AutomationBriefInput {
   now: Date;
 }
 
+/**
+ * How the run reads a record the event names and does not quote (a
+ * publication: its id, brand and status, never its text): the tool, by the
+ * id the Event line gives. The run reads it under its own access.
+ */
+function readLine(ev: Pick<DomainEvent, 'type' | 'aggregateId' | 'payload'>): string[] {
+  if (!isTriggerEventType(ev.type)) return [];
+  const decl = EVENT_TRIGGERS[ev.type] as { readWith?: { tool: string; idField: string } };
+  if (!decl.readWith) return [];
+  const id = eventFields(ev).find(([k]) => k === decl.readWith!.idField)?.[1];
+  return id ? [`Read it with: ${decl.readWith.tool} (id ${id}). The event carries no text of its own.`] : [];
+}
+
 /** The run's prompt: the context block ordi writes, then the owner's instruction. */
 export function buildAutomationBrief(input: AutomationBriefInput): string {
   const { trigger } = input;
@@ -118,7 +131,7 @@ export function buildAutomationBrief(input: AutomationBriefInput): string {
       : 'the schedule';
   const name = JSON.stringify(line(input.name));
   const event = by.kind === 'event'
-    ? [`Event: ${by.event.type} · ${by.event.aggregateType} ${line(by.event.aggregateId)}${eventFields(by.event).map(([k, v]) => ` · ${k} ${v}`).join('')}`]
+    ? [`Event: ${by.event.type} · ${by.event.aggregateType} ${line(by.event.aggregateId)}${eventFields(by.event).map(([k, v]) => ` · ${k} ${v}`).join('')}`, ...readLine(by.event)]
     : [];
   return [
     '<ordi_automation>',

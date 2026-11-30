@@ -435,5 +435,10 @@ export const workspaceSettings = pgTable('workspace_settings', {
    * it drifting (content plan 2026-11-30-001, R17).
    */
   contentRubricDriftPp: integer('content_rubric_drift_pp').notNull().default(10),
+  /**
+   * The local hour, in `timezone`, each person's digest of tomorrow's
+   * publications goes out (content plan 2026-11-30-001, R23).
+   */
+  contentDigestHour: integer('content_digest_hour').notNull().default(17),
   ...timestamps,
 });

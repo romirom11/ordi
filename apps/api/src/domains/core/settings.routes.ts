@@ -58,7 +58,7 @@ export function settingsRoutes() {
     const [existing] = await db.select().from(schema.workspaceSettings).where(eq(schema.workspaceSettings.id, 'workspace'));
 
     const allowed: Record<string, unknown> = {};
-    for (const k of ['name', 'logo', 'legalDetails', 'workingDays', 'defaultCurrency', 'defaultBillable', 'defaultEstimateUnit', 'sensitiveAuditRetentionMonths', 'timezone', 'contentRubricDriftPp']) {
+    for (const k of ['name', 'logo', 'legalDetails', 'workingDays', 'defaultCurrency', 'defaultBillable', 'defaultEstimateUnit', 'sensitiveAuditRetentionMonths', 'timezone', 'contentRubricDriftPp', 'contentDigestHour']) {
       if ((patch as Record<string, unknown>)[k] !== undefined) allowed[k] = (patch as Record<string, unknown>)[k];
     }
     // modules + integrations are merged (not replaced) so partial patches keep other keys.

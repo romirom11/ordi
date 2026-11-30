@@ -26,6 +26,8 @@ import { ConfirmDialog, SidePanel, toast } from '../components/overlays';
 import { Disclosure, Field } from '../components/settings/primitives';
 import { EventLine } from '../components/task/AgentRunsBlock';
 import { useCompanies, useDealStages, useProjectsLookup } from '../components/crm/shared';
+import { useContentBrands } from '../lib/queries';
+import { useModules } from '../components/ModuleGate';
 
 extendDict({
   en: {
@@ -113,6 +115,7 @@ extendDict({
     'auto.form.filter.project': 'Project',
     'auto.form.filter.company': 'Company',
     'auto.form.filter.deal_stage': 'Deal stage',
+    'auto.form.filter.brand': 'Brand',
     'auto.form.placeholders': 'Placeholders, filled in from the event:',
     'auto.form.eventHint': 'It runs as whoever it runs as, so it starts only for events they can see. What an automation run does starts no other automation.',
     // the event in words, after "When"
@@ -134,6 +137,10 @@ extendDict({
     'auto.event.invoice.overdue': 'an invoice becomes overdue',
     'auto.event.invoice.paid': 'an invoice is paid',
     'auto.event.payment.recorded': 'a payment is recorded',
+    'auto.event.content.submitted': 'a publication is submitted for review',
+    'auto.event.content.approved': 'a publication is approved',
+    'auto.event.content.returned': 'a publication is returned with a correction',
+    'auto.event.content.published': 'a publication is marked published',
     // the schedule in words
     'auto.sched.weekly': 'Every {days} at {time}, {city} time',
     'auto.sched.daily': 'Every day at {time}, {city} time',
@@ -225,6 +232,7 @@ extendDict({
     'auto.form.filter.project': 'Проєкт',
     'auto.form.filter.company': 'Компанія',
     'auto.form.filter.deal_stage': 'Етап угоди',
+    'auto.form.filter.brand': 'Бренд',
     'auto.form.placeholders': 'Підстановки, які заповнюються з події:',
     'auto.form.eventHint': 'Вона працює від імені того, кого ви обрали, тож запускається лише на події, які він бачить. Те, що робить запуск автоматизації, не запускає інших автоматизацій.',
     'auto.event.words': 'Коли {event}',
@@ -245,6 +253,10 @@ extendDict({
     'auto.event.invoice.overdue': 'рахунок прострочено',
     'auto.event.invoice.paid': 'рахунок оплачено',
     'auto.event.payment.recorded': 'записано оплату',
+    'auto.event.content.submitted': 'публікацію надіслано на погодження',
+    'auto.event.content.approved': 'публікацію погоджено',
+    'auto.event.content.returned': 'публікацію повернуто на виправлення',
+    'auto.event.content.published': 'публікацію позначено опублікованою',
     'auto.sched.weekly': '{days} о {time} (час: {city})',
     'auto.sched.daily': 'Щодня о {time} (час: {city})',
     'auto.sched.minutes': 'Кожні {n} хв',
@@ -489,14 +501,28 @@ function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; i
   );
 }
 
-/** The name of a filter's project, company or deal stage, once the list has loaded. */
+type FilterOption = { id: string; name: string };
+type FilterFieldProps = { kind: EventFilterKind; value: string; onChange: (v: string) => void };
+
+/** The name of a filter's project, company, deal stage or brand, once the list has loaded. */
 function FilterName({ kind, id }: { kind: EventFilterKind; id: string }) {
-  const options = useFilterOptions(kind);
+  return kind === 'brand' ? <BrandName id={id} /> : <ListedName kind={kind} id={id} />;
+}
+
+function BrandName({ id }: { id: string }) {
+  return <OptionName options={useBrandOptions()} id={id} />;
+}
+
+function ListedName({ kind, id }: { kind: EventFilterKind; id: string }) {
+  return <OptionName options={useFilterOptions(kind)} id={id} />;
+}
+
+function OptionName({ options, id }: { options: FilterOption[]; id: string }) {
   return <>{options.find((o) => o.id === id)?.name ?? '…'}</>;
 }
 
 /** What a filter of `kind` picks from. Each list is the one the CRM and project pages already load. */
-function useFilterOptions(kind: EventFilterKind): { id: string; name: string }[] {
+function useFilterOptions(kind: EventFilterKind): FilterOption[] {
   const projects = useProjectsLookup();
   const companies = useCompanies();
   const stages = useDealStages();
@@ -505,9 +531,26 @@ function useFilterOptions(kind: EventFilterKind): { id: string; name: string }[]
   return (stages.data ?? []).map((st) => ({ id: st.id, name: st.name }));
 }
 
-function FilterField({ kind, value, onChange }: { kind: EventFilterKind; value: string; onChange: (v: string) => void }) {
+/** The brands the reader can see: loaded only where a brand filter shows, as the content module may be off. */
+function useBrandOptions(): FilterOption[] {
+  const brands = useContentBrands();
+  return (brands.data ?? []).map((b) => ({ id: b.id, name: b.name }));
+}
+
+function FilterField(props: FilterFieldProps) {
+  return props.kind === 'brand' ? <BrandFilterField {...props} /> : <ListedFilterField {...props} />;
+}
+
+function BrandFilterField(props: FilterFieldProps) {
+  return <FilterSelect {...props} options={useBrandOptions()} />;
+}
+
+function ListedFilterField(props: FilterFieldProps) {
+  return <FilterSelect {...props} options={useFilterOptions(props.kind)} />;
+}
+
+function FilterSelect({ kind, value, onChange, options }: FilterFieldProps & { options: FilterOption[] }) {
   const t = useT();
-  const options = useFilterOptions(kind);
   return (
     <Field label={t(`auto.form.filter.${kind}`)}>
       <Select value={value} onChange={(e) => onChange(e.target.value)}>
@@ -575,6 +618,9 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
   const [f, setF] = useState<FormState>(() => initialForm(a, canPersonal));
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setF((prev) => ({ ...prev, [k]: v }));
+  // Publication events only where the content module is on (or the automation already starts on one).
+  const modules = useModules();
+  const eventTypes = TRIGGER_EVENT_TYPES.filter((type) => !type.startsWith('content.') || modules.enabled('content') || type === f.eventType);
   // An edit keeps the zone it was saved in; a new schedule gets the workspace's from the API.
   const zone = a?.schedule && a.schedule.kind !== 'interval' ? a.schedule.timezone : undefined;
   const workspaceZone = useWorkspaceTimeZone();
@@ -657,7 +703,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
         <>
           <Field label={t('auto.form.event')}>
             <Select value={f.eventType} onChange={(e) => set('eventType', e.target.value as TriggerEventType)}>
-              {TRIGGER_EVENT_TYPES.map((type) => <option key={type} value={type}>{fill(t('auto.event.words'), { event: t(`auto.event.${type}`, type) })}</option>)}
+              {eventTypes.map((type) => <option key={type} value={type}>{fill(t('auto.event.words'), { event: t(`auto.event.${type}`, type) })}</option>)}
             </Select>
           </Field>
           {filterableFields(f.eventType).map((fd) => (

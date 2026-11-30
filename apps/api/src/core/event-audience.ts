@@ -31,7 +31,7 @@ export async function eventAudience(ev: DomainEvent): Promise<EventAudience | nu
   const t = ev.type;
   // A job for the notifications consumer, which tells the person through
   // notification.created; no client listens for the job itself.
-  if (t === 'sales.work_digest_due') return null;
+  if (t === 'sales.work_digest_due' || t === 'content.digest_due') return null;
   // Before projectId: an invoice or a quote can name a project, and its
   // members are not, by that, readers of finance.
   if (t.startsWith('deal.')) return { permissionScope: ['deals.read'] };

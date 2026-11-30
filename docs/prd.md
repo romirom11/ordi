@@ -14,7 +14,7 @@ The agency's operational data is scattered across unconnected tools: clients in 
 
 ### 1.2. Solution
 
-One application with one database covering six domains:
+One application with one database covering seven domains:
 
 1. **CRM**: leads, companies, contacts, the Work queue, sales activities, playbooks, deals, notes, history.
 2. **Projects**: projects, tasks, cycles, relations, workflows, intake.
@@ -22,6 +22,7 @@ One application with one database covering six domains:
 4. **Time**: time tracking against tasks, rates, time billing.
 5. **Finance**: quotes, invoices, payments, recurring invoices, reminders, expenses, cost and profitability.
 6. **People (HR)**: employees, lifecycle, leave/absences, hiring, compensation as a cost rate.
+7. **Content**: brands and their cards, accounts, rubrics, the publication plan with approval by a person, ideas, media, social touches on CRM leads (section 12a).
 
 Plus cross-cutting concerns: RBAC, git integrations, automations on the event bus, search, notifications, audit, MCP agent.
 
@@ -294,6 +295,8 @@ roles ──< role_permissions│              │      cycles ──┘  │   
 **finance:** number_sequences (doc_type, period_key, last_value; atomically, FOR UPDATE), tax_rates (name, rate_percent), quotes (company_id, project_id?, number, status: draft/sent/viewed/accepted/declined/expired, currency, issue_date, valid_until, subtotal, tax_total, total, public_token, accepted_at, converted_invoice_id, custom_fields), quote_items, invoices (company_id, project_id?, quote_id?, number, status: draft/sent/viewed/partially_paid/paid/canceled, is_overdue computed, currency, issue_date, due_date, discount_type/value, subtotal, tax_total, total, amount_paid, notes, terms, public_token, sent_at, reminders_paused bool, language uk|en, custom_fields), invoice_items (description, quantity, unit_price, tax_rate_id?, amount, position, source: manual|time|quote), payments (invoice_id, amount, currency, date, method, reference, notes), recurring_invoices (company_id, project_id?, frequency, next_issue_date, items_template JSONB, auto_send, status), credit_notes (invoice_id, amount, reason, date), expenses (company_id?, project_id?, category_id, amount, currency, date, description, attachment_id), expense_categories, reminder_rules (offset_days signed, template_id, active), email_templates (type, subject, body with placeholders), reminder_log (invoice_id, rule_id, sent_at).
 
 **integrations:** git_connections (provider: github/gitlab/gitea, installation/credentials JSONB encrypted, webhook_secret, installation_id + account_login for the GitHub App, status: connected/revoked/suspended), git_repositories (connection_id, external_id, full_name, default_branch), project_repositories (project_id, repository_id), git_links (task_id, repository_id, type: branch/commit/pr/mr, external_ref, title, url, state: open/merged/closed, author, updated_at), git_automation_rules (project_id, trigger: pr_opened/pr_merged/pr_closed/branch_created, target_status_id).
+
+**content:** content_networks (kind, name, char_limit, size_presets), content_brands (project_id, name, colour, language, the card: positioning, audience, tone, bans, never-mention, number rules), content_brand_facts, content_accounts (brand_id, network_id, handle, url, kind), content_rubrics (brand_id, name, target_share), content_items (brand_id, account_id, type, status, paused_from, publish_at + timezone, topic, blocker, sources, target_url, published_url, assignee_id, rubric_id, idea_id, sibling_of, external_key, returned, version), content_item_parts, content_item_versions, content_item_approvals (snapshot JSONB, snapshot_hash, item_version), content_item_comments (kind: comment|review), content_ideas, content_assets, content_asset_versions, content_item_assets, content_digest_runs (user_id + local_date). Section 12a.
 
 ### 5.4. Fixed cardinalities (the most expensive decisions)
 
@@ -621,6 +624,81 @@ Every access to compensation and read_sensitive is additionally written to the a
 
 ---
 
+## 12a. Content module
+
+Plan: [2026-11-30-001](plans/2026-11-30-001-feature-content-planning-plan.md), units U1-U8. The SMM team's working process is in [content-smm-process.md](content-smm-process.md); moving an old plan in, in [content-plan-migration.md](content-plan-migration.md).
+
+The content plan of the agency's own brands and its clients' brands: what goes out on which social account, when, and in whose words. The process it serves: agents write drafts, the SMM Lead assembles tomorrow's batch, a person approves every publication, and an agent publishes exactly the approved text and records the link. Planning only: ordi does not post to the networks, and metrics after publishing are a later candidate. The module is `content` in Settings → Modules.
+
+### 12a.1. Model
+
+- **Brand** (`content_brands`): name, colour, content language, and the card writers read before they write: positioning, audience, tone, banned topics, banned words, banned symbols, things never to mention, number rules, and facts (`content_brand_facts`: text, source URL, confirmed or not). A brand belongs to a project, and the project is its access boundary (12a.3). Only a person edits a card (12a.4).
+- **Network** (`content_networks`): workspace data in Settings → Content: kind, name, the character limit per part, image size presets. X (280), LinkedIn (3,000), Instagram (2,200) and Telegram (4,096) are seeded and editable.
+- **Account** (`content_accounts`): one handle or page of a brand on one network, personal or a page. **Rubric** (`content_rubrics`): a brand's heading with a target share; the targets need not sum to 100. Accounts, rubrics and networks are archived, never deleted.
+- **Publication** (`content_items`): one item for one account (cross-posting is "Duplicate to another account", a linked sibling). Type `post`, `thread`, `repost`, `quote`, `comment` or `reply_batch`; `publish_at` with its time zone; topic; text as ordered parts (`content_item_parts`; one for a post, one per tweet for a thread); media note; assignee (a person or an agent); rubric; blocker; source links; target URL (required for a comment or reply batch); published URL; an optional `external_key` per brand for `upsert_content`. Every text change writes a version (`content_item_versions`), shown with a diff. Comments (`content_item_comments`, kind `comment` or `review`) support mentions.
+- **Idea** (`content_ideas`): brand, rubric, topic, description, source URL, priority, who proposed it, status `new`, `taken` or `dropped`. "Make a publication" writes the publication through the publication rules, links the two and marks the idea taken, in one transaction. The **rubric balance** compares each rubric's share of a brand's published and planned publications in a period with its target, and marks a rubric drifting past a workspace threshold (`content_rubric_drift_pp`, 10 points).
+- **Media library** (`content_assets`, `content_asset_versions`, `content_item_assets`; U6, merged in #258): an asset has a brand, a type (cover, banner, card, screenshot, video, other), networks, a size preset or width and height, tags, a status (draft, approved, in use, archived), "used at", and versions. A version is a file with a comment, and a person can reject it with a reason. A publication pins asset versions in order. A new version changes no publication until a person re-attaches it. Attaching a draft or archived asset, or a rejected version, warns.
+- **CRM touches** (U7): a comment or reply batch can be linked to a lead, a contact or a company. Linking writes a `social_comment` sales activity (`sales_activities.content_item_id`) on the lead, or on its open deal. The touch follows the publication: planned until it is published, completed with the URL when it is. The lead and company cards list the social touches. `log_lead_reply` records a lead's reply, a DM included, as a completed sales activity, with an optional follow-up. A DM is never a publication. A CRM reader who cannot open the brand's project sees a touch's type, channel, date and status, never its topic or links.
+
+### 12a.2. Statuses and approval
+
+- The statuses are fixed: `idea` → `draft` → `in_review` → `approved` → `published`, plus `paused`, which remembers the status it left and resumes to it.
+- **Submitting** needs an active account, a rubric of the brand, `publish_at`, a non-empty part and no blocker.
+- **Only a person approves.** Approving and returning take a person signed in to the app or the desktop app. An API token is refused, an agent is refused whatever its role, and no MCP tool approves. Bulk approval ("1-3 yes") approves each publication against the version the person saw. One that changed meanwhile is listed as changed and left in review.
+- **The snapshot.** Approving freezes a snapshot of what goes out: the parts, the pinned media versions in order, the account (id, handle, network), the type, `publish_at` and the target URL. It is stored with its SHA-256 hash over a canonical JSON (`content_item_approvals`; the newest row is the live one). `get_content` returns the snapshot and its hash. `mark_published` takes the URL and the hash the agent published from, and refuses a stale one.
+- **Edits after approval** send it back. Any change to the text, account, type, time, target or media of an approved publication moves it to `draft` in the same transaction that bumps its version, and records why. A change to an account's handle or network withdraws the approvals on it.
+- **Returning** takes a comment, stored as a `review` comment. The publication goes back to `draft`, marked returned until the next submit, and its assignee and author are notified.
+- The In review queue is a section of the Inbox, with checkboxes for bulk approval, for whoever can approve in the brand's project: a member or admin of it.
+
+### 12a.3. Access and guest visibility
+
+A brand, its publications, ideas and media answer to the brand's project: someone who cannot open the project gets 404, and someone below member rank is refused writes. One helper resolves this on every read path: lists, cards, the calendar, the plan's text filter, files, notifications and MCP. A **guest** (a role without `projects.read`: a client or contractor on the project) gets less:
+
+- a brand's name, colour and accounts, never its card;
+- publications from `in_review` on (a paused one by the status it left), never ideas or drafts;
+- comments made since the first submit, and no text versions or trail;
+- no idea bank, no rubric balance and no media library; a media file only while a publication they can see pins it;
+- they review (approve, return, comment) but do not edit;
+- no CRM.
+
+The live stream sends publication events to the project's people with `projects.read`. A guest reads publications when they ask, so a draft never reaches them on the stream. A notification about a publication is hidden once its reader could no longer open it.
+
+### 12a.4. MCP and the proposal policy
+
+| Area | Tools |
+|---|---|
+| Brands | `list_brands`, `get_brand`, `update_brand` |
+| Publications | `list_content`, `get_content`, `create_content`, `update_content`, `upsert_content`, `submit_for_review`, `mark_published`, `duplicate_content` |
+| Ideas | `list_ideas`, `create_idea`, `idea_to_content`, `get_rubric_balance` |
+| Media | `upload_asset`, `list_assets`, `attach_asset_to_content`, `detach_asset_from_content` |
+| CRM | `link_content_to_lead`, `list_lead_touches`, `log_lead_reply` |
+
+- There is no approve or return tool.
+- Every write returns the text-check warnings and saves anyway: a part over the network's limit, a word or symbol the brand card bans, the em dash included. The web editor shows the same checks, from one function in `@ordi/shared`.
+- `upsert_content` follows `upsert_task`: a re-run by the same key files no twin, and a person's edit since the last upsert is refused without `force`.
+- **Proposals** (§16.2):
+  - `update_brand` from an agent always waits for a person's approval;
+  - under "Ask before irreversible actions", these wait too: `update_content` when it rewrites text the agent did not write or changes an approved publication; `upsert_content` with `force`; attaching or detaching media on an approved publication.
+- The content tools are kept out of a task's run log, which a guest of the project may read. Their lines there name no text.
+
+### 12a.5. The tomorrow digest
+
+- **When.** Once a day, at the workspace's `content_digest_hour` (17 unless set, Settings → Content), read in the workspace time zone (`workspace_settings.timezone`). "Tomorrow" is the next local day in that zone.
+- **Who.** People, never agents or guests, who can approve in a brand's project (member or admin) get that brand's publications for tomorrow. People assigned a publication tomorrow, in a brand they can open, get that publication. Someone with nothing tomorrow gets nothing.
+- **What.** One notification, `content.digest`, lists the publications grouped by brand: time, account, type, topic and status, never the text. Anything not approved yet (an idea, a draft, in review, returned, blocked or paused) is flagged. It opens tomorrow in the plan's day list (`/content?mode=list&date=`). The email copy goes through the usual notification path, under its own profile switch `content.digest`. The bell hides the row once its reader can no longer open one of the brands' projects.
+- **Once a day.** An hourly job claims `content_digest_runs(user_id, local_date)` and queues a `content.digest_due` event (who, which day) in one transaction. The notifications consumer builds the list again from the data and the reader's access at that moment. Before the hour nothing is claimed. After it, someone with nothing yet is looked at again each hour until the day ends, so a batch assembled later that evening still reaches them, once.
+
+### 12a.6. Automation triggers
+
+`content.submitted`, `content.approved`, `content.returned` and `content.published` are workspace events an automation can start on (§16.4), with an optional filter on the brand.
+
+- The event's fields are the publication's id, its brand and the status it moved to (`returned` moves it to `draft`). Each event fixes the status, so there is no status filter.
+- The run's brief names the publication and tells it to read the publication with `get_content`. The agent reads it under its own access, so text never travels in the event or the brief.
+- An automation starts only when the identity it runs as could see the publication's project on the live stream: never for a guest, and never for an agent outside the project.
+- A publication moved by an agent run starts no automation, so a publisher marking a post published does not start another run.
+
+---
+
 ## 13. Integrations
 
 ### 13.1. Git (GitHub, GitLab, Gitea)
@@ -683,7 +761,7 @@ Widgets subject to permissions: My tasks today/overdue; the active cycle of my m
 
 ### 14.3. Notifications
 
-In-app (bell, read/unread, jump to the entity) + email duplication per type, set in the profile. Types: mention, assignment, comment on my task, status change of my task, quote accepted, payment, overdue, deadline today, git PR merged on my task, sales work digest.
+In-app (bell, read/unread, jump to the entity) + email duplication per type, set in the profile. Types: mention, assignment, comment on my task, status change of my task, quote accepted, payment, overdue, deadline today, git PR merged on my task, sales work digest, a publication returned or a mention on one, and the tomorrow digest of publications (`content.digest`, section 12a.5).
 
 The sales work digest runs hourly, but for each active human user with `crm.read` it is created at most once per their local date, and only within the local 08:00–18:00 window. The summary includes overdue, due today, waiting reply, nurture due and no next action; deal work is added only with `deals.read`. The ledger `sales_digest_runs(user_id, local_date)` also records an empty morning, so that later activity does not produce a second "morning" digest. The email copy is controlled by a separate preference `sales.work_digest`.
 
@@ -753,6 +831,7 @@ CSV import: companies, contacts, tasks (column mapping, dry run with an error re
 | Custom fields | Registry by entity | settings.manage |
 | Finance | Numbering, tax rates, expense categories, reminder rules, email templates, default currency | finance.settings |
 | Time | Billable default, estimate units | settings.manage |
+| Content | Networks with their limits and size presets, the rubric drift threshold, the hour of the tomorrow digest | settings.manage |
 | People (HR) | Departments, positions, absence types and quotas, holiday calendars, recruitment stages, onboarding templates | people.manage_leave / people.recruit |
 | Compensation and overhead | Overhead base, working hours/week, rates | finance.settings + people.read_compensation |
 | Integrations | Git connections, outgoing webhooks | integrations.manage |
@@ -859,7 +938,7 @@ An automation is a saved instruction and a trigger. When it fires, an agent run 
 - **Reports.** Each run leaves an item in the owner's Inbox, linking to the run's log, however old: every run under the notify policy `always`, under `needs_attention` only a run that failed, needs input or proposed something. Reports show only in a signed-in session, never to the owner's API or OAuth tokens, and a team automation's only while its owner still holds `agents.manage`.
 - **Skips and stops.** A run is skipped and counted, by reason, when a scheduled automation's previous run is still going, the hourly cap is reached, or the owner's assistant cannot take the turn (switched off, no credential, the month's limit, `assistant.use` removed); the card shows the skips of the last 24 hours. A personal automation stops when its owner is deactivated, a team one when its agent is disabled, and the card says why.
 - **The page.** Automations in the navigation (with `assistant.use` or `agents.manage`): the trigger in words ("Every Monday at 09:00, Kyiv time"), the last run, recent runs with status, duration and cost, their logs, Run now (for a schedule) and Stop. Creating, editing, switching on and off and deleting write the activity log. That log is read workspace-wide (`audit.read`), so for a personal automation it records only that it is personal, its kind of schedule and whether it is on, never its name or instruction; a team automation's entries carry all of it.
-- **Workspace events.** Instead of a schedule, an automation can start when one of 17 events happens: a task is created, edited, changes status or is assigned; someone comments on a task; a project, a lead or an invoice is created; a deal moves to another stage, is won or lost; a client accepts or declines a quote; an invoice is sent, becomes overdue or is paid; a payment is recorded (`lead.created` is new). Each event type declares its fields in one table (`EVENT_TRIGGERS` in `packages/shared/src/events.ts`), which the form, the validator and the dispatcher all read. Some fields can be filtered on, each by one value: the project, the company or the deal stage. Fields can also be filled into the instruction as `{{event.<field>}}`, beside `{{event.type}}` and `{{event.aggregateId}}`. Only ids, refs and numbers are fields, never free text a member wrote, and an unknown placeholder is refused when the automation is saved or edited.
+- **Workspace events.** Instead of a schedule, an automation can start when one of 21 events happens: a task is created, edited, changes status or is assigned; someone comments on a task; a project, a lead or an invoice is created; a deal moves to another stage, is won or lost; a client accepts or declines a quote; an invoice is sent, becomes overdue or is paid; a payment is recorded (`lead.created` is new); a publication is submitted for review, approved, returned with a correction or marked published (section 12a.6). Each event type declares its fields in one table (`EVENT_TRIGGERS` in `packages/shared/src/events.ts`), which the form, the validator and the dispatcher all read. Some fields can be filtered on, each by one value: the project, the company, the deal stage or the brand. Fields can also be filled into the instruction as `{{event.<field>}}`, beside `{{event.type}}` and `{{event.aggregateId}}`. Only ids, refs and numbers are fields, never free text a member wrote, and an unknown placeholder is refused when the automation is saved or edited.
 - **Which events start a run.** An event starts an automation only when the identity it runs as would see the event on the live stream, by the same scoping SSE uses, so a private project's events never reach an agent outside it. An event written by an agent run ordi runs – an assistant turn, an automation's or a task agent's – starts no automation, so no automation starts itself or another one; an action a person approves runs with their token and counts as theirs. Each event gets its own run, even while an earlier one is still going, under the hourly cap, and a redelivered event starts nothing twice. Run now is refused for an event automation.
 
 ---

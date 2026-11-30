@@ -533,3 +533,124 @@ describe('bulk task edits', () => {
   });
 });
 
+
+describe('publication events (content plan 2026-11-30-001, U8, R24)', () => {
+  const TEXT = 'The words of the post, which no event carries';
+  const TOPIC = 'Launch teaser';
+
+  async function brandIn(projectId: string, name: string) {
+    const brand = await json(as('owner').post('/content/brands', { projectId, name }));
+    const account = await json(as('owner').post(`/content/brands/${brand.id}/accounts`, { networkId: 'cnet_x', handle: `@${name.toLowerCase()}` }));
+    const rubric = await json(as('owner').post(`/content/brands/${brand.id}/rubrics`, { name: 'News' }));
+    return { id: brand.id as string, account: account.id as string, rubric: rubric.id as string };
+  }
+
+  async function inReview(brand: { account: string; rubric: string }) {
+    const draft = await json(as('owner').post('/content/items', {
+      accountId: brand.account, rubricId: brand.rubric, topic: TOPIC, publishAt: '2026-12-02T09:00:00Z', parts: [{ body: TEXT }],
+    }));
+    const res = await as('owner').post(`/content/items/${draft.id}/submit`, { version: draft.version });
+    expect(res.status).toBe(200);
+    return json(res);
+  }
+
+  async function approve(item: { id: string; version: number }) {
+    const res = await as('owner').post(`/content/items/${item.id}/approve`, { version: item.version });
+    expect(res.status).toBe(200);
+    return json(res);
+  }
+
+  let content: { solovei: Awaited<ReturnType<typeof brandIn>>; other: Awaited<ReturnType<typeof brandIn>>; hidden: Awaited<ReturnType<typeof brandIn>> };
+  let publisher: { id: string };
+
+  beforeAll(async () => {
+    const typeId = (await json(as('owner').post('/project-types', { name: 'Content', revenueSource: 'none' }))).id;
+    const social = await json(as('owner').post('/projects', { name: 'Social', key: 'SOC', projectTypeId: typeId }));
+    const vault = await json(as('owner').post('/projects', { name: 'Vault', key: 'VLT', projectTypeId: typeId, visibility: 'private' }));
+    content = { solovei: await brandIn(social.id, 'Solovei'), other: await brandIn(social.id, 'Other'), hidden: await brandIn(vault.id, 'Hidden') };
+    publisher = await createAgent(users, { name: 'Publisher' });
+    // An agent reaches only the projects it is a member of: Social, not Vault.
+    await addProjectMember(users, social.id, publisher.id);
+    await drainOutbox();
+  });
+
+  it('an approval in the filtered brand starts the publisher with the item\'s id, brand and status, and it reads the item with get_content', async () => {
+    const automation = await create('owner', {
+      name: 'Publish approved', runAs: 'agent', agentUserId: publisher.id,
+      instruction: 'Publish {{event.itemId}} of brand {{event.brandId}} ({{event.status}}).',
+      event: { type: 'content.approved', filters: { brandId: content.solovei.id } },
+    });
+    expect(automation.event).toEqual({ type: 'content.approved', filters: { brandId: content.solovei.id } });
+
+    // Another brand: no run.
+    await approve(await inReview(content.other));
+    await drainOutbox();
+    expect(await runsOf(automation.id)).toHaveLength(0);
+
+    const item = await approve(await inReview(content.solovei));
+    await drainOutbox();
+    const runs = await runsOf(automation.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.prompt).toBe(`Publish ${item.id} of brand ${content.solovei.id} (approved).`);
+
+    let read: any;
+    const seen = playing(async (_input, mcp) => {
+      read = await mcp.callTool({ name: 'get_content', arguments: { id: item.id } });
+      return report('Read the approved snapshot.');
+    });
+    await execute(runs[0]!.id);
+    const prompt = seen[0]!.prompt;
+    expect(prompt).toContain('Automation: "Publish approved" · When a publication is approved');
+    expect(prompt).toContain(`Event: content.approved · content_item ${item.id} · itemId ${item.id} · brandId ${content.solovei.id} · status approved`);
+    expect(prompt).toContain(`Read it with: get_content (id ${item.id}). The event carries no text of its own.`);
+    // The brief names the record; its topic and text are read under the agent's own access, not handed over.
+    expect(prompt).not.toContain(TOPIC);
+    expect(prompt).not.toContain(TEXT);
+    expect(read.isError).toBeFalsy();
+    expect(textOf(read)).toContain(TEXT);
+    // And the run's log, which its owner reads, does not quote it either.
+    const logged = await getDb().db.select().from(schema.agentRunEvents).where(eq(schema.agentRunEvents.runId, runs[0]!.id));
+    expect(logged.length).toBeGreaterThan(0);
+    expect(JSON.stringify(logged)).not.toContain(TEXT);
+  });
+
+  it('a publication in a private project the agent is not on starts nothing; returned, submitted and published start theirs', async () => {
+    const onReturn = await create('owner', {
+      name: 'Fix returned', runAs: 'agent', agentUserId: publisher.id, instruction: 'Fix {{event.itemId}}, now {{event.status}}.', event: { type: 'content.returned' },
+    });
+    const hidden = await inReview(content.hidden);
+    expect((await as('owner').post(`/content/items/${hidden.id}/return`, { version: hidden.version, comment: 'Shorter, please' })).status).toBe(200);
+    await drainOutbox();
+    expect(await runsOf(onReturn.id)).toHaveLength(0);
+
+    const visible = await inReview(content.solovei);
+    expect((await as('owner').post(`/content/items/${visible.id}/return`, { version: visible.version, comment: 'Shorter, please' })).status).toBe(200);
+    await drainOutbox();
+    const returned = await runsOf(onReturn.id);
+    expect(returned).toHaveLength(1);
+    expect(returned[0]!.prompt).toBe(`Fix ${visible.id}, now draft.`);
+
+    // A person's own automations: one on submit, one on publish.
+    const onSubmit = await create('member', { name: 'Review prep', instruction: 'Check {{event.itemId}} ({{event.status}}).', event: { type: 'content.submitted' } });
+    const onPublish = await create('owner', { name: 'Log it', instruction: 'Log {{event.itemId}} ({{event.status}}).', event: { type: 'content.published', filters: { brandId: content.solovei.id } } });
+    const submitted = await inReview(content.solovei);
+    await drainOutbox();
+    expect((await runsOf(onSubmit.id)).map((r) => r.prompt)).toEqual([`Check ${submitted.id} (in_review).`]);
+    const approved = await approve(submitted);
+    const published = await as('owner').post(`/content/items/${approved.id}/published`, { url: 'https://x.com/solovei/status/1', snapshotHash: approved.snapshotHash });
+    expect(published.status).toBe(200);
+    await drainOutbox();
+    expect((await runsOf(onPublish.id)).map((r) => r.prompt)).toEqual([`Log ${approved.id} (published).`]);
+  });
+
+  it('refuses a filter the publication events do not declare', async () => {
+    for (const filters of [{ status: 'approved' }, { projectId: ws.projectId }, { accountId: content.solovei.account }]) {
+      expect((await as('owner').post('/automations', {
+        name: 'x', runAs: 'me', instruction: 'x', event: { type: 'content.approved', filters },
+      })).status).toBe(400);
+    }
+    expect((await as('owner').post('/automations', {
+      name: 'x', runAs: 'me', instruction: 'Read {{event.topic}}.', event: { type: 'content.submitted' },
+    })).status).toBe(400);
+  });
+});
