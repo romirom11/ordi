@@ -18,7 +18,7 @@ import { assertProject, effectiveProjectRole } from '../../core/access';
 import { writeActivity } from '../../core/activity';
 import { assertVersion, assertUpdated } from '../../core/locking';
 import { err } from '../../lib/errors';
-import { assertBrand, assertPerson, isGuest, visibleBrands, type BrandRow } from './access';
+import { assertBrand, assertBrandWriter, isGuest, visibleBrands, type BrandRow } from './access';
 import { cancelTouchesOnBrandDelete, syncTouchChannelOnAccount } from './crm-links';
 
 const { contentNetworks, contentBrands, contentAccounts, contentRubrics, contentItems, projects } = schema;
@@ -229,8 +229,8 @@ async function brandViews(actor: Actor, brands: BrandRow[]): Promise<BrandView[]
   ]);
   const projectById = new Map(projectRows.map((p) => [p.id, p]));
   const guest = isGuest(actor);
-  // The same rule the writes apply (assertPerson, then the project role).
-  const writer = actor.actorType === 'user' && !guest;
+  // The same rule the writes apply (assertBrandWriter, then the project role).
+  const writer = !guest;
   const roleOf = (projectId: string) => {
     const p = projectById.get(projectId);
     return p ? effectiveProjectRole(actor, { id: p.id, visibility: p.visibility as 'workspace' | 'private' }) : null;
@@ -264,7 +264,7 @@ function nameTaken(e: unknown): boolean {
 
 export async function createBrand(actor: Actor, input: z.infer<typeof contentBrandInputSchema>): Promise<BrandView> {
   await assertProject(actor, input.projectId, 'member');
-  assertPerson(actor);
+  assertBrandWriter(actor);
   const { db } = getDb();
   const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentBrands.position})` })
     .from(contentBrands).where(isNull(contentBrands.deletedAt));
@@ -296,7 +296,7 @@ function auditable(b: BrandRow): Record<string, unknown> {
 
 export async function updateBrand(actor: Actor, id: string, input: z.infer<typeof contentBrandPatchSchema>): Promise<BrandView> {
   const before = await assertBrand(actor, id, 'member');
-  assertPerson(actor);
+  assertBrandWriter(actor);
   assertVersion(before, input.version, (await brandViews(actor, [before]))[0]);
   const patch: Partial<BrandRow> = {};
   const fields = ['name', 'color', 'language', 'positioning', 'audience', 'tone', 'bannedTopics', 'bannedWords',
@@ -332,7 +332,7 @@ export async function updateBrand(actor: Actor, id: string, input: z.infer<typeo
 
 export async function deleteBrand(actor: Actor, id: string): Promise<void> {
   const brand = await assertBrand(actor, id, 'viewer');
-  assertPerson(actor);
+  assertBrandWriter(actor);
   await assertBrand(actor, id, 'admin');
   const { db } = getDb();
   await db.transaction(async (tx) => {
@@ -377,7 +377,7 @@ async function accountView(row: AccountRow): Promise<AccountView> {
 
 export async function createAccount(actor: Actor, brandId: string, input: z.infer<typeof contentAccountInputSchema>): Promise<AccountView> {
   await assertBrand(actor, brandId, 'member');
-  assertPerson(actor);
+  assertBrandWriter(actor);
   await liveNetwork(input.networkId);
   const { db } = getDb();
   const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentAccounts.position})` })
@@ -396,7 +396,7 @@ export async function createAccount(actor: Actor, brandId: string, input: z.infe
 export async function updateAccount(actor: Actor, id: string, input: z.infer<typeof contentAccountPatchSchema>): Promise<AccountView> {
   const before = await loadAccount(id);
   await assertBrand(actor, before.brandId, 'member');
-  assertPerson(actor);
+  assertBrandWriter(actor);
   const patch: Partial<AccountRow> = {};
   if (input.networkId !== undefined && input.networkId !== before.networkId) {
     await liveNetwork(input.networkId);
@@ -471,7 +471,7 @@ async function loadRubric(id: string): Promise<RubricRow> {
 
 export async function createRubric(actor: Actor, brandId: string, input: z.infer<typeof contentRubricInputSchema>): Promise<RubricView> {
   const brand = await assertBrand(actor, brandId, 'member');
-  assertPerson(actor);
+  assertBrandWriter(actor);
   const { db } = getDb();
   const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentRubrics.position})` })
     .from(contentRubrics).where(eq(contentRubrics.brandId, brandId));
@@ -489,7 +489,7 @@ export async function createRubric(actor: Actor, brandId: string, input: z.infer
 export async function updateRubric(actor: Actor, id: string, input: z.infer<typeof contentRubricPatchSchema>): Promise<RubricView> {
   const before = await loadRubric(id);
   await assertBrand(actor, before.brandId, 'member');
-  assertPerson(actor);
+  assertBrandWriter(actor);
   const patch: Partial<RubricRow> = {};
   if (input.name !== undefined) patch.name = input.name;
   if (input.targetShare !== undefined) patch.targetShare = input.targetShare;

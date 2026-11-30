@@ -8,21 +8,43 @@ behind both are in the PRD, §12a, and in the plan,
 [2026-11-30-001](plans/2026-11-30-001-feature-content-planning-plan.md).
 
 The day in one line: agents write drafts, the Lead assembles tomorrow's
-batch, a person approves each publication, and an agent publishes exactly
-what was approved and records the link.
+batch, a person reads each publication and approves it in the app or tells
+the agent to approve it, and an agent publishes exactly what was approved
+and records the link.
 
 ## Who is who
 
 | Role | Who | Does |
 |---|---|---|
 | Writer | Agents (and people) | Ideas and drafts, by the brand card |
-| Lead | The SMM lead, a person or an agent | Assembles tomorrow's batch and sends it to review |
-| Approver | A person on the brand's project | Approves or returns each publication |
+| Lead | The SMM lead, a person or an agent | Sets up brands, accounts and rubrics; assembles tomorrow's batch and sends it to review |
+| Approver | A person on the brand's project | Reads each publication and approves or returns it, in the app or by telling the agent |
 | Publisher | An agent | Posts the approved snapshot, then marks it published with the link |
 
-Only a person approves. No MCP tool approves or returns a publication, and
-an API token cannot do it either: approval happens in the ordi app or the
-desktop app, signed in.
+A person decides what goes out. They approve in the ordi app, or read the
+draft and tell the agent ("ok, approved", "return 2: shorter"), and the
+agent records it with `approve_content` or `return_content`. The approval
+names whoever recorded it. An agent never approves on its own judgement,
+its own drafts included.
+
+## 0. Set up a brand (the Lead)
+
+An agent sets a brand up as a person with its project role does; nothing
+here waits for approval.
+
+- `create_brand`: the project, the name, the card (language, positioning,
+  audience, tone, bans, never-mention, number rules, facts with sources),
+  and, in the same call, its accounts and its rubrics with their target
+  shares.
+- `list_networks` names the networks an account can be on, with their
+  limits. A network that is missing is added by a workspace admin
+  (`create_network`, settings.manage).
+- Later changes: `update_brand` for the card, `add_brand_account` and
+  `update_brand_account` for accounts, `set_rubrics` for the rubrics and
+  their shares. Accounts and rubrics are archived, never deleted.
+- Deleting a brand takes admin rank on its project. A personal agent is a
+  member at most, so it asks a person; ordi's own agent runs propose the
+  delete for a person to approve.
 
 ## 1. Write drafts (writers)
 
@@ -60,9 +82,13 @@ time, account, topic and status, by brand. Anything not approved yet
 tomorrow in the plan's day list. The same summary goes by email, unless
 you switch "Tomorrow's publications" off under Profile → Notifications.
 
-## 4. Approve (a person)
+## 4. Approve (a person, or the agent on their word)
 
-- Inbox → In review lists every publication waiting in the brands you
+- Read the drafts, in the app or as the agent shows them, and tell the
+  agent which to approve and which to return with what to fix. The agent
+  approves them with `approve_content`, each against the version you read,
+  and returns the others with `return_content`.
+- Or approve in the app: Inbox → In review lists every publication waiting in the brands you
   approve in, with its full text.
 - Tick the ones that are right and approve them in bulk, or open one and
   approve it on its card. A publication someone changed since you loaded
@@ -106,8 +132,9 @@ a post published does not start a chain.
 
 ## Don'ts
 
-- Do not approve in chat. "1-3 yes" in a message approves nothing. Approve
-  in ordi.
+- An agent does not approve on its own. "1-3 yes" in a message approves
+  nothing until an agent you told records it in ordi with `approve_content`;
+  check the answer says which were approved and which changed since.
 - Do not post from the current text of an approved publication. Post from
   its snapshot.
 - Do not edit an approved publication to fix a typo on the way out. The

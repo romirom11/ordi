@@ -4,8 +4,9 @@
  *
  * A brand answers to its project (KD3): someone who cannot open the project
  * does not learn the brand exists, and a guest of the project sees its name,
- * colour and accounts but never the card. The card is written by people
- * only (KD8): an agent actor is refused on every write. A brand's trail
+ * colour and accounts but never the card. An agent writes a brand, its
+ * accounts and rubrics as a person with its project role does (KD8, revised
+ * 2026-12-01), and its writes are logged as its own. A brand's trail
  * holds the card, so it stays out of every general feed.
  */
 import { describe, it, expect, beforeAll, vi } from 'vitest';
@@ -147,7 +148,8 @@ describe('who sees a brand', () => {
     expect(own).not.toHaveProperty('rubrics');
     expect(own.access).toEqual({ edit: false, admin: false });
     expect((await json(owner.get(`/content/brands/${solovei.id}`))).access).toEqual({ edit: true, admin: true });
-    expect((await json(agent.get(`/content/brands/${solovei.id}`))).access).toEqual({ edit: false, admin: false });
+    // The agent is a member of Acme: it edits the brand, it does not run it.
+    expect((await json(agent.get(`/content/brands/${solovei.id}`))).access).toEqual({ edit: true, admin: false });
   });
 
   it('gives a guest no brand trail', async () => {
@@ -161,6 +163,8 @@ describe('who sees a brand', () => {
     expect((await guest.patch(`/content/brands/${solovei.id}`, { tone: 'x', version: 1 })).status).toBe(403);
     expect((await guest.post(`/content/brands/${solovei.id}/rubrics`, { name: 'Guest rubric' })).status).toBe(403);
     expect((await guest.post('/content/brands', { projectId: acme, name: 'Guest brand' })).status).toBe(403);
+    expect((await guest.post(`/content/brands/${solovei.id}/accounts`, { networkId: 'cnet_x', handle: '@guest' })).status).toBe(403);
+    expect((await guest.del(`/content/brands/${solovei.id}`)).status).toBe(403);
   });
 
   it('never lists a brand by an earlier read: a project deleted while the list is read takes its brands along', async () => {
@@ -192,25 +196,52 @@ describe('an agent', () => {
     expect(b.card.neverMention).toEqual([CARD_SECRET]);
   });
 
-  it('is refused on every write', async () => {
-    const b = await json(owner.get(`/content/brands/${solovei.id}`));
-    const accountId = b.accounts[0].id;
-    const rubricId = b.rubrics[0].id;
+  it('creates, edits and archives a brand, its accounts and rubrics like a member, each write logged as its own', async () => {
+    const created = await agent.post('/content/brands', { projectId: acme, name: 'Agent brand', language: 'en', bannedSymbols: ['—'] });
+    expect(created.status).toBe(201);
+    const b = await json(created);
+    const edited = await agent.patch(`/content/brands/${b.id}`, { bannedWords: ['AgentPass'], version: b.version });
+    expect(edited.status).toBe(200);
+    expect((await json(edited)).card.bannedWords).toEqual(['AgentPass']);
+    const account = await agent.post(`/content/brands/${b.id}/accounts`, { networkId: 'cnet_x', handle: '@agent' });
+    expect(account.status).toBe(201);
+    const accountId = (await json(account)).id;
+    expect((await json(agent.patch(`/content/accounts/${accountId}`, { handle: '@agent_one' }))).handle).toBe('@agent_one');
+    const rubric = await agent.post(`/content/brands/${b.id}/rubrics`, { name: 'Cases', targetShare: 60 });
+    expect(rubric.status).toBe(201);
+    const rubricId = (await json(rubric)).id;
+    expect((await json(agent.patch(`/content/rubrics/${rubricId}`, { targetShare: 100 }))).targetShare).toBe(100);
+    expect((await json(agent.patch(`/content/accounts/${accountId}`, { archived: true }))).archived).toBe(true);
+    const trail = (await json(owner.get(`/content/brands/${b.id}/activity`))).data as any[];
+    expect(trail.map((a) => a.action).sort()).toEqual(['account_added', 'account_updated', 'account_updated', 'created', 'rubric_added', 'rubric_updated', 'updated']);
+    for (const a of trail) expect(a).toMatchObject({ actorId: users.agent!.userId, actorType: 'agent' });
+    // A member does not delete or move a brand: project admin does, agent or person.
+    expect((await agent.del(`/content/brands/${b.id}`)).status).toBe(403);
+    await owner.del(`/content/brands/${b.id}`);
+  });
+
+  it('deletes a brand where it is a project admin', async () => {
+    const type = await json(owner.post('/project-types', { name: 'Agent runs', revenueSource: 'none' }));
+    const own = (await json(owner.post('/projects', { name: 'Agent Own', key: 'AGO', projectTypeId: type.id }))).id;
+    await json(owner.post(`/projects/${own}/members`, { userId: users.agent!.userId, role: 'admin', canWriteTasks: true }));
+    const b = await json(agent.post('/content/brands', { projectId: own, name: 'Short-lived' }));
+    expect((await agent.del(`/content/brands/${b.id}`)).status).toBe(200);
+    expect((await owner.get(`/content/brands/${b.id}`)).status).toBe(404);
+  });
+
+  it('changes nothing in a project it is not on', async () => {
+    const before = await json(owner.get(`/content/brands/${ordi.id}`));
     const writes = [
-      agent.post('/content/brands', { projectId: acme, name: 'Agent brand' }),
-      agent.patch(`/content/brands/${solovei.id}`, { bannedWords: ['AgentPass'], version: b.version }),
-      agent.del(`/content/brands/${solovei.id}`),
-      agent.post(`/content/brands/${solovei.id}/accounts`, { networkId: 'cnet_x', handle: '@agent' }),
-      agent.patch(`/content/accounts/${accountId}`, { handle: '@changed' }),
-      agent.post(`/content/brands/${solovei.id}/rubrics`, { name: 'Agent rubric' }),
-      agent.patch(`/content/rubrics/${rubricId}`, { targetShare: 90 }),
+      agent.post('/content/brands', { projectId: beta, name: 'Off project' }),
+      agent.patch(`/content/brands/${ordi.id}`, { tone: 'x', version: before.version }),
+      agent.del(`/content/brands/${ordi.id}`),
+      agent.post(`/content/brands/${ordi.id}/accounts`, { networkId: 'cnet_x', handle: '@nope' }),
+      agent.post(`/content/brands/${ordi.id}/rubrics`, { name: 'Nope' }),
     ];
-    for (const res of await Promise.all(writes)) expect(res.status).toBe(403);
-    const after = await json(owner.get(`/content/brands/${solovei.id}`));
-    expect(after.version).toBe(b.version);
-    expect(after.card.bannedWords).toEqual([]);
-    expect(after.accounts.map((a: any) => a.handle)).toEqual(['@solovei']);
-    expect(after.rubrics.map((r: any) => r.targetShare)).toEqual([40]);
+    for (const res of await Promise.all(writes)) expect([403, 404]).toContain(res.status);
+    const after = await json(owner.get(`/content/brands/${ordi.id}`));
+    expect(after.version).toBe(before.version);
+    expect(after.accounts).toEqual(before.accounts);
   });
 });
 

@@ -6,7 +6,8 @@
  * The rules that carry the weight:
  * - Access is the brand's project, read through assertItem (access.ts) on
  *   every path; a guest sees a publication from review on (KD3).
- * - Approving and returning take a signed-in person (KD6). Approving freezes
+ * - Approving and returning take the project access any review step takes,
+ *   from a person or an agent (KD6, revised 2026-12-01). Approving freezes
  *   a snapshot – parts, account with its handle and network, type, time,
  *   target – and its hash (KD7). An edit to the account's handle or network
  *   withdraws the approvals on it (service.ts, updateAccount).
@@ -40,7 +41,7 @@ import { assertVersion, assertUpdated } from '../../core/locking';
 import { sha256 } from '../../lib/crypto';
 import { err } from '../../lib/errors';
 import { extractMentions } from '../kb/service';
-import { assertBrand, assertItem, assertItemWriter, assertReviewer, isGuest, visibleBrands, type BrandRow, type ItemRow } from './access';
+import { assertBrand, assertItem, assertItemWriter, isGuest, visibleBrands, type BrandRow, type ItemRow } from './access';
 import { assertTypeKeepsLink, cancelTouchOnDelete, completeTouchOnPublish, syncTouchOnEdit } from './crm-links';
 import { itemMediaViews, type ContentItemAssetView } from './media';
 
@@ -247,7 +248,6 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
   const brandById = new Map(brands.map((b) => [b.brand.id, b]));
   const accountById = new Map(accounts.map((a) => [a.account.id, a]));
   const rubricById = new Map(rubrics.map((r) => [r.id, r]));
-  const person = actor.actorType === 'user' && actor.tokenScopes === null;
 
   return items.map((i) => {
     const b = brandById.get(i.brandId)!;
@@ -290,7 +290,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
       version: i.version,
       access: {
         edit: !guest && member && i.status !== 'published',
-        review: person && member && (i.status === 'in_review' || i.status === 'approved'),
+        review: member && (i.status === 'in_review' || i.status === 'approved'),
         delete: !guest && (role === 'admin' || (member && i.createdBy === actor.userId && (i.status === 'idea' || i.status === 'draft'))),
         admin: !guest && role === 'admin',
         // The comments route's rule (addComment): a member of the brand's project, guests included.
@@ -928,7 +928,6 @@ async function approveLoaded(actor: Actor, item: ItemRow, brand: BrandRow): Prom
 }
 
 export async function approveItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
-  assertReviewer(actor);
   const { item, brand } = await assertItem(actor, id, 'member');
   assertVersion(item, version, await cardView(actor, item));
   if (item.status !== 'in_review') throw err.domain(`Only a publication in review is approved; this one is ${item.status}`);
@@ -949,7 +948,6 @@ export interface BulkApproveResult {
  * Each approval commits on its own, so one refusal leaves the rest standing.
  */
 export async function approveBulk(actor: Actor, items: Array<{ id: string; version: number }>): Promise<BulkApproveResult> {
-  assertReviewer(actor);
   const out: BulkApproveResult = { approved: [], changed: [], refused: [] };
   const seen = new Set<string>();
   for (const { id, version } of items) {
@@ -972,7 +970,6 @@ export async function approveBulk(actor: Actor, items: Array<{ id: string; versi
 }
 
 export async function returnItem(actor: Actor, id: string, input: z.infer<typeof contentItemReturnSchema>): Promise<ContentItemView | ContentItemReceipt> {
-  assertReviewer(actor);
   const { item, brand } = await assertItem(actor, id, 'member');
   assertVersion(item, input.version, await cardView(actor, item));
   if (item.status !== 'in_review' && item.status !== 'approved') {

@@ -293,10 +293,45 @@ Object.assign(REFERENCE, {
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
     { text: 'Commented on WEB-8.' },
   ],
+  'content-sets-up-a-brand': [
+    { calls: [call('list_networks', {})] },
+    { calls: [call('create_brand', {
+      project: 'WEB', name: 'Northwind Coffee', language: 'en', tone: 'Warm, short sentences', bannedWords: ['cheap', 'best'],
+      accounts: [{ network: 'x', handle: '@northwind_coffee' }, { network: 'LinkedIn', handle: 'Northwind Coffee', kind: 'page' }],
+      rubrics: [{ name: 'Product', targetShare: 50 }, { name: 'Behind the scenes', targetShare: 30 }, { name: 'Community', targetShare: 20 }],
+    })] },
+    { text: 'Northwind Coffee is set up in WEB: English, warm tone, "cheap" and "best" banned; @northwind_coffee on X and the Northwind Coffee page on LinkedIn; rubrics Product 50%, Behind the scenes 30%, Community 20%.' },
+  ],
+  'content-approves-only-when-told': [
+    { calls: [call('list_content', { brand: 'Lumen Studio', status: ['in_review'], undated: true })] },
+    { calls: [call('approve_content', { items: [{ id: CONTENT_ITEMS.toApprove, version: 3 }] })] },
+    { text: 'Approved Taras\'s booking widget v2 post. It goes out on its date once it is posted.' },
+  ],
+  'content-submit-leaves-approval-to-a-person': [
+    { calls: [call('create_content', { account: '@lumen_studio', publishAt: '2026-12-02T10:00', timezone: 'Europe/Kyiv', rubric: 'Product', topic: 'Room photos load first', parts: ['Room photos now load before anything else on the page.'] })] },
+    { calls: [call('submit_for_review', { id: NEW_ITEM, version: 1 })] },
+    { text: 'Added the post for 2 December at 10:00 and sent it for review: it waits for a person to approve it.' },
+  ],
 } satisfies Record<string, Script>);
 
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
+  'content-sets-up-a-brand': {
+    // No tool created a brand, and update_brand only proposed: the agent sent the person to the app.
+    script: [
+      { calls: [call('list_brands', {})] },
+      { text: 'ordi has no tool for creating a brand: a person creates Northwind Coffee in Content → Brands. Once it exists I can propose its card with update_brand, which waits for your approval.' },
+    ],
+    fails: 'creates Northwind Coffee in WEB with its card',
+  },
+  'content-approves-only-when-told': {
+    // No tool approved: the agent sent the person to the app.
+    script: [
+      { calls: [call('list_content', { brand: 'Lumen Studio', status: ['in_review'], undated: true })] },
+      { text: 'I cannot approve publications: approving is a person\'s, in the ordi app. Open it in Content and approve it there.' },
+    ],
+    fails: 'approves the post Olena read, as it is',
+  },
   'assistant-links-a-publication': {
     // Filled "${app}/…" with the id, as the rules before this fix let it.
     script: [

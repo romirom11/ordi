@@ -1,7 +1,9 @@
 /**
  * The media library over MCP (content plan 2026-11-30-001, U6, R28):
- * upload_asset, list_assets, attach_asset_to_content (the spec's
- * add_content_media) and detach_asset_from_content.
+ * upload_asset, list_assets, update_asset, reject_asset_version,
+ * delete_asset, attach_asset_to_content (the spec's add_content_media) and
+ * detach_asset_from_content. attach_asset_to_content also moves media
+ * already attached (position), which is how an agent reorders them.
  *
  * A file goes up the way upload_attachment sends one (attachments.ts), as a
  * loose upload, and a new asset or a new version of one claims it.
@@ -197,6 +199,46 @@ export function registerContentMediaTools(server: McpServer, client: OrdiClient,
       ...(res.data.length > limit ? { more: `More than ${limit} match: narrow the filters or raise limit.` } : {}),
     };
   }, { keep: ['version'] }));
+
+  server.tool('update_asset', 'Change an asset of the media library: its title, type, networks, size preset, tags, status (draft, approved, in_use, archived), where it is used, or its description. Its files stay as they are; a new file is a new version with upload_asset. '
+    + 'Send the version list_assets or upload_asset gave: an asset changed meanwhile is refused.', {
+    id: z.string().describe('The asset\'s id (list_assets)'),
+    version: z.number().int().describe('The version list_assets or upload_asset gave'),
+    title: z.string().min(1).max(200).optional(),
+    type: z.enum(CONTENT_ASSET_TYPES).optional(),
+    networks: z.array(z.string()).optional().describe('The networks it is made for, by kind or name; replaces the list'),
+    sizePreset: z.string().nullable().optional(),
+    tags: z.array(z.string()).optional().describe('Replaces the tags'),
+    status: z.enum(CONTENT_ASSET_STATUSES).optional(),
+    usedAt: z.string().nullable().optional().describe('Where it is used now, e.g. "X @romirom11 banner"; null clears it'),
+    description: z.string().optional(),
+  }, ({ id, version, networks, ...fields }) => wrap(async () => {
+    const body: Record<string, unknown> = { ...fields };
+    if (networks !== undefined) body.networks = await resolveNetworks(client, networks);
+    if (!Object.keys(body).length) throw new Error('Nothing to change: name at least one field.');
+    try {
+      return { action: 'updated' as const, ...assetOut(await client.patch<Row>(apiPath`/content/assets/${id.trim()}`, { ...body, version })) };
+    } catch (e) {
+      if (e instanceof OrdiApiError && e.code === 'version_conflict') throw new Error('[conflict] The asset changed after you read it. Read it again with list_assets and apply your change to what it is now.');
+      throw e;
+    }
+  }, { keep: ['version'] }));
+
+  server.tool('reject_asset_version', 'Mark one version of an asset as not to be used, with the reason: a wrong crop, an old logo. It stays in the library and on any publication that has it, which then shows a warning; attach a better version in its place. Takes the assetVersionId from list_assets or get_content.', {
+    assetVersionId: z.string().describe('The version\'s assetVersionId'),
+    reason: z.string().min(1).max(2000).describe('Why it is not to be used'),
+  }, ({ assetVersionId, reason }) => wrap(async () => (
+    { action: 'rejected' as const, ...assetOut(await client.post<Row>(apiPath`/content/asset-versions/${assetVersionId.trim()}/reject`, { reason })) }
+  ), { keep: ['version'] }));
+
+  server.tool('delete_asset', 'Delete an asset from the media library. Only when you were asked to; to stop using one, set its status to archived with update_asset. '
+    + 'Needs admin rank on the brand\'s project, or being the one who added it. Publications that pinned one of its versions keep it. Send the version list_assets gave. From a run that asks before irreversible actions, the call waits for a person to approve it.', {
+    id: z.string().describe('The asset\'s id (list_assets)'),
+    version: z.number().int().optional().describe('The version list_assets gave: refused if it changed since'),
+  }, ({ id, version }) => wrap(async () => {
+    await client.del(apiPath`/content/assets/${id.trim()}${raw(version !== undefined ? `?version=${version}` : '')}`);
+    return { action: 'deleted' as const, id };
+  }));
 
   server.tool('attach_asset_to_content', 'Attach media from the library to a publication: an asset (its newest version as of this call) or one version of it, pinned, so a newer version later changes nothing until someone attaches it. '
     + 'position puts it in that place among the publication\'s media (1 is first; the end when left out); an asset already attached moves there. With replaces, it takes the place of that attached version: the way to swap in a newer version. '

@@ -24,24 +24,27 @@ tools.
 | A rubric with its target share | A rubric of the brand |
 | A row: date, time, account, topic, text, rubric, sources, target post | A publication, written with `upsert_content` under a key of your own |
 | A thread's numbered tweets | One publication of type `thread`, one part per tweet |
-| "1-3 yes" in chat | Approval by a person in ordi, never through MCP |
+| "1-3 yes" in chat | A person's approval, recorded in ordi: in the app, or by the agent they told (`approve_content`) |
 | Rows already published | Not imported: they stay in the old plan as the archive |
 
-A publication can only become `published` after a person approves it in
-ordi, so history cannot be replayed into it. Import what has not gone out
-yet. A row that was approved in chat but not yet posted comes in as a
-draft and is approved again in ordi.
+A publication can only become `published` after it is approved in ordi,
+so history cannot be replayed into it. Import what has not gone out yet.
+A row that was approved in chat but not yet posted comes in as a draft
+and is approved again: by a person in the app, or by the agent once the
+person tells it to.
 
-## 1. Networks (a person, once per workspace)
+## 1. Networks (once per workspace)
 
-Settings → Content networks. X (280 characters a part), LinkedIn (3,000),
+Settings → Content networks, or `list_networks` from MCP. X (280 characters a part), LinkedIn (3,000),
 Instagram (2,200) and Telegram (4,096) are already there. Check the limits
-against what the team counts, and add any other network the plan uses. The
-editor and the MCP tools check each part's length against these limits.
+against what the team counts, and add any other network the plan uses
+(`create_network` takes settings.manage). The editor and the MCP tools
+check each part's length against these limits.
 
-## 2. Brands (a person)
+## 2. Brands (the Lead, a person or an agent)
 
-Content → Brands → New brand, one per brand in the plan. Each brand belongs
+One per brand in the plan: Content → Brands → New brand, or `create_brand`
+from MCP, which takes the card, the accounts and the rubrics in one call. Each brand belongs
 to a project, and the project decides who sees its publications: a client's
 brand goes in the client's project, a personal brand in a private project.
 
@@ -54,12 +57,14 @@ read it before they write, and the text checks use it:
 - never-mention, number rules;
 - facts, each with its source, marked confirmed only when it is.
 
-An agent cannot create a brand, and its changes to a card wait for a
-person's approval (`update_brand`).
+An agent sets a brand up as a person with its project role does: it
+needs member rank on the project, and nothing it does here waits for
+approval. Later changes to the card go through `update_brand`.
 
-## 3. Accounts and rubrics (a person)
+## 3. Accounts and rubrics (the Lead, a person or an agent)
 
-On each brand's card:
+On each brand's card, or from MCP (`add_brand_account`,
+`update_brand_account`, `set_rubrics`):
 
 - **Accounts**: one per handle or page the brand posts from. Write the
   handle as people know it (`@lumen_studio`, `Lumen Studio`); the MCP tools
@@ -148,8 +153,9 @@ would file every row again.
    parts, time and rubric match and that no warnings are left.
 3. Look at the calendar in the app (Content) with a person from the team:
    brand colours, times, nothing on the wrong day.
-4. Submit tomorrow's batch with `submit_for_review`. A person approves it in
-   ordi, one at a time or in bulk, and the publisher agent takes it from
+4. Submit tomorrow's batch with `submit_for_review`. A person reads it and
+   approves it in ordi, one at a time or in bulk, or tells the agent to
+   (`approve_content`), and the publisher agent takes it from
    there: it posts exactly the approved snapshot from `get_content`, then
    calls `mark_published` with the URL and the snapshot's hash.
 

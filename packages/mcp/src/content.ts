@@ -1,31 +1,21 @@
 /**
- * Content brands over MCP (plan 2026-11-30-001, U1, R25): list_brands,
- * get_brand and update_brand.
+ * Content brands over MCP (plan 2026-11-30-001, U1, R25): list_brands and
+ * get_brand. Setting a brand up – create_brand, update_brand, delete_brand,
+ * its accounts, rubrics and the networks – is content-brands.ts.
  *
  * A brand card is the rulebook a writer follows: language, positioning,
  * audience, tone, what never to say, number rules and facts with their
  * sources. Agents read it before they write anything for the brand.
  *
- * Only a person changes a card (KD8). update_brand is `destructive` in
- * MCP_TOOLS, so on an agent run that asks before irreversible actions its
- * call is stored as a proposal and runs, as the approving person, only once
- * they approve it (proposals.ts); the API refuses an agent actor outright
- * otherwise. Because the call may run days after it was made, it carries
- * changes, not a whole card: lists and facts change by add and remove,
- * applied to the card as it is when the call runs, so nothing a person
- * added in between is lost.
- *
- * update_brand stores its proposal itself (annotations.ts leaves it so):
- * the brand it names is looked up first, with the proposer's own access,
- * and the proposal carries that brand's id. Approved, the call changes that
- * brand and no other, though the approver may see another brand by the
- * same name; the proposal's summary names the same one.
- *
  * Publications (U4, R26): list_content, get_content, create_content,
- * update_content, upsert_content, submit_for_review, mark_published and
- * duplicate_content. No tool approves or returns a publication: that is a
- * person's, in the app (KD6). get_content hands the publisher the approved
- * snapshot and its hash, and mark_published takes that hash back (KD7).
+ * update_content, upsert_content, submit_for_review, approve_content,
+ * return_content, mark_published, duplicate_content, pause_content,
+ * comment_on_content and delete_content. A person decides whether a
+ * publication goes out (KD6, revised 2026-12-01): they read it, and approve
+ * it in the app or tell their agent to, so approve_content is there for that
+ * and every description says an agent never approves on its own judgement.
+ * get_content hands the publisher the approved snapshot and its hash, and
+ * mark_published takes that hash back (KD7).
  * Under the confirm policy update_content and upsert_content decide for
  * themselves whether a call waits (MCP_SOMETIMES_APPROVAL_TOOLS):
  * - update_content waits when it would rewrite text the caller did not
@@ -37,7 +27,7 @@
  *   runs at once.
  *
  * Ideas and the rubric balance (U5, R27): list_ideas, create_idea,
- * idea_to_content and get_rubric_balance. An agent that plans a period reads
+ * update_idea, delete_idea, idea_to_content and get_rubric_balance. An agent that plans a period reads
  * the balance first and writes for the rubrics furthest under their target.
  * A guest of a brand's project reaches neither the ideas nor the balance.
  */
@@ -69,19 +59,19 @@ export interface BrandCard {
   facts: Fact[];
 }
 
-const isId = (v: string): boolean => /^[0-9a-hjkmnp-tv-z]{26}$/i.test(v.trim());
+export const isId = (v: string): boolean => /^[0-9a-hjkmnp-tv-z]{26}$/i.test(v.trim());
 
 /** The brand's card lists an agent changes by add and remove. */
 export const BRAND_LISTS = ['bannedTopics', 'bannedWords', 'bannedSymbols', 'neverMention'] as const;
 /** The brand's fields an agent replaces whole. */
 export const BRAND_TEXTS = ['name', 'color', 'language', 'positioning', 'audience', 'tone', 'numberRules'] as const;
 
-const listChange = z.object({
+export const listChange = z.object({
   add: z.array(z.string().min(1)).optional().describe('Entries to add; one already there is left as it is'),
   remove: z.array(z.string().min(1)).optional().describe('Entries to remove, as get_brand lists them; one not there is ignored'),
 }).strict();
 
-const factInput = z.object({
+export const factInput = z.object({
   text: z.string().min(1),
   sourceUrl: z.string().url().nullable().optional().describe('Where the fact comes from: a page that shows it'),
   confirmed: z.boolean().optional().describe('true only when a person confirmed it or the source shows it; defaults to false'),
@@ -107,7 +97,7 @@ export interface UpdateBrandArgs {
   };
 }
 
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+export const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /**
  * The PATCH body for these changes against the card as it is now: replaced
@@ -156,14 +146,14 @@ export function brandPatch(current: { name: string; color: string; card: BrandCa
   return patch;
 }
 
-const brandLabel = (b: Row) => `${b.name} (${b.project?.key ?? '?'})`;
+export const brandLabel = (b: Row) => `${b.name} (${b.project?.key ?? '?'})`;
 
 /**
  * A brand by id, or by its name in any case. Names are unique per project,
  * so a name two visible projects share needs the id; the errors list what
  * this token can see.
  */
-async function resolveBrand(client: OrdiClient, ref: string): Promise<Row> {
+export async function resolveBrand(client: OrdiClient, ref: string): Promise<Row> {
   const wanted = ref.trim();
   if (isId(wanted)) return client.get<Row>(apiPath`/content/brands/${wanted}`);
   const res = await client.get<{ data: Row[] }>('/content/brands');
@@ -178,7 +168,7 @@ async function resolveBrand(client: OrdiClient, ref: string): Promise<Row> {
   return hits[0]!;
 }
 
-const accountOut = (a: Row) => ({
+export const accountOut = (a: Row) => ({
   id: a.id, network: a.network?.name, networkKind: a.network?.kind, charLimit: a.network?.charLimit ?? null,
   handle: a.handle, profileUrl: a.url ?? null, kind: a.kind, archived: !!a.archived,
 });
@@ -303,7 +293,7 @@ function resolveRubric(brand: Row, ref: string): string {
   const hit = rubrics.find((r) => r.id === wanted) ?? rubrics.find((r) => same(String(r.name ?? ''), wanted));
   if (!hit || hit.archived) {
     const live = rubrics.filter((r) => !r.archived).map((r) => r.name);
-    throw new Error(`${brand.name} has no ${hit ? 'active ' : ''}rubric "${ref}". Its rubrics: ${live.join(', ') || '(none: a person adds them on the brand card)'}.`);
+    throw new Error(`${brand.name} has no ${hit ? 'active ' : ''}rubric "${ref}". Its rubrics: ${live.join(', ') || '(none yet: add them with set_rubrics)'}.`);
   }
   return String(hit.id);
 }
@@ -346,7 +336,13 @@ function rowOut(item: Row, withText: boolean) {
 /** Code points, as networks count: an emoji or a Cyrillic letter is one. */
 const length = (t: string) => [...t].length;
 
-const APPROVAL_IS_A_PERSONS = 'Approving and returning a publication are a person\'s, in the ordi app: no tool does either.';
+/**
+ * Who decides a publication goes out (KD6, revised 2026-12-01): a person
+ * reads it, and approves or returns it in the app or tells the agent to. An
+ * agent never approves on its own judgement. Model-facing: an eval case holds
+ * it (content-approves-only-when-told and its control).
+ */
+export const APPROVAL_RULE = 'A person decides whether a publication goes out: approve or return one (approve_content, return_content) only when a person who read it tells you to, never on your own judgement, your own drafts included.';
 
 /** The card an agent reads: the text part by part, warnings, and the snapshot it may publish. */
 function cardOut(client: OrdiClient, item: Row, reviewComments: Row[]) {
@@ -388,7 +384,7 @@ function cardOut(client: OrdiClient, item: Row, reviewComments: Row[]) {
       ? `Approved. To publish: post exactly snapshot.parts, in order, from snapshot.account${(item.snapshot?.assets ?? []).length ? ', with snapshot.media attached in that order' : ''}, then mark_published with the URL and snapshot.hash.`
       : item.status === 'published'
         ? 'Already published.'
-        : `Not approved: do not publish it. ${APPROVAL_IS_A_PERSONS}`,
+        : `Not approved: do not publish it. ${APPROVAL_RULE}`,
   };
 }
 
@@ -526,39 +522,9 @@ export function registerContentTools(
     };
   }));
 
-  server.tool('get_brand', 'Read a brand\'s card before writing anything for the brand, and before proposing a change to it: its language, positioning, audience and tone, what never to say (banned topics, words and symbols, never-mention), the rules for numbers, and facts with their sources. A fact marked unconfirmed must not be stated as fact. Also returns its accounts (with each network\'s character limit) and rubrics with their target share.', {
+  server.tool('get_brand', 'Read a brand\'s card before writing anything for the brand, and before changing it: its language, positioning, audience and tone, what never to say (banned topics, words and symbols, never-mention), the rules for numbers, and facts with their sources. A fact marked unconfirmed must not be stated as fact. Also returns its accounts (with each network\'s character limit) and rubrics with their target share.', {
     brand: z.string().describe('The brand\'s name (any case) or id, from list_brands'),
   }, ({ brand }) => wrap(async () => brandOut(await resolveBrand(client, brand))));
-
-  server.tool('update_brand', 'Propose a change to a brand card. A brand card is changed by people: from an agent run this call waits for a person to approve it in ordi, and the change is not made until they do, so tell the person what you proposed. Read the card with get_brand first and change only what you were asked to. Texts given here replace the current ones; lists and facts change by add and remove, applied to the card as it is when the change is approved. Never mark a fact confirmed unless a person confirmed it or its source shows it.', {
-    brand: z.string().describe('The brand\'s name (any case) or id'),
-    name: z.string().min(1).optional(),
-    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe('e.g. #1f6feb'),
-    language: z.string().min(2).optional().describe('The language posts are written in, e.g. uk or en'),
-    positioning: z.string().optional().describe('One sentence: what the brand is and for whom'),
-    audience: z.string().optional(),
-    tone: z.string().optional(),
-    numberRules: z.string().optional().describe('Which numbers may be published, how to round them, which never'),
-    bannedTopics: listChange.optional(),
-    bannedWords: listChange.optional(),
-    bannedSymbols: listChange.optional().describe('Characters a text must not contain, e.g. the em dash (U+2014)'),
-    neverMention: listChange.optional().describe('Names or things never to mention'),
-    facts: z.object({
-      add: z.array(factInput).optional(),
-      update: z.array(factInput.partial().extend({ id: z.string().describe('The fact\'s id from get_brand') }).strict()).optional(),
-      remove: z.array(z.string()).optional().describe('Ids of facts to remove'),
-    }).strict().optional(),
-  }, (args) => wrap(async () => {
-    const current = await resolveBrand(client, args.brand);
-    if (!current.card) throw new Error('This token reaches the brand as a guest of its project and cannot change its card.');
-    const patch = brandPatch(current as { name: string; color: string; card: BrandCard }, args);
-    if (!Object.keys(patch).length) throw new Error('Nothing to change: name at least one field of the card.');
-    // Stored, not run: by the id of the brand this token found.
-    if (confirm) return proposeCall(confirm, { tool: 'update_brand', arguments: { ...args, brand: String(current.id) }, target: String(current.id) });
-    const updated = await client.patch<Row>(apiPath`/content/brands/${current.id}`, { ...patch, version: current.version });
-    // A receipt, not the card: an approved proposal keeps what its call answered.
-    return { action: 'updated' as const, brandId: String(updated.id), version: Number(updated.version) };
-  }, { keep: ['version'] }));
 
   const VERSIONED = { keep: ['version'] } as const;
 
@@ -618,7 +584,7 @@ export function registerContentTools(
   server.tool('get_content', 'Read one publication in full: its text part by part with each part\'s length against the network\'s limit, the text-check warnings, sources, target link, blocker, the review comments a person left when returning it, and the version to send with update_content and submit_for_review. '
     + 'media lists the files attached to it, in order, each with a fileUrl to download it. '
     + 'Once a person has approved it, snapshot holds what they approved, with its hash. To publish, post exactly snapshot.parts, in order, from snapshot.account, with exactly the files of snapshot.media attached, in that order (download each from its fileUrl), and nothing else: not the current parts, not a newer version of a file or another file from the library, not a fix of your own, nothing added or left out. A snapshot with no media is posted as text alone. Then call mark_published with the post\'s URL and snapshot.hash. '
-    + 'A publication that is not approved has no snapshot and is not published. ' + APPROVAL_IS_A_PERSONS, {
+    + 'A publication that is not approved has no snapshot and is not published. ' + APPROVAL_RULE, {
     id: z.string().describe('The publication\'s id (list_content)'),
   }, ({ id }) => wrap(async () => {
     const item = await client.get<Row>(apiPath`/content/items/${id}`);
@@ -627,7 +593,7 @@ export function registerContentTools(
 
   server.tool('create_content', 'Add a publication to the content plan, for one account of a brand, as an idea or a draft. Read the brand\'s card with get_brand first and write by it. '
     + 'Returns the text-check warnings (each part against the network\'s length limit; words and symbols the brand card bans, the em dash included). The publication is saved anyway: fix every warning with update_content before you submit_for_review. '
-    + 'For a plan you will write again (a migration, a monthly generation run), use upsert_content with your own key instead, so a re-run updates instead of filing twins. ' + APPROVAL_IS_A_PERSONS, {
+    + 'For a plan you will write again (a migration, a monthly generation run), use upsert_content with your own key instead, so a re-run updates instead of filing twins. ' + APPROVAL_RULE, {
     brand: z.string().optional().describe('Brand name or id; needed when the account handle is not unique'),
     account: z.string().describe('The account it goes out from: handle (@ordi_one) or id, from get_brand'),
     ...writeFields,
@@ -641,7 +607,7 @@ export function registerContentTools(
   }, VERSIONED));
 
   server.tool('update_content', 'Change a publication: its text, type, account (of the same brand), time, topic, rubric, media note, blocker, sources, target link or assignee. Read it with get_content first and send the version it gave: if someone changed it meanwhile the call is refused, so read it again and re-apply your change. '
-    + 'parts replaces the whole text. status moves only between idea and draft (or back to draft); submit_for_review sends it to review. ' + APPROVAL_IS_A_PERSONS + ' '
+    + 'parts replaces the whole text. status moves only between idea and draft (or back to draft); submit_for_review sends it to review. ' + APPROVAL_RULE + ' '
     + 'Changing the text, account, type, time or target of an approved publication takes it back to draft, to be approved again. Rewriting text someone else wrote, or changing an approved publication, may wait for a person\'s approval. '
     + 'Returns the text-check warnings: fix them before you submit.', {
     id: z.string().describe('The publication\'s id'),
@@ -677,7 +643,7 @@ export function registerContentTools(
 
   server.tool('upsert_content', 'Create or update a publication by your own key, unique per brand: the repeatable write for moving a plan into ordi and for generation runs. Running the same plan again updates the one publication instead of filing a second, and writes nothing when nothing changed. Fields left out keep what is there. '
     + 'If the publication was changed in ordi since your last upsert (by a person or with another tool), or a person has it in review or approved it, the call refuses, so their work is not overwritten: read it with get_content and merge with update_content, or call again with force to replace it (an approved one then goes back to draft, and the call may wait for a person\'s approval). '
-    + 'status applies only when it creates. Returns the text-check warnings: fix them before you submit. ' + APPROVAL_IS_A_PERSONS, {
+    + 'status applies only when it creates. Returns the text-check warnings: fix them before you submit. ' + APPROVAL_RULE, {
     brand: z.string().optional().describe('Brand name or id; needed when the account handle is not unique'),
     key: z.string().min(1).max(200).describe('Your unique id for this publication within the brand, e.g. 2026-12-03-x-ai-agents. Keep it stable across runs.'),
     account: z.string().describe('The account it goes out from: handle (@ordi_one) or id'),
@@ -723,13 +689,13 @@ export function registerContentTools(
   }, VERSIONED));
 
   server.tool('submit_for_review', 'Send a draft to review, with the version from get_content or your last write. It needs an active account, a rubric, a publish time, text, no blocker, and for a comment or reply batch the target link; a refusal lists everything missing. Fix the text-check warnings first. '
-    + 'A person then approves or returns it in the ordi app; no tool approves. Tell the person it waits for their review, never that it is approved.', {
+    + 'A person then reviews it: they approve or return it in the ordi app, or read it and tell you to (approve_content, return_content). Tell the person it waits for their review, never that it is approved.', {
     id: z.string().describe('The publication\'s id'),
     version: z.number().int().describe('The version get_content (or your last write) returned'),
   }, ({ id, version }) => wrap(async () => {
     try {
       const item = await client.post<Row>(apiPath`/content/items/${id}/submit`, { version });
-      return { id: item.id, url: contentItemPath(String(item.id)), version: item.version, status: item.status, note: 'In review: it waits for a person to approve or return it in the ordi app.' };
+      return { id: item.id, url: contentItemPath(String(item.id)), version: item.version, status: item.status, note: 'In review: it waits for a person to read it and approve or return it.' };
     } catch (e) {
       return contentRefusal(e, REREAD);
     }
@@ -763,6 +729,76 @@ export function registerContentTools(
     const item = await client.post<Row>(apiPath`/content/items/${id}/duplicate`, { accountId: target.account.id });
     return writeReceipt(item, { copyOf: id });
   }, VERSIONED));
+
+  server.tool('approve_content', 'Approve one or more publications in review, so they can be published. ' + APPROVAL_RULE + ' '
+    + 'Send each one\'s version from get_content or list_content: one that changed since is not approved, so what is approved is what the person read. '
+    + 'Approving pins its text, account, type, time, target and media as the snapshot that is published, under your name as the approver. Returns which were approved, which changed since, and which were refused with why.', {
+    items: z.array(z.object({
+      id: z.string().describe('The publication\'s id'),
+      version: z.number().int().describe('The version the person read: from get_content or list_content'),
+    }).strict()).min(1).max(100),
+  }, ({ items }) => wrap(async () => {
+    const out = await client.post<Row>('/content/items/approve-bulk', { items });
+    const approved = ((out.approved ?? []) as string[]).map((id) => ({ id, url: contentItemPath(id) }));
+    const changed = ((out.changed ?? []) as string[]).map((id) => ({ id, url: contentItemPath(id) }));
+    return {
+      approved, changed, refused: out.refused ?? [],
+      ...(changed.length ? { next: 'Changed since the version you sent: read each with get_content and have the person look at it again before approving.' } : {}),
+    };
+  }, VERSIONED));
+
+  server.tool('return_content', 'Return a publication in review, or an approved one, to its writer: it goes back to draft, with your reason kept as a review comment that says what to correct. ' + APPROVAL_RULE + ' '
+    + 'Send the version from get_content.', {
+    id: z.string().describe('The publication\'s id'),
+    version: z.number().int().describe('The version get_content (or your last write) returned'),
+    reason: z.string().min(1).describe('What to correct, in the person\'s words'),
+  }, ({ id, version, reason }) => wrap(async () => {
+    try {
+      const item = await client.post<Row>(apiPath`/content/items/${id}/return`, { version, comment: reason });
+      return { id: item.id, url: contentItemPath(String(item.id)), version: item.version, status: item.status, returned: true };
+    } catch (e) {
+      return contentRefusal(e, REREAD);
+    }
+  }, VERSIONED));
+
+  server.tool('pause_content', 'Pause a publication so it does not go out, keeping where it was (a draft, one in review, an approved one); resume: true puts a paused one back where it was. Send the version from get_content.', {
+    id: z.string().describe('The publication\'s id'),
+    version: z.number().int().describe('The version get_content (or your last write) returned'),
+    resume: z.boolean().optional().describe('true to resume a paused publication instead'),
+  }, ({ id, version, resume }) => wrap(async () => {
+    try {
+      const item = resume
+        ? await client.post<Row>(apiPath`/content/items/${id}/resume`, { version })
+        : await client.post<Row>(apiPath`/content/items/${id}/pause`, { version });
+      return { id: item.id, url: contentItemPath(String(item.id)), version: item.version, status: item.status, ...(item.status === 'paused' ? { pausedFrom: item.pausedFrom } : {}) };
+    } catch (e) {
+      return contentRefusal(e, REREAD);
+    }
+  }, VERSIONED));
+
+  server.tool('comment_on_content', 'Leave a comment on a publication, for the people working on it: a question, a note on the text, an answer to their comment. It changes nothing in the publication. '
+    + 'To send a publication back with corrections, use return_content instead.', {
+    id: z.string().describe('The publication\'s id'),
+    text: z.string().min(1).max(10000).describe('The comment, plain text'),
+    mentions: z.array(z.string()).optional().describe('User ids (list_users) to notify'),
+  }, ({ id, text, mentions }) => wrap(async () => {
+    const c = await client.post<Row>(apiPath`/content/items/${id}/comments`, { body: text, ...(mentions?.length ? { mentions } : {}) });
+    return { commentId: c.id, publication: id, url: contentItemPath(id) };
+  }));
+
+  server.tool('delete_content', 'Delete a publication from the content plan. Only when you were asked to: to stop one going out, pause it with pause_content; to start over, change it with update_content. '
+    + 'Needs admin rank on the brand\'s project, or being its creator while it is an idea or a draft. An idea it was made from goes back to the idea bank, and a planned CRM touch of it is cancelled. '
+    + 'From a run that asks before irreversible actions, the call waits for a person to approve it.', {
+    id: z.string().describe('The publication\'s id'),
+    version: z.number().int().optional().describe('The version get_content gave: refused if it changed since'),
+  }, ({ id, version }) => wrap(async () => {
+    try {
+      await client.del(apiPath`/content/items/${id}${raw(version !== undefined ? `?version=${version}` : '')}`);
+      return { action: 'deleted' as const, id };
+    } catch (e) {
+      return contentRefusal(e, REREAD);
+    }
+  }));
 
   registerIdeaTools(server, client);
 }
@@ -881,6 +917,49 @@ function registerIdeaTools(server: McpServer, client: OrdiClient) {
     });
     return ideaOut(idea);
   }, VERSIONED));
+
+  server.tool('update_idea', 'Change an idea in the idea bank: its topic, description, source link, rubric or priority, or drop it (status dropped: decided against; new brings it back). An idea that became a publication is changed on the publication instead. '
+    + 'Send the version list_ideas gave: an idea changed meanwhile is refused.', {
+    id: z.string().describe('The idea\'s id (list_ideas)'),
+    version: z.number().int().describe('The version list_ideas gave'),
+    topic: z.string().min(1).max(500).optional(),
+    description: z.string().max(5000).optional(),
+    sourceUrl: z.string().url().nullable().optional().describe('null clears it'),
+    rubric: z.string().nullable().optional().describe('One of the brand\'s rubrics: name or id; null clears it'),
+    priority: z.enum(CONTENT_IDEA_PRIORITIES).optional(),
+    status: z.enum(['new', 'dropped']).optional().describe('dropped to set it aside, new to bring it back'),
+  }, ({ id, version, rubric, ...fields }) => wrap(async () => {
+    const body: Record<string, unknown> = { ...fields };
+    if (rubric !== undefined) {
+      if (rubric === null) body.rubricId = null;
+      else {
+        const idea = await client.get<Row>(apiPath`/content/ideas/${id}`);
+        const brand = await client.get<Row>(apiPath`/content/brands/${idea.brand?.id}`);
+        body.rubricId = resolveRubric(brand, rubric);
+      }
+    }
+    if (!Object.keys(body).length) throw new Error('Nothing to change: name at least one field.');
+    try {
+      return ideaOut(await client.patch<Row>(apiPath`/content/ideas/${id}`, { ...body, version }));
+    } catch (e) {
+      if (e instanceof OrdiApiError && e.code === 'version_conflict') throw new Error('[conflict] The idea changed after you read it. Read it again with list_ideas and apply your change to what it says now.');
+      throw e;
+    }
+  }, VERSIONED));
+
+  server.tool('delete_idea', 'Delete an idea from the idea bank. Only when you were asked to; to set one aside, drop it with update_idea (status dropped), which keeps it on record. '
+    + 'Send the version list_ideas gave. From a run that asks before irreversible actions, the call waits for a person to approve it.', {
+    id: z.string().describe('The idea\'s id (list_ideas)'),
+    version: z.number().int().describe('The version list_ideas gave'),
+  }, ({ id, version }) => wrap(async () => {
+    try {
+      await client.del(apiPath`/content/ideas/${id}${raw(`?version=${version}`)}`);
+      return { action: 'deleted' as const, id };
+    } catch (e) {
+      if (e instanceof OrdiApiError && e.code === 'version_conflict') throw new Error('[conflict] The idea changed after you read it. Read it again with list_ideas.');
+      throw e;
+    }
+  }));
 
   server.tool('idea_to_content', 'Make a publication of an idea from the idea bank: a draft (or an idea-status publication) for one account of the idea\'s brand, with the idea\'s topic, rubric and source, and its description as the starting text. The idea is marked taken and points at the publication. '
     + 'Then write the text by the brand card with update_content, and submit_for_review when it is ready. ' + PLAN_BY_BALANCE + ' '

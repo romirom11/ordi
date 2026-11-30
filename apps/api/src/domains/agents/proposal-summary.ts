@@ -10,13 +10,13 @@
  * The person a proposal waits on may not see everything the agent saw.
  */
 import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
-import { MCP_TOOLS, canSeePage, contentBrandPath, contentItemPath, type McpToolMeta } from '@ordi/shared';
+import { MCP_TOOLS, canSeePage, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, type McpToolMeta } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 import { userCanSeeContentItem } from '../content/access';
 import { itemLabel } from '../content/items';
 
-const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, contentBrands } = schema;
+const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, contentBrands, contentIdeas, contentAssets } = schema;
 
 /** What a reader who may not open the record sees in its place. */
 export const HIDDEN_RECORD = 'a record you cannot open';
@@ -169,12 +169,11 @@ const RESOLVERS: Record<string, Resolver> = {
     return { label: pg.title, context: pg.space, link: `/kb/${pg.spaceId}/${pg.id}` };
   },
 
-  // The brand by the id the proposal carries: update_brand resolves the
+  // The brand by the id the proposal carries: delete_brand resolves the
   // name it was given with the proposer's access before it proposes
-  // (packages/mcp/src/content.ts), and the approved call changes that id.
-  // The arguments carry card content, which a guest of the project may not
-  // read.
-  update_brand: async (actor, args, scope) => {
+  // (packages/mcp/src/content-brands.ts), and the approved call deletes that
+  // id. A guest of the project is not told which brand.
+  delete_brand: async (actor, args, scope) => {
     if (!actor.access.permissions.has('projects.read')) return hidden;
     const id = str(args.brand);
     if (!id) return hidden;
@@ -184,6 +183,27 @@ const RESOLVERS: Record<string, Resolver> = {
       .where(and(eq(contentBrands.id, id), isNull(contentBrands.deletedAt), isNull(projects.deletedAt)));
     if (!b || !(await scope.projectIds()).has(b.projectId)) return hidden;
     return { label: b.name, context: b.project, link: contentBrandPath(b.id) };
+  },
+  delete_content: async (actor, args) => contentTarget(actor, str(args.id)),
+  // An idea or a media asset, by its brand's project: the team's working
+  // material, which a guest of the project never sees.
+  delete_idea: async (actor, args, scope) => {
+    if (!actor.access.permissions.has('projects.read')) return hidden;
+    const { db } = getDb();
+    const [i] = await db.select({ id: contentIdeas.id, topic: contentIdeas.topic, projectId: contentBrands.projectId, brand: contentBrands.name })
+      .from(contentIdeas).innerJoin(contentBrands, eq(contentBrands.id, contentIdeas.brandId))
+      .where(and(eq(contentIdeas.id, str(args.id)), isNull(contentIdeas.deletedAt), isNull(contentBrands.deletedAt)));
+    if (!i || !(await scope.projectIds()).has(i.projectId)) return hidden;
+    return { label: i.topic, context: i.brand, link: contentIdeaPath(i.id) };
+  },
+  delete_asset: async (actor, args, scope) => {
+    if (!actor.access.permissions.has('projects.read')) return hidden;
+    const { db } = getDb();
+    const [a] = await db.select({ id: contentAssets.id, title: contentAssets.title, projectId: contentBrands.projectId, brand: contentBrands.name })
+      .from(contentAssets).innerJoin(contentBrands, eq(contentBrands.id, contentAssets.brandId))
+      .where(and(eq(contentAssets.id, str(args.id)), isNull(contentAssets.deletedAt), isNull(contentBrands.deletedAt)));
+    if (!a || !(await scope.projectIds()).has(a.projectId)) return hidden;
+    return { label: a.title, context: a.brand, link: contentAssetPath(a.id) };
   },
 
   // A publication, by the id update_content names or the one upsert_content's

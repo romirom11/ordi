@@ -7,6 +7,10 @@
  * preconditions, approval snapshot and hash, and the upsert's fingerprint.
  * The media library (U6) is read-only here: a publication's pinned media on
  * its card and in its snapshot, and the library's list and assets.
+ * Setting a brand up (KD8, revised 2026-12-01) is served too: networks,
+ * creating and editing a brand, its accounts and rubrics, as service.ts does;
+ * and approving and returning a publication (KD6, revised), as items.ts does
+ * for any reviewer on the project, a token included.
  *
  * The workspace starts with no content; a case adds it with `seedContent`.
  * Everything here is invented.
@@ -17,6 +21,8 @@ import {
   canonicalJson, canMoveContentItem, checkContentText, CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_UPSERT_FIELDS,
   contentItemActionSchema, contentItemDuplicateSchema, contentItemInputSchema, contentItemListQuerySchema,
   contentItemPatchSchema, contentItemPublishedSchema, contentItemUpsertSchema, contentAssetListQuerySchema, type ContentItemStatus,
+  contentAccountInputSchema, contentAccountPatchSchema, contentBrandInputSchema, contentBrandPatchSchema, contentItemApproveSchema,
+  contentItemBulkApproveSchema, contentItemReturnSchema, contentRubricInputSchema, contentRubricPatchSchema, docToText,
 } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -314,9 +320,12 @@ export class ContentRoutes {
       if (!id) return { data: this.listAssets(qs) };
       if (!action) return this.assetView(this.asset(id), true);
     }
+    const setup = this.routeSetup(method, kind, id, action, qs, body);
+    if (setup !== undefined) return setup;
     if (kind !== 'items') return undefined;
     if (method === 'GET' && !id) return { data: this.list(qs) };
     if (method === 'POST' && !id) return this.ctx.created(this.create(body));
+    if (method === 'POST' && id === 'approve-bulk' && !action) return this.approveBulk(body);
     if (method === 'POST' && id === 'upsert' && !action) {
       const out = this.upsert(body);
       return out.action === 'created' ? this.ctx.created(out) : out;
@@ -331,11 +340,176 @@ export class ContentRoutes {
     if (method === 'POST' && action === 'submit') return this.submit(id, body);
     if (method === 'POST' && action === 'published') return this.published(id, body);
     if (method === 'POST' && action === 'duplicate') return this.ctx.created(this.duplicate(id, body));
-    if (method === 'POST' && (action === 'approve' || action === 'return')) {
-      // The review routes refuse an API token (routes.ts requireReviewSession), which every MCP call carries.
-      throw forbidden('Approving or returning a publication takes a person signed in to ordi; an API token cannot do it.');
+    if (method === 'POST' && action === 'approve') return this.approve(id, parse(contentItemApproveSchema, body).version);
+    if (method === 'POST' && action === 'return') return this.returnItem(id, body);
+    return undefined;
+  }
+
+  // ── Setting a brand up (service.ts): networks, brands, accounts, rubrics ──
+
+  private networkView(n: Row): Row {
+    return { id: n.id, kind: n.kind, name: n.name, charLimit: n.charLimit, sizePresets: [...(n.sizePresets ?? [])], position: n.position, archived: !!n.archivedAt };
+  }
+
+  private liveNetwork(id: string): Row {
+    const n = this.s.contentNetworks.find((x) => x.id === id);
+    if (!n) throw notFound('Network');
+    if (n.archivedAt) throw domainRule(`The network "${n.name}" is archived`);
+    return n;
+  }
+
+  private nameTaken(projectId: string, name: string, except?: string): boolean {
+    return this.s.contentBrands.some((b) => !b.deletedAt && b.projectId === projectId && b.id !== except && b.name.toLowerCase() === name.toLowerCase());
+  }
+
+  private routeSetup(method: string, kind: string | undefined, id: string | undefined, action: string | undefined, qs: URLSearchParams, body: any): unknown {
+    if (kind === 'networks' && method === 'GET' && !id) {
+      return { data: this.s.contentNetworks.filter((n) => qs.get('archived') === '1' || !n.archivedAt).sort((a, b) => a.position - b.position).map((n) => this.networkView(n)) };
+    }
+    if (kind === 'brands' && method === 'POST' && !id) {
+      const input = parse(contentBrandInputSchema, body);
+      if (!this.ctx.visible(input.projectId)) throw notFound('Project');
+      if (this.nameTaken(input.projectId, input.name)) throw domainRule(`This project already has a brand named "${input.name}"`);
+      const row: Row = {
+        id: this.ctx.nextId(), projectId: input.projectId, name: input.name, color: input.color, language: input.language,
+        positioning: input.positioning ?? '', audience: input.audience ?? '', tone: input.tone ?? '',
+        bannedTopics: input.bannedTopics ?? [], bannedWords: input.bannedWords ?? [], bannedSymbols: input.bannedSymbols ?? [],
+        neverMention: input.neverMention ?? [], numberRules: input.numberRules ?? '',
+        facts: (input.facts ?? []).map((f) => ({ id: f.id ?? this.ctx.nextId(), text: f.text, sourceUrl: f.sourceUrl ?? null, confirmed: !!f.confirmed })),
+        position: this.s.contentBrands.length, version: 1, createdBy: this.s.me, createdAt: this.ctx.now(), updatedAt: this.ctx.now(), deletedAt: null,
+      };
+      this.s.contentBrands.push(row);
+      return this.ctx.created(this.brandView(row));
+    }
+    if (kind === 'brands' && id && !action && method === 'PATCH') {
+      const input = parse(contentBrandPatchSchema, body);
+      const b = this.brand(id);
+      if (b.version !== input.version) throw conflict('The record was modified by someone else', this.brandView(b));
+      const { version: _v, facts, projectId, ...fields } = input;
+      if (fields.name !== undefined && this.nameTaken(b.projectId, fields.name, b.id)) throw domainRule(`This project already has a brand named "${fields.name}"`);
+      Object.assign(b, Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)));
+      if (facts !== undefined) b.facts = facts.map((f) => ({ id: f.id ?? this.ctx.nextId(), text: f.text, sourceUrl: f.sourceUrl ?? null, confirmed: !!f.confirmed }));
+      if (projectId !== undefined && projectId !== b.projectId) {
+        if (!this.ctx.visible(projectId)) throw notFound('Project');
+        b.projectId = projectId;
+      }
+      b.version += 1;
+      b.updatedAt = this.ctx.now();
+      return this.brandView(b);
+    }
+    if (kind === 'brands' && id && !action && method === 'DELETE') {
+      const b = this.brand(id);
+      const p = this.s.projects.find((x) => x.id === b.projectId)!;
+      if (p.leadId !== this.s.me) throw forbidden('Deleting a brand needs admin rank on its project');
+      b.deletedAt = this.ctx.now();
+      return { ok: true };
+    }
+    if (kind === 'brands' && id && method === 'POST' && action === 'accounts') {
+      const input = parse(contentAccountInputSchema, body);
+      const b = this.brand(id);
+      this.liveNetwork(input.networkId);
+      const row = {
+        id: this.ctx.nextId(), brandId: b.id, networkId: input.networkId, handle: input.handle, url: input.url ?? null, kind: input.kind,
+        position: this.s.contentAccounts.filter((a) => a.brandId === b.id).length, archived: false,
+      };
+      this.s.contentAccounts.push(row);
+      return this.ctx.created(this.accountView(row));
+    }
+    if (kind === 'accounts' && id && method === 'PATCH') {
+      const input = parse(contentAccountPatchSchema, body);
+      const a = this.account(id);
+      this.brand(a.brandId);
+      if (input.networkId !== undefined && input.networkId !== a.networkId) a.networkId = this.liveNetwork(input.networkId).id;
+      for (const f of ['handle', 'url', 'kind', 'position', 'archived'] as const) if (input[f] !== undefined) a[f] = input[f];
+      return this.accountView(a);
+    }
+    if (kind === 'brands' && id && method === 'POST' && action === 'rubrics') {
+      const input = parse(contentRubricInputSchema, body);
+      const b = this.brand(id);
+      const row = {
+        id: this.ctx.nextId(), brandId: b.id, name: input.name, targetShare: input.targetShare ?? null, color: input.color ?? b.color,
+        position: this.s.contentRubrics.filter((r) => r.brandId === b.id).length, archived: false,
+      };
+      this.s.contentRubrics.push(row);
+      return this.ctx.created(this.rubricView(row));
+    }
+    if (kind === 'rubrics' && id && method === 'PATCH') {
+      const input = parse(contentRubricPatchSchema, body);
+      const r = this.s.contentRubrics.find((x) => x.id === id);
+      if (!r) throw notFound('Rubric');
+      this.brand(r.brandId);
+      for (const f of ['name', 'targetShare', 'color', 'position', 'archived'] as const) if (input[f] !== undefined) r[f] = input[f];
+      return this.rubricView(r);
     }
     return undefined;
+  }
+
+  private rubricView(r: Row): Row {
+    return { id: r.id, brandId: r.brandId, name: r.name, targetShare: r.targetShare, color: r.color, position: r.position, archived: !!r.archived };
+  }
+
+  // ── Review (items.ts): any reviewer on the project, a token included (KD6, revised) ──
+
+  /** `approveLoaded`: ready, then the snapshot and its hash, with the caller as the approver. */
+  private approveRow(i: Row): void {
+    const problems = this.problems(i);
+    if (problems.length) throw domainRule(`This publication is not ready for review: ${problems.join('; ')}.`, { problems });
+    const account = this.account(i.accountId);
+    const { snapshot, hash } = contentSnapshot(i, account);
+    i.status = 'approved';
+    i.returned = false;
+    i.approval = { snapshot, hash, approverId: this.s.me, createdAt: this.ctx.now() };
+    this.touch(i);
+  }
+
+  private approve(id: string, version: number): Row {
+    const i = this.item(id);
+    if (i.version !== version) throw conflict('The record was modified by someone else', this.itemView(i, true));
+    if (i.status !== 'in_review') throw domainRule(`Only a publication in review is approved; this one is ${i.status}`);
+    this.approveRow(i);
+    return this.itemView(i, true);
+  }
+
+  /** `approveBulk`: each against the version read; one moved meanwhile is changed, never approved. */
+  private approveBulk(body: unknown): Row {
+    const { items } = parse(contentItemBulkApproveSchema, body);
+    const out: Row = { approved: [], changed: [], refused: [] };
+    const seen = new Set<string>();
+    for (const { id, version } of items) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      try {
+        const i = this.item(id);
+        if (i.version !== version) { out.changed.push(id); continue; }
+        if (i.status !== 'in_review') { out.refused.push({ id, reason: `It is ${i.status}, not in review` }); continue; }
+        this.approveRow(i);
+        out.approved.push(id);
+      } catch (e) {
+        const code = (e as OrdiApiError).code;
+        if (code === 'not_found' || code === 'forbidden' || code === 'domain_rule') out.refused.push({ id, reason: (e as Error).message });
+        else throw e;
+      }
+    }
+    return out;
+  }
+
+  private returnItem(id: string, body: unknown): Row {
+    const input = parse(contentItemReturnSchema, body);
+    const i = this.item(id);
+    if (i.version !== input.version) throw conflict('The record was modified by someone else', this.itemView(i, true));
+    if (i.status !== 'in_review' && i.status !== 'approved') throw domainRule(`Only a publication in review or approved is returned; this one is ${i.status}`);
+    const text = typeof input.comment === 'string' ? input.comment : docToText(input.comment);
+    if (!text.trim()) throw new OrdiApiError(400, 'validation_error', 'Say what to correct: the comment is empty', { field: 'comment' });
+    i.status = 'draft';
+    i.returned = true;
+    this.touch(i);
+    // A content_item_comments row: the body as the rich-text document the API stores.
+    this.s.contentComments.push({
+      id: this.ctx.nextId(), itemId: i.id, authorId: this.s.me, via: null, kind: 'review', reactions: {}, editedAt: null,
+      body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
+      createdAt: this.ctx.now(), updatedAt: this.ctx.now(), deletedAt: null,
+    });
+    return this.itemView(i, true);
   }
 
   /** `listItems`: the filters, dated ones only unless undated=1, by publishAt. */

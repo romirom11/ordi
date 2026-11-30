@@ -1,8 +1,9 @@
 /**
  * The publication tools (content plan 2026-11-30-001, U4, R26), against a
  * fake API: names in, ids out; the approved snapshot is what get_content
- * hands a publisher; mark_published's refusal says not to publish; no tool
- * approves; and under the confirm policy update_content and upsert_content
+ * hands a publisher; mark_published's refusal says not to publish; every
+ * status tool says an agent approves only on a person's word; and under the
+ * confirm policy update_content and upsert_content
  * wait only when they would overwrite a person's work.
  */
 import { describe, it, expect } from 'vitest';
@@ -11,7 +12,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { MCP_SOMETIMES_APPROVAL_TOOLS, MCP_TOOLS, mcpCallNeedsApproval, mcpToolNeedsApproval } from '@ordi/shared';
 import { buildServer, type BuildServerOptions, type ProposedCall } from './server';
 import { OrdiApiError, OrdiClient } from './client';
-import { toInstant, updateNeedsApproval } from './content';
+import { APPROVAL_RULE, toInstant, updateNeedsApproval } from './content';
 
 const BRAND = '01JBRAND000000000000000001';
 const OTHER_BRAND = '01JBRAND000000000000000002';
@@ -98,28 +99,31 @@ function confirming() {
 }
 
 describe('the catalog', () => {
-  const NEW = ['list_content', 'get_content', 'create_content', 'update_content', 'upsert_content', 'submit_for_review', 'mark_published', 'duplicate_content'];
+  const NEW = ['list_content', 'get_content', 'create_content', 'update_content', 'upsert_content', 'submit_for_review', 'approve_content',
+    'return_content', 'mark_published', 'duplicate_content', 'pause_content', 'comment_on_content', 'delete_content'];
 
-  it('lists every publication tool with its title and kind, and no tool that approves or returns', async () => {
+  it('lists every publication tool with its title and kind', async () => {
     const client = await connect(fake().api);
     const tools = (await client.listTools()).tools;
     const names = tools.map((t) => t.name);
     for (const name of NEW) expect(names).toContain(name);
-    expect(names.filter((n) => /approve|return/i.test(n) && /content|publication|review/i.test(n))).toEqual([]);
     const byName = new Map(tools.map((t) => [t.name, t]));
     expect(byName.get('get_content')?.annotations).toMatchObject({ title: 'Get a publication', readOnlyHint: true });
     expect(byName.get('update_content')?.annotations).toMatchObject({ destructiveHint: true });
     expect(byName.get('upsert_content')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     expect(byName.get('mark_published')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(byName.get('approve_content')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(byName.get('delete_content')?.annotations).toMatchObject({ destructiveHint: true });
   });
 
-  it('says in every tool that touches status that approving and returning are a person\'s', async () => {
+  it('says in every tool that touches status that an agent approves or returns only on a person\'s word', async () => {
     const client = await connect(fake().api);
     const desc = new Map((await client.listTools()).tools.map((t) => [t.name, t.description ?? '']));
-    for (const name of ['get_content', 'create_content', 'update_content', 'upsert_content']) {
-      expect(desc.get(name), name).toMatch(/Approving and returning a publication are a person's, in the ordi app: no tool does either/);
+    for (const name of ['get_content', 'create_content', 'update_content', 'upsert_content', 'approve_content', 'return_content']) {
+      expect(desc.get(name), name).toContain(APPROVAL_RULE);
     }
-    expect(desc.get('submit_for_review')).toMatch(/A person then approves or returns it in the ordi app; no tool approves/);
+    expect(APPROVAL_RULE).toMatch(/only when a person who read it tells you to, never on your own judgement, your own drafts included/);
+    expect(desc.get('submit_for_review')).toMatch(/A person then reviews it/);
     expect(desc.get('submit_for_review')).toMatch(/never that it is approved/);
   });
 

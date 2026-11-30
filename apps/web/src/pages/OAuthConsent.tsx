@@ -7,8 +7,8 @@
  * client's callback; the client then exchanges it for a token over PKCE.
  *
  * A person with an agent of their own chooses who the client works as: their
- * agent (the default – its own name, their reach, tasks and the knowledge base
- * only) or themselves. The API decides which agent; the page only says "mine".
+ * agent (the default – its own name, their reach, tasks, the content plan, the
+ * knowledge base and CRM leads only) or themselves. The API decides which agent; the page only says "mine".
  */
 import { useMemo, useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
@@ -28,7 +28,7 @@ extendDict({
     'oauth.scopeHint': 'It will act with your permissions – it can do what you can do, nothing more. You can revoke access anytime in Profile → Connections.',
     'oauth.connectAs': 'Connect it as',
     'oauth.asAgent': 'As my agent {name}',
-    'oauth.asAgentHint': 'It works under its agent name and asks you when unsure. It can do only what you can with tasks and the knowledge base, never finance, people, settings or secrets.',
+    'oauth.asAgentHint': 'It works under its agent name and asks you when unsure. It can do only what you can with tasks, the content plan, the knowledge base and CRM leads, contacts and companies, never finance, deals, people, settings or secrets.',
     'oauth.asMe': 'As me',
     'oauth.asMeHint': 'It acts with your permissions and writes under your name.',
     'oauth.revokeHint': 'You can disconnect it anytime in Profile → Connections.',
@@ -49,7 +49,7 @@ extendDict({
     'oauth.scopeHint': 'Він діятиме з вашими правами – зможе те саме, що й ви, і не більше. Доступ можна відкликати будь-коли в Профіль → Підключення.',
     'oauth.connectAs': 'Підключити як',
     'oauth.asAgent': 'Як мій агент {name}',
-    'oauth.asAgentHint': 'Він працює під іменем агента і питає вас, коли щось незрозуміло. Може лише те, що й ви, із задачами та базою знань, ніколи фінанси, людей, налаштування чи секрети.',
+    'oauth.asAgentHint': 'Він працює під іменем агента і питає вас, коли щось незрозуміло. Може лише те, що й ви, із задачами, контент-планом, базою знань і лідами, контактами та компаніями CRM, ніколи фінанси, угоди, людей, налаштування чи секрети.',
     'oauth.asMe': 'Як я',
     'oauth.asMeHint': 'Він діє з вашими правами і пише від вашого імені.',
     'oauth.revokeHint': 'Відключити його можна будь-коли в Профіль → Підключення.',

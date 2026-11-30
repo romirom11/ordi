@@ -16,6 +16,7 @@ import { registerAttachmentTools } from './attachments';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
 import { registerContentTools } from './content';
+import { registerContentBrandTools } from './content-brands';
 import { registerContentCrmTools } from './content-crm';
 import { registerContentMediaTools } from './content-media';
 import { annotateTools, type Preload } from './annotations';
@@ -664,6 +665,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerAttachmentTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
+  registerContentBrandTools(server, client, { confirm: options.confirm });
   registerContentCrmTools(server, client);
   registerContentMediaTools(server, client, { confirm: options.confirm });
 

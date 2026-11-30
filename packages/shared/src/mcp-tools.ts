@@ -177,13 +177,27 @@ export const MCP_TOOLS = {
   move_applicant: { title: 'Move an applicant to a stage', kind: 'write', idempotent: true },
 
   // ── Content ──
+  // Brands, their accounts and rubrics, and the networks accounts live on.
+  // An agent sets them up as a person with its project role does (KD8 of the
+  // content plan, revised): plain writes, no proposal. Deleting a brand is
+  // destructive, as every delete is, so a run that asks before irreversible
+  // actions still waits for a person there.
   list_brands: { title: 'List content brands', kind: 'read' },
   get_brand: { title: 'Get a brand card', kind: 'read' },
-  // Destructive so that an agent's call always waits for a person (KD8 of
-  // the content plan): a brand card is the rulebook every writer follows.
-  update_brand: { title: 'Change a brand card', kind: 'destructive' },
-  // Publications (U4 of the content plan). None approves or returns one:
-  // that is a person's, in the app (KD6). update_content replaces the text,
+  create_brand: { title: 'Create a content brand', kind: 'write' },
+  update_brand: { title: 'Change a brand card', kind: 'write' },
+  delete_brand: { title: 'Delete a content brand', kind: 'destructive' },
+  list_networks: { title: 'List content networks', kind: 'read' },
+  create_network: { title: 'Add a content network', kind: 'write' },
+  update_network: { title: 'Edit a content network', kind: 'write', idempotent: true },
+  add_brand_account: { title: 'Add an account to a brand', kind: 'write' },
+  update_brand_account: { title: 'Edit a brand\'s account', kind: 'write', idempotent: true },
+  set_rubrics: { title: 'Set a brand\'s rubrics', kind: 'write', idempotent: true },
+  // Publications (U4 of the content plan). A person decides whether one goes
+  // out: they approve it in the app or tell their agent to, so
+  // approve_content and return_content are plain writes that every
+  // description limits to a person's word (KD6, revised 2026-12-01).
+  // update_content replaces the text,
   // and waits only when it rewrites text someone else wrote or changes an
   // approved publication; upsert_content waits only when it overwrites by
   // force (MCP_SOMETIMES_APPROVAL_TOOLS).
@@ -193,11 +207,18 @@ export const MCP_TOOLS = {
   update_content: { title: 'Change a publication', kind: 'destructive', idempotent: true },
   upsert_content: { title: 'Create or update a publication by key', kind: 'write', idempotent: true },
   submit_for_review: { title: 'Submit a publication for review', kind: 'write' },
+  approve_content: { title: 'Approve publications', kind: 'write' },
+  return_content: { title: 'Return a publication for corrections', kind: 'write' },
   mark_published: { title: 'Mark a publication published', kind: 'write' },
   duplicate_content: { title: 'Copy a publication to another account', kind: 'write' },
+  pause_content: { title: 'Pause or resume a publication', kind: 'write' },
+  comment_on_content: { title: 'Comment on a publication', kind: 'write' },
+  delete_content: { title: 'Delete a publication', kind: 'destructive' },
   // The idea bank and the rubric balance (U5 of the content plan).
   list_ideas: { title: 'List content ideas', kind: 'read' },
   create_idea: { title: 'Add a content idea', kind: 'write' },
+  update_idea: { title: 'Edit a content idea', kind: 'write', idempotent: true },
+  delete_idea: { title: 'Delete a content idea', kind: 'destructive' },
   idea_to_content: { title: 'Make a publication of an idea', kind: 'write' },
   get_rubric_balance: { title: 'Get a brand\'s rubric balance', kind: 'read' },
   // CRM touches (U7 of the content plan): a comment or reply linked to a
@@ -212,6 +233,9 @@ export const MCP_TOOLS = {
   // (MCP_SOMETIMES_APPROVAL_TOOLS).
   upload_asset: { title: 'Upload a media asset', kind: 'write' },
   list_assets: { title: 'List media assets', kind: 'read' },
+  update_asset: { title: 'Edit a media asset', kind: 'write', idempotent: true },
+  reject_asset_version: { title: 'Reject a version of a media asset', kind: 'write' },
+  delete_asset: { title: 'Delete a media asset', kind: 'destructive' },
   attach_asset_to_content: { title: 'Attach media to a publication', kind: 'destructive', idempotent: true },
   detach_asset_from_content: { title: 'Detach media from a publication', kind: 'destructive', idempotent: true },
 } as const satisfies Record<string, McpToolMeta>;
@@ -287,7 +311,7 @@ const SOMETIMES = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
  * found as the proposal's target, and an approved call is pinned to it.
  */
 export const MCP_SELF_PROPOSING_TOOLS = [
-  'upsert_task', 'update_brand', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
+  'upsert_task', 'delete_brand', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
 ] as const satisfies readonly McpToolName[];
 
 /** The self-proposing tools whose approved call refuses when its key now names another record (pinnedUpsertTarget). */

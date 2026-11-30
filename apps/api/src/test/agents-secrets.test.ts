@@ -508,7 +508,7 @@ describe('brand tools in the run log', () => {
       { toolUseId: 'b1', name: 'mcp__ordi__get_brand', input: `read brand ${BRAND}` },
       { toolUseId: 'b2', name: 'mcp__ordi__get_brand', input: 'read a brand' },
       { toolUseId: 'b3', name: 'mcp__ordi__list_brands', input: 'listed brands' },
-      { toolUseId: 'b4', name: 'mcp__ordi__update_brand', input: 'proposed a brand change' },
+      { toolUseId: 'b4', name: 'mcp__ordi__update_brand', input: 'changed a brand' },
       { toolUseId: 'o1', name: 'mcp__ordi__get_task', input: { taskId: 'SEC-1' } },
     ]));
     expect(stored).toContain('the task as it is');

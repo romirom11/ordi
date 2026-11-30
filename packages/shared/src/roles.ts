@@ -89,11 +89,22 @@ const AGENT: Permission[] = [
 
 /**
  * What a person's own agent may ever do, whatever the person can: work tasks
- * and read the knowledge base. Intersected on every request with the owner's
- * current permissions – an agent never holds what its owner does not, and
- * never finance, people, CRM, settings or secrets even when its owner does.
+ * and the content plan of its owner's projects, read the knowledge base, and
+ * read and write the CRM's leads, contacts and companies, which the content
+ * plan's social touches land on (content plan 2026-11-30-001, U7).
+ * Intersected on every request with the owner's current permissions – an
+ * agent never holds what its owner does not, and never finance, people,
+ * deals, settings or secrets even when its owner does.
  */
-export const PERSONAL_AGENT_PERMISSIONS: Permission[] = ['projects.read', 'projects.write', 'kb.read'];
+export const PERSONAL_AGENT_PERMISSIONS: Permission[] = ['projects.read', 'projects.write', 'kb.read', 'crm.read', 'crm.write'];
+
+/**
+ * The scope every personal agent token carried before the CRM joined
+ * PERSONAL_AGENT_PERMISSIONS (2026-12-01). Such a token was minted with the
+ * whole set of its day, never a narrower one, so it reads as today's set:
+ * the owner's agent does not need a new connection to reach the CRM.
+ */
+export const LEGACY_PERSONAL_AGENT_SCOPES: readonly Permission[] = ['projects.read', 'projects.write', 'kb.read'];
 
 /** Guest: no global permissions; access is purely via project/space membership. */
 const GUEST: Permission[] = [];
