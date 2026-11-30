@@ -70,22 +70,25 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
           )) : undefined
         }
       />
-      <div className="flex min-h-[44px] flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-1">
-        <Tabs<ContentTab>
-          value={tab}
-          onChange={(next) => navigate(TAB_PATHS[next])}
-          tabs={[
-            { key: 'plan', label: t('content.tab.plan'), icon: <CalendarDays size={15} /> },
-            ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas'), icon: <Lightbulb size={15} /> }] : []),
-            { key: 'brands', label: t('content.tab.brands'), icon: <Tag size={15} /> },
-            ...(library ? [{ key: 'media' as const, label: t('content.tab.media'), icon: <ImageIcon size={15} /> }] : []),
-          ]}
-        />
-        {/* The plan's date navigation renders here (ContentPlan's toolbarSlot). It
-            starts at its natural width (grow, not flex-1), so when the line is
-            too narrow it drops under the tabs as a whole instead of squeezing
-            into a column beside them. */}
-        <div ref={setToolbarSlot} className="flex min-w-0 grow flex-wrap items-center gap-2 empty:hidden" />
+      <div className="tab-strip border-b border-border">
+        <div className="tab-strip-row flex min-h-[44px] items-center gap-x-3 px-4">
+          <Tabs<ContentTab>
+            className="py-1"
+            value={tab}
+            onChange={(next) => navigate(TAB_PATHS[next])}
+            tabs={[
+              { key: 'plan', label: t('content.tab.plan'), icon: <CalendarDays size={15} /> },
+              ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas'), icon: <Lightbulb size={15} /> }] : []),
+              { key: 'brands', label: t('content.tab.brands'), icon: <Tag size={15} /> },
+              ...(library ? [{ key: 'media' as const, label: t('content.tab.media'), icon: <ImageIcon size={15} /> }] : []),
+            ]}
+          />
+          {/* The plan's date navigation renders here (ContentPlan's toolbarSlot),
+              on the tabs' line. When the strip is too narrow for both, it
+              becomes a row of its own under the tabs, left-aligned with them
+              (.tab-strip container query in index.css), instead of wrapping. */}
+          <div ref={setToolbarSlot} className="tab-strip-tools flex min-w-0 grow flex-wrap items-center gap-2 empty:hidden" />
+        </div>
       </div>
 
       {tab === 'plan' ? (

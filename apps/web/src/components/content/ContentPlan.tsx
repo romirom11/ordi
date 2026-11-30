@@ -146,7 +146,7 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
           and the display options sit behind the floating pill (progressive
           disclosure, like the project Tasks list). */}
       {toolbarSlot
-        ? createPortal(<><span aria-hidden className="hidden h-4 w-px bg-border sm:block" />{timeNav}</>, toolbarSlot)
+        ? createPortal(<><span aria-hidden className="tab-strip-divider h-4 w-px bg-border" />{timeNav}</>, toolbarSlot)
         : <div className="flex min-h-[44px] flex-wrap items-center gap-2 border-b border-border px-4 py-1.5">{timeNav}</div>}
 
       <FilterChipsRow chips={filterKit.chips} onClear={filterKit.clear} />
