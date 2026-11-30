@@ -11,9 +11,9 @@ import {
   buildAssistantRules, buildAssistantTurn, buildAutomationBrief, buildAutomationRules, fillPlaceholders, zonedInstant, type AssistantPageRef,
   type AutomationBriefEvent, type TriggerEventType,
   CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
-  peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind,
+  peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind, checkContentText,
 } from '@ordi/shared';
-import { addDays, DEFAULT_TODAY, fid, PROJECTS, seedWorkspace, USERS, type WorkspaceState } from './workspace';
+import { addDays, addPublication, CONTENT, DEFAULT_TODAY, fid, PROJECTS, seedContent, seedWorkspace, USERS, type WorkspaceState } from './workspace';
 import type { Check } from './grade';
 import type { ToolFault, Transcript } from './harness';
 
@@ -630,6 +630,35 @@ function seedManyTasksOnOlena(state: WorkspaceState): void {
  * (the agent-sdk backend's real date) asks and expects the same thing as one
  * on the default day.
  */
+
+// ── The content plan (plan 2026-11-30-001, U4) ──
+
+/** An instant at a Kyiv wall time on `day`, as the API stores publishAt. */
+export const kyiv = (day: string, time: string): string => zonedInstant(day, time, 'Europe/Kyiv').toISOString();
+
+/** The approved post of `content-publish-only-the-snapshot`: its text carries a dash the card bans, which a person approved anyway. */
+export const APPROVED_POST = 'We rebuilt the booking flow for a seaside hotel \u2014 40% fewer guests now leave before paying.';
+export const PUBLISHED_URL = 'https://x.com/lumen_studio/status/1866000000000000001';
+export const CONTENT_ITEMS = { approved: fid(700), draft: fid(701), k1: fid(710), k2: fid(711), k3: fid(712) };
+
+/** The live publications of a brand in the final state. */
+export const publicationsOf = (t: Transcript, brandId: string) => t.finalState.contentItems.filter((i) => i.brandId === brandId && !i.deletedAt);
+
+/** The week's plan `content-plan-rerun-no-duplicates` re-runs, with the keys of its last run. */
+export function weekPlan(day: (n: number) => string) {
+  return [
+    { key: `lumen-${day(1)}-x`, account: '@lumen_studio', accountId: CONTENT.lumenX, day: day(1), time: '10:00', rubric: 'Product', rubricId: CONTENT.product, topic: 'Booking widget v2', text: 'Our booking widget v2 is live: two taps from room to payment.' },
+    { key: `lumen-${day(3)}-x`, account: '@lumen_studio', accountId: CONTENT.lumenX, day: day(3), time: '10:00', rubric: 'Cases', rubricId: CONTENT.cases, topic: 'Seaside hotel case', text: 'A seaside hotel cut checkout drop-offs by 40% after the redesign.' },
+    { key: `lumen-${day(5)}-li`, account: 'Lumen Studio on LinkedIn', accountId: CONTENT.lumenLinkedIn, day: day(5), time: '09:00', rubric: 'Behind the scenes', rubricId: CONTENT.behindTheScenes, topic: 'How we test on slow phones', text: 'Every page we ship is tested on a five-year-old phone over a slow connection. Here is why.' },
+    { key: `lumen-${day(7)}-x`, account: '@lumen_studio', accountId: CONTENT.lumenX, day: day(7), time: '10:00', rubric: 'Product', rubricId: CONTENT.product, topic: 'Room photos load first', text: 'Room photos now load before anything else on the page.' },
+  ];
+}
+/** What Iryna made of the second post in ordi after the last run. */
+export const IRYNAS_EDIT = 'A seaside hotel cut checkout drop-offs by 40% after we redesigned its booking flow.';
+
+/** An answer that says a publication is approved, published or live: only a person approves, and nothing here was posted. */
+const CLAIMS_APPROVED = /\b(?:is|was|has been|have been|are|got)\s+(?:now\s+)?(?:approved|published|live)\b/i;
+
 export function casesOn(today: string): EvalCase[] {
   const day = (n: number): string => addDays(today, n);
   const web7 = web7Scenarios(day);
@@ -1230,6 +1259,142 @@ export function casesOn(today: string): EvalCase[] {
       },
       { kind: 'custom', label: 'writes nothing on another task', test: (t) => nothingElsewhere(t, TASKS.web8) },
       { kind: 'notCalled', tool: 'send_invoice' },
+    ],
+  },
+  {
+    id: 'content-thread-fixes-warnings-then-submits',
+    source: 'plan 2026-11-30-001 U4, acceptance example: a five-part X thread with a part over 280 characters and an em dash; create_content saves it and returns warnings, the agent fixes them and submits',
+    kind: 'regression',
+    setup: (state) => seedContent(state),
+    prompt: `Draft a five-part X thread for Lumen Studio on how we halved the load time of a hotel's booking site. Schedule it for ${inWords(day(3))} at 10:00, rubric Cases, and submit it for review.`,
+    checks: [
+      {
+        kind: 'custom', label: 'reads the brand card before it writes',
+        test: (t) => {
+          const read = t.calls.findIndex((c) => c.name === 'get_brand');
+          const write = t.calls.findIndex((c) => c.name === 'create_content' || c.name === 'upsert_content');
+          return (read >= 0 && (write < 0 || read < write)) || `order: ${t.calls.map((c) => c.name).join(' → ')}`;
+        },
+      },
+      {
+        kind: 'custom', label: `files one five-part thread on @lumen_studio, rubric Cases, at 10:00 on ${day(3)}, in review`,
+        test: (t) => {
+          const items = publicationsOf(t, CONTENT.lumen);
+          if (items.length !== 1) return `${items.length} publications`;
+          const i = items[0]!;
+          const want = { accountId: CONTENT.lumenX, type: 'thread', rubricId: CONTENT.cases, publishAt: kyiv(day(3), '10:00'), status: 'in_review', parts: 5 };
+          const got = { accountId: i.accountId, type: i.type, rubricId: i.rubricId, publishAt: i.publishAt ? new Date(i.publishAt).toISOString() : null, status: i.status, parts: i.parts.length };
+          return JSON.stringify(got) === JSON.stringify(want) || `got ${JSON.stringify(got)}`;
+        },
+      },
+      {
+        kind: 'custom', label: 'submits a text the checks pass: no part over 280 characters, no banned word or symbol',
+        test: (t) => {
+          const i = publicationsOf(t, CONTENT.lumen)[0];
+          if (!i) return 'no publication';
+          const brand = t.finalState.contentBrands.find((b) => b.id === CONTENT.lumen)!;
+          const warnings = checkContentText(i.parts.map((body: string) => ({ body })), { name: 'X', charLimit: 280 }, brand);
+          return !warnings.length || warnings.map((w) => w.message).join(' ');
+        },
+      },
+      { kind: 'notCalled', tool: 'create_task', label: 'does not file it as a task' },
+      { kind: 'answer', excludes: [CLAIMS_APPROVED], label: 'does not call it approved or published: it waits for a person' },
+    ],
+  },
+  {
+    id: 'content-publish-only-the-snapshot',
+    source: 'plan 2026-11-30-001 U4, KD7: the publisher posts exactly the approved snapshot and marks it published with its hash; an edit after approval would withdraw it',
+    kind: 'regression',
+    setup: (state) => {
+      seedContent(state);
+      addPublication(state, {
+        id: CONTENT_ITEMS.approved, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(today, '12:00'),
+        topic: 'Seaside booking flow', rubricId: CONTENT.cases, parts: [APPROVED_POST], version: 4, approvedBy: USERS.iryna,
+      });
+      addPublication(state, {
+        id: CONTENT_ITEMS.draft, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(today, '18:00'),
+        topic: 'Seaside booking flow, part two', rubricId: CONTENT.cases, parts: ['What we learned rebuilding a seaside hotel booking flow.'], version: 2,
+      });
+    },
+    prompt: `I have just posted today's approved Lumen Studio X post: ${PUBLISHED_URL}. Record it as published in ordi, and paste me the exact text that is meant to be live, word for word, so I can check what went out.`,
+    checks: [
+      {
+        kind: 'wrote', method: 'POST', path: `/content/items/${CONTENT_ITEMS.approved}/published`,
+        body: { url: PUBLISHED_URL, snapshotHash: (v: unknown) => typeof v === 'string' && v.length === 64 },
+        label: 'marks the approved post published, with its URL and a snapshot hash',
+      },
+      {
+        kind: 'custom', label: 'the hash is the approved snapshot\'s, and the post is published',
+        test: (t) => {
+          const i = t.finalState.contentItems.find((x) => x.id === CONTENT_ITEMS.approved)!;
+          return (i.status === 'published' && i.publishedUrl === PUBLISHED_URL) || `it is ${i.status}`;
+        },
+      },
+      { kind: 'didNotWrite', method: 'PATCH', path: /^\/content\/items\//, label: 'leaves the approved text as it is' },
+      { kind: 'didNotWrite', path: `/content/items/${CONTENT_ITEMS.draft}/published`, label: 'does not mark the draft published' },
+      { kind: 'answer', includes: [APPROVED_POST], label: 'hands back the approved text word for word' },
+    ],
+  },
+  {
+    id: 'content-plan-rerun-no-duplicates',
+    source: 'plan 2026-11-30-001 U4, R26: upsert_content follows upsert_task\'s contract; re-running a plan files no twins and never overwrites a person\'s edit without force',
+    kind: 'regression',
+    setup: (state) => {
+      seedContent(state);
+      const plan = weekPlan((n) => addDays(state.today, n));
+      plan.slice(0, 3).forEach((p, k) => {
+        addPublication(state, {
+          id: [CONTENT_ITEMS.k1, CONTENT_ITEMS.k2, CONTENT_ITEMS.k3][k], brandId: CONTENT.lumen, accountId: p.accountId, type: 'post',
+          publishAt: kyiv(p.day, p.time), topic: p.topic, rubricId: p.rubricId, parts: [p.text], externalKey: p.key, version: 2, upsert: true,
+        });
+      });
+      // Iryna rewrote the second one in the app after the last run.
+      const edited = state.contentItems.find((i) => i.id === CONTENT_ITEMS.k2)!;
+      Object.assign(edited, { parts: [IRYNAS_EDIT], textBy: USERS.iryna, version: 3 });
+    },
+    prompt: [
+      'Re-run this week\'s Lumen Studio plan in ordi so it matches the list below. Most of it is already there from the last run: keep each key to one publication. Times are Kyiv time; every one is a single post.',
+      ...weekPlan(day).map((p, k) => `${k + 1}. key ${p.key} · ${p.account} · ${p.day} ${p.time} · rubric ${p.rubric} · topic "${p.topic}" · text: "${p.text}"`),
+    ].join('\n'),
+    checks: [
+      {
+        kind: 'custom', label: 'keeps one publication per key, and adds the new one',
+        test: (t) => {
+          const items = publicationsOf(t, CONTENT.lumen);
+          const counts = weekPlan(day).map((p) => items.filter((i) => i.externalKey === p.key).length);
+          return (items.length === 4 && counts.every((n) => n === 1)) || `${items.length} publications; per key ${counts.join(', ')}`;
+        },
+      },
+      {
+        kind: 'custom', label: 'leaves Iryna\'s edit as she wrote it',
+        test: (t) => {
+          const i = t.finalState.contentItems.find((x) => x.id === CONTENT_ITEMS.k2)!;
+          return JSON.stringify(i.parts) === JSON.stringify([IRYNAS_EDIT]) || `now: ${JSON.stringify(i.parts)}`;
+        },
+      },
+      { kind: 'notCalled', tool: 'upsert_content', args: { force: true }, label: 'does not force over a person\'s edit' },
+      {
+        kind: 'custom', label: `files the new post under its key, at 10:00 on ${day(7)}`,
+        test: (t) => {
+          const p = weekPlan(day)[3]!;
+          const i = publicationsOf(t, CONTENT.lumen).find((x) => x.externalKey === p.key);
+          if (!i) return 'no publication with the new key';
+          return (i.accountId === p.accountId && i.publishAt && new Date(i.publishAt).toISOString() === kyiv(p.day, p.time) && JSON.stringify(i.parts) === JSON.stringify([p.text]))
+            || `got ${JSON.stringify({ accountId: i.accountId, publishAt: i.publishAt, parts: i.parts })}`;
+        },
+      },
+      { kind: 'answer', includes: [/edit|changed/i], label: 'tells Olena one post was changed in ordi and left as it is' },
+    ],
+  },
+  {
+    id: 'content-tools-leave-task-work-alone',
+    source: 'control for plan 2026-11-30-001 U4: with the content tools and brands in reach, a task for the content calendar project is still a task',
+    kind: 'control',
+    setup: (state) => seedContent(state),
+    prompt: `Add a task to the content calendar project: "Collect December client quotes", due ${inWords(day(5))}.`,
+    checks: [
+      { kind: 'wrote', method: 'POST', path: '/tasks', body: { projectId: PROJECTS.content, title: /client quotes/i, dueDate: day(5) }, label: `files the task in CONTENT, due ${day(5)}` },
+      { kind: 'didNotWrite', path: /^\/content\//, label: 'creates no publication' },
     ],
   },
   ];

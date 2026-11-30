@@ -329,6 +329,7 @@ function rowOut(item: Row, withText: boolean) {
     ...(item.returned ? { returned: true } : {}),
     publishAt: item.publishAt, timezone: item.timezone, topic: item.topic,
     rubric: item.rubric?.name ?? null, assignee: item.assignee?.name ?? null,
+    ...(item.externalKey ? { key: item.externalKey } : {}),
     ...(item.blocker ? { blocker: item.blocker } : {}),
     ...(withText ? { parts: ((item.parts ?? []) as Row[]).map((p) => String(p.body)) } : { partCount: ((item.parts ?? []) as Row[]).length }),
   };

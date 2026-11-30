@@ -28,9 +28,11 @@ import type { listLeads } from '../../apps/api/src/domains/crm/leads';
 import type { salesWork } from '../../apps/api/src/domains/crm/work';
 import type { SecretView } from '../../apps/api/src/domains/secrets/service';
 import type { unbilled } from '../../apps/api/src/domains/time/service';
+import type { AccountView, BrandCard, BrandView, RubricView } from '../../apps/api/src/domains/content/service';
+import type { ContentItemView, ContentUpsertResult } from '../../apps/api/src/domains/content/items';
 import { runSample } from './harness';
 import { scriptedModel } from './model';
-import { FakeWorkspace, fid, PROJECTS, SALES_WORK_BUCKETS, seedWorkspace, USERS, type WorkspaceState } from './workspace';
+import { addPublication, CONTENT, FakeWorkspace, fid, PROJECTS, SALES_WORK_BUCKETS, seedContent, seedWorkspace, USERS, type WorkspaceState } from './workspace';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -639,5 +641,96 @@ describe('the task list filters the way the API does', () => {
     expect((await listTasks({})).refs).not.toContain('LEGAL-1');
     expect((await listTasks({ project: 'LEGAL' })).error).toMatch(/not found/);
     expect(await listTasks({ project: 'CONTENT', limit: 2 })).toMatchObject({ hasMore: true });
+  });
+});
+
+describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U4)', () => {
+  const ITEM = fid(700);
+  const content = () => workspace((st) => {
+    seedContent(st);
+    addPublication(st, {
+      id: ITEM, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: '2026-11-29T10:00:00.000Z',
+      rubricId: CONTENT.cases, parts: ['Approved — text'], approvedBy: USERS.iryna, externalKey: 'k-approved',
+    });
+  });
+  const CARD_ONLY = ['snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'warnings', 'textBy'] as const;
+  type ItemKey = keyof ContentItemView;
+
+  it('serves a brand with its accounts, rubrics and card, by BrandView', async () => {
+    const { api } = content();
+    const { data } = await api.get<{ data: Record<string, any>[] }>('/content/brands');
+    expect(data.map((b) => b.name)).toEqual(['Lumen Studio', 'Hotel Aurora']);
+    const b = data[0]!;
+    expectTypeOf<keyof BrandView>().toEqualTypeOf<'id' | 'project' | 'name' | 'color' | 'position' | 'version' | 'accounts' | 'rubrics' | 'card' | 'access' | 'updatedAt'>();
+    expect(keys(b)).toEqual(['access', 'accounts', 'card', 'color', 'id', 'name', 'position', 'project', 'rubrics', 'updatedAt', 'version']);
+    expectTypeOf<keyof AccountView>().toEqualTypeOf<'id' | 'brandId' | 'network' | 'handle' | 'url' | 'kind' | 'position' | 'archived'>();
+    expect(keys(b.accounts[0])).toEqual(['archived', 'brandId', 'handle', 'id', 'kind', 'network', 'position', 'url']);
+    expectTypeOf<keyof RubricView>().toEqualTypeOf<'id' | 'brandId' | 'name' | 'targetShare' | 'color' | 'position' | 'archived'>();
+    expect(keys(b.rubrics[0])).toEqual(['archived', 'brandId', 'color', 'id', 'name', 'position', 'targetShare']);
+    expectTypeOf<keyof BrandCard>().toEqualTypeOf<'language' | 'positioning' | 'audience' | 'tone' | 'bannedTopics' | 'bannedWords' | 'bannedSymbols' | 'neverMention' | 'numberRules' | 'facts'>();
+    expect(keys(b.card)).toEqual(['audience', 'bannedSymbols', 'bannedTopics', 'bannedWords', 'facts', 'language', 'neverMention', 'numberRules', 'positioning', 'tone']);
+    expect(keys(await api.get(`/content/brands/${CONTENT.lumen}`))).toEqual(keys(b));
+  });
+
+  it('serves a publication\'s card and list rows by ContentItemView, the card-only keys on the card alone', async () => {
+    const { api } = content();
+    const card = await api.get<Record<string, any>>(`/content/items/${ITEM}`);
+    expectTypeOf<ItemKey>().toEqualTypeOf<
+      'id' | 'brand' | 'account' | 'type' | 'status' | 'pausedFrom' | 'returned' | 'publishAt' | 'timezone' | 'topic' | 'mediaNote' | 'blocker'
+      | 'sources' | 'targetUrl' | 'publishedUrl' | 'publishedAt' | 'assignee' | 'rubric' | 'ideaId' | 'siblingOf' | 'externalKey' | 'customFields'
+      | 'parts' | 'createdBy' | 'createdAt' | 'updatedAt' | 'version' | 'snapshot' | 'snapshotHash' | 'approvedBy' | 'approvedAt' | 'warnings' | 'textBy' | 'access'
+    >();
+    const all: ItemKey[] = ['id', 'brand', 'account', 'type', 'status', 'pausedFrom', 'returned', 'publishAt', 'timezone', 'topic', 'mediaNote', 'blocker',
+      'sources', 'targetUrl', 'publishedUrl', 'publishedAt', 'assignee', 'rubric', 'ideaId', 'siblingOf', 'externalKey', 'customFields',
+      'parts', 'createdBy', 'createdAt', 'updatedAt', 'version', 'snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'warnings', 'textBy', 'access'];
+    expect(keys(card)).toEqual([...all].sort());
+    const { data } = await api.get<{ data: Record<string, any>[] }>('/content/items?undated=1');
+    expect(keys(data[0])).toEqual(all.filter((k) => !(CARD_ONLY as readonly string[]).includes(k)).sort());
+    // What the card holds is the API's: the snapshot's own keys, the text-check warnings and access.
+    expect(keys(card.snapshot)).toEqual(['accountHandle', 'accountId', 'assets', 'networkId', 'parts', 'publishAt', 'targetUrl', 'type']);
+    expect(card.warnings).toEqual([expect.objectContaining({ kind: 'banned_symbol', part: 0, text: '—' })]);
+    expect(keys(card.access)).toEqual(['admin', 'delete', 'edit', 'review']);
+    expect(card.snapshotHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('answers an upsert by ContentUpsertResult, and refuses what the API refuses', async () => {
+    const { api, w } = content();
+    expectTypeOf<keyof ContentUpsertResult>().toEqualTypeOf<'action' | 'itemId' | 'changed' | 'item'>();
+    const made = await api.post<Record<string, any>>('/content/items/upsert', { accountId: CONTENT.lumenX, externalKey: 'k1', parts: [{ body: 'one' }] });
+    expect(keys(made)).toEqual(['action', 'changed', 'item', 'itemId']);
+    expect(w.calls.at(-1)!.status).toBe(201);
+    expect((await api.post<Record<string, any>>('/content/items/upsert', { accountId: CONTENT.lumenX, externalKey: 'k1', parts: [{ body: 'one' }] })).action).toBe('unchanged');
+    // A person's edit since: refused without force.
+    const row = w.state.contentItems.find((i) => i.externalKey === 'k1')!;
+    row.parts = ['edited in ordi'];
+    await expect(api.post('/content/items/upsert', { accountId: CONTENT.lumenX, externalKey: 'k1', parts: [{ body: 'two' }] }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/changed in ordi since it was last written by upsert/) });
+    // An approved one: refused without force, whoever wrote it.
+    w.state.contentItems.find((i) => i.id === ITEM)!.upsertFingerprint = null;
+    await expect(api.post('/content/items/upsert', { accountId: CONTENT.lumenX, externalKey: 'k-approved', parts: [{ body: 'x' }] }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/was not written by upsert/) });
+    // The messages are the API's own.
+    const src = readFileSync(resolve(REPO, 'apps/api/src/domains/content/items.ts'), 'utf8');
+    expect(src).toContain('was changed in ordi since it was last written by upsert');
+    expect(src).toContain('was not written by upsert');
+  });
+
+  it('refuses a stale hash with 409, and approving from a token with 403, as the routes do', async () => {
+    const { api } = content();
+    await expect(api.post(`/content/items/${ITEM}/published`, { url: 'https://x.com/a/status/1', snapshotHash: 'b'.repeat(64) }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/changed since it was approved/) });
+    await expect(api.post(`/content/items/${ITEM}/approve`, { version: 1 })).rejects.toMatchObject({ status: 403 });
+    const routes = readFileSync(resolve(REPO, 'apps/api/src/domains/content/routes.ts'), 'utf8');
+    expect(routes).toContain("app.post('/content/items/:id/approve', requireReviewSession");
+    const src = readFileSync(resolve(REPO, 'apps/api/src/domains/content/items.ts'), 'utf8');
+    expect(src).toContain('This publication changed since it was approved');
+  });
+
+  it('holds a submit to the API\'s preconditions, listing every problem', async () => {
+    const { api } = content();
+    const draft = await api.post<Record<string, any>>('/content/items', { accountId: CONTENT.lumenX, parts: [{ body: '' }] });
+    await expect(api.post(`/content/items/${draft.id}/submit`, { version: draft.version })).rejects.toMatchObject({
+      status: 422, details: { problems: ['it has no rubric', 'it has no publish time', 'it has no text'] },
+    });
   });
 });
