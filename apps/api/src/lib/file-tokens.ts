@@ -119,8 +119,6 @@ export function isRecentFileToken(attachmentId: string, token: string, now = now
  */
 export const FILE_PATH_PATTERN = /\/api\/v1\/files\/([0-9A-Za-z_-]{1,64})\/([0-9]{1,12}\.[0-9a-f]{32}|[0-9a-f]{32})(?![0-9A-Za-z])/g;
 
-const MARKER = '/api/v1/files/';
-
 /** What a signed file link in a run's log reads as instead (redactFileLinks). */
 export const FILE_LINK_PLACEHOLDER = '[file link removed]';
 
@@ -131,15 +129,27 @@ export const FILE_LINK_PLACEHOLDER = '[file link removed]';
 const FILE_LINK_ANYWHERE = new RegExp(`(?:https?://[^\\s"'<>()\\[\\]{}]*?)?${FILE_PATH_PATTERN.source}`, 'g');
 
 /**
- * Text with every signed file link in it, absolute or root-relative,
- * replaced by a placeholder. A run's log is read by everyone who sees its
- * task, a guest of the project included, and a link opens its file for
- * whoever holds it until it expires: an agent handed one for its own work
- * (a publication's media, get_content) can paste it into a later command,
- * and the log must not pass it on.
+ * A live token on its own, `<expiry>.<signature>`: what opens the file,
+ * however the link around it is written. A link JSON-escaped (`\/api\/v1\/…`)
+ * or percent-encoded (`%2Fapi%2Fv1%2F…`) does not match the path above, but
+ * its token is still this.
+ */
+const FILE_TOKEN_ANYWHERE = /(?:(?<=%2[Ff])|(?<![0-9A-Za-z]))[0-9]{1,12}\.[0-9a-f]{32}(?![0-9A-Za-z])/g;
+/** A cheap first look: text with neither a file path nor a token is returned as it is. */
+const MAY_HOLD_LINK = /\/api\/v1\/files\/|\.[0-9a-f]{32}/;
+
+/**
+ * Text with every signed file link in it replaced by a placeholder: the
+ * whole link when it reads as one, absolute or root-relative, and any token
+ * left over in a link written some other way. A run's log is read by
+ * everyone who sees its task, a guest of the project included, and a link
+ * opens its file for whoever holds it until it expires: an agent handed one
+ * for its own work (a publication's media, get_content) can paste it into a
+ * later command, and the log must not pass it on.
  */
 export function redactFileLinks(text: string): string {
-  return text.includes(MARKER) ? text.replace(FILE_LINK_ANYWHERE, FILE_LINK_PLACEHOLDER) : text;
+  if (!MAY_HOLD_LINK.test(text)) return text;
+  return text.replace(FILE_LINK_ANYWHERE, FILE_LINK_PLACEHOLDER).replace(FILE_TOKEN_ANYWHERE, FILE_LINK_PLACEHOLDER);
 }
 
 /**

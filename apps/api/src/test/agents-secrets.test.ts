@@ -652,12 +652,15 @@ describe('brand tools in the run log', () => {
       await recordRunEvent(runId, 'tool_use', { toolUseId: 'f1', name: 'Bash', input: { command: `curl -sSo cover.png "${absolute}"` } });
       await recordRunEvent(runId, 'tool_result', { toolUseId: 'f1', text: `saved from ${absolute}`, isError: false });
       await recordRunEvent(runId, 'assistant', { text: `The cover is at ${relative}.`, toolUses: [{ id: 'f2', name: 'WebFetch', input: { url: absolute } }] });
+      // Written another way: JSON-escaped inside a string, or percent-encoded in a query. The token goes either way.
+      await recordRunEvent(runId, 'log', { message: JSON.stringify(JSON.stringify({ url: absolute })), query: `?next=${encodeURIComponent(absolute)}` });
     });
     const events = await eventsForRun(runId);
     const stored = JSON.stringify(events);
     for (const text of [stored, streamed]) {
       expect(text).not.toContain('/api/v1/files/');
       expect(text).not.toContain(token);
+      expect(text).not.toContain(token.split('.')[1]!);
     }
     expect(events.map((e) => e.payload)).toEqual(expect.arrayContaining([
       { toolUseId: 'f1', name: 'Bash', input: { command: 'curl -sSo cover.png "[file link removed]"' } },
