@@ -51,7 +51,7 @@ A **brand** (Solovei, Ordi, Personal; more can be added) carries a card that age
 Only a person edits a brand card. An agent can propose a change, and a person approves it.
 
 A **publication** is one item for one account, and has:
-- type: post, thread, repost, quote, comment, reply batch or DM;
+- type: post, thread, repost, quote, comment or reply batch (DMs belong to the CRM, see KD10);
 - date and time in a time zone;
 - topic and full text, which for a thread is ordered parts `1/`, `2/` and so on;
 - media from the library, plus a note on what media is still needed;
@@ -59,7 +59,7 @@ A **publication** is one item for one account, and has:
 - rubric;
 - blocker;
 - fact sources;
-- target link (whose post or profile a comment or DM goes to);
+- target link (whose post a comment or reply goes to);
 - published link.
 
 Status runs idea → draft → in review → approved → published, plus paused. Changing the text of an approved publication sends it back to draft.
@@ -84,7 +84,7 @@ Status runs idea → draft → in review → approved → published, plus paused
 
 Assets attach to publications from the library. Size presets per network help choose the right size.
 
-**CRM:** a comment, DM or reply can be linked to a lead, contact or company. The lead card shows every social touch: what, where, when, its status and link. A lead's new reply is recorded as a sales activity and can create a follow-up.
+**CRM:** a public comment or reply can be linked to a lead, contact or company. The lead card shows every social touch: what, where, when, its status and link. A lead's new reply is recorded as a sales activity and can create a follow-up.
 
 Metrics after publishing and auto-publishing through network APIs are later candidates (see Scope Boundaries).
 
@@ -108,7 +108,7 @@ An earlier tasks-based calendar (PR #39) has no time of day, no thread parts, no
 - **KD7. The approval snapshot is what gets published** (proposed). Approving stores the parts, media asset versions, account and `publish_at`, together with a hash. `get_content` returns the snapshot of an approved publication. `mark_published` takes the snapshot hash the agent published from and refuses a stale one.
 - **KD8. Brand cards change through proposals** (proposed). `update_brand` exists as an MCP tool, but every agent call to it waits for a person's approval through the existing proposals flow (`mcpToolNeedsApproval`). People edit brand cards directly in the app.
 - **KD9. Editor checks are data, and agents get them too** (proposed). Character limits live on the network (X 280 per part, LinkedIn 3,000 and so on, editable). Banned words and symbols live on the brand card. The web editor shows them as warnings. MCP `create_content` and `update_content` return the same warnings and save anyway: they warn, they do not block, because a person decides at review.
-- **KD10. Social touches are sales activities** (proposed). Linking a comment, DM or reply to a lead creates or links a `sales_activities` row (channel = network, status = completed when published), through a new nullable `sales_activities.content_item_id`. The lead card's existing activity list then shows the touch. Lead Scout fields already exist on `leads` (`signal`, `source_url`, `source_type`, `why_fit`, `score`). The LinkedIn profile and the A/B/C priority become custom fields (data, no code).
+- **KD10. Social touches are sales activities** (proposed). Linking a comment or reply to a lead creates or links a `sales_activities` row (channel = network, status = completed when published), through a new nullable `sales_activities.content_item_id`. The lead card's existing activity list then shows the touch. Lead Scout fields already exist on `leads` (`signal`, `source_url`, `source_type`, `why_fit`, `score`). The LinkedIn profile and the A/B/C priority become custom fields (data, no code). DMs are not publications: they are private one-to-one messages, so they are recorded in the CRM as sales activities (`channel` = the network), with the tools that already exist (`schedule_sales_activity`, `complete_sales_activity`), and show on the lead card next to the public touches.
 - **KD11. The daily digest is built in, and automations get content events** (proposed). Each person gets an Inbox digest of tomorrow's publications at a set hour. The events `content.submitted`, `content.approved`, `content.returned` and `content.published` become automation triggers, so an agent can be called on them.
 
 ### Actors
@@ -130,7 +130,7 @@ An earlier tasks-based calendar (PR #39) has no time of day, no thread parts, no
 - R4. A **rubric** has: brand, name, target share (%), colour and position. The targets of one brand need not sum to 100, and the UI shows the sum.
 
 **Publications**
-- R5. A publication has: brand (via its account), account, type (post, thread, repost, quote, comment, reply_batch, dm), `publish_at` (timestamptz) with `timezone`, topic, parts (ordered rich-text blocks; one for a post, several for a thread or a reply batch), media note, assignee (user or agent), rubric (required from `in_review` on), blocker, source links, target URL (required for comment and dm), published URL, `idea_id?`, `sibling_of?`, `external_key?`, version, soft delete.
+- R5. A publication has: brand (via its account), account, type (post, thread, repost, quote, comment, reply_batch), `publish_at` (timestamptz) with `timezone`, topic, parts (ordered rich-text blocks; one for a post, several for a thread or a reply batch), media note, assignee (user or agent), rubric (required from `in_review` on), blocker, source links, target URL (required for comment and reply_batch), published URL, `idea_id?`, `sibling_of?`, `external_key?`, version, soft delete.
 - R6. Every change to the parts writes a `content_item_versions` row (parts, author, created_at). The card shows the history with a diff.
 - R7. The transitions follow KD5. Submitting needs a rubric, an account, `publish_at`, at least one non-empty part, and no blocker.
 - R8. Approval follows KD6 and KD7, one at a time or in bulk. Returning a publication needs a comment, which is stored as a content comment with `kind = review`.
@@ -153,7 +153,7 @@ An earlier tasks-based calendar (PR #39) has no time of day, no thread parts, no
 - R19. A publication attaches assets from the library, pinned to a version. Attaching an asset in `draft` warns.
 
 **CRM**
-- R20. A comment, DM or reply can be linked to a lead, contact or company (KD10). The lead and contact cards list their social touches.
+- R20. A comment or reply can be linked to a lead, contact or company (KD10). The lead and contact cards list their social touches.
 - R21. Recording a lead's reply (`log_lead_reply`) creates a completed sales activity and optionally a follow-up activity or task.
 
 **Digest and automations**
