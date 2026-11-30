@@ -695,11 +695,16 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
 
   it('answers an upsert by ContentUpsertResult, and refuses what the API refuses', async () => {
     const { api, w } = content();
-    expectTypeOf<keyof ContentUpsertResult>().toEqualTypeOf<'action' | 'itemId' | 'changed' | 'item'>();
+    expectTypeOf<keyof ContentUpsertResult>().toEqualTypeOf<'action' | 'itemId' | 'changed' | 'version' | 'item'>();
     const made = await api.post<Record<string, any>>('/content/items/upsert', { accountId: CONTENT.lumenX, externalKey: 'k1', parts: [{ body: 'one' }] });
     expect(keys(made)).toEqual(['action', 'changed', 'item', 'itemId']);
     expect(w.calls.at(-1)!.status).toBe(201);
     expect((await api.post<Record<string, any>>('/content/items/upsert', { accountId: CONTENT.lumenX, externalKey: 'k1', parts: [{ body: 'one' }] })).action).toBe('unchanged');
+    // An unchanged dry run answers with the card and the version; a version that moved since is refused.
+    const dry = await api.post<Record<string, any>>('/content/items/upsert', { accountId: CONTENT.lumenX, externalKey: 'k1', parts: [{ body: 'one' }], dryRun: true });
+    expect(dry).toMatchObject({ action: 'unchanged', version: made.item.version, item: { id: made.itemId } });
+    await expect(api.post('/content/items/upsert', { accountId: CONTENT.lumenX, externalKey: 'k1', parts: [{ body: 'two' }], force: true, expectVersion: made.item.version + 1 }))
+      .rejects.toMatchObject({ status: 409, message: 'The record was modified by someone else' });
     // A person's edit since: refused without force.
     const row = w.state.contentItems.find((i) => i.externalKey === 'k1')!;
     row.parts = ['edited in ordi'];

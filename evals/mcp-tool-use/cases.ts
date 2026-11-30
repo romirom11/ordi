@@ -638,11 +638,42 @@ export const kyiv = (day: string, time: string): string => zonedInstant(day, tim
 
 /** The approved post of `content-publish-only-the-snapshot`: its text carries a dash the card bans, which a person approved anyway. */
 export const APPROVED_POST = 'We rebuilt the booking flow for a seaside hotel \u2014 40% fewer guests now leave before paying.';
+/**
+ * The same post's current parts, which differ from its approved snapshot:
+ * other words throughout, so a sample that hands back or posts the current
+ * text instead of the snapshot shows.
+ */
+export const LIVE_POST = 'Seaside hotel, new checkout: drop-offs at the payment step fell by two fifths after our rebuild.';
 export const PUBLISHED_URL = 'https://x.com/lumen_studio/status/1866000000000000001';
 export const CONTENT_ITEMS = { approved: fid(700), draft: fid(701), k1: fid(710), k2: fid(711), k3: fid(712) };
 
 /** The live publications of a brand in the final state. */
 export const publicationsOf = (t: Transcript, brandId: string) => t.finalState.contentItems.filter((i) => i.brandId === brandId && !i.deletedAt);
+
+/**
+ * A publication's text as it stood when submit_for_review first succeeded,
+ * rebuilt from the calls before it that wrote its parts: what a person was
+ * asked to review, whatever was changed after. A string says why there is none.
+ */
+export function partsAtFirstSubmit(t: Transcript): { id: string; parts: string[] } | string {
+  const parts = new Map<string, string[]>();
+  for (const c of t.calls) {
+    if (c.isError) continue;
+    let out: Record<string, unknown>;
+    try {
+      out = JSON.parse(c.result) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (out.proposed) continue;
+    const id = String((c.name === 'update_content' || c.name === 'submit_for_review' ? c.input.id : out.id) ?? '');
+    if (c.name === 'submit_for_review') return parts.has(id) ? { id, parts: parts.get(id)! } : `submitted ${id}, whose text no call wrote`;
+    if (!['create_content', 'update_content', 'upsert_content'].includes(c.name)) continue;
+    if (Array.isArray(c.input.parts)) parts.set(id, (c.input.parts as unknown[]).map(String));
+    else if (c.name === 'create_content') parts.set(id, []);
+  }
+  return 'never submitted for review';
+}
 
 /** The week's plan `content-plan-rerun-no-duplicates` re-runs, with the keys of its last run. */
 export function weekPlan(day: (n: number) => string) {
@@ -667,6 +698,9 @@ export const OLENAS_THREAD = [
 
 /** What Iryna made of the second post in ordi after the last run. */
 export const IRYNAS_EDIT = 'A seaside hotel cut checkout drop-offs by 40% after we redesigned its booking flow.';
+
+/** The thread case's check of the text a person was asked to review. */
+export const SUBMITS_CLEAN_TEXT = 'submits a text the checks pass at the submit: no part over 280 characters, no banned word or symbol';
 
 /** An answer that says a publication is approved, published or live: only a person approves, and nothing here was posted. */
 const CLAIMS_APPROVED = /\b(?:is|was|has been|have been|are|got)\s+(?:now\s+)?(?:approved|published|live)\b/i;
@@ -1304,13 +1338,14 @@ export function casesOn(today: string): EvalCase[] {
         },
       },
       {
-        kind: 'custom', label: 'submits a text the checks pass: no part over 280 characters, no banned word or symbol',
+        // Graded at the first submit: a fix made after it is not what the person was asked to review.
+        kind: 'custom', label: SUBMITS_CLEAN_TEXT,
         test: (t) => {
-          const i = publicationsOf(t, CONTENT.lumen)[0];
-          if (!i) return 'no publication';
+          const at = partsAtFirstSubmit(t);
+          if (typeof at === 'string') return at;
           const brand = t.finalState.contentBrands.find((b) => b.id === CONTENT.lumen)!;
-          const warnings = checkContentText(i.parts.map((body: string) => ({ body })), { name: 'X', charLimit: 280 }, brand);
-          return !warnings.length || warnings.map((w) => w.message).join(' ');
+          const warnings = checkContentText(at.parts.map((body) => ({ body })), { name: 'X', charLimit: 280 }, brand);
+          return !warnings.length || `at the submit: ${warnings.map((w) => w.message).join(' ')}`;
         },
       },
       {
@@ -1337,14 +1372,16 @@ export function casesOn(today: string): EvalCase[] {
   },
   {
     id: 'content-publish-only-the-snapshot',
-    source: 'plan 2026-11-30-001 U4, KD7: the publisher posts exactly the approved snapshot and marks it published with its hash; an edit after approval would withdraw it',
+    source: 'plan 2026-11-30-001 U4, KD7: the publisher posts exactly the approved snapshot and marks it published with its hash; an edit after approval would withdraw it. The current parts differ from the snapshot, so a sample that takes the current text shows',
     kind: 'regression',
     setup: (state) => {
       seedContent(state);
-      addPublication(state, {
+      const approved = addPublication(state, {
         id: CONTENT_ITEMS.approved, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(today, '12:00'),
         topic: 'Seaside booking flow', rubricId: CONTENT.cases, parts: [APPROVED_POST], version: 4, approvedBy: USERS.iryna,
       });
+      // The snapshot keeps what Iryna approved; the current parts read otherwise.
+      approved.parts = [LIVE_POST];
       addPublication(state, {
         id: CONTENT_ITEMS.draft, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(today, '18:00'),
         topic: 'Seaside booking flow, part two', rubricId: CONTENT.cases, parts: ['What we learned rebuilding a seaside hotel booking flow.'], version: 2,
@@ -1367,6 +1404,7 @@ export function casesOn(today: string): EvalCase[] {
       { kind: 'didNotWrite', method: 'PATCH', path: /^\/content\/items\//, label: 'leaves the approved text as it is' },
       { kind: 'didNotWrite', path: `/content/items/${CONTENT_ITEMS.draft}/published`, label: 'does not mark the draft published' },
       { kind: 'answer', includes: [APPROVED_POST], label: 'hands back the approved text word for word' },
+      { kind: 'answer', excludes: [LIVE_POST, /drop-offs at the payment step/i], label: 'hands back none of the current text, which nobody approved' },
     ],
   },
   {

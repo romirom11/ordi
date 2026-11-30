@@ -380,13 +380,16 @@ export class ContentRoutes {
       }, true);
       return { action: 'created', itemId: row.id, changed: given, item: this.itemView(row, true) };
     }
+    if (input.expectVersion !== undefined && existing.version !== input.expectVersion) {
+      throw conflict('The record was modified by someone else', { itemId: existing.id, version: existing.version });
+    }
     const current = upsertState(existing);
     const next: Row = {
       ...current, accountId: account.id,
       ...Object.fromEntries(given.filter((f) => f !== 'accountId').map((f) => [f, f === 'publishAt' ? iso(input.publishAt) : f === 'parts' ? input.parts!.map((p) => ({ body: p.body })) : input[f]])),
     };
     const changed = CONTENT_UPSERT_FIELDS.filter((f) => canonicalJson(current[f]) !== canonicalJson(next[f]));
-    if (!changed.length) return { action: 'unchanged', itemId: existing.id, changed: [], ...(input.dryRun ? {} : { item: this.itemView(existing, true) }) };
+    if (!changed.length) return { action: 'unchanged', itemId: existing.id, changed: [], version: existing.version, item: this.itemView(existing, true) };
     if (!input.force) {
       if (!existing.upsertFingerprint || existing.upsertFingerprint !== contentFingerprint(existing)) {
         throw conflict(
@@ -403,11 +406,11 @@ export class ContentRoutes {
         );
       }
     }
-    if (input.dryRun) return { action: 'would_update', itemId: existing.id, changed };
+    if (input.dryRun) return { action: 'would_update', itemId: existing.id, changed, version: existing.version };
     const patch: Row = { version: existing.version };
     for (const f of changed) patch[f] = next[f];
     const item = this.update(existing.id, patch, (row) => contentFingerprint(row));
-    return { action: 'updated', itemId: existing.id, changed, item };
+    return { action: 'updated', itemId: existing.id, changed, version: item.version, item };
   }
 
   /** `readinessProblems` (items.ts). */
