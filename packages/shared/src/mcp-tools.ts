@@ -195,6 +195,11 @@ export const MCP_TOOLS = {
   submit_for_review: { title: 'Submit a publication for review', kind: 'write' },
   mark_published: { title: 'Mark a publication published', kind: 'write' },
   duplicate_content: { title: 'Copy a publication to another account', kind: 'write' },
+  // The idea bank and the rubric balance (U5 of the content plan).
+  list_ideas: { title: 'List content ideas', kind: 'read' },
+  create_idea: { title: 'Add a content idea', kind: 'write' },
+  idea_to_content: { title: 'Make a publication of an idea', kind: 'write' },
+  get_rubric_balance: { title: 'Get a brand\'s rubric balance', kind: 'read' },
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;

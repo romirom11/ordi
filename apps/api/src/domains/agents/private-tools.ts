@@ -12,6 +12,10 @@
  * on and never as a draft, and the text-check warnings, which quote the
  * brand card's bans. A line names a publication only by its id.
  *
+ * The idea tools (U5) are kept out too: an idea is working material a guest
+ * of the project never sees, and the rubric balance lists the topics of
+ * publications without a rubric, drafts among them.
+ *
  * Pure, so the worker and the API share it: the worker keeps the result of
  * such a call out of what it sends, and the API (run-events.ts) rewrites the
  * events again before they are stored or streamed, whoever sent them.
@@ -33,6 +37,10 @@ const LINES: Record<string, (input: unknown) => string> = {
   submit_for_review: (input) => byId(input, 'submitted publication', 'submitted a publication'),
   mark_published: (input) => byId(input, 'marked published publication', 'marked a publication published'),
   duplicate_content: (input) => byId(input, 'copied publication', 'copied a publication'),
+  list_ideas: () => 'listed ideas',
+  create_idea: () => 'added an idea',
+  idea_to_content: (input) => byId(input, 'made a publication of idea', 'made a publication of an idea'),
+  get_rubric_balance: () => 'read a rubric balance',
 };
 
 const ID = /^[0-9a-hjkmnp-tv-z]{26}$/i;
@@ -60,6 +68,7 @@ const WRITTEN = new RegExp(`^(${[
   'listed publications', 'created a publication', 'wrote a publication by key',
   '(?:read|changed|submitted|marked published|copied) publication [0-9a-hjkmnp-tv-z]{26}',
   'read a publication', 'changed a publication', 'submitted a publication', 'marked a publication published', 'copied a publication',
+  'listed ideas', 'added an idea', 'made a publication of idea [0-9a-hjkmnp-tv-z]{26}', 'made a publication of an idea', 'read a rubric balance',
 ].join('|')})$`, 'i');
 
 /** The line that stands for such a call's arguments, or null for any other tool. */
@@ -71,4 +80,4 @@ export function privateToolLine(name: unknown, input: unknown): string | null {
 }
 
 /** What stands for such a call's result. */
-export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card or a publication.';
+export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication or an idea.';

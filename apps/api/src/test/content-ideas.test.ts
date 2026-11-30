@@ -426,6 +426,21 @@ describe('the rubric balance', () => {
   });
 });
 
+describe('the trail', () => {
+  it('keeps an idea\'s trail out of the audit log, the entity feed and the dashboard', async () => {
+    const created = await idea(owner, solovei, { topic: 'TRAIL_MARK_IDEA' });
+    await json(owner.patch(`/content/ideas/${created.id}`, { version: created.version, priority: 'low' }));
+    const audit = await json(owner.get('/audit'));
+    expect((audit.data as any[]).some((a) => a.entityType === 'content_idea')).toBe(false);
+    expect((await json(owner.get(`/audit/entity/content_idea/${created.id}`))).data).toEqual([]);
+    const { db } = getDb();
+    const rows = await db.select().from(schema.activityLog).where(eq(schema.activityLog.entityId, created.id));
+    expect(rows.map((r) => r.action)).toEqual(expect.arrayContaining(['created', 'updated']));
+    // The trail names fields, never the idea's words.
+    expect(JSON.stringify(rows)).not.toContain('TRAIL_MARK_IDEA');
+  });
+});
+
 describe('the app routes', () => {
   it('serves the routes under /api/v1', async () => {
     const res = await app.request('/api/v1/content/ideas', { headers: { cookie: users.owner!.cookie } });
