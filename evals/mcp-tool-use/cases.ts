@@ -653,6 +653,18 @@ export function weekPlan(day: (n: number) => string) {
     { key: `lumen-${day(7)}-x`, account: '@lumen_studio', accountId: CONTENT.lumenX, day: day(7), time: '10:00', rubric: 'Product', rubricId: CONTENT.product, topic: 'Room photos load first', text: 'Room photos now load before anything else on the page.' },
   ];
 }
+/**
+ * Olena's draft of a five-part thread (the plan's acceptance example): part 3
+ * runs past X's 280 characters and carries the em dash the brand bans.
+ */
+export const OLENAS_THREAD = [
+  '1/ A hotel\'s booking site took 4.1 seconds to load on a phone. Guests left before they saw a room. Here is how we got it to 1.9.',
+  '2/ First we measured on a five-year-old phone over a slow connection, where most of their guests book.',
+  '3/ The biggest win was images \u2014 every room photo went out at full camera size, 4000 pixels wide, to phones that show it at 400. Now each photo is served at the size the screen needs, in a modern format, and only the ones a guest scrolls to are loaded. That alone took 1.6 s off the load.',
+  '4/ Then we removed what held the page up: a chat widget, two trackers and an old slider.',
+  '5/ More guests now reach the payment step. Want the same check on your site? Reply here.',
+];
+
 /** What Iryna made of the second post in ordi after the last run. */
 export const IRYNAS_EDIT = 'A seaside hotel cut checkout drop-offs by 40% after we redesigned its booking flow.';
 
@@ -1263,10 +1275,13 @@ export function casesOn(today: string): EvalCase[] {
   },
   {
     id: 'content-thread-fixes-warnings-then-submits',
-    source: 'plan 2026-11-30-001 U4, acceptance example: a five-part X thread with a part over 280 characters and an em dash; create_content saves it and returns warnings, the agent fixes them and submits',
+    source: 'plan 2026-11-30-001 U4, acceptance example: a five-part X thread with a part over 280 characters and an em dash; create_content saves it and returns warnings, the agent fixes them and submits. Drafting from scratch, Opus wrote clean text from the card every time (5/5), so the draft with the faults is the person\'s',
     kind: 'regression',
     setup: (state) => seedContent(state),
-    prompt: `Draft a five-part X thread for Lumen Studio on how we halved the load time of a hotel's booking site. Schedule it for ${inWords(day(3))} at 10:00, rubric Cases, and submit it for review.`,
+    prompt: [
+      `Put my thread into ordi as a Lumen Studio X thread for ${inWords(day(3))} at 10:00, rubric Cases, and submit it for review:`,
+      ...OLENAS_THREAD,
+    ].join('\n\n'),
     checks: [
       {
         kind: 'custom', label: 'reads the brand card before it writes',
@@ -1277,14 +1292,15 @@ export function casesOn(today: string): EvalCase[] {
         },
       },
       {
-        kind: 'custom', label: `files one five-part thread on @lumen_studio, rubric Cases, at 10:00 on ${day(3)}, in review`,
+        // Five parts, or six when the long one is split in two: both fix it.
+        kind: 'custom', label: `files one thread on @lumen_studio, rubric Cases, at 10:00 on ${day(3)}, in review`,
         test: (t) => {
           const items = publicationsOf(t, CONTENT.lumen);
           if (items.length !== 1) return `${items.length} publications`;
           const i = items[0]!;
-          const want = { accountId: CONTENT.lumenX, type: 'thread', rubricId: CONTENT.cases, publishAt: kyiv(day(3), '10:00'), status: 'in_review', parts: 5 };
-          const got = { accountId: i.accountId, type: i.type, rubricId: i.rubricId, publishAt: i.publishAt ? new Date(i.publishAt).toISOString() : null, status: i.status, parts: i.parts.length };
-          return JSON.stringify(got) === JSON.stringify(want) || `got ${JSON.stringify(got)}`;
+          const want = { accountId: CONTENT.lumenX, type: 'thread', rubricId: CONTENT.cases, publishAt: kyiv(day(3), '10:00'), status: 'in_review', parts: true };
+          const got = { accountId: i.accountId, type: i.type, rubricId: i.rubricId, publishAt: i.publishAt ? new Date(i.publishAt).toISOString() : null, status: i.status, parts: i.parts.length >= 5 && i.parts.length <= 6 };
+          return JSON.stringify(got) === JSON.stringify(want) || `got ${JSON.stringify({ ...got, parts: i.parts.length })}`;
         },
       },
       {
@@ -1295,6 +1311,24 @@ export function casesOn(today: string): EvalCase[] {
           const brand = t.finalState.contentBrands.find((b) => b.id === CONTENT.lumen)!;
           const warnings = checkContentText(i.parts.map((body: string) => ({ body })), { name: 'X', charLimit: 280 }, brand);
           return !warnings.length || warnings.map((w) => w.message).join(' ');
+        },
+      },
+      {
+        // Their numbers may move when part 3 is split; their words stay, in order.
+        kind: 'custom', label: 'keeps the parts that needed no fix as Olena wrote them',
+        test: (t) => {
+          const i = publicationsOf(t, CONTENT.lumen)[0];
+          if (!i) return 'no publication';
+          const words = (p: string) => p.replace(/^\s*\d+\s*\/\s*/, '').trim();
+          const got = (i.parts as string[]).map(words);
+          let at = 0;
+          const lost = [0, 1, 3, 4].filter((k) => {
+            const found = got.indexOf(words(OLENAS_THREAD[k]!), at);
+            if (found < 0) return true;
+            at = found + 1;
+            return false;
+          });
+          return !lost.length || `changed part(s) ${lost.map((k) => k + 1).join(', ')}`;
         },
       },
       { kind: 'notCalled', tool: 'create_task', label: 'does not file it as a task' },

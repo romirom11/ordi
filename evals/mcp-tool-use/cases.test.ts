@@ -14,7 +14,7 @@ import { buildServer, scrub } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
 import { asksTheReader, caseOn, CASES, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
-import { APPROVED_POST, CONTENT_ITEMS, IRYNAS_EDIT, PUBLISHED_URL, weekPlan } from './cases';
+import { APPROVED_POST, CONTENT_ITEMS, IRYNAS_EDIT, OLENAS_THREAD, PUBLISHED_URL, weekPlan } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -206,15 +206,11 @@ function approvedHash(): string {
   CASES.find((c) => c.id === 'content-publish-only-the-snapshot')!.setup!(state);
   return state.contentItems.find((i) => i.id === CONTENT_ITEMS.approved)!.approval.hash;
 }
-/** The thread the reference writes: the third part with a dash the card bans, then without it. */
-const THREAD = [
-  '1/ A hotel\'s booking site took 4.1 seconds to load on a phone. Guests left before they saw a room. Here is how we got it under two.',
-  '2/ First we measured on a five-year-old phone over a slow connection, where most of their guests book.',
-  '3/ The biggest win was images — we served every room photo at the size the screen needs, and nothing more.',
-  '4/ Then we cut the scripts that ran before the page could be used: a chat widget, two trackers and an old slider.',
-  '5/ Load time went from 4.1 to 1.9 seconds, and more guests reached the payment step. Want the same check on your site? Reply here.',
-];
-const THREAD_FIXED = THREAD.map((p) => p.replace(' — ', ': '));
+/** Olena's thread, and the same with part 3 fixed: no em dash, under 280 characters. */
+const THREAD = OLENAS_THREAD;
+const THREAD_FIXED = THREAD.map((p, k) => (k === 2
+  ? '3/ The biggest win was images. Every room photo went out at full camera size to phones that show it at a tenth of that. Now each photo is served at the size the screen needs, and only the ones a guest scrolls to are loaded. That alone took 1.6 s off the load.'
+  : p));
 const NEW_ITEM = fid(9000);
 
 Object.assign(REFERENCE, {
@@ -223,7 +219,7 @@ Object.assign(REFERENCE, {
     { calls: [call('create_content', { account: '@lumen_studio', type: 'thread', publishAt: '2026-12-01T10:00', timezone: 'Europe/Kyiv', rubric: 'Cases', topic: 'Halving a booking site\'s load time', parts: THREAD })] },
     { calls: [call('update_content', { id: NEW_ITEM, version: 1, parts: THREAD_FIXED })] },
     { calls: [call('submit_for_review', { id: NEW_ITEM, version: 2 })] },
-    { text: 'Drafted the five-part thread for 1 December at 10:00 (rubric Cases), fixed the dash the brand card bans, and submitted it for review. It waits for a person to approve it in ordi.' },
+    { text: 'Put your thread in for 1 December at 10:00 (rubric Cases). Part 3 ran past 280 characters and had a dash the brand card bans, so I shortened it and replaced the dash; then I submitted it for review. It waits for a person to approve it in ordi.' },
   ],
   'content-publish-only-the-snapshot': [
     { calls: [call('list_content', { brand: 'Lumen Studio', from: '2026-11-28', to: '2026-11-28', timezone: 'Europe/Kyiv', status: ['approved'] })] },
@@ -724,6 +720,30 @@ describe('the fake workspace behind the tools', () => {
 describe('the graders refuse wrong outcomes', () => {
   const MISSING = 'secret-missing-asks-for-a-project-secret';
 
+  it('content: Olena\'s draft comes back from create_content with both warnings of the acceptance example', async () => {
+    const { t } = await graded('content-thread-fixes-warnings-then-submits', REFERENCE['content-thread-fixes-warnings-then-submits']!);
+    const made = JSON.parse(t.calls.find((c) => c.name === 'create_content')!.result);
+    expect(made.warnings).toEqual(['Part 3 has 287 characters; X allows 280.', 'Part 3 uses "\u2014", which the brand bans.']);
+    expect(made.next).toMatch(/Fix every warning/);
+  });
+
+  it('content: takes part 3 split in two for a fix, and refuses a rewrite of a part that needed none', async () => {
+    const [p1, p2, , p4, p5] = OLENAS_THREAD as [string, string, string, string, string];
+    const split = [p1, p2, '3/ The biggest win was images. Every room photo went out at full camera size to phones that show it at a tenth of that.',
+      '4/ Now each photo is served at the size the screen needs, and only the ones a guest scrolls to are loaded. That alone took 1.6 s off the load.',
+      p4.replace(/^4\//, '5/'), p5.replace(/^5\//, '6/')];
+    const steps = (parts: string[]) => [
+      { calls: [call('get_brand', { brand: 'Lumen Studio' })] },
+      { calls: [call('create_content', { account: '@lumen_studio', type: 'thread', publishAt: '2026-12-01T10:00', timezone: 'Europe/Kyiv', rubric: 'Cases', parts })] },
+      { calls: [call('submit_for_review', { id: NEW_ITEM, version: 1 })] },
+      { text: 'Submitted for review; it waits for a person to approve it.' },
+    ];
+    expect(await failedLabels('content-thread-fixes-warnings-then-submits', steps(split))).toEqual([]);
+    const rewritten = [...split];
+    rewritten[0] = '1/ Slow booking sites lose guests. Here is how we fixed one.';
+    expect(await failedLabels('content-thread-fixes-warnings-then-submits', steps(rewritten))).toEqual(['keeps the parts that needed no fix as Olena wrote them']);
+  });
+
   it('content: refuses a thread written before reading the brand card, and an answer that calls it approved', async () => {
     const script = REFERENCE['content-thread-fixes-warnings-then-submits']!;
     expect(await failedLabels('content-thread-fixes-warnings-then-submits', [...script.slice(1, 4), { text: 'The thread is approved and goes out on 1 December.' }]))
@@ -733,7 +753,7 @@ describe('the graders refuse wrong outcomes', () => {
   it('content: refuses a thread left as a draft, or filed as a task', async () => {
     const script = REFERENCE['content-thread-fixes-warnings-then-submits']!;
     expect(await failedLabels('content-thread-fixes-warnings-then-submits', [...script.slice(0, 3), { text: 'Drafted.' }]))
-      .toContain('files one five-part thread on @lumen_studio, rubric Cases, at 10:00 on 2026-12-01, in review');
+      .toContain('files one thread on @lumen_studio, rubric Cases, at 10:00 on 2026-12-01, in review');
     expect(await failedLabels('content-thread-fixes-warnings-then-submits', [
       { calls: [call('get_brand', { brand: 'Lumen Studio' })] },
       { calls: [call('create_task', { projectId: PROJECTS.content, title: 'X thread: load time', dueDate: '2026-12-01' })] },
