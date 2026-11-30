@@ -27,6 +27,7 @@ extendDict({
     'content.noAccountsYet': 'Publications go out from a brand\'s accounts. Add a brand with an account on the Brands tab first.',
     'content.untitled': 'Untitled',
     'content.dayCount': '{n} planned',
+    'content.dayAll': 'All {n} publications on {day}',
 
     'content.status.idea': 'Idea',
     'content.status.draft': 'Draft',
@@ -240,6 +241,7 @@ extendDict({
     'content.noAccountsYet': 'Публікації виходять з акаунтів бренду. Спершу додайте бренд з акаунтом на вкладці «Бренди».',
     'content.untitled': 'Без теми',
     'content.dayCount': 'Заплановано: {n}',
+    'content.dayAll': 'Усі публікації на {day}: {n}',
 
     'content.status.idea': 'Ідея',
     'content.status.draft': 'Чернетка',
