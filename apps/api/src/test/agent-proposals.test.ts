@@ -876,6 +876,27 @@ describe('update_content and upsert_content (content plan U4)', () => {
     const after = await json(owner.get(`/content/items/${created.id}`));
     expect(after.parts).toEqual([{ body: 'The agent\'s version' }]);
     expect(after.textBy).toMatchObject({ id: ws.users.member!.userId });
+
+    // Now the member's text: the agent's next rewrite waits again. The
+    // publication goes to review, where a guest of the project sees it, but
+    // not the proposed text, which nobody has submitted.
+    const again = await call('update_content', { id: created.id, version: after.version, parts: ['Another rewrite'] });
+    expect(again).toMatchObject({ proposed: true });
+    const rubricId = (await json(owner.post(`/content/brands/${brandId}/rubrics`, { name: 'Guest check' }))).id;
+    const ready = await json(owner.patch(`/content/items/${created.id}`, { version: after.version, rubricId, publishAt: '2026-12-01T09:00:00.000Z' }));
+    expect((await owner.post(`/content/items/${created.id}/submit`, { version: ready.version })).status).toBe(200);
+    await owner.post(`/projects/${ws.projectId}/members`, { userId: ws.users.guest!.userId, role: 'member', canWriteTasks: true });
+    const guest = reqAs(ws.users.guest!.cookie);
+    expect((await guest.get(`/content/items/${created.id}`)).status).toBe(200);
+    const forGuest = await json(guest.get(`/agent-proposals/${again.proposalId}`));
+    expect(forGuest.summary).toBe('Change a publication: a record you cannot open');
+    expect(forGuest.arguments).toBeNull();
+    expect(JSON.stringify(forGuest)).not.toContain('Another rewrite');
+    // It changed since the agent read it: approved, the call refuses and writes nothing.
+    const stale = await json(member.post(`/agent-proposals/${again.proposalId}/approve`));
+    expect(stale.status).toBe('failed');
+    expect(stale.error).toMatch(/changed after you read it/);
+    expect((await json(owner.get(`/content/items/${created.id}`))).parts).toEqual([{ body: 'The agent\'s version' }]);
   });
 
   it('re-runs its own plan at once, refuses a person\'s edit, and waits to force over it, pinned to the publication its key found', async () => {

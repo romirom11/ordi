@@ -77,7 +77,14 @@ async function visibleProject(scope: ReaderScope, idOrKey: string) {
 
 const projectTarget = (p: { id: string; name: string }): ProposalTarget => ({ label: p.name, context: null, link: `/projects/${p.id}` });
 
+/**
+ * A publication a proposal would change, for a reader who may read it as a
+ * draft. A guest of the project is not one, even on a publication they see
+ * in review: the proposal's arguments are text nobody has submitted for
+ * review yet, so it reads as hidden to them, as a brand card change does.
+ */
 async function contentTarget(actor: Actor, itemId: string): Promise<ProposalTarget> {
+  if (!actor.access.permissions.has('projects.read')) return hidden;
   if (!itemId || !(await userCanSeeContentItem(actor.userId, itemId))) return hidden;
   const label = await itemLabel(itemId);
   if (!label) return hidden;
@@ -180,8 +187,8 @@ const RESOLVERS: Record<string, Resolver> = {
   },
 
   // A publication, by the id update_content names or the one upsert_content's
-  // key found when it was proposed. Seen by the rule of its card: a guest of
-  // the project not before review, and the arguments (new text) with it.
+  // key found when it was proposed. Never shown to a guest of the project:
+  // the arguments carry new text that has not been submitted for review.
   update_content: async (actor, args) => contentTarget(actor, str(args.id)),
   upsert_content: async (actor, _args, _scope, targetId) => contentTarget(actor, targetId ?? ''),
 
