@@ -13,7 +13,7 @@ import { Pencil, Plus, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { CUSTOM_FIELD_ENTITIES, CUSTOM_FIELD_TYPES } from '@ordi/shared';
 import { api, ApiError, qs } from '../../lib/api';
 import { Badge, Button, EmptyState, IconButton, Input, Select, Skeleton, Spinner, Switch } from '../ui';
-import { Dialog, ConfirmDialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../overlays';
 import { SectionHead, Field, RowList, AnimatedRow, Disclosure } from './primitives';
 import { FieldIcon, IconPicker } from '../fieldIcons';
 import { useT, extendDict } from '../../lib/i18n';
@@ -266,20 +266,20 @@ function FieldGroupsBlock({ groups, entityType }: { groups: FieldGroup[]; entity
       )}
 
       <Dialog open={!!dialog} onClose={() => setDialog(null)} title={dialog?.group ? t('cfields.renameGroup') : t('cfields.addGroup')} width={380}>
-        <form className="space-y-3 p-4" onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) save.mutate(); }}>
+        <DialogBody onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) save.mutate(); }}>
           <Field label={t('cfields.groupName')}>
             <div className="flex items-center gap-2">
               <IconPicker value={icon} onChange={setIcon} />
               <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} className="flex-1" />
             </div>
           </Field>
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button type="button" variant="ghost" size="sm" onClick={() => setDialog(null)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" disabled={!name.trim() || save.isPending}>
               {save.isPending ? <Spinner /> : dialog?.group ? t('common.save') : t('common.create')}
             </Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
 
       <ConfirmDialog
@@ -352,8 +352,7 @@ function FieldDialog({ open, entityType, projectId, field, groups, onClose, onSa
 
   return (
     <Dialog open={open} onClose={onClose} title={field ? t('cfields.edit') : t('settings.addField')} width={460}>
-      <form
-        className="space-y-3.5 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e: FormEvent) => { e.preventDefault(); if (valid) save.mutate(); }}
       >
         <div className="flex gap-2">
@@ -466,13 +465,13 @@ function FieldDialog({ open, entityType, projectId, field, groups, onClose, onSa
           </div>
         </Disclosure>
 
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!valid || save.isPending}>
             {save.isPending ? <Spinner /> : null} {field ? t('common.save') : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

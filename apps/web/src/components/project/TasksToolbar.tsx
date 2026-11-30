@@ -9,7 +9,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, Diamond, MessageCircleQuestion, Repeat } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { Avatar, Button, Input, PriorityIcon, Spinner, StatusIcon } from '../ui';
-import { ConfirmDialog, Dialog, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { FilterChipsRow, SavedViewsMenu, ViewFab, type ChipSpec } from '../views/ViewControls';
 import { useT } from '../../lib/i18n';
 import type { SavedView } from '../views/SavedViewsBar';
@@ -171,18 +171,17 @@ export function TasksToolbar({ projectId, prefs, onPrefs, filters, onFilters, st
       </ViewFab>
 
       <Dialog open={saving} onClose={() => setSaving(false)} title={t('tasksview.saveView')} width={380}>
-        <form
+        <DialogBody
           onSubmit={(e: FormEvent) => { e.preventDefault(); const v = saveName.trim(); if (v) save.mutate(v); }}
-          className="space-y-3 px-4 pb-4 pt-1"
         >
           <Input autoFocus value={saveName} onChange={(e) => setSaveName(e.target.value)} placeholder={t('tasksview.viewName')} />
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button type="button" size="sm" variant="ghost" onClick={() => setSaving(false)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" disabled={save.isPending || !saveName.trim()}>
               {save.isPending ? <Spinner /> : t('common.save')}
             </Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
 
       <ConfirmDialog

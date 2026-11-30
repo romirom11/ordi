@@ -8,6 +8,7 @@
  * typed in for it. Items lock once an
  * invoice has been sent (the API refuses them); everything else stays
  * editable, because dates, wording and tax are what a client asks to change.
+ * It renders as the DialogBody of the dialog it opens in.
  */
 import { useEffect, useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -16,6 +17,7 @@ import { paymentAccountsOf, equivalentAmount } from '@ordi/shared';
 import { api } from '../../lib/api';
 import { Link } from '../../lib/router';
 import { Button, Input, Select, Checkbox, fmtMoney } from '../ui';
+import { DialogBody } from '../overlays';
 import { useWorkspaceSettings } from './workspace';
 import { DateField } from '../DatePicker';
 import { currencyOptions } from '../../lib/currency';
@@ -210,7 +212,8 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
   const valid = (mode === 'edit' || !!companyId) && !!issueDate && items.every((it) => it.description.trim()) && equivalentValid;
 
   return (
-    <form
+    <DialogBody
+      space="loose"
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
@@ -232,7 +235,6 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
           })),
         });
       }}
-      className="space-y-4 px-4 pb-4 pt-1"
     >
       {mode === 'create' && (
         <div className="space-y-1">
@@ -400,6 +402,6 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
           <Button type="submit" size="sm" disabled={pending || !valid}>{submitLabel}</Button>
         </div>
       </div>
-    </form>
+    </DialogBody>
   );
 }

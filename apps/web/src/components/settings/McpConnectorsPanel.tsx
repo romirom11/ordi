@@ -18,7 +18,7 @@ import { useMcpConnectors, useUsersLookup, type McpConnectorLookup } from '../..
 import {
   Badge, Button, Card, Input, SegmentedControl, Select, Skeleton, Spinner, EmptyState, cn, fmtDate, fmtRelative,
 } from '../ui';
-import { Dialog, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
 import { SectionHead, Field, Disclosure, StatusChip, RowList } from './primitives';
 import { useT, extendDict } from '../../lib/i18n';
 
@@ -366,7 +366,7 @@ function RotateSecretsDialog({ open, onClose, conn }: { open: boolean; onClose: 
 
   return (
     <Dialog open={open} onClose={onClose} title={t('connectors.rotateTitle')} width={460}>
-      <form className="space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); if (any && !rotate.isPending) rotate.mutate(); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (any && !rotate.isPending) rotate.mutate(); }}>
         <p className="text-xs text-muted-foreground">{t('connectors.rotateHint')}</p>
         {fields.length === 0 && <p className="text-xs text-muted-foreground">{t('connectors.noSecrets')}</p>}
         {fields.map((f) => (
@@ -382,13 +382,13 @@ function RotateSecretsDialog({ open, onClose, conn }: { open: boolean; onClose: 
             {f.help && <p className="mt-1 text-[11px] text-faint">{f.help}</p>}
           </div>
         ))}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!any || rotate.isPending}>
             {rotate.isPending ? <Spinner /> : <RotateCcw size={14} />} {t('connectors.rotate')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -595,11 +595,11 @@ function UrlForm({ onDone, callbackUrl }: { onDone: () => void; callbackUrl?: st
         </>
       )}
 
-      <div className="flex justify-end gap-2 pt-1">
+      <DialogFooter>
         <Button type="submit" size="sm" disabled={!valid || create.isPending}>
           {create.isPending ? <Spinner /> : <Plus size={14} />} {t('common.add')}
         </Button>
-      </div>
+      </DialogFooter>
     </form>
   );
 }
@@ -613,7 +613,7 @@ function AddConnectorDialog({ open, onClose, callbackUrl }: { open: boolean; onC
 
   return (
     <Dialog open={open} onClose={onClose} title={t('connectors.add')} width={560}>
-      <div className="max-h-[68vh] space-y-3 overflow-y-auto p-4">
+      <DialogBody scroll>
         <SegmentedControl
           className="w-full"
           value={mode}
@@ -653,7 +653,7 @@ function AddConnectorDialog({ open, onClose, callbackUrl }: { open: boolean; onC
         ) : (
           <UrlForm onDone={onClose} callbackUrl={callbackUrl} />
         )}
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }

@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { X, Bookmark, Plus } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { Button, Input, Skeleton, cn } from '../ui';
-import { Dialog, ConfirmDialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../overlays';
 
 export interface SavedView {
   id: string;
@@ -85,16 +85,15 @@ export function SavedViewsBar({ projectId, currentView, onApply }: {
       </button>
 
       <Dialog open={saving} onClose={() => setSaving(false)} title="Save view" width={380}>
-        <form
+        <DialogBody
           onSubmit={(e: FormEvent) => { e.preventDefault(); const v = saveName.trim(); if (v) save.mutate(v); }}
-          className="space-y-3 px-4 pb-4 pt-1"
         >
           <Input autoFocus value={saveName} onChange={(e) => setSaveName(e.target.value)} placeholder="View name" />
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button type="button" size="sm" variant="ghost" onClick={() => setSaving(false)}>Cancel</Button>
             <Button type="submit" size="sm" disabled={save.isPending || !saveName.trim()}>Save</Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
 
       <ConfirmDialog

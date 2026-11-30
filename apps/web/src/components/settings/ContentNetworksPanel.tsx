@@ -13,7 +13,7 @@ import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { useContentNetworks, type ContentNetwork, type ContentSizePreset } from '../../lib/queries';
 import { Badge, Button, EmptyState, IconButton, Input, Select, Skeleton, Switch } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { AnimatedRow, Field, RowList, SectionHead } from './primitives';
 import { NetworkIcon } from '../content/shared';
 import { fill } from '../content/i18n';
@@ -129,7 +129,7 @@ function NetworkDialog({ open, network, onClose }: { open: boolean; network: Con
 
   return (
     <Dialog open={open} onClose={onClose} title={network ? t('cnet.edit') : t('cnet.new')} width={520}>
-      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (name.trim()) save.mutate(); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (name.trim()) save.mutate(); }}>
         <div className="grid grid-cols-[1fr_10rem] gap-3">
           <Field label={t('content.name')}>
             <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus />
@@ -161,11 +161,11 @@ function NetworkDialog({ open, network, onClose }: { open: boolean; network: Con
             </Button>
           </div>
         </div>
-        <div className="flex justify-end gap-2 pt-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" variant="primary" disabled={!name.trim() || save.isPending}>{t('common.save')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

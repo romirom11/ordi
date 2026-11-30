@@ -8,7 +8,7 @@ import { Building2, FolderKanban, Plus } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { Button, Input, Spinner } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { SearchSelect } from '../SearchSelect';
 import {
   COMPANY_STATUSES, NEW_LEAD_STATUSES, StatusPill, useCompanies, useDealStages,
@@ -71,7 +71,7 @@ export function NewClientDialog({ open, onClose, onCreated }: {
 
   return (
     <Dialog open={open} onClose={() => { reset(); onClose(); }} title={t('crm.newClient')} width={440}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         <Field label={t('common.name')}>
           <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme Inc." />
         </Field>
@@ -98,11 +98,11 @@ export function NewClientDialog({ open, onClose, onCreated }: {
           </Field>
         </div>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={() => { reset(); onClose(); }}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={mut.isPending}>{mut.isPending ? <Spinner /> : t('common.create')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -181,7 +181,7 @@ export function NewLeadDialog({ open, onClose, lockedCompanyId, onCreated }: {
 
   return (
     <Dialog open={open} onClose={() => { reset(); onClose(); }} title={t('crm.newLead')} width={440}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         {!lockedCompanyId && (
           <Field label={t('crm.company')}>
             <SearchSelect
@@ -225,11 +225,11 @@ export function NewLeadDialog({ open, onClose, lockedCompanyId, onCreated }: {
           />
         </Field>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={() => { reset(); onClose(); }}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={mut.isPending}>{mut.isPending ? <Spinner /> : t('common.create')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -290,7 +290,7 @@ export function NewDealDialog({ open, onClose, lockedCompanyId, defaultStageId, 
 
   return (
     <Dialog open={open} onClose={() => { reset(); onClose(); }} title={t('crm.newDeal')} width={440}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         <Field label={t('common.title')}>
           <Input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Website redesign" />
         </Field>
@@ -343,11 +343,11 @@ export function NewDealDialog({ open, onClose, lockedCompanyId, defaultStageId, 
           </Field>
         )}
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={() => { reset(); onClose(); }}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={mut.isPending}>{mut.isPending ? <Spinner /> : t('common.create')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -415,7 +415,7 @@ export function ContactDialog({ open, onClose, companyId, contact, onCreated }: 
 
   return (
     <Dialog open={open} onClose={() => { reset(); onClose(); }} title={contact ? t('crm.editContact') : t('crm.addContact')} width={440}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         <div className="grid grid-cols-2 gap-3">
           <Field label={t('crm.firstName')}>
             <Input autoFocus value={first} onChange={(e) => setFirst(e.target.value)} />
@@ -437,11 +437,11 @@ export function ContactDialog({ open, onClose, companyId, contact, onCreated }: 
         </div>
         <CustomFieldsSection entityType="contacts" values={cf} editable onSave={setCf} />
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={() => { reset(); onClose(); }}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={mut.isPending}>{mut.isPending ? <Spinner /> : contact ? t('common.save') : t('common.add')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -453,18 +453,17 @@ export function LostReasonDialog({ open, onClose, onConfirm, pending }: {
   const [reason, setReason] = useState('');
   return (
     <Dialog open={open} onClose={onClose} title={t('crm.lostReasonTitle')} width={420}>
-      <form
+      <DialogBody
         onSubmit={(e) => { e.preventDefault(); onConfirm(reason.trim()); setReason(''); }}
-        className="space-y-3 px-4 pb-4 pt-1"
       >
         <Field label={t('crm.lostReasonLabel')}>
           <Input autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('crm.lostReasonPlaceholder')} />
         </Field>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" variant="destructive" size="sm" disabled={pending}>{pending ? <Spinner /> : t('crm.markLost')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

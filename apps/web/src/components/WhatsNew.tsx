@@ -10,7 +10,7 @@
  */
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Sparkles, X } from 'lucide-react';
-import { Dialog } from './overlays';
+import { Dialog, DialogBody } from './overlays';
 import { cn } from './ui';
 import { rowCls } from './UpdateIndicator';
 import { openExternal } from '../lib/desktop';
@@ -113,7 +113,7 @@ export function WhatsNew() {
         </button>
       </div>
       <Dialog open={open} onClose={() => { setOpen(false); dismiss(); }} title={t('whatsNew.title')} width={600}>
-        <div className="max-h-[70vh] space-y-6 overflow-y-auto px-5 pb-5 pt-1">
+        <DialogBody space="loose" scroll>
           {releases.map((r) => (
             <section key={r.version}>
               <h3 className="flex items-baseline gap-2 text-[15px] font-semibold">
@@ -146,7 +146,7 @@ export function WhatsNew() {
           <button type="button" onClick={() => openExternal(RELEASES_URL)} className="text-[13px] font-medium text-primary hover:underline">
             {t('whatsNew.allReleases')}
           </button>
-        </div>
+        </DialogBody>
       </Dialog>
     </>
   );

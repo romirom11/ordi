@@ -7,7 +7,7 @@ import {
   Avatar, Button, IconButton, Textarea, Card, PageHeader, PageBody, Breadcrumbs, EmptyState, Skeleton,
   SegmentedControl, Select, Reveal, AvatarGroup, StatusIcon, fmtMoney, fmtRelative, formatDateTime, appLocale, cn,
 } from '../components/ui';
-import { Dialog, SidePanel, toast } from '../components/overlays';
+import { Dialog, DialogBody, DialogFooter, SidePanel, toast } from '../components/overlays';
 import { SortHeader, sortRows, useTableSort, type SortState } from '../components/tableSort';
 import { ChevronLeft, ChevronRight, Plus, Play, Square, Clock, Timer, BarChart3 } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
@@ -257,8 +257,7 @@ function TimerHero() {
       </Card>
 
       <Dialog open={showStart} onClose={() => setShowStart(false)} title={t('time.startTimerTitle')} width={380}>
-        <form
-          className="space-y-3 px-4 pb-4 pt-1"
+        <DialogBody
           onSubmit={(e) => {
             e.preventDefault();
             setFormError(null);
@@ -275,11 +274,11 @@ function TimerHero() {
             <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
           </div>
           {formError && <p className="text-xs text-destructive">{formError}</p>}
-          <div className="flex justify-end gap-2 pt-1">
+          <DialogFooter>
             <Button type="button" variant="ghost" size="sm" onClick={() => setShowStart(false)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" disabled={start.isPending}><Play size={13} /> {t('time.startTimer')}</Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
     </>
   );

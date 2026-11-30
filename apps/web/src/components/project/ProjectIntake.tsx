@@ -13,7 +13,7 @@ import { useOpen } from '../../lib/router';
 import { resolveFileSrc } from '../../lib/uploads';
 import { openExternal } from '../../lib/desktop';
 import { Button, Card, EmptyState, Input, Select, Skeleton, Spinner, Switch, fmtDate } from '../ui';
-import { ConfirmDialog, Dialog, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { IntakeEmbedDialog, IntakeFormEditor } from './IntakeFormEditor';
 import { useT, extendDict } from '../../lib/i18n';
 
@@ -285,8 +285,7 @@ function AcceptDialog({ item, statuses, users, onClose, onAccepted }: {
 
   return (
     <Dialog open onClose={onClose} title={t('intake.acceptTitle')} width={420}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(event: FormEvent) => { event.preventDefault(); accept.mutate(); }}
       >
         <p className="text-[13px] font-medium">{item.title}</p>
@@ -304,13 +303,13 @@ function AcceptDialog({ item, statuses, users, onClose, onAccepted }: {
           </Select>
         </div>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={accept.isPending}>
             {accept.isPending ? <Spinner /> : t('intake.accept')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -333,8 +332,7 @@ function DeclineDialog({ item, onClose, onDeclined }: {
 
   return (
     <Dialog open onClose={onClose} title={t('intake.declineTitle')} width={420}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(event: FormEvent) => { event.preventDefault(); decline.mutate(); }}
       >
         <p className="text-[13px] font-medium">{item.title}</p>
@@ -349,13 +347,13 @@ function DeclineDialog({ item, onClose, onDeclined }: {
           </label>
         )}
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" variant="destructive" disabled={decline.isPending}>
             {decline.isPending ? <Spinner /> : t('intake.decline')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

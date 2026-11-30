@@ -12,7 +12,7 @@ import { useCan, useMe } from '../../lib/auth';
 import { useOpen } from '../../lib/router';
 import { useT, extendDict } from '../../lib/i18n';
 import { Avatar, Badge, Button, Input, Select, Skeleton, Switch, Textarea, appLocale, cn } from '../ui';
-import { ConfirmDialog, Dialog, SidePanel, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, SidePanel, toast } from '../overlays';
 import { DateField } from '../DatePicker';
 
 extendDict({
@@ -478,8 +478,7 @@ export function LogTimeDialog({ open, onClose, task, defaultDay }: {
 
   return (
     <Dialog open={open} onClose={onClose} title={task ? t('time.logTimeOn').replace('{task}', task.label) : t('time.addManualEntry')} width={420}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e) => {
           e.preventDefault();
           setError(null);
@@ -511,11 +510,11 @@ export function LogTimeDialog({ open, onClose, task, defaultDay }: {
           <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
         </div>
         {error && <p className="text-xs text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={add.isPending}><Plus size={13} /> {t('time.logTime')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

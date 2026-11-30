@@ -21,7 +21,7 @@ import { useHolidaySet, useLeaveTypes, useLeaveEntitlements, type LeaveEntitleme
 import { LeaveBalanceSummary, fmtNum } from './LeaveBalances';
 import { extendDict, useT } from '../../lib/i18n';
 import { Avatar, Badge, Button, Checkbox, Input, Select, Skeleton, Card, Spinner, cn, fmtDate } from '../ui';
-import { ConfirmDialog, Dialog, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { DateField } from '../DatePicker';
 
 extendDict({
@@ -364,8 +364,7 @@ export function MyLeaveCard() {
       )}
 
       <Dialog open={dialogOpen} onClose={() => setDialogOpen(false)} title={t('leave.request')} width={420}>
-        <form
-          className="space-y-3 px-4 pb-4 pt-2"
+        <DialogBody
           onSubmit={(e) => {
             e.preventDefault();
             if (form.leaveTypeId && form.fromDate && form.toDate && !overBalance && !create.isPending) create.mutate();
@@ -442,18 +441,17 @@ export function MyLeaveCard() {
               {overBalance && <p className="mt-1.5 text-destructive">{t('leave.notEnough')}</p>}
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-1">
+          <DialogFooter>
             <Button type="button" size="sm" variant="ghost" onClick={() => setDialogOpen(false)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" variant="primary" disabled={create.isPending || overBalance || !form.leaveTypeId || !form.fromDate || !form.toDate}>
               {create.isPending ? <Spinner /> : t('leave.submit')}
             </Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
 
       <Dialog open={rejectTarget != null} onClose={() => setRejectTarget(null)} title={t('leave.rejectTitle')} width={400}>
-        <form
-          className="space-y-3 px-4 pb-4 pt-2"
+        <DialogBody
           onSubmit={(e) => {
             e.preventDefault();
             if (rejectTarget && rejectComment.trim() && !decide.isPending) {
@@ -471,13 +469,13 @@ export function MyLeaveCard() {
             <Input autoFocus value={rejectComment} onChange={(e) => setRejectComment(e.target.value)} />
             <span className="block text-faint">{t('leave.rejectCommentHint')}</span>
           </label>
-          <div className="flex justify-end gap-2 pt-1">
+          <DialogFooter>
             <Button type="button" size="sm" variant="ghost" onClick={() => setRejectTarget(null)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" variant="destructive" disabled={decide.isPending || !rejectComment.trim()}>
               {t('leave.reject')}
             </Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
 
       <ConfirmDialog

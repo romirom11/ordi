@@ -12,7 +12,7 @@ import { Landmark, Lock, MoreHorizontal, Plus, Tags, Trash2 } from 'lucide-react
 import { api, ApiError } from '../../lib/api';
 import { useT, extendDict } from '../../lib/i18n';
 import { Badge, Button, Input, Select, Skeleton, Spinner, Switch, cn } from '../ui';
-import { Dialog, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
 import { useLedgerAccounts, type LedgerAccount } from './ledger';
 
 extendDict({
@@ -213,7 +213,7 @@ function AddAccountDialog({ accounts, onClose, onSaved }: { accounts: LedgerAcco
 
   return (
     <Dialog open onClose={onClose} title={t('coa.addAccount')} width={400}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         <div className="space-y-1">
           <label className="text-xs font-medium text-muted-foreground">{t('coa.name')}</label>
           <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} />
@@ -238,13 +238,13 @@ function AddAccountDialog({ accounts, onClose, onSaved }: { accounts: LedgerAcco
           </Select>
         </div>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!name.trim() || create.isPending}>
             {create.isPending ? <Spinner /> : <Plus size={14} />} {t('common.add')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

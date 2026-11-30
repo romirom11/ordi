@@ -18,7 +18,7 @@ import { useCan, useMe } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import { pasteToFields, fieldKeyFor } from '../../lib/pasteToFields';
 import { Avatar, Button, IconButton, Input, SegmentedControl, Select, Spinner, Switch, Textarea, cn } from '../ui';
-import { Dialog, DropdownMenu, MenuItem, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, toast } from '../overlays';
 import { DateField } from '../DatePicker';
 import { SearchSelect } from '../SearchSelect';
 import {
@@ -302,8 +302,8 @@ export function SecretDialog({ projectId, secret, provider, open, onClose, onSav
       title={editing ? t('secrets.edit') : fromProvider ? t('secrets.addFromProvider').replace('{provider}', providerName) : t('secrets.add')}
       width={600}
     >
-      <form onSubmit={submit} className="flex max-h-[min(82vh,820px)] flex-col">
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 pb-5 pt-4">
+      <form onSubmit={submit}>
+        <DialogBody scroll space="loose">
           {/* Identity: name, environment, description */}
           <div className="space-y-4">
             <div className="space-y-1.5">
@@ -519,15 +519,14 @@ export function SecretDialog({ projectId, secret, provider, open, onClose, onSav
               </label>
             )}
           </div>
-        </div>
+        </DialogBody>
 
-        <div className="flex items-center gap-3 border-t border-border px-4 py-3">
-          <p role="alert" className="min-w-0 flex-1 text-xs text-destructive">{error}</p>
+        <DialogFooter divided start={<p role="alert" className="text-xs text-destructive">{error}</p>}>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={save.isPending || (!editing && !name.trim())}>
             {save.isPending ? <Spinner /> : t('common.save')}
           </Button>
-        </div>
+        </DialogFooter>
       </form>
     </Dialog>
   );

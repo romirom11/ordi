@@ -13,7 +13,7 @@ import {
   type BreadcrumbItem,
 } from '../components/ui';
 import {
-  ConfirmDialog, ContextMenu, Dialog, DropdownMenu, MenuItem, MenuSeparator, toast,
+  ConfirmDialog, DialogBody, DialogFooter, ContextMenu, Dialog, DropdownMenu, MenuItem, MenuSeparator, toast,
   type ContextMenuEntry,
 } from '../components/overlays';
 import {
@@ -395,19 +395,18 @@ function NameDialog({ open, onClose, onSubmit, title, label, placeholder, initia
   useEffect(() => { if (open) setValue(initial ?? ''); }, [open, initial]);
   return (
     <Dialog open={open} onClose={onClose} title={title} width={380}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e) => { e.preventDefault(); if (value.trim()) onSubmit(value.trim()); }}
       >
         <div className="space-y-1">
           <label className="text-xs font-medium text-muted-foreground">{label}</label>
           <Input autoFocus value={value} onChange={(e) => setValue(e.target.value)} placeholder={placeholder} />
         </div>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={pending || !value.trim()}>{pending ? <Spinner /> : (submitLabel ?? t('common.create'))}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -433,8 +432,7 @@ function NewPageDialog({ open, onClose, onSubmit, title, pending }: {
 
   return (
     <Dialog open={open} onClose={onClose} title={title} width={420}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e) => { e.preventDefault(); if (canSubmit) onSubmit({ title: name.trim(), type, file }); }}
       >
         <div className="space-y-1">
@@ -476,11 +474,11 @@ function NewPageDialog({ open, onClose, onSubmit, title, pending }: {
             </Button>
           </div>
         )}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={pending || !canSubmit}>{pending ? <Spinner /> : t('common.create')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

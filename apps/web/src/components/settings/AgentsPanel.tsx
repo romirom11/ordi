@@ -23,7 +23,7 @@ import {
   Avatar, Badge, Button, Card, Checkbox, Input, SegmentedControl, Select, Skeleton,
   Spinner, Switch, Textarea, cn, fmtDate, fmtRelative,
 } from '../ui';
-import { Dialog, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
 import { SectionHead, SubHead, Field, RowList, StatusChip, Disclosure } from './primitives';
 import { CreateTeamBotDialog, TeamBotDialog, TeamBotSummary, useTeamBots } from './ExternalAgentsSection';
 import { AssistantCard } from './AssistantCard';
@@ -496,7 +496,7 @@ function RotateSecretDialog({ open, onClose, cred }: { open: boolean; onClose: (
 
   return (
     <Dialog open={open} onClose={onClose} title={t('agents.rotateTitle')} width={440}>
-      <form className="space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); if (secret.trim().length >= 8 && !rotate.isPending) rotate.mutate(); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (secret.trim().length >= 8 && !rotate.isPending) rotate.mutate(); }}>
         <p className="text-xs text-muted-foreground">{t('agents.rotateHint')}</p>
         <Field label={t('agents.newSecret')}>
           <Input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoFocus autoComplete="off" />
@@ -504,13 +504,13 @@ function RotateSecretDialog({ open, onClose, cred }: { open: boolean; onClose: (
         <Field label={t('agents.expiresAt')}>
           <Input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
         </Field>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={secret.trim().length < 8 || rotate.isPending}>
             {rotate.isPending ? <Spinner /> : <RotateCcw size={14} />} {t('agents.rotate')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -569,7 +569,7 @@ function AddCredentialDialog({ open, onClose, credentials }: {
 
   return (
     <Dialog open={open} onClose={onClose} title={t('agents.addCredential')} width={480}>
-      <form className="space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); if (valid && !create.isPending) create.mutate(); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (valid && !create.isPending) create.mutate(); }}>
         <Field label={t('agents.provider')}>
           <Select value={provider} onChange={(e) => { const v = e.target.value; setProvider(v); if (v === 'openai' && kind === 'subscription') { /* keep subscription for codex login */ } }} className="w-full">
             {AGENT_CREDENTIAL_PROVIDERS.map((p) => <option key={p} value={p}>{t(`agents.provider.${p}`, p)}</option>)}
@@ -613,13 +613,13 @@ function AddCredentialDialog({ open, onClose, credentials }: {
           </Field>
         </div>
 
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!valid || create.isPending}>
             {create.isPending ? <Spinner /> : <Plus size={14} />} {t('common.add')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -753,8 +753,8 @@ function AgentDialog({ open, onClose, agent, roles, credentials }: {
 
   return (
     <Dialog open={open} onClose={onClose} title={agent ? agent.name : t('agents.newTitle')} width={560}>
-      <form
-        className="max-h-[68vh] space-y-3 overflow-y-auto p-4"
+      <DialogBody
+        scroll
         onSubmit={(e) => { e.preventDefault(); if (draft.name.trim() && !save.isPending) save.mutate(); }}
       >
         <div className="grid grid-cols-2 gap-3">
@@ -877,13 +877,13 @@ function AgentDialog({ open, onClose, agent, roles, credentials }: {
           <Switch checked={draft.enabled} onChange={(v) => set('enabled', v)} label={t('agents.agentEnabled')} />
         </div>
 
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!draft.name.trim() || save.isPending}>
             {save.isPending ? <Spinner /> : <Bot size={14} />} {agent ? t('common.save') : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -1183,10 +1183,10 @@ function NewAgentKindDialog({ open, onClose, onPick }: { open: boolean; onClose:
   );
   return (
     <Dialog open={open} onClose={onClose} title={t('agents.newKindTitle')} width={460}>
-      <div className="space-y-2 px-4 pb-4 pt-1">
+      <DialogBody space="tight">
         {option('ordi', <Bot size={15} aria-hidden />)}
         {option('outside', <Plug size={15} aria-hidden />)}
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }

@@ -5,7 +5,7 @@ import { useNavigate, useOpen, type OpenIntent } from '../lib/router';
 import { useCan } from '../lib/auth';
 import { useTabs } from '../lib/tabs';
 import { Button, Input, Select, Card, PageHeader, EmptyState, Reveal, Skeleton, SegmentedControl, fmtMoney, fmtDate, cn } from '../components/ui';
-import { Dialog, ContextMenu, toast, type ContextMenuEntry } from '../components/overlays';
+import { Dialog, DialogBody, DialogFooter, ContextMenu, toast, type ContextMenuEntry } from '../components/overlays';
 import { Plus, Wallet, AlertTriangle, CheckCircle2, Receipt, FileStack, Copy, ExternalLink, Link2, RotateCw } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref, stringPref } from '../lib/prefs';
@@ -703,7 +703,7 @@ function ExpensesView() {
 
       {can('finance.write') && (
         <Dialog open={showForm} onClose={() => setShowForm(false)} title={t('finance.newExpense')} width={440}>
-          <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(e) => { e.preventDefault(); if (Number(form.amount) > 0) create.mutate(); }}>
+          <DialogBody onSubmit={(e) => { e.preventDefault(); if (Number(form.amount) > 0) create.mutate(); }}>
             <div className="space-y-1">
               <label htmlFor={`${uid}-description`} className="text-xs font-medium text-muted-foreground">{t('public.description')}</label>
               <Input id={`${uid}-description`} autoFocus value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} />
@@ -728,11 +728,11 @@ function ExpensesView() {
                 <Input id={`${uid}-category`} value={form.category} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))} />
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-1">
+            <DialogFooter>
               <Button type="button" variant="ghost" size="sm" onClick={() => setShowForm(false)}>{t('common.cancel')}</Button>
               <Button type="submit" size="sm" disabled={create.isPending}><Plus size={14} /> {t('common.add')}</Button>
-            </div>
-          </form>
+            </DialogFooter>
+          </DialogBody>
         </Dialog>
       )}
     </div>

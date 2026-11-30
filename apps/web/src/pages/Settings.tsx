@@ -17,7 +17,7 @@ import { WORKSPACE_CURRENCIES, currencyOptions } from '../lib/currency';
 import {
   Button, Input, Select, Card, Badge, Checkbox, PageBody, Breadcrumbs, EmptyState, Skeleton, Switch, Avatar, Spinner, cn,
 } from '../components/ui';
-import { Dialog, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../components/overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../components/overlays';
 import { ImportExportPanel } from '../components/ImportExportPanel';
 import { IntegrationsPanel } from '../components/settings/IntegrationsPanel';
 import { EmailPanel } from '../components/settings/EmailPanel';
@@ -677,7 +677,7 @@ function DeactivateUserDialog({ user, candidates, pending, error, onClose, onCon
     // Held open while the request is out, so its answer lands under the
     // person and successor it was sent for.
     <Dialog open={!!user} onClose={() => { if (!pending) onClose(); }} title={t('settings.deactivateTitle')} width={440}>
-      <div className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody>
         <div className="flex items-center gap-2">
           <Avatar name={user?.name} src={user?.avatar} size={24} />
           <div className="min-w-0">
@@ -741,13 +741,13 @@ function DeactivateUserDialog({ user, candidates, pending, error, onClose, onCon
           </p>
         )}
 
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={pending}>{t('common.cancel')}</Button>
           <Button type="button" variant="destructive" size="sm" disabled={pending || open.isLoading || open.isError} onClick={() => onConfirm(reassignTo || null)}>
             {pending && <Spinner className="h-3 w-3" />} {t('settings.deactivate')}
           </Button>
-        </div>
-      </div>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -911,7 +911,7 @@ function UsersPanel() {
       />
 
       <Dialog open={!!resetLink} onClose={() => setResetLink(null)} title={t('settings.resetPassword')} width={420}>
-        <div className="space-y-3 p-4">
+        <DialogBody>
           <div className={cn('rounded-md border p-3', resetLink?.emailSent ? 'border-border bg-muted/50' : 'border-warning/40 bg-warning/5')}>
             <p className="mb-2 text-xs text-muted-foreground">
               {resetLink?.emailSent
@@ -923,10 +923,10 @@ function UsersPanel() {
               <Button size="xs" variant="outline" onClick={() => { navigator.clipboard?.writeText(resetLink?.url ?? ''); toast(t('common.copy')); }}><Copy size={12} /></Button>
             </div>
           </div>
-          <div className="flex justify-end pt-1">
+          <DialogFooter>
             <Button variant="ghost" size="sm" onClick={() => setResetLink(null)}>{t('common.close')}</Button>
-          </div>
-        </div>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
     </div>
   );
@@ -1005,7 +1005,7 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
 
   return (
     <Dialog open={open} onClose={onClose} title={isAgent ? t('settings.createAgent') : t('settings.inviteUser')} width={420}>
-      <div className="space-y-3 p-4">
+      <DialogBody>
         {canCreateAgent && (
           <div className="flex items-center justify-between gap-4 rounded-md border border-border bg-muted/40 px-3 py-2">
             <div className="min-w-0">
@@ -1081,7 +1081,7 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
             </div>
           </div>
         ) : null}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose}>{inviteUrl ? t('common.close') : t('common.cancel')}</Button>
           {!inviteUrl && (isAgent ? (
             <Button size="sm" onClick={() => createAgent.mutate()} disabled={!name || !roleId || createAgent.isPending}>
@@ -1092,8 +1092,8 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
               {invite.isPending ? <Spinner /> : <Plus size={14} />} {t('settings.invite')}
             </Button>
           ))}
-        </div>
-      </div>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -1179,13 +1179,13 @@ function RolesPanel() {
       {!roles.isLoading && <FieldGroupMatrix roles={roleList} />}
 
       <Dialog open={createOpen} onClose={() => setCreateOpen(false)} title={t('settings.createRole')} width={380}>
-        <form className="space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); if (newRole.trim()) create.mutate(); }}>
+        <DialogBody onSubmit={(e) => { e.preventDefault(); if (newRole.trim()) create.mutate(); }}>
           <Field label={t('settings.newRole')}><Input value={newRole} onChange={(e) => setNewRole(e.target.value)} placeholder={t('settings.roleNamePlaceholder')} autoFocus /></Field>
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button type="button" variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" disabled={!newRole.trim() || create.isPending}>{t('common.create')}</Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
     </div>
   );

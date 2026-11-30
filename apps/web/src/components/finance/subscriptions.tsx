@@ -27,7 +27,7 @@ import {
   Badge, Button, EmptyState, Input, Select, Skeleton, Switch, Spinner,
   cn, fmtMoney, fmtDate,
 } from '../ui';
-import { DropdownMenu, MenuItem, MenuSeparator, Dialog, ConfirmDialog, toast } from '../overlays';
+import { DropdownMenu, MenuItem, MenuSeparator, Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../overlays';
 import { QueryFeedback } from '../QueryFeedback';
 import { Hint } from '../Hint';
 import { DateField } from '../DatePicker';
@@ -475,7 +475,7 @@ function SubscriptionDialog({ mode, sub, companies, onClose, onSaved }: {
 
   return (
     <Dialog open onClose={onClose} title={mode === 'edit' ? t('subs.edit') : t('subs.new')} width={480}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         <LabeledField label={t('subs.name')}>
           <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t('subs.namePlaceholder')} />
         </LabeledField>
@@ -526,13 +526,13 @@ function SubscriptionDialog({ mode, sub, companies, onClose, onSaved }: {
         </div>
 
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={save.isPending}>
             {save.isPending ? <Spinner /> : mode === 'edit' ? t('common.save') : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
 import { Button, Input, Select, Spinner } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { useT, extendDict } from '../../lib/i18n';
 
 extendDict({
@@ -70,8 +70,7 @@ export function CreateProfileDialog({ target, open, onClose, onCreated }: {
 
   return (
     <Dialog open={open} onClose={onClose} width={440} title={t('people.createProfile')}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e) => { e.preventDefault(); if (form.firstName.trim()) create.mutate(); }}
       >
         <p className="text-xs text-muted-foreground">{t('people.createProfileHint')}</p>
@@ -105,13 +104,13 @@ export function CreateProfileDialog({ target, open, onClose, onCreated }: {
             </Select>
           </div>
         </div>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={create.isPending || !form.firstName.trim()}>
             {create.isPending ? <Spinner /> : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

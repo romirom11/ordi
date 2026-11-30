@@ -12,7 +12,7 @@ import { api } from '../lib/api';
 import { openExternal } from '../lib/desktop';
 import { resolveFileSrc } from '../lib/uploads';
 import { Button, EmptyState, Skeleton, Spinner } from './ui';
-import { Dialog } from './overlays';
+import { Dialog, DialogBody, DialogFooter } from './overlays';
 import { RichText } from './richtext/RichText';
 import { useT, extendDict } from '../lib/i18n';
 import type { FileRow } from './FilesSection';
@@ -98,7 +98,7 @@ export function FilePreviewDialog({ file, onClose }: { file: FileRow; onClose: (
 
   return (
     <Dialog open onClose={onClose} title={file.filename} width={kind === 'pdf' || kind === 'video' ? 860 : 680}>
-      <div className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody>
         {!href ? (
           urlQ.isError
             ? <p className="text-[13px] text-destructive">{t('files.previewFailed')}</p>
@@ -124,7 +124,7 @@ export function FilePreviewDialog({ file, onClose }: { file: FileRow; onClose: (
             hint={textTooLarge ? undefined : t('files.noPreviewHint')}
           />
         )}
-        <div className="flex justify-end">
+        <DialogFooter>
           {/* The link in hand may have outlived its hour: ask for a fresh one. */}
           <Button size="sm" variant="outline" disabled={!href} onClick={() => {
             void api.get<{ url: string }>(`/attachments/${file.id}/url`)
@@ -133,8 +133,8 @@ export function FilePreviewDialog({ file, onClose }: { file: FileRow; onClose: (
           }}>
             <Download size={13} /> {t('crm.downloadFile')}
           </Button>
-        </div>
-      </div>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

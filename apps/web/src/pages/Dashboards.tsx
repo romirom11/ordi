@@ -5,7 +5,7 @@ import { useNavigate, useOpen } from '../lib/router';
 import {
   Button, Input, Select, Card, Badge, IconButton, PageHeader, EmptyState, Skeleton, Spinner, ProgressBar, cn,
 } from '../components/ui';
-import { Dialog, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../components/overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../components/overlays';
 import { ChevronLeft, LayoutGrid, Lock, MoreHorizontal, Plus, Trash2, Users } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
 
@@ -125,8 +125,7 @@ function DashboardListView() {
       />
 
       <Dialog open={showForm} onClose={() => setShowForm(false)} title={t('dashboards.newDashboard')} width={420}>
-        <form
-          className="space-y-3 px-4 pb-4 pt-1"
+        <DialogBody
           onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate(); }}
         >
           <div className="space-y-1">
@@ -140,11 +139,11 @@ function DashboardListView() {
               <option value="workspace">{t('dashboards.workspace')}</option>
             </Select>
           </div>
-          <div className="flex justify-end gap-2 pt-1">
+          <DialogFooter>
             <Button type="button" variant="ghost" size="sm" onClick={() => setShowForm(false)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" disabled={create.isPending || !name.trim()}>{create.isPending ? <Spinner /> : t('common.create')}</Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
 
       <div className="p-6">
@@ -275,8 +274,8 @@ function DashboardDetailView({ id }: { id: string }) {
       />
 
       <Dialog open={showAdd} onClose={() => setShowAdd(false)} title={t('dashboards.addWidget')} width={560}>
-        <form
-          className="flex flex-wrap items-end gap-3 px-4 pb-4 pt-1"
+        <DialogBody
+          space="none" className="flex flex-wrap items-end gap-3"
           onSubmit={(e) => { e.preventDefault(); addWidget.mutate(); }}
         >
           <div className="space-y-1">
@@ -318,7 +317,7 @@ function DashboardDetailView({ id }: { id: string }) {
             <Button type="button" variant="ghost" size="sm" onClick={() => setShowAdd(false)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" disabled={addWidget.isPending}>{addWidget.isPending ? <Spinner /> : t('common.add')}</Button>
           </div>
-        </form>
+        </DialogBody>
       </Dialog>
 
       <div className="p-6">

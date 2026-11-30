@@ -13,7 +13,7 @@ import {
 import { api, ApiError } from '../../lib/api';
 import { accentVars } from '../../lib/accent';
 import { Badge, Button, IconButton, Input, Select, Spinner, Switch, Textarea, cn } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { useT, extendDict } from '../../lib/i18n';
 import { IntakeForm, type PublicIntakeForm } from '../../pages/public/Intake';
 import { CodeSnippet } from '../richtext/CodeSnippet';
@@ -274,7 +274,7 @@ export function IntakeFormEditor({ projectId, projectName, config, storageConfig
 
   return (
     <Dialog open onClose={onClose} title={t('intakeEditor.title')} width={1080}>
-      <div className="grid gap-6 px-4 pb-4 pt-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <DialogBody space="none" className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-6">
           <section className="space-y-3">
             <SectionTitle>{t('intakeEditor.texts')}</SectionTitle>
@@ -378,12 +378,12 @@ export function IntakeFormEditor({ projectId, projectName, config, storageConfig
           </section>
 
           {error && <p className="text-[13px] text-destructive">{error}</p>}
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
             <Button type="button" size="sm" disabled={save.isPending} onClick={trySave}>
               {save.isPending ? <Spinner /> : t('common.save')}
             </Button>
-          </div>
+          </DialogFooter>
         </div>
 
         <div className="min-w-0">
@@ -396,7 +396,7 @@ export function IntakeFormEditor({ projectId, projectName, config, storageConfig
             </div>
           </div>
         </div>
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -601,7 +601,7 @@ export function IntakeEmbedDialog({ origin, token, config, onClose }: {
 
   return (
     <Dialog open onClose={onClose} title={t('intakeEmbed.title')} width={640}>
-      <div className="space-y-4 px-4 pb-4 pt-2">
+      <DialogBody space="loose">
         <p className="text-[13px] text-muted-foreground">{t('intakeEmbed.hint')}</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
@@ -633,7 +633,7 @@ export function IntakeEmbedDialog({ origin, token, config, onClose }: {
             <Snippet title={t('intakeEmbed.prefill')} code={prefilled} note={`${t('intakeEmbed.prefillTrust')} ${t('intakeEmbed.prefillIframe')}`} />
           </div>
         )}
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }

@@ -12,7 +12,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { Badge, Button, IconButton, Input, Spinner, Switch, Skeleton, EmptyState } from '../ui';
-import { Dialog, ConfirmDialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../overlays';
 import { DateField } from '../DatePicker';
 import { SectionHead, Field, RowList, AnimatedRow, Disclosure } from './primitives';
 import { useLeaveTypes, type LeaveTypeLookup } from '../../lib/queries';
@@ -205,8 +205,7 @@ function LeaveTypeDialog({ open, type, onClose }: { open: boolean; type: LeaveTy
 
   return (
     <Dialog open={open} onClose={onClose} title={type ? t('ltypes.edit') : t('ltypes.new')} width={440}>
-      <form
-        className="space-y-3.5 px-4 pb-4 pt-1"
+      <DialogBody
         onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) save.mutate(); }}
       >
         <Field label={t('common.name')}>
@@ -267,13 +266,13 @@ function LeaveTypeDialog({ open, type, onClose }: { open: boolean; type: LeaveTy
           </>
         )}
 
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!name.trim() || save.isPending}>
             {save.isPending ? <Spinner /> : null} {type ? t('common.save') : t('common.create')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

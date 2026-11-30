@@ -23,7 +23,7 @@ import { useDefaultCurrency } from './workspace';
 import {
   Badge, Button, Card, EmptyState, Input, Select, Skeleton, Spinner, cn, fmtMoney, fmtDate,
 } from '../ui';
-import { Dialog, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
 import { DateField } from '../DatePicker';
 
 extendDict({
@@ -420,7 +420,7 @@ export function AddIncomeDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog open onClose={onClose} title={t('ledger.addIncome')} width={440}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         <div className="grid grid-cols-[minmax(0,1fr)_90px] gap-3">
           <div className="space-y-1">
             <label className="text-xs font-medium text-muted-foreground">{t('public.amount')}</label>
@@ -457,13 +457,13 @@ export function AddIncomeDialog({ onClose }: { onClose: () => void }) {
           <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('ledger.descPlaceholder')} />
         </div>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={save.isPending || !(Number(amount) > 0)}>
             {save.isPending ? <Spinner /> : <Plus size={14} />} {t('common.add')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, qs, ApiError } from '../lib/api';
 import { useCan } from '../lib/auth';
 import { Button, IconButton, Input, Select, Card, Avatar, PageHeader, PageBody, Breadcrumbs, EmptyState, Skeleton, appLocale, cn } from '../components/ui';
-import { Dialog, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, toast } from '../components/overlays';
+import { Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, toast } from '../components/overlays';
 import { ChevronLeft, ChevronRight, Plus, Trash2, Users } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
 import { activeUsers, useUsersLookup } from '../lib/queries';
@@ -324,8 +324,7 @@ function ResourcingView() {
       </PageBody>
 
       <Dialog open={showForm} onClose={() => setShowForm(false)} title={t('resourcing.addAllocation')} width={440}>
-        <form
-          className="space-y-3 px-4 pb-4 pt-1"
+        <DialogBody
           onSubmit={(e) => {
             e.preventDefault();
             setFormError(null);
@@ -368,11 +367,11 @@ function ResourcingView() {
           {(formError || addAllocation.isError) && (
             <p className="text-xs text-destructive">{formError ?? t('resourcing.addFailed')}</p>
           )}
-          <div className="flex justify-end gap-2 pt-1">
+          <DialogFooter>
             <Button type="button" variant="ghost" size="sm" onClick={() => setShowForm(false)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" disabled={addAllocation.isPending}>{t('common.add')}</Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
     </div>
   );

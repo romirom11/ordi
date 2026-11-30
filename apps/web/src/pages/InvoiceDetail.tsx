@@ -5,7 +5,7 @@ import { useCan } from '../lib/auth';
 import { usePageTitle } from '../lib/tabs';
 import { api, appOrigin, ApiError } from '../lib/api';
 import { Button, Input, Select, Textarea, Card, Breadcrumbs, Skeleton, Tooltip, Spinner, fmtMoney, fmtDate, cn } from '../components/ui';
-import { Dialog, ConfirmDialog, toast } from '../components/overlays';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../components/overlays';
 import { Send, Download, Ban, Plus, ExternalLink, FilePlus2, Eye, Banknote, Landmark, Mail, Paperclip, AlertTriangle, Pencil } from 'lucide-react';
 import { invoicePaymentDetails, equivalentAmount } from '@ordi/shared';
 import { useT, extendDict } from '../lib/i18n';
@@ -626,8 +626,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
       </Dialog>
 
       <Dialog open={showSend} onClose={() => setShowSend(false)} title={t('finance.sendTitle').replace('{number}', iv.number ?? '')} width={520}>
-        <form
-          className="space-y-3 px-4 pb-4 pt-1"
+        <DialogBody
           onSubmit={(e) => { e.preventDefault(); if (EMAIL_RE.test(mail.to.trim())) send.mutate(); }}
         >
           <div className="grid grid-cols-[64px,1fr] items-center gap-x-3 gap-y-2 text-[13px]">
@@ -673,18 +672,17 @@ export function InvoiceDetailPage({ id }: { id: string }) {
               <span>{send.error instanceof ApiError ? send.error.message : t('finance.sendFailed')}</span>
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-1">
+          <DialogFooter>
             <Button type="button" variant="ghost" size="sm" onClick={() => setShowSend(false)} disabled={send.isPending}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" disabled={send.isPending || !EMAIL_RE.test(mail.to.trim())}>
               {send.isPending ? <><Spinner /> {t('finance.sending')}</> : <><Mail size={14} /> {EMAIL_RE.test(mail.to.trim()) ? t('finance.sendConfirm').replace('{to}', mail.to.trim()) : t('common.send')}</>}
             </Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
 
       <Dialog open={showPayment} onClose={() => setShowPayment(false)} title={t('finance.recordPayment')} width={400}>
-        <form
-          className="space-y-3 px-4 pb-4 pt-1"
+        <DialogBody
           onSubmit={(e) => { e.preventDefault(); if (Number(pay.amount) > 0) recordPayment.mutate(); }}
         >
           <div className="grid grid-cols-2 gap-3">
@@ -722,11 +720,11 @@ export function InvoiceDetailPage({ id }: { id: string }) {
               </Select>
             </div>
           </div>
-          <div className="flex justify-end gap-2 pt-1">
+          <DialogFooter>
             <Button type="button" variant="ghost" size="sm" onClick={() => setShowPayment(false)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" disabled={recordPayment.isPending}>{t('common.save')}</Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
 
       <ConfirmDialog

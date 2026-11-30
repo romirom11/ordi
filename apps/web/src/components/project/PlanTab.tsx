@@ -14,7 +14,7 @@ import { sendBulkTaskEdit } from '../../lib/bulkTasks';
 import { useT, extendDict } from '../../lib/i18n';
 import type { OpenIntent } from '../../lib/router';
 import { Button, EmptyState, Input, PageBody, ProgressBar, Skeleton, Spinner, fmtDate, cn } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { DateField } from '../DatePicker';
 import { useTaskStatuses } from '../../lib/queries';
 import { CycleDetailsDialog } from './CycleDetails';
@@ -362,7 +362,7 @@ function NewCycleDialog({ projectId, open, onClose }: { projectId: string; open:
   });
   return (
     <Dialog open={open} onClose={() => { onClose(); reset(); }} title={t('projects.newCycle')} width={440}>
-      <form
+      <DialogBody
         onSubmit={(e: FormEvent) => {
           e.preventDefault();
           setError(null);
@@ -371,7 +371,6 @@ function NewCycleDialog({ projectId, open, onClose }: { projectId: string; open:
           if (end < start) { setError(t('projects.cycleDatesOrder')); return; }
           mut.mutate();
         }}
-        className="space-y-3 px-4 pb-4 pt-1"
       >
         <Input autoFocus placeholder={t('projects.cycleNamePlaceholder')} value={name} onChange={(e) => setName(e.target.value)} />
         <div className="grid grid-cols-2 gap-3">
@@ -380,11 +379,11 @@ function NewCycleDialog({ projectId, open, onClose }: { projectId: string; open:
         </div>
         <Input placeholder={t('projects.goalPlaceholder')} value={goal} onChange={(e) => setGoal(e.target.value)} />
         {error && <p className="text-sm text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={() => { onClose(); reset(); }}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={mut.isPending}>{mut.isPending ? <Spinner /> : t('common.create')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

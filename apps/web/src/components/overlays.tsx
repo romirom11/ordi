@@ -12,6 +12,7 @@
 import {
   createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type ReactNode, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject,
+  type FormEventHandler, type HTMLAttributes,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { X, CheckCircle2, AlertTriangle, Info, ChevronRight } from 'lucide-react';
@@ -206,6 +207,12 @@ export function SidePanel({ open, onClose, children, width = 560, title, subtitl
 
 /* ───────────────────────── Dialog ───────────────────────── */
 
+/**
+ * A centred modal with an optional title row. Its content goes in a
+ * DialogBody (and its buttons in a DialogFooter) so every dialog has the same
+ * inner spacing. Raw children are for the few dialogs that draw their own
+ * frame edge to edge, such as the command palette.
+ */
 export function Dialog({ open, onClose, children, width = 480, title, hideClose, ariaLabel }: {
   open: boolean; onClose: () => void; children: ReactNode; width?: number; title?: ReactNode; hideClose?: boolean;
   /** Accessible name for a dialog without a visible `title`. Defaults to its first heading. */
@@ -289,6 +296,56 @@ export function Dialog({ open, onClose, children, width = 480, title, hideClose,
   );
 }
 
+/* ───────────────────────── Dialog layout ───────────────────────── */
+
+const BODY_SPACE = { tight: 'space-y-2', normal: 'space-y-3', loose: 'space-y-4', none: '' } as const;
+
+export type DialogBodySpace = keyof typeof BODY_SPACE;
+
+/**
+ * The padded content of a Dialog, under its header. Every dialog uses it
+ * rather than padding its own content, so all of them sit the same distance
+ * from the edge. With `onSubmit` it is the dialog's <form>, so Enter submits
+ * and a DialogFooter inside it can hold the submit button.
+ *
+ * `className` is for layout only (a grid, a flex row): the body owns its
+ * padding. `space` sets the gap between children – `tight` for a list of
+ * options, `loose` for sections with their own headings, `none` when
+ * `className` lays the children out itself.
+ */
+export function DialogBody({ children, onSubmit, scroll, space = 'normal', className, ...rest }: {
+  children: ReactNode;
+  onSubmit?: FormEventHandler<HTMLFormElement>;
+  /** Cap the body at 70% of the window and scroll inside it, for content that can outgrow the screen. */
+  scroll?: boolean;
+  space?: DialogBodySpace;
+  className?: string;
+} & Omit<HTMLAttributes<HTMLElement>, 'children' | 'className' | 'onSubmit'>) {
+  const cls = cn('px-4 pb-4 pt-1', BODY_SPACE[space], scroll && 'max-h-[70vh] overflow-y-auto', className);
+  return onSubmit
+    ? <form {...rest} className={cls} onSubmit={onSubmit}>{children}</form>
+    : <div {...rest} className={cls}>{children}</div>;
+}
+
+/**
+ * The action row of a dialog: secondary actions first, the primary one last,
+ * right-aligned. `start` holds anything that belongs at the far left, such as
+ * a hint, an error or a destructive action.
+ *
+ * It goes last inside the DialogBody. `divided` makes it a full-width bar
+ * under a border instead, placed after the DialogBody – for composer dialogs
+ * (a new task, a new project) and for bodies that scroll while the actions
+ * stay in view.
+ */
+export function DialogFooter({ children, start, divided }: { children: ReactNode; start?: ReactNode; divided?: boolean }) {
+  return (
+    <div className={cn('flex items-center justify-end gap-2', divided ? 'border-t border-border px-4 py-3' : 'pt-1')}>
+      {start && <div className="mr-auto flex min-w-0 items-center gap-2">{start}</div>}
+      {children}
+    </div>
+  );
+}
+
 export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLabel, cancelLabel, danger, pending }: {
   open: boolean; onClose: () => void; onConfirm: () => void;
   title: ReactNode; body?: ReactNode; confirmLabel?: string; cancelLabel?: string; danger?: boolean; pending?: boolean;
@@ -296,15 +353,15 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLa
   const t = useT();
   return (
     <Dialog open={open} onClose={onClose} title={title} width={400}>
-      <div className="px-4 pb-4 pt-2">
-        {body && <p className="mb-4 text-[13px] text-muted-foreground">{body}</p>}
-        <div className="flex justify-end gap-2">
+      <DialogBody>
+        {body && <p className="text-[13px] text-muted-foreground">{body}</p>}
+        <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{cancelLabel ?? t('common.cancel')}</Button>
           <Button type="button" variant={danger ? 'destructive' : 'primary'} size="sm" onClick={onConfirm} disabled={pending}>
             {confirmLabel ?? t('common.confirm', 'Confirm')}
           </Button>
-        </div>
-      </div>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

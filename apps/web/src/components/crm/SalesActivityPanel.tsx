@@ -6,7 +6,7 @@ import { activeUsers } from '../../lib/queries';
 import { useT } from '../../lib/i18n';
 import { Avatar, Button, EmptySection, Input, Spinner, Textarea, Tooltip, fmtDate, fmtRelative } from '../ui';
 import { DateField, DateTimeField } from '../DatePicker';
-import { ConfirmDialog, Dialog, DropdownMenu, MenuItem, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, toast } from '../overlays';
 import { SearchSelect } from '../SearchSelect';
 import {
   LEAD_ACTIVITY_OUTCOME_STATUSES,
@@ -315,8 +315,7 @@ function SequenceControls({ leadId, dealId, companyId, contactId, hasPlanned }: 
         title={t('crm.startSequence')}
         width={420}
       >
-        <form
-          className="space-y-3 px-4 pb-4 pt-1"
+        <DialogBody
           onSubmit={(event) => { event.preventDefault(); start.mutate(); }}
         >
           <Field label={t('crm.sequence')}>
@@ -349,15 +348,15 @@ function SequenceControls({ leadId, dealId, companyId, contactId, hasPlanned }: 
             </Field>
           )}
           {error && <p className="text-[13px] text-destructive">{error}</p>}
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
               {t('common.cancel')}
             </Button>
             <Button type="submit" size="sm" disabled={start.isPending || !sequenceId}>
               {start.isPending ? <Spinner /> : t('crm.startSequence')}
             </Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
       <ConfirmDialog
         open={!!stop}
@@ -435,7 +434,7 @@ export function ScheduleActivityDialog({ open, onClose, leadId, dealId, defaultT
 
   return (
     <Dialog open={open} onClose={() => { reset(); onClose(); }} title={t('crm.scheduleAction')} width={440}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         {!!templatesQ.data?.length && (
           <Field label={t('crm.messageTemplate')}>
             <SearchSelect
@@ -495,11 +494,11 @@ export function ScheduleActivityDialog({ open, onClose, leadId, dealId, defaultT
           <Textarea rows={3} value={context} onChange={(event) => setContext(event.target.value)} />
         </Field>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={mutation.isPending || !dueAt}>{mutation.isPending ? <Spinner /> : t('common.save')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -569,7 +568,7 @@ export function CompleteActivityDialog({ activity, onClose }: {
 
   return (
     <Dialog open={!!activity} onClose={close} title={t('crm.completeAction')} width={440}>
-      <form onSubmit={(event) => { event.preventDefault(); mutation.mutate(); }} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={(event) => { event.preventDefault(); mutation.mutate(); }}>
         <Field label={t('crm.outcome')}>
           <Textarea autoFocus rows={3} value={outcome} onChange={(event) => setOutcome(event.target.value)} />
         </Field>
@@ -617,11 +616,11 @@ export function CompleteActivityDialog({ activity, onClose }: {
           </>
         )}
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={close}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={mutation.isPending || (followUp && !dueAt)}>{mutation.isPending ? <Spinner /> : t('crm.completeAction')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -673,9 +672,8 @@ function EditActivityDialog({ activity, onClose }: {
 
   return (
     <Dialog open={!!activity} onClose={onClose} title={t('crm.editAction')} width={440}>
-      <form
+      <DialogBody
         onSubmit={(event) => { event.preventDefault(); mutation.mutate(); }}
-        className="space-y-3 px-4 pb-4 pt-1"
       >
         <Field label={t('crm.activityType')}>
           <SearchSelect
@@ -700,13 +698,13 @@ function EditActivityDialog({ activity, onClose }: {
           <Textarea rows={3} value={context} onChange={(event) => setContext(event.target.value)} />
         </Field>
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={mutation.isPending || !dueAt}>
             {mutation.isPending ? <Spinner /> : t('common.save')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
