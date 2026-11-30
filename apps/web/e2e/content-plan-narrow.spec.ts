@@ -65,7 +65,7 @@ test('on a phone a day shows bars that stay inside it, and "+n" lists the whole 
   await expect(page.getByRole('dialog', { name: titles[0] })).toHaveCount(0);
 
   // "+2" opens the whole day; a row opens its publication.
-  const more = day.getByRole('button', { name: /^All 4 publications on / });
+  const more = day.getByRole('button', { name: /^\+2: all 4 publications on / });
   await expect(more).toHaveText('+2');
   await more.click();
   const menu = page.getByRole('menu');

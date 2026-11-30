@@ -197,13 +197,15 @@ function DayBars({ day, items, onOpen }: { day: Date; items: ContentItem[]; onOp
             <button
               type="button"
               data-testid="content-day-more"
-              aria-label={fill(t('content.dayAll'), { n: items.length, day: fmtDayHeading(day) })}
+              aria-label={fill(t('content.dayAll'), { hidden, n: items.length, day: fmtDayHeading(day) })}
               className="flex h-7 w-full min-w-0 items-center justify-center rounded border border-dashed border-border text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-muted/60"
             >
               +{hidden}
             </button>
           )}
         >
+          {/* A busy day can outgrow the screen; the list scrolls instead. */}
+          <div className="max-h-[60vh] overflow-y-auto">
           {items.map((it) => (
             <MenuItem key={it.id} icon={<BrandDot color={it.brand.color} size={8} />} onSelect={() => onOpen(it.id)}>
               <span className="flex min-w-0 items-center gap-1.5">
@@ -213,6 +215,7 @@ function DayBars({ day, items, onOpen }: { day: Date; items: ContentItem[]; onOp
               </span>
             </MenuItem>
           ))}
+          </div>
         </DropdownMenu>
       )}
     </div>
