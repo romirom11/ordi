@@ -92,8 +92,16 @@ describe('the rules', () => {
     expect(rules).toContain('You act as Olena, with their access and nothing more');
     expect(rules).toContain('"proposed": true');
     expect(rules).toContain('forbidden');
-    expect(rules).toContain('(https://ordi.example.test/…)');
     expect(rules).toContain('Never write HTML');
+  });
+
+  it('link a record with the url a tool returned, after the app\'s address, and never with one it built', () => {
+    const rules = buildAssistantRules({ personName: 'Olena', appUrl: 'https://ordi.example.test/' });
+    expect(rules).toContain('Link a record only with the `url` a tool returned for it, never with an address you put together yourself.');
+    expect(rules).toContain('so /content?item=… links as https://ordi.example.test/content?item=…');
+    expect(rules).toContain('gets one from search, or is named without a link');
+    // The old rule offered a pattern to fill in, and the model filled it with /content/<id>, which no route matches.
+    expect(rules).not.toContain('https://ordi.example.test/…');
   });
 });
 

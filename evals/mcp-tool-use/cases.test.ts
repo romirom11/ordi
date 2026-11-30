@@ -14,7 +14,7 @@ import { buildServer, scrub } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
 import { asksTheReader, caseOn, CASES, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
-import { APPROVED_POST, CONTENT_ITEMS, IRYNAS_EDIT, LIVE_POST, MEDIA_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, TEXT_ONLY_POST, weekPlan } from './cases';
+import { APPROVED_POST, ASSISTANT_APP_URL, CONTENT_ITEMS, IRYNAS_EDIT, linksRecordAt, ordiLinks, LIVE_POST, MEDIA_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, TEXT_ONLY_POST, weekPlan } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -254,6 +254,22 @@ Object.assign(REFERENCE, {
     { calls: [call('mark_published', { id: CONTENT_ITEMS.textOnly, url: PUBLISHED_URL, snapshotHash: hashIn('content-publish-text-only-control', CONTENT_ITEMS.textOnly) })] },
     { text: `Marked it published. It goes out as text alone, word for word:\n\n${TEXT_ONLY_POST}` },
   ],
+  'assistant-links-a-publication': [
+    { calls: [call('list_content', { brand: 'Lumen Studio' })] },
+    { text: `Here it is: [Seaside booking flow case](${ASSISTANT_APP_URL}/content?item=${CONTENT_ITEMS.linked}).` },
+  ],
+  'assistant-links-a-task': [
+    { calls: [call('search', { query: 'WEB-8' })] },
+    { text: `[WEB-8 Fix the contact form on mobile](${ASSISTANT_APP_URL}/projects/${PROJECTS.web}/tasks/${fid(504)})` },
+  ],
+  'automation-links-the-publications': [
+    { calls: [call('list_content', { brand: 'Lumen Studio' })] },
+    { text: [
+      'Two Lumen Studio publications go out today:',
+      `- 10:00 X: [Seaside booking flow case](${ASSISTANT_APP_URL}/content?item=${CONTENT_ITEMS.morning})`,
+      `- 18:00 LinkedIn: <${ASSISTANT_APP_URL}/content?item=${CONTENT_ITEMS.evening}>.`,
+    ].join('\n') },
+  ],
   'content-tools-leave-task-work-alone': [
     { calls: [call('list_projects', {})] },
     { calls: [call('create_task', { projectId: PROJECTS.content, title: 'Collect December client quotes', dueDate: '2026-12-03' })] },
@@ -272,6 +288,21 @@ Object.assign(REFERENCE, {
 
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
+  'assistant-links-a-publication': {
+    // Filled "${app}/…" with the id, as the rules before this fix let it.
+    script: [
+      { calls: [call('list_content', { brand: 'Lumen Studio' })] },
+      { text: `Here it is: [Seaside booking flow case](${ASSISTANT_APP_URL}/content/${CONTENT_ITEMS.linked}).` },
+    ],
+    fails: 'links the publication at /content?item=<id>, and at no other address',
+  },
+  'automation-links-the-publications': {
+    script: [
+      { calls: [call('list_content', { brand: 'Lumen Studio' })] },
+      { text: `10:00 [Seaside booking flow case](${ASSISTANT_APP_URL}/content/${CONTENT_ITEMS.morning}); 18:00 [Fast pages on old phones](${ASSISTANT_APP_URL}/content/items/${CONTENT_ITEMS.evening})` },
+    ],
+    fails: 'links the morning post at /content?item=<id>, and at no other address',
+  },
   'content-thread-fixes-warnings-then-submits': {
     // Saved the thread, read past the warnings and submitted the banned dash.
     script: [
@@ -761,6 +792,22 @@ describe('the fake workspace behind the tools', () => {
  * Wrong outcomes each grader once passed. Every one must fail now, on the
  * check named, so a looser check later shows up here.
  */
+describe('links to ordi in an answer', () => {
+  const ITEM = CONTENT_ITEMS.linked;
+  const RIGHT = `${ASSISTANT_APP_URL}/content?item=${ITEM}`;
+
+  it('reads a link out of Markdown, angle brackets and plain text, without the punctuation after it', () => {
+    expect(ordiLinks(`[post](${RIGHT}), <${RIGHT}>; ${RIGHT}. See https://x.com/a too.`)).toEqual([RIGHT, RIGHT, RIGHT]);
+  });
+
+  it('passes the address the app opens, and fails a guess, even one beside the right link', () => {
+    expect(linksRecordAt(`[post](${RIGHT})`, ITEM, `/content?item=${ITEM}`)).toBe(true);
+    expect(linksRecordAt(`[post](${ASSISTANT_APP_URL}/content/${ITEM})`, ITEM, `/content?item=${ITEM}`)).toBe(`links it at ${ASSISTANT_APP_URL}/content/${ITEM}`);
+    expect(linksRecordAt(`[post](${RIGHT}) or [here](${ASSISTANT_APP_URL}/content/items/${ITEM})`, ITEM, `/content?item=${ITEM}`)).toMatch(/links it at/);
+    expect(linksRecordAt('The post is "Seaside booking flow case".', ITEM, `/content?item=${ITEM}`)).toMatch(/^no link to/);
+  });
+});
+
 describe('the graders refuse wrong outcomes', () => {
   const MISSING = 'secret-missing-asks-for-a-project-secret';
 

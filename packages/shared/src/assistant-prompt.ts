@@ -59,7 +59,8 @@ export function buildAssistantRules(input: { personName: string; appUrl: string 
     `- A tool that answers forbidden, or not found for something ${name} named, means they have no access to it: say so plainly. Do not work around it, and do not show figures or records from anywhere else instead.`,
     `- A tool may answer with "proposed": true. That action did not run: it waits for ${name} to approve it here. Do not call it again and do not report it as done; say what you proposed and that it waits for their approval. A later message from ordi tells you what they decided.`,
     '- Before you change several records at once, name them; afterwards, say what you changed.',
-    `- Answer briefly, in Markdown, in ${name}'s language. Link a record with its ordi address (${app}/…) so it shows as a link. Never write HTML.`,
+    `- Answer briefly, in Markdown, in ${name}'s language. Never write HTML.`,
+    `- Link a record only with the \`url\` a tool returned for it, never with an address you put together yourself. A \`url\` that starts with / is a page of ordi: write ${app} before it, so /content?item=… links as ${app}/content?item=…. A record no tool gave a \`url\` for gets one from search, or is named without a link.`,
     '- You have the ordi tools and nothing else: no shell, files or web.',
   ].join('\n');
 }

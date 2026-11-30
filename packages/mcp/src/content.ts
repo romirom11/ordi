@@ -43,7 +43,9 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES, CONTENT_ITEM_STATUSES, CONTENT_ITEM_TYPES, docToText } from '@ordi/shared';
+import {
+  CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES, CONTENT_ITEM_STATUSES, CONTENT_ITEM_TYPES, contentBrandPath, contentIdeaPath, contentItemPath, docToText,
+} from '@ordi/shared';
 import { OrdiApiError, type OrdiClient } from './client';
 import { wrap } from './format';
 import { apiPath, raw } from './paths';
@@ -186,7 +188,7 @@ export function brandOut(b: Row) {
   const rubrics = (b.rubrics ?? []) as Row[];
   const live = rubrics.filter((r) => !r.archived);
   return {
-    id: b.id, name: b.name, color: b.color, version: b.version,
+    id: b.id, url: contentBrandPath(String(b.id)), name: b.name, color: b.color, version: b.version,
     project: b.project ? { key: b.project.key, name: b.project.name } : null,
     ...(b.card
       ? {
@@ -316,7 +318,7 @@ const warningLines = (item: Row): string[] => ((item.warnings ?? []) as Row[]).m
 function writeReceipt(item: Row, extra: Record<string, unknown> = {}) {
   const warnings = warningLines(item);
   return {
-    id: item.id, version: item.version, status: item.status,
+    id: item.id, url: contentItemPath(String(item.id)), version: item.version, status: item.status,
     brand: item.brand?.name, account: item.account?.handle, network: item.account?.network?.name,
     type: item.type, publishAt: item.publishAt, timezone: item.timezone, topic: item.topic,
     parts: ((item.parts ?? []) as Row[]).length,
@@ -328,7 +330,7 @@ function writeReceipt(item: Row, extra: Record<string, unknown> = {}) {
 
 function rowOut(item: Row, withText: boolean) {
   return {
-    id: item.id, version: item.version,
+    id: item.id, url: contentItemPath(String(item.id)), version: item.version,
     brand: item.brand?.name, account: item.account?.handle, network: item.account?.network?.name,
     type: item.type, status: item.status,
     ...(item.status === 'paused' ? { pausedFrom: item.pausedFrom } : {}),
@@ -354,10 +356,10 @@ function cardOut(client: OrdiClient, item: Row, reviewComments: Row[]) {
   const media = mediaOut(client, item.assets);
   const pinned = new Map(media.map((m) => [m.assetVersionId, m]));
   return {
-    id: item.id, version: item.version, status: item.status,
+    id: item.id, url: contentItemPath(String(item.id)), version: item.version, status: item.status,
     ...(item.status === 'paused' ? { pausedFrom: item.pausedFrom } : {}),
     returned: !!item.returned,
-    brand: item.brand ? { id: item.brand.id, name: item.brand.name } : null,
+    brand: item.brand ? { id: item.brand.id, name: item.brand.name, url: contentBrandPath(String(item.brand.id)) } : null,
     account: item.account ? { id: item.account.id, handle: item.account.handle, network: item.account.network?.name, charLimit: limit } : null,
     type: item.type, publishAt: item.publishAt, timezone: item.timezone, topic: item.topic,
     rubric: item.rubric ? item.rubric.name : (item.rubric === undefined ? undefined : null),
@@ -422,7 +424,7 @@ const UPSERT_REREAD = 'Read it with get_content and merge your change with updat
 
 /** upsert_content's answer when the publication already holds what the call asks for. */
 function unchangedReceipt(out: Row) {
-  return { action: 'unchanged' as const, id: out.itemId, version: out.item?.version ?? out.version, status: out.item?.status, warnings: out.item ? warningLines(out.item) : [] };
+  return { action: 'unchanged' as const, id: out.itemId, url: contentItemPath(String(out.itemId)), version: out.item?.version ?? out.version, status: out.item?.status, warnings: out.item ? warningLines(out.item) : [] };
 }
 const STALE_SNAPSHOT = 'Do not publish it: the text you have is no longer what a person approved. Read it again with get_content; it goes out only once a person approves it again. If you already posted it, tell a person at once what went out and where.';
 
@@ -516,7 +518,7 @@ export function registerContentTools(
       : res.data;
     return {
       data: rows.map((b) => ({
-        id: b.id, name: b.name, color: b.color,
+        id: b.id, url: contentBrandPath(String(b.id)), name: b.name, color: b.color,
         project: b.project ? { key: b.project.key, name: b.project.name } : null,
         language: b.card?.language ?? null,
         accounts: ((b.accounts ?? []) as Row[]).filter((a) => !a.archived).map(accountOut),
@@ -727,7 +729,7 @@ export function registerContentTools(
   }, ({ id, version }) => wrap(async () => {
     try {
       const item = await client.post<Row>(apiPath`/content/items/${id}/submit`, { version });
-      return { id: item.id, version: item.version, status: item.status, note: 'In review: it waits for a person to approve or return it in the ordi app.' };
+      return { id: item.id, url: contentItemPath(String(item.id)), version: item.version, status: item.status, note: 'In review: it waits for a person to approve or return it in the ordi app.' };
     } catch (e) {
       return contentRefusal(e, REREAD);
     }
@@ -741,7 +743,7 @@ export function registerContentTools(
   }, ({ id, url, snapshotHash }) => wrap(async () => {
     try {
       const item = await client.post<Row>(apiPath`/content/items/${id}/published`, { url, snapshotHash: snapshotHash.trim() });
-      return { id: item.id, status: item.status, publishedUrl: item.publishedUrl ?? url, publishedAt: item.publishedAt ?? null };
+      return { id: item.id, url: contentItemPath(String(item.id)), status: item.status, publishedUrl: item.publishedUrl ?? url, publishedAt: item.publishedAt ?? null };
     } catch (e) {
       if (e instanceof OrdiApiError && e.code === 'version_conflict') {
         if (/already marked published/.test(e.message)) throw new Error(`[conflict] ${e.message}: nothing to do.`);
@@ -772,10 +774,10 @@ const PLAN_BY_BALANCE = 'When you plan a period, read get_rubric_balance for it 
 /** One idea, as an agent reads it. */
 export function ideaOut(i: Row) {
   return {
-    id: i.id, version: i.version, brand: i.brand?.name, rubric: i.rubric?.name ?? null,
+    id: i.id, url: contentIdeaPath(String(i.id)), version: i.version, brand: i.brand?.name, rubric: i.rubric?.name ?? null,
     topic: i.topic, ...(i.description ? { description: i.description } : {}), sourceUrl: i.sourceUrl ?? null,
     priority: i.priority, status: i.status, proposedBy: i.proposedBy?.name ?? null,
-    ...(i.contentItem ? { publication: { id: i.contentItem.id, status: i.contentItem.status } } : {}),
+    ...(i.contentItem ? { publication: { id: i.contentItem.id, url: contentItemPath(String(i.contentItem.id)), status: i.contentItem.status } } : {}),
   };
 }
 
@@ -897,7 +899,7 @@ function registerIdeaTools(server: McpServer, client: OrdiClient) {
     if (args.publishAt) body.publishAt = toInstant(args.publishAt, args.timezone, 'publishAt');
     try {
       const out = await client.post<{ idea: Row; item: Row }>(apiPath`/content/ideas/${args.id}/to-content`, body);
-      return writeReceipt(out.item, { fromIdea: { id: out.idea.id, status: out.idea.status, version: out.idea.version } });
+      return writeReceipt(out.item, { fromIdea: { id: out.idea.id, url: contentIdeaPath(String(out.idea.id)), status: out.idea.status, version: out.idea.version } });
     } catch (e) {
       if (e instanceof OrdiApiError && e.code === 'domain_rule' && Array.isArray((e.details as Row | undefined)?.accounts)) {
         const accounts = ((e.details as Row).accounts as Row[]).map((a) => `${a.handle} (id ${a.id})`).join(', ');

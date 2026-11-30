@@ -170,6 +170,8 @@ describe('list_assets', () => {
     const client = await connect(fake().api);
     const res = body(await client.callTool({ name: 'list_assets', arguments: {} }));
     expect(res.data[0].latest).not.toHaveProperty('url');
+    // Its url is the asset's page in the library, not its file.
+    expect(res.data[0].url).toBe(`/content/media/${ASSET}`);
     expect(JSON.stringify(res)).not.toContain('/api/v1/files/');
     const desc = (await client.listTools()).tools.find((t) => t.name === 'list_assets')!.description!;
     expect(desc).toMatch(/no link to a file/);

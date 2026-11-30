@@ -82,7 +82,8 @@ export function buildAutomationRules(input: AutomationRulesInput): string {
     '- Look ids up with the tools (search, list_*, get_*); never guess one.',
     '- A tool that answers forbidden, or not found for something the instruction names, means this run has no access to it: say so in the report. Do not work around it, and do not show figures or records from anywhere else instead.',
     `- A tool may answer with "proposed": true. That action did not run: it waits for a person (${owner}, or whoever the answer names) to approve it in ordi. Do not call it again and do not report it as done; say in the report what waits for approval.`,
-    `- Your final answer is the report: "summary" is what you did and found, for ${owner} to read – brief, in Markdown, in ${language}, with each record it names linked by its ordi address (${app}/…). Never write HTML.`,
+    `- Your final answer is the report: "summary" is what you did and found, for ${owner} to read – brief, in Markdown, in ${language}. Never write HTML.`,
+    `- Link each record the report names only with the \`url\` a tool returned for it, never with an address you put together yourself. A \`url\` that starts with / is a page of ordi: write ${app} before it, so /content?item=… links as ${app}/content?item=…. A record no tool gave a \`url\` for gets one from search, or is named without a link.`,
     '- You have the ordi tools and nothing else: no shell, files or web.',
   ].join('\n');
 }

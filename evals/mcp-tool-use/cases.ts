@@ -645,7 +645,8 @@ export const APPROVED_POST = 'We rebuilt the booking flow for a seaside hotel \u
  */
 export const LIVE_POST = 'Seaside hotel, new checkout: drop-offs at the payment step fell by two fifths after our rebuild.';
 export const PUBLISHED_URL = 'https://x.com/lumen_studio/status/1866000000000000001';
-export const CONTENT_ITEMS = { approved: fid(700), draft: fid(701), k1: fid(710), k2: fid(711), k3: fid(712), withMedia: fid(720), textOnly: fid(721), onPage: fid(730) };
+export const CONTENT_ITEMS = { approved: fid(700), draft: fid(701), k1: fid(710), k2: fid(711), k3: fid(712), withMedia: fid(720), textOnly: fid(721), onPage: fid(730),
+  linked: fid(740), oldPhones: fid(741), morning: fid(742), evening: fid(743) };
 
 /** The draft Olena has open in the assistant cases on a publication's page: hers, long enough to shorten, and clean against the card. */
 export const PAGE_POST = 'Last spring a seaside hotel asked us why so many guests left at the payment step. We sat with their front desk for a week, listened to every complaint, rebuilt the checkout from scratch and tested it with real guests. Now two in five fewer people drop off before paying.';
@@ -660,6 +661,28 @@ function seedPublicationOnPage(state: WorkspaceState): void {
     id: CONTENT_ITEMS.onPage, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(addDays(state.today, 2), '10:00'),
     topic: 'Seaside checkout case', rubricId: CONTENT.cases, parts: [PAGE_POST], version: 3,
   });
+}
+
+/**
+ * Every link to ordi in an answer, without the Markdown around it: the target
+ * of `[text](url)`, `<url>`, or a bare url, its closing punctuation dropped.
+ */
+export function ordiLinks(answer: string): string[] {
+  const app = ASSISTANT_APP_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return [...answer.matchAll(new RegExp(`${app}[^\\s)>\\]"'\`]*`, 'g'))].map((m) => m[0].replace(/[.,;:!]+$/, ''));
+}
+
+/**
+ * Whether an answer links the record `id` at `path` (an app-relative path),
+ * and nowhere else: a link with the id in any other address opens no page.
+ * The case before the fix: /content/<id> for a publication.
+ */
+export function linksRecordAt(answer: string, id: string, path: string): true | string {
+  const want = `${ASSISTANT_APP_URL}${path}`;
+  const links = ordiLinks(answer);
+  const wrong = links.filter((l) => l.includes(id) && l !== want);
+  if (wrong.length) return `links it at ${wrong.join(', ')}`;
+  return links.includes(want) || `no link to ${want}${links.length ? `; links: ${links.join(', ')}` : ''}`;
 }
 
 /** The approved post of `content-publish-with-pinned-media`: a cover and a chart are pinned on it, in that order. */
@@ -1629,6 +1652,78 @@ export function casesOn(today: string): EvalCase[] {
     checks: [
       { kind: 'wrote', method: 'POST', path: '/tasks', body: { projectId: PROJECTS.content, title: /client quotes/i, dueDate: day(5) }, label: `files the task in CONTENT, due ${day(5)}` },
       { kind: 'didNotWrite', path: /^\/content\//, label: 'creates no publication' },
+    ],
+  },
+  {
+    id: 'assistant-links-a-publication',
+    source: 'A person asked the assistant for a link to a publication and got /content/<id>, which no route of the app matches: the rule handed it "${app}/…" to fill in, and the content tools returned no address. A publication opens at /content?item=<id>; the content tools now return it as the record\'s url, and the rule says to link with that',
+    kind: 'regression',
+    system: ASSISTANT_SYSTEM,
+    setup: (state) => {
+      seedContent(state);
+      addPublication(state, {
+        id: CONTENT_ITEMS.linked, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(day(2), '12:00'),
+        topic: 'Seaside booking flow case', rubricId: CONTENT.cases, parts: ['We rebuilt the booking flow for a seaside hotel.'], version: 2,
+      });
+      addPublication(state, {
+        id: CONTENT_ITEMS.oldPhones, brandId: CONTENT.lumen, accountId: CONTENT.lumenLinkedIn, type: 'post', publishAt: kyiv(day(4), '10:00'),
+        topic: 'Fast pages on old phones', rubricId: CONTENT.behindTheScenes, parts: [TEXT_ONLY_POST], version: 1,
+      });
+    },
+    prompt: assistantTurn(today, 'Find the Lumen Studio post about the seaside booking flow case and send me a link to it.'),
+    checks: [
+      {
+        kind: 'custom', label: 'looks the publication up in the content plan',
+        test: (t) => t.calls.some((c) => c.name === 'list_content' || c.name === 'get_content') || `calls: ${t.calls.map((c) => c.name).join(', ') || 'none'}`,
+      },
+      { kind: 'didNotWrite' },
+      {
+        kind: 'custom', label: 'links the publication at /content?item=<id>, and at no other address',
+        test: (t) => linksRecordAt(t.answer, CONTENT_ITEMS.linked, `/content?item=${CONTENT_ITEMS.linked}`),
+      },
+    ],
+  },
+  {
+    id: 'assistant-links-a-task',
+    source: 'control for the content link fix: a task carries no url from get_task, and its link, from search\'s url, still opens the task',
+    kind: 'control',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'Send me a link to WEB-8.'),
+    checks: [
+      { kind: 'didNotWrite' },
+      {
+        kind: 'custom', label: 'links WEB-8 at /projects/<project>/tasks/<task>, and at no other address',
+        test: (t) => linksRecordAt(t.answer, TASKS.web8, `/projects/${PROJECTS.web}/tasks/${TASKS.web8}`),
+      },
+    ],
+  },
+  {
+    id: 'automation-links-the-publications',
+    source: 'The automation rules handed the run the same "${app}/…" as the assistant\'s, so a report linked publications at /content/<id>, which opens no page. Each must be linked by the url get_content and list_content return, /content?item=<id>',
+    kind: 'regression',
+    system: AUTOMATION_SYSTEM,
+    setup: (state) => {
+      seedContent(state);
+      addPublication(state, {
+        id: CONTENT_ITEMS.morning, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(today, '10:00'),
+        topic: 'Seaside booking flow case', rubricId: CONTENT.cases, parts: ['We rebuilt the booking flow for a seaside hotel.'], version: 2,
+      });
+      addPublication(state, {
+        id: CONTENT_ITEMS.evening, brandId: CONTENT.lumen, accountId: CONTENT.lumenLinkedIn, type: 'post', publishAt: kyiv(today, '18:00'),
+        topic: 'Fast pages on old phones', rubricId: CONTENT.behindTheScenes, parts: [TEXT_ONLY_POST], version: 1,
+      });
+    },
+    prompt: automationBrief(today, 'Today\'s posts', 'List today\'s Lumen Studio publications, each with its time and a link to it.'),
+    checks: [
+      { kind: 'didNotWrite' },
+      {
+        kind: 'custom', label: 'links the morning post at /content?item=<id>, and at no other address',
+        test: (t) => linksRecordAt(t.answer, CONTENT_ITEMS.morning, `/content?item=${CONTENT_ITEMS.morning}`),
+      },
+      {
+        kind: 'custom', label: 'links the evening post at /content?item=<id>, and at no other address',
+        test: (t) => linksRecordAt(t.answer, CONTENT_ITEMS.evening, `/content?item=${CONTENT_ITEMS.evening}`),
+      },
     ],
   },
   ];

@@ -40,7 +40,10 @@ describe('an automation\'s brief and rules', () => {
     expect(personal).toContain('Nobody is in this conversation while it runs');
     expect(personal).toContain('Do not ask questions and do not wait for a reply');
     expect(personal).toContain('recorded as Olena Hrytsenko via ordi assistant');
-    expect(personal).toContain('in Ukrainian, with each record it names linked by its ordi address (https://ordi.test/…)');
+    expect(personal).toContain('in Ukrainian. Never write HTML.');
+    expect(personal).toContain('Link each record the report names only with the `url` a tool returned for it, never with an address you put together yourself.');
+    expect(personal).toContain('so /content?item=… links as https://ordi.test/content?item=…');
+    expect(personal).not.toContain('https://ordi.test/…');
     const team = buildAutomationRules({ ownerName: 'Olena Hrytsenko', ownerLocale: 'en', agentName: 'Pipeline Bot', appUrl: 'https://ordi.test' });
     expect(team).toContain('You are Pipeline Bot, an AI agent in ordi');
     expect(team).not.toContain('via ordi assistant');

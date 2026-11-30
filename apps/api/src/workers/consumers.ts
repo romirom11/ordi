@@ -5,7 +5,7 @@
  */
 import { getDb, schema, eq, and, desc, isNull, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
-import type { DomainEvent } from '@ordi/shared';
+import { contentItemPath, type DomainEvent } from '@ordi/shared';
 import { broadcaster } from '../core/events';
 import { eventAudience } from '../core/event-audience';
 import { enqueueEmail, type QueuedEmailInput } from './email-delivery';
@@ -209,7 +209,7 @@ export function notificationPath(type: string, payload: Record<string, unknown>)
   if (pageId && spaceId) return `/kb/${spaceId}/${pageId}`;
   // The digest opens tomorrow's day in the plan's list.
   if (type === 'content.digest') return payload.date ? `/content?mode=list&date=${payload.date as string}` : '/content?mode=list';
-  if (type.startsWith('content.')) return payload.itemId ? `/content?item=${payload.itemId as string}` : '/content';
+  if (type.startsWith('content.')) return payload.itemId ? contentItemPath(payload.itemId as string) : '/content';
   if (type.startsWith('task.') || type.startsWith('comment.') || type.startsWith('git.')
     || type === 'agent.run_finished' || type === 'agent.needs_input') {
     return projectId && taskId ? `/projects/${projectId}/tasks/${taskId}` : '/my-tasks';

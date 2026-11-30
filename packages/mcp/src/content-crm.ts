@@ -19,7 +19,7 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { SALES_ACTIVITY_TYPES } from '@ordi/shared';
+import { SALES_ACTIVITY_TYPES, contentItemPath } from '@ordi/shared';
 import type { OrdiClient } from './client';
 import { wrap } from './format';
 import { apiPath, queryOf } from './paths';
@@ -41,7 +41,7 @@ export function touchOut(t: Row) {
     ...(t.hidden ? { hidden: 'a publication of a brand you cannot open: only its channel, date and status are shown' } : {}),
     ...(p ? {
       publication: {
-        id: p.id, type: p.type, status: p.status, topic: p.topic, brand: p.brand?.name,
+        id: p.id, url: contentItemPath(String(p.id)), type: p.type, status: p.status, topic: p.topic, brand: p.brand?.name,
         account: p.account?.handle, targetUrl: p.targetUrl, publishedUrl: p.publishedUrl,
       },
     } : {}),

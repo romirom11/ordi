@@ -205,6 +205,31 @@ describe('get_content', () => {
   });
 });
 
+describe('the address of each record', () => {
+  // The assistant links a record with the url a tool returned for it: a
+  // publication opens at /content?item=<id>, and /content/<id> matches no route.
+  const PAGE = `/content?item=${ITEM}`;
+
+  it('gives every publication the tools return the path the app opens it at', async () => {
+    const { api } = fake({ 'POST /content/items/upsert': () => ({ action: 'created', itemId: ITEM, changed: [], item: item() }) });
+    const client = await connect(api);
+    const call = async (name: string, args: Record<string, unknown>) => body(await client.callTool({ name, arguments: args }));
+    expect((await call('list_content', {})).data[0].url).toBe(PAGE);
+    expect((await call('get_content', { id: ITEM })).url).toBe(PAGE);
+    expect((await call('create_content', { account: '@ordi_one', parts: ['x'] })).url).toBe(PAGE);
+    expect((await call('update_content', { id: ITEM, version: 3, topic: 'x' })).url).toBe(PAGE);
+    expect((await call('upsert_content', { brand: 'Ordi', key: 'k', account: '@ordi_one', parts: ['x'] })).url).toBe(PAGE);
+  });
+
+  it('gives a brand its page, from list_brands, get_brand and a publication\'s card', async () => {
+    const client = await connect(fake().api);
+    const call = async (name: string, args: Record<string, unknown>) => body(await client.callTool({ name, arguments: args }));
+    expect((await call('list_brands', {})).data.map((b: any) => b.url)).toEqual([`/content/brands/${BRAND}`, `/content/brands/${OTHER_BRAND}`]);
+    expect((await call('get_brand', { brand: 'Ordi' })).url).toBe(`/content/brands/${BRAND}`);
+    expect((await call('get_content', { id: ITEM })).brand.url).toBe(`/content/brands/${BRAND}`);
+  });
+});
+
 describe('create_content', () => {
   it('resolves the account and rubric by name, reads a local time in its zone, and returns the warnings to fix', async () => {
     const { api, calls } = fake();
@@ -453,7 +478,7 @@ describe('submit_for_review, mark_published and duplicate_content', () => {
     const ok = fake({ [`POST /content/items/${ITEM}/published`]: (c) => item({ status: 'published', publishedUrl: c.body.url, publishedAt: '2026-12-03T08:01:00Z' }) });
     const res = body(await (await connect(ok.api)).callTool({ name: 'mark_published', arguments: { id: ITEM, url: 'https://x.com/ordi_one/status/1', snapshotHash: ` ${HASH} ` } }));
     expect(writes(ok.calls)[0]!.body).toEqual({ url: 'https://x.com/ordi_one/status/1', snapshotHash: HASH });
-    expect(res).toEqual({ id: ITEM, status: 'published', publishedUrl: 'https://x.com/ordi_one/status/1', publishedAt: '2026-12-03T08:01:00Z' });
+    expect(res).toEqual({ id: ITEM, url: `/content?item=${ITEM}`, status: 'published', publishedUrl: 'https://x.com/ordi_one/status/1', publishedAt: '2026-12-03T08:01:00Z' });
 
     const stale = fake({ [`POST /content/items/${ITEM}/published`]: () => { throw new OrdiApiError(409, 'version_conflict', 'This publication changed since it was approved: the snapshot you published from is not the approved one.', { status: 'draft' }); } });
     const refused: any = await (await connect(stale.api)).callTool({ name: 'mark_published', arguments: { id: ITEM, url: 'https://x.com/ordi_one/status/1', snapshotHash: HASH } });

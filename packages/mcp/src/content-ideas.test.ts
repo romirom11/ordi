@@ -139,7 +139,7 @@ describe('list_ideas', () => {
     const get = calls.find((c) => c.path.startsWith('/content/ideas'))!;
     expect(Object.fromEntries(query(get.path))).toEqual({ brandId: BRAND, rubricId: 'rub-2', status: 'new', q: 'agents', limit: '51' });
     expect(res.data).toEqual([{
-      id: IDEA, version: 2, brand: 'Ordi', rubric: 'Product', topic: 'Agents that plan', description: 'Start from the calendar',
+      id: IDEA, url: `/content/ideas?idea=${IDEA}`, version: 2, brand: 'Ordi', rubric: 'Product', topic: 'Agents that plan', description: 'Start from the calendar',
       sourceUrl: 'https://example.com/a', priority: 'high', status: 'new', proposedBy: 'Writer',
     }]);
   });
@@ -151,7 +151,7 @@ describe('list_ideas', () => {
     expect(refused.isError).toBe(true);
     expect((refused as any).content[0].text).toMatch(/More than one brand has a rubric "Product": Ordi, Solovei/);
     const res = body(await client.callTool({ name: 'list_ideas', arguments: { status: ['taken'] } }));
-    expect(res.data[0].publication).toEqual({ id: 'it-1', status: 'draft' });
+    expect(res.data[0].publication).toEqual({ id: 'it-1', url: '/content?item=it-1', status: 'draft' });
   });
 
   it('says when there is more than the limit', async () => {
@@ -171,7 +171,7 @@ describe('create_idea', () => {
     expect(calls.find((c) => c.method === 'POST')!.body).toEqual({
       brandId: BRAND, topic: 'A topic', rubricId: 'rub-2', priority: 'low', sourceUrl: 'https://example.com/b',
     });
-    expect(res).toMatchObject({ id: 'new-idea', version: 1, status: 'new' });
+    expect(res).toMatchObject({ id: 'new-idea', url: '/content/ideas?idea=new-idea', version: 1, status: 'new' });
   });
 
   it('refuses a rubric the brand does not have, and a brand reached as a guest, before writing', async () => {
@@ -194,6 +194,9 @@ describe('idea_to_content', () => {
     // @ordi_two is a handle on two brands: the idea's brand decides.
     expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ version: 2, accountId: 'acc-x2', publishAt: '2026-12-03T08:00:00.000Z' });
     expect(res).toMatchObject({ id: item.id, status: 'draft', account: '@ordi_one', fromIdea: { id: IDEA, status: 'taken', version: 3 }, warnings: [] });
+    // The publication's page is the one to link, not the idea's.
+    expect(res.url).toBe(`/content?item=${item.id}`);
+    expect(res.fromIdea.url).toBe(`/content/ideas?idea=${IDEA}`);
   });
 
   it('lists the accounts when the brand has several and none was named', async () => {
