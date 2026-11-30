@@ -130,11 +130,12 @@ const FILE_LINK_ANYWHERE = new RegExp(`(?:https?://[^\\s"'<>()\\[\\]{}]*?)?${FIL
 
 /**
  * A live token on its own, `<expiry>.<signature>`: what opens the file,
- * however the link around it is written. A link JSON-escaped (`\/api\/v1\/…`)
- * or percent-encoded (`%2Fapi%2Fv1%2F…`) does not match the path above, but
- * its token is still this.
+ * however the link around it is written. A link JSON-escaped (`\/api\/v1\/…`,
+ * `\u002F`) or percent-encoded once or more (`%2F`, `%252F`) does not match
+ * the path above, but its token is still this. Whatever comes before it does
+ * not matter; the signature only must not be part of a longer hex run.
  */
-const FILE_TOKEN_ANYWHERE = /(?:(?<=%2[Ff])|(?<![0-9A-Za-z]))[0-9]{1,12}\.[0-9a-f]{32}(?![0-9A-Za-z])/g;
+const FILE_TOKEN_ANYWHERE = /[0-9]{1,12}\.[0-9a-f]{32}(?![0-9a-f])/g;
 /** A cheap first look: text with neither a file path nor a token is returned as it is. */
 const MAY_HOLD_LINK = /\/api\/v1\/files\/|\.[0-9a-f]{32}/;
 
