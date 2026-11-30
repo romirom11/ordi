@@ -22,8 +22,8 @@ import { ulid } from 'ulid';
 import type { z } from 'zod';
 import {
   canMoveContentItem, canonicalJson, checkContentText, docToText, contentItemVisibleToGuest,
-  CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_GUEST_STATUSES,
-  type contentItemInputSchema, type contentItemPatchSchema, type contentItemListQuerySchema,
+  CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_GUEST_STATUSES, CONTENT_UPSERT_FIELDS,
+  type contentItemInputSchema, type contentItemPatchSchema, type contentItemListQuerySchema, type contentItemUpsertSchema,
   type contentItemReturnSchema, type contentItemPublishedSchema, type contentCommentInputSchema,
   type ContentItemStatus, type ContentItemType, type ContentTextWarning,
 } from '@ordi/shared';
@@ -98,6 +98,13 @@ export interface ContentItemView {
   approvedAt?: string | null;
   /** The card and writes, for people who read the brand card: what the text checks found (KD9). */
   warnings?: ContentTextWarning[];
+  /**
+   * The card, for a reader who is not a guest: who wrote the text as it
+   * stands (the newest version's author), and whether that is this reader.
+   * The MCP tools ask a person before an agent rewrites text it did not
+   * write (U4).
+   */
+  textBy?: { id: string; name: string; actorType: string; you: boolean } | null;
   /** What this reader may do with it. */
   access: { edit: boolean; review: boolean; delete: boolean; admin: boolean; comment: boolean };
 }
@@ -154,6 +161,19 @@ async function latestApprovals(itemIds: string[], reader: Pick<Tx, 'select'> = g
   return out;
 }
 
+/** Who wrote each item's text as it stands: the author of its newest version. */
+async function latestTextAuthors(itemIds: string[]): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>();
+  if (!itemIds.length) return out;
+  const { db } = getDb();
+  const rows = await db.selectDistinctOn([contentItemVersions.itemId], { itemId: contentItemVersions.itemId, authorId: contentItemVersions.authorId })
+    .from(contentItemVersions)
+    .where(inArray(contentItemVersions.itemId, itemIds))
+    .orderBy(contentItemVersions.itemId, desc(contentItemVersions.createdAt), desc(contentItemVersions.id));
+  for (const r of rows) out.set(r.itemId, r.authorId);
+  return out;
+}
+
 /** Whether the item's newest approval still stands: approved, published, or paused from approved. */
 function snapshotStands(item: ItemRow): boolean {
   return item.status === 'approved' || item.status === 'published' || (item.status === 'paused' && item.pausedFrom === 'approved');
@@ -171,7 +191,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
   const accountIds = [...new Set(items.map((i) => i.accountId))];
   const rubricIds = [...new Set(items.map((i) => i.rubricId).filter((x): x is string => !!x))];
   const guest = isGuest(actor);
-  const [brands, accounts, rubrics, parts, approvals] = await Promise.all([
+  const [brands, accounts, rubrics, parts, approvals, textAuthors] = await Promise.all([
     db.select({ brand: contentBrands, visibility: projects.visibility }).from(contentBrands)
       .innerJoin(projects, eq(projects.id, contentBrands.projectId)).where(inArray(contentBrands.id, brandIds)),
     db.select({ account: contentAccounts, network: contentNetworks }).from(contentAccounts)
@@ -179,10 +199,12 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
     rubricIds.length && !guest ? db.select().from(contentRubrics).where(inArray(contentRubrics.id, rubricIds)) : Promise.resolve([]),
     partsOf(ids),
     opts.card ? latestApprovals(ids.filter((id) => snapshotStands(items.find((i) => i.id === id)!))) : Promise.resolve(new Map<string, ApprovalRow>()),
+    opts.card && !guest ? latestTextAuthors(ids) : Promise.resolve(new Map<string, string | null>()),
   ]);
   const userIds = [...new Set([
     ...items.map((i) => i.assigneeId),
     ...[...approvals.values()].map((a) => a.approverId),
+    ...textAuthors.values(),
   ].filter((x): x is string => !!x))];
   const people = userIds.length
     ? new Map((await db.select({ id: users.id, name: users.name, actorType: users.actorType }).from(users).where(inArray(users.id, userIds))).map((u) => [u.id, u]))
@@ -247,6 +269,11 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
       view.approvedAt = approval ? approval.createdAt.toISOString() : null;
       // The checks quote the card's bans, which a guest does not read.
       if (!guest) view.warnings = checkContentText(itemParts, { name: a.network.name, charLimit: a.network.charLimit }, brandCard(b.brand));
+      if (!guest) {
+        const author = textAuthors.get(i.id);
+        const p = author ? people.get(author) : undefined;
+        view.textBy = author ? { id: author, name: p?.name ?? '', actorType: p?.actorType ?? 'user', you: author === actor.userId } : null;
+      }
     }
     return view;
   });
@@ -389,6 +416,8 @@ interface NewItem {
   customFields: Record<string, unknown>;
   siblingOf: string | null;
   parts: Part[];
+  /** Set by an upsert: the fingerprint of what it wrote, computed once the time zone is known. */
+  upsert?: boolean;
 }
 
 async function insertItem(actor: Actor, brand: BrandRow, account: AccountRow, v: NewItem, trail: { action: string; diff?: Record<string, unknown> }): Promise<ContentItemView> {
@@ -396,6 +425,12 @@ async function insertItem(actor: Actor, brand: BrandRow, account: AccountRow, v:
   if (v.rubricId) await checkRubric(brand.id, v.rubricId);
   if (v.assigneeId) await checkAssignee(brand.projectId, v.assigneeId);
   const timezone = v.timezone ?? (await workspaceTimezone());
+  const upsertFingerprint = v.upsert
+    ? fingerprintOf({
+      accountId: account.id, type: v.type, publishAt: iso(v.publishAt), timezone, topic: v.topic, rubricId: v.rubricId,
+      targetUrl: v.targetUrl, mediaNote: v.mediaNote, sources: v.sources, assigneeId: v.assigneeId, parts: v.parts,
+    })
+    : null;
   const { db } = getDb();
   const id = ulid();
   let row: ItemRow | undefined;
@@ -405,7 +440,7 @@ async function insertItem(actor: Actor, brand: BrandRow, account: AccountRow, v:
         id, brandId: brand.id, accountId: account.id, type: v.type, status: v.status, publishAt: v.publishAt, timezone,
         topic: v.topic, mediaNote: v.mediaNote, blocker: v.blocker, sources: v.sources, targetUrl: v.targetUrl,
         assigneeId: v.assigneeId, rubricId: v.rubricId, ideaId: v.ideaId, siblingOf: v.siblingOf, externalKey: v.externalKey,
-        customFields: v.customFields, createdBy: actor.userId,
+        customFields: v.customFields, createdBy: actor.userId, upsertFingerprint,
       }).returning();
       await writeParts(tx, actor, id, v.parts, false);
       await writeActivity(tx, {
@@ -423,7 +458,9 @@ async function insertItem(actor: Actor, brand: BrandRow, account: AccountRow, v:
   return cardView(actor, row!);
 }
 
-export async function updateItem(actor: Actor, id: string, input: z.infer<typeof contentItemPatchSchema>): Promise<ContentItemView> {
+export async function updateItem(
+  actor: Actor, id: string, input: z.infer<typeof contentItemPatchSchema>, opts: { upsertFingerprint?: string } = {},
+): Promise<ContentItemView> {
   const { item: before, brand } = await assertItem(actor, id, 'member');
   assertItemWriter(actor);
   assertVersion(before, input.version, await cardView(actor, before));
@@ -500,6 +537,7 @@ export async function updateItem(actor: Actor, id: string, input: z.infer<typeof
     throw err.domain(`A publication that is ${standing.replace('_', ' ')} keeps its rubric; move it back to draft to clear it`, { field: 'rubricId' });
   }
   if (!changed.size) return cardView(actor, before);
+  if (opts.upsertFingerprint !== undefined) patch.upsertFingerprint = opts.upsertFingerprint;
 
   const { db } = getDb();
   let updated: ItemRow;
@@ -539,6 +577,137 @@ export async function updateItem(actor: Actor, id: string, input: z.infer<typeof
 function auditValue(row: ItemRow, field: string): unknown {
   const v = (row as Record<string, unknown>)[field];
   return v instanceof Date ? v.toISOString() : v;
+}
+
+// ── Upsert by external key (U4) ──
+
+/** The fields an upsert writes, as they stand: what its fingerprint hashes. */
+interface UpsertState {
+  accountId: string;
+  type: string;
+  publishAt: string | null;
+  timezone: string;
+  topic: string;
+  rubricId: string | null;
+  targetUrl: string | null;
+  mediaNote: string | null;
+  sources: string[];
+  assigneeId: string | null;
+  parts: Part[];
+}
+
+/**
+ * SHA-256 of the canonical JSON of the fields an upsert writes. Stored with
+ * each upsert and compared at the next: a row that no longer hashes to it was
+ * changed another way since – by a person in the app, or by another tool.
+ */
+export function fingerprintOf(s: UpsertState): string {
+  return sha256(canonicalJson({ ...s, parts: s.parts.map((p) => p.body) }));
+}
+
+function upsertStateOf(item: ItemRow, parts: Part[]): UpsertState {
+  return {
+    accountId: item.accountId, type: item.type, publishAt: iso(item.publishAt), timezone: item.timezone, topic: item.topic,
+    rubricId: item.rubricId, targetUrl: item.targetUrl, mediaNote: item.mediaNote, sources: strings(item.sources),
+    assigneeId: item.assigneeId, parts,
+  };
+}
+
+type UpsertInput = z.infer<typeof contentItemUpsertSchema>;
+
+/** What an upsert did, or with dryRun would do. */
+export interface ContentUpsertResult {
+  action: 'created' | 'updated' | 'unchanged' | 'would_create' | 'would_update';
+  itemId: string | null;
+  /** The fields it changes (or would), by CONTENT_UPSERT_FIELDS name. */
+  changed: string[];
+  /** The card, after a write or for an unchanged publication; none on a dry run. */
+  item?: ContentItemView;
+}
+
+const EDITED_SINCE_UPSERT = 'was changed in ordi since it was last written by upsert';
+/** The statuses an upsert writes over without force: before anyone reviews it. */
+const UPSERT_OPEN: readonly string[] = ['idea', 'draft'];
+
+/**
+ * Create or update the brand's publication with this external key, holding
+ * to upsert_task's contract (packages/mcp/src/tasks.ts):
+ * - a re-run finds the publication by its key and never files a second one;
+ *   a run that would change nothing writes nothing;
+ * - a publication changed another way since the last upsert (its fields no
+ *   longer hash to the stored fingerprint, or it has none), or one past
+ *   draft, is refused without force, so a person's edit or review is never
+ *   replaced with stale generated text;
+ * - every write stores the fingerprint of what it wrote.
+ * The checks and the write share the version read here as their guard.
+ */
+export async function upsertItem(actor: Actor, input: UpsertInput): Promise<ContentUpsertResult> {
+  const account = await loadAccount(input.accountId);
+  const brand = await assertBrand(actor, account.brandId, 'member');
+  assertItemWriter(actor);
+  const { db } = getDb();
+  const [existing] = await db.select().from(contentItems)
+    .where(and(eq(contentItems.brandId, account.brandId), eq(contentItems.externalKey, input.externalKey), isNull(contentItems.deletedAt)));
+  if (input.expectItemId !== undefined && (existing?.id ?? null) !== input.expectItemId) {
+    throw err.conflict('Not run: the key now names a different publication (or none) than when this was proposed. Nothing was changed; propose it again.', { itemId: existing?.id ?? null });
+  }
+
+  if (!existing) {
+    if (input.dryRun) return { action: 'would_create', itemId: null, changed: [...CONTENT_UPSERT_FIELDS].filter((f) => input[f] !== undefined) };
+    const item = await insertItem(actor, brand, account, {
+      status: input.status ?? 'draft', type: input.type ?? 'post', publishAt: input.publishAt ? new Date(input.publishAt) : null,
+      timezone: input.timezone, topic: input.topic ?? '', mediaNote: input.mediaNote ?? null, blocker: null,
+      sources: input.sources ?? [], targetUrl: input.targetUrl ?? null, assigneeId: input.assigneeId ?? null,
+      rubricId: input.rubricId ?? null, ideaId: null, externalKey: input.externalKey, customFields: {}, siblingOf: null,
+      parts: (input.parts ?? []).map((p) => ({ body: p.body })), upsert: true,
+    }, { action: 'created', diff: { via: 'upsert' } });
+    return { action: 'created', itemId: item.id, changed: [...CONTENT_UPSERT_FIELDS].filter((f) => input[f] !== undefined), item };
+  }
+
+  // The key is the brand's, but the item answers to its own access rules.
+  await assertItem(actor, existing.id, 'member');
+  const current = upsertStateOf(existing, (await partsOf([existing.id])).get(existing.id) ?? []);
+  const next: UpsertState = {
+    accountId: account.id,
+    type: input.type ?? current.type,
+    publishAt: input.publishAt !== undefined ? (input.publishAt ? new Date(input.publishAt).toISOString() : null) : current.publishAt,
+    timezone: input.timezone ?? current.timezone,
+    topic: input.topic ?? current.topic,
+    rubricId: input.rubricId !== undefined ? input.rubricId : current.rubricId,
+    targetUrl: input.targetUrl !== undefined ? input.targetUrl : current.targetUrl,
+    mediaNote: input.mediaNote !== undefined ? input.mediaNote : current.mediaNote,
+    sources: input.sources ?? current.sources,
+    assigneeId: input.assigneeId !== undefined ? input.assigneeId : current.assigneeId,
+    parts: input.parts ? input.parts.map((p) => ({ body: p.body })) : current.parts,
+  };
+  const changed = CONTENT_UPSERT_FIELDS.filter((f) => canonicalJson(current[f]) !== canonicalJson(next[f]));
+  if (!changed.length) {
+    return { action: 'unchanged', itemId: existing.id, changed: [], ...(input.dryRun ? {} : { item: await cardView(actor, existing) }) };
+  }
+  if (!input.force) {
+    if (!existing.upsertFingerprint || existing.upsertFingerprint !== fingerprintOf(current)) {
+      throw err.conflict(
+        `The publication with the key "${input.externalKey}" ${existing.upsertFingerprint ? EDITED_SINCE_UPSERT : 'was not written by upsert'}: its text, time, account, rubric or another field differs from what the last upsert wrote. `
+        + 'Read it with get_content and merge your change into it with update_content, or call again with force to replace it.',
+        { itemId: existing.id, reason: 'edited' },
+      );
+    }
+    if (!UPSERT_OPEN.includes(existing.status)) {
+      throw err.conflict(
+        `The publication with the key "${input.externalKey}" is ${existing.status.replace('_', ' ')}: a person has it for review or approved it, so an upsert does not change it. `
+        + 'Read it with get_content; call again with force only if it must change (an approved one then goes back to draft).',
+        { itemId: existing.id, reason: 'status', status: existing.status },
+      );
+    }
+  }
+  if (input.dryRun) return { action: 'would_update', itemId: existing.id, changed };
+  const patch: z.infer<typeof contentItemPatchSchema> = { version: existing.version };
+  for (const f of changed) {
+    if (f === 'parts') patch.parts = next.parts;
+    else (patch as Record<string, unknown>)[f] = next[f];
+  }
+  const item = await updateItem(actor, existing.id, patch, { upsertFingerprint: fingerprintOf(next) });
+  return { action: 'updated', itemId: existing.id, changed, item };
 }
 
 /** Moves the item's status with its version as the guard; 409 when it moved meanwhile. */

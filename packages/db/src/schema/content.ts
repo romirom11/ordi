@@ -129,6 +129,13 @@ export const contentItems = pgTable('content_items', {
   /** The publication this one was duplicated from, for another account. */
   siblingOf: text('sibling_of').references((): AnyPgColumn => contentItems.id),
   externalKey: text('external_key'),
+  /**
+   * The fingerprint of what upsert_content last wrote (U4): its fields as
+   * they stood after that write. A row whose fields no longer hash to it was
+   * changed another way since, so the next upsert refuses without force.
+   * Null: never written by an upsert.
+   */
+  upsertFingerprint: text('upsert_fingerprint'),
   /** Set when returned with a correction; cleared by the next submit. */
   returned: boolean('returned').notNull().default(false),
   /** When it first went to review: a guest reads the comments from here on (KD3). */
