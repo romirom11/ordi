@@ -13,9 +13,10 @@
  * publications point at them.
  */
 import { sql } from 'drizzle-orm';
-import { pgTable, text, integer, jsonb, timestamp, index, uniqueIndex } from 'drizzle-orm/pg-core';
-import { pk, timestamps, createdBy, version, deletedAt } from './_shared';
+import { pgTable, text, integer, jsonb, timestamp, boolean, index, uniqueIndex, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { pk, timestamps, createdBy, version, deletedAt, customFields } from './_shared';
 import { projects } from './projects';
+import { users } from './core';
 
 export const contentNetworks = pgTable('content_networks', {
   id: pk(),
@@ -92,4 +93,118 @@ export const contentRubrics = pgTable('content_rubrics', {
   version: version(),
 }, (t) => ({
   brandIdx: index('content_rubrics_brand_idx').on(t.brandId),
+}));
+
+/**
+ * A publication (U2): one item for one account (KD4), with its text in
+ * ordered parts. Its brand is its account's, copied here so the calendar
+ * and every access check filter by brand without a join. Statuses and their
+ * moves are fixed in code (@ordi/shared CONTENT_ITEM_TRANSITIONS).
+ */
+export const contentItems = pgTable('content_items', {
+  id: pk(),
+  brandId: text('brand_id').notNull().references(() => contentBrands.id),
+  accountId: text('account_id').notNull().references(() => contentAccounts.id),
+  /** CONTENT_ITEM_TYPES: post | thread | repost | quote | comment | reply_batch */
+  type: text('type').notNull().default('post'),
+  /** CONTENT_ITEM_STATUSES */
+  status: text('status').notNull().default('draft'),
+  /** The status a paused publication left, and resumes to. */
+  pausedFrom: text('paused_from'),
+  publishAt: timestamp('publish_at', { withTimezone: true }),
+  /** The IANA zone publishAt is planned in. */
+  timezone: text('timezone').notNull().default('Europe/Kyiv'),
+  topic: text('topic').notNull().default(''),
+  mediaNote: text('media_note'),
+  blocker: text('blocker'),
+  /** [url, …]: where the facts in the text come from. */
+  sources: jsonb('sources').notNull().default([]),
+  targetUrl: text('target_url'),
+  publishedUrl: text('published_url'),
+  publishedAt: timestamp('published_at', { withTimezone: true }),
+  assigneeId: text('assignee_id').references(() => users.id),
+  rubricId: text('rubric_id').references(() => contentRubrics.id),
+  /** The idea bank comes in U5; no FK until then. */
+  ideaId: text('idea_id'),
+  /** The publication this one was duplicated from, for another account. */
+  siblingOf: text('sibling_of').references((): AnyPgColumn => contentItems.id),
+  externalKey: text('external_key'),
+  /** Set when returned with a correction; cleared by the next submit. */
+  returned: boolean('returned').notNull().default(false),
+  customFields: customFields(),
+  createdBy: createdBy(),
+  ...timestamps,
+  version: version(),
+  deletedAt: deletedAt(),
+}, (t) => ({
+  brandPublishIdx: index('content_items_brand_publish_idx').on(t.brandId, t.publishAt),
+  statusIdx: index('content_items_status_idx').on(t.status),
+  externalKeyIdx: uniqueIndex('content_items_brand_external_key_live_idx').on(t.brandId, t.externalKey)
+    .where(sql`deleted_at is null and external_key is not null`),
+}));
+
+/** The text of a publication, part by part; replaced as a whole on every edit. */
+export const contentItemParts = pgTable('content_item_parts', {
+  id: pk(),
+  itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull(),
+  /** Plain text, as the network gets it; line breaks kept. */
+  body: text('body').notNull().default(''),
+}, (t) => ({
+  itemIdx: uniqueIndex('content_item_parts_item_position_idx').on(t.itemId, t.position),
+}));
+
+/** Every text a publication has had: one row per change to its parts (R6). */
+export const contentItemVersions = pgTable('content_item_versions', {
+  id: pk(),
+  itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
+  /** [{ body }, …] as the parts stood after the change. */
+  parts: jsonb('parts').notNull(),
+  authorId: text('author_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  itemIdx: index('content_item_versions_item_idx').on(t.itemId, t.createdAt),
+}));
+
+/**
+ * What a person approved (KD7): the parts, account, type, time and target,
+ * and its hash. The newest row of an approved publication is its live
+ * snapshot, the one the publisher agent posts and marks published against.
+ */
+export const contentItemApprovals = pgTable('content_item_approvals', {
+  id: pk(),
+  itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
+  approverId: text('approver_id').notNull().references(() => users.id),
+  snapshot: jsonb('snapshot').notNull(),
+  /** SHA-256 (hex) of the snapshot's canonical JSON. */
+  snapshotHash: text('snapshot_hash').notNull(),
+  /** The item's version the person approved. */
+  itemVersion: integer('item_version').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  itemIdx: index('content_item_approvals_item_idx').on(t.itemId, t.createdAt),
+}));
+
+/**
+ * Comments on a publication. Task comments hang off tasks by a non-null FK,
+ * so publications keep their own (KD2). A review comment is the one a
+ * return with a correction leaves.
+ */
+export const contentItemComments = pgTable('content_item_comments', {
+  id: pk(),
+  itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
+  authorId: text('author_id').notNull().references(() => users.id),
+  /** The client the author wrote through ("Codex"), as task comments keep it. */
+  via: text('via'),
+  /** Rich text (tiptap JSON), as task comments store it. */
+  body: jsonb('body').notNull().default({}),
+  /** CONTENT_COMMENT_KINDS: comment | review */
+  kind: text('kind').notNull().default('comment'),
+  reactions: jsonb('reactions').notNull().default({}),
+  editedAt: timestamp('edited_at', { withTimezone: true }),
+  ...timestamps,
+  version: version(),
+  deletedAt: deletedAt(),
+}, (t) => ({
+  itemIdx: index('content_item_comments_item_idx').on(t.itemId, t.createdAt),
 }));
