@@ -576,7 +576,8 @@ body {
    controls get a row of their own under the tabs, left-aligned with them,
    separated by a hairline, rather than wrapping into a ragged second line. */
 .tab-strip { container-type: inline-size; }
-@container (max-width: 720px) {
+/* 800px: the widest one-line case is the Week range in Ukrainian ("пн, 30 лист. – нд, 6 груд."), which needs a 767px strip. */
+@container (max-width: 800px) {
   .tab-strip-row { flex-direction: column; align-items: stretch; }
   .tab-strip-tools:not(:empty) {
     margin-inline: -1rem;
