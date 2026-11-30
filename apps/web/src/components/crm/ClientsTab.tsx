@@ -1,21 +1,25 @@
 /**
  * CRM → Clients: full-width company table with per-client open-deal rollups,
- * search + status chips, staggered row entrance. Row click → company detail.
+ * search in the tab strip, status behind the Filter button, staggered row
+ * entrance. Row click → company detail.
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Search, Building2, ExternalLink, Copy, CircleDot, Trash2 } from 'lucide-react';
+import { Building2, ExternalLink, Copy, CircleDot, Trash2 } from 'lucide-react';
 import { useNavigate, useOpen } from '../../lib/router';
 import { useTabs } from '../../lib/tabs';
 import { useCan } from '../../lib/auth';
 import { appOrigin, api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { usePersistedState, stringPref } from '../../lib/prefs';
-import { Avatar, Button, Checkbox, Input, EmptyState, Skeleton, Tooltip, cn, fmtMoney } from '../ui';
+import { Avatar, Button, Checkbox, EmptyState, Skeleton, Tooltip, cn, fmtMoney } from '../ui';
 import { ContextMenu, ConfirmDialog, DropdownMenu, MenuItem, MenuLabel, toast, type ContextMenuEntry } from '../overlays';
 import { BulkBar, RowCheckbox, bulkMessage, runBulk, useSelection } from '../bulk';
 import {
-  COMPANY_STATUSES, SortHeader, StatusPill, sortRows, useAllDeals, useCompanies,
+  FilterChipsRow, FilterMenu, ToolbarPortal, ToolbarSearch, ViewFab, type ChipSpec, type FilterDim,
+} from '../views/ViewControls';
+import {
+  COMPANY_STATUSES, SortHeader, StatusDot, StatusPill, sortRows, useAllDeals, useCompanies,
   useDealStages, useStatusRank, useTableSort, useUserMap,
   type Company, type Deal, type Stage,
 } from './shared';
@@ -46,7 +50,11 @@ function rollupDeals(deals: Deal[], stages: Stage[]): Map<string, Rollup> {
   return map;
 }
 
-export function ClientsTab({ onNewClient }: { onNewClient: () => void }) {
+export function ClientsTab({ onNewClient, toolbarSlot }: {
+  onNewClient: () => void;
+  /** The CRM page's tab strip slot, where the count and the search go (see TabToolbar). */
+  toolbarSlot?: HTMLElement | null;
+}) {
   const t = useT();
   const navigate = useNavigate();
   const open = useOpen();
@@ -147,39 +155,35 @@ export function ClientsTab({ onNewClient }: { onNewClient: () => void }) {
     }
     return items;
   };
-  const chips: { key: string; label: string }[] = [
-    { key: '', label: t('common.all') },
-    ...COMPANY_STATUSES.map((s) => ({ key: s, label: t(`crm.status.${s}`) })),
-  ];
+  const statusDims: FilterDim[] = [{
+    key: 'status', label: t('common.status'), icon: <CircleDot size={14} />, count: status ? 1 : 0,
+    options: COMPANY_STATUSES.map((s) => ({
+      key: s, icon: <StatusDot status={s} />, label: t(`crm.status.${s}`), selected: status === s,
+      toggle: () => setStatus(status === s ? '' : s),
+    })),
+  }];
+  const statusChips: ChipSpec[] = status
+    ? [{ key: 'status', icon: <StatusDot status={status} />, label: t(`crm.status.${status}`, status), onRemove: () => setStatus('') }]
+    : [];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Compact toolbar: search · status chips · count */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-6 py-3">
-        <div className="relative w-56">
-          <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('crm.searchClients')} className="pl-8" />
+      {/* The count and the search trail the tab strip; the status filter sits
+          behind the floating Filter button and shows as a chip once set. */}
+      <ToolbarPortal slot={toolbarSlot}>
+        <div className="tab-strip-end flex items-center gap-3">
+          {!companiesQ.isLoading && companies.length > 0 && (
+            <span className="whitespace-nowrap text-xs tabular-nums text-faint">
+              {t('crm.clientCount').replace('{n}', String(companies.length))}
+            </span>
+          )}
+          <ToolbarSearch value={q} onChange={setQ} placeholder={t('crm.searchClients')} />
         </div>
-        <div className="flex items-center gap-1">
-          {chips.map((c) => (
-            <button
-              key={c.key || 'all'}
-              onClick={() => setStatus(c.key)}
-              className={cn(
-                'h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-150',
-                status === c.key ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-              )}
-            >
-              {c.label}
-            </button>
-          ))}
-        </div>
-        {!companiesQ.isLoading && companies.length > 0 && (
-          <span className="ml-auto text-xs tabular-nums text-faint">
-            {t('crm.clientCount').replace('{n}', String(companies.length))}
-          </span>
-        )}
-      </div>
+      </ToolbarPortal>
+      <FilterChipsRow chips={statusChips} onClear={() => setStatus('')} />
+      <ViewFab>
+        <FilterMenu dims={statusDims} active={!!status} side="top" />
+      </ViewFab>
 
       <div className="min-h-0 flex-1 overflow-auto">
         {companiesQ.isLoading ? (
@@ -194,7 +198,8 @@ export function ClientsTab({ onNewClient }: { onNewClient: () => void }) {
             action={!debouncedQ && !status ? <Button size="sm" onClick={onNewClient}>{t('crm.newClient')}</Button> : undefined}
           />
         ) : (
-          <div className="px-3 py-2">
+          // pb-16: room under the last row for the floating filter button.
+          <div className="px-3 pb-16 pt-2">
             {/* Header row */}
             <div className="grid grid-cols-[20px_minmax(0,1fr)_130px_170px_40px] items-center gap-3 px-3 pb-1.5 text-[11px] font-medium uppercase tracking-wide text-faint">
               <span className="flex items-center" title={t('bulk.selectAll')}>

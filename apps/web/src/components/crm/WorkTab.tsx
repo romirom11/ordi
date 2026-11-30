@@ -4,19 +4,46 @@ import { useNavigate, useOpen } from '../../lib/router';
 import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import { usePersistedState, oneOfPref } from '../../lib/prefs';
-import { Button, EmptyState, Skeleton, fmtRelative } from '../ui';
-import { SearchSelect } from '../SearchSelect';
+import { Button, EmptyState, SegmentedControl, Skeleton, fmtRelative } from '../ui';
+import { ToolbarPortal } from '../views/ViewControls';
 import { CompleteActivityDialog, ScheduleActivityDialog } from './SalesActivityPanel';
 import {
   salesActivityTypeLabel, useSalesWork,
   type SalesActivity, type SalesWorkBucket, type SalesWorkItem,
 } from './shared';
 
-export function WorkTab() {
+export function WorkTab({ toolbarSlot }: {
+  /** The CRM page's tab strip slot, where the Mine / Team switch goes (see TabToolbar). */
+  toolbarSlot?: HTMLElement | null;
+}) {
+  const t = useT();
+  const [scope, setScope] = usePersistedState<'mine' | 'all'>('ordi:view:crm.work.scope', 'mine', oneOfPref(['mine', 'all'], 'mine'));
+  // Whose queue this is trails the tab strip. It sits apart from the queue, so
+  // switching it (which reloads the queue) never remounts it under the focus.
+  return (
+    <>
+      <ToolbarPortal slot={toolbarSlot}>
+        <SegmentedControl
+          fit
+          // min-h-7 on the segments: 28px hit targets.
+          className="tab-strip-end [&>.ui-seg-item]:min-h-7"
+          value={scope}
+          onChange={setScope}
+          options={[
+            { key: 'mine', label: t('crm.workMine') },
+            { key: 'all', label: t('crm.workTeam') },
+          ]}
+        />
+      </ToolbarPortal>
+      <WorkQueue scope={scope} />
+    </>
+  );
+}
+
+function WorkQueue({ scope }: { scope: 'mine' | 'all' }) {
   const t = useT();
   const can = useCan();
   const navigate = useNavigate();
-  const [scope, setScope] = usePersistedState<'mine' | 'all'>('ordi:view:crm.work.scope', 'mine', oneOfPref(['mine', 'all'], 'mine'));
   const workQ = useSalesWork(scope);
   const [complete, setComplete] = useState<SalesActivity | null>(null);
   const [schedule, setSchedule] = useState<SalesWorkItem | null>(null);
@@ -58,19 +85,7 @@ export function WorkTab() {
   return (
     <div className="flex-1 overflow-auto p-6">
       <div className="space-y-6">
-        <div className="flex items-start justify-between gap-3">
-          <h2 className="text-base font-semibold">{t('crm.workTitle')}</h2>
-          <SearchSelect
-            width={170}
-            align="end"
-            value={scope}
-            onChange={(next) => setScope(next as 'mine' | 'all')}
-            options={[
-              { value: 'mine', label: t('crm.workMine') },
-              { value: 'all', label: t('crm.workTeam') },
-            ]}
-          />
-        </div>
+        <h2 className="text-base font-semibold">{t('crm.workTitle')}</h2>
         {total === 0 && (
           <EmptyState
             icon={<Check size={20} />}

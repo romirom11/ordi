@@ -28,6 +28,7 @@ import { ContentPlan, writableBrands } from '../components/content/ContentPlan';
 import { IdeasView } from '../components/content/IdeasView';
 import { MediaLibrary } from '../components/content/MediaLibrary';
 import { AssetPanel } from '../components/content/AssetPanel';
+import { TabToolbar } from '../components/views/ViewControls';
 import { useCan } from '../lib/auth';
 import '../components/content/planI18n';
 import '../components/content/ideasI18n';
@@ -70,26 +71,20 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
           )) : undefined
         }
       />
-      <div className="tab-strip border-b border-border">
-        <div className="tab-strip-row flex min-h-[44px] items-center gap-x-3 px-4">
-          <Tabs<ContentTab>
-            className="py-1"
-            value={tab}
-            onChange={(next) => navigate(TAB_PATHS[next])}
-            tabs={[
-              { key: 'plan', label: t('content.tab.plan'), icon: <CalendarDays size={15} /> },
-              ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas'), icon: <Lightbulb size={15} /> }] : []),
-              { key: 'brands', label: t('content.tab.brands'), icon: <Tag size={15} /> },
-              ...(library ? [{ key: 'media' as const, label: t('content.tab.media'), icon: <ImageIcon size={15} /> }] : []),
-            ]}
-          />
-          {/* The plan's date navigation renders here (ContentPlan's toolbarSlot),
-              on the tabs' line. When the strip is too narrow for both, it
-              becomes a row of its own under the tabs, left-aligned with them
-              (.tab-strip container query in index.css), instead of wrapping. */}
-          <div ref={setToolbarSlot} className="tab-strip-tools flex min-w-0 grow flex-wrap items-center gap-2 empty:hidden" />
-        </div>
-      </div>
+      {/* The plan's date navigation renders in this line's slot (ContentPlan's toolbarSlot). */}
+      <TabToolbar onSlot={setToolbarSlot}>
+        <Tabs<ContentTab>
+          className="py-1"
+          value={tab}
+          onChange={(next) => navigate(TAB_PATHS[next])}
+          tabs={[
+            { key: 'plan', label: t('content.tab.plan'), icon: <CalendarDays size={15} /> },
+            ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas'), icon: <Lightbulb size={15} /> }] : []),
+            { key: 'brands', label: t('content.tab.brands'), icon: <Tag size={15} /> },
+            ...(library ? [{ key: 'media' as const, label: t('content.tab.media'), icon: <ImageIcon size={15} /> }] : []),
+          ]}
+        />
+      </TabToolbar>
 
       {tab === 'plan' ? (
         <ContentPlan brands={list} brandsLoading={brands.isLoading} creating={creatingItem} onCreating={setCreatingItem} toolbarSlot={toolbarSlot} />

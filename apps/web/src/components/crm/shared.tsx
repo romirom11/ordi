@@ -443,6 +443,11 @@ export {
   type SortDir, type SortState,
 } from '../tableSort';
 
+/** A status as its pill's dot alone: for a filter option or chip, whose label already says it. */
+export function StatusDot({ status }: { status: string }) {
+  return <span aria-hidden className={cn('mx-0.5 block h-2 w-2 rounded-full', TONES[STATUS_TONE[status] ?? 'quiet'].dot)} />;
+}
+
 export function StatusPill({ status, className }: { status: string; className?: string }) {
   const t = useT();
   const label = t(`crm.status.${status}`, status);

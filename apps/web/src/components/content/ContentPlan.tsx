@@ -6,7 +6,6 @@
  * notification links to (`?item=`) opens over it.
  */
 import { useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, ChevronLeft, ChevronRight, Inbox as InboxIcon } from 'lucide-react';
 import { CONTENT_ITEM_TYPES, type ContentItemType } from '@ordi/shared';
@@ -22,7 +21,7 @@ import { fill } from './i18n';
 import { fmtDayHeading, fmtWhen, itemTitle } from './itemBits';
 import { ItemPanel } from './ItemPanel';
 import { RubricBalancePanel } from './RubricBalancePanel';
-import { FilterChipsRow, FilterMenu, ViewFab } from '../views/ViewControls';
+import { FilterChipsRow, FilterMenu, ToolbarPortal, ViewFab } from '../views/ViewControls';
 import { PlanDisplayMenu, PlanSavedViews, usePlanFilters } from './PlanViewControls';
 import { DayList, MonthView, UndatedTray, WeekView, type DropTarget } from './PlanViews';
 import {
@@ -37,9 +36,9 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
   /** The New publication dialog: opened from the page header's primary action. */
   creating: boolean; onCreating: (open: boolean) => void;
   /**
-   * The trailing side of the page's tab strip. The date navigation and the
-   * undated tray render there, so tabs and "where in time" share one line;
-   * without a slot they get a line of their own.
+   * The trailing side of the page's tab strip (`TabToolbar`). The date
+   * navigation and the undated tray render there, so tabs and "where in
+   * time" share one line; without a slot they get a line of their own.
    */
   toolbarSlot?: HTMLElement | null;
 }) {
@@ -145,9 +144,10 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
           line. The primary action is the page header's; filters, saved views
           and the display options sit behind the floating pill (progressive
           disclosure, like the project Tasks list). */}
-      {toolbarSlot
-        ? createPortal(<><span aria-hidden className="tab-strip-divider h-4 w-px bg-border" />{timeNav}</>, toolbarSlot)
-        : <div className="flex min-h-[44px] flex-wrap items-center gap-2 border-b border-border px-4 py-1.5">{timeNav}</div>}
+      <ToolbarPortal slot={toolbarSlot}>
+        {toolbarSlot !== undefined && <span aria-hidden className="tab-strip-divider h-4 w-px bg-border" />}
+        {timeNav}
+      </ToolbarPortal>
 
       <FilterChipsRow chips={filterKit.chips} onClear={filterKit.clear} />
 

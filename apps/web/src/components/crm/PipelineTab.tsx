@@ -15,6 +15,7 @@ import { usePersistedState, stringPref } from '../../lib/prefs';
 import { Avatar, EmptyState, Skeleton, Tooltip, cn, fmtMoney, fmtDate } from '../ui';
 import { ContextMenu, ConfirmDialog, toast, type ContextMenuEntry } from '../overlays';
 import { LostReasonDialog } from './dialogs';
+import { FilterChipsRow, FilterMenu, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
 import {
   useAllDeals, useCompanies, useDealStages, useProjectsLookup,
   useUserMap, salesActivityTypeLabel, type Deal, type Stage,
@@ -47,7 +48,7 @@ export function PipelineTab() {
   }, [allDeals]);
 
   // Filter by linked project: '' = all, 'none' = unlinked, otherwise a project id.
-  // Chips appear only once at least one deal is linked – zero setup, zero noise.
+  // Offered only once at least one deal is linked – zero setup, zero noise.
   const [projectFilter, setProjectFilter] = usePersistedState('ordi:view:crm.pipeline.project', '', stringPref());
   const linkedProjectIds = useMemo(
     () => [...new Set(allDeals.map((d) => d.projectId).filter((x): x is string => !!x))],
@@ -58,6 +59,18 @@ export function PipelineTab() {
     if (projectFilter === 'none') return allDeals.filter((d) => !d.projectId);
     return allDeals.filter((d) => d.projectId === projectFilter);
   }, [allDeals, projectFilter]);
+
+  const projectLabel = (key: string) => (key === 'none' ? t('crm.noProject') : projectMap.get(key)?.name ?? '…');
+  const projectDims: FilterDim[] = [{
+    key: 'project', label: t('crm.project'), icon: <FolderKanban size={14} />, count: projectFilter ? 1 : 0,
+    options: [...linkedProjectIds, 'none'].map((key) => ({
+      key, icon: <FolderKanban size={14} />, label: projectLabel(key), selected: projectFilter === key,
+      toggle: () => setProjectFilter(projectFilter === key ? '' : key),
+    })),
+  }];
+  const projectChips: ChipSpec[] = projectFilter
+    ? [{ key: 'project', icon: <FolderKanban size={12} className="text-muted-foreground" />, label: projectLabel(projectFilter), onRemove: () => setProjectFilter('') }]
+    : [];
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [overStage, setOverStage] = useState<string | null>(null);
@@ -138,28 +151,17 @@ export function PipelineTab() {
       {dealsQ.data?.truncated && (
         <p className="px-4 pt-3 text-xs text-warning">{t('crm.pipelineTruncated')}</p>
       )}
+      {/* The project filter sits behind the floating Filter button, offered
+          once a deal is linked to a project; a chip shows it while it is set. */}
+      <FilterChipsRow chips={projectChips} onClear={() => setProjectFilter('')} />
       {linkedProjectIds.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1 px-4 pt-3">
-          {[
-            { key: '', label: t('common.all') },
-            ...linkedProjectIds.map((pid) => ({ key: pid, label: projectMap.get(pid)?.name ?? '…' })),
-            { key: 'none', label: t('crm.noProject') },
-          ].map((chip) => (
-            <button
-              key={chip.key || 'all'}
-              onClick={() => setProjectFilter(chip.key)}
-              className={cn(
-                'h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-150',
-                projectFilter === chip.key ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-              )}
-            >
-              {chip.label}
-            </button>
-          ))}
-        </div>
+        <ViewFab>
+          <FilterMenu dims={projectDims} active={!!projectFilter} side="top" />
+        </ViewFab>
       )}
       <div className="min-h-0 flex-1 overflow-x-auto">
-      <div className="flex h-full gap-3 p-4">
+      {/* pb-16 with the Filter button: room for it under the columns. */}
+      <div className={cn('flex h-full gap-3 p-4', linkedProjectIds.length > 0 && 'pb-16')}>
         {stages.map((stage) => {
           const list = deals.filter((d) => d.stageId === stage.id).sort((a, b) => {
             const aDue = nextByDeal.get(a.id)?.dueAt;

@@ -9,11 +9,13 @@
  * - `FilterMenu`: the funnel button and its "Add filter…" panel – a search
  *   field, the filter kinds, and each kind's options with checkmarks;
  * - `DisplayMenu`: the sliders button whose panel holds the layout and what
- *   is shown, in `DisplayRow`s.
+ *   is shown, in `DisplayRow`s;
+ * - `TabToolbar`, `ToolbarPortal`, `ToolbarSearch`: the one line under a page
+ *   header where the tabs lead and the open tab's own few controls trail.
  * The owner keeps the state and the meaning of every filter; these pieces
  * only draw it, so every view reads and behaves the same.
  */
-import { useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Bookmark, Check, ChevronLeft, ChevronRight, Filter, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
 import { IconButton, Spinner, Tooltip, cn } from '../ui';
@@ -80,6 +82,122 @@ export function FilterChipsRow({ chips, onClear, hidden = 0 }: { chips: ChipSpec
       <div className="flex min-h-[38px] flex-wrap items-center gap-1.5 py-1">
         <FilterChips chips={chips} onClear={onClear} hidden={hidden} />
       </div>
+    </div>
+  );
+}
+
+/* ───────────────────────── Tab strip toolbar ───────────────────────── */
+
+/**
+ * The line under a page header: the tabs on the leading side and, after them,
+ * a slot the open tab fills with its own controls through `ToolbarPortal`, so
+ * a section spends one line on "where am I" and "what can I do here" instead
+ * of two. The slot comes after the tabs in the DOM, so Tab moves from the tabs
+ * to the controls. Empty, it takes no room.
+ *
+ * When the tabs and the controls no longer fit side by side, the controls get
+ * a row of their own under the tabs (`data-stacked`, styled in index.css). The
+ * strip measures that itself rather than switching at one fixed width: CRM's
+ * six tabs need more room than Content's four, and Ukrainian labels more than
+ * English ones. A control that grows on focus (ToolbarSearch) is counted at its
+ * grown width (`data-toolbar-reserve`), so focusing it never flips the layout.
+ */
+export function TabToolbar({ children, onSlot }: { children: ReactNode; onSlot: (el: HTMLDivElement | null) => void }) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+  const [stacked, setStacked] = useState(false);
+  const setTools = useCallback((el: HTMLDivElement | null) => { toolsRef.current = el; onSlot(el); }, [onSlot]);
+
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    const tools = toolsRef.current;
+    const row = tools?.parentElement;
+    if (!strip || !tools || !row || typeof ResizeObserver === 'undefined') return;
+    const px = (v: string) => parseFloat(v) || 0;
+    const measure = () => {
+      const own = [...tools.children].filter((c): c is HTMLElement => c instanceof HTMLElement && !c.classList.contains('tab-strip-divider'));
+      if (own.length === 0) { setStacked(false); return; }
+      const rowStyle = getComputedStyle(row);
+      const toolGap = px(getComputedStyle(tools).columnGap);
+      // scrollWidth: once stacked, the tabs may be clipped to scroll; their full width is what must fit.
+      const lead = [...row.children].filter((c) => c !== tools).reduce((w, c) => w + Math.max((c as HTMLElement).offsetWidth, c.scrollWidth), 0);
+      const extra = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[data-toolbar-reserve]')]
+        .reduce((w, r) => w + Math.max(0, Number(r.dataset.toolbarReserve) - r.offsetWidth), 0);
+      // scrollWidth again: a control that scrolls inside itself (a segmented control) would otherwise be counted squeezed.
+      const toolsWidth = own.reduce((w, c) => w + Math.max(c.offsetWidth, c.scrollWidth) + extra(c), 0) + toolGap * (own.length - 1);
+      // The divider is hidden once stacked: count it either way, so the switch cannot flicker at the edge.
+      const divider = tools.querySelector('.tab-strip-divider') ? 1 + toolGap : 0;
+      const need = px(rowStyle.paddingLeft) + px(rowStyle.paddingRight) + lead + px(rowStyle.columnGap) + divider + toolsWidth;
+      setStacked(need > strip.clientWidth + 0.5);
+    };
+    const ro = new ResizeObserver(measure);
+    const watch = () => {
+      ro.disconnect();
+      ro.observe(strip);
+      for (const c of row.children) if (c !== tools) ro.observe(c);
+      for (const c of tools.querySelectorAll('*')) ro.observe(c);
+    };
+    // The open tab portals its controls in after the strip mounts, and swaps them on a tab change.
+    const mo = new MutationObserver(() => { watch(); measure(); });
+    mo.observe(tools, { childList: true, subtree: true });
+    watch();
+    measure();
+    return () => { ro.disconnect(); mo.disconnect(); };
+  }, []);
+
+  return (
+    <div ref={stripRef} className="tab-strip border-b border-border" data-stacked={stacked || undefined}>
+      <div className="tab-strip-row flex min-h-[44px] items-center gap-x-3 px-4">
+        {children}
+        <div ref={setTools} data-testid="tab-toolbar-slot" className="tab-strip-tools flex min-w-0 grow flex-wrap items-center gap-2 empty:hidden" />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Renders a tab's toolbar controls into the page's `TabToolbar` slot. `slot`
+ * is null for the moment before the slot mounts (nothing is drawn, so nothing
+ * jumps), and undefined where the page has no tab strip: the controls then get
+ * a line of their own.
+ */
+export function ToolbarPortal({ slot, children }: { slot: HTMLElement | null | undefined; children: ReactNode }) {
+  if (slot === undefined) {
+    return <div className="flex min-h-[44px] flex-wrap items-center gap-2 border-b border-border px-4 py-1.5">{children}</div>;
+  }
+  return slot ? createPortal(children, slot) : null;
+}
+
+/**
+ * The search field of a toolbar line: narrow until it is used, wider while it
+ * has focus or holds a query, so the line stays quiet. Esc clears the query,
+ * and a second Esc leaves the field.
+ */
+export function ToolbarSearch({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    if (value) onChange('');
+    else e.currentTarget.blur();
+  };
+  return (
+    // 224px is w-56, the width it grows to: TabToolbar keeps room for it.
+    <div data-toolbar-reserve="224" className={cn('relative w-40 transition-[width] duration-200 ease-out focus-within:w-56', value && 'w-56')}>
+      <Search size={13} aria-hidden className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
+      <input
+        type="text"
+        role="searchbox"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
+        placeholder={placeholder}
+        aria-label={placeholder}
+        className={cn(
+          'h-7 w-full rounded-md border border-input bg-transparent pl-7 pr-2 text-[13px] outline-none',
+          'transition-colors duration-150 placeholder:text-faint',
+          'hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring',
+        )}
+      />
     </div>
   );
 }
