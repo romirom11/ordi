@@ -45,6 +45,7 @@ import { usePersistedState } from '../lib/prefs';
 import { RailResizeHandle, useRailWidth } from '../components/RailResize';
 import { useT, extendDict } from '../lib/i18n';
 import { DateField } from '../components/DatePicker';
+import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 
 extendDict({
   en: {
@@ -371,6 +372,7 @@ function ProjectHeader({ project, loading, canWrite, canDelete, tab, onTab, onDe
             </button>
           ))}
           <span className="mx-1 h-4 w-px bg-border" aria-hidden />
+          <AskAssistantButton page={{ entityType: 'project', entityId: project.id, label: `${project.key} ${project.name}` }} />
           <IconButton
             size="sm"
             aria-label={t('nav.settings')}

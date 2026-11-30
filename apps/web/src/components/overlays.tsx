@@ -116,10 +116,13 @@ const SIDE_PANEL_OUT_MS = 220;
  * A full-height panel that slides in from the right edge – for settings that
  * want room without leaving the page (one integration at a time). Same layer
  * rules as Dialog: modal, Escape and a backdrop click close it, focus returns
- * to whatever opened it.
+ * to whatever opened it. `actions` sit in the header, left of the close
+ * button. While the assistant panel is open on a wide screen the panel keeps
+ * clear of it (`--assistant-inset`, set by AssistantPanel), so both show.
  */
-export function SidePanel({ open, onClose, children, width = 560, title, subtitle, icon }: {
+export function SidePanel({ open, onClose, children, width = 560, title, subtitle, icon, actions }: {
   open: boolean; onClose: () => void; children: ReactNode; width?: number; title: ReactNode; subtitle?: ReactNode; icon?: ReactNode;
+  actions?: ReactNode;
 }) {
   const t = useT();
   const [visible, setVisible] = useState(open);
@@ -157,6 +160,7 @@ export function SidePanel({ open, onClose, children, width = 560, title, subtitl
       inert={closing}
       aria-hidden={closing || undefined}
       className="fixed inset-0 z-50 flex justify-end"
+      style={{ paddingRight: 'var(--assistant-inset, 0px)' }}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div
@@ -188,6 +192,7 @@ export function SidePanel({ open, onClose, children, width = 560, title, subtitl
             <h2 id={titleId} className="text-[15px] font-semibold leading-tight">{title}</h2>
             {subtitle && <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>}
           </div>
+          {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
           <IconButton type="button" size="sm" onClick={onClose} aria-label={t('common.close')} data-dialog-close="">
             <X size={14} />
           </IconButton>
@@ -247,6 +252,8 @@ export function Dialog({ open, onClose, children, width = 480, title, hideClose,
       className="modal-backdrop fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 pt-[12vh]"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
       style={{
+        // Centre in the space the open assistant leaves (index.css), as SidePanel does.
+        paddingRight: 'calc(1rem + var(--assistant-inset, 0px))',
         background: 'hsl(var(--overlay) / 0.55)',
         animation: `${closing ? 'overlay-out' : 'overlay-in'} ${closing ? 'var(--duration-quick)' : 'var(--duration-fast)'} var(--ease-smooth-out) both`,
       }}
