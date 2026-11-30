@@ -60,6 +60,7 @@ CREATE TABLE "content_items" (
 	"sibling_of" text,
 	"external_key" text,
 	"returned" boolean DEFAULT false NOT NULL,
+	"first_submitted_at" timestamp with time zone,
 	"custom_fields" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"created_by" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,

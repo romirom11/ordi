@@ -131,6 +131,8 @@ export const contentItems = pgTable('content_items', {
   externalKey: text('external_key'),
   /** Set when returned with a correction; cleared by the next submit. */
   returned: boolean('returned').notNull().default(false),
+  /** When it first went to review: a guest reads the comments from here on (KD3). */
+  firstSubmittedAt: timestamp('first_submitted_at', { withTimezone: true }),
   customFields: customFields(),
   createdBy: createdBy(),
   ...timestamps,

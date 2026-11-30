@@ -11,7 +11,7 @@
  * The text checks come back as warnings and never block a save (KD9).
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import { getDb, schema, eq, and } from '@ordi/db';
+import { getDb, schema, eq, and, sql } from '@ordi/db';
 import { canonicalJson } from '@ordi/shared';
 import { createHash } from 'node:crypto';
 import { ulid } from 'ulid';
@@ -180,7 +180,7 @@ describe('creating and editing a publication', () => {
 describe('submitting for review', () => {
   it('names everything that is missing', async () => {
     const item = await json(owner.post('/content/items', { accountId: xAccount, blocker: 'Waiting for the numbers' }));
-    const res = await owner.post(`/content/items/${item.id}/submit`, {});
+    const res = await owner.post(`/content/items/${item.id}/submit`, { version: item.version });
     expect(res.status).toBe(422);
     const { error } = await json(res);
     expect(error.details.problems).toEqual([
@@ -191,13 +191,13 @@ describe('submitting for review', () => {
 
   it('counts a part of only spaces as no text', async () => {
     const item = await readyDraft(owner, { parts: [{ body: '   \n ' }] });
-    expect((await json(owner.post(`/content/items/${item.id}/submit`, {}))).error.details.problems).toEqual(['it has no text']);
+    expect((await json(owner.post(`/content/items/${item.id}/submit`, { version: item.version }))).error.details.problems).toEqual(['it has no text']);
   });
 
   it('needs the target link for a comment and a reply batch', async () => {
     for (const type of ['comment', 'reply_batch']) {
       const item = await readyDraft(owner, { type });
-      const res = await owner.post(`/content/items/${item.id}/submit`, {});
+      const res = await owner.post(`/content/items/${item.id}/submit`, { version: item.version });
       expect(res.status).toBe(422);
       expect((await json(res)).error.details.problems).toEqual([expect.stringContaining('needs the link to the post it answers')]);
       const fixed = await json(owner.patch(`/content/items/${item.id}`, { version: item.version, targetUrl: 'https://x.com/prospect/status/1' }));
@@ -209,18 +209,18 @@ describe('submitting for review', () => {
     const extra = await json(owner.post(`/content/brands/${solovei}/rubrics`, { name: 'Temporary' }));
     const item = await readyDraft(owner, { rubricId: extra.id });
     await owner.patch(`/content/rubrics/${extra.id}`, { archived: true });
-    expect((await json(owner.post(`/content/items/${item.id}/submit`, {}))).error.details.problems).toEqual(['its rubric "Temporary" is archived']);
+    expect((await json(owner.post(`/content/items/${item.id}/submit`, { version: item.version }))).error.details.problems).toEqual(['its rubric "Temporary" is archived']);
   });
 
   it('goes from draft only, and an idea becomes a draft first', async () => {
     const idea = await json(owner.post('/content/items', { accountId: xAccount, status: 'idea', rubricId: rubric, publishAt: PUBLISH_AT, parts: [{ body: 'x' }] }));
     expect(idea.status).toBe('idea');
-    expect((await owner.post(`/content/items/${idea.id}/submit`, {})).status).toBe(422);
+    expect((await owner.post(`/content/items/${idea.id}/submit`, { version: idea.version })).status).toBe(422);
     const draft = await json(owner.patch(`/content/items/${idea.id}`, { version: idea.version, status: 'draft' }));
     expect(draft.status).toBe('draft');
     const submitted = await json(owner.post(`/content/items/${idea.id}/submit`, { version: draft.version }));
     expect(submitted.status).toBe('in_review');
-    expect((await owner.post(`/content/items/${idea.id}/submit`, {})).status).toBe(422);
+    expect((await owner.post(`/content/items/${idea.id}/submit`, { version: submitted.version })).status).toBe(422);
   });
 });
 
@@ -232,7 +232,7 @@ describe('statuses', () => {
     expect(done).toMatchObject({ status: 'published', publishedUrl: 'https://x.com/solovei/status/1' });
     expect(done.publishedAt).toEqual(expect.any(String));
     expect(done.access.edit).toBe(false);
-    expect((await owner.post(`/content/items/${item.id}/pause`, {})).status).toBe(422);
+    expect((await owner.post(`/content/items/${item.id}/pause`, { version: done.version })).status).toBe(422);
     expect((await owner.patch(`/content/items/${item.id}`, { version: done.version, status: 'draft' })).status).toBe(422);
     expect((await owner.patch(`/content/items/${item.id}`, { version: done.version, parts: [{ body: 'Rewritten' }] })).status).toBe(422);
     // What the snapshot does not hold may still be filed.
@@ -354,10 +354,11 @@ describe('who approves', () => {
 });
 
 describe('the approval snapshot', () => {
-  it('holds the parts, account, type, time, target and assets, hashed over its canonical JSON', async () => {
+  it('holds the parts, account with its handle and network, type, time, target and assets, hashed over its canonical JSON', async () => {
     const item = await approved({ type: 'comment', targetUrl: 'https://x.com/prospect/status/7', parts: [{ body: 'One' }, { body: 'Two' }] });
     expect(item.snapshot).toEqual({
-      accountId: xAccount, type: 'comment', publishAt: PUBLISH_AT, targetUrl: 'https://x.com/prospect/status/7',
+      accountId: xAccount, accountHandle: '@solovei', networkId: 'cnet_x',
+      type: 'comment', publishAt: PUBLISH_AT, targetUrl: 'https://x.com/prospect/status/7',
       parts: [{ body: 'One' }, { body: 'Two' }], assets: [],
     });
     expect(item.snapshotHash).toBe(createHash('sha256').update(canonicalJson(item.snapshot)).digest('hex'));
@@ -469,13 +470,13 @@ describe('marking published', () => {
 describe('pause and resume', () => {
   it('remembers the status it left and resumes to it', async () => {
     const item = await inReview();
-    const paused = await json(owner.post(`/content/items/${item.id}/pause`, {}));
+    const paused = await json(owner.post(`/content/items/${item.id}/pause`, { version: item.version }));
     expect(paused).toMatchObject({ status: 'paused', pausedFrom: 'in_review' });
-    expect((await owner.post(`/content/items/${item.id}/pause`, {})).status).toBe(422);
+    expect((await owner.post(`/content/items/${item.id}/pause`, { version: paused.version })).status).toBe(422);
     expect((await owner.post(`/content/items/${item.id}/approve`, { version: paused.version })).status).toBe(422);
     const resumed = await json(owner.post(`/content/items/${item.id}/resume`, { version: paused.version }));
     expect(resumed).toMatchObject({ status: 'in_review', pausedFrom: null });
-    expect((await owner.post(`/content/items/${item.id}/resume`, {})).status).toBe(422);
+    expect((await owner.post(`/content/items/${item.id}/resume`, { version: resumed.version })).status).toBe(422);
   });
 
   it('resumes an approved publication to draft when what was approved changed while it was paused', async () => {
@@ -484,13 +485,13 @@ describe('pause and resume', () => {
     expect(paused.snapshotHash).toBe(item.snapshotHash);
     const edited = await json(owner.patch(`/content/items/${item.id}`, { version: paused.version, publishAt: '2026-12-05T09:00:00.000Z' }));
     expect(edited).toMatchObject({ status: 'paused', pausedFrom: 'draft' });
-    expect((await json(owner.post(`/content/items/${item.id}/resume`, {}))).status).toBe('draft');
+    expect((await json(owner.post(`/content/items/${item.id}/resume`, { version: edited.version }))).status).toBe('draft');
   });
 
   it('resumes an untouched approved publication to approved, with its snapshot', async () => {
     const item = await approved();
-    await json(agent.post(`/content/items/${item.id}/pause`, {}));
-    const resumed = await json(agent.post(`/content/items/${item.id}/resume`, {}));
+    const paused = await json(agent.post(`/content/items/${item.id}/pause`, { version: item.version }));
+    const resumed = await json(agent.post(`/content/items/${item.id}/resume`, { version: paused.version }));
     expect(resumed).toMatchObject({ status: 'approved', snapshotHash: item.snapshotHash });
   });
 });
@@ -577,6 +578,164 @@ describe('comments', () => {
   });
 });
 
+describe('the version an action takes', () => {
+  it('needs the version the caller saw on submit, pause and resume, and refuses a stale one', async () => {
+    const item = await readyDraft();
+    for (const action of ['submit', 'pause']) {
+      expect((await owner.post(`/content/items/${item.id}/${action}`, {})).status).toBe(400);
+      expect((await owner.post(`/content/items/${item.id}/${action}`)).status).toBe(400);
+    }
+    const edited = await json(owner.patch(`/content/items/${item.id}`, { version: item.version, topic: 'Moved on' }));
+    expect((await owner.post(`/content/items/${item.id}/submit`, { version: item.version })).status).toBe(409);
+    expect((await owner.post(`/content/items/${item.id}/pause`, { version: item.version })).status).toBe(409);
+    const paused = await json(owner.post(`/content/items/${item.id}/pause`, { version: edited.version }));
+    expect((await owner.post(`/content/items/${item.id}/resume`, {})).status).toBe(400);
+    expect((await owner.post(`/content/items/${item.id}/resume`, { version: edited.version })).status).toBe(409);
+    expect((await json(owner.post(`/content/items/${item.id}/resume`, { version: paused.version }))).status).toBe('draft');
+  });
+});
+
+describe('the rubric from review on', () => {
+  it('cannot be cleared from a publication in review, approved, published, or paused from one of those', async () => {
+    const clear = (i: { id: string; version: number }) => owner.patch(`/content/items/${i.id}`, { version: i.version, rubricId: null });
+    const review = await inReview();
+    const ok = await approved();
+    const inRev = await inReview();
+    const pausedFromReview = await json(owner.post(`/content/items/${inRev.id}/pause`, { version: inRev.version }));
+    const appr = await approved();
+    const pausedFromApproved = await json(owner.post(`/content/items/${appr.id}/pause`, { version: appr.version }));
+    const pub = await approved();
+    const published = await json(owner.post(`/content/items/${pub.id}/published`, { url: 'https://x.com/s/r', snapshotHash: pub.snapshotHash }));
+    for (const i of [review, ok, pausedFromReview, pausedFromApproved, published]) {
+      const res = await clear(i);
+      expect(res.status).toBe(422);
+      expect((await json(res)).error.details).toMatchObject({ field: 'rubricId' });
+      expect((await json(owner.get(`/content/items/${i.id}`))).rubric).toMatchObject({ id: rubric });
+    }
+  });
+
+  it('can be cleared on an idea, a draft, one paused from draft, or in the same edit that takes it back to draft', async () => {
+    const draft = await readyDraft();
+    expect((await json(owner.patch(`/content/items/${draft.id}`, { version: draft.version, rubricId: null }))).rubric).toBeNull();
+    const d2 = await readyDraft();
+    const paused = await json(owner.post(`/content/items/${d2.id}/pause`, { version: d2.version }));
+    expect((await owner.patch(`/content/items/${d2.id}`, { version: paused.version, rubricId: null })).status).toBe(200);
+    const review = await inReview();
+    const back = await json(owner.patch(`/content/items/${review.id}`, { version: review.version, status: 'draft', rubricId: null }));
+    expect(back).toMatchObject({ status: 'draft', rubric: null });
+  });
+
+  it('is judged on where the edit leaves it: a text change that sends an approved one to draft may clear it', async () => {
+    const item = await approved();
+    const res = await owner.patch(`/content/items/${item.id}`, { version: item.version, parts: [{ body: 'New' }], rubricId: null });
+    expect(res.status).toBe(200);
+    expect(await json(res)).toMatchObject({ status: 'draft', rubric: null });
+  });
+});
+
+describe('an edit to the account a publication goes out from', () => {
+  it('pins the handle and the network in the snapshot, and withdraws the approvals on it when either changes', async () => {
+    const account = (await json(owner.post(`/content/brands/${solovei}/accounts`, { networkId: 'cnet_x', handle: '@dest' }))).id;
+    const ok = await approved({ accountId: account });
+    expect(ok.snapshot).toMatchObject({ accountId: account, accountHandle: '@dest', networkId: 'cnet_x' });
+    const review = await inReview(owner, { accountId: account });
+    const paused0 = await approved({ accountId: account });
+    const paused = await json(owner.post(`/content/items/${paused0.id}/pause`, { version: paused0.version }));
+    const unrelated = await approved();
+
+    // A change that is not where it goes out leaves the approvals alone.
+    expect((await owner.patch(`/content/accounts/${account}`, { url: 'https://x.com/dest' })).status).toBe(200);
+    expect((await json(owner.get(`/content/items/${ok.id}`))).status).toBe('approved');
+
+    expect((await owner.patch(`/content/accounts/${account}`, { handle: '@dest_renamed' })).status).toBe(200);
+    const after = await json(owner.get(`/content/items/${ok.id}`));
+    expect(after).toMatchObject({ status: 'draft', snapshot: null });
+    const trail = (await json(owner.get(`/content/items/${ok.id}/activity`))).data;
+    expect(trail.find((a: any) => a.action === 'approval_withdrawn').diff).toEqual({ reason: 'account_changed', accountId: account, fields: ['handle'] });
+    expect((await json(owner.get(`/content/items/${paused.id}`)))).toMatchObject({ status: 'paused', pausedFrom: 'draft' });
+    expect((await json(owner.get(`/content/items/${unrelated.id}`))).status).toBe('approved');
+
+    // The publisher's old hash is refused, and so is an approval of what the person saw before.
+    const pub = await agent.post(`/content/items/${ok.id}/published`, { url: 'https://x.com/s/a', snapshotHash: ok.snapshotHash });
+    expect(pub.status).toBe(409);
+    expect((await json(pub)).error.message).toContain('changed since it was approved');
+    const bulk = await json(owner.post('/content/items/approve-bulk', { items: [{ id: ok.id, version: ok.version }, { id: review.id, version: review.version }] }));
+    expect(bulk).toEqual({ approved: [], changed: [ok.id, review.id], refused: [] });
+    expect((await owner.post(`/content/items/${review.id}/approve`, { version: review.version })).status).toBe(409);
+    const reviewNow = await json(owner.get(`/content/items/${review.id}`));
+    expect(reviewNow.status).toBe('in_review');
+    expect((await json(owner.get(`/content/items/${review.id}/activity`))).data[0]).toMatchObject({ action: 'account_changed', diff: { fields: ['handle'] } });
+
+    // Approved again, the snapshot pins the new handle; a network change withdraws it in turn.
+    const again = await json(owner.post(`/content/items/${review.id}/approve`, { version: reviewNow.version }));
+    expect(again.snapshot).toMatchObject({ accountHandle: '@dest_renamed', networkId: 'cnet_x' });
+    expect(again.snapshotHash).not.toBe(ok.snapshotHash);
+    expect((await owner.patch(`/content/accounts/${account}`, { networkId: 'cnet_linkedin' })).status).toBe(200);
+    expect((await json(owner.get(`/content/items/${review.id}`))).status).toBe('draft');
+    expect((await agent.post(`/content/items/${review.id}/published`, { url: 'https://x.com/s/b', snapshotHash: again.snapshotHash })).status).toBe(409);
+    const withdrawn = (await json(owner.get(`/content/items/${review.id}/activity`))).data.find((a: any) => a.action === 'approval_withdrawn');
+    expect(withdrawn.diff).toEqual({ reason: 'account_changed', accountId: account, fields: ['networkId'] });
+  });
+});
+
+describe('deleting under a race', () => {
+  it('refuses when the publication moved between the check and the write', async () => {
+    const own = await readyDraft(agent);
+    const { db } = getDb();
+    let pending: Promise<Response> | undefined;
+    await db.transaction(async (tx) => {
+      // Someone submits it and has not committed yet: the row is locked.
+      await tx.update(schema.contentItems).set({ status: 'in_review' }).where(eq(schema.contentItems.id, own.id));
+      // The creator deletes their draft: the check reads the committed draft, the write waits on the row.
+      pending = Promise.resolve(agent.del(`/content/items/${own.id}`));
+      for (let i = 0; i < 250; i++) {
+        const rows = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`);
+        if ([...rows].length) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    });
+    const res = await pending!;
+    expect(res.status).toBe(409);
+    expect((await json(owner.get(`/content/items/${own.id}`))).status).toBe('in_review');
+  });
+});
+
+describe('the bell', () => {
+  it('hides a content notification once its reader can no longer see the publication', async () => {
+    const brand = (await json(owner.post('/content/brands', { projectId: acme, name: `Bell ${ulid()}` }))).id;
+    const account = (await json(owner.post(`/content/brands/${brand}/accounts`, { networkId: 'cnet_x', handle: '@bell' }))).id;
+    const r = (await json(owner.post(`/content/brands/${brand}/rubrics`, { name: 'Bell' }))).id;
+    const mention = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Please look ' }, { type: 'mention', attrs: { id: users.guest!.userId, label: 'g' } }] }] };
+    const bell = async () => {
+      const out = await json(guest.get('/notifications'));
+      return { ids: (out.data as any[]).filter((n) => n.type === 'content.mentioned').map((n) => n.payload.itemId), unread: out.unread as number };
+    };
+    const start = await bell();
+
+    const first = await inReview(owner, { accountId: account, rubricId: r });
+    const second = await inReview(owner, { accountId: account, rubricId: r });
+    for (const i of [first, second]) await json(owner.post(`/content/items/${i.id}/comments`, { body: mention }));
+    await drain();
+    const shown = await bell();
+    expect(shown.ids).toEqual(expect.arrayContaining([first.id, second.id]));
+    expect(shown.unread).toBe(start.unread + 2);
+
+    // Back to draft: out of the guest's sight, and out of their bell and its count.
+    await json(owner.post(`/content/items/${first.id}/return`, { version: first.version, comment: 'Not yet' }));
+    const afterReturn = await bell();
+    expect(afterReturn.ids).not.toContain(first.id);
+    expect(afterReturn.ids).toContain(second.id);
+    expect(afterReturn.unread).toBe(start.unread + 1);
+
+    // The brand moves to a project the guest is not on: gone too.
+    const b = await json(owner.get(`/content/brands/${brand}`));
+    expect((await owner.patch(`/content/brands/${brand}`, { projectId: beta, version: b.version })).status).toBe(200);
+    const afterMove = await bell();
+    expect(afterMove.ids).not.toContain(second.id);
+    expect(afterMove.unread).toBe(start.unread);
+  });
+});
+
 describe('who sees a publication', () => {
   let byStatus: Record<string, { id: string }>;
   let hidden: string[];
@@ -591,9 +750,9 @@ describe('who sees a publication', () => {
     const pub = await approved({ topic: 'G-published' });
     await json(owner.post(`/content/items/${pub.id}/published`, { url: 'https://x.com/s/9', snapshotHash: pub.snapshotHash }));
     const pausedDraft = await readyDraft(owner, { topic: 'G-paused-draft' });
-    await json(owner.post(`/content/items/${pausedDraft.id}/pause`, {}));
+    await json(owner.post(`/content/items/${pausedDraft.id}/pause`, { version: pausedDraft.version }));
     const pausedReview = await inReview(owner, { topic: 'G-paused-review' });
-    await json(owner.post(`/content/items/${pausedReview.id}/pause`, {}));
+    await json(owner.post(`/content/items/${pausedReview.id}/pause`, { version: pausedReview.version }));
     byStatus = { idea, draft, review, approved: ok, published: pub, pausedDraft, pausedReview };
     for (const i of Object.values(byStatus)) await owner.post(`/content/items/${i.id}/comments`, { body: 'Internal note' });
     hidden = [idea.id, draft.id, pausedDraft.id];
@@ -629,7 +788,29 @@ describe('who sees a publication', () => {
       for (const path of ['/versions', '/comments', '/activity']) {
         expect((await guest.get(`/content/items/${id}${path}`)).status).toBe(200);
       }
+      // The text's history and the trail are the team's: an empty list.
+      expect((await json(guest.get(`/content/items/${id}/versions`))).data).toEqual([]);
+      expect((await json(guest.get(`/content/items/${id}/activity`))).data).toEqual([]);
+      expect((await json(owner.get(`/content/items/${id}/versions`))).data.length).toBeGreaterThan(0);
     }
+  });
+
+  it('shows a guest only the comments made from the first submit on', async () => {
+    const item = await readyDraft(owner, { topic: 'G-history' });
+    await json(owner.post(`/content/items/${item.id}/comments`, { body: 'Drafting note: client hates emoji' }));
+    const submitted = await json(owner.post(`/content/items/${item.id}/submit`, { version: item.version }));
+    await json(owner.post(`/content/items/${item.id}/comments`, { body: 'Ready for you' }));
+    const text = async (by: Req) => ((await json(by.get(`/content/items/${item.id}/comments`))).data as any[]).map((c) => JSON.stringify(c.body));
+    expect((await text(guest)).length).toBe(1);
+    expect((await text(guest))[0]).toContain('Ready for you');
+    expect((await text(owner)).length).toBe(2);
+    // Returned and submitted again: the start stays the first submit.
+    const back = await json(owner.post(`/content/items/${item.id}/return`, { version: submitted.version, comment: 'One more pass' }));
+    await json(owner.post(`/content/items/${item.id}/comments`, { body: 'Second draft note' }));
+    await json(owner.post(`/content/items/${item.id}/submit`, { version: back.version }));
+    const after = await text(guest);
+    expect(after).toHaveLength(3);
+    expect(after.join()).not.toContain('client hates emoji');
   });
 
   it('answers 404 to a guest for every publication of a project they are not on', async () => {
@@ -642,7 +823,7 @@ describe('who sees a publication', () => {
   it('lets a guest approve, return and comment on what is in review, but never edit', async () => {
     const item = await inReview();
     expect((await guest.patch(`/content/items/${item.id}`, { version: item.version, topic: 'x' })).status).toBe(403);
-    expect((await guest.post(`/content/items/${item.id}/pause`, {})).status).toBe(403);
+    expect((await guest.post(`/content/items/${item.id}/pause`, { version: item.version })).status).toBe(403);
     expect((await guest.post('/content/items', { accountId: xAccount })).status).toBe(403);
     expect((await guest.post(`/content/items/${item.id}/comments`, { body: 'Looks good' })).status).toBe(201);
     expect((await json(guest.get(`/content/items/${item.id}`))).access.review).toBe(true);
@@ -652,8 +833,13 @@ describe('who sees a publication', () => {
     expect(after.approvedBy).toMatchObject({ id: users.guest!.userId });
     const back = await guest.post(`/content/items/${item.id}/return`, { version: after.version, comment: 'Actually, change the date' });
     expect(back.status).toBe(200);
-    // Returned to draft: out of the guest's sight.
+    // Returned to draft: out of the guest's sight, so the answer is a receipt, not the draft.
+    expect(await json(back)).toEqual({ ok: true, id: item.id, status: 'draft' });
     expect((await guest.get(`/content/items/${item.id}`)).status).toBe(404);
+    // A person who still sees it gets the card.
+    const again = await json(owner.post(`/content/items/${item.id}/submit`, { version: (await json(owner.get(`/content/items/${item.id}`))).version }));
+    const ownerBack = await json(owner.post(`/content/items/${item.id}/return`, { version: again.version, comment: 'Once more' }));
+    expect(ownerBack).toMatchObject({ id: item.id, status: 'draft', parts: expect.any(Array) });
   });
 
   it('shows the owner and the agent everything of their projects', async () => {

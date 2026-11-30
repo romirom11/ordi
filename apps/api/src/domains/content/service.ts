@@ -20,7 +20,8 @@ import { assertVersion, assertUpdated } from '../../core/locking';
 import { err } from '../../lib/errors';
 import { assertBrand, assertPerson, isGuest, visibleBrands, type BrandRow } from './access';
 
-const { contentNetworks, contentBrands, contentAccounts, contentRubrics, projects } = schema;
+const { contentNetworks, contentBrands, contentAccounts, contentRubrics, contentItems, projects } = schema;
+type Tx = Parameters<Parameters<ReturnType<typeof getDb>['db']['transaction']>[0]>[0];
 
 type NetworkRow = typeof contentNetworks.$inferSelect;
 type AccountRow = typeof contentAccounts.$inferSelect;
@@ -396,21 +397,60 @@ export async function updateAccount(actor: Actor, id: string, input: z.infer<typ
     await liveNetwork(input.networkId);
     patch.networkId = input.networkId;
   }
-  if (input.handle !== undefined) patch.handle = input.handle;
+  if (input.handle !== undefined && input.handle !== before.handle) patch.handle = input.handle;
   if (input.url !== undefined) patch.url = input.url;
   if (input.kind !== undefined) patch.kind = input.kind;
   if (input.position !== undefined) patch.position = input.position;
   if (input.archived !== undefined) patch.archivedAt = input.archived ? (before.archivedAt ?? new Date()) : null;
   if (!Object.keys(patch).length) return accountView(before);
+  // The handle and the network are where a publication goes out: part of
+  // what a person approved (items.ts, snapshotOf).
+  const destination = (['handle', 'networkId'] as const).filter((f) => patch[f] !== undefined);
   const { db } = getDb();
-  const [row] = await db.update(contentAccounts).set(patch).where(eq(contentAccounts.id, id)).returning();
-  await writeActivity(db, {
-    entityType: 'content_brand', entityId: before.brandId, action: 'account_updated',
-    before: { handle: before.handle, url: before.url, kind: before.kind, archived: !!before.archivedAt },
-    after: { handle: row!.handle, url: row!.url, kind: row!.kind, archived: !!row!.archivedAt },
-    actorId: actor.userId, actorType: actor.actorType,
+  const row = await db.transaction(async (tx) => {
+    const [updated] = await tx.update(contentAccounts).set(patch).where(eq(contentAccounts.id, id)).returning();
+    await writeActivity(tx, {
+      entityType: 'content_brand', entityId: before.brandId, action: 'account_updated',
+      before: { handle: before.handle, networkId: before.networkId, url: before.url, kind: before.kind, archived: !!before.archivedAt },
+      after: { handle: updated!.handle, networkId: updated!.networkId, url: updated!.url, kind: updated!.kind, archived: !!updated!.archivedAt },
+      actorId: actor.userId, actorType: actor.actorType,
+    });
+    if (destination.length) await withdrawApprovalsOn(tx, actor, id, [...destination]);
+    return updated!;
   });
-  return accountView(row!);
+  return accountView(row);
+}
+
+/**
+ * The account's destination changed under its publications, in the caller's
+ * transaction, which already holds the account row: an approval pinned the
+ * old handle or network, so it no longer stands (KD5, KD7).
+ * - approved → draft, and paused from approved resumes to draft;
+ * - in review: its version moves, so an approval of what the person saw
+ *   before the change is refused as changed (approve, approve-bulk).
+ * Each gets a line in its trail saying why.
+ */
+async function withdrawApprovalsOn(tx: Tx, actor: Actor, accountId: string, fields: string[]): Promise<void> {
+  const live = and(eq(contentItems.accountId, accountId), isNull(contentItems.deletedAt));
+  const now = new Date();
+  const fellBack = await tx.update(contentItems).set({ status: 'draft', updatedAt: now })
+    .where(and(live, eq(contentItems.status, 'approved'))).returning({ id: contentItems.id });
+  const pausedBack = await tx.update(contentItems).set({ pausedFrom: 'draft', updatedAt: now })
+    .where(and(live, eq(contentItems.status, 'paused'), eq(contentItems.pausedFrom, 'approved'))).returning({ id: contentItems.id });
+  const inReview = await tx.update(contentItems).set({ updatedAt: now })
+    .where(and(live, eq(contentItems.status, 'in_review'))).returning({ id: contentItems.id });
+  for (const { id } of [...fellBack, ...pausedBack]) {
+    await writeActivity(tx, {
+      entityType: 'content_item', entityId: id, action: 'approval_withdrawn',
+      diff: { reason: 'account_changed', accountId, fields }, actorId: actor.userId, actorType: actor.actorType,
+    });
+  }
+  for (const { id } of inReview) {
+    await writeActivity(tx, {
+      entityType: 'content_item', entityId: id, action: 'account_changed',
+      diff: { accountId, fields }, actorId: actor.userId, actorType: actor.actorType,
+    });
+  }
 }
 
 // ── Rubrics ──

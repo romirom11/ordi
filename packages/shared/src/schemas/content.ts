@@ -232,9 +232,9 @@ export const contentItemPatchSchema = z.object({
   version: z.number().int().min(1),
 });
 
-/** The version the caller acted on; optional where acting on a newer one is harmless. */
+/** The version the caller saw: a publication someone changed meanwhile is a 409, not a move it was not read for. */
 export const contentItemActionSchema = z.object({
-  version: z.number().int().min(1).optional(),
+  version: z.number().int().min(1),
 });
 
 /** Approve exactly the version the person saw (KD6). */

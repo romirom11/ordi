@@ -7,7 +7,9 @@
  * - Access is the brand's project, read through assertItem (access.ts) on
  *   every path; a guest sees a publication from review on (KD3).
  * - Approving and returning take a signed-in person (KD6). Approving freezes
- *   a snapshot – parts, account, type, time, target – and its hash (KD7).
+ *   a snapshot – parts, account with its handle and network, type, time,
+ *   target – and its hash (KD7). An edit to the account's handle or network
+ *   withdraws the approvals on it (service.ts, updateAccount).
  * - An approved publication whose text, account, type, time or target
  *   changes falls back to draft in the same transaction that bumps its
  *   version, so an approval never covers text nobody approved.
@@ -19,7 +21,7 @@ import { getDb, schema, eq, and, asc, desc, inArray, isNull, isNotNull, gte, lt,
 import { ulid } from 'ulid';
 import type { z } from 'zod';
 import {
-  canMoveContentItem, canonicalJson, checkContentText, docToText,
+  canMoveContentItem, canonicalJson, checkContentText, docToText, contentItemVisibleToGuest,
   CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_GUEST_STATUSES,
   type contentItemInputSchema, type contentItemPatchSchema, type contentItemListQuerySchema,
   type contentItemReturnSchema, type contentItemPublishedSchema, type contentCommentInputSchema,
@@ -48,6 +50,9 @@ type Part = { body: string };
 /** What a person approved, and what the publisher agent posts (KD7). */
 export interface ContentSnapshot {
   accountId: string;
+  /** Where it goes out, as the account read at approval: a renamed or re-networked account is another destination. */
+  accountHandle: string;
+  networkId: string;
   type: string;
   publishAt: string | null;
   targetUrl: string | null;
@@ -96,6 +101,9 @@ export interface ContentItemView {
   /** What this reader may do with it. */
   access: { edit: boolean; review: boolean; delete: boolean; admin: boolean };
 }
+
+/** The statuses a publication cannot be in without a rubric: from review on (R7). */
+const RUBRIC_REQUIRED: readonly ContentItemStatus[] = ['in_review', 'approved', 'published'];
 
 /** The fields whose change on an approved publication sends it back to draft: what the snapshot holds. */
 const SNAPSHOT_FIELDS = ['parts', 'accountId', 'type', 'publishAt', 'targetUrl'] as const;
@@ -244,6 +252,25 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
 
 async function cardView(actor: Actor, item: ItemRow): Promise<ContentItemView> {
   return (await itemViews(actor, [item], { card: true }))[0]!;
+}
+
+/** What an action answers when its actor can no longer see the publication it moved. */
+export interface ContentItemReceipt {
+  ok: true;
+  id: string;
+  status: ContentItemStatus;
+}
+
+/**
+ * The answer to an action: the card, or only a receipt when the move took
+ * the publication out of the actor's sight – a guest who returns it to draft
+ * is told it went, not shown the draft (KD3).
+ */
+async function actionResult(actor: Actor, item: ItemRow): Promise<ContentItemView | ContentItemReceipt> {
+  if (isGuest(actor) && !contentItemVisibleToGuest(item.status, item.pausedFrom)) {
+    return { ok: true, id: item.id, status: item.status as ContentItemStatus };
+  }
+  return cardView(actor, item);
 }
 
 export async function getItem(actor: Actor, id: string): Promise<ContentItemView> {
@@ -462,6 +489,14 @@ export async function updateItem(actor: Actor, id: string, input: z.infer<typeof
     patch.pausedFrom = 'draft';
     fellBack = true;
   }
+  // A rubric is required from review on (R7): judged on where this edit
+  // leaves the publication, a paused one by the status it resumes to.
+  const status = patch.status ?? before.status;
+  const standing = status === 'paused' ? (patch.pausedFrom !== undefined ? patch.pausedFrom : before.pausedFrom) : status;
+  const rubricAfter = patch.rubricId !== undefined ? patch.rubricId : before.rubricId;
+  if (!rubricAfter && standing && RUBRIC_REQUIRED.includes(standing as ContentItemStatus)) {
+    throw err.domain(`A publication that is ${standing.replace('_', ' ')} keeps its rubric; move it back to draft to clear it`, { field: 'rubricId' });
+  }
   if (!changed.size) return cardView(actor, before);
 
   const { db } = getDb();
@@ -505,7 +540,7 @@ function auditValue(row: ItemRow, field: string): unknown {
 }
 
 /** Moves the item's status with its version as the guard; 409 when it moved meanwhile. */
-async function moveStatus(tx: Tx, item: ItemRow, set: Partial<ItemRow>): Promise<ItemRow> {
+async function moveStatus(tx: Tx, item: ItemRow, set: { [K in keyof ItemRow]?: ItemRow[K] | SQL }): Promise<ItemRow> {
   const [row] = await tx.update(contentItems).set({ ...set, updatedAt: new Date() })
     .where(and(eq(contentItems.id, item.id), eq(contentItems.version, item.version)))
     .returning();
@@ -543,7 +578,7 @@ function notReady(problems: string[]) {
   return err.domain(`This publication is not ready for review: ${problems.join('; ')}.`, { problems });
 }
 
-export async function submitItem(actor: Actor, id: string, version?: number): Promise<ContentItemView> {
+export async function submitItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
   const { item, brand } = await assertItem(actor, id, 'member');
   assertItemWriter(actor);
   assertVersion(item, version, await cardView(actor, item));
@@ -552,7 +587,10 @@ export async function submitItem(actor: Actor, id: string, version?: number): Pr
   if (problems.length) throw notReady(problems);
   const { db } = getDb();
   const updated = await db.transaction(async (tx) => {
-    const row = await moveStatus(tx, item, { status: 'in_review', returned: false });
+    // The first time in review is when a guest's view of the comments starts.
+    const row = await moveStatus(tx, item, {
+      status: 'in_review', returned: false, firstSubmittedAt: sql`coalesce(${contentItems.firstSubmittedAt}, now())`,
+    });
     await publishEvent(tx, {
       type: 'content.submitted', aggregateType: 'content_item', aggregateId: id,
       payload: eventPayload(row, brand), actorId: actor.userId, actorType: actor.actorType,
@@ -563,13 +601,14 @@ export async function submitItem(actor: Actor, id: string, version?: number): Pr
     });
     return row;
   });
-  return cardView(actor, updated);
+  return actionResult(actor, updated);
 }
 
 /** The snapshot of an item as it stands, and its hash: SHA-256 of the canonical JSON (KD7). */
-export function snapshotOf(item: ItemRow, parts: Part[]): { snapshot: ContentSnapshot; hash: string } {
+export function snapshotOf(item: ItemRow, account: Pick<AccountRow, 'id' | 'handle' | 'networkId'>, parts: Part[]): { snapshot: ContentSnapshot; hash: string } {
   const snapshot: ContentSnapshot = {
-    accountId: item.accountId, type: item.type, publishAt: iso(item.publishAt), targetUrl: item.targetUrl,
+    accountId: account.id, accountHandle: account.handle, networkId: account.networkId,
+    type: item.type, publishAt: iso(item.publishAt), targetUrl: item.targetUrl,
     parts: parts.map((p) => ({ body: p.body })), assets: [],
   };
   return { snapshot, hash: sha256(canonicalJson(snapshot)) };
@@ -585,11 +624,16 @@ async function approveLoaded(actor: Actor, item: ItemRow, brand: BrandRow): Prom
   if (problems.length) throw notReady(problems);
   const { db } = getDb();
   return db.transaction(async (tx) => {
-    // Parts read inside the transaction, after the guarded update has locked
-    // the row: an edit committed in between bumped the version and fails it.
+    // The account first, under a share lock, in the order updateAccount
+    // takes them (account, then its items): an edit to its handle or network
+    // either waits for this approval and then withdraws it, or commits first
+    // and moves the item's version, which fails the guarded update below.
+    // Parts are read after that update has locked the row: an edit committed
+    // in between bumped the version and fails it too.
+    const [account] = await tx.select().from(contentAccounts).where(eq(contentAccounts.id, item.accountId)).for('share');
     const row = await moveStatus(tx, item, { status: 'approved' });
     const parts = await tx.select().from(contentItemParts).where(eq(contentItemParts.itemId, item.id)).orderBy(asc(contentItemParts.position));
-    const { snapshot, hash } = snapshotOf(item, parts.map((p) => ({ body: p.body })));
+    const { snapshot, hash } = snapshotOf(item, account!, parts.map((p) => ({ body: p.body })));
     await tx.insert(contentItemApprovals).values({
       id: ulid(), itemId: item.id, approverId: actor.userId, snapshot, snapshotHash: hash, itemVersion: item.version,
     });
@@ -606,12 +650,12 @@ async function approveLoaded(actor: Actor, item: ItemRow, brand: BrandRow): Prom
   });
 }
 
-export async function approveItem(actor: Actor, id: string, version: number): Promise<ContentItemView> {
+export async function approveItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
   assertReviewer(actor);
   const { item, brand } = await assertItem(actor, id, 'member');
   assertVersion(item, version, await cardView(actor, item));
   if (item.status !== 'in_review') throw err.domain(`Only a publication in review is approved; this one is ${item.status}`);
-  return cardView(actor, await approveLoaded(actor, item, brand));
+  return actionResult(actor, await approveLoaded(actor, item, brand));
 }
 
 export interface BulkApproveResult {
@@ -650,7 +694,7 @@ export async function approveBulk(actor: Actor, items: Array<{ id: string; versi
   return out;
 }
 
-export async function returnItem(actor: Actor, id: string, input: z.infer<typeof contentItemReturnSchema>): Promise<ContentItemView> {
+export async function returnItem(actor: Actor, id: string, input: z.infer<typeof contentItemReturnSchema>): Promise<ContentItemView | ContentItemReceipt> {
   assertReviewer(actor);
   const { item, brand } = await assertItem(actor, id, 'member');
   assertVersion(item, input.version, await cardView(actor, item));
@@ -674,10 +718,10 @@ export async function returnItem(actor: Actor, id: string, input: z.infer<typeof
     });
     return row;
   });
-  return cardView(actor, updated);
+  return actionResult(actor, updated);
 }
 
-export async function pauseItem(actor: Actor, id: string, version?: number): Promise<ContentItemView> {
+export async function pauseItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
   const { item } = await assertItem(actor, id, 'member');
   assertItemWriter(actor);
   assertVersion(item, version, await cardView(actor, item));
@@ -693,10 +737,10 @@ export async function pauseItem(actor: Actor, id: string, version?: number): Pro
     });
     return row;
   });
-  return cardView(actor, updated);
+  return actionResult(actor, updated);
 }
 
-export async function resumeItem(actor: Actor, id: string, version?: number): Promise<ContentItemView> {
+export async function resumeItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
   const { item } = await assertItem(actor, id, 'member');
   assertItemWriter(actor);
   assertVersion(item, version, await cardView(actor, item));
@@ -711,7 +755,7 @@ export async function resumeItem(actor: Actor, id: string, version?: number): Pr
     });
     return row;
   });
-  return cardView(actor, updated);
+  return actionResult(actor, updated);
 }
 
 const CHANGED_SINCE_APPROVAL = 'This publication changed since it was approved: the snapshot you published from is not the approved one. Do not publish it; read the publication again, and it goes out once a person approves it again.';
@@ -721,7 +765,7 @@ const CHANGED_SINCE_APPROVAL = 'This publication changed since it was approved: 
  * where. The hash proves which snapshot it posted; one that is not the live
  * snapshot's – the text was edited, or approved again since – is a 409.
  */
-export async function markPublished(actor: Actor, id: string, input: z.infer<typeof contentItemPublishedSchema>): Promise<ContentItemView> {
+export async function markPublished(actor: Actor, id: string, input: z.infer<typeof contentItemPublishedSchema>): Promise<ContentItemView | ContentItemReceipt> {
   const { item, brand } = await assertItem(actor, id, 'member');
   assertItemWriter(actor);
   if (item.status === 'published') throw err.conflict('This publication is already marked published', { status: item.status, publishedUrl: item.publishedUrl });
@@ -748,7 +792,7 @@ export async function markPublished(actor: Actor, id: string, input: z.infer<typ
     });
     return row;
   });
-  return cardView(actor, updated);
+  return actionResult(actor, updated);
 }
 
 /** Project admin, or the creator while it is still an idea or a draft. */
@@ -761,7 +805,15 @@ export async function deleteItem(actor: Actor, id: string): Promise<void> {
   }
   const { db } = getDb();
   await db.transaction(async (tx) => {
-    await tx.update(contentItems).set({ deletedAt: new Date() }).where(eq(contentItems.id, id));
+    // Guarded by what was checked: the version read, still live, and – for a
+    // creator who is not admin – still theirs and still an idea or a draft.
+    const [row] = await tx.update(contentItems).set({ deletedAt: new Date() })
+      .where(and(
+        eq(contentItems.id, id), eq(contentItems.version, item.version), isNull(contentItems.deletedAt),
+        role === 'admin' ? undefined : and(eq(contentItems.createdBy, actor.userId), inArray(contentItems.status, ['idea', 'draft'])),
+      ))
+      .returning({ id: contentItems.id });
+    assertUpdated(row, null);
     await writeActivity(tx, {
       entityType: 'content_item', entityId: id, action: 'deleted',
       before: { status: item.status, topic: item.topic }, actorId: actor.userId, actorType: actor.actorType,
@@ -790,8 +842,10 @@ export async function duplicateItem(actor: Actor, id: string, accountId: string)
 
 // ── Versions, comments, trail ──
 
+/** The text's history; a guest reviews the text as it is, not its drafts (KD3): an empty list. */
 export async function listVersions(actor: Actor, id: string) {
   await assertItem(actor, id, 'viewer');
+  if (isGuest(actor)) return [];
   const { db } = getDb();
   const rows = await db.select({ version: contentItemVersions, authorName: users.name })
     .from(contentItemVersions)
@@ -828,11 +882,21 @@ async function insertComment(
   return id;
 }
 
+/**
+ * The comments. A guest reads those made from the moment the publication
+ * first went to review on: what the team said about it while drafting is
+ * the team's (KD3).
+ */
 export async function listComments(actor: Actor, id: string) {
   await assertItem(actor, id, 'viewer');
   const { db } = getDb();
+  // Compared in SQL, at the database's precision; never submitted (null): none.
+  const sinceReview = sql`${contentItemComments.createdAt} >= (select ci.first_submitted_at from content_items ci where ci.id = ${id})`;
   return db.select().from(contentItemComments)
-    .where(and(eq(contentItemComments.itemId, id), isNull(contentItemComments.deletedAt)))
+    .where(and(
+      eq(contentItemComments.itemId, id), isNull(contentItemComments.deletedAt),
+      isGuest(actor) ? sinceReview : undefined,
+    ))
     .orderBy(asc(contentItemComments.createdAt), asc(contentItemComments.id));
 }
 
@@ -846,9 +910,14 @@ export async function addComment(actor: Actor, id: string, input: z.infer<typeof
   return { id: commentId };
 }
 
-/** The publication's trail, under its own rule: it is kept out of the general feeds (core/activity.ts). */
+/**
+ * The publication's trail, under its own rule: it is kept out of the general
+ * feeds (core/activity.ts). A guest gets an empty list, as on the brand's
+ * trail: it is the team's working record.
+ */
 export async function itemActivity(actor: Actor, id: string) {
   await assertItem(actor, id, 'viewer');
+  if (isGuest(actor)) return [];
   const { db } = getDb();
   return db.select().from(schema.activityLog)
     .where(and(eq(schema.activityLog.entityType, 'content_item'), eq(schema.activityLog.entityId, id)))

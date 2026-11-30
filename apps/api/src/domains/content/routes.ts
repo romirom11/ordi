@@ -33,7 +33,7 @@ const requireReviewSession: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
 };
 
-/** A JSON body, or {} when the request sends none (the action routes take an optional version). */
+/** A JSON body, or {} when the request sends none: the schema then names what is missing. */
 async function body(c: { req: { text: () => Promise<string> } }): Promise<unknown> {
   const raw = await c.req.text();
   if (!raw.trim()) return {};
