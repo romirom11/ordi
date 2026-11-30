@@ -10,8 +10,10 @@
  * (content_items.upsert_fingerprint, migration 0065).
  */
 import { describe, it, expect, beforeAll } from 'vitest';
+import { ulid } from 'ulid';
 import { getDb, schema, eq, and, isNull } from '@ordi/db';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
+import { generateToken, sha256 } from '../lib/crypto';
 
 type Req = ReturnType<typeof reqAs>;
 
@@ -34,6 +36,24 @@ async function itemsWithKey(key: string) {
   const { db } = getDb();
   return db.select().from(schema.contentItems)
     .where(and(eq(schema.contentItems.brandId, solovei), eq(schema.contentItems.externalKey, key), isNull(schema.contentItems.deletedAt)));
+}
+
+/**
+ * A token of the user's for an agent run: what a personal assistant's
+ * conversation or automation gets (runs.ts, startRun), under its owner's
+ * user id. Policy none, so it reaches the REST routes directly.
+ */
+async function runTokenOf(userId: string, runId: string): Promise<Req> {
+  const { db } = getDb();
+  const role = await db.select({ permission: schema.rolePermissions.permission }).from(schema.rolePermissions)
+    .innerJoin(schema.users, eq(schema.users.roleId, schema.rolePermissions.roleId)).where(eq(schema.users.id, userId));
+  const raw = `ordi_${generateToken(24)}`;
+  await db.insert(schema.apiTokens).values({
+    id: ulid(), userId, name: 'run token', hash: sha256(raw), prefix: raw.slice(0, 12), scopes: role.map((r) => r.permission), purpose: 'run', runId,
+  });
+  const headers = { authorization: `Bearer ${raw}`, 'content-type': 'application/json' };
+  const send = (method: string) => (path: string, body?: unknown) => app.request(`/api/v1${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  return { ...reqAs(''), get: (path: string) => app.request(`/api/v1${path}`, { headers }), post: send('POST'), patch: send('PATCH') };
 }
 
 async function versionsOf(id: string): Promise<number> {
@@ -170,7 +190,10 @@ describe('upsert by external key', () => {
 
     const made = await json(upsert(agent, { externalKey: 'dec-08-x', parts: [{ body: 'x' }] }));
     const update = await json(upsert(agent, { externalKey: 'dec-08-x', parts: [{ body: 'y' }], dryRun: true }));
-    expect(update).toEqual({ action: 'would_update', itemId: made.itemId, changed: ['parts'] });
+    expect(update).toEqual({ action: 'would_update', itemId: made.itemId, changed: ['parts'], version: made.item.version });
+    // An unchanged dry run answers with the card, so the caller needs no second request.
+    const same = await json(upsert(agent, { externalKey: 'dec-08-x', parts: [{ body: 'x' }], dryRun: true }));
+    expect(same).toMatchObject({ action: 'unchanged', itemId: made.itemId, version: made.item.version, item: { id: made.itemId, version: made.item.version } });
     expect((await json(owner.get(`/content/items/${made.itemId}`))).parts).toEqual([{ body: 'x' }]);
     // The dry run refuses what the write would refuse.
     await json(owner.patch(`/content/items/${made.itemId}`, { version: made.item.version, topic: 'A person was here' }));
@@ -186,6 +209,23 @@ describe('upsert by external key', () => {
     expect(none.status).toBe(409);
     const right = await upsert(owner, { externalKey: 'dec-09-x', parts: [{ body: 'y' }], expectItemId: made.itemId });
     expect(right.status).toBe(200);
+  });
+
+  it('refuses a write decided on a version that moved since, forced or not, and writes nothing', async () => {
+    const made = await json(upsert(agent, { externalKey: 'dec-11-x', parts: [{ body: 'agent text' }] }));
+    const plan = await json(upsert(agent, { externalKey: 'dec-11-x', parts: [{ body: 'regenerated' }], force: true, dryRun: true }));
+    expect(plan).toMatchObject({ action: 'would_update', version: made.item.version });
+    // A person edits between the decision and the write.
+    await json(owner.patch(`/content/items/${made.itemId}`, { version: made.item.version, parts: [{ body: 'Roman\'s edit' }] }));
+    for (const force of [true, false]) {
+      const late = await upsert(agent, { externalKey: 'dec-11-x', parts: [{ body: 'regenerated' }], force, expectItemId: made.itemId, expectVersion: plan.version });
+      expect(late.status).toBe(409);
+      expect((await json(late)).error).toMatchObject({ code: 'version_conflict', details: { itemId: made.itemId, version: made.item.version + 1 } });
+    }
+    expect((await json(owner.get(`/content/items/${made.itemId}`))).parts).toEqual([{ body: 'Roman\'s edit' }]);
+    // Decided again on the version there now, the forced write goes through.
+    const forced = await upsert(agent, { externalKey: 'dec-11-x', parts: [{ body: 'regenerated' }], force: true, expectVersion: made.item.version + 1 });
+    expect(forced.status).toBe(200);
   });
 
   it('refuses a guest of the project', async () => {
@@ -207,6 +247,31 @@ describe('textBy on the card', () => {
     // A change to something else leaves the text's author as it was.
     const moved = await json(agent.patch(`/content/items/${made.id}`, { version: edited.version, topic: 'New topic' }));
     expect(moved.textBy).toMatchObject({ id: users.owner!.userId, you: false });
+  });
+
+  it('tells a personal assistant\'s run from its owner\'s own hand under the same user id', async () => {
+    const assistant = await runTokenOf(users.owner!.userId, ulid());
+    // Roman writes in the app: not the assistant's text, though it runs as him.
+    const byHand = await json(owner.post('/content/items', { accountId: xAccount, parts: [{ body: 'Roman by hand' }] }));
+    expect(byHand.textBy).toMatchObject({ id: users.owner!.userId, you: true });
+    expect((await json(assistant.get(`/content/items/${byHand.id}`))).textBy).toMatchObject({ id: users.owner!.userId, you: false });
+    const [handVersion] = await getDb().db.select().from(schema.contentItemVersions).where(eq(schema.contentItemVersions.itemId, byHand.id));
+    expect(handVersion!.runId).toBeNull();
+
+    // The assistant writes in a run: its own, in this run and a later one, and not Roman's.
+    const runId = ulid();
+    const inRun = await runTokenOf(users.owner!.userId, runId);
+    const drafted = await json(inRun.post('/content/items', { accountId: xAccount, parts: [{ body: 'drafted in a run' }] }));
+    expect(drafted.textBy).toMatchObject({ id: users.owner!.userId, you: true });
+    expect((await json(assistant.get(`/content/items/${drafted.id}`))).textBy).toMatchObject({ you: true });
+    expect((await json(owner.get(`/content/items/${drafted.id}`))).textBy).toMatchObject({ id: users.owner!.userId, you: false });
+    const [runVersion] = await getDb().db.select().from(schema.contentItemVersions).where(eq(schema.contentItemVersions.itemId, drafted.id));
+    expect(runVersion!.runId).toBe(runId);
+
+    // Roman rewrites the assistant's draft by hand: the newest version is his again.
+    const rewritten = await json(owner.patch(`/content/items/${drafted.id}`, { version: drafted.version, parts: [{ body: 'Roman rewrote it' }] }));
+    expect(rewritten.textBy).toMatchObject({ you: true });
+    expect((await json(inRun.get(`/content/items/${drafted.id}`))).textBy).toMatchObject({ you: false });
   });
 
   it('is not on the list rows, and a guest never gets it', async () => {

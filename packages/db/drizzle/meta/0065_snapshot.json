@@ -1,5 +1,5 @@
 {
-  "id": "ee257bfb-b871-42a4-bdb0-1990bb282833",
+  "id": "fef326bd-dc35-44e6-8a23-482da460106b",
   "prevId": "d6f5b108-ff34-4e0a-9a86-9e6662c611f1",
   "version": "7",
   "dialect": "postgresql",
@@ -16427,6 +16427,12 @@
         },
         "author_id": {
           "name": "author_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "run_id": {
+          "name": "run_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false

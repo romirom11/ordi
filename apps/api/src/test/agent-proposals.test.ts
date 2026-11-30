@@ -928,6 +928,79 @@ describe('update_content and upsert_content (content plan U4)', () => {
     expect(twins).toHaveLength(1);
     void accountId;
   });
+
+  it('a forced upsert approved after a person edited again fails and writes nothing', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const args = { brand: 'Proposal Content', key: 'plan-dec-02', account: '@proposal_content', topic: 'Keyed twice', parts: ['v1'] };
+    const created = await call('upsert_content', args);
+    const first = await json(owner.get(`/content/items/${created.id}`));
+    const edited = await json(owner.patch(`/content/items/${created.id}`, { version: first.version, parts: [{ body: 'Roman\'s first edit' }] }));
+    const proposal = await call('upsert_content', { ...args, parts: ['regenerated'], force: true });
+    expect(proposal).toMatchObject({ proposed: true });
+    expect((await proposalRow(proposal.proposalId)).arguments).toMatchObject({ force: true, version: edited.version });
+
+    // Roman edits again while the proposal waits.
+    await json(owner.patch(`/content/items/${created.id}`, { version: edited.version, parts: [{ body: 'Roman\'s second edit' }] }));
+    const member = reqAs(ws.users.member!.cookie);
+    const stale = await json(member.post(`/agent-proposals/${proposal.proposalId}/approve`));
+    expect(stale.status).toBe('failed');
+    expect(stale.error).toMatch(/changed after you read it/);
+    expect((await json(owner.get(`/content/items/${created.id}`))).parts).toEqual([{ body: 'Roman\'s second edit' }]);
+  });
+
+  it('waits when the agent would only move an approved publication back to draft', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const rubricId = (await json(owner.post(`/content/brands/${brandId}/rubrics`, { name: 'Status check' }))).id;
+    const made = await json(owner.post('/content/items', {
+      accountId, rubricId, publishAt: '2026-12-02T09:00:00.000Z', parts: [{ body: 'Approved text' }],
+    }));
+    const submitted = await json(owner.post(`/content/items/${made.id}/submit`, { version: made.version }));
+    const approved = await json(owner.post(`/content/items/${made.id}/approve`, { version: submitted.version }));
+    expect(approved.status).toBe('approved');
+    const proposal = await call('update_content', { id: made.id, version: approved.version, status: 'draft' });
+    expect(proposal).toMatchObject({ proposed: true });
+    expect(await json(owner.get(`/content/items/${made.id}`))).toMatchObject({ status: 'approved', version: approved.version });
+  });
+
+  it('a personal assistant under its owner\'s id asks before rewriting the owner\'s own text, and fixes its own at once', async () => {
+    const member = reqAs(ws.users.member!.cookie);
+    const { db } = getDb();
+    // A conversation run of the member's assistant: its token is the member's (runs.ts, startRun).
+    const runId = ulid();
+    const tokenId = ulid();
+    const raw = `ordi_${generateToken(24)}`;
+    const role = await db.select({ permission: schema.rolePermissions.permission }).from(schema.rolePermissions)
+      .innerJoin(schema.users, eq(schema.users.roleId, schema.rolePermissions.roleId)).where(eq(schema.users.id, ws.users.member!.userId));
+    await db.insert(schema.agentRuns).values({
+      id: runId, agentUserId: ws.users.member!.userId, subject: 'conversation', conversationId: ulid(), trigger: 'manual',
+      status: 'running', runtime: 'claude_code', requestedBy: ws.users.member!.userId, tokenId,
+    });
+    await db.insert(schema.apiTokens).values({
+      id: tokenId, userId: ws.users.member!.userId, name: 'ordi assistant', hash: sha256(raw), prefix: raw.slice(0, 12),
+      scopes: role.map((r) => r.permission), purpose: 'assistant', confirmPolicy: 'irreversible', runId,
+    });
+    const assistant = await mcpWith(raw);
+    try {
+      const said = async (name: string, args: Record<string, unknown>) => {
+        const res = await assistant.callTool({ name, arguments: args });
+        expect(res.isError, textOf(res)).toBeFalsy();
+        return JSON.parse(textOf(res));
+      };
+      // The member wrote this by hand in the app.
+      const byHand = await json(member.post('/content/items', { accountId, topic: 'By hand', parts: [{ body: 'Written by the member' }] }));
+      const rewrite = await said('update_content', { id: byHand.id, version: byHand.version, parts: ['Rewritten by the assistant'] });
+      expect(rewrite).toMatchObject({ proposed: true });
+      expect((await json(member.get(`/content/items/${byHand.id}`))).parts).toEqual([{ body: 'Written by the member' }]);
+
+      // Its own draft, written in the run, it fixes at once.
+      const drafted = await said('create_content', { account: '@proposal_content', topic: 'By the assistant', parts: ['Draft — one'] });
+      const fixed = await said('update_content', { id: drafted.id, version: drafted.version, parts: ['Draft, one'] });
+      expect(fixed).not.toHaveProperty('proposed');
+      expect(fixed.warnings).toEqual([]);
+    } finally {
+      await assistant.close();
+    }
+  });
 });
 
 describe('policy none', () => {

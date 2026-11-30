@@ -271,9 +271,15 @@ export const contentItemUpsertSchema = z.object({
    * proposal's): refused when it now names another one, or none (null).
    */
   expectItemId: idSchema.nullable(),
+  /**
+   * The version the publication had when the call was decided (a dry run's,
+   * or the one the agent read): refused when it moved since, so a forced
+   * write never lands on an edit made after that read.
+   */
+  expectVersion: z.number().int().min(1),
 }).partial({
   type: true, publishAt: true, timezone: true, topic: true, rubricId: true, targetUrl: true, mediaNote: true,
-  sources: true, assigneeId: true, parts: true, status: true, force: true, dryRun: true, expectItemId: true,
+  sources: true, assigneeId: true, parts: true, status: true, force: true, dryRun: true, expectItemId: true, expectVersion: true,
 });
 
 /** The version the caller saw: a publication someone changed meanwhile is a 409, not a move it was not read for. */

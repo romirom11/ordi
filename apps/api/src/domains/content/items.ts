@@ -101,8 +101,12 @@ export interface ContentItemView {
   /**
    * The card, for a reader who is not a guest: who wrote the text as it
    * stands (the newest version's author), and whether that is this reader.
-   * The MCP tools ask a person before an agent rewrites text it did not
-   * write (U4).
+   * `you` also needs the same hand: a version written in an agent run is the
+   * reader's only when the reader is an agent run too, and one written
+   * outside a run only when the reader is not. A personal assistant runs
+   * under its owner's user id, so the author alone would make the owner's
+   * own text the assistant's. The MCP tools ask a person before an agent
+   * rewrites text it did not write (U4).
    */
   textBy?: { id: string; name: string; actorType: string; you: boolean } | null;
   /** What this reader may do with it. */
@@ -161,17 +165,36 @@ async function latestApprovals(itemIds: string[], reader: Pick<Tx, 'select'> = g
   return out;
 }
 
-/** Who wrote each item's text as it stands: the author of its newest version. */
-async function latestTextAuthors(itemIds: string[]): Promise<Map<string, string | null>> {
-  const out = new Map<string, string | null>();
+interface TextAuthor {
+  authorId: string | null;
+  /** The agent run that wrote it; null for a person's session (and every version before migration 0065). */
+  runId: string | null;
+}
+
+/** Who wrote each item's text as it stands: the author of its newest version, and the run it came from. */
+async function latestTextAuthors(itemIds: string[]): Promise<Map<string, TextAuthor>> {
+  const out = new Map<string, TextAuthor>();
   if (!itemIds.length) return out;
   const { db } = getDb();
-  const rows = await db.selectDistinctOn([contentItemVersions.itemId], { itemId: contentItemVersions.itemId, authorId: contentItemVersions.authorId })
+  const rows = await db.selectDistinctOn([contentItemVersions.itemId], {
+    itemId: contentItemVersions.itemId, authorId: contentItemVersions.authorId, runId: contentItemVersions.runId,
+  })
     .from(contentItemVersions)
     .where(inArray(contentItemVersions.itemId, itemIds))
     .orderBy(contentItemVersions.itemId, desc(contentItemVersions.createdAt), desc(contentItemVersions.id));
-  for (const r of rows) out.set(r.itemId, r.authorId);
+  for (const r of rows) out.set(r.itemId, { authorId: r.authorId, runId: r.runId });
   return out;
+}
+
+/**
+ * Whether the reader wrote the text as it stands: the same user, and the same
+ * hand. An agent run owns only what an agent run wrote: under its owner's id a
+ * personal assistant must not take the owner's own text for its own, and a
+ * version that names no run counts as a person's.
+ */
+function textIsReaders(actor: Actor, author: TextAuthor): boolean {
+  if (author.authorId !== actor.userId) return false;
+  return actor.runId ? author.runId !== null : author.runId === null;
 }
 
 /** Whether the item's newest approval still stands: approved, published, or paused from approved. */
@@ -199,12 +222,12 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
     rubricIds.length && !guest ? db.select().from(contentRubrics).where(inArray(contentRubrics.id, rubricIds)) : Promise.resolve([]),
     partsOf(ids),
     opts.card ? latestApprovals(ids.filter((id) => snapshotStands(items.find((i) => i.id === id)!))) : Promise.resolve(new Map<string, ApprovalRow>()),
-    opts.card && !guest ? latestTextAuthors(ids) : Promise.resolve(new Map<string, string | null>()),
+    opts.card && !guest ? latestTextAuthors(ids) : Promise.resolve(new Map<string, TextAuthor>()),
   ]);
   const userIds = [...new Set([
     ...items.map((i) => i.assigneeId),
     ...[...approvals.values()].map((a) => a.approverId),
-    ...textAuthors.values(),
+    ...[...textAuthors.values()].map((t) => t.authorId),
   ].filter((x): x is string => !!x))];
   const people = userIds.length
     ? new Map((await db.select({ id: users.id, name: users.name, actorType: users.actorType }).from(users).where(inArray(users.id, userIds))).map((u) => [u.id, u]))
@@ -271,8 +294,10 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
       if (!guest) view.warnings = checkContentText(itemParts, { name: a.network.name, charLimit: a.network.charLimit }, brandCard(b.brand));
       if (!guest) {
         const author = textAuthors.get(i.id);
-        const p = author ? people.get(author) : undefined;
-        view.textBy = author ? { id: author, name: p?.name ?? '', actorType: p?.actorType ?? 'user', you: author === actor.userId } : null;
+        const p = author?.authorId ? people.get(author.authorId) : undefined;
+        view.textBy = author?.authorId
+          ? { id: author.authorId, name: p?.name ?? '', actorType: p?.actorType ?? 'user', you: textIsReaders(actor, author) }
+          : null;
       }
     }
     return view;
@@ -379,7 +404,9 @@ async function writeParts(tx: Tx, actor: Actor, itemId: string, parts: Part[], r
     await tx.insert(contentItemParts).values(parts.map((p, position) => ({ id: ulid(), itemId, position, body: p.body })));
   }
   // Every change to the text is kept (R6).
-  await tx.insert(contentItemVersions).values({ id: ulid(), itemId, parts: parts.map((p) => ({ body: p.body })), authorId: actor.userId });
+  await tx.insert(contentItemVersions).values({
+    id: ulid(), itemId, parts: parts.map((p) => ({ body: p.body })), authorId: actor.userId, runId: actor.runId ?? null,
+  });
 }
 
 function externalKeyTaken(key: string | null | undefined) {
@@ -621,7 +648,9 @@ export interface ContentUpsertResult {
   itemId: string | null;
   /** The fields it changes (or would), by CONTENT_UPSERT_FIELDS name. */
   changed: string[];
-  /** The card, after a write or for an unchanged publication; none on a dry run. */
+  /** The version of the publication the key found, as this call read it: what expectVersion pins a later write to. */
+  version?: number;
+  /** The card, after a write or for an unchanged publication (dry run or not); none for a dry run that would write. */
   item?: ContentItemView;
 }
 
@@ -666,6 +695,11 @@ export async function upsertItem(actor: Actor, input: UpsertInput): Promise<Cont
 
   // The key is the brand's, but the item answers to its own access rules.
   await assertItem(actor, existing.id, 'member');
+  // Decided on an earlier read (a dry run, an approved proposal): a version
+  // that moved since is refused, so the caller decides again on what is there.
+  if (input.expectVersion !== undefined && existing.version !== input.expectVersion) {
+    throw err.conflict('The record was modified by someone else', { itemId: existing.id, version: existing.version });
+  }
   const current = upsertStateOf(existing, (await partsOf([existing.id])).get(existing.id) ?? []);
   const next: UpsertState = {
     accountId: account.id,
@@ -682,7 +716,7 @@ export async function upsertItem(actor: Actor, input: UpsertInput): Promise<Cont
   };
   const changed = CONTENT_UPSERT_FIELDS.filter((f) => canonicalJson(current[f]) !== canonicalJson(next[f]));
   if (!changed.length) {
-    return { action: 'unchanged', itemId: existing.id, changed: [], ...(input.dryRun ? {} : { item: await cardView(actor, existing) }) };
+    return { action: 'unchanged', itemId: existing.id, changed: [], version: existing.version, item: await cardView(actor, existing) };
   }
   if (!input.force) {
     if (!existing.upsertFingerprint || existing.upsertFingerprint !== fingerprintOf(current)) {
@@ -700,14 +734,14 @@ export async function upsertItem(actor: Actor, input: UpsertInput): Promise<Cont
       );
     }
   }
-  if (input.dryRun) return { action: 'would_update', itemId: existing.id, changed };
+  if (input.dryRun) return { action: 'would_update', itemId: existing.id, changed, version: existing.version };
   const patch: z.infer<typeof contentItemPatchSchema> = { version: existing.version };
   for (const f of changed) {
     if (f === 'parts') patch.parts = next.parts;
     else (patch as Record<string, unknown>)[f] = next[f];
   }
   const item = await updateItem(actor, existing.id, patch, { upsertFingerprint: fingerprintOf(next) });
-  return { action: 'updated', itemId: existing.id, changed, item };
+  return { action: 'updated', itemId: existing.id, changed, version: item.version, item };
 }
 
 /** Moves the item's status with its version as the guard; 409 when it moved meanwhile. */

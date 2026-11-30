@@ -170,6 +170,13 @@ export const contentItemVersions = pgTable('content_item_versions', {
   /** [{ body }, …] as the parts stood after the change. */
   parts: jsonb('parts').notNull(),
   authorId: text('author_id').references(() => users.id),
+  /**
+   * The agent run that wrote this text (U4), or null when a person wrote it in
+   * a session. A personal assistant runs under its owner's user id, so the
+   * author alone does not tell the owner's own hand from the assistant's.
+   * Kept as plain text, without a reference, so the record outlives the run.
+   */
+  runId: text('run_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   itemIdx: index('content_item_versions_item_idx').on(t.itemId, t.createdAt),
