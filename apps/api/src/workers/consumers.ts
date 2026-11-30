@@ -20,6 +20,8 @@ import { queueRun, activeRunForTask } from '../domains/agents/runs';
 import { agentProfilesAmong } from '../domains/agents/profiles';
 import { userCanOpenPage, userCanOpenProject } from '../core/access';
 import { startFromEvent } from '../domains/automations/service';
+import { userCanSeeContentItem } from '../domains/content/access';
+import { itemLabel } from '../domains/content/items';
 
 export interface Consumer {
   name: string;
@@ -47,6 +49,12 @@ interface NotifyOptions {
    */
   pageId?: string | null;
   /**
+   * The publication the news is about. Recipients who cannot see it now are
+   * skipped: a guest of its project sees publications only from review on,
+   * so a mention or a return on a draft must not reach them.
+   */
+  contentItemId?: string | null;
+  /**
    * The owner of the person's own agent that caused the event. Its routine
    * work (comments, status moves) is theirs already and would bury them;
    * only a question put to them – an @-mention – reaches them.
@@ -59,7 +67,7 @@ interface NotifyOptions {
  * them: a question put to them – an @-mention on a task or a knowledge-base
  * page, or a task left waiting on them (ask_for_input).
  */
-const REACHES_OWNER = new Set(['comment.mentioned', 'page.mentioned', 'task.input_requested']);
+const REACHES_OWNER = new Set(['comment.mentioned', 'page.mentioned', 'task.input_requested', 'content.mentioned']);
 
 async function notify(
   eventId: string,
@@ -82,6 +90,7 @@ async function notify(
     if (!user || !user.isActive || user.actorType !== 'user') continue;
     if (options.projectId && !(await userCanOpenProject(userId, options.projectId))) continue;
     if (options.pageId && !(await userCanOpenPage(userId, options.pageId))) continue;
+    if (options.contentItemId && !(await userCanSeeContentItem(userId, options.contentItemId))) continue;
     const prefs = (user?.emailNotificationPrefs as Record<string, boolean>) ?? {};
     const dedupeKey = `${eventId}:notifications:${userId}:${type}`;
     let email: QueuedEmailInput | null = null;
@@ -163,7 +172,7 @@ const NOTIFY_KEYS = new Set([
   'task.assigned', 'comment.mentioned', 'comment.created', 'task.status_changed', 'task.input_requested',
   'invoice.paid', 'payment.recorded', 'quote.accepted', 'quote.declined',
   'leave.requested', 'leave.decided',
-  'sales.work_digest', 'agent.run_finished', 'agent.needs_input',
+  'sales.work_digest', 'agent.run_finished', 'agent.needs_input', 'content.returned',
 ]);
 
 /**
@@ -173,6 +182,7 @@ const NOTIFY_KEYS = new Set([
  */
 const NOTIFY_TEMPLATE_ALIASES: Record<string, string> = {
   'page.mentioned': 'comment.mentioned',
+  'content.mentioned': 'comment.mentioned',
   'git.pr_merged': 'task.status_changed',
 };
 
@@ -194,6 +204,7 @@ export function notificationPath(type: string, payload: Record<string, unknown>)
   const spaceId = payload.spaceId as string | undefined;
   // A KB mention lands on the page, not on an unrelated task list.
   if (pageId && spaceId) return `/kb/${spaceId}/${pageId}`;
+  if (type.startsWith('content.')) return payload.itemId ? `/content?item=${payload.itemId as string}` : '/content';
   if (type.startsWith('task.') || type.startsWith('comment.') || type.startsWith('git.')
     || type === 'agent.run_finished' || type === 'agent.needs_input') {
     return projectId && taskId ? `/projects/${projectId}/tasks/${taskId}` : '/my-tasks';
@@ -336,6 +347,14 @@ async function enrichNotifyPayload(ev: DomainEvent): Promise<Record<string, unkn
       if (!p.ownerId) p.ownerId = await companyOwnerId(quote.companyId);
     }
   }
+  // A publication's news names its brand and topic, read now.
+  if (ev.aggregateType === 'content_item') {
+    const label = await itemLabel(ev.aggregateId);
+    if (label) {
+      if (!p.ref) p.ref = label.ref;
+      if (!p.title) p.title = label.title;
+    }
+  }
   // People and agents alike: "someone commented" says nothing about who.
   if (!p.actorName && ev.actorId && (ev.actorType === 'user' || ev.actorType === 'agent')) {
     const [actor] = await db.select({ name: schema.users.name })
@@ -360,7 +379,7 @@ const notifications: Consumer = {
     // to them; every case below passes this on.
     // Only news about a project's work is gated by the project: an invoice or a
     // leave request may name a project its finance or HR audience cannot open.
-    const aboutProjectWork = /^(task|comment|agent|git)\./.test(ev.type);
+    const aboutProjectWork = /^(task|comment|agent|git|content)\./.test(ev.type);
     let quietFor: string | null = null;
     if (ev.actorType === 'agent' && ev.actorId) {
       const [ext] = await getDb().db.select({ kind: schema.externalAgents.kind, ownerUserId: schema.externalAgents.ownerUserId })
@@ -451,6 +470,13 @@ const notifications: Consumer = {
       }
       case 'agent.needs_input':
         await notify(ev.id, [p.requestedBy, reporterOf(p)], 'agent.needs_input', p.ref ?? null, p, self);
+        break;
+      // Whoever wrote and whoever owns a returned publication: it is theirs to fix.
+      case 'content.returned':
+        await notify(ev.id, [p.assigneeId, p.createdBy], 'content.returned', p.ref ?? null, p, { ...self, contentItemId: ev.aggregateId });
+        break;
+      case 'content.mentioned':
+        await notify(ev.id, p.mentions ?? [], 'content.mentioned', p.ref ?? null, p, { ...self, contentItemId: ev.aggregateId });
         break;
       case 'sales.work_digest_due': {
         const digest = await liveSalesDigest(p.userId, p.localDate);

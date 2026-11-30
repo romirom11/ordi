@@ -14,11 +14,14 @@
  *   guest, who cannot read the card, cannot write it either.
  */
 import { getDb, schema, eq, and, or, asc, isNull, inArray } from '@ordi/db';
+import { contentItemVisibleToGuest } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { assertProjectRank } from '../../core/access';
+import { assertProjectRank, effectiveProjectRole, userCanOpenProject } from '../../core/access';
+import { loadRolePermissions } from '../../core/rbac';
 import { err } from '../../lib/errors';
 
 export type BrandRow = typeof schema.contentBrands.$inferSelect;
+export type ItemRow = typeof schema.contentItems.$inferSelect;
 type ProjectRole = 'viewer' | 'member' | 'admin';
 
 /** A guest: reaches projects only by membership, and the card is not theirs to read. */
@@ -85,4 +88,92 @@ export async function visibleBrands(actor: Actor, projectId?: string): Promise<B
     ))
     .orderBy(asc(contentBrands.position), asc(contentBrands.name));
   return rows.map((r) => r.brand);
+}
+
+/* ─────────────────────────────── Publications (U2) ─────────────────────────────── */
+
+export interface ItemAccess {
+  item: ItemRow;
+  brand: BrandRow;
+  /** The actor's role on the brand's project. */
+  role: ProjectRole;
+}
+
+const ITEM_NOT_FOUND = 'Publication not found';
+
+/**
+ * A live publication and the actor's right to it (KD3). Every read path –
+ * list, card, versions, comments, activity – and every write starts here:
+ * - its brand's project decides, 404 for someone who cannot open it;
+ * - a guest of that project sees a publication only from review on
+ *   (contentItemVisibleToGuest), and is told an idea or a draft is not there;
+ * - below minRole on a publication they can see: 403.
+ */
+export async function assertItem(actor: Actor, itemId: string, minRole: ProjectRole = 'viewer'): Promise<ItemAccess> {
+  const { db } = getDb();
+  const [row] = await db
+    .select({ item: schema.contentItems, brand: schema.contentBrands, visibility: schema.projects.visibility })
+    .from(schema.contentItems)
+    .innerJoin(schema.contentBrands, eq(schema.contentBrands.id, schema.contentItems.brandId))
+    .innerJoin(schema.projects, eq(schema.projects.id, schema.contentBrands.projectId))
+    .where(and(
+      eq(schema.contentItems.id, itemId), isNull(schema.contentItems.deletedAt),
+      isNull(schema.contentBrands.deletedAt), isNull(schema.projects.deletedAt),
+    ));
+  if (!row) throw err.notFound(ITEM_NOT_FOUND);
+  const project = { id: row.brand.projectId, visibility: row.visibility as 'workspace' | 'private' };
+  try {
+    assertProjectRank(actor, project, 'viewer');
+  } catch (e) {
+    if ((e as { code?: string }).code === 'not_found') throw err.notFound(ITEM_NOT_FOUND);
+    throw e;
+  }
+  if (isGuest(actor) && !contentItemVisibleToGuest(row.item.status, row.item.pausedFrom)) throw err.notFound(ITEM_NOT_FOUND);
+  if (minRole !== 'viewer') assertProjectRank(actor, project, minRole);
+  return { item: row.item, brand: row.brand, role: effectiveProjectRole(actor, project) ?? 'viewer' };
+}
+
+/**
+ * Writing a publication – its text, time, account, status up to review – is
+ * for the people and agents who work on the brand's project. A guest reviews
+ * (approves, returns, comments) but does not edit.
+ */
+export function assertItemWriter(actor: Actor): void {
+  if (isGuest(actor)) {
+    throw err.forbidden('A guest of the project reviews publications but does not edit them.', 'projects.read');
+  }
+}
+
+/**
+ * Approving and returning take a person signed in to ordi (KD6): never an
+ * agent, whatever it holds, and never an API token, the same rule as agent
+ * proposal decisions (requireSession on /agent-proposals/:id/approve). The
+ * routes refuse a token before this runs; the service checks again, since
+ * it is the rule and not the route's.
+ */
+export function assertReviewer(actor: Actor): void {
+  if (actor.actorType !== 'user') {
+    throw err.forbidden('A publication is approved or returned by a person in ordi, never by an agent. Submit it for review and a person decides.');
+  }
+  if (actor.tokenScopes !== null) {
+    throw err.forbidden('Approving or returning a publication takes a person signed in to ordi; an API token cannot do it.');
+  }
+}
+
+/**
+ * Whether a given person may see a publication now, by assertItem's rule:
+ * checked before telling them about it, so a mention or a return never
+ * names a draft to a guest, or anything to someone off the project.
+ */
+export async function userCanSeeContentItem(userId: string, itemId: string): Promise<boolean> {
+  const { db } = getDb();
+  const [row] = await db
+    .select({ status: schema.contentItems.status, pausedFrom: schema.contentItems.pausedFrom, projectId: schema.contentBrands.projectId })
+    .from(schema.contentItems)
+    .innerJoin(schema.contentBrands, eq(schema.contentBrands.id, schema.contentItems.brandId))
+    .where(and(eq(schema.contentItems.id, itemId), isNull(schema.contentItems.deletedAt), isNull(schema.contentBrands.deletedAt)));
+  if (!row || !(await userCanOpenProject(userId, row.projectId))) return false;
+  if (contentItemVisibleToGuest(row.status, row.pausedFrom)) return true;
+  const [user] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, userId));
+  return !!user && (await loadRolePermissions(user.roleId)).has('projects.read');
 }

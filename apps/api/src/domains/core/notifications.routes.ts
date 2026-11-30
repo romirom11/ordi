@@ -8,10 +8,11 @@ import { accessibleProjectIds, spaceAccessSets } from '../../core/access';
  * Notification types about a project's work, stored with its projectId in the
  * payload: the ones the notifications consumer gates by project before
  * writing (workers/consumers.ts, aboutProjectWork), plus the secret reminders
- * and overrides the secrets service writes itself. Finance, leave and sales
+ * and overrides the secrets service writes itself, and the content news about
+ * a brand's publications. Finance, leave and sales
  * news may name a project its audience cannot open, and stays.
  */
-const PROJECT_WORK_TYPES = ['task', 'comment', 'agent', 'git', 'secret'];
+const PROJECT_WORK_TYPES = ['task', 'comment', 'agent', 'git', 'secret', 'content'];
 
 /**
  * `col = any($1)` with the ids as one array parameter: a workspace's project

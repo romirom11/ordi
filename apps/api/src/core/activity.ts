@@ -77,8 +77,11 @@ export function activityFeedPermission(entityType: string): Permission | undefin
  * secret's own access rule (secrets/service secretActivity) instead. A
  * brand's trail holds its card – bans, number rules, facts – which a guest
  * of its project may not read; it is served by content/service brandActivity.
+ * A publication's trail answers to the publication's rule – a guest of its
+ * project sees nothing of an idea or a draft – and is served by
+ * content/items itemActivity.
  */
-export const PRIVATE_ACTIVITY_TYPES: readonly string[] = ['project_secret', 'content_brand'];
+export const PRIVATE_ACTIVITY_TYPES: readonly string[] = ['project_secret', 'content_brand', 'content_item'];
 const PRIVATE_ACTIVITY = new Set(PRIVATE_ACTIVITY_TYPES);
 
 /** Where an activity record lives: entity type -> the project or space that owns it. */
