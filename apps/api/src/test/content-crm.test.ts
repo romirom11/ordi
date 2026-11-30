@@ -234,11 +234,21 @@ describe('the touch follows its publication', () => {
     expect((await touchOf(item.id))[0]!.status).toBe('cancelled');
   });
 
-  it('leaves a touch\'s words to its publication: the CRM edit route refuses it', async () => {
-    const item = await comment();
+  it('leaves a touch to its publication: the sales-activity routes refuse to edit, complete or cancel it', async () => {
+    const item = await comment({ topic: 'Off-project topic' });
     const link = await json(owner.post(`/content/items/${item.id}/crm-link`, { leadId: lead }));
-    const res = await owner.patch(`/sales-activities/${link.activityId}`, { subject: 'Rewritten', version: link.version });
-    expect(res.status).toBe(422);
+    const edit = await owner.patch(`/sales-activities/${link.activityId}`, { subject: 'Rewritten', version: link.version });
+    expect(edit.status).toBe(422);
+    // A stale version from a writer off the brand's project is refused before any 409 could hand back the row.
+    const stale = await sales.patch(`/sales-activities/${link.activityId}`, { subject: 'Rewritten', version: link.version + 9 });
+    expect(stale.status).toBe(422);
+    expect(await stale.text()).not.toContain('Off-project topic');
+    for (const action of ['complete', 'cancel']) {
+      const res = await sales.post(`/sales-activities/${link.activityId}/${action}`, { version: link.version + 9 });
+      expect(res.status, action).toBe(422);
+      expect(await res.text()).not.toContain('Off-project topic');
+    }
+    expect((await touchOf(item.id))[0]).toMatchObject({ status: 'planned', subject: 'Off-project topic' });
   });
 });
 

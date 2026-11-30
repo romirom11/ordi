@@ -78,6 +78,12 @@ async function liveTouch(reader: Pick<Tx, 'select'>, itemId: string, lock = fals
   return row;
 }
 
+/** The link as this actor may read it: a deal they do not read is left out. */
+async function linkViewFor(reader: Pick<Tx, 'select'>, actor: Actor, a: ActivityRow): Promise<ContentCrmLinkView> {
+  const view = await linkView(reader, a);
+  return a.dealId && !actor.access.permissions.has('deals.read') ? { ...view, deal: null } : view;
+}
+
 async function linkView(reader: Pick<Tx, 'select'>, a: ActivityRow): Promise<ContentCrmLinkView> {
   const [lead] = a.leadId ? await reader.select({ id: leads.id, title: leads.title }).from(leads).where(eq(leads.id, a.leadId)) : [];
   const [deal] = a.dealId ? await reader.select({ id: deals.id, title: deals.title }).from(deals).where(eq(deals.id, a.dealId)) : [];
@@ -154,12 +160,8 @@ export async function getCrmLink(actor: Actor, itemId: string): Promise<ContentC
   if (!actor.access.permissions.has('crm.read')) throw err.forbidden('Missing permission crm.read', 'crm.read');
   const { db } = getDb();
   const touch = await liveTouch(db, itemId);
-  if (!touch) return null;
-  if (touch.dealId && !actor.access.permissions.has('deals.read')) {
-    // Linked to a deal this reader does not read: say only that it is linked.
-    return { ...(await linkView(db, touch)), deal: null };
-  }
-  return linkView(db, touch);
+  // Linked to a deal this reader does not read: the deal is left out.
+  return touch ? linkViewFor(db, actor, touch) : null;
 }
 
 /** Link a comment or reply to a lead, contact or company (R20): a touch on its lead or deal. */
@@ -178,7 +180,7 @@ export async function linkItemToCrm(actor: Actor, itemId: string, input: z.infer
       assertSalesWrite(actor, parent.dealId);
       await assertContactCompany(parent.companyId, parent.contactId, tx);
       const existing = await liveTouch(tx, itemId);
-      if (existing) throw err.conflict('This publication is already linked to the CRM: unlink it first to link it elsewhere.', await linkView(tx, existing));
+      if (existing) throw err.conflict('This publication is already linked to the CRM: unlink it first to link it elsewhere.', await linkViewFor(tx, actor, existing));
       const [net] = await tx.select({ kind: contentNetworks.kind }).from(contentAccounts)
         .innerJoin(contentNetworks, eq(contentNetworks.id, contentAccounts.networkId))
         .where(eq(contentAccounts.id, item.accountId));
@@ -216,7 +218,7 @@ export async function linkItemToCrm(actor: Actor, itemId: string, input: z.infer
         actorId: actor.userId, actorType: actor.actorType,
       });
       const [row] = await tx.select().from(salesActivities).where(eq(salesActivities.id, id));
-      return linkView(tx, row!);
+      return linkViewFor(tx, actor, row!);
     });
   } catch (e) {
     // Two links at once: the one-live-touch index lets only the first in.
@@ -239,7 +241,7 @@ export async function unlinkItemFromCrm(actor: Actor, itemId: string, version?: 
     const touch = await liveTouch(tx, itemId, true);
     if (!touch) throw err.notFound('This publication is not linked to the CRM');
     assertSalesWrite(actor, touch.dealId);
-    assertVersion(touch, version, await linkView(tx, touch));
+    assertVersion(touch, version, await linkViewFor(tx, actor, touch));
     const planned = touch.status === 'planned';
     const [row] = await tx.update(salesActivities)
       .set(planned

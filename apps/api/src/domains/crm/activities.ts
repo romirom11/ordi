@@ -43,6 +43,19 @@ const ACTIVITY_UPDATE_FIELDS = [
  * as its type, channel, date and status only (hideUnseenTouches): `viewer`
  * is whom the rows are for.
  */
+/**
+ * A publication's touch (content plan U7) moves with its publication: it
+ * completes when that is marked published, is cancelled by unlinking it, and
+ * carries its topic and links. The sales-activity routes leave it alone, so
+ * a CRM writer who cannot open the brand's project never reads or rewrites
+ * them through a version conflict or an edit.
+ */
+function assertNotTouch(activity: { contentItemId: string | null }): void {
+  if (activity.contentItemId) {
+    throw err.domain('This is a publication\'s touch: it completes when the publication is marked published, and its topic, link and time follow the publication. Change it in the content plan, or unlink it there.');
+  }
+}
+
 export async function listSalesActivities(viewer: Actor, params: {
   leadId?: string;
   dealId?: string;
@@ -211,11 +224,10 @@ export async function updateSalesActivity(actor: Actor, id: string, input: Sales
   return db.transaction(async (tx) => {
     const before = await salesActivityRecord(tx, id, true);
     assertSalesWrite(actor, before.dealId);
+    // Before the version check, whose 409 would hand back the touch's topic and links.
+    assertNotTouch(before);
     assertVersion(before, input.version, before);
     if (before.status !== 'planned') throw err.domain('Only planned activities can be edited');
-    if (before.contentItemId) {
-      throw err.domain('This is a publication\'s touch: its topic, link and time follow the publication. Change the publication in the content plan, or unlink it there.');
-    }
     const patch = pickDefined(input, ACTIVITY_UPDATE_FIELDS);
     if (input.dueAt !== undefined) patch.dueAt = new Date(input.dueAt);
     if (!Object.keys(patch).length) return before;
@@ -249,6 +261,7 @@ export async function completeSalesActivity(actor: Actor, id: string, input: Sal
     )).for('update');
     if (!before) throw err.notFound('Sales activity not found');
     assertSalesWrite(actor, before.dealId);
+    if (before.status === 'planned') assertNotTouch(before);
     if (before.status === 'completed') {
       const [next] = before.sequenceEnrollmentId
         ? await tx.select({ id: schema.salesActivities.id }).from(schema.salesActivities).where(and(
@@ -322,6 +335,7 @@ export async function cancelSalesActivity(actor: Actor, id: string, version?: nu
     const before = await salesActivityRecord(tx, id, true);
     assertSalesWrite(actor, before.dealId);
     if (before.status === 'cancelled') return;
+    assertNotTouch(before);
     if (before.status !== 'planned') throw err.domain('Only planned activities can be cancelled');
     assertVersion(before, version, before);
     const [cancelled] = await tx.update(schema.salesActivities).set({ status: 'cancelled' })
