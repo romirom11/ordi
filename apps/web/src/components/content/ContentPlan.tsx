@@ -6,6 +6,7 @@
  * notification links to (`?item=`) opens over it.
  */
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, ChevronLeft, ChevronRight, Inbox as InboxIcon } from 'lucide-react';
 import { CONTENT_ITEM_TYPES, type ContentItemType } from '@ordi/shared';
@@ -31,10 +32,16 @@ import { moveToDay, moveToHour, placeOnDay, stepAnchor, viewRange } from './sche
 import './planI18n';
 import './ideasI18n';
 
-export function ContentPlan({ brands, brandsLoading, creating, onCreating }: {
+export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolbarSlot }: {
   brands: ContentBrand[]; brandsLoading: boolean;
   /** The New publication dialog: opened from the page header's primary action. */
   creating: boolean; onCreating: (open: boolean) => void;
+  /**
+   * The trailing side of the page's tab strip. The date navigation and the
+   * undated tray render there, so tabs and "where in time" share one line;
+   * without a slot they get a line of their own.
+   */
+  toolbarSlot?: HTMLElement | null;
 }) {
   const t = useT();
   const navigate = useNavigate();
@@ -106,35 +113,41 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating }: {
   const title = mode === 'month' ? formatMonthTitle(anchor) : `${fmtDayHeading(days[0]!)} – ${fmtDayHeading(days[days.length - 1]!)}`;
   const writable = writableBrands(brands);
 
+  const timeNav = (
+    <>
+      <div className="flex items-center gap-0.5">
+        <Tooltip label={t('content.prev')}>
+          <IconButton onClick={() => step(-1)} aria-label={t('content.prev')}><ChevronLeft size={15} /></IconButton>
+        </Tooltip>
+        <Button size="sm" variant="outline" onClick={() => setParam('date', null)}>{t('content.today')}</Button>
+        <Tooltip label={t('content.next')}>
+          <IconButton onClick={() => step(1)} aria-label={t('content.next')}><ChevronRight size={15} /></IconButton>
+        </Tooltip>
+      </div>
+      <h2 className="text-sm font-semibold capitalize" data-testid="content-range">{title}</h2>
+      <Button
+        size="sm"
+        variant={showUndated ? 'outline' : 'ghost'}
+        className="ml-auto"
+        onClick={() => setShowUndated((v) => !v)}
+        aria-pressed={showUndated}
+        title={t('content.undatedTitle')}
+      >
+        <InboxIcon size={14} /> {t('content.undated')} <span className="tabular-nums text-faint">{undated.length}</span>
+      </Button>
+    </>
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* One quiet line: where in time on the leading side, the undated tray
-          as the one quiet item on the trailing side. The primary action is
-          the page header's; filters, saved views and the display options sit
-          behind the floating pill (progressive disclosure, like the project
-          Tasks list). */}
-      <div className="flex min-h-[44px] flex-wrap items-center gap-2 border-b border-border px-4 py-1.5">
-        <div className="flex items-center gap-0.5">
-          <Tooltip label={t('content.prev')}>
-            <IconButton onClick={() => step(-1)} aria-label={t('content.prev')}><ChevronLeft size={15} /></IconButton>
-          </Tooltip>
-          <Button size="sm" variant="outline" onClick={() => setParam('date', null)}>{t('content.today')}</Button>
-          <Tooltip label={t('content.next')}>
-            <IconButton onClick={() => step(1)} aria-label={t('content.next')}><ChevronRight size={15} /></IconButton>
-          </Tooltip>
-        </div>
-        <h2 className="text-sm font-semibold capitalize" data-testid="content-range">{title}</h2>
-        <Button
-          size="sm"
-          variant={showUndated ? 'outline' : 'ghost'}
-          className="ml-auto"
-          onClick={() => setShowUndated((v) => !v)}
-          aria-pressed={showUndated}
-          title={t('content.undatedTitle')}
-        >
-          <InboxIcon size={14} /> {t('content.undated')} <span className="tabular-nums text-faint">{undated.length}</span>
-        </Button>
-      </div>
+      {/* Where in time, and the undated tray as the one quiet item beside it.
+          It sits in the tab strip's trailing slot so tabs and dates are one
+          line. The primary action is the page header's; filters, saved views
+          and the display options sit behind the floating pill (progressive
+          disclosure, like the project Tasks list). */}
+      {toolbarSlot
+        ? createPortal(<><span aria-hidden className="hidden h-4 w-px bg-border sm:block" />{timeNav}</>, toolbarSlot)
+        : <div className="flex min-h-[44px] flex-wrap items-center gap-2 border-b border-border px-4 py-1.5">{timeNav}</div>}
 
       <FilterChipsRow chips={filterKit.chips} onClear={filterKit.clear} />
 

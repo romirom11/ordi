@@ -46,6 +46,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
   const brands = useContentBrands();
   const [creating, setCreating] = useState(false);
   const [creatingItem, setCreatingItem] = useState(false);
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
   // A brand is created in a project where the user is a member or admin; a
   // guest of a project reads its brands but never creates one.
   const targets = useBrandProjects('member').projects;
@@ -69,7 +70,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
           )) : undefined
         }
       />
-      <div className="border-b border-border px-4">
+      <div className="flex min-h-[44px] flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-1">
         <Tabs<ContentTab>
           value={tab}
           onChange={(next) => navigate(TAB_PATHS[next])}
@@ -80,10 +81,12 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
             ...(library ? [{ key: 'media' as const, label: t('content.tab.media'), icon: <ImageIcon size={15} /> }] : []),
           ]}
         />
+        {/* The plan's date navigation renders here (ContentPlan's toolbarSlot). */}
+        <div ref={setToolbarSlot} className="flex min-w-0 flex-1 flex-wrap items-center gap-2 empty:hidden" />
       </div>
 
       {tab === 'plan' ? (
-        <ContentPlan brands={list} brandsLoading={brands.isLoading} creating={creatingItem} onCreating={setCreatingItem} />
+        <ContentPlan brands={list} brandsLoading={brands.isLoading} creating={creatingItem} onCreating={setCreatingItem} toolbarSlot={toolbarSlot} />
       ) : tab === 'ideas' ? (
         <IdeasView brands={list} brandsLoading={brands.isLoading} />
       ) : tab === 'media' ? (
