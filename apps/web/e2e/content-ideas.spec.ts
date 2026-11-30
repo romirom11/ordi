@@ -44,7 +44,8 @@ test('an idea becomes a publication, and the rubric balance moves with it', asyn
   await expect(cases.getByTestId('rubric-balance-drift')).toContainText('50 pp under target');
   await expect(balance.getByTestId('rubric-balance-target-sum')).toHaveText('100%');
 
-  // Quick add, then a rubric from the idea's panel.
+  // Quick add, to the brand it names, then a rubric from the idea's panel.
+  await expect(page.getByTestId('idea-quick-add-brand')).toContainText(`Ideas ${stamp}`);
   await page.getByTestId('idea-quick-add').getByRole('textbox').fill('A customer story');
   await page.keyboard.press('Enter');
   const row = page.getByTestId('idea-row').filter({ hasText: 'A customer story' });

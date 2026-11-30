@@ -27,6 +27,7 @@ import { fill } from './i18n';
 import { StatusBadge } from './itemBits';
 import { fromZonedInput } from './schedule';
 import { RubricBalancePanel } from './RubricBalancePanel';
+import { followIdea, ideaDraftChanges, isIdeaStale, startIdeaDraft, type IdeaDraft, type IdeaDraftState } from './ideaDraft';
 import './ideasI18n';
 import './planI18n';
 
@@ -161,7 +162,8 @@ export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; b
           </Select>
         </div>
 
-        {writable.length > 0 && <QuickAdd brands={writable} brandId={brand && brand.access.edit ? brand.id : undefined} />}
+        {/* A brand picked in the filter is where a quick add goes: none when the reader only reads it. */}
+        {writable.length > 0 && (!brand || brand.access.edit) && <QuickAdd brands={writable} brandId={brand?.id} />}
 
         {ideas.isLoading || brandsLoading ? (
           <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
@@ -247,6 +249,11 @@ function hostOf(url: string): string {
   try { return new URL(url).host.replace(/^www\./, ''); } catch { return url; }
 }
 
+/**
+ * A topic in a line, added to one brand: the brand picked in the filter, or,
+ * with none picked, the one chosen here. The form always names the brand it
+ * adds to, so an idea never lands on a brand the reader did not see.
+ */
 function QuickAdd({ brands, brandId }: { brands: ContentBrand[]; brandId?: string }) {
   const t = useT();
   const qc = useQueryClient();
@@ -254,6 +261,7 @@ function QuickAdd({ brands, brandId }: { brands: ContentBrand[]; brandId?: strin
   const [topic, setTopic] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const target = brandId ?? (brands.some((b) => b.id === picked) ? picked : brands[0]!.id);
+  const targetBrand = brands.find((b) => b.id === target);
   const add = useMutation({
     mutationFn: () => api.post<ContentIdea>('/content/ideas', { brandId: target, topic: topic.trim() }),
     onSuccess: () => {
@@ -280,42 +288,20 @@ function QuickAdd({ brands, brandId }: { brands: ContentBrand[]; brandId?: strin
         aria-label={t('idea.quickAdd')}
         className="border-0 bg-transparent shadow-none focus-visible:ring-0"
       />
-      {!brandId && brands.length > 1 && (
-        <Select value={target} onChange={(e) => setPicked(e.target.value)} aria-label={t('content.filter.brand')} className="w-36 shrink-0">
+      {!brandId && brands.length > 1 ? (
+        <Select value={target} onChange={(e) => setPicked(e.target.value)} aria-label={t('idea.addToBrand')} className="w-36 shrink-0">
           {brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
         </Select>
+      ) : targetBrand && (
+        <span className="flex max-w-40 shrink-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="idea-quick-add-brand">
+          {t('idea.addsTo')}
+          <BrandDot color={targetBrand.color} size={8} />
+          <span className="truncate font-medium text-foreground">{targetBrand.name}</span>
+        </span>
       )}
       <Button type="submit" size="sm" variant="primary" disabled={!topic.trim() || add.isPending}>{t('idea.add')}</Button>
     </form>
   );
-}
-
-interface IdeaDraft {
-  topic: string;
-  description: string;
-  sourceUrl: string;
-  rubricId: string;
-  priority: IdeaPriority;
-  status: IdeaStatus;
-  proposedBy: string;
-}
-
-const draftOf = (i: ContentIdea): IdeaDraft => ({
-  topic: i.topic, description: i.description, sourceUrl: i.sourceUrl ?? '', rubricId: i.rubric?.id ?? '',
-  priority: i.priority, status: i.status, proposedBy: i.proposedBy?.id ?? '',
-});
-
-/** The fields the reader changed, as the API takes them. */
-export function ideaChanges(base: IdeaDraft, d: IdeaDraft): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (d.topic.trim() !== base.topic) out.topic = d.topic.trim();
-  if (d.description !== base.description) out.description = d.description;
-  if (d.sourceUrl.trim() !== base.sourceUrl) out.sourceUrl = d.sourceUrl.trim() || null;
-  if (d.rubricId !== base.rubricId) out.rubricId = d.rubricId || null;
-  if (d.priority !== base.priority) out.priority = d.priority;
-  if (d.status !== base.status) out.status = d.status;
-  if (d.proposedBy !== base.proposedBy) out.proposedBy = d.proposedBy || null;
-  return out;
 }
 
 function IdeaPanel({ ideaId, brands, onClose, onMake }: {
@@ -338,7 +324,8 @@ function IdeaPanel({ ideaId, brands, onClose, onMake }: {
       ) : !idea ? (
         <p className="text-sm text-muted-foreground">{t('idea.notFound')}</p>
       ) : (
-        <IdeaBody key={`${idea.id}:${idea.version}`} idea={idea} brand={brands.find((b) => b.id === idea.brand.id)} onGone={onClose} onMake={() => onMake(idea)} />
+        // Keyed by the idea alone: a refetch, a newer version included, keeps what the reader typed.
+        <IdeaBody key={idea.id} idea={idea} brand={brands.find((b) => b.id === idea.brand.id)} onGone={onClose} onMake={() => onMake(idea)} />
       )}
     </SidePanel>
   );
@@ -358,13 +345,17 @@ function IdeaBody({ idea, brand, onGone, onMake }: { idea: ContentIdea; brand?: 
   const qc = useQueryClient();
   const navigate = useNavigate();
   const users = useUsersLookup();
-  const base = useMemo(() => draftOf(idea), [idea]);
-  const [d, setD] = useState<IdeaDraft>(base);
+  const [state, setState] = useState<IdeaDraftState>(() => startIdeaDraft(idea));
+  // The server's idea: a clean draft follows it, a dirty one stays (ideaDraft.ts).
+  useEffect(() => { setState((s) => followIdea(s, idea)); }, [idea]);
+  const { base, draft: d } = state;
+  const stale = isIdeaStale(state, idea);
   const [deleting, setDeleting] = useState(false);
-  const changes = ideaChanges(base, d);
+  const changes = ideaDraftChanges(state);
   const dirty = Object.keys(changes).length > 0;
   const edit = idea.access.edit;
-  const set = <K extends keyof IdeaDraft>(k: K, v: IdeaDraft[K]) => setD((s) => ({ ...s, [k]: v }));
+  const set = <K extends keyof IdeaDraft>(k: K, v: IdeaDraft[K]) => setState((s) => ({ ...s, draft: { ...s.draft, [k]: v } }));
+  const reload = () => setState(startIdeaDraft(idea));
   const rubrics = (brand?.rubrics ?? []).filter((r) => !r.archived || r.id === d.rubricId);
   const people = byName(activeUsers(users.data));
   const refresh = () => {
@@ -373,9 +364,13 @@ function IdeaBody({ idea, brand, onGone, onMake }: { idea: ContentIdea; brand?: 
   };
 
   const save = useMutation({
-    mutationFn: () => api.patch<ContentIdea>(`/content/ideas/${idea.id}`, { ...changes, version: idea.version }),
-    onSuccess: (next) => { qc.setQueryData(['content-idea', idea.id], next); refresh(); toast(t('idea.saved')); },
-    onError: (e) => { toast.error(ideaError(e, t)); if (e instanceof ApiError && e.status === 409) refresh(); },
+    mutationFn: () => api.patch<ContentIdea>(`/content/ideas/${idea.id}`, { ...changes, version: base.version }),
+    onSuccess: (next) => { setState(startIdeaDraft(next)); qc.setQueryData(['content-idea', idea.id], next); refresh(); toast(t('idea.saved')); },
+    onError: (e) => {
+      // The draft stays; the refetch brings the newer version, shown as a notice to reload.
+      if (e instanceof ApiError && e.status === 409) { toast.error(t('idea.saveConflict')); refresh(); }
+      else toast.error(ideaError(e, t));
+    },
   });
   const remove = useMutation({
     mutationFn: () => api.del(`/content/ideas/${idea.id}?version=${idea.version}`),
@@ -390,6 +385,12 @@ function IdeaBody({ idea, brand, onGone, onMake }: { idea: ContentIdea; brand?: 
         <PriorityChip priority={idea.priority} />
         {idea.rubric && <RubricChip rubric={idea.rubric} />}
       </div>
+      {stale && (
+        <div role="status" className="flex items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs" data-testid="idea-newer-version">
+          <span>{t('idea.newerVersion')}</span>
+          <Button type="button" size="xs" variant="outline" onClick={reload}>{t('idea.reload')}</Button>
+        </div>
+      )}
       {idea.contentItem && (
         <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
           <StatusBadge status={idea.contentItem.status} />
@@ -441,7 +442,7 @@ function IdeaBody({ idea, brand, onGone, onMake }: { idea: ContentIdea; brand?: 
         {edit && idea.status === 'new' && (
           <Button type="button" size="sm" variant="outline" onClick={onMake} disabled={dirty}><Sparkles size={13} /> {t('idea.make')}</Button>
         )}
-        {dirty && <Button type="button" size="sm" variant="ghost" onClick={() => setD(base)}>{t('idea.discard')}</Button>}
+        {dirty && <Button type="button" size="sm" variant="ghost" onClick={reload}>{t('idea.discard')}</Button>}
         {idea.access.delete && (
           <IconButton size="sm" className="ml-auto" aria-label={t('idea.delete')} onClick={() => setDeleting(true)}><Trash2 size={14} /></IconButton>
         )}

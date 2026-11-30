@@ -13,6 +13,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { getDb, schema, eq } from '@ordi/db';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
+import { balanceRows } from '../domains/content/ideas';
 
 type Req = ReturnType<typeof reqAs>;
 
@@ -139,11 +140,19 @@ describe('the idea bank', () => {
     const byAgent = await idea(agent, solovei);
     const byOwner = await idea(owner, solovei);
     // The agent is a member of Acme, not its admin, and did not add this one.
-    expect((await agent.del(`/content/ideas/${byOwner.id}`)).status).toBe(403);
+    expect((await agent.del(`/content/ideas/${byOwner.id}?version=${byOwner.version}`)).status).toBe(403);
     expect((await agent.del(`/content/ideas/${byAgent.id}?version=${byAgent.version}`)).status).toBe(200);
     expect((await owner.get(`/content/ideas/${byAgent.id}`)).status).toBe(404);
     // The member is Acme's admin.
-    expect((await member.del(`/content/ideas/${byOwner.id}`)).status).toBe(200);
+    expect((await member.del(`/content/ideas/${byOwner.id}?version=${byOwner.version}`)).status).toBe(200);
+  });
+
+  it('deletes an idea only at the version the caller read', async () => {
+    const created = await idea(owner, solovei);
+    expect((await owner.del(`/content/ideas/${created.id}`)).status).toBe(400);
+    const edited = await json(owner.patch(`/content/ideas/${created.id}`, { version: created.version, priority: 'low' }));
+    expect((await owner.del(`/content/ideas/${created.id}?version=${created.version}`)).status).toBe(409);
+    expect((await owner.del(`/content/ideas/${created.id}?version=${edited.version}`)).status).toBe(200);
   });
 });
 
@@ -167,7 +176,7 @@ describe('who sees ideas and the balance', () => {
     expect((await guest.get(`/content/ideas/${acmeIdea.id}`)).status).toBe(404);
     expect((await guest.patch(`/content/ideas/${acmeIdea.id}`, { version: acmeIdea.version, topic: 'x' })).status).toBe(404);
     expect((await guest.post(`/content/ideas/${acmeIdea.id}/to-content`, { version: acmeIdea.version, accountId: xAccount })).status).toBe(404);
-    expect((await guest.del(`/content/ideas/${acmeIdea.id}`)).status).toBe(404);
+    expect((await guest.del(`/content/ideas/${acmeIdea.id}?version=${acmeIdea.version}`)).status).toBe(404);
     expect((await guest.post('/content/ideas', { brandId: solovei, topic: 'From a client' })).status).toBe(403);
     expect((await guest.get(`/content/brands/${solovei}/rubric-balance?from=${from}&to=${to}`)).status).toBe(403);
   });
@@ -285,6 +294,37 @@ describe('making a publication of an idea', () => {
     expect((await owner.patch(`/content/items/${item.id}`, { version: item.version, ideaId: other.id })).status).toBe(422);
   });
 
+  it('keeps the link of a publication made from an idea: the item side cannot change or clear it', async () => {
+    const source = await idea(owner, solovei);
+    const another = await idea(owner, solovei);
+    const { item } = await json(owner.post(`/content/ideas/${source.id}/to-content`, { version: source.version, accountId: xAccount }));
+    for (const ideaId of [another.id, null]) {
+      const res = await owner.patch(`/content/items/${item.id}`, { version: item.version, ideaId });
+      expect(res.status, String(ideaId)).toBe(422);
+      expect((await json(res)).error.details.field).toBe('ideaId');
+    }
+    expect((await json(owner.get(`/content/items/${item.id}`))).ideaId).toBe(source.id);
+    expect(await json(owner.get(`/content/ideas/${source.id}`))).toMatchObject({ status: 'taken', contentItem: { id: item.id } });
+    // Other fields still change.
+    expect((await owner.patch(`/content/items/${item.id}`, { version: item.version, topic: 'Retitled' })).status).toBe(200);
+  });
+
+  it('hides the idea link from a guest of the project, as it hides the rubric', async () => {
+    const source = await idea(owner, solovei, { description: 'Text for review', rubricId: rubric });
+    const { item } = await json(owner.post(`/content/ideas/${source.id}/to-content`, { version: source.version, accountId: xAccount, publishAt: PUBLISH_AT }));
+    expect((await json(owner.get(`/content/items/${item.id}`))).ideaId).toBe(source.id);
+    // A guest sees a publication from review on.
+    expect((await owner.post(`/content/items/${item.id}/submit`, { version: item.version })).status).toBe(200);
+    const listed = (await json(guest.get(`/content/items?brandId=${solovei}&undated=1&from=2026-11-01T00:00:00.000Z&to=2027-01-01T00:00:00.000Z`))).data;
+    expect(listed.some((i: any) => i.id === item.id)).toBe(true);
+    for (const i of listed) expect(i).not.toHaveProperty('ideaId');
+    const seen = await guest.get(`/content/items/${item.id}`);
+    expect(seen.status).toBe(200);
+    const view = await json(seen);
+    expect(view).not.toHaveProperty('ideaId');
+    expect(view).not.toHaveProperty('rubric');
+  });
+
   it('leaves the idea behind when a publication is copied to another brand', async () => {
     const source = await idea(owner, solovei);
     const { item } = await json(owner.post(`/content/ideas/${source.id}/to-content`, { version: source.version, accountId: xAccount }));
@@ -292,6 +332,15 @@ describe('making a publication of an idea', () => {
     expect(same.ideaId).toBe(source.id);
     const other = await json(owner.post(`/content/items/${item.id}/duplicate`, { accountId: ordiAccount }));
     expect(other.ideaId).toBeNull();
+  });
+
+  it('copies no link to an idea that was deleted since', async () => {
+    const source = await idea(owner, solovei);
+    const { idea: taken, item } = await json(owner.post(`/content/ideas/${source.id}/to-content`, { version: source.version, accountId: xAccount }));
+    expect((await owner.del(`/content/ideas/${taken.id}?version=${taken.version}`)).status).toBe(200);
+    const copy = await owner.post(`/content/items/${item.id}/duplicate`, { accountId: linkedinAccount });
+    expect(copy.status).toBe(201);
+    expect((await json(copy)).ideaId).toBeNull();
   });
 });
 
@@ -417,6 +466,22 @@ describe('the rubric balance', () => {
     const bal = await balance();
     expect(bal.total).toBe(11);
     expect(row(bal, c).count).toBe(2);
+  });
+
+  it('compares with the threshold in whole numbers: exactly the threshold away is not drifting', () => {
+    // 7 of 25 is 28%; against an 18% target that is 10 points, which in
+    // floating point comes out as 10.000000000000004.
+    const [r] = balanceRows([{ id: 'r', name: 'R', color: '#000', targetShare: 18 }], new Map([['r', 7]]), 25, 10);
+    expect(r).toMatchObject({ count: 7, share: 28, drift: 10, drifting: false });
+    const [over] = balanceRows([{ id: 'r', name: 'R', color: '#000', targetShare: 17 }], new Map([['r', 7]]), 25, 10);
+    expect(over).toMatchObject({ drift: 11, drifting: true });
+    // Rounded to one decimal the same way above and below the target.
+    const [up] = balanceRows([{ id: 'r', name: 'R', color: '#000', targetShare: 0 }], new Map([['r', 1]]), 8, 10);
+    const [down] = balanceRows([{ id: 'r', name: 'R', color: '#000', targetShare: 25 }], new Map([['r', 1]]), 8, 10);
+    expect(up!.drift).toBe(12.5);
+    expect(down!.drift).toBe(-12.5);
+    expect(balanceRows([{ id: 'r', name: 'R', color: '#000', targetShare: 25 }], new Map([['r', 1]]), 3, 10)[0]!.drift).toBe(8.3);
+    expect(balanceRows([{ id: 'r', name: 'R', color: '#000', targetShare: 40 }], new Map([['r', 1]]), 3, 10)[0]!.drift).toBe(-6.7);
   });
 
   it('refuses a window that ends before it starts, or runs past 400 days', async () => {

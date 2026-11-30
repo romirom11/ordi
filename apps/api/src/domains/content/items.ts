@@ -82,7 +82,8 @@ export interface ContentItemView {
   assignee: { id: string; name: string; actorType: string } | null;
   /** Left out for a guest, as the brand's rubrics are. */
   rubric?: { id: string; name: string; color: string; archived: boolean } | null;
-  ideaId: string | null;
+  /** Left out for a guest: the idea bank is the team's, not the guest's. */
+  ideaId?: string | null;
   siblingOf: string | null;
   externalKey: string | null;
   customFields: Record<string, unknown>;
@@ -267,7 +268,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
       publishedAt: iso(i.publishedAt),
       assignee: i.assigneeId ? (people.get(i.assigneeId) ?? { id: i.assigneeId, name: '', actorType: 'user' }) : null,
       ...(guest ? {} : { rubric: rubric ? { id: rubric.id, name: rubric.name, color: rubric.color, archived: !!rubric.archivedAt } : null }),
-      ideaId: i.ideaId,
+      ...(guest ? {} : { ideaId: i.ideaId }),
       siblingOf: i.siblingOf,
       externalKey: i.externalKey,
       customFields: (i.customFields as Record<string, unknown>) ?? {},
@@ -389,6 +390,23 @@ async function checkIdea(brandId: string, ideaId: string): Promise<void> {
   const [idea] = await db.select({ brandId: contentIdeas.brandId }).from(contentIdeas)
     .where(and(eq(contentIdeas.id, ideaId), isNull(contentIdeas.deletedAt)));
   if (!idea || idea.brandId !== brandId) throw err.domain('The idea is not one of this brand\'s', { field: 'ideaId' });
+}
+
+/** The live idea that became this publication, if one did. */
+async function takenBy(itemId: string): Promise<string | null> {
+  const { db } = getDb();
+  const [idea] = await db.select({ id: contentIdeas.id }).from(contentIdeas)
+    .where(and(eq(contentIdeas.contentItemId, itemId), eq(contentIdeas.status, 'taken'), isNull(contentIdeas.deletedAt)));
+  return idea?.id ?? null;
+}
+
+/** The idea, if it is a live one of this brand; otherwise null. */
+async function liveIdea(brandId: string, ideaId: string | null): Promise<string | null> {
+  if (!ideaId) return null;
+  const { db } = getDb();
+  const [idea] = await db.select({ id: contentIdeas.id }).from(contentIdeas)
+    .where(and(eq(contentIdeas.id, ideaId), eq(contentIdeas.brandId, brandId), isNull(contentIdeas.deletedAt)));
+  return idea?.id ?? null;
 }
 
 /** A person or agent who can open the brand's project. */
@@ -548,6 +566,12 @@ export async function updateItem(
     changed.add('rubricId');
   }
   if (input.ideaId !== undefined && input.ideaId !== before.ideaId) {
+    // A publication made from an idea keeps that link: the idea is marked
+    // taken and points back here. The link changes from the idea's side, or
+    // by deleting the publication, which returns the idea to the bank.
+    if (await takenBy(id)) {
+      throw err.domain('This publication was made from an idea: delete the publication to return the idea to the bank', { field: 'ideaId' });
+    }
     if (input.ideaId) await checkIdea(before.brandId, input.ideaId);
     patch.ideaId = input.ideaId;
     changed.add('ideaId');
@@ -1069,7 +1093,9 @@ export async function duplicateItem(actor: Actor, id: string, accountId: string)
     // The assignee and rubric are the brand's: kept only on the same brand.
     assigneeId: sameBrand ? item.assigneeId : null, rubricId: sameBrand ? item.rubricId : null,
     // The idea is the brand's too: a copy for another brand is not made from it.
-    ideaId: sameBrand ? item.ideaId : null, externalKey: null, customFields: (item.customFields as Record<string, unknown>) ?? {},
+    // On the same brand only while the idea is still there: an older row may
+    // name one that is gone (the foreign key is NOT VALID), or deleted since.
+    ideaId: sameBrand ? await liveIdea(item.brandId, item.ideaId) : null, externalKey: null, customFields: (item.customFields as Record<string, unknown>) ?? {},
     siblingOf: item.siblingOf ?? item.id, parts,
   }, { action: 'created', diff: { duplicatedFrom: item.id } });
 }

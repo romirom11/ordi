@@ -625,7 +625,8 @@ export interface ContentItem {
   assignee: { id: string; name: string; actorType: string } | null;
   /** Absent for a guest of the brand's project. */
   rubric?: { id: string; name: string; color: string; archived: boolean } | null;
-  ideaId: string | null;
+  /** Absent for a guest of the brand's project. */
+  ideaId?: string | null;
   siblingOf: string | null;
   externalKey: string | null;
   parts: ContentItemPart[];

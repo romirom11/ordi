@@ -396,8 +396,10 @@ export const contentIdeaToContentSchema = z.object({
   version: z.number().int().min(1),
 });
 
-/** DELETE /content/ideas/:id?version=: the version the confirmation showed. */
-export const contentIdeaDeleteQuerySchema = contentItemDeleteQuerySchema;
+/** DELETE /content/ideas/:id?version=: the version the confirmation showed, required as for an edit. */
+export const contentIdeaDeleteQuerySchema = z.object({
+  version: z.coerce.number().int().min(1),
+});
 
 /** GET /content/ideas. */
 export const contentIdeaListQuerySchema = z.object({

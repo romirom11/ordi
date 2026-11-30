@@ -118,7 +118,7 @@ describe('the catalog', () => {
   });
 
   it('runs none of them past a person: an idea and a draft are a person\'s to review later', () => {
-    for (const name of NEW) expect(mcpToolNeedsApproval(name, 'confirm'), name).toBe(false);
+    for (const name of NEW) expect(mcpToolNeedsApproval(name), name).toBe(false);
   });
 
   it('tells an agent to read the balance when it plans a period, and to write for the rubrics under target', async () => {

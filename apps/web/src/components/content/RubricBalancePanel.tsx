@@ -102,27 +102,35 @@ export function RubricBalancePanel({ brands, brandId: preferred, refreshAt, onOp
         <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-8 w-full" />)}</div>
       ) : q.isError || !bal ? (
         <p className="text-xs text-destructive">{t('balance.loadFailed')}</p>
-      ) : bal.rubrics.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{t('balance.noRubrics')}</p>
       ) : (
         <>
           <p className="mb-2 text-[11px] text-muted-foreground" data-testid="rubric-balance-total">
             {fill(t('balance.counted'), { n: bal.total })}
             {' · '}
-            {drifting ? fill(t('balance.driftingCount'), { n: drifting }) : t('balance.onTrack')}
+            {bal.rubrics.length > 0 && <>{' · '}{drifting ? fill(t('balance.driftingCount'), { n: drifting }) : t('balance.onTrack')}</>}
           </p>
-          <div className="mb-2 flex items-center gap-3 text-[11px] text-muted-foreground" aria-hidden>
-            <span className="flex items-center gap-1"><span className="h-1.5 w-3 rounded-full bg-foreground/60" />{t('balance.actual')}</span>
-            <span className="flex items-center gap-1"><span className="h-1.5 w-3 rounded-full bg-muted-foreground/30" />{t('balance.target')}</span>
-          </div>
-          <ul className="space-y-1">
-            {bal.rubrics.map((r) => <BalanceRow key={r.id} row={r} scale={scale} threshold={bal.threshold} />)}
-          </ul>
+          {bal.rubrics.length === 0 ? (
+            // No live rubrics yet: say how to set them up, in place of the rows.
+            // The total and the publications that need a rubric stay below.
+            <p className="text-xs text-muted-foreground" data-testid="rubric-balance-setup">{t('balance.noRubrics')}</p>
+          ) : (
+            <>
+              <div className="mb-2 flex items-center gap-3 text-[11px] text-muted-foreground" aria-hidden>
+                <span className="flex items-center gap-1"><span className="h-1.5 w-3 rounded-full bg-foreground/60" />{t('balance.actual')}</span>
+                <span className="flex items-center gap-1"><span className="h-1.5 w-3 rounded-full bg-muted-foreground/30" />{t('balance.target')}</span>
+              </div>
+              <ul className="space-y-1">
+                {bal.rubrics.map((r) => <BalanceRow key={r.id} row={r} scale={scale} threshold={bal.threshold} />)}
+              </ul>
+            </>
+          )}
           <dl className="mt-3 space-y-1 border-t border-border pt-2 text-[11px] text-muted-foreground">
-            <div className="flex justify-between gap-2">
-              <dt>{t('balance.targetSum')}</dt>
-              <dd className={cn('tabular-nums', bal.targetSum !== 100 && 'text-warning')} data-testid="rubric-balance-target-sum">{bal.targetSum}%</dd>
-            </div>
+            {bal.rubrics.length > 0 && (
+              <div className="flex justify-between gap-2">
+                <dt>{t('balance.targetSum')}</dt>
+                <dd className={cn('tabular-nums', bal.targetSum !== 100 && 'text-warning')} data-testid="rubric-balance-target-sum">{bal.targetSum}%</dd>
+              </div>
+            )}
             <div className="flex justify-between gap-2">
               <dt>{t('balance.threshold')}</dt>
               <dd className="tabular-nums">±{bal.threshold} {t('balance.pp')}</dd>

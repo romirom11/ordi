@@ -235,7 +235,7 @@ export async function updateIdea(actor: Actor, id: string, input: z.infer<typeof
 }
 
 /** Deleting an idea needs project admin, or being the one who created it. */
-export async function deleteIdea(actor: Actor, id: string, version?: number): Promise<void> {
+export async function deleteIdea(actor: Actor, id: string, version: number): Promise<void> {
   const { idea, role } = await assertIdea(actor, id, 'viewer');
   assertVersion(idea, version, await ideaView(actor, idea));
   const own = idea.createdBy === actor.userId && role !== 'viewer';
@@ -369,7 +369,8 @@ export interface RubricBalance {
   };
 }
 
-const round1 = (x: number) => Math.round(x * 10) / 10;
+/** One decimal, halves away from zero, so +x and −x round alike. */
+const round1 = (x: number) => (Math.sign(x) * Math.round(Math.abs(x) * 10)) / 10 || 0;
 
 /**
  * The balance maths, apart from the database: each live rubric's count and
@@ -384,13 +385,17 @@ export function balanceRows(
 ): RubricBalanceRow[] {
   return rubrics.map((r) => {
     const count = counts.get(r.id) ?? 0;
-    const exact = total ? (count / total) * 100 : null;
-    const drift = exact !== null && r.targetShare !== null ? exact - r.targetShare : null;
+    const measured = total > 0 && r.targetShare !== null;
+    // In whole numbers, scaled by the total: share − target is
+    // (100·count − target·total) / total points, and comparing it with the
+    // threshold that way leaves no float error at the edge (7 of 25 against
+    // 18% is exactly 10 points, not 10.000000000000004).
+    const gap = measured ? 100 * count - r.targetShare! * total : null;
     return {
       id: r.id, name: r.name, color: r.color, targetShare: r.targetShare, count,
-      share: exact === null ? null : round1(exact),
-      drift: drift === null ? null : round1(drift),
-      drifting: drift !== null && Math.abs(drift) > threshold,
+      share: total ? round1((100 * count) / total) : null,
+      drift: gap === null ? null : round1(gap / total),
+      drifting: gap !== null && Math.abs(gap) > threshold * total,
     };
   });
 }
