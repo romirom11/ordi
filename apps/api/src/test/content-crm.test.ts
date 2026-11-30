@@ -442,7 +442,7 @@ describe('a lead\'s reply', () => {
 
 describe('the seeded CRM fields', () => {
   it('adds LinkedIn profile and Priority once, and leaves a workspace\'s own field of the same key alone', async () => {
-    const file = fileURLToPath(new URL('../../../../packages/db/drizzle/0066_content_crm_touches.sql', import.meta.url));
+    const file = fileURLToPath(new URL('../../../../packages/db/drizzle/0067_content_crm_touches.sql', import.meta.url));
     const inserts = readFileSync(file, 'utf8').split('--> statement-breakpoint').map((s) => s.trim())
       .filter((s) => s.includes('INSERT INTO "custom_field_definitions"'));
     expect(inserts).toHaveLength(2);
