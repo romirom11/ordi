@@ -1,8 +1,11 @@
 /**
- * Content (plan 2026-11-30-001). Unit U1 is the Brands view: every brand
- * the reader can see, with its project and accounts; a brand opens in a side
- * panel at /content/brands/:id, which an Inbox proposal links to as well.
- * The calendar and the publications come with later units.
+ * Content (plan 2026-11-30-001). Two tabs:
+ * - the Plan (U3) at /content: the calendar and day list of publications,
+ *   with a publication's card at /content?item=<id>, which notifications
+ *   link to;
+ * - Brands (U1) at /content/brands: every brand the reader can see, with
+ *   its project and accounts; a brand opens in a side panel at
+ *   /content/brands/:id, which an Inbox proposal links to as well.
  */
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -12,13 +15,17 @@ import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
 import { useContentBrands, type ContentBrand } from '../lib/queries';
 import type { ProjectOption } from '../lib/projectRoles';
-import { Breadcrumbs, Button, EmptyState, Input, PageBody, PageHeader, Select, Skeleton } from '../components/ui';
+import { Breadcrumbs, Button, EmptyState, Input, PageBody, PageHeader, Select, Skeleton, Tabs } from '../components/ui';
 import { Dialog, toast } from '../components/overlays';
 import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel';
 import { BrandDot, NetworkIcon, useBrandProjects } from '../components/content/shared';
 import { fill } from '../components/content/i18n';
+import { ContentPlan } from '../components/content/ContentPlan';
+import '../components/content/planI18n';
 
-export function ContentPage({ brandId }: { brandId?: string }) {
+type ContentTab = 'plan' | 'brands';
+
+export function ContentPage({ brandId, tab = 'plan' }: { brandId?: string; tab?: ContentTab }) {
   const t = useT();
   const navigate = useNavigate();
   const brands = useContentBrands();
@@ -33,13 +40,20 @@ export function ContentPage({ brandId }: { brandId?: string }) {
     <div>
       <PageHeader
         title={t('nav.content')}
-        subtitle={t('content.subtitle')}
+        subtitle={tab === 'plan' ? t('content.planSubtitle') : t('content.subtitle')}
         breadcrumbs={<Breadcrumbs items={[{ label: t('nav.content') }]} />}
-        actions={mayCreate && <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>}
+        actions={tab === 'brands' && mayCreate && <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>}
       />
       <PageBody width="wide">
-        <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-faint">{t('content.brands')}</h2>
-        {brands.isLoading ? (
+        <Tabs<ContentTab>
+          className="mb-4"
+          value={tab}
+          onChange={(next) => navigate(next === 'plan' ? '/content' : '/content/brands')}
+          tabs={[{ key: 'plan', label: t('content.tab.plan') }, { key: 'brands', label: t('content.tab.brands') }]}
+        />
+        {tab === 'plan' ? (
+          <ContentPlan brands={list} brandsLoading={brands.isLoading} />
+        ) : brands.isLoading ? (
           <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
         ) : brands.isError ? (
           <p className="text-sm text-destructive">{t('content.loadFailed')}</p>
@@ -59,7 +73,7 @@ export function ContentPage({ brandId }: { brandId?: string }) {
         )}
       </PageBody>
 
-      <BrandPanel brandId={brandId ?? null} onClose={() => navigate('/content')} />
+      <BrandPanel brandId={brandId ?? null} onClose={() => navigate('/content/brands')} />
       <NewBrandDialog open={creating} onClose={() => setCreating(false)} projects={targets} />
     </div>
   );
