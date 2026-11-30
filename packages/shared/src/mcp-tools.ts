@@ -182,6 +182,19 @@ export const MCP_TOOLS = {
   // Destructive so that an agent's call always waits for a person (KD8 of
   // the content plan): a brand card is the rulebook every writer follows.
   update_brand: { title: 'Change a brand card', kind: 'destructive' },
+  // Publications (U4 of the content plan). None approves or returns one:
+  // that is a person's, in the app (KD6). update_content replaces the text,
+  // and waits only when it rewrites text someone else wrote or changes an
+  // approved publication; upsert_content waits only when it overwrites by
+  // force (MCP_SOMETIMES_APPROVAL_TOOLS).
+  list_content: { title: 'List publications', kind: 'read' },
+  get_content: { title: 'Get a publication', kind: 'read' },
+  create_content: { title: 'Create a publication', kind: 'write' },
+  update_content: { title: 'Change a publication', kind: 'destructive', idempotent: true },
+  upsert_content: { title: 'Create or update a publication by key', kind: 'write', idempotent: true },
+  submit_for_review: { title: 'Submit a publication for review', kind: 'write' },
+  mark_published: { title: 'Mark a publication published', kind: 'write' },
+  duplicate_content: { title: 'Copy a publication to another account', kind: 'write' },
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
@@ -223,13 +236,35 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
  *   outside the fingerprint (assignees, labels, priority, milestone, links,
  *   custom fields but the key). Creating and skipping never wait; the tool
  *   decides that itself (packages/mcp/src/tasks.ts).
+ * - update_content, when it would rewrite a publication's text that the
+ *   caller did not write (the card's textBy), or change what an approved
+ *   publication's snapshot holds (text, account, type, time, target), which
+ *   withdraws a person's approval. Editing its own draft – fixing the
+ *   warnings, setting the time or rubric – runs at once.
+ * - upsert_content, when it would update a publication with force: over a
+ *   change made another way since the last upsert, or one a person has in
+ *   review or approved. Without force the API refuses those outright, so an
+ *   agent re-running its own untouched plan, and creating, run at once.
+ * Both decide in their handlers, after reading the publication
+ * (packages/mcp/src/content.ts).
  */
-export const MCP_SOMETIMES_APPROVAL_TOOLS = ['upsert_task', 'update_task'] as const satisfies readonly McpToolName[];
+export const MCP_SOMETIMES_APPROVAL_TOOLS = ['upsert_task', 'update_task', 'update_content', 'upsert_content'] as const satisfies readonly McpToolName[];
 
 /** The update_task arguments that replace what people wrote: a call that sets one of them waits for approval. */
 export const UPDATE_TASK_REWRITE_FIELDS = ['title', 'text'] as const;
 
 const SOMETIMES = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
+
+/**
+ * Tools that store their own proposals, once they have read what the call
+ * would change: the MCP server leaves their handlers as they are under the
+ * confirm policy (packages/mcp/src/annotations.ts). Each passes the record it
+ * found as the proposal's target, and an approved call is pinned to it.
+ */
+export const MCP_SELF_PROPOSING_TOOLS = ['upsert_task', 'update_brand', 'update_content', 'upsert_content'] as const satisfies readonly McpToolName[];
+
+/** The self-proposing tools whose approved call refuses when its key now names another record (pinnedUpsertTarget). */
+export const MCP_PINNED_UPSERT_TOOLS = ['upsert_task', 'upsert_content'] as const satisfies readonly McpToolName[];
 
 /**
  * Whether every call to this tool waits for a person's approval on a
@@ -247,9 +282,10 @@ export function mcpApprovalTools(): McpToolName[] {
 
 /**
  * Whether this call, with these validated arguments, waits for approval
- * under that policy before it runs. upsert_task answers false here: whether
- * it overwrites a task is known only once its handler has looked the key up,
- * and it proposes by itself then.
+ * under that policy before it runs. upsert_task, update_content and
+ * upsert_content answer false here: whether the call overwrites something is
+ * known only once the handler has read the record, and it proposes by
+ * itself then (MCP_SELF_PROPOSING_TOOLS).
  */
 export function mcpCallNeedsApproval(name: string, args: Record<string, unknown> | undefined): boolean {
   if (mcpToolNeedsApproval(name)) return true;

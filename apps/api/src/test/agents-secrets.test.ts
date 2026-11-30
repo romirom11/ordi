@@ -514,6 +514,43 @@ describe('brand tools in the run log', () => {
     expect(stored).toContain('the task as it is');
   });
 
+  it('keeps the publication tools to their names and a neutral line naming only the id (content plan U4)', async () => {
+    const ITEM = '01JCXNTENT0000000000000001';
+    const TEXT = 'Draft text a guest must not read before review';
+    restore = setRuntimeAdapter(adapter(async (input) => {
+      const calls: Array<[string, string, Record<string, unknown>, string]> = [
+        ['c1', 'list_content', { brand: 'Solovei Private', withText: true }, `[{"parts":["${TEXT}"]}]`],
+        ['c2', 'get_content', { id: ITEM }, `{"parts":[{"text":"${TEXT}"}],"warnings":["${CARD}"]}`],
+        ['c3', 'create_content', { account: '@solovei', parts: [TEXT] }, `{"warnings":["${CARD}"]}`],
+        ['c4', 'update_content', { id: ITEM, version: 2, parts: [TEXT] }, `{"warnings":["${CARD}"]}`],
+        ['c5', 'upsert_content', { key: 'dec-01', account: '@solovei', parts: [TEXT] }, `{"topic":"${TEXT}"}`],
+        ['c6', 'submit_for_review', { id: ITEM, version: 3 }, `{"topic":"${TEXT}"}`],
+        ['c7', 'mark_published', { id: ITEM, url: 'https://x.com/s/status/1', snapshotHash: 'a'.repeat(64) }, `{"topic":"${TEXT}"}`],
+        ['c8', 'duplicate_content', { id: ITEM, account: 'Solovei Private' }, `{"parts":1,"topic":"${TEXT}"}`],
+        ['c9', 'get_content', { id: TEXT }, 'not found'],
+      ];
+      for (const [id, name, args, result] of calls) {
+        await input.onEvent({ type: 'tool_use', toolUseId: id, name: `mcp__ordi__${name}`, input: args });
+        await input.onEvent({ type: 'tool_result', toolUseId: id, text: result, isError: false });
+      }
+      return done;
+    }));
+    const { result: { runId }, streamed } = await capture(() => runTask('Plan the week of posts'));
+    const events = await eventsForRun(runId);
+    const stored = JSON.stringify(events);
+    for (const text of [stored, streamed]) {
+      expect(text).not.toContain(TEXT);
+      expect(text).not.toContain(CARD);
+      expect(text).not.toContain('Solovei Private');
+      expect(text).not.toContain('dec-01');
+    }
+    expect(events.filter((e) => e.type === 'tool_use').map((e) => (e.payload as { input: unknown }).input)).toEqual([
+      'listed publications', `read publication ${ITEM}`, 'created a publication', `changed publication ${ITEM}`,
+      'wrote a publication by key', `submitted publication ${ITEM}`, `marked published publication ${ITEM}`, `copied publication ${ITEM}`,
+      'read a publication',
+    ]);
+  });
+
   it('rewrites them in the API too, whoever sends the events: a worker that sends the raw result', async () => {
     restore = setRuntimeAdapter(adapter(async () => done));
     const { runId } = await runTask('A run whose log a remote worker writes');

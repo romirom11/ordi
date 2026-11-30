@@ -20,12 +20,28 @@
  * and the proposal carries that brand's id. Approved, the call changes that
  * brand and no other, though the approver may see another brand by the
  * same name; the proposal's summary names the same one.
+ *
+ * Publications (U4, R26): list_content, get_content, create_content,
+ * update_content, upsert_content, submit_for_review, mark_published and
+ * duplicate_content. No tool approves or returns a publication: that is a
+ * person's, in the app (KD6). get_content hands the publisher the approved
+ * snapshot and its hash, and mark_published takes that hash back (KD7).
+ * Under the confirm policy update_content and upsert_content decide for
+ * themselves whether a call waits (MCP_SOMETIMES_APPROVAL_TOOLS):
+ * - update_content waits when it would rewrite text the caller did not
+ *   write (the card's textBy) or change what an approved publication's
+ *   snapshot holds, which withdraws a person's approval;
+ * - upsert_content waits when it would update with force. Without force the
+ *   API refuses to overwrite a publication changed another way since the
+ *   last upsert, or one past draft, so re-running one's own untouched plan
+ *   runs at once.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type { OrdiClient } from './client';
+import { CONTENT_ITEM_STATUSES, CONTENT_ITEM_TYPES, docToText } from '@ordi/shared';
+import { OrdiApiError, type OrdiClient } from './client';
 import { wrap } from './format';
-import { apiPath } from './paths';
+import { apiPath, raw } from './paths';
 import { proposeCall, type ConfirmPolicy } from './proposals';
 
 type Row = Record<string, any>;
@@ -182,8 +198,293 @@ export function brandOut(b: Row) {
   };
 }
 
-export function registerContentTools(server: McpServer, client: OrdiClient, opts: { confirm?: ConfirmPolicy } = {}) {
-  const { confirm } = opts;
+// ── Publications (U4) ──
+
+const handleKey = (h: string) => h.trim().replace(/^@/, '').toLowerCase();
+
+/** Wall-clock parts of an instant in a time zone. */
+function zoneParts(ms: number, timeZone: string): number[] {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(ms));
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  return [get('year'), get('month'), get('day'), get('hour'), get('minute'), get('second')];
+}
+
+function validZone(timeZone: string): boolean {
+  try { new Intl.DateTimeFormat('en-US', { timeZone }).format(); return true; } catch { return false; }
+}
+
+const HAS_OFFSET = /(?:[zZ]|[+-]\d{2}:?\d{2})$/;
+const LOCAL = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
+
+/**
+ * An instant as ISO (UTC). A value with an offset (Z, +02:00) is taken as it
+ * is; a local date or date-time is read in the time zone given, so
+ * "2026-12-03T10:00" with Europe/Kyiv is ten in the morning in Kyiv.
+ */
+export function toInstant(value: string, timeZone: string | undefined, field: string): string {
+  const v = value.trim();
+  if (HAS_OFFSET.test(v)) {
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) throw new Error(`${field} "${value}" is not a date-time.`);
+    return d.toISOString();
+  }
+  const m = LOCAL.exec(v);
+  if (!m) throw new Error(`${field} "${value}" is not a date-time: use 2026-12-03T10:00 with timezone, or 2026-12-03T08:00:00Z.`);
+  if (!timeZone) throw new Error(`${field} "${value}" has no offset: pass timezone (e.g. Europe/Kyiv) or write the offset (2026-12-03T10:00+02:00).`);
+  if (!validZone(timeZone)) throw new Error(`"${timeZone}" is not a time zone: use an IANA name such as Europe/Kyiv.`);
+  const wall = Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0));
+  // The zone's offset at that wall time, found twice so a DST change between guesses settles.
+  let guess = wall;
+  for (let i = 0; i < 2; i++) {
+    const [y, mo, d, h, mi, se] = zoneParts(guess, timeZone);
+    guess = wall - (Date.UTC(y!, mo! - 1, d!, h!, mi!, se!) - guess);
+  }
+  return new Date(guess).toISOString();
+}
+
+const nextDay = (date: string) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
+interface Target { brand: Row; account: Row }
+
+/**
+ * The account a publication goes out from, by id or by handle (with or
+ * without @, any case), within the brand when one is named. The brand list
+ * carries each brand's accounts and rubrics, so one read answers both.
+ */
+async function resolveAccount(client: OrdiClient, ref: string, brandRef?: string, brands?: Row[]): Promise<Target> {
+  const all = brands ?? (await client.get<{ data: Row[] }>('/content/brands')).data;
+  const scoped = brandRef ? [pickBrand(all, brandRef)] : all;
+  const wanted = ref.trim();
+  const hits: Target[] = [];
+  for (const b of scoped) {
+    for (const a of (b.accounts ?? []) as Row[]) {
+      if (a.id === wanted) return { brand: b, account: a };
+      if (!a.archived && (handleKey(String(a.handle ?? '')) === handleKey(wanted) || (a.url && String(a.url) === wanted))) hits.push({ brand: b, account: a });
+    }
+  }
+  if (hits.length > 1) {
+    throw new Error(`More than one account is "${ref}": ${hits.map((h) => `${h.account.handle} (${h.account.network?.name ?? '?'}) of ${h.brand.name}, id ${h.account.id}`).join('; ')}. Pass brand, or the account id.`);
+  }
+  if (!hits.length) {
+    const listed = scoped.flatMap((b) => ((b.accounts ?? []) as Row[]).filter((a) => !a.archived).map((a) => `${a.handle} (${a.network?.name ?? '?'}) of ${b.name}`));
+    throw new Error(`No active account "${ref}"${brandRef ? ` on ${scoped[0]!.name}` : ''} that this token can see. Accounts: ${listed.join(', ') || '(none)'}.`);
+  }
+  return hits[0]!;
+}
+
+function pickBrand(all: Row[], ref: string): Row {
+  const wanted = ref.trim();
+  const byId = all.find((b) => b.id === wanted);
+  if (byId) return byId;
+  const hits = all.filter((b) => same(String(b.name ?? ''), wanted));
+  if (hits.length > 1) throw new Error(`More than one brand is named "${ref}": ${hits.map((b) => `${brandLabel(b)} id ${b.id}`).join('; ')}. Pass the id.`);
+  if (!hits.length) throw new Error(`Brand "${ref}" not found, or this token cannot see it. Brands it can see: ${all.map(brandLabel).join(', ') || '(none)'}.`);
+  return hits[0]!;
+}
+
+/** A rubric of the brand by id or name (any case); archived ones take no publications. */
+function resolveRubric(brand: Row, ref: string): string {
+  const wanted = ref.trim();
+  const rubrics = (brand.rubrics ?? []) as Row[];
+  const hit = rubrics.find((r) => r.id === wanted) ?? rubrics.find((r) => same(String(r.name ?? ''), wanted));
+  if (!hit || hit.archived) {
+    const live = rubrics.filter((r) => !r.archived).map((r) => r.name);
+    throw new Error(`${brand.name} has no ${hit ? 'active ' : ''}rubric "${ref}". Its rubrics: ${live.join(', ') || '(none: a person adds them on the brand card)'}.`);
+  }
+  return String(hit.id);
+}
+
+/** The text of a write, as the API takes it: one part per string. */
+const partsBody = (parts: string[]) => parts.map((body) => ({ body }));
+
+/** What an agent reads of a publication's warnings: one sentence each. */
+const warningLines = (item: Row): string[] => ((item.warnings ?? []) as Row[]).map((w) => String(w.message));
+
+/** The receipt every write answers with: enough to go on, plus what to fix. */
+function writeReceipt(item: Row, extra: Record<string, unknown> = {}) {
+  const warnings = warningLines(item);
+  return {
+    id: item.id, version: item.version, status: item.status,
+    brand: item.brand?.name, account: item.account?.handle, network: item.account?.network?.name,
+    type: item.type, publishAt: item.publishAt, timezone: item.timezone, topic: item.topic,
+    parts: ((item.parts ?? []) as Row[]).length,
+    ...extra,
+    warnings,
+    ...(warnings.length ? { next: 'Fix every warning with update_content (it needs this version) before submit_for_review.' } : {}),
+  };
+}
+
+function rowOut(item: Row, withText: boolean) {
+  return {
+    id: item.id, version: item.version,
+    brand: item.brand?.name, account: item.account?.handle, network: item.account?.network?.name,
+    type: item.type, status: item.status,
+    ...(item.status === 'paused' ? { pausedFrom: item.pausedFrom } : {}),
+    ...(item.returned ? { returned: true } : {}),
+    publishAt: item.publishAt, timezone: item.timezone, topic: item.topic,
+    rubric: item.rubric?.name ?? null, assignee: item.assignee?.name ?? null,
+    ...(item.blocker ? { blocker: item.blocker } : {}),
+    ...(withText ? { parts: ((item.parts ?? []) as Row[]).map((p) => String(p.body)) } : { partCount: ((item.parts ?? []) as Row[]).length }),
+  };
+}
+
+/** Code points, as networks count: an emoji or a Cyrillic letter is one. */
+const length = (t: string) => [...t].length;
+
+const APPROVAL_IS_A_PERSONS = 'Approving and returning a publication are a person\'s, in the ordi app: no tool does either.';
+
+/** The card an agent reads: the text part by part, warnings, and the snapshot it may publish. */
+function cardOut(item: Row, reviewComments: Row[]) {
+  const limit = item.account?.network?.charLimit ?? null;
+  const approved = item.status === 'approved';
+  return {
+    id: item.id, version: item.version, status: item.status,
+    ...(item.status === 'paused' ? { pausedFrom: item.pausedFrom } : {}),
+    returned: !!item.returned,
+    brand: item.brand ? { id: item.brand.id, name: item.brand.name } : null,
+    account: item.account ? { id: item.account.id, handle: item.account.handle, network: item.account.network?.name, charLimit: limit } : null,
+    type: item.type, publishAt: item.publishAt, timezone: item.timezone, topic: item.topic,
+    rubric: item.rubric ? item.rubric.name : (item.rubric === undefined ? undefined : null),
+    assignee: item.assignee ? { id: item.assignee.id, name: item.assignee.name } : null,
+    parts: ((item.parts ?? []) as Row[]).map((p, i) => ({ part: i + 1, text: String(p.body), length: length(String(p.body)), ...(limit ? { limit } : {}) })),
+    warnings: warningLines(item),
+    mediaNote: item.mediaNote ?? null, blocker: item.blocker ?? null, sources: item.sources ?? [], targetUrl: item.targetUrl ?? null,
+    externalKey: item.externalKey ?? null, siblingOf: item.siblingOf ?? null,
+    textBy: item.textBy ? { name: item.textBy.name, you: !!item.textBy.you } : null,
+    canEdit: !!item.access?.edit,
+    ...(reviewComments.length ? { reviewComments } : {}),
+    ...(item.snapshot && (approved || item.status === 'published' || item.status === 'paused')
+      ? {
+        snapshot: {
+          hash: item.snapshotHash,
+          account: item.snapshot.accountHandle, type: item.snapshot.type, publishAt: item.snapshot.publishAt,
+          targetUrl: item.snapshot.targetUrl, parts: ((item.snapshot.parts ?? []) as Row[]).map((p) => String(p.body)),
+          approvedBy: item.approvedBy?.name ?? null, approvedAt: item.approvedAt ?? null,
+        },
+      }
+      : { snapshot: null }),
+    ...(item.status === 'published' ? { publishedUrl: item.publishedUrl, publishedAt: item.publishedAt } : {}),
+    note: approved
+      ? 'Approved. To publish: post exactly snapshot.parts, in order, from snapshot.account, then mark_published with the URL and snapshot.hash.'
+      : item.status === 'published'
+        ? 'Already published.'
+        : `Not approved: do not publish it. ${APPROVAL_IS_A_PERSONS}`,
+  };
+}
+
+/** The review comments a person left when returning it, newest first. */
+async function reviewCommentsOf(client: OrdiClient, id: string): Promise<Row[]> {
+  try {
+    const res = await client.get<{ data: Row[] }>(apiPath`/content/items/${id}/comments`);
+    return res.data.filter((c) => c.kind === 'review').reverse().slice(0, 5)
+      .map((c) => ({ text: docToText(c.body).trim(), at: c.createdAt }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * A refusal in the publication's own words: the API's message with its
+ * details, and no hint that names the task tools (format.ts HINTS).
+ */
+function contentRefusal(e: unknown, reread: string): never {
+  if (e instanceof OrdiApiError && e.code === 'version_conflict') {
+    const current = (e.details as { version?: unknown } | undefined)?.version;
+    const moved = /modified by someone else/.test(e.message);
+    throw new Error(`[conflict] ${moved ? 'The publication changed after you read it' : e.message}.${moved && typeof current === 'number' ? ` Its version is ${current} now.` : ''} ${reread}`);
+  }
+  if (e instanceof OrdiApiError && e.code === 'domain_rule' && Array.isArray((e.details as { problems?: unknown } | undefined)?.problems)) {
+    throw new Error(`[not ready] ${e.message}`);
+  }
+  throw e;
+}
+
+const REREAD = 'Read it again with get_content and apply your change to what it says now.';
+const STALE_SNAPSHOT = 'Do not publish it: the text you have is no longer what a person approved. Read it again with get_content; it goes out only once a person approves it again. If you already posted it, tell a person at once what went out and where.';
+
+/** The fields create, update and upsert take, by the names an agent uses. */
+const writeFields = {
+  type: z.enum(CONTENT_ITEM_TYPES).optional().describe('post, thread (several parts), repost, quote, comment or reply_batch (comment and reply_batch need targetUrl). A DM is not a publication: record it in the CRM.'),
+  publishAt: z.string().nullable().optional().describe('When it goes out: 2026-12-03T10:00 read in timezone, or with an offset (2026-12-03T10:00+02:00). null clears it.'),
+  timezone: z.string().optional().describe('The IANA zone the time is planned in, e.g. Europe/Kyiv; also how a publishAt without an offset is read'),
+  topic: z.string().optional().describe('A few words on what it is about'),
+  rubric: z.string().nullable().optional().describe('One of the brand\'s rubrics, by name or id (get_brand lists them); needed before review'),
+  mediaNote: z.string().nullable().optional().describe('What media it still needs, e.g. "a chart of the funnel"'),
+  blocker: z.string().nullable().optional().describe('Why it cannot go to review yet; while set, submitting is refused. null clears it.'),
+  sources: z.array(z.string().url()).optional().describe('Links to where the facts in it come from'),
+  targetUrl: z.string().url().nullable().optional().describe('The post a comment or reply answers'),
+  assigneeId: z.string().nullable().optional().describe('The person or agent who works on it (a user id from list_users)'),
+  parts: z.array(z.string()).optional().describe('The whole text, one string per part in order: one for a post, one per post of a thread. Replaces the text that is there. Plain text; line breaks are kept.'),
+};
+
+/**
+ * What upsert_content writes: every field its fingerprint covers (the API's
+ * CONTENT_UPSERT_FIELDS). A blocker is a person's call on the publication,
+ * not part of a plan, so it is set with update_content.
+ */
+const { blocker: _blocker, ...upsertFields } = writeFields;
+
+type WriteArgs = {
+  type?: string; publishAt?: string | null; timezone?: string; topic?: string; rubric?: string | null; mediaNote?: string | null;
+  blocker?: string | null; sources?: string[]; targetUrl?: string | null; assigneeId?: string | null; parts?: string[];
+};
+
+/** The API body for these fields, with rubric names resolved against the brand and times made instants. */
+function writeBody(args: WriteArgs, brand: Row): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (args.type !== undefined) body.type = args.type;
+  if (args.timezone !== undefined) body.timezone = args.timezone;
+  if (args.publishAt !== undefined) body.publishAt = args.publishAt === null ? null : toInstant(args.publishAt, args.timezone, 'publishAt');
+  if (args.topic !== undefined) body.topic = args.topic;
+  if (args.rubric !== undefined) body.rubricId = args.rubric === null ? null : resolveRubric(brand, args.rubric);
+  if (args.mediaNote !== undefined) body.mediaNote = args.mediaNote;
+  if (args.blocker !== undefined) body.blocker = args.blocker;
+  if (args.sources !== undefined) body.sources = args.sources;
+  if (args.targetUrl !== undefined) body.targetUrl = args.targetUrl;
+  if (args.assigneeId !== undefined) body.assigneeId = args.assigneeId;
+  if (args.parts !== undefined) body.parts = partsBody(args.parts);
+  return body;
+}
+
+/** The fields a snapshot holds: changing one on an approved publication withdraws the approval. */
+const SNAPSHOT_KEYS = ['parts', 'accountId', 'type', 'publishAt', 'targetUrl'] as const;
+
+const samePartsText = (a: Row[], b: Array<{ body: string }>) => a.length === b.length && a.every((p, i) => String(p.body) === b[i]!.body);
+
+/**
+ * Whether an update_content call waits for a person under the confirm
+ * policy, and why: it rewrites text the caller did not write, or changes
+ * what an approved publication's snapshot holds. Null: it runs.
+ */
+export function updateNeedsApproval(current: Row, body: Record<string, unknown>): string | null {
+  const parts = body.parts as Array<{ body: string }> | undefined;
+  const rewrites = parts !== undefined && !samePartsText((current.parts ?? []) as Row[], parts);
+  const hasText = ((current.parts ?? []) as Row[]).some((p) => String(p.body).trim());
+  if (rewrites && hasText && !current.textBy?.you) return 'it rewrites text someone else wrote';
+  const approved = current.status === 'approved' || (current.status === 'paused' && current.pausedFrom === 'approved');
+  if (approved) {
+    const touches = SNAPSHOT_KEYS.some((k) => {
+      if (body[k] === undefined) return false;
+      if (k === 'parts') return rewrites;
+      if (k === 'accountId') return body.accountId !== current.account?.id;
+      if (k === 'publishAt') return (body.publishAt === null ? null : new Date(String(body.publishAt)).getTime()) !== (current.publishAt ? new Date(current.publishAt).getTime() : null);
+      return body[k] !== current[k];
+    });
+    if (touches) return 'it changes an approved publication, which takes it back to draft';
+  }
+  return null;
+}
+
+export function registerContentTools(
+  server: McpServer, client: OrdiClient, opts: { confirm?: ConfirmPolicy; pinnedUpsertTarget?: string | null } = {},
+) {
+  const { confirm, pinnedUpsertTarget } = opts;
   server.tool('list_brands', 'List the content brands this token can see (each belongs to a project), with their accounts: the way to find a brand before get_brand. The rules a writer follows are on the card, which only get_brand returns.', {
     project: z.string().optional().describe('Only the brands of this project: its key (e.g. SOL) or id'),
   }, ({ project }) => wrap(async () => {
@@ -235,4 +536,200 @@ export function registerContentTools(server: McpServer, client: OrdiClient, opts
     // A receipt, not the card: an approved proposal keeps what its call answered.
     return { action: 'updated' as const, brandId: String(updated.id), version: Number(updated.version) };
   }, { keep: ['version'] }));
+
+  const VERSIONED = { keep: ['version'] } as const;
+
+  server.tool('list_content', 'List publications of the content plan, one compact row each: id, version, brand, account, network, type, status, time, topic, rubric and assignee. '
+    + 'Filter by period (from, to), brand, account, network, status, rubric, assignee and type. Rows carry no text unless withText is true; read one publication in full with get_content. '
+    + 'Publications with no time yet are left out unless undated is true.', {
+    from: z.string().optional().describe('Start of the period, inclusive: a date (2026-12-01) or a date-time; read in timezone'),
+    to: z.string().optional().describe('End of the period: a date is inclusive (the whole day), a date-time exclusive'),
+    timezone: z.string().optional().describe('The IANA zone dates are read in, e.g. Europe/Kyiv; UTC when left out'),
+    brand: z.string().optional().describe('Brand name or id'),
+    account: z.string().optional().describe('Account handle (@ordi_one) or id'),
+    network: z.string().optional().describe('Network kind or name: x, linkedin, instagram, telegram, ...'),
+    status: z.array(z.enum(CONTENT_ITEM_STATUSES)).optional().describe('Only these statuses: idea, draft, in_review, approved, published, paused'),
+    rubric: z.string().optional().describe('Rubric name or id'),
+    assigneeId: z.string().optional().describe('User id (list_users)'),
+    type: z.array(z.enum(CONTENT_ITEM_TYPES)).optional(),
+    undated: z.boolean().optional().describe('Also list publications that have no time yet'),
+    withText: z.boolean().optional().describe('Include each publication\'s full text, part by part'),
+    limit: z.number().int().min(1).max(500).optional().describe('Most rows to return; default 100'),
+  }, (args) => wrap(async () => {
+    const q = new URLSearchParams();
+    const day = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v.trim());
+    const zone = args.timezone ?? 'UTC';
+    if (args.from) q.set('from', toInstant(args.from, zone, 'from'));
+    if (args.to) q.set('to', toInstant(day(args.to) ? nextDay(args.to.trim()) : args.to, zone, 'to'));
+    if (args.brand || args.account || args.rubric || args.network) {
+      const brands = (await client.get<{ data: Row[] }>('/content/brands')).data;
+      const brand = args.brand ? pickBrand(brands, args.brand) : undefined;
+      if (brand) q.set('brandId', String(brand.id));
+      if (args.account) q.set('accountId', String((await resolveAccount(client, args.account, brand ? String(brand.id) : undefined, brands)).account.id));
+      if (args.rubric) {
+        const scoped = brand ? [brand] : brands;
+        const hits = scoped.flatMap((b) => ((b.rubrics ?? []) as Row[]).filter((r) => r.id === args.rubric || same(String(r.name ?? ''), args.rubric!)).map((r) => ({ r, b })));
+        if (!hits.length) throw new Error(`No rubric "${args.rubric}"${brand ? ` on ${brand.name}` : ''}. Rubrics: ${scoped.flatMap((b) => ((b.rubrics ?? []) as Row[]).map((r) => `${r.name} (${b.name})`)).join(', ') || '(none)'}.`);
+        if (hits.length > 1) throw new Error(`More than one brand has a rubric "${args.rubric}": ${hits.map((h) => h.b.name).join(', ')}. Pass brand as well.`);
+        q.set('rubricId', String(hits[0]!.r.id));
+      }
+      if (args.network) {
+        const nets = new Map<string, Row>();
+        for (const b of brands) for (const a of (b.accounts ?? []) as Row[]) if (a.network) nets.set(String(a.network.id), a.network);
+        const hit = [...nets.values()].find((n) => same(String(n.kind ?? ''), args.network!) || same(String(n.name ?? ''), args.network!) || n.id === args.network);
+        if (!hit) throw new Error(`No account on a network "${args.network}". Networks with accounts: ${[...nets.values()].map((n) => n.name).join(', ') || '(none)'}.`);
+        q.set('networkId', String(hit.id));
+      }
+    }
+    if (args.status?.length) q.set('status', args.status.join(','));
+    if (args.type?.length) q.set('type', args.type.join(','));
+    if (args.assigneeId) q.set('assigneeId', args.assigneeId);
+    if (args.undated) q.set('undated', '1');
+    const limit = args.limit ?? 100;
+    q.set('limit', String(limit + 1));
+    const res = await client.get<{ data: Row[] }>(apiPath`/content/items${raw(`?${q}`)}`);
+    const rows = res.data.slice(0, limit).map((i) => rowOut(i, !!args.withText));
+    return { data: rows, ...(res.data.length > limit ? { more: `More than ${limit} match: narrow the period or raise limit.` } : {}) };
+  }, VERSIONED));
+
+  server.tool('get_content', 'Read one publication in full: its text part by part with each part\'s length against the network\'s limit, the text-check warnings, sources, target link, blocker, the review comments a person left when returning it, and the version to send with update_content and submit_for_review. '
+    + 'Once a person has approved it, snapshot holds what they approved, with its hash. To publish, post exactly snapshot.parts, in order, from snapshot.account, and nothing else: not the current parts, not a fix of your own, nothing added or left out. Then call mark_published with the post\'s URL and snapshot.hash. '
+    + 'A publication that is not approved has no snapshot and is not published. ' + APPROVAL_IS_A_PERSONS, {
+    id: z.string().describe('The publication\'s id (list_content)'),
+  }, ({ id }) => wrap(async () => {
+    const item = await client.get<Row>(apiPath`/content/items/${id}`);
+    return cardOut(item, await reviewCommentsOf(client, id));
+  }, VERSIONED));
+
+  server.tool('create_content', 'Add a publication to the content plan, for one account of a brand, as an idea or a draft. Read the brand\'s card with get_brand first and write by it. '
+    + 'Returns the text-check warnings (each part against the network\'s length limit; words and symbols the brand card bans, the em dash included). The publication is saved anyway: fix every warning with update_content before you submit_for_review. '
+    + 'For a plan you will write again (a migration, a monthly generation run), use upsert_content with your own key instead, so a re-run updates instead of filing twins. ' + APPROVAL_IS_A_PERSONS, {
+    brand: z.string().optional().describe('Brand name or id; needed when the account handle is not unique'),
+    account: z.string().describe('The account it goes out from: handle (@ordi_one) or id, from get_brand'),
+    ...writeFields,
+    status: z.enum(['idea', 'draft']).optional().describe('idea or draft (the default)'),
+  }, (args) => wrap(async () => {
+    const { brand, account } = await resolveAccount(client, args.account, args.brand);
+    const item = await client.post<Row>('/content/items', {
+      accountId: account.id, ...writeBody(args, brand), ...(args.status ? { status: args.status } : {}),
+    });
+    return writeReceipt(item);
+  }, VERSIONED));
+
+  server.tool('update_content', 'Change a publication: its text, type, account (of the same brand), time, topic, rubric, media note, blocker, sources, target link or assignee. Read it with get_content first and send the version it gave: if someone changed it meanwhile the call is refused, so read it again and re-apply your change. '
+    + 'parts replaces the whole text. status moves only between idea and draft (or back to draft); submit_for_review sends it to review. ' + APPROVAL_IS_A_PERSONS + ' '
+    + 'Changing the text, account, type, time or target of an approved publication takes it back to draft, to be approved again. Rewriting text someone else wrote, or changing an approved publication, may wait for a person\'s approval. '
+    + 'Returns the text-check warnings: fix them before you submit.', {
+    id: z.string().describe('The publication\'s id'),
+    version: z.number().int().describe('The version get_content (or your last write) returned'),
+    account: z.string().optional().describe('Another account of the same brand: handle or id. For another brand use duplicate_content.'),
+    ...writeFields,
+    status: z.enum(['idea', 'draft']).optional().describe('idea or draft only'),
+  }, (input) => wrap(async () => {
+    const { id, version, account, status, ...fields } = input;
+    const current = await client.get<Row>(apiPath`/content/items/${id}`);
+    const brands = (await client.get<{ data: Row[] }>('/content/brands')).data;
+    const brand = brands.find((b) => b.id === current.brand?.id);
+    if (!brand) throw new Error('This token cannot write to this publication\'s brand.');
+    const body: Record<string, unknown> = writeBody(fields, brand);
+    if (account !== undefined) body.accountId = (await resolveAccount(client, account, String(brand.id), brands)).account.id;
+    if (status !== undefined) body.status = status;
+    if (!Object.keys(body).length) throw new Error('Nothing to change: name at least one field.');
+    if (confirm) {
+      if (current.version !== version) {
+        throw new Error(`[conflict] The publication changed after you read it (version ${version}; it is ${current.version} now). ${REREAD}`);
+      }
+      const why = updateNeedsApproval(current, body);
+      if (why) return proposeCall(confirm, { tool: 'update_content', arguments: input as Record<string, unknown>, target: id });
+    }
+    const wasApproved = current.status === 'approved';
+    try {
+      const item = await client.patch<Row>(apiPath`/content/items/${id}`, { ...body, version });
+      return writeReceipt(item, wasApproved && item.status === 'draft' ? { approval: 'withdrawn: it is a draft again and needs a person\'s approval' } : {});
+    } catch (e) {
+      return contentRefusal(e, REREAD);
+    }
+  }, VERSIONED));
+
+  server.tool('upsert_content', 'Create or update a publication by your own key, unique per brand: the repeatable write for moving a plan into ordi and for generation runs. Running the same plan again updates the one publication instead of filing a second, and writes nothing when nothing changed. Fields left out keep what is there. '
+    + 'If the publication was changed in ordi since your last upsert (by a person or with another tool), or a person has it in review or approved it, the call refuses, so their work is not overwritten: read it with get_content and merge with update_content, or call again with force to replace it (an approved one then goes back to draft, and the call may wait for a person\'s approval). '
+    + 'status applies only when it creates. Returns the text-check warnings: fix them before you submit. ' + APPROVAL_IS_A_PERSONS, {
+    brand: z.string().optional().describe('Brand name or id; needed when the account handle is not unique'),
+    key: z.string().min(1).max(200).describe('Your unique id for this publication within the brand, e.g. 2026-12-03-x-ai-agents. Keep it stable across runs.'),
+    account: z.string().describe('The account it goes out from: handle (@ordi_one) or id'),
+    ...upsertFields,
+    status: z.enum(['idea', 'draft']).optional().describe('When it creates: idea or draft (the default). An existing publication keeps its status.'),
+    force: z.boolean().optional().describe('Overwrite even when it was changed in ordi since the last upsert, or is in review or approved'),
+  }, (input) => wrap(async () => {
+    const { brand: brandRef, key, account: accountRef, status, force, ...fields } = input;
+    const { brand, account } = await resolveAccount(client, accountRef, brandRef);
+    const body: Record<string, unknown> = {
+      externalKey: key, accountId: account.id, ...writeBody(fields, brand),
+      ...(status ? { status } : {}), ...(force ? { force: true } : {}),
+    };
+    if (pinnedUpsertTarget !== undefined) body.expectItemId = pinnedUpsertTarget;
+    else if (confirm) {
+      // The API decides, and refuses what it would refuse, without writing.
+      let plan: Row;
+      try {
+        plan = await client.post<Row>('/content/items/upsert', { ...body, dryRun: true });
+      } catch (e) {
+        return contentRefusal(e, 'Read it with get_content and merge your change with update_content, or call again with force to replace it.');
+      }
+      if (plan.action === 'would_update' && force) {
+        return proposeCall(confirm, { tool: 'upsert_content', arguments: input as Record<string, unknown>, target: String(plan.itemId) });
+      }
+      body.expectItemId = plan.itemId ?? null;
+    }
+    let out: Row;
+    try {
+      out = await client.post<Row>('/content/items/upsert', body);
+    } catch (e) {
+      return contentRefusal(e, 'Read it with get_content and merge your change with update_content, or call again with force to replace it.');
+    }
+    if (out.action === 'unchanged') return { action: 'unchanged', id: out.itemId, version: out.item?.version, status: out.item?.status, warnings: out.item ? warningLines(out.item) : [] };
+    return { action: out.action, changed: out.changed, ...writeReceipt(out.item) };
+  }, VERSIONED));
+
+  server.tool('submit_for_review', 'Send a draft to review, with the version from get_content or your last write. It needs an active account, a rubric, a publish time, text, no blocker, and for a comment or reply batch the target link; a refusal lists everything missing. Fix the text-check warnings first. '
+    + 'A person then approves or returns it in the ordi app; no tool approves. Tell the person it waits for their review, never that it is approved.', {
+    id: z.string().describe('The publication\'s id'),
+    version: z.number().int().describe('The version get_content (or your last write) returned'),
+  }, ({ id, version }) => wrap(async () => {
+    try {
+      const item = await client.post<Row>(apiPath`/content/items/${id}/submit`, { version });
+      return { id: item.id, version: item.version, status: item.status, note: 'In review: it waits for a person to approve or return it in the ordi app.' };
+    } catch (e) {
+      return contentRefusal(e, REREAD);
+    }
+  }, VERSIONED));
+
+  server.tool('mark_published', 'Record that you published an approved publication: the URL of the live post, and the snapshot hash from get_content that you published from. Publish only an approved publication, and only its snapshot.parts, exactly. '
+    + 'If the call is refused because the publication changed after it was approved, the text you have is no longer the approved one: read it again with get_content and do not publish it; it goes out only once a person approves it again. If you already posted it, tell a person at once what went out and where.', {
+    id: z.string().describe('The publication\'s id'),
+    url: z.string().url().describe('The live post\'s URL'),
+    snapshotHash: z.string().describe('snapshot.hash from get_content: the approved snapshot you posted'),
+  }, ({ id, url, snapshotHash }) => wrap(async () => {
+    try {
+      const item = await client.post<Row>(apiPath`/content/items/${id}/published`, { url, snapshotHash: snapshotHash.trim() });
+      return { id: item.id, status: item.status, publishedUrl: item.publishedUrl ?? url, publishedAt: item.publishedAt ?? null };
+    } catch (e) {
+      if (e instanceof OrdiApiError && e.code === 'version_conflict') {
+        if (/already marked published/.test(e.message)) throw new Error(`[conflict] ${e.message}: nothing to do.`);
+        throw new Error(`[refused: changed since approval] ${e.message.replace(/\.$/, '')}. ${STALE_SNAPSHOT}`);
+      }
+      throw e;
+    }
+  }));
+
+  server.tool('duplicate_content', 'Copy a publication to another account, as a linked draft: one publication goes out from one account, so cross-posting is a copy per account. On another brand the rubric and assignee are left behind. '
+    + 'The copy needs its own text check (another network has another length limit), its own submit_for_review and its own approval by a person.', {
+    id: z.string().describe('The publication to copy'),
+    account: z.string().describe('The account the copy goes out from: handle or id'),
+    brand: z.string().optional().describe('The account\'s brand, by name or id, when the handle is not unique'),
+  }, ({ id, account, brand }) => wrap(async () => {
+    const target = await resolveAccount(client, account, brand);
+    const item = await client.post<Row>(apiPath`/content/items/${id}/duplicate`, { accountId: target.account.id });
+    return writeReceipt(item, { copyOf: id });
+  }, VERSIONED));
 }

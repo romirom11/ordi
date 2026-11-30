@@ -13,6 +13,8 @@ import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
 import { MCP_TOOLS, canSeePage, type McpToolMeta } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
+import { userCanSeeContentItem } from '../content/access';
+import { itemLabel } from '../content/items';
 
 const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, contentBrands } = schema;
 
@@ -74,6 +76,13 @@ async function visibleProject(scope: ReaderScope, idOrKey: string) {
 }
 
 const projectTarget = (p: { id: string; name: string }): ProposalTarget => ({ label: p.name, context: null, link: `/projects/${p.id}` });
+
+async function contentTarget(actor: Actor, itemId: string): Promise<ProposalTarget> {
+  if (!itemId || !(await userCanSeeContentItem(actor.userId, itemId))) return hidden;
+  const label = await itemLabel(itemId);
+  if (!label) return hidden;
+  return { label: label.title || 'Untitled publication', context: label.ref, link: `/content?item=${itemId}` };
+}
 
 const RESOLVERS: Record<string, Resolver> = {
   update_project: async (_actor, args, scope) => {
@@ -169,6 +178,12 @@ const RESOLVERS: Record<string, Resolver> = {
     if (!b || !(await scope.projectIds()).has(b.projectId)) return hidden;
     return { label: b.name, context: b.project, link: `/content/brands/${b.id}` };
   },
+
+  // A publication, by the id update_content names or the one upsert_content's
+  // key found when it was proposed. Seen by the rule of its card: a guest of
+  // the project not before review, and the arguments (new text) with it.
+  update_content: async (actor, args) => contentTarget(actor, str(args.id)),
+  upsert_content: async (actor, _args, _scope, targetId) => contentTarget(actor, targetId ?? ''),
 
   send_invoice: async (actor, args) => {
     if (!actor.access.permissions.has('finance.read')) return hidden;

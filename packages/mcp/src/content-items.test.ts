@@ -1,0 +1,460 @@
+/**
+ * The publication tools (content plan 2026-11-30-001, U4, R26), against a
+ * fake API: names in, ids out; the approved snapshot is what get_content
+ * hands a publisher; mark_published's refusal says not to publish; no tool
+ * approves; and under the confirm policy update_content and upsert_content
+ * wait only when they would overwrite a person's work.
+ */
+import { describe, it, expect } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { MCP_SOMETIMES_APPROVAL_TOOLS, MCP_TOOLS, mcpCallNeedsApproval, mcpToolNeedsApproval } from '@ordi/shared';
+import { buildServer, type BuildServerOptions, type ProposedCall } from './server';
+import { OrdiApiError, OrdiClient } from './client';
+import { toInstant, updateNeedsApproval } from './content';
+
+const BRAND = '01JBRAND000000000000000001';
+const OTHER_BRAND = '01JBRAND000000000000000002';
+const ITEM = '01JITEM0000000000000000001';
+const HASH = 'a'.repeat(64);
+type Call = { method: string; path: string; body?: any };
+
+const xNet = { id: 'cnet_x', kind: 'x', name: 'X', charLimit: 280 };
+const liNet = { id: 'cnet_linkedin', kind: 'linkedin', name: 'LinkedIn', charLimit: 3000 };
+
+const brands = [
+  {
+    id: BRAND, name: 'Ordi', color: '#000000', version: 1, project: { id: 'p-1', key: 'ORD', name: 'Ordi' },
+    accounts: [
+      { id: 'acc-x', handle: '@ordi_one', network: xNet, archived: false },
+      { id: 'acc-li', handle: 'Ordi', network: liNet, archived: false },
+    ],
+    rubrics: [{ id: 'rub-1', name: 'Product', archived: false }, { id: 'rub-2', name: 'Old', archived: true }],
+    card: { bannedSymbols: ['—'] },
+  },
+  {
+    id: OTHER_BRAND, name: 'Solovei', color: '#111111', version: 1, project: { id: 'p-2', key: 'SOL', name: 'Solovei' },
+    accounts: [{ id: 'acc-sol', handle: '@solovei', network: xNet, archived: false }],
+    rubrics: [{ id: 'rub-9', name: 'Product', archived: false }],
+    card: {},
+  },
+];
+
+function item(overrides: Record<string, any> = {}) {
+  return {
+    id: ITEM, version: 3, status: 'draft', pausedFrom: null, returned: false,
+    brand: { id: BRAND, name: 'Ordi', color: '#000000', projectId: 'p-1' },
+    account: { id: 'acc-x', handle: '@ordi_one', archived: false, network: xNet },
+    type: 'thread', publishAt: '2026-12-03T08:00:00.000Z', timezone: 'Europe/Kyiv', topic: 'Agents',
+    rubric: { id: 'rub-1', name: 'Product' }, assignee: null, mediaNote: null, blocker: null, sources: [], targetUrl: null,
+    publishedUrl: null, publishedAt: null, externalKey: null, siblingOf: null,
+    parts: [{ body: '1/ Agents work' }, { body: '2/ They write — a lot' }],
+    warnings: [{ kind: 'banned_symbol', part: 1, text: '—', message: 'Part 2 contains the banned symbol "—".' }],
+    textBy: { id: 'u-agent', name: 'Writer', actorType: 'agent', you: true },
+    snapshot: null, snapshotHash: null, approvedBy: null, approvedAt: null,
+    access: { edit: true, review: false, delete: true, admin: false },
+    ...overrides,
+  };
+}
+
+type Handler = (call: Call) => unknown;
+
+function fake(routes: Record<string, Handler> = {}, current: Record<string, any> = item()) {
+  const api = new OrdiClient({ baseUrl: 'http://test', token: 't' });
+  const calls: Call[] = [];
+  const handle = (call: Call) => {
+    calls.push(call);
+    const key = `${call.method} ${call.path.split('?')[0]}`;
+    if (routes[key]) return routes[key]!(call);
+    if (key === 'GET /content/brands') return { data: brands };
+    if (key === `GET /content/items/${ITEM}`) return current;
+    if (key === `GET /content/items/${ITEM}/comments`) return { data: [] };
+    if (key === 'GET /content/items') return { data: [current] };
+    if (key === 'POST /content/items') return { ...current, ...call.body, parts: call.body.parts ?? current.parts };
+    if (key === `PATCH /content/items/${ITEM}`) return { ...current, version: current.version + 1, parts: call.body.parts ?? current.parts };
+    throw new Error(`unexpected ${key}`);
+  };
+  api.get = async <T>(path: string): Promise<T> => handle({ method: 'GET', path }) as T;
+  api.post = async <T>(path: string, body?: unknown): Promise<T> => handle({ method: 'POST', path, body }) as T;
+  api.patch = async <T>(path: string, body?: unknown): Promise<T> => handle({ method: 'PATCH', path, body }) as T;
+  return { api, calls };
+}
+
+async function connect(api: OrdiClient, options: BuildServerOptions = {}) {
+  const server = buildServer(api, options);
+  const client = new Client({ name: 'test', version: '0' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  return client;
+}
+
+const body = (res: any) => JSON.parse(res.content[0].text);
+const writes = (calls: Call[]) => calls.filter((c) => c.method !== 'GET');
+
+function confirming() {
+  const proposed: ProposedCall[] = [];
+  return { proposed, confirm: { propose: async (call: ProposedCall) => { proposed.push(call); return { proposalId: 'p1', waitingOn: 'Roman' }; } } };
+}
+
+describe('the catalog', () => {
+  const NEW = ['list_content', 'get_content', 'create_content', 'update_content', 'upsert_content', 'submit_for_review', 'mark_published', 'duplicate_content'];
+
+  it('lists every publication tool with its title and kind, and no tool that approves or returns', async () => {
+    const client = await connect(fake().api);
+    const tools = (await client.listTools()).tools;
+    const names = tools.map((t) => t.name);
+    for (const name of NEW) expect(names).toContain(name);
+    expect(names.filter((n) => /approve|return/i.test(n) && /content|publication|review/i.test(n))).toEqual([]);
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.get('get_content')?.annotations).toMatchObject({ title: 'Get a publication', readOnlyHint: true });
+    expect(byName.get('update_content')?.annotations).toMatchObject({ destructiveHint: true });
+    expect(byName.get('upsert_content')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
+    expect(byName.get('mark_published')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+  });
+
+  it('says in every tool that touches status that approving and returning are a person\'s', async () => {
+    const client = await connect(fake().api);
+    const desc = new Map((await client.listTools()).tools.map((t) => [t.name, t.description ?? '']));
+    for (const name of ['get_content', 'create_content', 'update_content', 'upsert_content']) {
+      expect(desc.get(name), name).toMatch(/Approving and returning a publication are a person's, in the ordi app: no tool does either/);
+    }
+    expect(desc.get('submit_for_review')).toMatch(/A person then approves or returns it in the ordi app; no tool approves/);
+    expect(desc.get('submit_for_review')).toMatch(/never that it is approved/);
+  });
+
+  it('tells a publisher to post exactly the snapshot, and what a stale refusal means', async () => {
+    const client = await connect(fake().api);
+    const desc = new Map((await client.listTools()).tools.map((t) => [t.name, t.description ?? '']));
+    expect(desc.get('get_content')).toMatch(/post exactly snapshot\.parts, in order, from snapshot\.account, and nothing else/);
+    expect(desc.get('get_content')).toMatch(/mark_published with the post's URL and snapshot\.hash/);
+    expect(desc.get('mark_published')).toMatch(/changed after it was approved.*read it again with get_content and do not publish it/);
+    expect(desc.get('create_content')).toMatch(/fix every warning with update_content before you submit_for_review/);
+    expect(desc.get('update_content')).toMatch(/Read it with get_content first and send the version/);
+    expect(desc.get('upsert_content')).toMatch(/updates the one publication instead of filing a second/);
+  });
+
+  it('decides in the handler whether update_content or upsert_content waits', () => {
+    expect(MCP_SOMETIMES_APPROVAL_TOOLS).toEqual(expect.arrayContaining(['update_content', 'upsert_content']));
+    expect(mcpToolNeedsApproval('update_content')).toBe(false);
+    expect(mcpCallNeedsApproval('update_content', { id: ITEM, version: 1, parts: ['x'] })).toBe(false);
+    expect(mcpCallNeedsApproval('upsert_content', { key: 'k', account: 'a', force: true })).toBe(false);
+    for (const name of ['create_content', 'submit_for_review', 'mark_published', 'duplicate_content']) {
+      expect(MCP_TOOLS[name as keyof typeof MCP_TOOLS].kind, name).toBe('write');
+    }
+  });
+});
+
+describe('list_content', () => {
+  it('turns names and a local period into the API\'s filters, and keeps the text out of the rows', async () => {
+    const { api, calls } = fake();
+    const client = await connect(api);
+    const res = body(await client.callTool({ name: 'list_content', arguments: {
+      from: '2026-12-01', to: '2026-12-07', timezone: 'Europe/Kyiv', brand: 'ordi', account: 'ordi_one', rubric: 'product', network: 'x', status: ['draft', 'in_review'],
+    } }));
+    const q = new URLSearchParams(calls.find((c) => c.path.startsWith('/content/items'))!.path.split('?')[1]);
+    expect(Object.fromEntries(q)).toMatchObject({
+      from: '2026-11-30T22:00:00.000Z', to: '2026-12-07T22:00:00.000Z', brandId: BRAND, accountId: 'acc-x', rubricId: 'rub-1', networkId: 'cnet_x', status: 'draft,in_review',
+    });
+    expect(res.data[0]).toMatchObject({ id: ITEM, version: 3, brand: 'Ordi', account: '@ordi_one', network: 'X', status: 'draft', rubric: 'Product', partCount: 2 });
+    expect(res.data[0]).not.toHaveProperty('parts');
+  });
+
+  it('gives the text on request, and asks for the brand when a rubric name is on two', async () => {
+    const { api } = fake();
+    const client = await connect(api);
+    const full = body(await client.callTool({ name: 'list_content', arguments: { withText: true } }));
+    expect(full.data[0].parts).toEqual(['1/ Agents work', '2/ They write — a lot']);
+    const twice: any = await client.callTool({ name: 'list_content', arguments: { rubric: 'Product' } });
+    expect(twice.isError).toBe(true);
+    expect(twice.content[0].text).toMatch(/More than one brand has a rubric "Product".*Pass brand/);
+  });
+});
+
+describe('get_content', () => {
+  it('hands an approved publication\'s snapshot, not its current parts, with the hash to mark it published', async () => {
+    const approved = item({
+      status: 'approved', snapshotHash: HASH, approvedBy: { id: 'u-roman', name: 'Roman' }, approvedAt: '2026-12-02T10:00:00.000Z',
+      snapshot: { accountId: 'acc-x', accountHandle: '@ordi_one', networkId: 'cnet_x', type: 'thread', publishAt: '2026-12-03T08:00:00.000Z', targetUrl: null, parts: [{ body: '1/ Approved one' }, { body: '2/ Approved two' }], assets: [] },
+    });
+    const client = await connect(fake({}, approved).api);
+    const card = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM } }));
+    expect(card.snapshot).toEqual({
+      hash: HASH, account: '@ordi_one', type: 'thread', publishAt: '2026-12-03T08:00:00.000Z', targetUrl: null,
+      parts: ['1/ Approved one', '2/ Approved two'], approvedBy: 'Roman', approvedAt: '2026-12-02T10:00:00.000Z',
+    });
+    expect(card.note).toMatch(/post exactly snapshot\.parts/);
+    expect(card.version).toBe(3);
+  });
+
+  it('marks a draft not approved, counts each part against the limit, and carries the review comments', async () => {
+    const { api } = fake({
+      [`GET /content/items/${ITEM}/comments`]: () => ({ data: [
+        { kind: 'comment', body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'nice' }] }] }, createdAt: '2026-12-01T09:00:00Z' },
+        { kind: 'review', body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Drop the dash in part 2' }] }] }, createdAt: '2026-12-01T10:00:00Z' },
+      ] }),
+    }, item({ returned: true }));
+    const client = await connect(api);
+    const card = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM } }));
+    expect(card.snapshot).toBeNull();
+    expect(card.note).toMatch(/Not approved: do not publish it/);
+    expect(card.parts[1]).toEqual({ part: 2, text: '2/ They write — a lot', length: 21, limit: 280 });
+    expect(card.warnings).toEqual(['Part 2 contains the banned symbol "—".']);
+    expect(card.reviewComments).toEqual([{ text: 'Drop the dash in part 2', at: '2026-12-01T10:00:00Z' }]);
+    expect(card.returned).toBe(true);
+  });
+});
+
+describe('create_content', () => {
+  it('resolves the account and rubric by name, reads a local time in its zone, and returns the warnings to fix', async () => {
+    const { api, calls } = fake();
+    const client = await connect(api);
+    const res = body(await client.callTool({ name: 'create_content', arguments: {
+      account: '@ORDI_ONE', type: 'thread', publishAt: '2026-12-03T10:00', timezone: 'Europe/Kyiv', rubric: 'product',
+      parts: ['1/ Agents work', '2/ They write — a lot'],
+    } }));
+    expect(writes(calls)).toEqual([{ method: 'POST', path: '/content/items', body: {
+      accountId: 'acc-x', type: 'thread', timezone: 'Europe/Kyiv', publishAt: '2026-12-03T08:00:00.000Z', rubricId: 'rub-1',
+      parts: [{ body: '1/ Agents work' }, { body: '2/ They write — a lot' }],
+    } }]);
+    expect(res).toMatchObject({ id: ITEM, version: 3, status: 'draft', warnings: ['Part 2 contains the banned symbol "—".'] });
+    expect(res.next).toMatch(/Fix every warning with update_content/);
+  });
+
+  it('refuses an archived rubric and a handle two brands share, naming what there is', async () => {
+    const client = await connect(fake().api);
+    const old: any = await client.callTool({ name: 'create_content', arguments: { account: '@ordi_one', rubric: 'Old', parts: ['x'] } });
+    expect(old.isError).toBe(true);
+    expect(old.content[0].text).toMatch(/Ordi has no active rubric "Old". Its rubrics: Product/);
+    const noZone: any = await client.callTool({ name: 'create_content', arguments: { account: '@ordi_one', publishAt: '2026-12-03T10:00' } });
+    expect(noZone.content[0].text).toMatch(/has no offset: pass timezone/);
+    const missing: any = await client.callTool({ name: 'create_content', arguments: { account: '@nobody' } });
+    expect(missing.content[0].text).toMatch(/No active account "@nobody".*@ordi_one \(X\) of Ordi/);
+  });
+});
+
+describe('update_content', () => {
+  it('reads first, sends the agent\'s version and only what it names', async () => {
+    const { api, calls } = fake();
+    const client = await connect(api);
+    const res = body(await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 3, parts: ['1/ Agents work', '2/ They write, a lot'] } }));
+    expect(calls[0]).toEqual({ method: 'GET', path: `/content/items/${ITEM}` });
+    expect(writes(calls)).toEqual([{ method: 'PATCH', path: `/content/items/${ITEM}`, body: { parts: [{ body: '1/ Agents work' }, { body: '2/ They write, a lot' }], version: 3 } }]);
+    expect(res).toMatchObject({ id: ITEM, version: 4 });
+  });
+
+  it('turns a version conflict into a re-read of the publication', async () => {
+    const { api } = fake({
+      [`PATCH /content/items/${ITEM}`]: () => { throw new OrdiApiError(409, 'version_conflict', 'The record was modified by someone else', { version: 5 }); },
+    });
+    const client = await connect(api);
+    const res: any = await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 3, topic: 'x' } });
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toMatch(/changed after you read it\. Its version is 5 now\. Read it again with get_content/);
+    expect(res.content[0].text).not.toMatch(/get_task/);
+  });
+
+  it('says when an edit withdrew the approval', async () => {
+    const { api } = fake({
+      [`PATCH /content/items/${ITEM}`]: () => ({ ...item({ status: 'draft' }), version: 4 }),
+    }, item({ status: 'approved' }));
+    const client = await connect(api);
+    const res = body(await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 3, publishAt: '2026-12-04T08:00:00Z' } }));
+    expect(res.approval).toMatch(/withdrawn/);
+  });
+
+  describe('under the confirm policy', () => {
+    it('runs the agent\'s fix of its own draft at once', async () => {
+      const { api, calls } = fake();
+      const { proposed, confirm } = confirming();
+      const client = await connect(api, { confirm });
+      const res = body(await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 3, parts: ['1/ a', '2/ b'], rubric: 'Product' } }));
+      expect(proposed).toEqual([]);
+      expect(res).toMatchObject({ id: ITEM, version: 4 });
+      expect(writes(calls)).toHaveLength(1);
+    });
+
+    it('waits when it would rewrite text a person wrote, and writes nothing', async () => {
+      const { api, calls } = fake({}, item({ textBy: { id: 'u-roman', name: 'Roman', actorType: 'user', you: false } }));
+      const { proposed, confirm } = confirming();
+      const client = await connect(api, { confirm });
+      const res = body(await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 3, parts: ['rewritten'] } }));
+      expect(res).toMatchObject({ proposed: true, proposalId: 'p1' });
+      expect(proposed).toEqual([{ tool: 'update_content', arguments: { id: ITEM, version: 3, parts: ['rewritten'] }, target: ITEM }]);
+      expect(writes(calls)).toEqual([]);
+      // Anything but the text of that publication still runs.
+      body(await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 3, mediaNote: 'A chart' } }));
+      expect(writes(calls)).toHaveLength(1);
+    });
+
+    it('waits when it would take an approved publication back to draft', async () => {
+      const { api, calls } = fake({}, item({ status: 'approved' }));
+      const { proposed, confirm } = confirming();
+      const client = await connect(api, { confirm });
+      await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 3, publishAt: '2026-12-04T08:00:00Z' } });
+      expect(proposed).toHaveLength(1);
+      // The same time is no change: no approval is at stake.
+      await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 3, publishAt: '2026-12-03T10:00+02:00', topic: 'Renamed' } });
+      expect(proposed).toHaveLength(1);
+      expect(writes(calls)).toHaveLength(1);
+    });
+
+    it('refuses a stale version instead of proposing a call that would fail', async () => {
+      const { api } = fake({}, item({ textBy: { id: 'u-roman', name: 'Roman', actorType: 'user', you: false } }));
+      const { proposed, confirm } = confirming();
+      const client = await connect(api, { confirm });
+      const res: any = await client.callTool({ name: 'update_content', arguments: { id: ITEM, version: 2, parts: ['x'] } });
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toMatch(/changed after you read it \(version 2; it is 3 now\)/);
+      expect(proposed).toEqual([]);
+    });
+  });
+});
+
+describe('upsert_content', () => {
+  const upserted = (action: string, extra: Record<string, unknown> = {}) => ({ action, itemId: ITEM, changed: ['parts'], item: item({ externalKey: 'k1' }), ...extra });
+
+  it('sends the key, the account and the fields, with no dry run outside the confirm policy', async () => {
+    const { api, calls } = fake({ 'POST /content/items/upsert': () => upserted('created') });
+    const client = await connect(api);
+    const res = body(await client.callTool({ name: 'upsert_content', arguments: {
+      brand: 'Ordi', key: '2026-12-03-x-agents', account: '@ordi_one', rubric: 'Product', publishAt: '2026-12-03T08:00:00Z', parts: ['one'],
+    } }));
+    expect(writes(calls)).toEqual([{ method: 'POST', path: '/content/items/upsert', body: {
+      externalKey: '2026-12-03-x-agents', accountId: 'acc-x', rubricId: 'rub-1', publishAt: '2026-12-03T08:00:00.000Z', parts: [{ body: 'one' }],
+    } }]);
+    expect(res).toMatchObject({ action: 'created', id: ITEM, warnings: ['Part 2 contains the banned symbol "—".'] });
+  });
+
+  it('takes no blocker: a person sets that', async () => {
+    const client = await connect(fake().api);
+    const res: any = await client.callTool({ name: 'upsert_content', arguments: { key: 'k', account: '@ordi_one', blocker: 'x' } });
+    expect(res.isError).toBe(true);
+  });
+
+  it('passes the API\'s refusal of a person\'s edit through, without a task hint', async () => {
+    const { api } = fake({
+      'POST /content/items/upsert': () => { throw new OrdiApiError(409, 'version_conflict', 'The publication with the key "k1" was changed in ordi since it was last written by upsert: … call again with force to replace it.', { itemId: ITEM, reason: 'edited' }); },
+    });
+    const client = await connect(api);
+    const res: any = await client.callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'] } });
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toMatch(/changed in ordi since it was last written by upsert/);
+    expect(res.content[0].text).not.toMatch(/get_task/);
+  });
+
+  describe('under the confirm policy', () => {
+    function planned(dry: Record<string, unknown>) {
+      return fake({ 'POST /content/items/upsert': (c) => (c.body.dryRun ? dry : upserted(dry.action === 'would_create' ? 'created' : 'updated')) });
+    }
+
+    it('creates and re-runs its own untouched content at once, pinned to what the dry run found', async () => {
+      for (const [dry, expectItemId] of [[{ action: 'would_create', itemId: null, changed: ['parts'] }, null], [{ action: 'would_update', itemId: ITEM, changed: ['parts'] }, ITEM]] as const) {
+        const { api, calls } = planned(dry);
+        const { proposed, confirm } = confirming();
+        const client = await connect(api, { confirm });
+        await client.callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'] } });
+        expect(proposed).toEqual([]);
+        expect(writes(calls).map((c) => c.body)).toEqual([
+          { externalKey: 'k1', accountId: 'acc-x', parts: [{ body: 'x' }], dryRun: true },
+          { externalKey: 'k1', accountId: 'acc-x', parts: [{ body: 'x' }], expectItemId },
+        ]);
+      }
+    });
+
+    it('waits when it would overwrite with force, naming the publication its key found', async () => {
+      const { api, calls } = planned({ action: 'would_update', itemId: ITEM, changed: ['parts'] });
+      const { proposed, confirm } = confirming();
+      const client = await connect(api, { confirm });
+      const res = body(await client.callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'], force: true } }));
+      expect(res).toMatchObject({ proposed: true });
+      expect(proposed).toEqual([{ tool: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'], force: true }, target: ITEM }]);
+      // Only the dry run reached the API.
+      expect(writes(calls).map((c) => c.body.dryRun)).toEqual([true]);
+    });
+
+    it('proposes nothing when the dry run refuses, and runs a forced create at once', async () => {
+      const refused = fake({ 'POST /content/items/upsert': () => { throw new OrdiApiError(409, 'version_conflict', 'was changed in ordi since it was last written by upsert', {}); } });
+      const a = confirming();
+      const res: any = await (await connect(refused.api, { confirm: a.confirm })).callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'] } });
+      expect(res.isError).toBe(true);
+      expect(a.proposed).toEqual([]);
+
+      const fresh = planned({ action: 'would_create', itemId: null, changed: ['parts'] });
+      const b = confirming();
+      await (await connect(fresh.api, { confirm: b.confirm })).callTool({ name: 'upsert_content', arguments: { key: 'k2', account: '@ordi_one', parts: ['x'], force: true } });
+      expect(b.proposed).toEqual([]);
+      expect(writes(fresh.calls)).toHaveLength(2);
+    });
+
+    it('an approved proposal runs pinned to its target, with no dry run of its own', async () => {
+      const { api, calls } = fake({ 'POST /content/items/upsert': () => upserted('updated') });
+      const client = await connect(api, { pinnedUpsertTarget: ITEM });
+      await client.callTool({ name: 'upsert_content', arguments: { key: 'k1', account: '@ordi_one', parts: ['x'], force: true } });
+      expect(writes(calls).map((c) => c.body)).toEqual([{ externalKey: 'k1', accountId: 'acc-x', parts: [{ body: 'x' }], force: true, expectItemId: ITEM }]);
+    });
+  });
+});
+
+describe('submit_for_review, mark_published and duplicate_content', () => {
+  it('submits with the version, and lists what is missing when it is not ready', async () => {
+    const { api, calls } = fake({ [`POST /content/items/${ITEM}/submit`]: () => item({ status: 'in_review', version: 4 }) });
+    const client = await connect(api);
+    const res = body(await client.callTool({ name: 'submit_for_review', arguments: { id: ITEM, version: 3 } }));
+    expect(writes(calls)).toEqual([{ method: 'POST', path: `/content/items/${ITEM}/submit`, body: { version: 3 } }]);
+    expect(res).toMatchObject({ status: 'in_review', version: 4, note: expect.stringMatching(/waits for a person/) });
+
+    const notReady = fake({ [`POST /content/items/${ITEM}/submit`]: () => { throw new OrdiApiError(422, 'domain_rule', 'This publication is not ready for review: it has no rubric; it has no publish time.', { problems: ['it has no rubric', 'it has no publish time'] }); } });
+    const refused: any = await (await connect(notReady.api)).callTool({ name: 'submit_for_review', arguments: { id: ITEM, version: 3 } });
+    expect(refused.content[0].text).toBe('[not ready] This publication is not ready for review: it has no rubric; it has no publish time.');
+  });
+
+  it('marks published with the URL and the hash, and a stale refusal says not to publish', async () => {
+    const ok = fake({ [`POST /content/items/${ITEM}/published`]: (c) => item({ status: 'published', publishedUrl: c.body.url, publishedAt: '2026-12-03T08:01:00Z' }) });
+    const res = body(await (await connect(ok.api)).callTool({ name: 'mark_published', arguments: { id: ITEM, url: 'https://x.com/ordi_one/status/1', snapshotHash: ` ${HASH} ` } }));
+    expect(writes(ok.calls)[0]!.body).toEqual({ url: 'https://x.com/ordi_one/status/1', snapshotHash: HASH });
+    expect(res).toEqual({ id: ITEM, status: 'published', publishedUrl: 'https://x.com/ordi_one/status/1', publishedAt: '2026-12-03T08:01:00Z' });
+
+    const stale = fake({ [`POST /content/items/${ITEM}/published`]: () => { throw new OrdiApiError(409, 'version_conflict', 'This publication changed since it was approved: the snapshot you published from is not the approved one.', { status: 'draft' }); } });
+    const refused: any = await (await connect(stale.api)).callTool({ name: 'mark_published', arguments: { id: ITEM, url: 'https://x.com/ordi_one/status/1', snapshotHash: HASH } });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toMatch(/^\[refused: changed since approval\]/);
+    expect(refused.content[0].text).toMatch(/Do not publish it.*Read it again with get_content.*tell a person at once/);
+    expect(refused.content[0].text).not.toMatch(/get_task/);
+  });
+
+  it('copies to another brand\'s account by handle', async () => {
+    const { api, calls } = fake({ [`POST /content/items/${ITEM}/duplicate`]: () => item({ id: '01JITEM0000000000000000002', account: { id: 'acc-sol', handle: '@solovei', network: xNet } }) });
+    const res = body(await (await connect(api)).callTool({ name: 'duplicate_content', arguments: { id: ITEM, account: 'solovei' } }));
+    expect(writes(calls)).toEqual([{ method: 'POST', path: `/content/items/${ITEM}/duplicate`, body: { accountId: 'acc-sol' } }]);
+    expect(res).toMatchObject({ id: '01JITEM0000000000000000002', copyOf: ITEM, account: '@solovei' });
+  });
+});
+
+describe('toInstant', () => {
+  it('reads a wall time in its zone on either side of a DST change, and keeps an offset as given', () => {
+    expect(toInstant('2026-12-03T10:00', 'Europe/Kyiv', 'publishAt')).toBe('2026-12-03T08:00:00.000Z');
+    expect(toInstant('2026-07-03T10:00', 'Europe/Kyiv', 'publishAt')).toBe('2026-07-03T07:00:00.000Z');
+    expect(toInstant('2026-12-03', 'America/New_York', 'from')).toBe('2026-12-03T05:00:00.000Z');
+    expect(toInstant('2026-12-03T10:00+02:00', undefined, 'publishAt')).toBe('2026-12-03T08:00:00.000Z');
+    expect(() => toInstant('2026-12-03T10:00', 'Mars/Base', 'publishAt')).toThrow(/not a time zone/);
+    expect(() => toInstant('next tuesday', 'Europe/Kyiv', 'publishAt')).toThrow(/not a date-time/);
+  });
+});
+
+describe('updateNeedsApproval', () => {
+  it('holds a rewrite of someone else\'s text and a change to an approved snapshot, nothing else', () => {
+    const mine = item();
+    const theirs = item({ textBy: { id: 'u', name: 'Roman', actorType: 'user', you: false } });
+    expect(updateNeedsApproval(mine, { parts: [{ body: 'new' }] })).toBeNull();
+    expect(updateNeedsApproval(theirs, { parts: [{ body: 'new' }] })).toMatch(/someone else wrote/);
+    expect(updateNeedsApproval(theirs, { parts: mine.parts })).toBeNull();
+    expect(updateNeedsApproval(item({ parts: [{ body: ' ' }], textBy: theirs.textBy }), { parts: [{ body: 'new' }] })).toBeNull();
+    expect(updateNeedsApproval(theirs, { topic: 'x', rubricId: 'rub-1' })).toBeNull();
+    const approved = item({ status: 'approved' });
+    expect(updateNeedsApproval(approved, { targetUrl: 'https://x.com/a/status/1' })).toMatch(/approved/);
+    expect(updateNeedsApproval(approved, { accountId: 'acc-x', type: 'thread' })).toBeNull();
+    expect(updateNeedsApproval(item({ status: 'paused', pausedFrom: 'approved' }), { type: 'post' })).toMatch(/approved/);
+    expect(updateNeedsApproval(approved, { blocker: 'wait' })).toBeNull();
+  });
+});

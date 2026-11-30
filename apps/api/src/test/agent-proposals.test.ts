@@ -835,6 +835,80 @@ describe('update_brand (content plan KD8)', () => {
   });
 });
 
+describe('update_content and upsert_content (content plan U4)', () => {
+  let brandId = '';
+  let accountId = '';
+
+  beforeAll(async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    brandId = (await json(owner.post('/content/brands', { projectId: ws.projectId, name: 'Proposal Content', bannedSymbols: ['—'] }))).id;
+    accountId = (await json(owner.post(`/content/brands/${brandId}/accounts`, { networkId: 'cnet_x', handle: '@proposal_content' }))).id;
+  });
+
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const { res } = await agentCalls(name, args);
+    expect(res.isError, textOf(res)).toBeFalsy();
+    return JSON.parse(textOf(res));
+  };
+
+  it('runs the agent\'s fix of its own draft, and waits to rewrite text a person wrote', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const created = await call('create_content', { account: '@proposal_content', topic: 'Proposal topic', parts: ['First — draft'] });
+    expect(created.warnings).toEqual([expect.stringContaining('—')]);
+    const fixed = await call('update_content', { id: created.id, version: created.version, parts: ['First, draft'] });
+    expect(fixed).not.toHaveProperty('proposed');
+    expect(fixed.warnings).toEqual([]);
+
+    // Roman rewrites it; the agent's next rewrite waits for a person.
+    const edited = await json(owner.patch(`/content/items/${created.id}`, { version: fixed.version, parts: [{ body: 'Roman\'s version' }] }));
+    const proposal = await call('update_content', { id: created.id, version: edited.version, parts: ['The agent\'s version'] });
+    expect(proposal).toMatchObject({ proposed: true, waitingOn: 'Member' });
+    expect((await json(owner.get(`/content/items/${created.id}`))).parts).toEqual([{ body: 'Roman\'s version' }]);
+    const row = await proposalRow(proposal.proposalId);
+    expect(row.targetId).toBe(created.id);
+
+    const member = reqAs(ws.users.member!.cookie);
+    const card = await json(member.get(`/agent-proposals/${proposal.proposalId}`));
+    expect(card.summary).toBe('Change a publication: Proposal topic – Proposal Content');
+    expect(card.target.link).toBe(`/content?item=${created.id}`);
+    const approved = await json(member.post(`/agent-proposals/${proposal.proposalId}/approve`));
+    expect(approved.status, approved.error).toBe('approved');
+    const after = await json(owner.get(`/content/items/${created.id}`));
+    expect(after.parts).toEqual([{ body: 'The agent\'s version' }]);
+    expect(after.textBy).toMatchObject({ id: ws.users.member!.userId });
+  });
+
+  it('re-runs its own plan at once, refuses a person\'s edit, and waits to force over it, pinned to the publication its key found', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const args = { brand: 'Proposal Content', key: 'plan-dec-01', account: '@proposal_content', topic: 'Keyed', parts: ['v1'] };
+    const created = await call('upsert_content', args);
+    expect(created).toMatchObject({ action: 'created' });
+    expect(await call('upsert_content', args)).toMatchObject({ action: 'unchanged', id: created.id });
+    expect(await call('upsert_content', { ...args, parts: ['v2'] })).toMatchObject({ action: 'updated', id: created.id });
+
+    const current = await json(owner.get(`/content/items/${created.id}`));
+    await json(owner.patch(`/content/items/${created.id}`, { version: current.version, topic: 'Roman renamed it' }));
+    const { res: refused } = await agentCalls('upsert_content', { ...args, parts: ['v3'] });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toMatch(/changed in ordi since it was last written by upsert/);
+
+    const proposal = await call('upsert_content', { ...args, parts: ['v3'], force: true });
+    expect(proposal).toMatchObject({ proposed: true });
+    expect((await proposalRow(proposal.proposalId)).targetId).toBe(created.id);
+    expect((await json(owner.get(`/content/items/${created.id}`))).parts).toEqual([{ body: 'v2' }]);
+
+    const member = reqAs(ws.users.member!.cookie);
+    const approved = await json(member.post(`/agent-proposals/${proposal.proposalId}/approve`));
+    expect(approved.status, approved.error).toBe('approved');
+    const after = await json(owner.get(`/content/items/${created.id}`));
+    expect(after).toMatchObject({ parts: [{ body: 'v3' }], topic: 'Keyed' });
+    const { db } = getDb();
+    const twins = await db.select().from(schema.contentItems).where(and(eq(schema.contentItems.brandId, brandId), eq(schema.contentItems.externalKey, 'plan-dec-01')));
+    expect(twins).toHaveLength(1);
+    void accountId;
+  });
+});
+
 describe('policy none', () => {
   it('an agent with "Ask before irreversible actions" off runs its destructive calls as before', async () => {
     const owner = reqAs(ws.users.owner!.cookie);

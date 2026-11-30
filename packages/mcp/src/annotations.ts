@@ -28,7 +28,7 @@
  */
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
-import { MCP_PRELOAD_RUN, MCP_SOMETIMES_APPROVAL_TOOLS, MCP_TOOLS, mcpCallNeedsApproval, mcpToolNeedsApproval, type McpToolMeta } from '@ordi/shared';
+import { MCP_PRELOAD_RUN, MCP_SELF_PROPOSING_TOOLS, MCP_SOMETIMES_APPROVAL_TOOLS, MCP_TOOLS, mcpCallNeedsApproval, mcpToolNeedsApproval, type McpToolMeta } from '@ordi/shared';
 import { proposingHandler, type ConfirmPolicy } from './proposals';
 
 /** The tool `_meta` key Claude Code reads: true keeps the tool out of its tool search, always in the prompt. */
@@ -103,12 +103,14 @@ export function toolAnnotations(meta: McpToolMeta): ToolAnnotations {
 export type ToolRegistry = ReadonlyMap<string, RegisteredTool>;
 
 /**
- * Tools that always wait, but store their proposal themselves, once they
- * have looked up what the call names: update_brand proposes by the id of the
- * brand the proposer found (content.ts), not by a name the approver could
- * read as another brand.
+ * Tools that store their proposal themselves, once they have looked up what
+ * the call names (MCP_SELF_PROPOSING_TOOLS): update_brand proposes by the id
+ * of the brand the proposer found (content.ts), not by a name the approver
+ * could read as another brand; upsert_task, update_content and
+ * upsert_content decide whether the call waits at all only after reading
+ * the record it would overwrite.
  */
-const PROPOSES_ITSELF = new Set(['update_brand']);
+const PROPOSES_ITSELF = new Set<string>(MCP_SELF_PROPOSING_TOOLS);
 
 /**
  * From here on, every server.tool() registration carries its annotations,
@@ -137,7 +139,7 @@ export function annotateTools(server: McpServer, preload: Preload = 'none', conf
     const _meta = toolMeta(meta, preload);
     tool.update({ title: meta.title, annotations: toolAnnotations(meta), ...(_meta ? { _meta } : {}) });
     if (confirm && mcpToolNeedsApproval(name) && !PROPOSES_ITSELF.has(name)) tool.update({ callback: proposingHandler(name, confirm) as never });
-    else if (confirm && name !== 'upsert_task' && (MCP_SOMETIMES_APPROVAL_TOOLS as readonly string[]).includes(name)) {
+    else if (confirm && !PROPOSES_ITSELF.has(name) && (MCP_SOMETIMES_APPROVAL_TOOLS as readonly string[]).includes(name)) {
       // Waits only when this call does (mcpCallNeedsApproval): update_task
       // rewriting a task's text or title is proposed, moving it runs.
       const runs = tool.handler as (args: unknown, extra: unknown) => unknown;
