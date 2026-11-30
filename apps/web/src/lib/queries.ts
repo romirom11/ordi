@@ -811,6 +811,8 @@ export interface ContentItemAsset {
   file: ContentAssetFile;
   assetStatus?: ContentAssetStatus;
   latestVersionNo?: number;
+  /** The newest version's id: what "Use vN" pins, so a version uploaded after the card was read is not the one attached. */
+  latestVersionId?: string;
   rejectedReason?: string | null;
   assetDeleted?: boolean;
 }

@@ -640,4 +640,29 @@ describe('brand tools in the run log', () => {
     expect(results.find((r) => r.toolUseId === 'r2')).toMatchObject({ isError: true });
     expect(results.find((r) => r.toolUseId === 'r3')).toMatchObject({ text: 'README.md' });
   });
+
+  it('replaces signed file links with a placeholder in every event, absolute or relative, stored and streamed (content plan U6)', async () => {
+    restore = setRuntimeAdapter(adapter(async () => done));
+    const { runId } = await runTask('A run that downloads a publication\'s media');
+    const token = `1999999999.${'0123456789abcdef'.repeat(2)}`;
+    const absolute = `https://ordi.example.com/api/v1/files/01JATT0000000000000000001/${token}`;
+    const relative = `/api/v1/files/01JATT0000000000000000002/${'f'.repeat(32)}`;
+    const { streamed } = await capture(async () => {
+      // The link reaches the log through a later command, not the tool that handed it out.
+      await recordRunEvent(runId, 'tool_use', { toolUseId: 'f1', name: 'Bash', input: { command: `curl -sSo cover.png "${absolute}"` } });
+      await recordRunEvent(runId, 'tool_result', { toolUseId: 'f1', text: `saved from ${absolute}`, isError: false });
+      await recordRunEvent(runId, 'assistant', { text: `The cover is at ${relative}.`, toolUses: [{ id: 'f2', name: 'WebFetch', input: { url: absolute } }] });
+    });
+    const events = await eventsForRun(runId);
+    const stored = JSON.stringify(events);
+    for (const text of [stored, streamed]) {
+      expect(text).not.toContain('/api/v1/files/');
+      expect(text).not.toContain(token);
+    }
+    expect(events.map((e) => e.payload)).toEqual(expect.arrayContaining([
+      { toolUseId: 'f1', name: 'Bash', input: { command: 'curl -sSo cover.png "[file link removed]"' } },
+      { toolUseId: 'f1', text: 'saved from [file link removed]', isError: false },
+      { text: 'The cover is at [file link removed].', toolUses: [{ id: 'f2', name: 'WebFetch', input: { url: '[file link removed]' } }] },
+    ]));
+  });
 });

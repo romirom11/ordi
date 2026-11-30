@@ -54,3 +54,18 @@ export function sizeCheck(
   if (!actual || !wanted.width || !wanted.height) return null;
   return actual.width === wanted.width && actual.height === wanted.height ? 'match' : 'mismatch';
 }
+
+/**
+ * A form rebased onto a newer read without losing what the person typed: the
+ * newer read's values, except for each field the person changed from the
+ * read they started from, which keeps their value. Used when one of their
+ * own actions (a new version, a rejection) moves the asset's version under
+ * a form with unsaved edits.
+ */
+export function keepEdits<T extends object>(started: T, edited: T, next: T): T {
+  const out = { ...next };
+  for (const k of Object.keys(edited) as Array<keyof T>) {
+    if (JSON.stringify(edited[k]) !== JSON.stringify(started[k])) out[k] = edited[k];
+  }
+  return out;
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { moveEntry, presetsOf, sizeCheck, titleFromFilename, typeForUpload } from './mediaHelpers';
+import { keepEdits, moveEntry, presetsOf, sizeCheck, titleFromFilename, typeForUpload } from './mediaHelpers';
 
 describe('media helpers', () => {
   it('titles a dropped file by its name, without the extension', () => {
@@ -36,5 +36,13 @@ describe('media helpers', () => {
     expect(sizeCheck({ width: 1600, height: 900 }, { width: 1500, height: 500 })).toBe('mismatch');
     expect(sizeCheck(null, { width: 1500, height: 500 })).toBeNull();
     expect(sizeCheck({ width: 1, height: 1 }, { width: null, height: null })).toBeNull();
+  });
+
+  it('rebases a form onto a newer read, keeping only the fields the person changed', () => {
+    const started = { title: 'Cover', tags: ['a'], usedAt: '', status: 'draft' };
+    const edited = { title: 'Launch cover', tags: ['a', 'launch'], usedAt: '', status: 'draft' };
+    const next = { title: 'Cover', tags: ['a'], usedAt: 'X header', status: 'approved' };
+    expect(keepEdits(started, edited, next)).toEqual({ title: 'Launch cover', tags: ['a', 'launch'], usedAt: 'X header', status: 'approved' });
+    expect(keepEdits(started, started, next)).toEqual(next);
   });
 });

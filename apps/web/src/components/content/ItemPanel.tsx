@@ -30,7 +30,7 @@ import { PartsEditor } from './PartsEditor';
 import { ItemThread } from './ItemThread';
 import { CrmLinkSection } from './CrmLinkSection';
 import { ItemMedia } from './ItemMedia';
-import { MediaThumb } from './MediaThumb';
+import { MediaThumb, OpenableThumb } from './MediaThumb';
 import { fromZonedInput, timeZones, toZonedInput } from './schedule';
 import {
   MULTI_PART_TYPES, followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, withdrawsApproval,
@@ -525,7 +525,7 @@ function Snapshot({ item }: { item: ContentItem }) {
               const m = item.assets?.find((a) => a.assetVersionId === id);
               return (
                 <li key={id} className="w-32 overflow-hidden rounded border border-border bg-card" title={m ? `${m.title} · v${m.versionNo}` : id}>
-                  <MediaThumb file={m?.file} alt={m ? `${i + 1}. ${m.title}` : String(i + 1)} className="aspect-[4/3] w-full" />
+                  <OpenableThumb file={m?.file} alt={m ? `${i + 1}. ${m.title}` : String(i + 1)} label={fill(t('content.itemMedia.open'), { title: m?.title ?? String(i + 1) })} className="aspect-[4/3] w-full" />
                   {m && <div className="truncate px-1 py-0.5 text-[11px]">{i + 1}. {m.title} <span className="font-mono text-faint">v{m.versionNo}</span></div>}
                 </li>
               );

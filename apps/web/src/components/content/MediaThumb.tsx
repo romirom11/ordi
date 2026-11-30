@@ -1,9 +1,14 @@
 /**
  * A media file as a thumbnail: the image itself, or an icon for a video or
  * any other file. The src is the signed path the API handed this reader.
+ *
+ * OpenableThumb is the same thumbnail as a button that opens the file: on a
+ * publication's card every pinned file opens or downloads that way, for
+ * whoever can see the publication, a guest reviewing it included.
  */
 import { FileText, Film } from 'lucide-react';
 import { cn } from '../ui';
+import { openExternal } from '../../lib/desktop';
 import { resolveFileSrc } from '../../lib/uploads';
 import type { ContentAssetFile } from '../../lib/queries';
 import { isImageMime, isVideoMime } from './mediaHelpers';
@@ -30,5 +35,33 @@ export function MediaThumb({ file, alt, className, onSize }: {
       </div>
     );
   }
-  return <div className={box} aria-label={alt} role="img">{isVideoMime(file.mime) ? <Film size={22} /> : <FileText size={20} />}</div>;
+  return (
+    <div className={cn(box, 'flex-col gap-1 px-2')} aria-label={alt} role="img">
+      {isVideoMime(file.mime) ? <Film size={22} /> : <FileText size={20} />}
+      <span className="max-w-full truncate text-[10px]" aria-hidden>{file.filename}</span>
+    </div>
+  );
+}
+
+/** The thumbnail as a button that opens the file in a new tab (or the system browser on desktop). */
+export function OpenableThumb({ file, alt, label, className }: {
+  file: ContentAssetFile | null | undefined;
+  alt: string;
+  /** The button's accessible name and tooltip, e.g. "Open file: Launch cover". */
+  label: string;
+  className?: string;
+}) {
+  if (!file) return <MediaThumb file={file} alt={alt} className={className} />;
+  return (
+    <button
+      type="button"
+      className="block w-full cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+      onClick={() => openExternal(resolveFileSrc(file.src))}
+      aria-label={label}
+      title={label}
+      data-testid="media-open"
+    >
+      <MediaThumb file={file} alt={alt} className={className} />
+    </button>
+  );
 }

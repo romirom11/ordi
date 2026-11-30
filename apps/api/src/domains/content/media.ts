@@ -8,7 +8,8 @@
  * - A file is uploaded the one way every file is (POST /attachments, loose),
  *   and a version claims it: the attachment then hangs off the version
  *   (CONTENT_ASSET_FILE_ENTITY) and opens by the asset's rule. Only the
- *   caller's own loose upload can be claimed (assertAttachable).
+ *   caller's own loose upload that no record names can be claimed
+ *   (insertVersion).
  * - A version is never changed or removed, only rejected with a reason, so a
  *   publication that pinned it keeps the file a person approved.
  * - Writing is for the project's members and agents, never a guest.
@@ -25,7 +26,7 @@ import {
 import type { Actor } from '../../context';
 import { effectiveProjectRole } from '../../core/access';
 import { writeActivity } from '../../core/activity';
-import { assertAttachable } from '../../core/file-access';
+import { assertAttachable, fileIsNamedByRecord } from '../../core/file-access';
 import { assertVersion, assertUpdated } from '../../core/locking';
 import { fileSrc } from '../../lib/file-tokens';
 import { err } from '../../lib/errors';
@@ -104,6 +105,8 @@ export interface ContentItemAssetView {
   /** Left out for a guest of the project: the library's own working state. */
   assetStatus?: ContentAssetStatus;
   latestVersionNo?: number;
+  /** The newest version's id: what "Use vN" pins, the version the reader saw and not one uploaded after. */
+  latestVersionId?: string;
   rejectedReason?: string | null;
   /** The asset was deleted from the library; the pinned file stays. */
   assetDeleted?: boolean;
@@ -257,7 +260,7 @@ export async function itemMediaViews(actor: Actor, itemIds: string[], reader: Pi
     .where(inArray(contentItemAssets.itemId, itemIds))
     .orderBy(asc(contentItemAssets.itemId), asc(contentItemAssets.position));
   const guest = isGuest(actor);
-  const latest = guest ? new Map<string, number>() : await latestVersionNos([...new Set(rows.map((r) => r.asset.id))]);
+  const latest = guest ? new Map<string, { id: string; versionNo: number }>() : await latestVersions([...new Set(rows.map((r) => r.asset.id))]);
   for (const r of rows) {
     const list = out.get(r.itemId) ?? [];
     list.push({
@@ -265,7 +268,8 @@ export async function itemMediaViews(actor: Actor, itemIds: string[], reader: Pi
       versionNo: r.v.versionNo, file: fileOf(r.a),
       ...(guest ? {} : {
         assetStatus: r.asset.status as ContentAssetStatus,
-        latestVersionNo: latest.get(r.asset.id) ?? r.v.versionNo,
+        latestVersionNo: latest.get(r.asset.id)?.versionNo ?? r.v.versionNo,
+        latestVersionId: latest.get(r.asset.id)?.id ?? r.v.id,
         rejectedReason: r.v.rejectedReason,
         assetDeleted: !!r.asset.deletedAt,
       }),
@@ -275,12 +279,14 @@ export async function itemMediaViews(actor: Actor, itemIds: string[], reader: Pi
   return out;
 }
 
-async function latestVersionNos(assetIds: string[]): Promise<Map<string, number>> {
+async function latestVersions(assetIds: string[]): Promise<Map<string, { id: string; versionNo: number }>> {
   if (!assetIds.length) return new Map();
   const { db } = getDb();
-  const rows = await db.select({ assetId: contentAssetVersions.assetId, n: sql<number>`max(${contentAssetVersions.versionNo})` })
-    .from(contentAssetVersions).where(inArray(contentAssetVersions.assetId, assetIds)).groupBy(contentAssetVersions.assetId);
-  return new Map(rows.map((r) => [r.assetId, Number(r.n)]));
+  const rows = await db.selectDistinctOn([contentAssetVersions.assetId], {
+    assetId: contentAssetVersions.assetId, id: contentAssetVersions.id, versionNo: contentAssetVersions.versionNo,
+  }).from(contentAssetVersions).where(inArray(contentAssetVersions.assetId, assetIds))
+    .orderBy(contentAssetVersions.assetId, desc(contentAssetVersions.versionNo));
+  return new Map(rows.map((r) => [r.assetId, { id: r.id, versionNo: r.versionNo }]));
 }
 
 export async function listAssets(actor: Actor, q: z.infer<typeof contentAssetListQuerySchema>): Promise<ContentAssetView[]> {
@@ -335,20 +341,30 @@ async function assertAssetWriter(actor: Actor, id: string): Promise<{ asset: Ass
   return access;
 }
 
+const UNCLAIMABLE = 'Unknown attachment: upload the file first';
+
 /**
  * Inserts a version claiming the caller's own loose upload, under the
- * asset's row lock so two uploads get two numbers. The claim is guarded:
- * an attachment claimed meanwhile by anything else is refused.
+ * asset's row lock so two uploads get two numbers. Only a file the caller
+ * uploaded, that hangs off nothing and that no record names is claimed: a
+ * loose file a leave request, an expense or a PDF page names opens for that
+ * record's readers, and claiming it would move it out from under them. The
+ * file's row is locked first, so nothing claims it meanwhile. Every refusal
+ * reads the same, so ids cannot be probed.
  */
 async function insertVersion(tx: Tx, actor: Actor, assetId: string, attachmentId: string, comment: string | null): Promise<VersionRow> {
   await tx.select({ id: contentAssets.id }).from(contentAssets).where(eq(contentAssets.id, assetId)).for('update');
+  const [file] = await tx.select({ id: attachments.id }).from(attachments)
+    .where(and(eq(attachments.id, attachmentId), isNull(attachments.entityType), isNull(attachments.entityId), eq(attachments.createdBy, actor.userId)))
+    .for('update');
+  if (!file || await fileIsNamedByRecord(tx, attachmentId)) throw err.validation(UNCLAIMABLE);
   const [{ n }] = await tx.select({ n: sql<number>`coalesce(max(${contentAssetVersions.versionNo}), 0)` })
     .from(contentAssetVersions).where(eq(contentAssetVersions.assetId, assetId)) as [{ n: number }];
   const id = ulid();
   const [claimed] = await tx.update(attachments).set({ entityType: CONTENT_ASSET_FILE_ENTITY, entityId: id })
-    .where(and(eq(attachments.id, attachmentId), isNull(attachments.entityType), eq(attachments.createdBy, actor.userId)))
+    .where(and(eq(attachments.id, attachmentId), isNull(attachments.entityType), isNull(attachments.entityId), eq(attachments.createdBy, actor.userId)))
     .returning({ id: attachments.id });
-  if (!claimed) throw err.validation('Unknown attachment: upload the file first');
+  if (!claimed) throw err.validation(UNCLAIMABLE);
   const [row] = await tx.insert(contentAssetVersions).values({
     id, assetId, versionNo: Number(n) + 1, attachmentId, comment: comment || null, createdBy: actor.userId,
   }).returning();
@@ -445,22 +461,33 @@ export async function addAssetVersion(actor: Actor, id: string, input: z.infer<t
   return getAsset(actor, id);
 }
 
-/** A version not to be used, and why. It stays on the publications that pin it, which then warn. */
+/**
+ * A version not to be used, and why. It stays on the publications that pin
+ * it, which then warn. A version is rejected once: a second rejection, two
+ * people at the same moment included, gets 409 with the asset as it is, and
+ * the first reason stands.
+ */
 export async function rejectAssetVersion(actor: Actor, versionId: string, input: z.infer<typeof contentAssetRejectSchema>): Promise<ContentAssetView> {
   const { db } = getDb();
   const [v] = await db.select().from(contentAssetVersions).where(eq(contentAssetVersions.id, versionId));
   if (!v) throw err.notFound('Asset version not found');
   await assertAssetWriter(actor, v.assetId);
-  await db.transaction(async (tx) => {
-    await tx.update(contentAssetVersions).set({ rejectedReason: input.reason, rejectedBy: actor.userId, rejectedAt: new Date() })
-      .where(eq(contentAssetVersions.id, versionId));
+  const alreadyRejected = async () => err.conflict(`Version ${v.versionNo} was already rejected`, await getAsset(actor, v.assetId));
+  if (v.rejectedAt) throw await alreadyRejected();
+  const done = await db.transaction(async (tx) => {
+    const [row] = await tx.update(contentAssetVersions).set({ rejectedReason: input.reason, rejectedBy: actor.userId, rejectedAt: new Date() })
+      .where(and(eq(contentAssetVersions.id, versionId), isNull(contentAssetVersions.rejectedAt)))
+      .returning({ id: contentAssetVersions.id });
+    if (!row) return false;
     await tx.update(contentAssets).set({ updatedAt: new Date() }).where(eq(contentAssets.id, v.assetId));
     await writeActivity(tx, {
       entityType: 'content_asset', entityId: v.assetId, action: 'version_rejected',
       before: { rejectedReason: v.rejectedReason }, after: { versionId, versionNo: v.versionNo, rejectedReason: input.reason },
       actorId: actor.userId, actorType: actor.actorType,
     });
+    return true;
   });
+  if (!done) throw await alreadyRejected();
   return getAsset(actor, v.assetId);
 }
 

@@ -26,7 +26,7 @@ import { fill } from './i18n';
 import { fmtWhen, StatusBadge } from './itemBits';
 import { MediaThumb } from './MediaThumb';
 import { AssetStatusBadge } from './MediaLibrary';
-import { isImageMime, presetsOf, sizeCheck } from './mediaHelpers';
+import { isImageMime, keepEdits, presetsOf, sizeCheck } from './mediaHelpers';
 import './mediaI18n';
 
 interface AssetDraft {
@@ -133,6 +133,22 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
     setDraft(draftOf(next));
     refresh();
   };
+  /**
+   * The answer to one of the person's own actions besides saving (a new
+   * version, a rejection), which moves the asset's version by one: the form
+   * takes the new read and keeps its unsaved edits. A jump of more than one
+   * means someone else changed the asset too; the form then stays on its
+   * read, and saving it answers 409 instead of writing over their change.
+   */
+  const rebase = (next: ContentAsset) => {
+    qc.setQueryData(['content-asset', asset.id], next);
+    if (next.version === base.version + 1) {
+      const nextDraft = draftOf(next);
+      setBase({ version: next.version, draft: nextDraft });
+      setDraft((d) => keepEdits(base.draft, d, nextDraft));
+    }
+    refresh();
+  };
   const onError = (e: unknown) => {
     if (e instanceof ApiError && e.status === 409) {
       toast.error(t('content.asset.conflict'));
@@ -150,7 +166,7 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
   });
   const reject = useMutation({
     mutationFn: (v: { id: string; reason: string }) => api.post<ContentAsset>(`/content/asset-versions/${v.id}/reject`, { reason: v.reason }),
-    onSuccess: (next) => { setRejecting(null); qc.setQueryData(['content-asset', asset.id], next); refresh(); toast(t('content.asset.rejectedDone')); },
+    onSuccess: (next) => { setRejecting(null); rebase(next); toast(t('content.asset.rejectedDone')); },
     onError,
   });
   const remove = useMutation({
@@ -308,7 +324,7 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
         </div>
       )}
 
-      <Versions asset={asset} edit={edit} onReject={setRejecting} onAdded={accept} onError={onError} />
+      <Versions asset={asset} edit={edit} onReject={setRejecting} onAdded={rebase} onError={onError} />
 
       <section>
         <h3 className="mb-2 text-[13px] font-semibold">{t('content.asset.usedIn')}</h3>

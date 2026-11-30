@@ -19,6 +19,7 @@ import type { Actor } from '../../context';
 import { assertProjectRank, effectiveProjectRole, userCanOpenProject } from '../../core/access';
 import { loadRolePermissions } from '../../core/rbac';
 import { err } from '../../lib/errors';
+import { moduleEnabled } from '../../core/modules';
 
 export type BrandRow = typeof schema.contentBrands.$inferSelect;
 export type ItemRow = typeof schema.contentItems.$inferSelect;
@@ -275,8 +276,11 @@ export function assertLibraryReader(actor: Actor): void {
  * - a guest opens a version only while a publication they can see pins it:
  *   one of that brand's, live, from review on (KD3). A draft's media, and
  *   the rest of the library, stay closed to them.
+ * With the Content module turned off, nobody opens one: the file routes are
+ * not the module's (core/modules), so the switch is held here.
  */
 export async function canReadAssetVersionFile(actor: Actor, versionId: string): Promise<boolean> {
+  if (!(await moduleEnabled('content'))) return false;
   const { db } = getDb();
   const [row] = await db
     .select({ projectId: schema.contentBrands.projectId, visibility: schema.projects.visibility, brandId: schema.contentBrands.id })

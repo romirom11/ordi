@@ -44,8 +44,14 @@ async function resolveNetworks(client: OrdiClient, refs: string[]): Promise<stri
   });
 }
 
-/** One asset as an agent reads it. */
-export function assetOut(client: OrdiClient, a: Row) {
+/**
+ * One asset as an agent reads it: ids and what the file is, never a link to
+ * it. A signed link an agent holds can end up in a later command and so in
+ * the run log, which a guest of the project reads; the library is not a
+ * guest's. The file of a pinned version opens from get_content, on a
+ * publication the caller can see.
+ */
+export function assetOut(a: Row) {
   const latest = a.latest as Row | null;
   return {
     id: a.id, version: a.version, title: a.title, type: a.type, status: a.status,
@@ -61,17 +67,21 @@ export function assetOut(client: OrdiClient, a: Row) {
       ? {
         assetVersionId: latest.id, versionNo: latest.versionNo, comment: latest.comment ?? null,
         ...(latest.rejectedReason ? { rejected: latest.rejectedReason } : {}),
-        filename: latest.file?.filename, mime: latest.file?.mime, url: absolute(client, latest.file?.src),
+        filename: latest.file?.filename, mime: latest.file?.mime,
       }
       : null,
   };
 }
 
-/** A publication's media as an agent reads them: in order, with the file to download. */
-export function mediaOut(client: OrdiClient, assets: Row[] | undefined) {
+/**
+ * A publication's media as an agent reads them, in order. With `client`, each
+ * with the file to download: get_content alone hands those out, for media
+ * pinned on a publication the caller can see.
+ */
+export function mediaOut(client: OrdiClient | null, assets: Row[] | undefined) {
   return ((assets ?? []) as Row[]).map((m, i) => ({
     position: i + 1, assetVersionId: m.assetVersionId, assetId: m.assetId, title: m.title, type: m.type, versionNo: m.versionNo,
-    filename: m.file?.filename, mime: m.file?.mime, url: absolute(client, m.file?.src),
+    filename: m.file?.filename, mime: m.file?.mime, ...(client ? { url: absolute(client, m.file?.src) } : {}),
     ...(m.latestVersionNo && m.latestVersionNo > m.versionNo ? { newerVersion: m.latestVersionNo } : {}),
     ...(m.rejectedReason ? { rejected: m.rejectedReason } : {}),
   }));
@@ -92,15 +102,23 @@ function mediaRefusal(e: unknown): never {
   throw e;
 }
 
-/** The answer to a media change: the publication's media now, and what to look at. */
-function mediaReceipt(client: OrdiClient, item: Row, wasApproved: boolean) {
+/** The answer to a media change: the publication's media now (no links: get_content has them), and what to look at. */
+function mediaReceipt(item: Row, wasApproved: boolean) {
   const warnings = ((item.mediaWarnings ?? []) as Row[]).map((w) => String(w.message));
   return {
     id: item.id, version: item.version, status: item.status,
-    media: mediaOut(client, item.assets),
+    media: mediaOut(null, item.assets),
     ...(wasApproved && item.approvalWithdrawn ? { approval: 'withdrawn: it is a draft again and needs a person\'s approval' } : {}),
     warnings,
   };
+}
+
+/** The id of an asset's newest version, as the library has it now. */
+async function newestVersionOf(client: OrdiClient, assetId: string): Promise<string> {
+  const asset = await client.get<Row>(apiPath`/content/assets/${assetId}`);
+  const latest = asset.latest as Row | null;
+  if (!latest?.id) throw new Error(`"${asset.title ?? assetId}" has no file yet: upload one with upload_asset first.`);
+  return String(latest.id);
 }
 
 export function registerContentMediaTools(server: McpServer, client: OrdiClient, opts: { confirm?: ConfirmPolicy } = {}) {
@@ -108,7 +126,7 @@ export function registerContentMediaTools(server: McpServer, client: OrdiClient,
 
   server.tool('upload_asset', 'Put a file into a brand\'s media library: a cover, banner, card, screenshot or video. '
     + 'Without asset it creates a new asset (brand and title needed); with asset it uploads a new version of that asset, and publications that pinned an older version keep it until someone attaches the new one. '
-    + 'Send the file as base64 data or a public url. Returns the asset with its newest version; attach it to a publication with attach_asset_to_content.', {
+    + 'Send the file as base64 data or a public url. Returns the asset with its newest version\'s assetVersionId; attach it to a publication with attach_asset_to_content.', {
     filename: z.string().min(1).describe('The file name with its extension, e.g. cover.png'),
     data: z.string().min(1).optional().describe('The file as base64 (a data: prefix is fine). One of data or url.'),
     url: z.string().url().optional().describe('A public URL to fetch the file from, instead of data'),
@@ -150,11 +168,11 @@ export function registerContentMediaTools(server: McpServer, client: OrdiClient,
     const asset = body
       ? await client.post<Row>('/content/assets', { ...body, attachmentId: uploaded.id, ...(args.comment ? { comment: args.comment } : {}) })
       : await client.post<Row>(apiPath`/content/assets/${args.asset!.trim()}/versions`, { attachmentId: uploaded.id, ...(args.comment ? { comment: args.comment } : {}) });
-    return { action: body ? 'created' as const : 'version_added' as const, ...assetOut(client, asset) };
+    return { action: body ? 'created' as const : 'version_added' as const, ...assetOut(asset) };
   }, { keep: ['version'] }));
 
-  server.tool('list_assets', 'List a brand\'s media library: covers, banners, cards, screenshots and video, each with its status, networks, size, tags, where it is used, and its newest version with a link to the file. '
-    + 'Filter by brand, type, network, status, tags and words in the title, description or "used at". A guest of a project sees no library.', {
+  server.tool('list_assets', 'List a brand\'s media library: covers, banners, cards, screenshots and video, each with its status, networks, size, tags, where it is used, and its newest version (its assetVersionId, file name and type). '
+    + 'It gives no link to a file: once media are attached, get_content gives the publication\'s files. Filter by brand, type, network, status, tags and words in the title, description or "used at". A guest of a project sees no library.', {
     brand: z.string().optional().describe('Brand name or id'),
     type: z.array(z.enum(CONTENT_ASSET_TYPES)).optional(),
     network: z.string().optional().describe('Network kind or name: x, linkedin, ...'),
@@ -174,12 +192,12 @@ export function registerContentMediaTools(server: McpServer, client: OrdiClient,
     q.set('limit', String(limit + 1));
     const res = await client.get<{ data: Row[] }>(apiPath`/content/assets${raw(`?${q}`)}`);
     return {
-      data: res.data.slice(0, limit).map((a) => assetOut(client, a)),
+      data: res.data.slice(0, limit).map((a) => assetOut(a)),
       ...(res.data.length > limit ? { more: `More than ${limit} match: narrow the filters or raise limit.` } : {}),
     };
   }, { keep: ['version'] }));
 
-  server.tool('attach_asset_to_content', 'Attach media from the library to a publication: an asset (its newest version) or one version of it, pinned, so a newer version later changes nothing until someone attaches it. '
+  server.tool('attach_asset_to_content', 'Attach media from the library to a publication: an asset (its newest version as of this call) or one version of it, pinned, so a newer version later changes nothing until someone attaches it. '
     + 'position puts it in that place among the publication\'s media (1 is first; the end when left out); an asset already attached moves there. With replaces, it takes the place of that attached version: the way to swap in a newer version. '
     + 'Send the version from get_content. The asset must be the publication\'s brand\'s. Attaching a draft asset or a rejected version is allowed and comes back with a warning. '
     + 'Changing the media of an approved publication takes it back to draft, to be approved again by a person, so such a call may wait for a person\'s approval.', {
@@ -195,16 +213,20 @@ export function registerContentMediaTools(server: McpServer, client: OrdiClient,
     if (current.version !== input.version) {
       throw new Error(`[conflict] The publication changed after you read it (version ${input.version}; it is ${current.version} now). ${REREAD}`);
     }
+    // An asset becomes its newest version here, once: a proposal then pins
+    // the version this call saw, not one uploaded while it waits.
+    const assetVersionId = input.assetVersionId?.trim() || await newestVersionOf(client, input.asset!.trim());
+    const { asset: _asset, ...rest } = input;
+    const call = { ...rest, assetVersionId };
     const wasApproved = mediaChangeNeedsApproval(current);
-    if (confirm && wasApproved) return proposeCall(confirm, { tool: 'attach_asset_to_content', arguments: input as Record<string, unknown>, target: input.id });
+    if (confirm && wasApproved) return proposeCall(confirm, { tool: 'attach_asset_to_content', arguments: call as Record<string, unknown>, target: input.id });
     try {
       const item = await client.post<Row>(apiPath`/content/items/${input.id}/assets`, {
-        version: input.version,
-        ...(input.asset ? { assetId: input.asset.trim() } : { assetVersionId: input.assetVersionId!.trim() }),
+        version: input.version, assetVersionId,
         ...(input.position ? { position: input.position - 1 } : {}),
         ...(input.replaces ? { replaces: input.replaces.trim() } : {}),
       });
-      return mediaReceipt(client, item, wasApproved);
+      return mediaReceipt(item, wasApproved);
     } catch (e) {
       return mediaRefusal(e);
     }
@@ -224,7 +246,7 @@ export function registerContentMediaTools(server: McpServer, client: OrdiClient,
     if (confirm && wasApproved) return proposeCall(confirm, { tool: 'detach_asset_from_content', arguments: input as Record<string, unknown>, target: input.id });
     try {
       const item = await client.del<Row>(apiPath`/content/items/${input.id}/assets/${input.assetVersionId.trim()}${raw(`?version=${input.version}`)}`);
-      return mediaReceipt(client, item, wasApproved);
+      return mediaReceipt(item, wasApproved);
     } catch (e) {
       return mediaRefusal(e);
     }

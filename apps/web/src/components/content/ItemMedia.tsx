@@ -6,7 +6,11 @@
  * change sends it back to draft (the media are part of what was approved),
  * and the section says so before anyone clicks.
  *
- * A guest of the project sees the files and nothing to change.
+ * Every change names the asset version it pins, the one the person saw: a
+ * version uploaded meanwhile is never the one attached.
+ *
+ * Every pinned file opens from its thumbnail, a guest of the project
+ * included; a guest sees nothing to change.
  */
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
@@ -18,7 +22,7 @@ import { useContentAssets, type ContentItem, type ContentItemAsset } from '../..
 import { Button, Checkbox, Skeleton, cn } from '../ui';
 import { Dialog, toast } from '../overlays';
 import { fill } from './i18n';
-import { MediaThumb } from './MediaThumb';
+import { MediaThumb, OpenableThumb } from './MediaThumb';
 import { AssetStatusBadge } from './MediaLibrary';
 import { moveEntry } from './mediaHelpers';
 import './mediaI18n';
@@ -26,8 +30,8 @@ import './mediaI18n';
 export type MediaResult = ContentItem & { mediaWarnings: ContentMediaWarning[]; approvalWithdrawn: boolean };
 
 type Change =
-  | { kind: 'attach'; assetId: string }
-  | { kind: 'swap'; assetId: string; replaces: string }
+  | { kind: 'attach'; assetVersionId: string }
+  | { kind: 'swap'; assetVersionId: string; replaces: string }
   | { kind: 'detach'; assetVersionId: string }
   | { kind: 'order'; assetVersionIds: string[] };
 
@@ -56,8 +60,8 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
     mutationFn: (c: Change) => {
       const base = `/content/items/${item.id}/assets`;
       switch (c.kind) {
-        case 'attach': return api.post<MediaResult>(base, { version, assetId: c.assetId });
-        case 'swap': return api.post<MediaResult>(base, { version, assetId: c.assetId, replaces: c.replaces });
+        case 'attach': return api.post<MediaResult>(base, { version, assetVersionId: c.assetVersionId });
+        case 'swap': return api.post<MediaResult>(base, { version, assetVersionId: c.assetVersionId, replaces: c.replaces });
         case 'detach': return api.del<MediaResult>(`${base}/${c.assetVersionId}?version=${version}`);
         case 'order': return api.put<MediaResult>(base, { version, assetVersionIds: c.assetVersionIds });
       }
@@ -108,7 +112,7 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
               can={can && !change.isPending}
               onMove={move}
               onDetach={() => change.mutate({ kind: 'detach', assetVersionId: m.assetVersionId })}
-              onUseNewer={() => change.mutate({ kind: 'swap', assetId: m.assetId, replaces: m.assetVersionId })}
+              onUseNewer={(assetVersionId) => change.mutate({ kind: 'swap', assetVersionId, replaces: m.assetVersionId })}
             />
           ))}
         </ol>
@@ -119,7 +123,7 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
           attached={new Set(media.map((m) => m.assetId))}
           pending={change.isPending}
           onClose={() => setPicking(false)}
-          onPick={(assetId) => change.mutate({ kind: 'attach', assetId })}
+          onPick={(assetVersionId) => change.mutate({ kind: 'attach', assetVersionId })}
         />
       )}
     </section>
@@ -128,14 +132,15 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
 
 function MediaCard({ m, index, count, can, onMove, onDetach, onUseNewer }: {
   m: ContentItemAsset; index: number; count: number; can: boolean;
-  onMove: (from: number, to: number) => void; onDetach: () => void; onUseNewer: () => void;
+  onMove: (from: number, to: number) => void; onDetach: () => void; onUseNewer: (assetVersionId: string) => void;
 }) {
   const t = useT();
   const newer = m.latestVersionNo && m.latestVersionNo > m.versionNo ? m.latestVersionNo : null;
+  const newerId = newer ? m.latestVersionId : undefined;
   return (
     <li className="w-36 overflow-hidden rounded-md border border-border bg-card">
       <div className="relative">
-        <MediaThumb file={m.file} alt={m.title} className="aspect-[4/3] w-full" />
+        <OpenableThumb file={m.file} alt={m.title} label={fill(t('content.itemMedia.open'), { title: m.title })} className="aspect-[4/3] w-full" />
         <span className="absolute left-1 top-1 rounded bg-background/85 px-1 font-mono text-[11px]">{index + 1}</span>
       </div>
       <div className="space-y-1 px-2 py-1.5 text-[11px]">
@@ -149,8 +154,8 @@ function MediaCard({ m, index, count, can, onMove, onDetach, onUseNewer }: {
         {newer && (
           <div className="flex items-center gap-1 text-primary">
             <span>{fill(t('content.itemMedia.newer'), { n: newer })}</span>
-            {can && !m.assetDeleted && (
-              <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={onUseNewer}>{fill(t('content.itemMedia.useNewer'), { n: newer })}</button>
+            {can && !m.assetDeleted && newerId && (
+              <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => onUseNewer(newerId)}>{fill(t('content.itemMedia.useNewer'), { n: newer })}</button>
             )}
           </div>
         )}
@@ -168,7 +173,9 @@ function MediaCard({ m, index, count, can, onMove, onDetach, onUseNewer }: {
 
 /** The brand's library, narrowed to the publication's network unless the person widens it. */
 function PickDialog({ item, attached, pending, onClose, onPick }: {
-  item: ContentItem; attached: Set<string>; pending: boolean; onClose: () => void; onPick: (assetId: string) => void;
+  item: ContentItem; attached: Set<string>; pending: boolean; onClose: () => void;
+  /** The version shown, by its id: the one attached, whatever is uploaded meanwhile. */
+  onPick: (assetVersionId: string) => void;
 }) {
   const t = useT();
   const [onlyNetwork, setOnlyNetwork] = useState(true);
@@ -195,7 +202,7 @@ function PickDialog({ item, attached, pending, onClose, onPick }: {
                   key={a.id}
                   type="button"
                   disabled={pending || !a.latest}
-                  onClick={() => onPick(a.id)}
+                  onClick={() => a.latest && onPick(a.latest.id)}
                   className={cn('overflow-hidden rounded-md border text-left transition-colors duration-150 hover:border-border-strong disabled:opacity-50', on ? 'border-primary/50' : 'border-border')}
                 >
                   <MediaThumb file={a.latest?.file} alt={a.title} className="aspect-[4/3] w-full" />

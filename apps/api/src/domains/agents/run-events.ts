@@ -1,13 +1,15 @@
 /**
  * Run event log (plan 2026-09-05-001, R33, R41, KTD7). Rows in
  * agent_run_events with a per-run sequence, mirrored to SSE so the task page
- * shows the run live. Known secret values are scrubbed before storage.
+ * shows the run live. Known secret values and signed file links are scrubbed
+ * before storage.
  */
 import { createHmac } from 'node:crypto';
 import { getDb, schema, sql, eq, and, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
 import { broadcaster } from '../../core/events';
 import { env } from '../../env';
+import { redactFileLinks } from '../../lib/file-tokens';
 import { PRIVATE_RESULT_TEXT, isPrivateTool, privateToolLine } from './private-tools';
 
 const { agentRunEvents } = schema;
@@ -153,6 +155,25 @@ export function scrub(value: unknown, secrets: string[]): unknown {
 }
 
 /**
+ * Every signed file link in an event, absolute or root-relative, replaced by
+ * a placeholder (lib/file-tokens redactFileLinks). A link opens its file for
+ * whoever holds it, and the log goes to everyone who sees the run's task, a
+ * guest of the project included: a link the agent was handed for its own
+ * work (a publication's media) and then pasted into a command must not
+ * reach them through it.
+ */
+export function withoutFileLinks(value: unknown): unknown {
+  if (typeof value === 'string') return redactFileLinks(value);
+  if (Array.isArray(value)) return value.map(withoutFileLinks);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = withoutFileLinks(v);
+    return out;
+  }
+  return value;
+}
+
+/**
  * Postgres refuses `\u0000` in jsonb ("unsupported Unicode escape sequence"),
  * and a tool result – a binary read, a build log – can carry NUL bytes. They
  * are dropped from every string so a run never dies on its own log line.
@@ -231,7 +252,7 @@ async function withoutPrivateToolContent(runId: string, type: RunEventType, payl
 export async function recordRunEvent(runId: string, type: RunEventType, payload: Record<string, unknown>): Promise<void> {
   const { db } = getDb();
   payload = await withoutPrivateToolContent(runId, type, payload);
-  const clean = stripNul(scrub(payload, [...(secretsByRun.get(runId) ?? []), ...(await sessionBriefNonces(runId))])) as Record<string, unknown>;
+  const clean = stripNul(withoutFileLinks(scrub(payload, [...(secretsByRun.get(runId) ?? []), ...(await sessionBriefNonces(runId))]))) as Record<string, unknown>;
   let row: { seq: number; created_at: string } | undefined;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {

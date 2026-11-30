@@ -119,6 +119,29 @@ export function isRecentFileToken(attachmentId: string, token: string, now = now
  */
 export const FILE_PATH_PATTERN = /\/api\/v1\/files\/([0-9A-Za-z_-]{1,64})\/([0-9]{1,12}\.[0-9a-f]{32}|[0-9a-f]{32})(?![0-9A-Za-z])/g;
 
+const MARKER = '/api/v1/files/';
+
+/** What a signed file link in a run's log reads as instead (redactFileLinks). */
+export const FILE_LINK_PLACEHOLDER = '[file link removed]';
+
+/**
+ * A file link with whatever comes before its path when it is absolute: the
+ * scheme, the host, and any path prefix of the instance.
+ */
+const FILE_LINK_ANYWHERE = new RegExp(`(?:https?://[^\\s"'<>()\\[\\]{}]*?)?${FILE_PATH_PATTERN.source}`, 'g');
+
+/**
+ * Text with every signed file link in it, absolute or root-relative,
+ * replaced by a placeholder. A run's log is read by everyone who sees its
+ * task, a guest of the project included, and a link opens its file for
+ * whoever holds it until it expires: an agent handed one for its own work
+ * (a publication's media, get_content) can paste it into a later command,
+ * and the log must not pass it on.
+ */
+export function redactFileLinks(text: string): string {
+  return text.includes(MARKER) ? text.replace(FILE_LINK_ANYWHERE, FILE_LINK_PLACEHOLDER) : text;
+}
+
 /**
  * The path an editor stores in a document's image node. Root-relative on
  * purpose: the web app resolves it against its own origin and the desktop app

@@ -62,6 +62,7 @@ function fake(routes: Record<string, (call: Call) => unknown> = {}, current: Rec
     if (key === 'POST /content/assets') return assetRow({ title: call.body.title });
     if (key === `POST /content/assets/${ASSET}/versions`) return assetRow({ versionCount: 2, latest: { ...assetRow().latest, id: V2, versionNo: 2, comment: call.body.comment } });
     if (key === 'GET /content/assets') return { data: [assetRow()] };
+    if (key === `GET /content/assets/${ASSET}`) return assetRow();
     if (key === `POST /content/items/${ITEM}/assets`) {
       return { ...current, version: current.version + 1, status: current.status === 'approved' ? 'draft' : current.status, assets: [pinned()], mediaWarnings: [], approvalWithdrawn: current.status === 'approved' };
     }
@@ -128,7 +129,9 @@ describe('upload_asset', () => {
     expect(create).toMatchObject({ path: '/content/assets', body: {
       brandId: BRAND, title: 'launch-cover', type: 'cover', networks: ['cnet_x'], sizePreset: 'Header', tags: ['launch'], attachmentId: 'att-new', comment: 'First cut',
     } });
-    expect(res).toMatchObject({ action: 'created', id: ASSET, size: '1500×500', latest: { assetVersionId: V1, versionNo: 1, url: `http://test${SRC1}` } });
+    expect(res).toMatchObject({ action: 'created', id: ASSET, size: '1500×500', latest: { assetVersionId: V1, versionNo: 1, filename: 'cover.png' } });
+    // No signed link: one an agent holds can reach the run log through a later command.
+    expect(JSON.stringify(res)).not.toContain('/api/v1/files/');
   });
 
   it('adds a version to an asset, and refuses new-asset fields with it', async () => {
@@ -160,7 +163,16 @@ describe('list_assets', () => {
     const res = body(await client.callTool({ name: 'list_assets', arguments: { brand: 'Ordi', network: 'x', type: ['cover'], status: ['approved'], tags: ['launch'], text: 'header' } }));
     const q = new URLSearchParams(calls.find((c) => c.path.startsWith('/content/assets'))!.path.split('?')[1]);
     expect(Object.fromEntries(q)).toMatchObject({ brandId: BRAND, networkId: 'cnet_x', type: 'cover', status: 'approved', tags: 'launch', q: 'header', limit: '51' });
-    expect(res.data[0]).toMatchObject({ id: ASSET, title: 'Launch cover', networks: ['X'], usedAt: 'X @ordi_one header', latest: { assetVersionId: V1, filename: 'cover.png' } });
+    expect(res.data[0]).toMatchObject({ id: ASSET, title: 'Launch cover', networks: ['X'], usedAt: 'X @ordi_one header', latest: { assetVersionId: V1, filename: 'cover.png', mime: 'image/png' } });
+  });
+
+  it('returns ids and metadata, never a signed link to a file', async () => {
+    const client = await connect(fake().api);
+    const res = body(await client.callTool({ name: 'list_assets', arguments: {} }));
+    expect(res.data[0].latest).not.toHaveProperty('url');
+    expect(JSON.stringify(res)).not.toContain('/api/v1/files/');
+    const desc = (await client.listTools()).tools.find((t) => t.name === 'list_assets')!.description!;
+    expect(desc).toMatch(/no link to a file/);
   });
 });
 
@@ -171,8 +183,11 @@ describe('attach_asset_to_content and detach_asset_from_content', () => {
     });
     const client = await connect(api);
     const res = body(await client.callTool({ name: 'attach_asset_to_content', arguments: { id: ITEM, version: 4, asset: ASSET, position: 1 } }));
-    expect(writes(calls)[0]).toMatchObject({ body: { version: 4, assetId: ASSET, position: 0 } });
-    expect(res).toMatchObject({ id: ITEM, version: 5, status: 'draft', media: [{ position: 1, assetVersionId: V1, url: `http://test${SRC1}` }] });
+    // The asset is resolved to its newest version before the write, and the version is what is sent.
+    expect(writes(calls)[0]).toMatchObject({ body: { version: 4, assetVersionId: V1, position: 0 } });
+    expect(writes(calls)[0]!.body).not.toHaveProperty('assetId');
+    expect(res).toMatchObject({ id: ITEM, version: 5, status: 'draft', media: [{ position: 1, assetVersionId: V1, filename: 'cover.png' }] });
+    expect(JSON.stringify(res)).not.toContain('/api/v1/files/');
     expect(res.warnings).toEqual([expect.stringMatching(/still a draft/)]);
     expect(res).not.toHaveProperty('approval');
   });
@@ -228,13 +243,41 @@ describe('attach_asset_to_content and detach_asset_from_content', () => {
         const detached = body(await client.callTool({ name: 'detach_asset_from_content', arguments: { id: ITEM, version: 4, assetVersionId: V1 } }));
         expect(attached).toMatchObject({ proposed: true, waitingOn: 'Roman' });
         expect(detached).toMatchObject({ proposed: true });
+        // The asset's newest version as of the proposal: one uploaded while it waits is not the one attached.
         expect(proposed).toEqual([
-          { tool: 'attach_asset_to_content', arguments: { id: ITEM, version: 4, asset: ASSET }, target: ITEM },
+          { tool: 'attach_asset_to_content', arguments: { id: ITEM, version: 4, assetVersionId: V1 }, target: ITEM },
           { tool: 'detach_asset_from_content', arguments: { id: ITEM, version: 4, assetVersionId: V1 }, target: ITEM },
         ]);
         expect(writes(calls)).toEqual([]);
       });
     }
+  });
+});
+
+describe('the version is resolved once', () => {
+  it('pins the version the proposal saw, though a newer one is uploaded before a person approves it', async () => {
+    const { proposed, confirm } = confirming();
+    let latest = assetRow();
+    const approved = item({ status: 'approved' });
+    const { api } = fake({ [`GET /content/assets/${ASSET}`]: () => latest }, approved);
+    const client = await connect(api, { confirm });
+    await client.callTool({ name: 'attach_asset_to_content', arguments: { id: ITEM, version: 4, asset: ASSET } });
+    expect(proposed[0]!.arguments).toEqual({ id: ITEM, version: 4, assetVersionId: V1 });
+    // v2 lands while the proposal waits; then the person approves it and the stored call runs, as stored.
+    latest = assetRow({ versionCount: 2, latest: { ...assetRow().latest, id: V2, versionNo: 2 } });
+    const runner = fake({ [`GET /content/assets/${ASSET}`]: () => latest }, approved);
+    await (await connect(runner.api)).callTool({ name: 'attach_asset_to_content', arguments: proposed[0]!.arguments });
+    expect(writes(runner.calls)).toEqual([expect.objectContaining({ path: `/content/items/${ITEM}/assets`, body: expect.objectContaining({ assetVersionId: V1 }) })]);
+    expect(runner.calls.some((c) => c.path.startsWith('/content/assets'))).toBe(false);
+  });
+
+  it('refuses an asset that has no file yet, writing nothing', async () => {
+    const { api, calls } = fake({ [`GET /content/assets/${ASSET}`]: () => assetRow({ latest: null, versionCount: 0 }) });
+    const client = await connect(api);
+    const res: any = await client.callTool({ name: 'attach_asset_to_content', arguments: { id: ITEM, version: 4, asset: ASSET } });
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toMatch(/has no file yet/);
+    expect(writes(calls)).toEqual([]);
   });
 });
 
@@ -250,6 +293,15 @@ describe('get_content', () => {
     expect(card.media).toEqual([expect.objectContaining({ position: 1, assetVersionId: V1, versionNo: 1, newerVersion: 2, url: `http://test${SRC1}` })]);
     expect(card.snapshot.media).toEqual([expect.objectContaining({ assetVersionId: V1, filename: 'cover.png' })]);
     expect(card.note).toMatch(/with snapshot\.media attached in that order/);
+  });
+
+  it('tells the publisher, in get_content and mark_published, to post the snapshot\'s parts and media in order', async () => {
+    const client = await connect(fake().api);
+    const desc = new Map((await client.listTools()).tools.map((t) => [t.name, t.description ?? '']));
+    expect(desc.get('get_content')).toMatch(/post exactly snapshot\.parts, in order, from snapshot\.account, with exactly the files of snapshot\.media attached, in that order/);
+    expect(desc.get('get_content')).toMatch(/not a newer version of a file or another file from the library/);
+    expect(desc.get('get_content')).toMatch(/A snapshot with no media is posted as text alone/);
+    expect(desc.get('mark_published')).toMatch(/only its snapshot\.parts and the files of its snapshot\.media, exactly and in order/);
   });
 
   it('leaves media out of the note when there are none', async () => {

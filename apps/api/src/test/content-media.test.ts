@@ -190,6 +190,47 @@ describe('the library', () => {
     expect(again.status).toBe(400);
   });
 
+  it('claims no loose upload that a record names, even the caller\'s own: a PDF page\'s file stays the page\'s', async () => {
+    const spaceId = (await json(owner.post('/spaces', { name: 'Brand book', visibility: 'workspace' }))).id;
+    const fd = new FormData();
+    fd.append('file', new File([new TextEncoder().encode('%PDF-1.4\n%%EOF')], 'brand-book.pdf', { type: 'application/pdf' }), 'brand-book.pdf');
+    const pdf = (await json(owner.postForm('/attachments', fd))).id as string;
+    expect((await owner.post('/pages', { spaceId, title: 'Brand book', type: 'pdf', fileId: pdf })).status).toBe(201);
+    const [before] = await getDb().db.select().from(schema.attachments).where(eq(schema.attachments.id, pdf));
+    expect(before).toMatchObject({ entityType: null, entityId: null });
+
+    const created = await owner.post('/content/assets', { brandId: solovei, title: 'Brand book', attachmentId: pdf });
+    expect(created.status).toBe(400);
+    const a = await asset();
+    const version = await owner.post(`/content/assets/${a.id}/versions`, { attachmentId: pdf });
+    expect(version.status).toBe(400);
+    // Both refusals read as an unknown file, and the file is the page's as it was.
+    expect((await json(version)).error.message).toBe((await json(created)).error.message);
+    const [after] = await getDb().db.select().from(schema.attachments).where(eq(schema.attachments.id, pdf));
+    expect(after).toMatchObject({ entityType: null, entityId: null });
+    expect((await json(owner.get(`/content/assets/${a.id}`))).versionCount).toBe(1);
+  });
+
+  it('rejects a version once: a second rejection, or two at the same moment, is a 409 and the first reason stands', async () => {
+    const a = await asset();
+    const v1 = a.latest.id;
+    const [first, second] = await Promise.all([
+      owner.post(`/content/asset-versions/${v1}/reject`, { reason: 'Logo cut off' }),
+      member.post(`/content/asset-versions/${v1}/reject`, { reason: 'Wrong colours' }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+    const won = first.status === 200 ? 'Logo cut off' : 'Wrong colours';
+    const conflict = await json(first.status === 409 ? first : second);
+    expect(conflict.error.code).toBe('version_conflict');
+    const now = await json(owner.get(`/content/assets/${a.id}`));
+    expect(now.latest.rejectedReason).toBe(won);
+    const again = await owner.post(`/content/asset-versions/${v1}/reject`, { reason: 'Changed my mind' });
+    expect(again.status).toBe(409);
+    expect((await json(owner.get(`/content/assets/${a.id}`))).latest.rejectedReason).toBe(won);
+    const trail = (await json(owner.get(`/content/assets/${a.id}/activity`))).data.filter((x: { action: string }) => x.action === 'version_rejected');
+    expect(trail).toHaveLength(1);
+  });
+
   it('keeps an asset file out of the generic attachment routes', async () => {
     const a = await asset();
     expect((await owner.get(`/attachments?entityType=content_asset_version&entityId=${a.latest.id}`)).status).toBe(400);
@@ -273,6 +314,22 @@ describe('access', () => {
   });
 });
 
+describe('the content module switch', () => {
+  it('refuses media files to everyone while Content is off, and opens them again when it is back on', async () => {
+    const a = await asset();
+    const fileId = a.latest.file.id;
+    expect(await urlStatus(owner, fileId)).toBe(200);
+    expect((await owner.patch('/settings/workspace', { modules: { content: false } })).status).toBe(200);
+    try {
+      expect(await urlStatus(owner, fileId)).toBe(404);
+      expect(await urlStatus(member, fileId)).toBe(404);
+    } finally {
+      await owner.patch('/settings/workspace', { modules: { content: true } });
+    }
+    expect(await urlStatus(owner, fileId)).toBe(200);
+  });
+});
+
 describe('approval integrity', () => {
   it('pins the media, in order, into the snapshot and its hash', async () => {
     const one = await asset();
@@ -342,12 +399,24 @@ describe('approval integrity', () => {
     expect(updated.latest.versionNo).toBe(2);
     const card = await json(owner.get(`/content/items/${item.id}`));
     expect(card).toMatchObject({ status: 'approved', version: item.version, snapshotHash: item.snapshotHash });
-    expect(card.assets[0]).toMatchObject({ assetVersionId: one.latest.id, versionNo: 1, latestVersionNo: 2 });
+    expect(card.assets[0]).toMatchObject({ assetVersionId: one.latest.id, versionNo: 1, latestVersionNo: 2, latestVersionId: updated.latest.id });
     const published = await owner.post(`/content/items/${item.id}/published`, { url: 'https://x.com/solovei/status/3', snapshotHash: item.snapshotHash });
     expect(published.status).toBe(200);
     // The asset's own read lists where it is pinned, by version.
     const read = await json(owner.get(`/content/assets/${one.id}`));
     expect(read.usedIn).toEqual([expect.objectContaining({ itemId: item.id, versionNo: 1, status: 'published' })]);
+  });
+
+  it('swaps in the version the card named, though a newer one was uploaded after it was read ("Use vN")', async () => {
+    const one = await asset();
+    let item = await json(attach(owner, await draft(), { assetId: one.id }));
+    const v2 = await json(owner.post(`/content/assets/${one.id}/versions`, { attachmentId: await upload(owner, 'v2.png') }));
+    const seen = (await json(owner.get(`/content/items/${item.id}`))) as { id: string; version: number; assets: Array<{ latestVersionId: string }> };
+    expect(seen.assets[0]!.latestVersionId).toBe(v2.latest.id);
+    // v3 lands between reading the card and clicking "Use v2".
+    await owner.post(`/content/assets/${one.id}/versions`, { attachmentId: await upload(owner, 'v3.png') });
+    item = await json(attach(owner, seen, { assetVersionId: seen.assets[0]!.latestVersionId, replaces: one.latest.id }));
+    expect(item.assets.map((m: { assetVersionId: string; versionNo: number }) => [m.assetVersionId, m.versionNo])).toEqual([[v2.latest.id, 2]]);
   });
 
   it('keeps a draft a draft and leaves its approval history alone', async () => {
