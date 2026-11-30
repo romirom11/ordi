@@ -49,12 +49,14 @@ export const EVENT_TYPES = [
   'agent.run_started',
   'agent.run_finished',
   'agent.needs_input',
-  // Content planning (plan 2026-11-30-001, KD11). Automation triggers come with U8.
+  // Content planning (plan 2026-11-30-001, KD11): the first four start automations (U8).
   'content.submitted',
   'content.approved',
   'content.returned',
   'content.published',
   'content.mentioned',
+  // A job for the notifications consumer: one person's digest of tomorrow's publications (R23).
+  'content.digest_due',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -116,7 +118,7 @@ export const eventEnvelopeSchema = z.object({
  * What a filter on a field picks from: a project, a company, a deal stage.
  * The form offers that list; the dispatcher compares the ids.
  */
-export type EventFilterKind = 'project' | 'company' | 'deal_stage';
+export type EventFilterKind = 'project' | 'company' | 'deal_stage' | 'brand';
 
 export interface EventFieldDeclaration {
   /** The payload key, also the placeholder `{{event.<key>}}`. */
@@ -130,7 +132,21 @@ export interface EventTriggerDeclaration {
   words: string;
   /** The payload fields an automation may filter on and fill into its instruction (R31-R32). */
   fields: readonly EventFieldDeclaration[];
+  /**
+   * The MCP tool the run reads the record with, by its id field, when the
+   * payload names the record and nothing of what it says: a publication's
+   * text is read under the run's own access, never handed over in the event.
+   */
+  readWith?: { tool: string; idField: string };
 }
+
+/**
+ * A publication's event fields: the item, its brand (a filter) and the status
+ * it moved to. Each of the four events moves it to one status (returned: back
+ * to draft), so the status is a field to read, not a filter to pick.
+ */
+const CONTENT_EVENT_FIELDS = [{ key: 'itemId' }, { key: 'brandId', filter: 'brand' }, { key: 'status' }] as const;
+const CONTENT_READ_WITH = { tool: 'get_content', idField: 'itemId' } as const;
 
 /**
  * The events an automation can start on, and what of each it may read (plan
@@ -157,6 +173,11 @@ export const EVENT_TRIGGERS = {
   'invoice.overdue': { words: 'an invoice becomes overdue', fields: [{ key: 'ref' }, { key: 'companyId', filter: 'company' }] },
   'invoice.paid': { words: 'an invoice is paid', fields: [{ key: 'number' }, { key: 'companyId', filter: 'company' }] },
   'payment.recorded': { words: 'a payment is recorded', fields: [{ key: 'number' }, { key: 'invoiceId' }] },
+  // A publication (plan 2026-11-30-001, R24): its id, brand and status, never its topic or text.
+  'content.submitted': { words: 'a publication is submitted for review', fields: CONTENT_EVENT_FIELDS, readWith: CONTENT_READ_WITH },
+  'content.approved': { words: 'a publication is approved', fields: CONTENT_EVENT_FIELDS, readWith: CONTENT_READ_WITH },
+  'content.returned': { words: 'a publication is returned with a correction', fields: CONTENT_EVENT_FIELDS, readWith: CONTENT_READ_WITH },
+  'content.published': { words: 'a publication is marked published', fields: CONTENT_EVENT_FIELDS, readWith: CONTENT_READ_WITH },
 } as const satisfies Partial<Record<EventType, EventTriggerDeclaration>>;
 
 export type TriggerEventType = keyof typeof EVENT_TRIGGERS;
