@@ -7,7 +7,8 @@
  * tomorrow, and each person assigned one gets theirs; agents, guests and
  * people with nothing tomorrow get nothing. One digest per person per day,
  * however often the job runs; anything not approved is flagged; the bell
- * hides it from someone who has since lost one of its projects.
+ * hides it from someone who has since lost one of its projects, or become a
+ * guest.
  *
  * The workspace here is in New York, so the local days differ from the UTC
  * ones: 2026-12-01 17:05 in New York is 22:05 UTC, and "tomorrow"
@@ -298,5 +299,39 @@ describe('the bell', () => {
     const rows = await db.select().from(schema.notifications)
       .where(and(eq(schema.notifications.userId, id('member')), inArray(schema.notifications.type, ['content.digest'])));
     expect(rows.length).toBe(before.length);
+  });
+
+  it('hides the digest from someone who has since become a guest, still on the project', async () => {
+    const { db } = getDb();
+    const roleOf = async (key: string) => (await db.select({ roleId: schema.users.roleId }).from(schema.users)
+      .where(eq(schema.users.id, id(key))))[0]!.roleId;
+    const bell = async () => json(as('member').get('/notifications')) as Promise<{
+      data: Array<{ id: string; type: string; readAt: string | null }>; unread: number;
+    }>;
+    const before = await bell();
+    const shown = before.data.filter((n) => n.type === 'content.digest');
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.some((n) => !n.readAt)).toBe(true);
+
+    // The member keeps their place on Acme (its admin) but now holds the guest role.
+    const memberRole = await roleOf('member');
+    expect((await owner.patch(`/users/${id('member')}/role`, { roleId: await roleOf('guest') })).status).toBe(200);
+    try {
+      const after = await bell();
+      expect(after.data.some((n) => n.type === 'content.digest')).toBe(false);
+      // The unread count leaves them out too.
+      expect(after.unread).toBe(before.unread - shown.filter((n) => !n.readAt).length);
+      // A stale bell cannot mark one read, one by one or all at once.
+      const unreadDigest = shown.find((n) => !n.readAt)!;
+      expect((await as('member').post(`/notifications/${unreadDigest.id}/read`, {})).status).toBe(200);
+      expect((await as('member').post('/notifications/read-all', {})).status).toBe(200);
+      const [row] = await db.select().from(schema.notifications).where(eq(schema.notifications.id, unreadDigest.id));
+      expect(row!.readAt).toBeNull();
+    } finally {
+      expect((await owner.patch(`/users/${id('member')}/role`, { roleId: memberRole })).status).toBe(200);
+    }
+    // The role back, the digests come back as they were.
+    const restored = (await bell()).data.filter((n) => n.type === 'content.digest');
+    expect(restored.map((n) => n.id).sort()).toEqual(shown.map((n) => n.id).sort());
   });
 });

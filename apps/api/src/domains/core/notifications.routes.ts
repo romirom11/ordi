@@ -74,8 +74,9 @@ export async function visibleToCaller(actor: Actor): Promise<SQL> {
             or (ci.status = 'paused' and ci.paused_from = any(${guestStatuses}::text[])))` : sql``})`
     : sql`false`;
   // The tomorrow digest names publications of several brands: shown while
-  // the caller can still open every brand's project it lists.
-  const digestOk = sql`not exists (select 1 from jsonb_array_elements_text(coalesce(${n.payload}->'projectIds', '[]'::jsonb)) as dp(id)
+  // the caller can still open every brand's project it lists, and never to a
+  // guest, who gets no digest (someone who became one since loses it here).
+  const digestOk = guest ? sql`false` : sql`not exists (select 1 from jsonb_array_elements_text(coalesce(${n.payload}->'projectIds', '[]'::jsonb)) as dp(id)
     where not ${anyOf(sql`dp.id`, projectIds)})`;
   return sql`(
     (split_part(${n.type}, '.', 1) <> 'content' or ${n.payload}->>'itemId' is null or ${contentOk})
