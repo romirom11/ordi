@@ -457,3 +457,123 @@ export const contentRubricBalanceQuerySchema = z.object({
 
 /** The drift threshold's default, in percentage points: workspace setting contentRubricDriftPp. */
 export const CONTENT_RUBRIC_DRIFT_PP_DEFAULT = 10;
+
+/* ─────────────────────────────── Media library (U6) ─────────────────────────────── */
+
+/** What an asset is. */
+export const CONTENT_ASSET_TYPES = ['cover', 'banner', 'card', 'screenshot', 'video', 'other'] as const;
+export type ContentAssetType = (typeof CONTENT_ASSET_TYPES)[number];
+
+/** Where an asset stands. Set by people (or agents) by hand; nothing moves it on its own. */
+export const CONTENT_ASSET_STATUSES = ['draft', 'approved', 'in_use', 'archived'] as const;
+export type ContentAssetStatus = (typeof CONTENT_ASSET_STATUSES)[number];
+
+/** The entity type an asset version's file hangs off (attachments.entity_type). */
+export const CONTENT_ASSET_FILE_ENTITY = 'content_asset_version';
+
+const assetDimension = z.number().int().min(1).max(20000);
+
+const contentAssetFields = {
+  title: z.string().trim().min(1).max(200),
+  type: z.enum(CONTENT_ASSET_TYPES),
+  /** The networks it is made for, by id. */
+  networks: z.array(idSchema).max(20).transform((xs) => [...new Set(xs)]),
+  /** The label of one of those networks' size presets. */
+  sizePreset: z.string().trim().min(1).max(80).nullable(),
+  width: assetDimension.nullable(),
+  height: assetDimension.nullable(),
+  tags: z.array(z.string().trim().min(1).max(60)).max(50).transform((xs) => [...new Set(xs)]),
+  status: z.enum(CONTENT_ASSET_STATUSES),
+  /** Where it is used now: "X @romirom11 banner". */
+  usedAt: z.string().trim().max(500).nullable(),
+  description: z.string().max(5000),
+};
+
+/** POST /content/assets: a new asset, and its first file when attachmentId names one (an upload of the caller's own). */
+export const contentAssetInputSchema = z.object({
+  brandId: idSchema,
+  ...contentAssetFields,
+  type: contentAssetFields.type.default('other'),
+  status: contentAssetFields.status.default('draft'),
+  attachmentId: idSchema.optional(),
+  /** The first version's comment. */
+  comment: z.string().trim().max(2000).optional(),
+}).partial({
+  networks: true, sizePreset: true, width: true, height: true, tags: true, usedAt: true, description: true,
+});
+
+export const contentAssetPatchSchema = z.object(contentAssetFields).partial().extend({
+  /** The version read: an asset someone else changed meanwhile is a 409, not an overwrite. */
+  version: z.number().int().min(1),
+});
+
+/** POST /content/assets/:id/versions: a new file for the asset, uploaded first through /attachments. */
+export const contentAssetVersionInputSchema = z.object({
+  attachmentId: idSchema,
+  comment: z.string().trim().max(2000).optional(),
+});
+
+/** POST /content/asset-versions/:id/reject: why this file is not to be used. */
+export const contentAssetRejectSchema = z.object({
+  reason: z.string().trim().min(1).max(2000),
+});
+
+/** GET /content/assets: the library and the card's picker read through this. */
+export const contentAssetListQuerySchema = z.object({
+  brandId: idSchema.optional(),
+  type: z.preprocess(csv, z.array(z.enum(CONTENT_ASSET_TYPES)).optional()),
+  networkId: idSchema.optional(),
+  status: z.preprocess(csv, z.array(z.enum(CONTENT_ASSET_STATUSES)).optional()),
+  /** Assets carrying every one of these tags. */
+  tags: z.preprocess(csv, z.array(z.string().trim().min(1).max(60)).optional()),
+  /** Words in the title, description or "used at". */
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(200),
+});
+
+/**
+ * Attach to a publication: an asset (its latest version) or one version of
+ * it. With `replaces`, the new version takes the place of that one: a swap.
+ * Every media change sends the publication's version, as a text edit does.
+ */
+export const contentItemAssetAttachSchema = z.object({
+  version: z.number().int().min(1),
+  assetId: idSchema.optional(),
+  assetVersionId: idSchema.optional(),
+  /** 0-based place among the publication's media; the end when left out. */
+  position: z.number().int().min(0).max(100).optional(),
+  /** The pinned version this one replaces, in its place. */
+  replaces: idSchema.optional(),
+}).refine((v) => !!v.assetId !== !!v.assetVersionId, 'Name either assetId or assetVersionId');
+
+/** PUT /content/items/:id/assets: the media in this order, the same versions as now (reorder). */
+export const contentItemAssetOrderSchema = z.object({
+  version: z.number().int().min(1),
+  assetVersionIds: z.array(idSchema).max(100),
+});
+
+/** DELETE /content/items/:id/assets/:assetVersionId?version= */
+export const contentItemAssetDetachQuerySchema = z.object({
+  version: z.coerce.number().int().min(1),
+});
+
+/** A warning an attach answers with: it is attached anyway (R19). */
+export type ContentMediaWarningCode = 'asset_draft' | 'asset_archived' | 'version_rejected' | 'not_latest';
+export interface ContentMediaWarning {
+  code: ContentMediaWarningCode;
+  assetId: string;
+  assetVersionId: string;
+  message: string;
+}
+
+/**
+ * Whether an image's pixel size matches a preset: the helper the library
+ * shows next to a network's presets. Null when there is nothing to compare.
+ */
+export function assetSizeMatches(
+  actual: { width: number; height: number } | null | undefined,
+  wanted: { width: number | null; height: number | null } | null | undefined,
+): boolean | null {
+  if (!actual || !wanted || !wanted.width || !wanted.height) return null;
+  return actual.width === wanted.width && actual.height === wanted.height;
+}
