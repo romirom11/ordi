@@ -18,7 +18,7 @@ import { assertProject, effectiveProjectRole } from '../../core/access';
 import { writeActivity } from '../../core/activity';
 import { assertVersion, assertUpdated } from '../../core/locking';
 import { err } from '../../lib/errors';
-import { assertBrand, assertPerson, isGuest, visibleBrandIds, type BrandRow } from './access';
+import { assertBrand, assertPerson, isGuest, visibleBrands, type BrandRow } from './access';
 
 const { contentNetworks, contentBrands, contentAccounts, contentRubrics, projects } = schema;
 
@@ -248,13 +248,7 @@ async function brandViews(actor: Actor, brands: BrandRow[]): Promise<BrandView[]
 }
 
 export async function listBrands(actor: Actor, opts: { projectId?: string }): Promise<BrandView[]> {
-  const ids = await visibleBrandIds(actor, opts.projectId);
-  if (!ids.length) return [];
-  const { db } = getDb();
-  const rows = await db.select().from(contentBrands)
-    .where(inArray(contentBrands.id, ids))
-    .orderBy(asc(contentBrands.position), asc(contentBrands.name));
-  return brandViews(actor, rows);
+  return brandViews(actor, await visibleBrands(actor, opts.projectId));
 }
 
 export async function getBrand(actor: Actor, id: string): Promise<BrandView> {

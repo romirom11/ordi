@@ -8,9 +8,28 @@
  * only (KD8): an agent actor is refused on every write. A brand's trail
  * holds the card, so it stays out of every general feed.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { getDb, schema, eq } from '@ordi/db';
 import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
+
+/**
+ * A hook run once, right after the actor's projects are read: what another
+ * request changes between that read and the next one.
+ */
+const between = vi.hoisted(() => ({ next: null as null | (() => Promise<void>) }));
+vi.mock('../core/access', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../core/access')>();
+  return {
+    ...real,
+    accessibleProjectIds: async (...args: Parameters<typeof real.accessibleProjectIds>) => {
+      const ids = await real.accessibleProjectIds(...args);
+      const hook = between.next;
+      between.next = null;
+      if (hook) await hook();
+      return ids;
+    },
+  };
+});
 
 let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
 let owner: ReturnType<typeof reqAs>;
@@ -142,6 +161,23 @@ describe('who sees a brand', () => {
     expect((await guest.patch(`/content/brands/${solovei.id}`, { tone: 'x', version: 1 })).status).toBe(403);
     expect((await guest.post(`/content/brands/${solovei.id}/rubrics`, { name: 'Guest rubric' })).status).toBe(403);
     expect((await guest.post('/content/brands', { projectId: acme, name: 'Guest brand' })).status).toBe(403);
+  });
+
+  it('never lists a brand by an earlier read: a project deleted while the list is read takes its brands along', async () => {
+    const type = await json(owner.post('/project-types', { name: 'Short-lived', revenueSource: 'none' }));
+    const gamma = (await json(owner.post('/projects', { name: 'Gamma', key: 'GAM', projectTypeId: type.id }))).id;
+    const doomed = await json(owner.post('/content/brands', { projectId: gamma, name: 'Doomed' }));
+    // The list once read the projects first and the brands after: a project
+    // deleted in between left its brands listed.
+    between.next = async () => {
+      await getDb().db.update(schema.projects).set({ deletedAt: new Date() }).where(eq(schema.projects.id, gamma));
+    };
+    const list = (await json(owner.get('/content/brands'))).data as any[];
+    between.next = null;
+    const [project] = await getDb().db.select({ deletedAt: schema.projects.deletedAt }).from(schema.projects).where(eq(schema.projects.id, gamma));
+    if (project!.deletedAt) expect(list.map((b) => b.id)).not.toContain(doomed.id);
+    await getDb().db.update(schema.projects).set({ deletedAt: new Date() }).where(eq(schema.projects.id, gamma));
+    expect(((await json(owner.get('/content/brands'))).data as any[]).map((b) => b.id)).not.toContain(doomed.id);
   });
 
   it('filters the list by project', async () => {

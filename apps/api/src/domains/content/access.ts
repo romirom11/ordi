@@ -13,9 +13,9 @@
  *   (agents/proposals.ts), so an agent actor is refused here outright. A
  *   guest, who cannot read the card, cannot write it either.
  */
-import { getDb, schema, eq, and, isNull, inArray } from '@ordi/db';
+import { getDb, schema, eq, and, or, asc, isNull, inArray } from '@ordi/db';
 import type { Actor } from '../../context';
-import { accessibleProjectIds, assertProjectRank } from '../../core/access';
+import { assertProjectRank } from '../../core/access';
 import { err } from '../../lib/errors';
 
 export type BrandRow = typeof schema.contentBrands.$inferSelect;
@@ -59,13 +59,30 @@ export async function assertBrand(actor: Actor, brandId: string, minRole: Projec
   return row.brand;
 }
 
-/** The ids of every live brand the actor can see, optionally within one project. */
-export async function visibleBrandIds(actor: Actor, projectId?: string): Promise<string[]> {
-  const projects = await accessibleProjectIds(actor);
-  const scope = projectId ? projects.filter((id) => id === projectId) : projects;
-  if (!scope.length) return [];
+/**
+ * Every live brand the actor can see, optionally within one project, in one
+ * query: the brand, its project being live, and the actor's right to that
+ * project are read together, so a brand moved or a project deleted meanwhile
+ * is never listed by an earlier answer. The same rule as
+ * accessibleProjectIds: a workspace project opens to projects.read (unless
+ * the actor reaches projects only by membership), any project to its
+ * members.
+ */
+export async function visibleBrands(actor: Actor, projectId?: string): Promise<BrandRow[]> {
+  const { contentBrands, projects } = schema;
+  const memberIds = [...actor.access.projectMemberships.keys()];
+  const byMembership = memberIds.length ? inArray(projects.id, memberIds) : undefined;
+  const open = actor.access.permissions.has('projects.read') && !actor.access.membershipOnlyProjects
+    ? or(eq(projects.visibility, 'workspace'), byMembership)
+    : byMembership;
+  if (!open) return [];
   const { db } = getDb();
-  const rows = await db.select({ id: schema.contentBrands.id }).from(schema.contentBrands)
-    .where(and(inArray(schema.contentBrands.projectId, scope), isNull(schema.contentBrands.deletedAt)));
-  return rows.map((r) => r.id);
+  const rows = await db.select({ brand: contentBrands }).from(contentBrands)
+    .innerJoin(projects, eq(projects.id, contentBrands.projectId))
+    .where(and(
+      isNull(contentBrands.deletedAt), isNull(projects.deletedAt), open,
+      projectId ? eq(contentBrands.projectId, projectId) : undefined,
+    ))
+    .orderBy(asc(contentBrands.position), asc(contentBrands.name));
+  return rows.map((r) => r.brand);
 }
