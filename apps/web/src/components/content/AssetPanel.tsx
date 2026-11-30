@@ -19,7 +19,8 @@ import { useT } from '../../lib/i18n';
 import { useNavigate } from '../../lib/router';
 import { UploadError, resolveFileSrc, uploadAttachment } from '../../lib/uploads';
 import { useContentAsset, useContentNetworks, type ContentAsset, type ContentAssetVersion } from '../../lib/queries';
-import { Button, Input, Select, Skeleton, Textarea, cn } from '../ui';
+import { Button, Input, Skeleton, Textarea, cn } from '../ui';
+import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, Dialog, DropdownMenu, MenuItem, SidePanel, toast } from '../overlays';
 import { BrandDot, ChipInput, NetworkIcon } from './shared';
 import { fill } from './i18n';
@@ -226,14 +227,24 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
           <Input value={draft.title} onChange={(e) => set('title', e.target.value)} disabled={!edit} maxLength={200} />
         </Field>
         <Field label={t('content.asset.type')}>
-          <Select value={draft.type} onChange={(e) => set('type', e.target.value as ContentAssetType)} disabled={!edit} className="w-full">
-            {CONTENT_ASSET_TYPES.map((ty) => <option key={ty} value={ty}>{t(`content.assetType.${ty}`)}</option>)}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={draft.type}
+            onChange={(v) => set('type', v as ContentAssetType)}
+            disabled={!edit}
+            ariaLabel={t('content.asset.type')}
+            options={CONTENT_ASSET_TYPES.map((ty) => ({ value: ty, label: t(`content.assetType.${ty}`) }))}
+          />
         </Field>
         <Field label={t('content.asset.status')}>
-          <Select value={draft.status} onChange={(e) => set('status', e.target.value as ContentAssetStatus)} disabled={!edit} className="w-full">
-            {CONTENT_ASSET_STATUSES.map((s) => <option key={s} value={s}>{t(`content.assetStatus.${s}`)}</option>)}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={draft.status}
+            onChange={(v) => set('status', v as ContentAssetStatus)}
+            disabled={!edit}
+            ariaLabel={t('content.asset.status')}
+            options={CONTENT_ASSET_STATUSES.map((s) => ({ value: s, label: t(`content.assetStatus.${s}`), render: <AssetStatusBadge status={s} /> }))}
+          />
         </Field>
         <Field label={t('content.asset.usedAt')} hint={t('content.asset.usedAtHint')} className="col-span-2">
           <Input value={draft.usedAt} onChange={(e) => set('usedAt', e.target.value)} disabled={!edit} maxLength={500} />
@@ -262,19 +273,23 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
           </div>
         </div>
         <Field label={t('content.asset.preset')}>
-          <Select
+          <SearchSelect
+            className="w-full"
             value={draft.sizePreset}
             disabled={!edit}
-            className="w-full"
-            onChange={(e) => {
-              const p = presets.find((x) => x.label === e.target.value);
-              setDraft((d) => ({ ...d, sizePreset: e.target.value, ...(p ? { width: String(p.width), height: String(p.height) } : {}) }));
+            ariaLabel={t('content.asset.preset')}
+            onChange={(v) => {
+              const p = presets.find((x) => x.label === v);
+              setDraft((d) => ({ ...d, sizePreset: v, ...(p ? { width: String(p.width), height: String(p.height) } : {}) }));
             }}
-          >
-            <option value="">{t('content.asset.customSize')}</option>
-            {draft.sizePreset && !presets.some((p) => p.label === draft.sizePreset) && <option value={draft.sizePreset}>{draft.sizePreset}</option>}
-            {presets.map((p) => <option key={`${p.network}-${p.label}`} value={p.label}>{p.network} · {p.label} ({p.width}×{p.height})</option>)}
-          </Select>
+            options={[
+              { value: '', label: t('content.asset.customSize') },
+              ...(draft.sizePreset && !presets.some((p) => p.label === draft.sizePreset) ? [{ value: draft.sizePreset, label: draft.sizePreset }] : []),
+              // Two networks can share a preset name ("Post"): the first one wins, as before.
+              ...presets.filter((p, i) => presets.findIndex((x) => x.label === p.label) === i)
+                .map((p) => ({ value: p.label, label: `${p.network} · ${p.label}`, hint: `${p.width}×${p.height}` })),
+            ]}
+          />
         </Field>
         <div className="grid grid-cols-2 gap-2">
           <Field label={t('content.asset.width')}>

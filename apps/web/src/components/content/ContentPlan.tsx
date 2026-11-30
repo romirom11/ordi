@@ -14,10 +14,12 @@ import { useT } from '../../lib/i18n';
 import { useNavigate, useSearchParams } from '../../lib/router';
 import { formatMonthTitle, today as todayDate, weekStartsOn } from '../../lib/dates';
 import { useContentItems, type ContentBrand, type ContentItem } from '../../lib/queries';
-import { Button, EmptyState, IconButton, Input, Select, Skeleton, Tooltip } from '../ui';
+import { Button, EmptyState, IconButton, Input, Skeleton, Tooltip } from '../ui';
+import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, Dialog, toast } from '../overlays';
 import type { SavedView } from '../views/SavedViewsBar';
 import { fill } from './i18n';
+import { accountOptions } from './shared';
 import { fmtDayHeading, fmtWhen, itemTitle } from './itemBits';
 import { ItemPanel } from './ItemPanel';
 import { RubricBalancePanel } from './RubricBalancePanel';
@@ -241,24 +243,35 @@ function NewItemDialog({ open, onClose, brands, onCreated }: {
         {accounts.length === 0 ? <p className="text-xs text-muted-foreground">{t('content.new.noAccounts')}</p> : (
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.filter.account')}</span>
-            <Select value={chosen} onChange={(e) => setAccountId(e.target.value)} className="w-full">
-              {accounts.map(({ brand, account }) => <option key={account.id} value={account.id}>{brand.name} · {account.network.name} · {account.handle}</option>)}
-            </Select>
+            <SearchSelect
+              className="w-full"
+              value={chosen}
+              onChange={setAccountId}
+              ariaLabel={t('content.filter.account')}
+              options={accountOptions(accounts)}
+            />
           </label>
         )}
         <div className="grid grid-cols-2 gap-3">
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.filter.type')}</span>
-            <Select value={type} onChange={(e) => setType(e.target.value as ContentItemType)} className="w-full">
-              {CONTENT_ITEM_TYPES.map((ty) => <option key={ty} value={ty}>{t(`content.type.${ty}`)}</option>)}
-            </Select>
+            <SearchSelect
+              className="w-full"
+              value={type}
+              onChange={(v) => setType(v as ContentItemType)}
+              ariaLabel={t('content.filter.type')}
+              options={CONTENT_ITEM_TYPES.map((ty) => ({ value: ty, label: t(`content.type.${ty}`) }))}
+            />
           </label>
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.new.startAs')}</span>
-            <Select value={status} onChange={(e) => setStatus(e.target.value as 'idea' | 'draft')} className="w-full">
-              <option value="draft">{t('content.status.draft')}</option>
-              <option value="idea">{t('content.status.idea')}</option>
-            </Select>
+            <SearchSelect
+              className="w-full"
+              value={status}
+              onChange={(v) => setStatus(v as 'idea' | 'draft')}
+              ariaLabel={t('content.new.startAs')}
+              options={[{ value: 'draft', label: t('content.status.draft') }, { value: 'idea', label: t('content.status.idea') }]}
+            />
           </label>
         </div>
         <label className="block">

@@ -19,7 +19,8 @@ import {
   useContentBrand, useContentNetworks,
   type ContentAccount, type ContentBrand, type ContentBrandFact, type ContentRubric,
 } from '../../lib/queries';
-import { Badge, Button, IconButton, Input, Select, Skeleton, Switch, Textarea, cn } from '../ui';
+import { Badge, Button, IconButton, Input, Skeleton, Switch, Textarea, cn } from '../ui';
+import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, SidePanel, toast } from '../overlays';
 import { BrandDot, ChipInput, NetworkIcon, useBrandProjects } from './shared';
 import { fill } from './i18n';
@@ -162,17 +163,28 @@ function CardEditor({ brand: b }: { brand: ContentBrand }) {
             />
           </Labelled>
           <Labelled label={t('content.language')}>
-            <Select value={draft.language} onChange={(e) => set('language', e.target.value)} disabled={!edit}>
-              {langs.map((l) => <option key={l} value={l}>{t(`content.lang.${l}`, l)}</option>)}
-            </Select>
+            <SearchSelect
+              className="w-36"
+              value={draft.language}
+              onChange={(v) => set('language', v)}
+              disabled={!edit}
+              ariaLabel={t('content.language')}
+              options={langs.map((l) => ({ value: l, label: t(`content.lang.${l}`, l) }))}
+            />
           </Labelled>
         </div>
         {b.access.admin && (
           <Labelled label={t('content.project')} hint={t('content.moveHint')}>
-            <Select value={draft.projectId} onChange={(e) => set('projectId', e.target.value)} className="w-full">
-              {!moveTargets.some((p) => p.id === draft.projectId) && <option value={draft.projectId}>{b.project.name}</option>}
-              {moveTargets.map((p) => <option key={p.id} value={p.id}>{p.key ? `${p.key} · ` : ''}{p.name}</option>)}
-            </Select>
+            <SearchSelect
+              className="w-full"
+              value={draft.projectId}
+              onChange={(v) => set('projectId', v)}
+              ariaLabel={t('content.project')}
+              options={[
+                ...(!moveTargets.some((p) => p.id === draft.projectId) ? [{ value: draft.projectId, label: b.project.name, hint: b.project.key }] : []),
+                ...moveTargets.map((p) => ({ value: p.id, label: p.name, hint: p.key ?? undefined })),
+              ]}
+            />
           </Labelled>
         )}
         <Labelled label={t('content.positioning')} hint={t('content.positioningHint')}>
@@ -303,15 +315,20 @@ function AccountsSection({ brand: b }: { brand: ContentBrand }) {
           className="mt-2 flex flex-wrap items-center gap-2"
           onSubmit={(e) => { e.preventDefault(); if (chosen && handle.trim()) add.mutate(); }}
         >
-          <Select value={chosen} onChange={(e) => setNetworkId(e.target.value)} aria-label={t('content.network')}>
-            {live.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
-          </Select>
+          <SearchSelect
+            value={chosen}
+            onChange={setNetworkId}
+            ariaLabel={t('content.network')}
+            options={live.map((n) => ({ value: n.id, label: n.name, icon: <NetworkIcon kind={n.kind} size={14} /> }))}
+          />
           <Input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder={t('content.handle')} aria-label={t('content.handle')} className="w-40" maxLength={200} />
           <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t('content.url')} aria-label={t('content.url')} type="url" className="min-w-0 flex-1" />
-          <Select value={kind} onChange={(e) => setKind(e.target.value as 'page' | 'personal')} aria-label={t('content.kind.page')}>
-            <option value="page">{t('content.kind.page')}</option>
-            <option value="personal">{t('content.kind.personal')}</option>
-          </Select>
+          <SearchSelect
+            value={kind}
+            onChange={(v) => setKind(v as 'page' | 'personal')}
+            ariaLabel={t('content.accountKind')}
+            options={[{ value: 'page', label: t('content.kind.page') }, { value: 'personal', label: t('content.kind.personal') }]}
+          />
           <Button type="submit" size="sm" variant="outline" disabled={!chosen || !handle.trim() || add.isPending}><Plus size={13} /> {t('content.addAccount')}</Button>
         </form>
       )}
@@ -332,10 +349,15 @@ function AccountRow({ account: a, edit, onPatch }: { account: ContentAccount; ed
         <>
           <Input value={handle} onChange={(e) => setHandle(e.target.value)} onBlur={() => handle.trim() && handle !== a.handle && onPatch({ handle: handle.trim() })} aria-label={t('content.handle')} className="h-7 w-40" />
           <Input value={url} onChange={(e) => setUrl(e.target.value)} onBlur={() => url !== (a.url ?? '') && onPatch({ url: url.trim() || null })} placeholder={t('content.url')} aria-label={t('content.url')} type="url" className="h-7 min-w-0 flex-1 text-xs" />
-          <Select value={a.kind} onChange={(e) => onPatch({ kind: e.target.value })} aria-label={t('content.kind.page')} className="h-7 text-xs">
-            <option value="page">{t('content.kind.page')}</option>
-            <option value="personal">{t('content.kind.personal')}</option>
-          </Select>
+          <SearchSelect
+            className="w-28 shrink-0"
+            triggerClassName="h-7 text-xs"
+            width={140}
+            value={a.kind}
+            onChange={(v) => onPatch({ kind: v })}
+            ariaLabel={t('content.accountKind')}
+            options={[{ value: 'page', label: t('content.kind.page') }, { value: 'personal', label: t('content.kind.personal') }]}
+          />
           <IconButton size="sm" aria-label={a.archived ? t('content.restore') : t('content.archive')} onClick={() => onPatch({ archived: !a.archived })}>
             {a.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
           </IconButton>

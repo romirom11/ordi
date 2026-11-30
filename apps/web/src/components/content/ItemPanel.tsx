@@ -21,9 +21,10 @@ import {
   activeUsers, byName, useContentBrands, useContentItem, useUsersLookup, useWorkspaceTimeZone,
   type ContentBrand, type ContentItem,
 } from '../../lib/queries';
-import { Button, Input, Select, Skeleton, Textarea, cn } from '../ui';
+import { Avatar, Button, Input, Skeleton, Textarea, cn } from '../ui';
+import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, Dialog, DropdownMenu, MenuItem, MenuSeparator, SidePanel, toast } from '../overlays';
-import { BrandDot, ChipInput, NetworkIcon } from './shared';
+import { BrandDot, ChipInput, NetworkIcon, accountOptions } from './shared';
 import { fill } from './i18n';
 import { AccountLabel, StatusBadge, fmtWhen, itemTitle, partLabel } from './itemBits';
 import { PartsEditor } from './PartsEditor';
@@ -275,15 +276,29 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
       {/* Where and when */}
       <div className="grid grid-cols-2 gap-3">
         <Field label={t('content.filter.account')}>
-          <Select value={draft.accountId} onChange={(e) => set('accountId', e.target.value)} disabled={!editable} className="w-full">
-            {!accounts.some((a) => a.id === draft.accountId) && <option value={item.account.id}>{item.account.handle}</option>}
-            {accounts.map((a) => <option key={a.id} value={a.id}>{a.network.name} · {a.handle}</option>)}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={draft.accountId}
+            onChange={(v) => set('accountId', v)}
+            disabled={!editable}
+            ariaLabel={t('content.filter.account')}
+            options={[
+              ...(!accounts.some((a) => a.id === draft.accountId)
+                ? [{ value: item.account.id, label: item.account.handle, icon: <NetworkIcon kind={item.account.network.kind} size={14} /> }]
+                : []),
+              ...accountOptions(accounts.map((account) => ({ account }))),
+            ]}
+          />
         </Field>
         <Field label={t('content.filter.type')}>
-          <Select value={draft.type} onChange={(e) => set('type', e.target.value as ItemDraft['type'])} disabled={!editable} className="w-full">
-            {CONTENT_ITEM_TYPES.map((ty) => <option key={ty} value={ty}>{t(`content.type.${ty}`)}</option>)}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={draft.type}
+            onChange={(v) => set('type', v as ItemDraft['type'])}
+            disabled={!editable}
+            ariaLabel={t('content.filter.type')}
+            options={CONTENT_ITEM_TYPES.map((ty) => ({ value: ty, label: t(`content.type.${ty}`) }))}
+          />
         </Field>
         <Field
           label={t('content.item.publishAt')}
@@ -297,40 +312,58 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
           />
         </Field>
         <Field label={t('content.item.timezone')}>
-          <Select
+          <SearchSelect
+            className="w-full"
             value={draft.timezone}
             // The time stays as written: a new zone means "09:30 there".
-            onChange={(e) => {
-              const tz = e.target.value;
+            onChange={(tz) => {
               setState((s) => ({
                 ...s,
                 draft: { ...s.draft, timezone: tz, publishAt: s.draft.publishAt ? fromZonedInput(toZonedInput(s.draft.publishAt, s.draft.timezone), tz) : null },
               }));
             }}
             disabled={!editable}
-            className="w-full"
-          >
-            {zones.map((z) => <option key={z} value={z}>{z}</option>)}
-          </Select>
+            ariaLabel={t('content.item.timezone')}
+            options={zones.map((z) => ({ value: z, label: z }))}
+          />
         </Field>
         <Field label={t('content.item.topic')} className="col-span-2">
           <Input value={draft.topic} onChange={(e) => set('topic', e.target.value)} disabled={!editable} maxLength={500} placeholder={t('content.item.topicPlaceholder')} />
         </Field>
         {!guest && (
           <Field label={t('content.item.rubric')}>
-            <Select value={draft.rubricId} onChange={(e) => set('rubricId', e.target.value)} disabled={!editable} className="w-full">
-              <option value="">{t('content.item.noRubric')}</option>
-              {!rubrics.some((r) => r.id === draft.rubricId) && item.rubric && <option value={item.rubric.id}>{item.rubric.name}</option>}
-              {rubrics.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-            </Select>
+            <SearchSelect
+              className="w-full"
+              value={draft.rubricId}
+              onChange={(v) => set('rubricId', v)}
+              disabled={!editable}
+              ariaLabel={t('content.item.rubric')}
+              options={[
+                { value: '', label: t('content.item.noRubric') },
+                ...(!rubrics.some((r) => r.id === draft.rubricId) && item.rubric ? [{ value: item.rubric.id, label: item.rubric.name }] : []),
+                ...rubrics.map((r) => ({ value: r.id, label: r.name, icon: <BrandDot color={r.color} size={8} /> })),
+              ]}
+            />
           </Field>
         )}
         <Field label={t('content.item.assignee')} className={guest ? 'col-span-2' : undefined}>
-          <Select value={draft.assigneeId} onChange={(e) => set('assigneeId', e.target.value)} disabled={!editable} className="w-full">
-            <option value="">{t('content.item.unassigned')}</option>
-            {item.assignee && !people.some((u) => u.id === item.assignee!.id) && <option value={item.assignee.id}>{item.assignee.name}</option>}
-            {people.map((u) => <option key={u.id} value={u.id}>{u.name}{u.actorType === 'agent' ? ` (${t('content.item.agent')})` : ''}</option>)}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={draft.assigneeId}
+            onChange={(v) => set('assigneeId', v)}
+            disabled={!editable}
+            ariaLabel={t('content.item.assignee')}
+            options={[
+              { value: '', label: t('content.item.unassigned') },
+              ...(item.assignee && !people.some((u) => u.id === item.assignee!.id) ? [{ value: item.assignee.id, label: item.assignee.name }] : []),
+              ...people.map((u) => ({
+                value: u.id,
+                label: u.name,
+                hint: u.actorType === 'agent' ? t('content.item.agent') : undefined,
+                icon: <Avatar name={u.name} src={u.avatar} size={16} agent={u.actorType === 'agent'} />,
+              })),
+            ]}
+          />
         </Field>
         {(needsTarget || draft.targetUrl) && (
           <Field label={t('content.item.targetUrl')} hint={t('content.item.targetUrlHint')} className="col-span-2">
@@ -598,11 +631,13 @@ function DuplicateDialog({ open, item, brands, pending, onClose, onConfirm }: {
         {targets.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('content.new.noAccounts')}</p>
         ) : (
-          <Select value={accountId} onChange={(e) => setAccountId(e.target.value)} className="w-full" aria-label={t('content.filter.account')}>
-            {targets.map(({ brand, account }) => (
-              <option key={account.id} value={account.id}>{brand.name} · {account.network.name} · {account.handle}</option>
-            ))}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={accountId}
+            onChange={setAccountId}
+            ariaLabel={t('content.filter.account')}
+            options={accountOptions(targets)}
+          />
         )}
         <div className="flex justify-end gap-2">
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>

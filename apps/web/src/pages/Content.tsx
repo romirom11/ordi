@@ -19,7 +19,8 @@ import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
 import { useContentBrands, type ContentBrand } from '../lib/queries';
 import type { ProjectOption } from '../lib/projectRoles';
-import { Breadcrumbs, Button, EmptyState, Input, PageHeader, Select, Skeleton, Tabs } from '../components/ui';
+import { Breadcrumbs, Button, EmptyState, Input, PageHeader, Skeleton, Tabs } from '../components/ui';
+import { SearchSelect } from '../components/SearchSelect';
 import { Dialog, toast } from '../components/overlays';
 import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel';
 import { BrandDot, NetworkIcon, useBrandProjects } from '../components/content/shared';
@@ -190,10 +191,14 @@ function NewBrandDialog({ open, onClose, projects }: { open: boolean; onClose: (
         </label>
         <label className="block">
           <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.project')}</span>
-          <Select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="w-full">
-            <option value="" disabled>{t('content.pickProject')}</option>
-            {projects.map((p) => <option key={p.id} value={p.id}>{p.key ? `${p.key} · ` : ''}{p.name}</option>)}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={projectId}
+            onChange={setProjectId}
+            placeholder={t('content.pickProject')}
+            ariaLabel={t('content.project')}
+            options={projects.map((p) => ({ value: p.id, label: p.name, hint: p.key ?? undefined }))}
+          />
         </label>
         <div className="flex items-end gap-3">
           <label className="block">
@@ -202,9 +207,13 @@ function NewBrandDialog({ open, onClose, projects }: { open: boolean; onClose: (
           </label>
           <label className="block flex-1">
             <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.language')}</span>
-            <Select value={language} onChange={(e) => setLanguage(e.target.value)} className="w-full">
-              {CONTENT_LANGUAGES.map((l) => <option key={l} value={l}>{t(`content.lang.${l}`, l)}</option>)}
-            </Select>
+            <SearchSelect
+              className="w-full"
+              value={language}
+              onChange={setLanguage}
+              ariaLabel={t('content.language')}
+              options={CONTENT_LANGUAGES.map((l) => ({ value: l, label: t(`content.lang.${l}`, l) }))}
+            />
           </label>
         </div>
         <div className="flex justify-end gap-2 pt-2">

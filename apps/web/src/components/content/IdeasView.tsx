@@ -20,10 +20,11 @@ import {
   activeUsers, byName, useContentIdea, useContentIdeas, useUsersLookup, useWorkspaceTimeZone,
   type ContentBrand, type ContentIdea, type ContentItem,
 } from '../../lib/queries';
-import { Avatar, Button, EmptyState, IconButton, Input, Select, Skeleton, Textarea, cn } from '../ui';
+import { Avatar, Button, EmptyState, IconButton, Input, Skeleton, Textarea, cn } from '../ui';
+import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, Dialog, SidePanel, toast } from '../overlays';
 import { FilterChipsRow, FilterMenu, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
-import { BrandDot } from './shared';
+import { BrandDot, accountOptions } from './shared';
 import { fill } from './i18n';
 import { StatusBadge } from './itemBits';
 import { fromZonedInput } from './schedule';
@@ -337,9 +338,13 @@ function QuickAdd({ brands, brandId }: { brands: ContentBrand[]; brandId?: strin
         className="border-0 bg-transparent shadow-none focus-visible:ring-0"
       />
       {!brandId && brands.length > 1 ? (
-        <Select value={target} onChange={(e) => setPicked(e.target.value)} aria-label={t('idea.addToBrand')} className="w-36 shrink-0">
-          {brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-        </Select>
+        <SearchSelect
+          className="w-40 shrink-0"
+          value={target}
+          onChange={setPicked}
+          ariaLabel={t('idea.addToBrand')}
+          options={brands.map((b) => ({ value: b.id, label: b.name, icon: <BrandDot color={b.color} size={8} /> }))}
+        />
       ) : targetBrand && (
         <span className="flex max-w-40 shrink-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="idea-quick-add-brand">
           {t('idea.addsTo')}
@@ -458,32 +463,55 @@ function IdeaBody({ idea, brand, onGone, onMake }: { idea: ContentIdea; brand?: 
       </Field>
       <div className="grid grid-cols-2 gap-3">
         <Field label={t('content.filter.rubric')}>
-          <Select value={d.rubricId} onChange={(e) => set('rubricId', e.target.value)} className="w-full" disabled={!edit}>
-            <option value="">{t('idea.noRubric')}</option>
-            {rubrics.map((r) => <option key={r.id} value={r.id}>{r.name}{r.archived ? ` (${t('content.archived')})` : ''}</option>)}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={d.rubricId}
+            onChange={(v) => set('rubricId', v)}
+            disabled={!edit}
+            ariaLabel={t('content.filter.rubric')}
+            options={[
+              { value: '', label: t('idea.noRubric') },
+              ...rubrics.map((r) => ({ value: r.id, label: r.name, hint: r.archived ? t('content.archived') : undefined, icon: rubricDot(r.color) })),
+            ]}
+          />
         </Field>
         <Field label={t('idea.priorityLabel')}>
-          <Select value={d.priority} onChange={(e) => set('priority', e.target.value as IdeaPriority)} className="w-full" disabled={!edit}>
-            {[...CONTENT_IDEA_PRIORITIES].reverse().map((p) => <option key={p} value={p}>{t(`idea.priority.${p}`)}</option>)}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={d.priority}
+            onChange={(v) => set('priority', v as IdeaPriority)}
+            disabled={!edit}
+            ariaLabel={t('idea.priorityLabel')}
+            options={[...CONTENT_IDEA_PRIORITIES].reverse().map((p) => ({ value: p, label: t(`idea.priority.${p}`), render: <PriorityChip priority={p} /> }))}
+          />
         </Field>
         <Field label={t('content.filter.status')}>
           {idea.status === 'taken' ? (
             <p className="py-1.5 text-xs text-muted-foreground">{t('idea.takenNote')}</p>
           ) : (
-            <Select value={d.status} onChange={(e) => set('status', e.target.value as IdeaStatus)} className="w-full" disabled={!edit}>
-              <option value="new">{t('idea.status.new')}</option>
-              <option value="dropped">{t('idea.status.dropped')}</option>
-            </Select>
+            <SearchSelect
+              className="w-full"
+              value={d.status}
+              onChange={(v) => set('status', v as IdeaStatus)}
+              disabled={!edit}
+              ariaLabel={t('content.filter.status')}
+              options={(['new', 'dropped'] as const).map((st) => ({ value: st, label: t(`idea.status.${st}`), render: <IdeaStatusChip status={st} /> }))}
+            />
           )}
         </Field>
         <Field label={t('idea.proposedBy')}>
-          <Select value={d.proposedBy} onChange={(e) => set('proposedBy', e.target.value)} className="w-full" disabled={!edit}>
-            <option value="">{t('idea.nobody')}</option>
-            {idea.proposedBy && !people.some((u) => u.id === idea.proposedBy!.id) && <option value={idea.proposedBy.id}>{idea.proposedBy.name}</option>}
-            {people.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-          </Select>
+          <SearchSelect
+            className="w-full"
+            value={d.proposedBy}
+            onChange={(v) => set('proposedBy', v)}
+            disabled={!edit}
+            ariaLabel={t('idea.proposedBy')}
+            options={[
+              { value: '', label: t('idea.nobody') },
+              ...(idea.proposedBy && !people.some((u) => u.id === idea.proposedBy!.id) ? [{ value: idea.proposedBy.id, label: idea.proposedBy.name }] : []),
+              ...people.map((u) => ({ value: u.id, label: u.name, icon: <Avatar name={u.name} src={u.avatar} size={16} agent={u.actorType === 'agent'} /> })),
+            ]}
+          />
         </Field>
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
@@ -555,17 +583,24 @@ function MakePublicationDialog({ idea, brands, onClose }: { idea: ContentIdea | 
             <p className="text-xs text-destructive">{t('idea.noAccounts')}</p>
           ) : (
             <Field label={t('content.filter.account')}>
-              <Select value={chosen} onChange={(e) => setAccountId(e.target.value)} className="w-full">
-                {accounts.map((a) => <option key={a.id} value={a.id}>{a.network.name} · {a.handle}</option>)}
-              </Select>
+              <SearchSelect
+                className="w-full"
+                value={chosen}
+                onChange={setAccountId}
+                ariaLabel={t('content.filter.account')}
+                options={accountOptions(accounts.map((account) => ({ account })))}
+              />
             </Field>
           )}
           <div className="grid grid-cols-2 gap-3">
             <Field label={t('content.new.startAs')}>
-              <Select value={status} onChange={(e) => setStatus(e.target.value as 'draft' | 'idea')} className="w-full">
-                <option value="draft">{t('content.status.draft')}</option>
-                <option value="idea">{t('content.status.idea')}</option>
-              </Select>
+              <SearchSelect
+                className="w-full"
+                value={status}
+                onChange={(v) => setStatus(v as 'draft' | 'idea')}
+                ariaLabel={t('content.new.startAs')}
+                options={[{ value: 'draft', label: t('content.status.draft') }, { value: 'idea', label: t('content.status.idea') }]}
+              />
             </Field>
             <Field label={fill(t('idea.when'), { tz })}>
               <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />

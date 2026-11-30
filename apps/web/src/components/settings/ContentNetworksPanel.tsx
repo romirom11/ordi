@@ -12,7 +12,8 @@ import { CONTENT_NETWORK_KINDS } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { useContentNetworks, type ContentNetwork, type ContentSizePreset } from '../../lib/queries';
-import { Badge, Button, EmptyState, IconButton, Input, Select, Skeleton, Switch } from '../ui';
+import { Badge, Button, EmptyState, IconButton, Input, Skeleton, Switch } from '../ui';
+import { SearchSelect } from '../SearchSelect';
 import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { AnimatedRow, Field, RowList, SectionHead } from './primitives';
 import { NetworkIcon } from '../content/shared';
@@ -135,9 +136,13 @@ function NetworkDialog({ open, network, onClose }: { open: boolean; network: Con
             <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus />
           </Field>
           <Field label={t('cnet.kind')}>
-            <Select value={kind} onChange={(e) => setKind(e.target.value)} className="w-full">
-              {CONTENT_NETWORK_KINDS.map((k) => <option key={k} value={k}>{KIND_NAMES[k] ?? t('cnet.kind.other')}</option>)}
-            </Select>
+            <SearchSelect
+              className="w-full"
+              value={kind}
+              onChange={setKind}
+              ariaLabel={t('cnet.kind')}
+              options={CONTENT_NETWORK_KINDS.map((k) => ({ value: k, label: KIND_NAMES[k] ?? t('cnet.kind.other'), icon: <NetworkIcon kind={k} size={14} /> }))}
+            />
           </Field>
         </div>
         <Field label={t('cnet.charLimit')}>
