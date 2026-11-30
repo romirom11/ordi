@@ -33,9 +33,10 @@ that view is built by the same code that sends it.
 | `$lib` | Always `ordi-api`. |
 | `schema_version` | The version of this list of fields (1). |
 | `app_version` | The ordi version, e.g. `1.49.0`. |
+| `hosting` | `cloud` on ordi cloud (its tenants run with `ORDI_HOSTING=cloud`), `self_hosted` everywhere else. |
 | `deployment` | `docker`, `kubernetes` or `other`. |
-| `node_major` | The Node.js major version. |
 | `users_active`, `users_total` | People (not agents) with an account, active and in all. |
+| `people_locale_uk`, `people_locale_en`, `people_locale_other` | How many active people use the interface in Ukrainian, in English, in anything else. |
 | `dau`, `wau`, `mau` | People active in the last 1, 7 and 30 days. Active means they changed something (the activity log), signed in, or used a token of theirs – an MCP client, the desktop app's or a script's. |
 | `people_desktop_30d`, `people_web_30d` | People signed in to the desktop app, and in a browser. A sign-in lasts a fixed 30 days, so this is who signed in within the last 30 days; someone who uses both is counted in both. A sign-in that did not say which app it came from (one made before this was recorded, or by an older app) is counted in neither. |
 | `size_projects`, `size_clients`, `size_tasks` | How many projects, clients (CRM companies) and tasks the install has, as a range, never the number: `0`, `1-10`, `11-50`, `51-200`, `201-1000` or `1000+`. Deleted and archived records are not counted; a task counts while its project is not deleted. Enough to tell an install in real use from someone trying ordi out, without saying how big anyone's business is. |
@@ -97,4 +98,5 @@ A development server (`NODE_ENV` other than `production`) never sends;
 | `ORDI_TELEMETRY` | – | `off` disables sending; `on` lets a development server send. |
 | `DO_NOT_TRACK` | – | `1` disables sending, like `ORDI_TELEMETRY=off`. |
 | `ORDI_TELEMETRY_HOST` | `https://eu.i.posthog.com` | The PostHog host the event goes to. |
+| `ORDI_HOSTING` | – | `cloud` on ordi cloud's tenants; leave unset on your own server. |
 | `ORDI_TELEMETRY_KEY` | the ordi project's key | The PostHog project key, for sending to a PostHog of your own. Empty uses the default; to stop sending, set `ORDI_TELEMETRY=off`. |

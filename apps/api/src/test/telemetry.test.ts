@@ -122,7 +122,7 @@ describe('the heartbeat', () => {
     expect(event.properties.$geoip_disable).toBe(true);
     // Every value is a count, a switch, a version or a fixed label.
     for (const [key, value] of Object.entries(event.properties)) {
-      if (typeof value === 'string') expect(['$lib', 'app_version', 'deployment', 'size_projects', 'size_clients', 'size_tasks'], key).toContain(key);
+      if (typeof value === 'string') expect(['$lib', 'app_version', 'hosting', 'deployment', 'size_projects', 'size_clients', 'size_tasks'], key).toContain(key);
     }
     for (const key of ['size_projects', 'size_clients', 'size_tasks']) expect(SIZE_BUCKETS).toContain(event.properties[key]);
   });
@@ -134,6 +134,10 @@ describe('the heartbeat', () => {
     expect(distinct_id).toMatch(/^[0-9a-f-]{36}$/);
     expect(uuid).toBe(heartbeatUuid(distinct_id, now));
     expect(p.users_active).toBe(humans);
+    expect((p.people_locale_uk as number) + (p.people_locale_en as number) + (p.people_locale_other as number)).toBe(humans);
+    expect(p.people_locale_other).toBe(0);
+    expect(p.node_major).toBeUndefined();
+    expect(p.hosting).toBe('self_hosted');
     expect(p.users_total).toBe(humans + 1);
     // Today: the owner. This week: + finance (signed in) + sales (MCP client). This month: + member.
     expect(p.dau).toBe(1);
@@ -176,6 +180,15 @@ describe('the heartbeat', () => {
     expect(sizeBucket(201)).toBe('201-1000');
     expect(sizeBucket(1000)).toBe('201-1000');
     expect(sizeBucket(1001)).toBe('1000+');
+  });
+
+  it('tells ordi cloud from a self-hosted install', async () => {
+    vi.stubEnv('ORDI_HOSTING', 'cloud');
+    try {
+      expect((await buildHeartbeat(now)).properties.hosting).toBe('cloud');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('one event per install per day, whoever sends it', () => {

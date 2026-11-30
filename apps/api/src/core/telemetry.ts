@@ -132,6 +132,14 @@ export function sizeBucket(count: number): (typeof SIZE_BUCKETS)[number] {
   return '1000+';
 }
 
+/**
+ * Whether this install runs on ordi cloud (ordi.one), whose tenants set
+ * ORDI_HOSTING=cloud, or on someone's own server.
+ */
+function hostingKind(): 'cloud' | 'self_hosted' {
+  return process.env.ORDI_HOSTING?.trim().toLowerCase() === 'cloud' ? 'cloud' : 'self_hosted';
+}
+
 function deploymentKind(): string {
   if (process.env.KUBERNETES_SERVICE_HOST) return 'kubernetes';
   try {
@@ -190,7 +198,10 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
   // alone sees someone who reads all day without writing.
   const [people, active, activity, runs, agents, mcp, size, clients] = await Promise.all([
     db.execute(sql`
-      select count(*) filter (where is_active) as active_users, count(*) as total_users
+      select count(*) filter (where is_active) as active_users, count(*) as total_users,
+        count(*) filter (where is_active and locale = 'uk') as locale_uk,
+        count(*) filter (where is_active and locale = 'en') as locale_en,
+        count(*) filter (where is_active and locale not in ('uk', 'en')) as locale_other
       from users where actor_type = 'user'`),
     db.execute(sql`
       with seen as (
@@ -255,13 +266,17 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
     $lib: 'ordi-api',
     schema_version: TELEMETRY_SCHEMA_VERSION,
     app_version: SERVER_VERSION,
+    hosting: hostingKind(),
     deployment: deploymentKind(),
-    node_major: Number(process.versions.node.split('.')[0]),
   };
 
   const peopleRow = people[0] ?? {};
   p.users_active = n(peopleRow.active_users);
   p.users_total = n(peopleRow.total_users);
+  // The interface language active people chose: a fixed list, nothing else.
+  p.people_locale_uk = n(peopleRow.locale_uk);
+  p.people_locale_en = n(peopleRow.locale_en);
+  p.people_locale_other = n(peopleRow.locale_other);
   const activeRow = active[0] ?? {};
   p.dau = n(activeRow.dau);
   p.wau = n(activeRow.wau);
