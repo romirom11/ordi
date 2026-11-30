@@ -20,7 +20,7 @@ import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { useContentAssets, type ContentItem, type ContentItemAsset } from '../../lib/queries';
 import { Button, Checkbox, Skeleton, cn } from '../ui';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, toast } from '../overlays';
 import { fill } from './i18n';
 import { MediaThumb, OpenableThumb } from './MediaThumb';
 import { AssetStatusBadge } from './MediaLibrary';
@@ -183,18 +183,18 @@ function PickDialog({ item, attached, pending, onClose, onPick }: {
   const list = assets.data ?? [];
   return (
     <Dialog open onClose={onClose} title={t('content.itemMedia.pickTitle')} width={640}>
-      <div className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody>
         <p className="text-xs text-muted-foreground">{fill(t('content.itemMedia.pickHint'), { brand: item.brand.name })}</p>
         <label className="flex items-center gap-2 text-xs">
           <Checkbox checked={onlyNetwork} onChange={setOnlyNetwork} ariaLabel={fill(t('content.itemMedia.onlyNetwork'), { network: item.account.network.name })} />
           {fill(t('content.itemMedia.onlyNetwork'), { network: item.account.network.name })}
         </label>
         {assets.isLoading ? (
-          <div className="grid grid-cols-4 gap-2">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="aspect-[4/3] w-full" />)}</div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="aspect-[4/3] w-full" />)}</div>
         ) : list.length === 0 ? (
           <p className="py-6 text-center text-xs text-muted-foreground">{t('content.itemMedia.pickEmpty')}</p>
         ) : (
-          <div className="grid max-h-[60vh] grid-cols-4 gap-2 overflow-y-auto" data-testid="media-picker">
+          <div className="grid max-h-[60vh] grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-4" data-testid="media-picker">
             {list.map((a) => {
               const on = attached.has(a.id);
               return (
@@ -218,7 +218,7 @@ function PickDialog({ item, attached, pending, onClose, onPick }: {
             })}
           </div>
         )}
-      </div>
+      </DialogBody>
     </Dialog>
   );
 }

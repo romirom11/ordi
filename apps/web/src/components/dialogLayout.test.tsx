@@ -36,8 +36,6 @@ describe('DialogFooter', () => {
   });
 });
 
-// Being moved to DialogBody in a follow-up, after a parallel change to them lands.
-const PENDING = ['pages/Content.tsx', 'components/content/', 'components/crm/SocialTouches.tsx'];
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -52,8 +50,7 @@ const PADDING = /(?:^|\s)-?(?:p|px|py|pt|pb|pl|pr)-\S+/;
 
 describe('dialog sources', () => {
   const files = sources(SRC)
-    .map((path) => ({ rel: relative(SRC, path), text: readFileSync(path, 'utf8') }))
-    .filter(({ rel }) => !PENDING.some((p) => rel.startsWith(p)));
+    .map((path) => ({ rel: relative(SRC, path), text: readFileSync(path, 'utf8') }));
 
   it('never pad a DialogBody or set its spacing through className', () => {
     const offenders = files.flatMap(({ rel, text }) =>

@@ -21,7 +21,7 @@ import { UploadError, resolveFileSrc, uploadAttachment } from '../../lib/uploads
 import { useContentAsset, useContentNetworks, type ContentAsset, type ContentAssetVersion } from '../../lib/queries';
 import { Button, Input, Skeleton, Textarea, cn } from '../ui';
 import { SearchSelect } from '../SearchSelect';
-import { ConfirmDialog, Dialog, DropdownMenu, MenuItem, SidePanel, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, SidePanel, toast } from '../overlays';
 import { BrandDot, ChipInput, NetworkIcon } from './shared';
 import { fill } from './i18n';
 import { fmtWhen, StatusBadge } from './itemBits';
@@ -449,14 +449,14 @@ function RejectDialog({ version, pending, onClose, onConfirm }: {
   useEffect(() => { if (version) setReason(''); }, [version]);
   return (
     <Dialog open={!!version} onClose={onClose} title={fill(t('content.asset.rejectTitle'), { n: version?.versionNo ?? '' })} width={460}>
-      <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(e) => { e.preventDefault(); if (reason.trim()) onConfirm(reason.trim()); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (reason.trim()) onConfirm(reason.trim()); }}>
         <p className="text-xs text-muted-foreground">{t('content.asset.rejectHint')}</p>
         <Textarea rows={3} autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('content.asset.rejectReason')} aria-label={t('content.asset.rejectReason')} maxLength={2000} required />
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" variant="destructive" disabled={!reason.trim() || pending}>{t('content.asset.rejectConfirm')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

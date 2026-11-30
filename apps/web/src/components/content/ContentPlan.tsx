@@ -16,7 +16,7 @@ import { formatMonthTitle, today as todayDate, weekStartsOn } from '../../lib/da
 import { useContentItems, type ContentBrand, type ContentItem } from '../../lib/queries';
 import { Button, EmptyState, IconButton, Input, Skeleton, Tooltip } from '../ui';
 import { SearchSelect } from '../SearchSelect';
-import { ConfirmDialog, Dialog, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import type { SavedView } from '../views/SavedViewsBar';
 import { fill } from './i18n';
 import { accountOptions } from './shared';
@@ -166,11 +166,9 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
       {/* pb-16: room under the last row for the floating view controls. */}
       <div className="p-4 pb-16">
         {!brandsLoading && brands.every((b) => !b.accounts.length) ? (
-          <div className="rounded-lg border border-border bg-card">
-            <EmptyState icon={<CalendarDays size={18} />} title={t('content.planEmpty')} hint={t('content.noAccountsYet')} />
-          </div>
+          <EmptyState icon={<CalendarDays size={20} />} title={t('content.planEmpty')} hint={t('content.noAccountsYet')} />
         ) : (
-          <div className="flex items-start gap-3">
+          <div className="flex flex-col gap-3 md:flex-row md:items-start">
             <div className="min-w-0 flex-1">
               {items.isLoading ? (
                 <Skeleton className="h-96 w-full" />
@@ -181,16 +179,19 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
               ) : mode === 'week' ? (
                 <WeekView days={days} items={dated} onOpen={open} onDrop={onDrop} />
               ) : dated.length === 0 ? (
-                <div className="rounded-lg border border-border bg-card">
-                  <EmptyState icon={<CalendarDays size={18} />} title={t('content.planEmpty')} hint={t('content.planEmptyHint')} />
-                </div>
+                <EmptyState icon={<CalendarDays size={20} />} title={t('content.planEmpty')} hint={t('content.planEmptyHint')} />
               ) : (
                 <DayList days={days} items={dated} onOpen={open} focus={sp.get('date')} />
               )}
             </div>
-            {showUndated && <UndatedTray items={undated} onOpen={open} />}
-            {showBalance && seesBalance && (
-              <RubricBalancePanel brands={brands} brandId={filters.brandId} refreshAt={items.dataUpdatedAt} onOpenItem={open} />
+            {/* One column beside the calendar, so opening both still leaves the calendar its width. */}
+            {(showUndated || (showBalance && seesBalance)) && (
+              <div className="flex w-full shrink-0 flex-col gap-3 md:w-72">
+                {showUndated && <UndatedTray items={undated} onOpen={open} />}
+                {showBalance && seesBalance && (
+                  <RubricBalancePanel brands={brands} brandId={filters.brandId} refreshAt={items.dataUpdatedAt} onOpenItem={open} />
+                )}
+              </div>
             )}
           </div>
         )}
@@ -239,7 +240,7 @@ function NewItemDialog({ open, onClose, brands, onCreated }: {
   });
   return (
     <Dialog open={open} onClose={onClose} title={t('content.new.title')} width={460}>
-      <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(e) => { e.preventDefault(); if (chosen) create.mutate(); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (chosen) create.mutate(); }}>
         {accounts.length === 0 ? <p className="text-xs text-muted-foreground">{t('content.new.noAccounts')}</p> : (
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.filter.account')}</span>
@@ -278,11 +279,11 @@ function NewItemDialog({ open, onClose, brands, onCreated }: {
           <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.item.topic')}</span>
           <Input value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={500} placeholder={t('content.item.topicPlaceholder')} autoFocus />
         </label>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" variant="primary" disabled={!chosen || create.isPending}>{t('content.new.create')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

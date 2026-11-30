@@ -23,7 +23,7 @@ import {
 } from '../../lib/queries';
 import { Avatar, Button, Input, Skeleton, Textarea, cn } from '../ui';
 import { SearchSelect } from '../SearchSelect';
-import { ConfirmDialog, Dialog, DropdownMenu, MenuItem, MenuSeparator, SidePanel, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuSeparator, SidePanel, toast } from '../overlays';
 import { BrandDot, ChipInput, NetworkIcon, accountOptions } from './shared';
 import { fill } from './i18n';
 import { AccountLabel, StatusBadge, fmtWhen, itemTitle, partLabel } from './itemBits';
@@ -584,14 +584,14 @@ function ReturnDialog({ open, pending, onClose, onReturn }: { open: boolean; pen
   useEffect(() => { if (open) setText(''); }, [open]);
   return (
     <Dialog open={open} onClose={onClose} title={t('content.action.return')} width={460}>
-      <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(e) => { e.preventDefault(); if (text.trim()) onReturn(text.trim()); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (text.trim()) onReturn(text.trim()); }}>
         <p className="text-xs text-muted-foreground">{t('content.return.hint')}</p>
         <Textarea rows={4} autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder={t('content.return.placeholder')} maxLength={10000} required />
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" variant="primary" disabled={!text.trim() || pending}>{t('content.return.confirm')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -603,14 +603,14 @@ function PublishedDialog({ open, pending, onClose, onConfirm }: { open: boolean;
   const valid = /^https?:\/\/\S+$/i.test(url.trim());
   return (
     <Dialog open={open} onClose={onClose} title={t('content.action.published')} width={460}>
-      <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(e) => { e.preventDefault(); if (valid) onConfirm(url.trim()); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (valid) onConfirm(url.trim()); }}>
         <p className="text-xs text-muted-foreground">{t('content.published.hint')}</p>
         <Input type="url" autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" aria-label={t('content.published.url')} />
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" variant="primary" disabled={!valid || pending}>{t('content.action.published')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
@@ -626,7 +626,7 @@ function DuplicateDialog({ open, item, brands, pending, onClose, onConfirm }: {
   useEffect(() => { if (open) setAccountId(targets[0]?.account.id ?? ''); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <Dialog open={open} onClose={onClose} title={t('content.action.duplicate')} width={460}>
-      <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(e) => { e.preventDefault(); if (accountId) onConfirm(accountId); }}>
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (accountId) onConfirm(accountId); }}>
         <p className="text-xs text-muted-foreground">{t('content.duplicate.hint')}</p>
         {targets.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('content.new.noAccounts')}</p>
@@ -639,11 +639,11 @@ function DuplicateDialog({ open, item, brands, pending, onClose, onConfirm }: {
             options={accountOptions(targets)}
           />
         )}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" variant="primary" disabled={!accountId || pending}>{t('content.duplicate.confirm')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

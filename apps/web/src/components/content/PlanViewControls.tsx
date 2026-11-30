@@ -15,7 +15,7 @@ import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { activeUsers, byName, useContentNetworks, useUsersLookup, type ContentBrand } from '../../lib/queries';
 import { Avatar, Button, Input, SegmentedControl, Switch, cn } from '../ui';
-import { ConfirmDialog, Dialog, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import type { SavedView } from '../views/SavedViewsBar';
 import {
   DisplayMenu, DisplayRow, SavedViewsMenu, toggleIn, type ChipSpec, type FilterDim,
@@ -200,13 +200,13 @@ export function PlanSavedViews({ current, onApply }: {
         onSave={() => { setName(''); setSaving(true); }}
       />
       <Dialog open={saving} onClose={() => setSaving(false)} title={t('content.views.save')} width={380}>
-        <form onSubmit={(e: FormEvent) => { e.preventDefault(); const v = name.trim(); if (v) save.mutate(v); }} className="space-y-3 px-4 pb-4 pt-1">
+        <DialogBody onSubmit={(e: FormEvent) => { e.preventDefault(); const v = name.trim(); if (v) save.mutate(v); }}>
           <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t('content.views.name')} maxLength={120} />
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button type="button" size="sm" variant="ghost" onClick={() => setSaving(false)}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" variant="primary" disabled={save.isPending || !name.trim()}>{t('content.item.save')}</Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       </Dialog>
       <ConfirmDialog
         open={!!toDelete}

@@ -9,16 +9,16 @@
  */
 import { useRef, useState, type DragEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { CircleDot, Globe, ImagePlus, Search, Shapes, Tag } from 'lucide-react';
+import { CircleDot, Globe, Hash, ImagePlus, Shapes, Tag, Upload } from 'lucide-react';
 import { CONTENT_ASSET_STATUSES, CONTENT_ASSET_TYPES, type ContentAssetStatus, type ContentAssetType } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { UploadError, uploadAttachment } from '../../lib/uploads';
 import { useContentAssets, useContentNetworks, type ContentAsset, type ContentBrand } from '../../lib/queries';
-import { Badge, EmptyState, Input, Skeleton, Spinner, cn } from '../ui';
+import { Badge, Button, EmptyState, Skeleton, Spinner, cn } from '../ui';
 import { toast } from '../overlays';
 import { SearchSelect } from '../SearchSelect';
-import { FilterChipsRow, FilterMenu, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
+import { FilterChipsRow, FilterMenu, ToolbarPortal, ToolbarSearch, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
 import { BrandDot, FILTER_PILL, NetworkIcon } from './shared';
 import { fill } from './i18n';
 import { MediaThumb } from './MediaThumb';
@@ -37,7 +37,11 @@ export function AssetStatusBadge({ status }: { status: ContentAssetStatus }) {
   return <span className={cn('rounded px-1.5 py-0.5 text-[11px] font-medium', ASSET_STATUS_TONE[status])}>{t(`content.assetStatus.${status}`)}</span>;
 }
 
-export function MediaLibrary({ brands, onOpen }: { brands: ContentBrand[]; onOpen: (id: string) => void }) {
+export function MediaLibrary({ brands, onOpen, toolbarSlot }: {
+  brands: ContentBrand[]; onOpen: (id: string) => void;
+  /** The page's tab line (TabToolbar): the search and the upload sit there, as on the other tabs. */
+  toolbarSlot?: HTMLElement | null;
+}) {
   const t = useT();
   const qc = useQueryClient();
   const networks = useContentNetworks();
@@ -49,8 +53,11 @@ export function MediaLibrary({ brands, onOpen }: { brands: ContentBrand[]; onOpe
   const [text, setText] = useState('');
   const assets = useContentAssets({
     brandId: brandId || undefined, type: type || undefined, networkId: networkId || undefined,
-    status: status || undefined, tags: tag.trim() || undefined, q: text.trim() || undefined,
+    status: status || undefined, tags: tag || undefined, q: text.trim() || undefined,
   });
+  // The tags to filter by: every one in the library the reader sees, not only those left after filtering.
+  const library = useContentAssets({});
+  const tags = [...new Set((library.data ?? []).flatMap((a) => a.tags))].sort((a, b) => a.localeCompare(b));
 
   // Uploads go to one brand whose project the reader works on.
   const writable = brands.filter((b) => b.access.edit);
@@ -86,6 +93,15 @@ export function MediaLibrary({ brands, onOpen }: { brands: ContentBrand[]; onOpe
     else toast(ok === 1 ? t('content.media.uploaded') : fill(t('content.media.uploadedN'), { n: ok }));
   };
 
+  // The whole library takes a drop; the counter keeps the highlight steady while the pointer crosses tiles.
+  const dragDepth = useRef(0);
+  const dragProps = target ? {
+    onDragEnter: (e: DragEvent<HTMLDivElement>) => { if (!e.dataTransfer.types.includes('Files')) return; dragDepth.current += 1; setDragging(true); },
+    onDragOver: (e: DragEvent<HTMLDivElement>) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); },
+    onDragLeave: () => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); },
+    onDrop: (e: DragEvent<HTMLDivElement>) => { dragDepth.current = 0; onDrop(e); },
+  } : {};
+
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragging(false);
@@ -107,6 +123,10 @@ export function MediaLibrary({ brands, onOpen }: { brands: ContentBrand[]; onOpe
       key: 'network', label: t('content.asset.networks'), icon: <Globe size={14} />, count: networkId ? 1 : 0,
       options: nets.map((n) => ({ key: n.id, icon: <NetworkIcon kind={n.kind} size={14} />, label: n.name, selected: networkId === n.id, toggle: () => setNetworkId(networkId === n.id ? '' : n.id) })),
     },
+    ...(tags.length ? [{
+      key: 'tag', label: t('content.media.tag'), icon: <Hash size={14} />, count: tag ? 1 : 0,
+      options: tags.map((tg) => ({ key: tg, icon: <Hash size={14} />, label: tg, selected: tag === tg, toggle: () => setTag(tag === tg ? '' : tg) })),
+    }] : []),
     {
       key: 'status', label: t('content.asset.status'), icon: <CircleDot size={14} />, count: status ? 1 : 0,
       options: CONTENT_ASSET_STATUSES.map((st) => ({ key: st, icon: <CircleDot size={14} />, label: t(`content.assetStatus.${st}`), selected: status === st, toggle: () => setStatus(status === st ? '' : st) })),
@@ -119,89 +139,91 @@ export function MediaLibrary({ brands, onOpen }: { brands: ContentBrand[]; onOpe
     ...(type ? [{ key: 'type', icon: <Shapes size={12} className="text-muted-foreground" />, label: t(`content.assetType.${type}`), onRemove: () => setType('') }] : []),
     ...(networkId ? [{ key: 'network', icon: chipNet ? <NetworkIcon kind={chipNet.kind} size={12} /> : <Globe size={12} />, label: chipNet?.name ?? t('content.asset.networks'), onRemove: () => setNetworkId('') }] : []),
     ...(status ? [{ key: 'status', icon: <CircleDot size={12} className="text-muted-foreground" />, label: t(`content.assetStatus.${status}`), onRemove: () => setStatus('') }] : []),
+    ...(tag ? [{ key: 'tag', icon: <Hash size={12} className="text-muted-foreground" />, label: tag, onRemove: () => setTag('') }] : []),
   ];
 
   const list = assets.data ?? [];
-  const filtered = !!(brandId || type || networkId || status || tag.trim() || text.trim());
+  const filtered = !!(brandId || type || networkId || status || tag || text.trim());
+  const chooseFiles = () => inputRef.current?.click();
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* One quiet line with the two text fields; the other filters sit behind
-          the floating Filter button and show as chips once set, as on the plan. */}
-      <div className="flex min-h-[44px] flex-wrap items-center gap-2 border-b border-border px-4 py-1.5">
-        <div className="relative w-56">
-          <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" aria-hidden />
-          <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('content.media.search')} aria-label={t('content.media.search')} className="pl-7" />
+    <div className="relative flex min-h-0 flex-1 flex-col" {...dragProps} data-testid="media-dropzone">
+      {/* The tab line holds the search and the upload, as the other tabs hold theirs; the
+          other filters sit behind the floating Filter button and show as chips once set. */}
+      <ToolbarPortal slot={toolbarSlot}>
+        <div className="tab-strip-end flex flex-wrap items-center gap-2">
+          <ToolbarSearch value={text} onChange={setText} placeholder={t('content.media.search')} />
+          {target && (
+            <>
+              <span className="tab-strip-divider h-4 w-px bg-border" aria-hidden />
+              <SearchSelect
+                className={FILTER_PILL}
+                triggerClassName="h-7"
+                ariaLabel={t('content.media.uploadTo')}
+                value={target.id}
+                onChange={setUploadBrand}
+                disabled={uploading}
+                align="end"
+                options={writable.map((b) => ({ value: b.id, label: b.name, icon: <BrandDot color={b.color} size={8} /> }))}
+              />
+              {/* The label goes on a phone, so the search, the brand and the button keep one line. */}
+              <Button size="sm" variant="outline" onClick={chooseFiles} disabled={uploading} aria-label={t('content.media.upload')} title={`${t('content.media.uploadTo')} ${target.name}`}>
+                {uploading ? <Spinner className="h-3.5 w-3.5" /> : <Upload size={14} />}
+                <span className="max-sm:hidden">{uploading ? t('content.media.uploading') : t('content.media.upload')}</span>
+              </Button>
+            </>
+          )}
         </div>
-        <div className="w-32">
-          <Input value={tag} onChange={(e) => setTag(e.target.value)} placeholder={t('content.media.tag')} aria-label={t('content.media.tag')} />
-        </div>
-      </div>
-      <FilterChipsRow chips={chips} onClear={() => { setBrandId(''); setType(''); setNetworkId(''); setStatus(''); }} />
+      </ToolbarPortal>
+      <FilterChipsRow chips={chips} onClear={() => { setBrandId(''); setType(''); setNetworkId(''); setStatus(''); setTag(''); }} />
       <ViewFab>
         <FilterMenu dims={dims} active={chips.length > 0} side="top" />
       </ViewFab>
+      <input
+        ref={inputRef}
+        type="file"
+        multiple
+        hidden
+        data-testid="media-file-input"
+        onChange={(e) => void upload([...(e.target.files ?? [])])}
+      />
 
       {/* pb-16: room under the last row for the floating filter button. */}
-      <div className="space-y-4 p-4 pb-16">
-        {writable.length > 0 ? (
-          <div
-            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={onDrop}
-            data-testid="media-dropzone"
-            className={cn(
-              'flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-dashed border-border-strong px-4 py-3 text-[13px] text-muted-foreground transition-colors duration-150',
-              dragging && 'border-primary bg-primary/5 text-foreground',
-            )}
-          >
-            {uploading ? <Spinner className="h-4 w-4" /> : <ImagePlus size={16} aria-hidden />}
-            {uploading ? (
-              <span>{t('content.media.uploading')}</span>
-            ) : (
-              <span>
-                {t('content.media.dropHere')}{' '}
-                <button type="button" className="font-medium text-primary hover:underline" onClick={() => inputRef.current?.click()}>{t('content.media.choose')}</button>
-              </span>
-            )}
-            <div className="ml-auto flex items-center gap-2 text-xs">
-              <span aria-hidden>{t('content.media.uploadTo')}</span>
-              <SearchSelect
-                className={FILTER_PILL}
-                ariaLabel={t('content.media.uploadTo')}
-                value={target?.id ?? ''}
-                onChange={setUploadBrand}
-                disabled={uploading}
-                options={writable.map((b) => ({ value: b.id, label: b.name, icon: <BrandDot color={b.color} size={8} /> }))}
-              />
-            </div>
-            <input
-              ref={inputRef}
-              type="file"
-              multiple
-              hidden
-              data-testid="media-file-input"
-              onChange={(e) => void upload([...(e.target.files ?? [])])}
-            />
-          </div>
-        ) : (
-          <p className="text-xs text-faint">{t('content.media.noBrandToUpload')}</p>
-        )}
-
+      <div className="p-4 pb-16">
+        {writable.length === 0 && <p className="mb-3 text-xs text-faint">{t('content.media.noBrandToUpload')}</p>}
         {assets.isLoading ? (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="aspect-[4/3] w-full" />)}</div>
         ) : assets.isError ? (
           <p className="text-sm text-destructive">{t('content.media.loadFailed')}</p>
         ) : list.length === 0 ? (
-          <div className="rounded-lg border border-border bg-card">
-            <EmptyState icon={<ImagePlus size={18} />} title={filtered ? t('content.media.noMatch') : t('content.media.empty')} hint={filtered ? undefined : t('content.media.emptyHint')} />
-          </div>
+          filtered ? (
+            <EmptyState icon={<ImagePlus size={20} />} title={t('content.media.noMatch')} />
+          ) : (
+            <EmptyState
+              icon={<ImagePlus size={20} />}
+              title={t('content.media.empty')}
+              hint={target ? t('content.media.emptyHint') : undefined}
+              action={target && (
+                <Button size="sm" variant="primary" onClick={chooseFiles} disabled={uploading}>
+                  <Upload size={14} /> {t('content.media.upload')}
+                </Button>
+              )}
+            />
+          )
         ) : (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-testid="media-grid">
             {list.map((a) => <AssetTile key={a.id} asset={a} onOpen={() => onOpen(a.id)} />)}
           </div>
         )}
       </div>
+
+      {dragging && target && (
+        <div className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-lg border-2 border-dashed border-primary bg-primary/5 backdrop-blur-[1px]">
+          <span className="flex items-center gap-2 rounded-md bg-elevated px-3 py-2 text-[13px] font-medium shadow-pop">
+            <ImagePlus size={16} aria-hidden /> {fill(t('content.media.dropToAdd'), { brand: target.name })}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

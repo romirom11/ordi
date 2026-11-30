@@ -15,7 +15,7 @@ import { Link } from '../../lib/router';
 import { useT } from '../../lib/i18n';
 import { Button, EmptySection, Input, Spinner, Textarea, cn, fmtDate } from '../ui';
 import { DateTimeField } from '../DatePicker';
-import { Dialog, toast } from '../overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { SearchSelect } from '../SearchSelect';
 import { NetworkIcon } from '../content/shared';
 import { fill } from '../content/i18n';
@@ -177,7 +177,7 @@ export function LogReplyDialog({ leadId, onClose }: { leadId: string; onClose: (
 
   return (
     <Dialog open onClose={onClose} title={t('crm.reply.title')} width={480}>
-      <form onSubmit={submit} className="space-y-3 px-4 pb-4 pt-1">
+      <DialogBody onSubmit={submit}>
         <p className="text-xs text-muted-foreground">{t('crm.reply.hint')}</p>
         <div className="grid grid-cols-2 gap-3">
           <Field label={t('crm.reply.channel')}>
@@ -217,13 +217,13 @@ export function LogReplyDialog({ leadId, onClose }: { leadId: string; onClose: (
           </div>
         )}
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={save.isPending || !text.trim() || (followUp && !followUpAt)}>
             {save.isPending ? <Spinner /> : t('crm.reply.save')}
           </Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }
