@@ -60,7 +60,7 @@ export function RubricBalancePanel({ brands, brandId: preferred, refreshAt, onOp
 
   return (
     <aside
-      className={cn('w-72 shrink-0 rounded-lg border border-border bg-card p-3', className)}
+      className={cn('w-full shrink-0 rounded-lg border border-border bg-card p-3 md:w-72', className)}
       aria-label={t('balance.title')}
       data-testid="rubric-balance"
     >
@@ -112,7 +112,6 @@ export function RubricBalancePanel({ brands, brandId: preferred, refreshAt, onOp
         <>
           <p className="mb-2 text-[11px] text-muted-foreground" data-testid="rubric-balance-total">
             {fill(t('balance.counted'), { n: bal.total })}
-            {' · '}
             {bal.rubrics.length > 0 && <>{' · '}{drifting ? fill(t('balance.driftingCount'), { n: drifting }) : t('balance.onTrack')}</>}
           </p>
           {bal.rubrics.length === 0 ? (

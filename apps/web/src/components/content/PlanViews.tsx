@@ -338,13 +338,9 @@ export function DayList({ days, items, onOpen, focus }: { days: Date[]; items: C
           <section key={toDayValue(d)} data-day={toDayValue(d)} className="scroll-mt-4">
             <h3 className={cn('mb-2 flex items-baseline gap-2 text-[13px] font-semibold', isSameDay(d, todayDate()) && 'text-primary')}>
               {fmtDayHeading(d)}
-              <span className="text-xs font-normal text-faint">{list.length ? fill(t('content.dayCount'), { n: list.length }) : ''}</span>
+              <span className="text-xs font-normal text-faint">{list.length ? fill(t('content.dayCount'), { n: list.length }) : t('content.dayNothing')}</span>
             </h3>
-            {list.length === 0 ? (
-              <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-faint">–</p>
-            ) : (
-              <div className="space-y-2">{list.map((it) => <FullItem key={it.id} item={it} onOpen={onOpen} />)}</div>
-            )}
+            {list.length > 0 && <div className="space-y-2">{list.map((it) => <FullItem key={it.id} item={it} onOpen={onOpen} />)}</div>}
           </section>
         );
       })}
@@ -391,7 +387,7 @@ export function FullItem({ item, onOpen, lead }: { item: ContentItem; onOpen?: (
 export function UndatedTray({ items, onOpen }: { items: ContentItem[]; onOpen: (id: string) => void }) {
   const t = useT();
   return (
-    <aside className="w-60 shrink-0 rounded-lg border border-border bg-card p-2" aria-label={t('content.undatedTitle')} data-testid="content-undated">
+    <aside className="w-full rounded-lg border border-border bg-card p-2" aria-label={t('content.undatedTitle')} data-testid="content-undated">
       <h3 className="px-1 text-xs font-semibold">{t('content.undatedTitle')}</h3>
       <p className="mb-2 px-1 text-[11px] text-faint">{t('content.undatedHint')}</p>
       {items.length === 0 ? (

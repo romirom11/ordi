@@ -16,7 +16,7 @@ import { api, ApiError } from '../../lib/api';
 import { Link } from '../../lib/router';
 import { useT } from '../../lib/i18n';
 import { Button, SegmentedControl, Spinner, fmtDate } from '../ui';
-import { ConfirmDialog, Dialog, toast } from '../overlays';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { SearchSelect } from '../SearchSelect';
 import { salesActivityStatusLabel, useCompanies, useContacts, useLeads } from '../crm/shared';
 import '../crm/touchesI18n';
@@ -152,7 +152,7 @@ function LinkDialog({ itemId, itemVersion, onClose, onLinked }: { itemId: string
 
   return (
     <Dialog open onClose={onClose} title={t('content.crm.linkTitle')} width={460}>
-      <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(event) => { event.preventDefault(); if (ready) link.mutate(); }}>
+      <DialogBody onSubmit={(event) => { event.preventDefault(); if (ready) link.mutate(); }}>
         <div className="space-y-1">
           <span className="text-xs font-medium text-muted-foreground">{t('content.crm.kind')}</span>
           <SegmentedControl<Kind>
@@ -200,11 +200,11 @@ function LinkDialog({ itemId, itemVersion, onClose, onLinked }: { itemId: string
         )}
         {kind !== 'lead' && <p className="text-[11px] text-faint">{t('content.crm.viaLead')}</p>}
         {error && <p className="text-[13px] text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" disabled={!ready || link.isPending}>{link.isPending ? <Spinner /> : t('content.crm.link')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

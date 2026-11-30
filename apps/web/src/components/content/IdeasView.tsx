@@ -11,7 +11,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Bot, CircleDot, ExternalLink, Hash, Lightbulb, Plus, Search, SignalHigh, Sparkles, Tag, Trash2, UserCircle2 } from 'lucide-react';
+import { Bot, CircleDot, ExternalLink, Hash, Lightbulb, SignalHigh, Sparkles, Tag, Trash2, UserCircle2 } from 'lucide-react';
 import { CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
@@ -22,8 +22,8 @@ import {
 } from '../../lib/queries';
 import { Avatar, Button, EmptyState, IconButton, Input, Skeleton, Textarea, cn } from '../ui';
 import { SearchSelect } from '../SearchSelect';
-import { ConfirmDialog, Dialog, SidePanel, toast } from '../overlays';
-import { FilterChipsRow, FilterMenu, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, SidePanel, toast } from '../overlays';
+import { FilterChipsRow, FilterMenu, ToolbarPortal, ToolbarSearch, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
 import { BrandDot, accountOptions } from './shared';
 import { fill } from './i18n';
 import { StatusBadge } from './itemBits';
@@ -81,7 +81,11 @@ function ideaError(e: unknown, t: (k: string) => string): string {
   return e instanceof ApiError ? e.message : t('content.action.failed');
 }
 
-export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; brandsLoading: boolean }) {
+export function IdeasView({ brands, brandsLoading, toolbarSlot }: {
+  brands: ContentBrand[]; brandsLoading: boolean;
+  /** The page's tab line (TabToolbar): the search sits there, as on the other tabs. */
+  toolbarSlot?: HTMLElement | null;
+}) {
   const t = useT();
   const navigate = useNavigate();
   const sp = useSearchParams();
@@ -185,30 +189,27 @@ export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; b
   if (!brandsLoading && !own.length) {
     return (
       <div className="p-4">
-        <div className="rounded-lg border border-border bg-card">
-          <EmptyState icon={<Lightbulb size={18} />} title={t('idea.noBrands')} hint={t('idea.noBrandsHint')} />
-        </div>
+        <EmptyState icon={<Lightbulb size={20} />} title={t('idea.noBrands')} hint={t('idea.noBrandsHint')} />
       </div>
     );
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* One quiet line with the search; the filters sit behind the floating
+      {/* The search in the tab line; the filters sit behind the floating
           Filter button and show as chips once set, as on the plan. */}
-      <div className="flex min-h-[44px] items-center gap-2 border-b border-border px-4 py-1.5" data-testid="idea-filters">
-        <div className="relative w-56">
-          <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
-          <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('idea.search')} className="pl-7" aria-label={t('idea.search')} />
+      <ToolbarPortal slot={toolbarSlot}>
+        <div className="tab-strip-end flex items-center gap-3" data-testid="idea-filters">
+          <ToolbarSearch value={text} onChange={setText} placeholder={t('idea.search')} />
         </div>
-      </div>
+      </ToolbarPortal>
       <FilterChipsRow chips={chips} onClear={clearFilters} />
       <ViewFab>
         <FilterMenu dims={dims} active={chips.length > 0} side="top" />
       </ViewFab>
 
       {/* pb-16: room under the last row for the floating filter button. */}
-      <div className="flex items-start gap-3 p-4 pb-16">
+      <div className="flex items-start gap-4 p-4 pb-16">
         <div className="min-w-0 flex-1 space-y-3">
           {/* A brand picked in the filter is where a quick add goes: none when the reader only reads it. */}
           {writable.length > 0 && (!brand || brand.access.edit) && <QuickAdd brands={writable} brandId={brand?.id} />}
@@ -218,9 +219,7 @@ export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; b
           ) : ideas.isError ? (
             <p className="text-sm text-destructive">{t('idea.loadFailed')}</p>
           ) : groups.length === 0 ? (
-            <div className="rounded-lg border border-border bg-card">
-              <EmptyState icon={<Lightbulb size={18} />} title={t('idea.empty')} hint={t('idea.emptyHint')} />
-            </div>
+            <EmptyState icon={<Lightbulb size={20} />} title={t('idea.empty')} hint={t('idea.emptyHint')} />
           ) : (
             <div className="space-y-4" data-testid="idea-list">
               {groups.map((g) => (
@@ -287,7 +286,10 @@ function IdeaRow({ idea: i, onOpen, onMake, onOpenItem }: {
             <StatusBadge status={i.contentItem.status} /> {t('idea.openPublication')}
           </Button>
         ) : i.status === 'new' && i.access.edit ? (
-          <Button size="xs" variant="outline" onClick={onMake} data-testid="idea-make"><Sparkles size={12} /> {t('idea.make')}</Button>
+          // On a phone the label would take the topic's room: the icon stays, named for assistive tech.
+          <Button size="xs" variant="outline" onClick={onMake} data-testid="idea-make" aria-label={t('idea.make')}>
+            <Sparkles size={12} /> <span className="hidden sm:inline">{t('idea.make')}</span>
+          </Button>
         ) : null}
       </div>
     </div>
@@ -323,36 +325,40 @@ function QuickAdd({ brands, brandId }: { brands: ContentBrand[]; brandId?: strin
   });
   return (
     <form
-      className="flex items-center gap-2 rounded-lg border border-dashed border-border bg-card px-2 py-1.5"
+      className="flex flex-wrap items-center gap-2"
       onSubmit={(e) => { e.preventDefault(); if (topic.trim()) add.mutate(); }}
       data-testid="idea-quick-add"
     >
-      <Plus size={14} className="shrink-0 text-faint" />
-      <Input
-        ref={input}
-        value={topic}
-        onChange={(e) => setTopic(e.target.value)}
-        maxLength={500}
-        placeholder={t('idea.quickAdd')}
-        aria-label={t('idea.quickAdd')}
-        className="border-0 bg-transparent shadow-none focus-visible:ring-0"
-      />
-      {!brandId && brands.length > 1 ? (
-        <SearchSelect
-          className="w-40 shrink-0"
-          value={target}
-          onChange={setPicked}
-          ariaLabel={t('idea.addToBrand')}
-          options={brands.map((b) => ({ value: b.id, label: b.name, icon: <BrandDot color={b.color} size={8} /> }))}
+      <div className="relative min-w-[14rem] flex-1">
+        <Lightbulb size={14} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
+        <Input
+          ref={input}
+          value={topic}
+          onChange={(e) => setTopic(e.target.value)}
+          maxLength={500}
+          placeholder={t('idea.quickAdd')}
+          aria-label={t('idea.quickAdd')}
+          className="pl-8"
         />
-      ) : targetBrand && (
-        <span className="flex max-w-40 shrink-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="idea-quick-add-brand">
-          {t('idea.addsTo')}
-          <BrandDot color={targetBrand.color} size={8} />
-          <span className="truncate font-medium text-foreground">{targetBrand.name}</span>
-        </span>
-      )}
-      <Button type="submit" size="sm" variant="primary" disabled={!topic.trim() || add.isPending}>{t('idea.add')}</Button>
+      </div>
+      {/* The brand it lands on, always named: a choice when there is one to make. */}
+      <div className="flex items-center gap-2 max-sm:w-full" data-testid="idea-quick-add-brand" title={t('idea.addToBrand')}>
+        {!brandId && brands.length > 1 ? (
+          <SearchSelect
+            className="w-44 max-sm:flex-1"
+            value={target}
+            onChange={setPicked}
+            ariaLabel={t('idea.addToBrand')}
+            options={brands.map((b) => ({ value: b.id, label: b.name, icon: <BrandDot color={b.color} size={8} /> }))}
+          />
+        ) : targetBrand && (
+          <span className="flex h-8 w-44 min-w-0 items-center gap-1.5 rounded-md border border-input px-2.5 text-[13px] max-sm:flex-1" aria-label={t('idea.addToBrand')}>
+            <BrandDot color={targetBrand.color} size={8} />
+            <span className="truncate">{targetBrand.name}</span>
+          </span>
+        )}
+        <Button type="submit" size="sm" variant="primary" disabled={!topic.trim() || add.isPending}>{t('idea.add')}</Button>
+      </div>
     </form>
   );
 }
@@ -577,7 +583,7 @@ function MakePublicationDialog({ idea, brands, onClose }: { idea: ContentIdea | 
   return (
     <Dialog open={!!idea} onClose={onClose} title={t('idea.makeTitle')} width={460}>
       {idea && (
-        <form className="space-y-3 px-4 pb-4 pt-1" onSubmit={(e) => { e.preventDefault(); if (chosen) make.mutate(); }} data-testid="idea-make-dialog">
+        <DialogBody onSubmit={(e) => { e.preventDefault(); if (chosen) make.mutate(); }} data-testid="idea-make-dialog">
           <p className="text-xs text-muted-foreground">{fill(t('idea.makeBody'), { topic: idea.topic })}</p>
           {accounts.length === 0 ? (
             <p className="text-xs text-destructive">{t('idea.noAccounts')}</p>
@@ -606,11 +612,11 @@ function MakePublicationDialog({ idea, brands, onClose }: { idea: ContentIdea | 
               <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
             </Field>
           </div>
-          <div className="flex justify-end gap-2 pt-1">
+          <DialogFooter>
             <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" variant="primary" disabled={!chosen || make.isPending}>{t('idea.makeConfirm')}</Button>
-          </div>
-        </form>
+          </DialogFooter>
+        </DialogBody>
       )}
     </Dialog>
   );

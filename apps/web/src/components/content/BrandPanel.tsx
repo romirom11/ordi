@@ -70,8 +70,8 @@ function BrandBody({ brand: b, onDeleted }: { brand: ContentBrand; onDeleted: ()
 function Section({ title, hint, actions, children }: { title: string; hint?: string; actions?: ReactNode; children: ReactNode }) {
   return (
     <section>
-      <div className="mb-3 flex items-end justify-between gap-3">
-        <div className="min-w-0">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-x-3 gap-y-1">
+        <div className="min-w-0 flex-1 basis-64">
           <h3 className="text-[13px] font-semibold">{title}</h3>
           {hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}
         </div>
@@ -270,10 +270,15 @@ function CardEditor({ brand: b }: { brand: ContentBrand }) {
           </div>
         </Labelled>
 
-        {edit && (
-          <div className="sticky bottom-0 -mx-5 flex justify-end gap-2 border-t border-border bg-elevated px-5 py-3">
-            <Button size="sm" variant="ghost" disabled={!dirty || save.isPending} onClick={reload}>{t('content.revert')}</Button>
-            <Button size="sm" variant="primary" disabled={!dirty || save.isPending || !draft.name.trim()} onClick={() => save.mutate()}>{t('common.save')}</Button>
+        {/* Only while there is something to save, as on a publication's card: an idle
+            bar would float over the accounts below as the panel scrolls. */}
+        {edit && dirty && (
+          <div className="sticky bottom-0 z-10 -mx-5 flex items-center justify-between gap-3 border-t border-border bg-elevated px-5 py-2.5">
+            <span className="text-xs text-muted-foreground">{t('content.unsaved')}</span>
+            <span className="flex shrink-0 gap-2">
+              <Button size="sm" variant="ghost" disabled={save.isPending} onClick={reload}>{t('content.revert')}</Button>
+              <Button size="sm" variant="primary" disabled={save.isPending || !draft.name.trim()} onClick={() => save.mutate()}>{t('common.save')}</Button>
+            </span>
           </div>
         )}
       </div>
@@ -306,35 +311,65 @@ function AccountsSection({ brand: b }: { brand: ContentBrand }) {
   });
   return (
     <Section title={t('content.accounts')} hint={t('content.accountsHint')}>
-      <div className="divide-y divide-border rounded-lg border border-border">
-        {b.accounts.length === 0 && <p className="px-3 py-3 text-xs text-faint">{t('content.noAccounts')}</p>}
-        {b.accounts.map((a) => <AccountRow key={a.id} account={a} edit={edit} onPatch={(body) => patch.mutate({ id: a.id, body })} />)}
-      </div>
-      {edit && (
-        <form
-          className="mt-2 flex flex-wrap items-center gap-2"
-          onSubmit={(e) => { e.preventDefault(); if (chosen && handle.trim()) add.mutate(); }}
-        >
-          <SearchSelect
-            value={chosen}
-            onChange={setNetworkId}
-            ariaLabel={t('content.network')}
-            options={live.map((n) => ({ value: n.id, label: n.name, icon: <NetworkIcon kind={n.kind} size={14} /> }))}
-          />
-          <Input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder={t('content.handle')} aria-label={t('content.handle')} className="w-40" maxLength={200} />
-          <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t('content.url')} aria-label={t('content.url')} type="url" className="min-w-0 flex-1" />
-          <SearchSelect
-            value={kind}
-            onChange={(v) => setKind(v as 'page' | 'personal')}
-            ariaLabel={t('content.accountKind')}
-            options={[{ value: 'page', label: t('content.kind.page') }, { value: 'personal', label: t('content.kind.personal') }]}
-          />
-          <Button type="submit" size="sm" variant="outline" disabled={!chosen || !handle.trim() || add.isPending}><Plus size={13} /> {t('content.addAccount')}</Button>
-        </form>
+      {b.accounts.length === 0 && !edit ? (
+        <p className="text-xs text-faint">{t('content.noAccounts')}</p>
+      ) : (
+        <div className="divide-y divide-border rounded-lg border border-border">
+          {/* Column names once, over rows that line up under them; a phone stacks each row instead. */}
+          <div className={cn(ACCOUNT_ROW, 'hidden py-1.5 text-[11px] font-medium text-faint sm:flex')} aria-hidden>
+            <span className="w-28 shrink-0">{t('content.col.network')}</span>
+            <span className="w-40 shrink-0">{t('content.handle')}</span>
+            <span className="min-w-0 flex-1">{t('content.url')}</span>
+            <span className="w-28 shrink-0">{t('content.col.kind')}</span>
+            {edit && <span className="w-14 shrink-0" />}
+          </div>
+          {b.accounts.length === 0 && <p className="px-3 py-2.5 text-xs text-faint">{t('content.noAccounts')}</p>}
+          {b.accounts.map((a) => <AccountRow key={a.id} account={a} edit={edit} onPatch={(body) => patch.mutate({ id: a.id, body })} />)}
+          {edit && (
+            <form
+              className={cn(ACCOUNT_ROW, 'bg-muted/30')}
+              aria-label={t('content.addAccountHint')}
+              onSubmit={(e) => { e.preventDefault(); if (chosen && handle.trim()) add.mutate(); }}
+            >
+              <SearchSelect
+                className="w-28 shrink-0 max-sm:flex-1"
+                triggerClassName="h-7 text-xs"
+                width={180}
+                value={chosen}
+                onChange={setNetworkId}
+                ariaLabel={t('content.network')}
+                options={live.map((n) => ({ value: n.id, label: n.name, icon: <NetworkIcon kind={n.kind} size={14} /> }))}
+              />
+              {/* On a phone both text fields take lines of their own, under the pickers. */}
+              <Input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder={t('content.handle')} aria-label={t('content.handle')} className="order-last h-7 w-full sm:order-none sm:w-40" maxLength={200} />
+              <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t('content.url')} aria-label={t('content.url')} type="url" className={cn(URL_FIELD, 'h-7 text-xs')} />
+              <SearchSelect
+                className="w-24 shrink-0 sm:w-28"
+                triggerClassName="h-7 text-xs"
+                width={140}
+                value={kind}
+                onChange={(v) => setKind(v as 'page' | 'personal')}
+                ariaLabel={t('content.accountKind')}
+                options={[{ value: 'page', label: t('content.kind.page') }, { value: 'personal', label: t('content.kind.personal') }]}
+              />
+              <Button type="submit" size="xs" variant="outline" className="w-14 shrink-0 justify-center" aria-label={t('content.addAccount')} disabled={!chosen || !handle.trim() || add.isPending}>
+                <Plus size={12} /> {t('content.add')}
+              </Button>
+            </form>
+          )}
+        </div>
       )}
     </Section>
   );
 }
+
+/*
+ * An account row: one line from sm up, under the column names; on a phone the
+ * network and the handle share the first line and the link takes the second.
+ */
+const ACCOUNT_ROW = 'flex flex-wrap items-center gap-2 px-3 py-2 sm:flex-nowrap';
+const HANDLE_FIELD = 'min-w-0 flex-1 sm:w-40 sm:flex-none';
+const URL_FIELD = 'order-last w-full sm:order-none sm:w-auto sm:min-w-0 sm:flex-1';
 
 function AccountRow({ account: a, edit, onPatch }: { account: ContentAccount; edit: boolean; onPatch: (body: Record<string, unknown>) => void }) {
   const t = useT();
@@ -342,15 +377,17 @@ function AccountRow({ account: a, edit, onPatch }: { account: ContentAccount; ed
   const [url, setUrl] = useState(a.url ?? '');
   useEffect(() => { setHandle(a.handle); setUrl(a.url ?? ''); }, [a.handle, a.url]);
   return (
-    <div className={cn('flex items-center gap-2 px-3 py-2', a.archived && 'opacity-60')}>
-      <NetworkIcon kind={a.network.kind} size={14} className="text-muted-foreground" />
-      <span className="w-20 shrink-0 truncate text-xs text-muted-foreground">{a.network.name}</span>
+    <div className={cn(ACCOUNT_ROW, a.archived && 'opacity-60')}>
+      <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:w-28" title={a.network.name}>
+        <NetworkIcon kind={a.network.kind} size={14} />
+        <span className="hidden truncate sm:inline">{a.network.name}</span>
+      </span>
       {edit ? (
         <>
-          <Input value={handle} onChange={(e) => setHandle(e.target.value)} onBlur={() => handle.trim() && handle !== a.handle && onPatch({ handle: handle.trim() })} aria-label={t('content.handle')} className="h-7 w-40" />
-          <Input value={url} onChange={(e) => setUrl(e.target.value)} onBlur={() => url !== (a.url ?? '') && onPatch({ url: url.trim() || null })} placeholder={t('content.url')} aria-label={t('content.url')} type="url" className="h-7 min-w-0 flex-1 text-xs" />
+          <Input value={handle} onChange={(e) => setHandle(e.target.value)} onBlur={() => handle.trim() && handle !== a.handle && onPatch({ handle: handle.trim() })} aria-label={t('content.handle')} className={cn(HANDLE_FIELD, 'h-7')} />
+          <Input value={url} onChange={(e) => setUrl(e.target.value)} onBlur={() => url !== (a.url ?? '') && onPatch({ url: url.trim() || null })} placeholder={t('content.url')} aria-label={t('content.url')} type="url" className={cn(URL_FIELD, 'h-7 text-xs')} />
           <SearchSelect
-            className="w-28 shrink-0"
+            className="w-24 shrink-0 sm:w-28"
             triggerClassName="h-7 text-xs"
             width={140}
             value={a.kind}
@@ -358,15 +395,21 @@ function AccountRow({ account: a, edit, onPatch }: { account: ContentAccount; ed
             ariaLabel={t('content.accountKind')}
             options={[{ value: 'page', label: t('content.kind.page') }, { value: 'personal', label: t('content.kind.personal') }]}
           />
-          <IconButton size="sm" aria-label={a.archived ? t('content.restore') : t('content.archive')} onClick={() => onPatch({ archived: !a.archived })}>
-            {a.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
-          </IconButton>
+          <span className="flex shrink-0 justify-end sm:w-14">
+            <IconButton size="sm" aria-label={a.archived ? t('content.restore') : t('content.archive')} title={a.archived ? t('content.restore') : t('content.archive')} onClick={() => onPatch({ archived: !a.archived })}>
+              {a.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+            </IconButton>
+          </span>
         </>
       ) : (
         <>
-          <span className="min-w-0 truncate text-[13px] font-medium">{a.handle}</span>
-          {a.url && <a href={a.url} target="_blank" rel="noreferrer" className="text-faint hover:text-foreground" aria-label={t('content.url')}><ExternalLink size={12} /></a>}
-          <span className="ml-auto flex items-center gap-1.5">
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium sm:w-40 sm:flex-none">{a.handle}</span>
+          <span className="order-last w-full min-w-0 truncate text-xs sm:order-none sm:w-auto sm:flex-1">
+            {a.url
+              ? <a href={a.url} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"><ExternalLink size={11} className="shrink-0" /><span className="truncate">{a.url}</span></a>
+              : <span className="text-faint">–</span>}
+          </span>
+          <span className="flex w-28 shrink-0 items-center gap-1.5">
             <Badge className="bg-muted text-muted-foreground">{t(`content.kind.${a.kind}`, a.kind)}</Badge>
             {a.archived && <Badge className="bg-muted text-faint">{t('content.archived')}</Badge>}
           </span>
@@ -406,20 +449,42 @@ function RubricsSection({ brand: b, rubrics }: { brand: ContentBrand; rubrics: C
         </span>
       )}
     >
-      <div className="divide-y divide-border rounded-lg border border-border">
-        {rubrics.length === 0 && <p className="px-3 py-3 text-xs text-faint">{t('content.noRubrics')}</p>}
-        {rubrics.map((r) => <RubricRow key={r.id} rubric={r} edit={edit} onPatch={(body) => patch.mutate({ id: r.id, body })} />)}
-      </div>
-      {edit && (
-        <form className="mt-2 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (name.trim()) add.mutate(); }}>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('content.rubricName')} aria-label={t('content.rubricName')} className="min-w-0 flex-1" maxLength={120} />
-          <Input value={target} onChange={(e) => setTarget(e.target.value)} placeholder={t('content.targetShare')} aria-label={t('content.targetShare')} type="number" min={0} max={100} className="w-24" />
-          <Button type="submit" size="sm" variant="outline" disabled={!name.trim() || add.isPending}><Plus size={13} /> {t('content.addRubric')}</Button>
-        </form>
+      {rubrics.length === 0 && !edit ? (
+        <p className="text-xs text-faint">{t('content.noRubrics')}</p>
+      ) : (
+        <div className="divide-y divide-border rounded-lg border border-border">
+          <div className={cn(RUBRIC_ROW, 'py-1.5 text-[11px] font-medium text-faint')} aria-hidden>
+            <span className="w-7 shrink-0" />
+            <span className="min-w-0 flex-1">{t('content.rubricName')}</span>
+            <span className="w-20 shrink-0 sm:w-24">{t('content.col.target')}</span>
+            {edit && <span className="w-6 shrink-0 sm:w-14" />}
+          </div>
+          {rubrics.length === 0 && <p className="px-3 py-2.5 text-xs text-faint">{t('content.noRubrics')}</p>}
+          {rubrics.map((r) => <RubricRow key={r.id} rubric={r} edit={edit} onPatch={(body) => patch.mutate({ id: r.id, body })} />)}
+          {edit && (
+            <form
+              className={cn(RUBRIC_ROW, 'bg-muted/30')}
+              aria-label={t('content.newRubric')}
+              onSubmit={(e) => { e.preventDefault(); if (name.trim()) add.mutate(); }}
+            >
+              <span className="grid w-7 shrink-0 place-items-center text-faint" aria-hidden><Plus size={14} /></span>
+              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('content.rubricName')} aria-label={t('content.rubricName')} className="h-7 min-w-0 flex-1" maxLength={120} />
+              <span className="flex w-20 shrink-0 items-center gap-1.5 sm:w-24">
+                <Input value={target} onChange={(e) => setTarget(e.target.value)} placeholder="–" aria-label={t('content.targetShare')} type="number" min={0} max={100} className="h-7 w-14 text-right tabular-nums sm:w-16" />
+                <span className="text-xs text-faint">%</span>
+              </span>
+              <Button type="submit" size="xs" variant="outline" className="w-14 shrink-0 justify-center" aria-label={t('content.addRubric')} disabled={!name.trim() || add.isPending}>
+                <Plus size={12} /> {t('content.add')}
+              </Button>
+            </form>
+          )}
+        </div>
       )}
     </Section>
   );
 }
+
+const RUBRIC_ROW = 'flex items-center gap-2 px-3 py-2';
 
 function RubricRow({ rubric: r, edit, onPatch }: { rubric: ContentRubric; edit: boolean; onPatch: (body: Record<string, unknown>) => void }) {
   const t = useT();
@@ -431,23 +496,27 @@ function RubricRow({ rubric: r, edit, onPatch }: { rubric: ContentRubric; edit: 
     if (next !== r.targetShare && (next === null || Number.isFinite(next))) onPatch({ targetShare: next });
   };
   return (
-    <div className={cn('flex items-center gap-2 px-3 py-2', r.archived && 'opacity-60')}>
+    <div className={cn(RUBRIC_ROW, r.archived && 'opacity-60')}>
       {edit ? (
         <>
           <input type="color" value={r.color} onChange={(e) => onPatch({ color: e.target.value })} aria-label={t('content.color')} className="h-6 w-7 shrink-0 cursor-pointer rounded border border-input bg-transparent p-0.5" />
           <Input value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && name !== r.name && onPatch({ name: name.trim() })} aria-label={t('content.rubricName')} className="h-7 min-w-0 flex-1" />
-          <Input value={target} onChange={(e) => setTarget(e.target.value)} onBlur={commitTarget} aria-label={t('content.targetShare')} type="number" min={0} max={100} className="h-7 w-20 text-right tabular-nums" />
-          <span className="text-xs text-faint">%</span>
-          <IconButton size="sm" aria-label={r.archived ? t('content.restore') : t('content.archive')} onClick={() => onPatch({ archived: !r.archived })}>
-            {r.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
-          </IconButton>
+          <span className="flex w-20 shrink-0 items-center gap-1.5 sm:w-24">
+            <Input value={target} onChange={(e) => setTarget(e.target.value)} onBlur={commitTarget} placeholder="–" aria-label={t('content.targetShare')} type="number" min={0} max={100} className="h-7 w-14 text-right tabular-nums sm:w-16" />
+            <span className="text-xs text-faint">%</span>
+          </span>
+          <span className="flex shrink-0 justify-end sm:w-14">
+            <IconButton size="sm" aria-label={r.archived ? t('content.restore') : t('content.archive')} title={r.archived ? t('content.restore') : t('content.archive')} onClick={() => onPatch({ archived: !r.archived })}>
+              {r.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+            </IconButton>
+          </span>
         </>
       ) : (
         <>
-          <BrandDot color={r.color} size={8} />
+          <span className="grid w-7 shrink-0 place-items-center"><BrandDot color={r.color} size={8} /></span>
           <span className="min-w-0 flex-1 truncate text-[13px]">{r.name}</span>
           {r.archived && <Badge className="bg-muted text-faint">{t('content.archived')}</Badge>}
-          <span className="text-xs tabular-nums text-muted-foreground">{r.targetShare == null ? '–' : `${r.targetShare}%`}</span>
+          <span className="w-20 shrink-0 text-xs tabular-nums text-muted-foreground sm:w-24">{r.targetShare == null ? '–' : `${r.targetShare}%`}</span>
         </>
       )}
     </div>
@@ -470,8 +539,16 @@ function DeleteSection({ brand: b, onDeleted }: { brand: ContentBrand; onDeleted
     onError: (e) => { setConfirming(false); toast.error(e instanceof ApiError ? e.message : t('content.saveFailed')); },
   });
   return (
-    <Section title={t('content.dangerZone')}>
-      <Button size="sm" variant="destructive" onClick={() => setConfirming(true)}><Trash2 size={13} /> {t('content.deleteBrand')}</Button>
+    // As a project's danger zone: last, apart, and saying what goes before the button does it.
+    <section>
+      <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-destructive">{t('content.dangerZone')}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 px-4 py-3">
+        <div className="min-w-0 flex-1 basis-56">
+          <p className="text-[13px] font-medium">{t('content.deleteBrand')}</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">{t('content.deleteBrandHint')}</p>
+        </div>
+        <Button size="sm" variant="destructive" onClick={() => setConfirming(true)}><Trash2 size={13} /> {t('content.deleteBrand')}</Button>
+      </div>
       <ConfirmDialog
         open={confirming}
         onClose={() => setConfirming(false)}
@@ -482,6 +559,6 @@ function DeleteSection({ brand: b, onDeleted }: { brand: ContentBrand; onDeleted
         danger
         pending={del.isPending}
       />
-    </Section>
+    </section>
   );
 }

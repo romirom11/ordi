@@ -13,7 +13,7 @@
  */
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CalendarDays, Image as ImageIcon, Lightbulb, Megaphone, Plus, Tag } from 'lucide-react';
+import { CalendarDays, Image as ImageIcon, Lightbulb, Megaphone, Plus, Search, Tag } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
@@ -21,7 +21,7 @@ import { useContentBrands, type ContentBrand } from '../lib/queries';
 import type { ProjectOption } from '../lib/projectRoles';
 import { Breadcrumbs, Button, EmptyState, Input, PageHeader, Skeleton, Tabs } from '../components/ui';
 import { SearchSelect } from '../components/SearchSelect';
-import { Dialog, toast } from '../components/overlays';
+import { Dialog, DialogBody, DialogFooter, toast } from '../components/overlays';
 import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel';
 import { BrandDot, NetworkIcon, useBrandProjects } from '../components/content/shared';
 import { fill } from '../components/content/i18n';
@@ -29,7 +29,7 @@ import { ContentPlan, writableBrands } from '../components/content/ContentPlan';
 import { IdeasView } from '../components/content/IdeasView';
 import { MediaLibrary } from '../components/content/MediaLibrary';
 import { AssetPanel } from '../components/content/AssetPanel';
-import { TabToolbar } from '../components/views/ViewControls';
+import { TabToolbar, ToolbarPortal, ToolbarSearch } from '../components/views/ViewControls';
 import { useCan } from '../lib/auth';
 import '../components/content/planI18n';
 import '../components/content/ideasI18n';
@@ -49,6 +49,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
   const [creating, setCreating] = useState(false);
   const [creatingItem, setCreatingItem] = useState(false);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
+  const [brandQuery, setBrandQuery] = useState('');
   // A brand is created in a project where the user is a member or admin; a
   // guest of a project reads its brands but never creates one.
   const targets = useBrandProjects('member').projects;
@@ -90,38 +91,75 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
       {tab === 'plan' ? (
         <ContentPlan brands={list} brandsLoading={brands.isLoading} creating={creatingItem} onCreating={setCreatingItem} toolbarSlot={toolbarSlot} />
       ) : tab === 'ideas' ? (
-        <IdeasView brands={list} brandsLoading={brands.isLoading} />
+        <IdeasView brands={list} brandsLoading={brands.isLoading} toolbarSlot={toolbarSlot} />
       ) : tab === 'media' ? (
         library
-          ? <MediaLibrary brands={list} onOpen={(id) => navigate(`/content/media/${id}`)} />
+          ? <MediaLibrary brands={list} onOpen={(id) => navigate(`/content/media/${id}`)} toolbarSlot={toolbarSlot} />
           : <p className="p-4 text-sm text-muted-foreground">{t('content.media.loadFailed')}</p>
       ) : (
-        <div className="p-4">
-          {brands.isLoading ? (
-            <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
-          ) : brands.isError ? (
-            <p className="text-sm text-destructive">{t('content.loadFailed')}</p>
-          ) : list.length === 0 ? (
-            <div className="rounded-lg border border-border bg-card">
-              <EmptyState
-                icon={<Megaphone size={18} />}
-                title={t('content.empty')}
-                hint={mayCreate ? t('content.emptyHint') : t('content.emptyGuestHint')}
-                action={mayCreate ? <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button> : undefined}
-              />
-            </div>
-          ) : (
-            <div className="divide-y divide-border rounded-lg border border-border bg-card">
-              {list.map((b) => <BrandRow key={b.id} brand={b} onOpen={() => navigate(`/content/brands/${b.id}`)} />)}
-            </div>
-          )}
-        </div>
+        <BrandList
+          brands={list}
+          loading={brands.isLoading}
+          failed={brands.isError}
+          query={brandQuery}
+          onQuery={setBrandQuery}
+          toolbarSlot={toolbarSlot}
+          mayCreate={mayCreate}
+          onCreate={() => setCreating(true)}
+          onOpen={(id) => navigate(`/content/brands/${id}`)}
+        />
       )}
 
       <BrandPanel brandId={brandId ?? null} onClose={() => navigate('/content/brands')} />
       {library && <AssetPanel assetId={assetId ?? null} onClose={() => navigate('/content/media')} />}
       <NewBrandDialog open={creating} onClose={() => setCreating(false)} projects={targets} />
     </div>
+  );
+}
+
+/** Every brand the reader can see, with the search in the tab line as on the other tabs. */
+function BrandList({ brands, loading, failed, query, onQuery, toolbarSlot, mayCreate, onCreate, onOpen }: {
+  brands: ContentBrand[]; loading: boolean; failed: boolean;
+  query: string; onQuery: (q: string) => void; toolbarSlot: HTMLElement | null;
+  mayCreate: boolean; onCreate: () => void; onOpen: (id: string) => void;
+}) {
+  const t = useT();
+  const needle = query.trim().toLowerCase();
+  // The name, the project and the handles: what a person remembers a brand by.
+  const shown = needle
+    ? brands.filter((b) => [b.name, b.project.name, b.project.key, ...b.accounts.map((a) => a.handle)]
+      .some((v) => (v ?? '').toLowerCase().includes(needle)))
+    : brands;
+  return (
+    <>
+      {brands.length > 0 && (
+        <ToolbarPortal slot={toolbarSlot}>
+          <div className="tab-strip-end flex items-center gap-3">
+            <ToolbarSearch value={query} onChange={onQuery} placeholder={t('content.searchBrands')} />
+          </div>
+        </ToolbarPortal>
+      )}
+      <div className="p-4">
+        {loading ? (
+          <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+        ) : failed ? (
+          <p className="text-sm text-destructive">{t('content.loadFailed')}</p>
+        ) : brands.length === 0 ? (
+          <EmptyState
+            icon={<Megaphone size={20} />}
+            title={t('content.empty')}
+            hint={mayCreate ? t('content.emptyHint') : t('content.emptyGuestHint')}
+            action={mayCreate ? <Button size="sm" onClick={onCreate}><Plus size={14} /> {t('content.newBrand')}</Button> : undefined}
+          />
+        ) : shown.length === 0 ? (
+          <EmptyState icon={<Search size={20} />} title={t('content.noBrandMatch')} />
+        ) : (
+          <div className="divide-y divide-border rounded-lg border border-border bg-card">
+            {shown.map((b) => <BrandRow key={b.id} brand={b} onOpen={() => onOpen(b.id)} />)}
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -181,10 +219,7 @@ function NewBrandDialog({ open, onClose, projects }: { open: boolean; onClose: (
 
   return (
     <Dialog open={open} onClose={onClose} title={t('content.newBrand')} width={460}>
-      <form
-        className="space-y-3 px-4 pb-4 pt-1"
-        onSubmit={(e) => { e.preventDefault(); if (name.trim() && projectId) create.mutate(); }}
-      >
+      <DialogBody onSubmit={(e) => { e.preventDefault(); if (name.trim() && projectId) create.mutate(); }}>
         <label className="block">
           <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.name')}</span>
           <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus />
@@ -216,11 +251,11 @@ function NewBrandDialog({ open, onClose, projects }: { open: boolean; onClose: (
             />
           </label>
         </div>
-        <div className="flex justify-end gap-2 pt-2">
+        <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" size="sm" variant="primary" disabled={!name.trim() || !projectId || create.isPending}>{t('content.create')}</Button>
-        </div>
-      </form>
+        </DialogFooter>
+      </DialogBody>
     </Dialog>
   );
 }

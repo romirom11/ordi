@@ -27,6 +27,7 @@ extendDict({
     'content.noAccountsYet': 'Publications go out from a brand\'s accounts. Add a brand with an account on the Brands tab first.',
     'content.untitled': 'Untitled',
     'content.dayCount': '{n} planned',
+    'content.dayNothing': 'Nothing planned',
     'content.dayAll': '+{hidden}: all {n} publications on {day}',
 
     'content.status.idea': 'Idea',
@@ -125,7 +126,7 @@ extendDict({
     'content.item.readOnly': 'You can read this publication but not change it.',
     'content.item.approvedEdit': 'This publication is approved. Saving a change to its text, account, type, time or target sends it back to draft.',
     'content.item.returned': 'Returned with a correction. Fix it and submit again.',
-    'content.item.checks': 'Checks found {n} things to look at. They do not block review: the reviewer decides.',
+    'content.item.checks': 'Things the checks found to look at: {n}. They do not block review: the reviewer decides.',
     'content.item.publishedLink': 'Published: {url}',
     'content.item.sibling': 'A copy of another publication',
 
@@ -241,6 +242,7 @@ extendDict({
     'content.noAccountsYet': 'Публікації виходять з акаунтів бренду. Спершу додайте бренд з акаунтом на вкладці «Бренди».',
     'content.untitled': 'Без теми',
     'content.dayCount': 'Заплановано: {n}',
+    'content.dayNothing': 'Нічого не заплановано',
     'content.dayAll': '+{hidden}: усі публікації на {day} ({n})',
 
     'content.status.idea': 'Ідея',
