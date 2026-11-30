@@ -572,18 +572,28 @@ body {
 }
 
 /* A tab strip whose trailing side holds the active tab's own controls (the
-   content plan's date navigation). One line when both fit; below that the
-   controls get a row of their own under the tabs, left-aligned with them,
-   separated by a hairline, rather than wrapping into a ragged second line. */
-.tab-strip { container-type: inline-size; }
-/* 800px: the widest one-line case is the Week range in Ukrainian ("пн, 30 лист. – нд, 6 груд."), which needs a 767px strip. */
-@container (max-width: 800px) {
-  .tab-strip-row { flex-direction: column; align-items: stretch; }
-  .tab-strip-tools:not(:empty) {
-    margin-inline: -1rem;
-    padding: 0.25rem 1rem;
-    min-height: 44px;
-    border-top: 1px solid hsl(var(--border));
-  }
-  .tab-strip-divider { display: none; }
+   content plan's date navigation, CRM's search and actions). One line when
+   both fit; otherwise the controls get a row of their own under the tabs,
+   left-aligned with them, separated by a hairline, rather than wrapping into
+   a ragged second line. TabToolbar (views/ViewControls) measures whether they
+   fit and sets data-stacked, so the switch follows the actual tabs and tools –
+   their number, their language (the plan's Ukrainian week range, "пн, 30 лист.
+   – нд, 6 груд.", is the widest Content case) – instead of one fixed width. */
+.tab-strip-end { margin-inline-start: auto; }
+.tab-strip[data-stacked] .tab-strip-row { flex-direction: column; align-items: flex-start; }
+/* The tabs keep their own width (TabToolbar measures it) and scroll sideways
+   where they are wider than a phone screen; the controls take the full row. */
+.tab-strip[data-stacked] .tab-strip-row > :not(.tab-strip-tools) {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.tab-strip[data-stacked] .tab-strip-tools { align-self: stretch; }
+.tab-strip[data-stacked] .tab-strip-tools:not(:empty) {
+  margin-inline: -1rem;
+  padding: 0.25rem 1rem;
+  min-height: 44px;
+  border-top: 1px solid hsl(var(--border));
+}
+.tab-strip[data-stacked] .tab-strip-divider { display: none; }
+.tab-strip[data-stacked] .tab-strip-end { margin-inline-start: 0; }

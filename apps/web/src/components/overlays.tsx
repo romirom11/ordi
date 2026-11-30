@@ -418,16 +418,28 @@ export function DropdownMenu({ trigger, children, align = 'start', side = 'botto
 
   useLayoutEffect(() => {
     if (!open || !anchorRef.current) return;
-    const r = anchorRef.current.getBoundingClientRect();
-    const own = matchAnchorWidth ? Math.max(width ?? 0, r.width) : width;
-    const mw = own ?? menuRef.current?.offsetWidth ?? 200;
-    const mh = menuRef.current?.offsetHeight ?? 200;
-    let top = side === 'top' ? r.top - mh - 6 : side === 'right' ? r.top : r.bottom + 6;
-    let left = side === 'right' ? r.right + 6 : align === 'end' ? r.right - mw : r.left;
-    // Clamp to viewport
-    left = Math.min(Math.max(8, left), window.innerWidth - mw - 8);
-    if (top + mh > window.innerHeight - 8) top = Math.max(8, window.innerHeight - mh - 8);
-    setPos({ top, left, width: own });
+    const place = () => {
+      if (!anchorRef.current) return;
+      const r = anchorRef.current.getBoundingClientRect();
+      const own = matchAnchorWidth ? Math.max(width ?? 0, r.width) : width;
+      const mw = own ?? menuRef.current?.offsetWidth ?? 200;
+      const mh = menuRef.current?.offsetHeight ?? 200;
+      let top = side === 'top' ? r.top - mh - 6 : side === 'right' ? r.top : r.bottom + 6;
+      let left = side === 'right' ? r.right + 6 : align === 'end' ? r.right - mw : r.left;
+      // Clamp to viewport
+      left = Math.min(Math.max(8, left), window.innerWidth - mw - 8);
+      if (top + mh > window.innerHeight - 8) top = Math.max(8, window.innerHeight - mh - 8);
+      setPos((prev) => (prev.top === top && prev.left === left && prev.width === own ? prev : { top, left, width: own }));
+    };
+    place();
+    // A menu opened upwards hangs from its top edge: when its content changes
+    // height (a filter panel stepping into a longer list) it is placed again,
+    // or it would grow past the bottom of the screen. One opened downwards
+    // keeps its place, so a list shrinking as you type never moves the field.
+    if (side !== 'top' || typeof ResizeObserver === 'undefined' || !menuRef.current) return;
+    const ro = new ResizeObserver(place);
+    ro.observe(menuRef.current);
+    return () => ro.disconnect();
   }, [open, align, side, width, matchAnchorWidth]);
 
   useEffect(() => {

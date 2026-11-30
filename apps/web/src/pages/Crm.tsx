@@ -18,6 +18,7 @@ import { NewClientDialog, NewDealDialog, NewLeadDialog } from '../components/crm
 import { PlaybooksTab } from '../components/crm/PlaybooksTab';
 import { AnalyticsTab } from '../components/crm/AnalyticsTab';
 import { NoAccessNotice } from '../components/ModuleGate';
+import { TabToolbar } from '../components/views/ViewControls';
 
 type CrmTab = 'work' | 'leads' | 'deals' | 'companies' | 'playbooks' | 'analytics';
 
@@ -43,6 +44,7 @@ export function CrmPage({ tab }: { tab?: string }) {
   const [newClient, setNewClient] = useState(false);
   const [newLead, setNewLead] = useState(false);
   const [newDeal, setNewDeal] = useState(false);
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
 
   const go = (next: CrmTab) => navigate(`/crm/${next}`);
 
@@ -79,7 +81,9 @@ export function CrmPage({ tab }: { tab?: string }) {
         }
       />
 
-      <div className="border-b border-border px-4">
+      {/* One line: the tabs, then the open tab's own search and actions in
+          the slot (each tab portals them there); filters float at the bottom. */}
+      <TabToolbar onSlot={setToolbarSlot}>
         <Tabs<CrmTab>
           value={active}
           onChange={go}
@@ -94,16 +98,16 @@ export function CrmPage({ tab }: { tab?: string }) {
             { key: 'analytics', label: t('crm.tabAnalytics'), icon: <BarChart3 size={15} /> },
           ]}
         />
-      </div>
+      </TabToolbar>
 
-      {active === 'work' && <WorkTab />}
-      {active === 'leads' && <LeadsTab />}
+      {active === 'work' && <WorkTab toolbarSlot={toolbarSlot} />}
+      {active === 'leads' && <LeadsTab toolbarSlot={toolbarSlot} />}
       {/*
         * The route is /crm/:tab, so /crm/deals clears the route's crm.read check
         * and would otherwise render the pipeline to a role that cannot read one.
         */}
       {active === 'deals' && (canReadDeals ? <PipelineTab /> : <NoAccessNotice />)}
-      {active === 'companies' && <ClientsTab onNewClient={() => setNewClient(true)} />}
+      {active === 'companies' && <ClientsTab onNewClient={() => setNewClient(true)} toolbarSlot={toolbarSlot} />}
       {active === 'playbooks' && <PlaybooksTab />}
       {active === 'analytics' && <AnalyticsTab />}
 

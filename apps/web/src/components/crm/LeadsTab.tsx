@@ -1,21 +1,24 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Building2, CircleDot, Copy, Download, ExternalLink, Search, Target, Trash2, UserCircle2, X } from 'lucide-react';
+import { Building2, CircleDot, Copy, Download, ExternalLink, Target, Trash2, UserCircle2, X } from 'lucide-react';
 import { api, appOrigin, qs, ApiError } from '../../lib/api';
 import { useOpen } from '../../lib/router';
 import { useTabs } from '../../lib/tabs';
 import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import { usePersistedState, stringPref } from '../../lib/prefs';
-import { Avatar, Button, EmptyState, Input, Skeleton, fmtRelative } from '../ui';
+import { Avatar, Button, EmptyState, IconButton, Skeleton, Tooltip, fmtRelative } from '../ui';
 import { ContextMenu, ConfirmDialog, toast, type ContextMenuEntry } from '../overlays';
 import { SearchSelect } from '../SearchSelect';
 import {
-  LEAD_STATUSES, WRITABLE_LEAD_STATUSES, SortHeader, StatusPill, salesActivityTypeLabel,
+  LEAD_STATUSES, WRITABLE_LEAD_STATUSES, SortHeader, StatusDot, StatusPill, salesActivityTypeLabel,
   sortRows, useCompanies, useLeads, useStatusRank, useTableSort, useUserMap, useUsersLookup, type Lead,
 } from './shared';
 import { LeadLabelChips } from './LeadLabels';
 import { byName } from '../../lib/queries';
+import {
+  FilterChipsRow, FilterMenu, ToolbarPortal, ToolbarSearch, ViewFab, type ChipSpec, type FilterDim,
+} from '../views/ViewControls';
 
 type LeadSortKey = 'title' | 'company' | 'status' | 'score' | 'next' | 'owner';
 
@@ -33,7 +36,10 @@ const BULK_STATUSES = WRITABLE_LEAD_STATUSES.filter((status) => status !== 'nurt
 
 interface BulkPatch { ownerId?: string | null; status?: string }
 
-export function LeadsTab() {
+export function LeadsTab({ toolbarSlot }: {
+  /** The CRM page's tab strip slot, where the search and Export go (see TabToolbar). */
+  toolbarSlot?: HTMLElement | null;
+}) {
   const t = useT();
   const can = useCan();
   const open = useOpen();
@@ -158,6 +164,46 @@ export function LeadsTab() {
     onError: (error) => toast.error(error instanceof ApiError ? error.message : t('crm.exportFailed')),
   });
 
+  const users = usersQ.data ?? [];
+  const companies = byName(companiesQ.data);
+  // Each filter holds one value ('' is all): picking the chosen one again takes it back.
+  const filterDims: FilterDim[] = [
+    {
+      key: 'status', label: t('common.status'), icon: <CircleDot size={14} />, count: status ? 1 : 0,
+      options: LEAD_STATUSES.map((value) => ({
+        key: value, icon: <StatusDot status={value} />, label: t(`crm.status.${value}`), selected: status === value,
+        toggle: () => setStatus(status === value ? '' : value),
+      })),
+    },
+    {
+      key: 'company', label: t('crm.company'), icon: <Building2 size={14} />, count: companyId ? 1 : 0,
+      options: companies.map((company) => ({
+        key: company.id, icon: <Building2 size={14} />, label: company.name, selected: companyId === company.id,
+        toggle: () => setCompanyId(companyId === company.id ? '' : company.id),
+      })),
+    },
+    {
+      key: 'owner', label: t('crm.owner'), icon: <UserCircle2 size={14} />, count: ownerId ? 1 : 0,
+      options: users.map((user) => ({
+        key: user.id, icon: <Avatar name={user.name} src={user.avatar} size={16} />, label: user.name, selected: ownerId === user.id,
+        toggle: () => setOwnerId(ownerId === user.id ? '' : user.id),
+      })),
+    },
+  ];
+  // A filter whose company or owner is gone keeps a chip under a generic name, so it can still be cleared.
+  const chipCompany = companies.find((company) => company.id === companyId);
+  const chipOwner = users.find((user) => user.id === ownerId);
+  const filterChips: ChipSpec[] = [
+    ...(status ? [{ key: 'status', icon: <StatusDot status={status} />, label: t(`crm.status.${status}`, status), onRemove: () => setStatus('') }] : []),
+    ...(companyId ? [{ key: 'company', icon: <Building2 size={12} className="text-muted-foreground" />, label: chipCompany?.name ?? t('crm.company'), onRemove: () => setCompanyId('') }] : []),
+    ...(ownerId ? [{
+      key: 'owner',
+      icon: chipOwner ? <Avatar name={chipOwner.name} src={chipOwner.avatar} size={14} /> : <UserCircle2 size={12} className="text-muted-foreground" />,
+      label: chipOwner?.name ?? t('crm.owner'),
+      onRemove: () => setOwnerId(''),
+    }] : []),
+  ];
+
   const columns = canWrite ? LEAD_COLUMNS_SELECTABLE : LEAD_COLUMNS;
 
   const { sort, toggle: toggleSort } = useTableSort<LeadSortKey>({
@@ -180,57 +226,28 @@ export function LeadsTab() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
-        <div className="relative min-w-48 flex-1 sm:max-w-xs">
-          <Search size={14} className="absolute left-2.5 top-2 text-faint" />
-          <Input className="pl-8" value={q} onChange={(event) => setQ(event.target.value)} placeholder={t('crm.searchLeads')} />
+      {/* The search and Export trail the tab strip; the filters sit behind the
+          floating Filter button and show as chips once set, as on Tasks. */}
+      <ToolbarPortal slot={toolbarSlot}>
+        <div className="tab-strip-end flex items-center gap-1.5">
+          <ToolbarSearch value={q} onChange={setQ} placeholder={t('crm.searchLeads')} />
+          {can('crm.export') && (
+            <Tooltip label={t('crm.exportLeadsCsv')}>
+              <IconButton
+                aria-label={t('crm.exportLeadsCsv')}
+                disabled={exportLeads.isPending}
+                onClick={() => exportLeads.mutate()}
+              >
+                <Download size={15} />
+              </IconButton>
+            </Tooltip>
+          )}
         </div>
-        <SearchSelect
-          width={200}
-          value={status}
-          onChange={setStatus}
-          options={[
-            { value: '', label: t('common.allStatuses') },
-            ...LEAD_STATUSES.map((value) => ({
-              value, label: t(`crm.status.${value}`), render: <StatusPill status={value} />,
-            })),
-          ]}
-        />
-        <SearchSelect
-          width={220}
-          value={companyId}
-          onChange={setCompanyId}
-          options={[
-            { value: '', label: t('crm.allCompanies') },
-            ...byName(companiesQ.data).map((company) => ({
-              value: company.id, label: company.name, icon: <Building2 size={14} className="text-muted-foreground" />,
-            })),
-          ]}
-        />
-        <SearchSelect
-          width={220}
-          value={ownerId}
-          onChange={setOwnerId}
-          options={[
-            { value: '', label: t('crm.allOwners') },
-            ...(usersQ.data ?? []).map((user) => ({
-              value: user.id, label: user.name, icon: <Avatar name={user.name} src={user.avatar} size={16} />,
-            })),
-          ]}
-        />
-        {can('crm.export') && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="ml-auto"
-            disabled={exportLeads.isPending}
-            title={t('crm.exportLeadsHint')}
-            onClick={() => exportLeads.mutate()}
-          >
-            <Download size={14} /> {t('crm.exportLeads')}
-          </Button>
-        )}
-      </div>
+      </ToolbarPortal>
+      <FilterChipsRow chips={filterChips} onClear={() => { setStatus(''); setCompanyId(''); setOwnerId(''); }} />
+      <ViewFab>
+        <FilterMenu dims={filterDims} active={filterChips.length > 0} side="top" />
+      </ViewFab>
       {visibleSelected.size > 0 && (
         <div className="flex flex-wrap items-center gap-2 border-b border-border bg-primary/[0.04] px-4 py-2">
           <span className="text-[13px] font-medium tabular-nums">
@@ -268,7 +285,8 @@ export function LeadsTab() {
         // A table that silently stops at the cap looks complete when it is not.
         <p className="border-b border-border px-4 py-2 text-xs text-warning">{t('crm.leadsTruncated')}</p>
       )}
-      <div className="flex-1 overflow-auto">
+      {/* pb-16: room under the last row for the floating filter button. */}
+      <div className="flex-1 overflow-auto pb-16">
         {leadsQ.isLoading ? (
           <div className="space-y-2 p-4">{[0, 1, 2, 3].map((key) => <Skeleton key={key} className="h-14" />)}</div>
         ) : leads.length === 0 ? (
