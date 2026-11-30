@@ -9,9 +9,9 @@
  * the server has ORDI_TELEMETRY=off or DO_NOT_TRACK=1, when no project key is
  * configured, and on a development server unless ORDI_TELEMETRY=on.
  *
- * The event's uuid is derived from the instance id and the UTC date, so
- * several API replicas, a restart or the interval fallback all send the same
- * event and PostHog keeps one per install per day.
+ * The event's uuid and timestamp are derived from the instance id and the
+ * UTC date, so several API replicas, a restart or the interval fallback all
+ * send the same event and PostHog keeps one per install per day.
  */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -23,7 +23,9 @@ import { SERVER_VERSION } from '../version';
 /**
  * The PostHog project key the statistics go to. A project key is write-only
  * (it can send events, not read them), so it is safe in the source. Empty
- * means nothing is sent anywhere.
+ * means nothing is sent anywhere. ORDI_TELEMETRY_KEY replaces it when set to
+ * a non-empty value (compose passes an unset variable as ""); to stop
+ * sending, use ORDI_TELEMETRY=off, not an empty key.
  */
 export const TELEMETRY_PROJECT_KEY = '';
 export const TELEMETRY_DEFAULT_HOST = 'https://eu.i.posthog.com';
@@ -69,6 +71,15 @@ export function uuidV5(name: string, namespace = HEARTBEAT_NAMESPACE): string {
 
 export function heartbeatUuid(instanceId: string, now: Date): string {
   return uuidV5(`${instanceId}:${now.toISOString().slice(0, 10)}`);
+}
+
+/**
+ * The event's timestamp: the start of its UTC day, not the moment it was
+ * built. PostHog deduplicates on uuid and timestamp together, so a second
+ * send the same day (a restart, another replica) must repeat both.
+ */
+export function heartbeatTimestamp(now: Date): string {
+  return `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
 }
 
 /**
@@ -173,7 +184,10 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
         union all
         select user_id, created_at from sessions where created_at >= ${d30} and created_at <= ${until}
         union all
-        select user_id, last_used_at from api_tokens where last_used_at >= ${d30} and last_used_at <= ${until}
+        -- A person's own tokens only: an agent run's token (an automation run as its
+        -- owner) is used while nobody is there.
+        select user_id, last_used_at from api_tokens
+          where purpose = 'personal' and last_used_at >= ${d30} and last_used_at <= ${until}
       )
       select
         count(distinct s.user_id) filter (where s.at >= ${d1}) as dau,
@@ -186,8 +200,8 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
       from activity_log where created_at >= ${d30} and created_at <= ${until}
       group by 1, 2, 3`),
     db.execute(sql`
-      select subject, count(*) filter (where created_at >= ${d1}) as c1, count(*) as c30
-      from agent_runs where created_at >= ${d30} and created_at <= ${until}
+      select subject, count(*) filter (where started_at >= ${d1}) as c1, count(*) as c30
+      from agent_runs where started_at >= ${d30} and started_at <= ${until}
       group by 1`),
     db.execute(sql`
       select
@@ -244,6 +258,7 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
   p.actions_1d_assistant = via1;
   p.actions_30d_assistant = via30;
 
+  // Runs that actually started (a queued run cancelled first is not counted).
   // A run is a task's, an assistant conversation's or an automation's (a check constraint says so).
   const subjects = ['task', 'conversation', 'automation'];
   let runs1 = 0; let runs30 = 0;
@@ -269,7 +284,7 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
     event: TELEMETRY_EVENT,
     distinct_id: ws.instanceId,
     uuid: heartbeatUuid(ws.instanceId, now),
-    timestamp: now.toISOString(),
+    timestamp: heartbeatTimestamp(now),
     properties: p,
   };
 }

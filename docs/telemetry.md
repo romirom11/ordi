@@ -66,7 +66,10 @@ To the ordi project in [PostHog](https://posthog.com)'s EU cloud
 (`https://eu.i.posthog.com`), over HTTPS, with a five-second timeout. A
 failed send is logged at debug level and retried the next day; it never
 affects anything else the server does. The server forwards no client IP
-address, and the event asks PostHog not to look one up.
+address, and the event asks PostHog not to look one up. PostHog does see the
+address the server connects from, as any HTTPS request does; the ordi
+project in PostHog is set to discard IP data, so it is not stored with the
+event.
 
 Operators who want the numbers themselves can point the event at a PostHog
 of their own with `ORDI_TELEMETRY_HOST` and `ORDI_TELEMETRY_KEY`.
@@ -91,4 +94,4 @@ A development server (`NODE_ENV` other than `production`) never sends;
 | `ORDI_TELEMETRY` | – | `off` disables sending; `on` lets a development server send. |
 | `DO_NOT_TRACK` | – | `1` disables sending, like `ORDI_TELEMETRY=off`. |
 | `ORDI_TELEMETRY_HOST` | `https://eu.i.posthog.com` | The PostHog host the event goes to. |
-| `ORDI_TELEMETRY_KEY` | the ordi project's key | The PostHog project key. Empty means nothing is sent. |
+| `ORDI_TELEMETRY_KEY` | the ordi project's key | The PostHog project key, for sending to a PostHog of your own. Empty uses the default; to stop sending, set `ORDI_TELEMETRY=off`. |

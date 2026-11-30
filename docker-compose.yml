@@ -65,6 +65,8 @@ services:
       # ORDI_TELEMETRY=off or DO_NOT_TRACK=1 in .env switches them off.
       ORDI_TELEMETRY: ${ORDI_TELEMETRY:-}
       DO_NOT_TRACK: ${DO_NOT_TRACK:-}
+      ORDI_TELEMETRY_HOST: ${ORDI_TELEMETRY_HOST:-}
+      ORDI_TELEMETRY_KEY: ${ORDI_TELEMETRY_KEY:-}
       # AI agent employees: runs execute in the agent-worker container below,
       # the same way as in production; the api's own worker stays off. The
       # secret only has to match between the two services.

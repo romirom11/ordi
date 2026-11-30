@@ -8,7 +8,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest
 import { getDb, schema, eq, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
-import { buildHeartbeat, heartbeatUuid, moduleOfEntity, sendHeartbeat, uuidV5 } from '../core/telemetry';
+import { buildHeartbeat, heartbeatTimestamp, heartbeatUuid, moduleOfEntity, sendHeartbeat, uuidV5 } from '../core/telemetry';
 
 const WORKSPACE_NAME = 'Hidden Workspace Name Ltd';
 const COMPANY_NAME = 'Confidential Client Corp';
@@ -80,7 +80,7 @@ beforeAll(async () => {
   });
   await db.insert(schema.agentProfiles).values({ userId: agentUserId });
   await activity('task', agentUserId, ago(1), { actorType: 'agent' });
-  await db.insert(schema.agentRuns).values({ id: ulid(), agentUserId, subject: 'conversation', conversationId: ulid(), status: 'succeeded', trigger: 'manual', runtime: 'claude_code', createdAt: ago(1) });
+  await db.insert(schema.agentRuns).values({ id: ulid(), agentUserId, subject: 'conversation', conversationId: ulid(), status: 'succeeded', trigger: 'manual', runtime: 'claude_code', createdAt: ago(1), startedAt: ago(1) });
   // A person who has left: counted in total, not in active.
   await db.insert(schema.users).values({
     id: ulid(), email: 'gone@test.local', name: 'Gone Person', roleId: (await db.select().from(schema.users).where(eq(schema.users.id, users.member!.userId)))[0]!.roleId, isActive: false,
@@ -155,6 +155,8 @@ describe('the heartbeat', () => {
   it('one event per install per day, whoever sends it', () => {
     const id = '0d6f6c2e-1111-4222-8333-444455556666';
     expect(heartbeatUuid(id, new Date('2026-11-30T00:01:00Z'))).toBe(heartbeatUuid(id, new Date('2026-11-30T23:59:00Z')));
+    // PostHog deduplicates on uuid and timestamp together: both repeat within the day.
+    expect(heartbeatTimestamp(new Date('2026-11-30T00:01:00Z'))).toBe(heartbeatTimestamp(new Date('2026-11-30T23:59:00Z')));
     expect(heartbeatUuid(id, new Date('2026-11-30T12:00:00Z'))).not.toBe(heartbeatUuid(id, new Date('2026-12-01T12:00:00Z')));
     // RFC 4122 appendix vector: DNS namespace, "www.example.com".
     expect(uuidV5('www.example.com', '6ba7b810-9dad-11d1-80b4-00c04fd430c8')).toBe('2ed6657d-e927-568b-95e1-2665a8aea6a2');
