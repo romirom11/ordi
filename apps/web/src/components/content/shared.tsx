@@ -2,11 +2,31 @@
  * Small pieces the Content section shares: the icon of a network and the
  * chip input the brand card's lists (bans, never-mention) are edited with.
  */
-import { useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { AtSign, Facebook, Instagram, Linkedin, Music2, Send, Twitter, Youtube, X } from 'lucide-react';
 import { cn } from '../ui';
 import { useT } from '../../lib/i18n';
 import { fill } from './i18n';
+import { api } from '../../lib/api';
+import { useMe } from '../../lib/auth';
+import type { ProjectOption } from '../../lib/projectRoles';
+import { brandProjects } from './brandProjects';
+
+/**
+ * The projects where the user may create a brand (`member`) or move one to
+ * (`admin`), by their effective role (brandProjects.ts). `loading` while the
+ * project list is on its way.
+ */
+export function useBrandProjects(minRole: 'member' | 'admin'): { projects: ProjectOption[]; loading: boolean } {
+  const me = useMe();
+  const q = useQuery<ProjectOption[]>({
+    queryKey: ['projects'],
+    queryFn: () => api.get<{ data: ProjectOption[] }>('/projects').then((r) => r.data),
+  });
+  const projects = useMemo(() => brandProjects(me, q.data ?? [], minRole), [me, q.data, minRole]);
+  return { projects, loading: q.isLoading };
+}
 
 /** The icon of a network kind (CONTENT_NETWORK_KINDS); anything else reads as a handle. */
 export function NetworkIcon({ kind, size = 13, className }: { kind: string; size?: number; className?: string }) {

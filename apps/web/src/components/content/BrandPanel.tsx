@@ -2,10 +2,11 @@
  * One brand in a side panel (plan 2026-11-30-001, U1): the card writers
  * follow, the accounts it posts from and its rubrics.
  *
- * The card is edited as a whole and saved with the version it was read at:
- * a card someone else changed meanwhile comes back as a 409, and the panel
- * shows their version instead of overwriting it. Accounts and rubrics save
- * one field at a time. What the reader may do comes from the API
+ * The card is edited as a whole and saved with the version it was read at
+ * (cardDraft.ts): a refetch never overwrites unsaved edits, a newer version
+ * shows as a notice offering to reload, and a save against the old one is
+ * refused with a 409 the panel puts in words. Accounts and rubrics save one
+ * field at a time. What the reader may do comes from the API
  * (`access`), decided by the same rule its writes apply; a guest of the
  * brand's project gets no card at all.
  */
@@ -16,34 +17,15 @@ import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import {
   useContentBrand, useContentNetworks,
-  type ContentAccount, type ContentBrand, type ContentBrandCard, type ContentBrandFact, type ContentRubric,
+  type ContentAccount, type ContentBrand, type ContentBrandFact, type ContentRubric,
 } from '../../lib/queries';
-import { useProjectsLookup } from '../crm/shared';
 import { Badge, Button, IconButton, Input, Select, Skeleton, Switch, Textarea, cn } from '../ui';
 import { ConfirmDialog, SidePanel, toast } from '../overlays';
-import { BrandDot, ChipInput, NetworkIcon } from './shared';
+import { BrandDot, ChipInput, NetworkIcon, useBrandProjects } from './shared';
 import { fill } from './i18n';
+import { changesOf, followServer, isDirty, isStale, startDraft, type Draft, type DraftState } from './cardDraft';
 
 export const CONTENT_LANGUAGES = ['uk', 'en', 'pl', 'de', 'es'] as const;
-
-type Draft = { name: string; color: string; projectId: string } & ContentBrandCard;
-
-function draftOf(b: ContentBrand): Draft | null {
-  if (!b.card) return null;
-  return { name: b.name, color: b.color, projectId: b.project.id, ...b.card, facts: b.card.facts.map((f) => ({ ...f })) };
-}
-
-/** The fields of the draft that differ from the brand, as the PATCH takes them. */
-function changesOf(b: ContentBrand, d: Draft): Record<string, unknown> {
-  const base = draftOf(b)!;
-  const out: Record<string, unknown> = {};
-  for (const k of Object.keys(d) as (keyof Draft)[]) {
-    if (JSON.stringify(d[k]) !== JSON.stringify(base[k])) out[k] = d[k];
-  }
-  // Empty facts are a half-typed row, not a fact.
-  if (out.facts) out.facts = d.facts.filter((f) => f.text.trim()).map((f) => ({ ...f, sourceUrl: f.sourceUrl?.trim() || null }));
-  return out;
-}
 
 export function BrandPanel({ brandId, onClose }: { brandId: string | null; onClose: () => void }) {
   const t = useT();
@@ -119,20 +101,24 @@ function CardEditor({ brand: b }: { brand: ContentBrand }) {
   const t = useT();
   const refresh = useRefreshBrand(b.id);
   const qc = useQueryClient();
-  const projects = useProjectsLookup();
   const edit = b.access.edit;
-  const [draft, setDraft] = useState<Draft>(() => draftOf(b)!);
-  // A newer version from the server (a save, someone else's edit after a
-  // 409) replaces the draft; typing does not.
-  useEffect(() => { setDraft(draftOf(b)!); }, [b.version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [state, setState] = useState<DraftState>(() => startDraft(b));
+  // The server's brand: a clean draft follows it, a dirty one stays (cardDraft.ts).
+  useEffect(() => { setState((s) => followServer(s, b)); }, [b]);
+  const { base, draft } = state;
+  const stale = isStale(state, b);
 
-  const changes = useMemo(() => changesOf(b, draft), [b, draft]);
-  const dirty = Object.keys(changes).length > 0;
-  const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft((d) => ({ ...d, [k]: v }));
+  const changes = useMemo(() => changesOf(base, draft), [base, draft]);
+  const dirty = isDirty(state);
+  const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setState((s) => ({ ...s, draft: { ...s.draft, [k]: v } }));
+  const reload = () => setState(startDraft(b));
+  // Moving a brand takes admin on the project it goes to as well.
+  const moveTargets = useBrandProjects('admin').projects;
 
   const save = useMutation({
-    mutationFn: () => api.patch<ContentBrand>(`/content/brands/${b.id}`, { ...changes, version: b.version }),
+    mutationFn: () => api.patch<ContentBrand>(`/content/brands/${b.id}`, { ...changes, version: base.version }),
     onSuccess: (next) => {
+      setState(startDraft(next));
       qc.setQueryData(['content-brand', b.id], next);
       qc.invalidateQueries({ queryKey: ['content-brands'] });
       toast(t('content.saved'));
@@ -153,6 +139,12 @@ function CardEditor({ brand: b }: { brand: ContentBrand }) {
   return (
     <Section title={t('content.card')} hint={t('content.cardHint')}>
       <div className="space-y-4">
+        {stale && (
+          <div role="status" className="flex items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
+            <span>{t('content.newerVersion')}</span>
+            <Button size="xs" variant="outline" onClick={reload}>{t('content.reload')}</Button>
+          </div>
+        )}
         <div className="grid grid-cols-[1fr_auto_auto] gap-3">
           <Labelled label={t('content.name')}>
             <Input value={draft.name} onChange={(e) => set('name', e.target.value)} disabled={!edit} maxLength={120} />
@@ -176,8 +168,8 @@ function CardEditor({ brand: b }: { brand: ContentBrand }) {
         {b.access.admin && (
           <Labelled label={t('content.project')} hint={t('content.moveHint')}>
             <Select value={draft.projectId} onChange={(e) => set('projectId', e.target.value)} className="w-full">
-              {!(projects.data ?? []).some((p) => p.id === draft.projectId) && <option value={draft.projectId}>{b.project.name}</option>}
-              {(projects.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.key ? `${p.key} · ` : ''}{p.name}</option>)}
+              {!moveTargets.some((p) => p.id === draft.projectId) && <option value={draft.projectId}>{b.project.name}</option>}
+              {moveTargets.map((p) => <option key={p.id} value={p.id}>{p.key ? `${p.key} · ` : ''}{p.name}</option>)}
             </Select>
           </Labelled>
         )}
@@ -266,7 +258,7 @@ function CardEditor({ brand: b }: { brand: ContentBrand }) {
 
         {edit && (
           <div className="sticky bottom-0 -mx-5 flex justify-end gap-2 border-t border-border bg-elevated px-5 py-3">
-            <Button size="sm" variant="ghost" disabled={!dirty || save.isPending} onClick={() => setDraft(draftOf(b)!)}>{t('content.revert')}</Button>
+            <Button size="sm" variant="ghost" disabled={!dirty || save.isPending} onClick={reload}>{t('content.revert')}</Button>
             <Button size="sm" variant="primary" disabled={!dirty || save.isPending || !draft.name.trim()} onClick={() => save.mutate()}>{t('common.save')}</Button>
           </div>
         )}

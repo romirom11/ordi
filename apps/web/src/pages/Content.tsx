@@ -8,25 +8,25 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Megaphone, Plus } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import { useCan } from '../lib/auth';
 import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
 import { useContentBrands, type ContentBrand } from '../lib/queries';
-import { useProjectsLookup } from '../components/crm/shared';
+import type { ProjectOption } from '../lib/projectRoles';
 import { Breadcrumbs, Button, EmptyState, Input, PageBody, PageHeader, Select, Skeleton } from '../components/ui';
 import { Dialog, toast } from '../components/overlays';
 import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel';
-import { BrandDot, NetworkIcon } from '../components/content/shared';
+import { BrandDot, NetworkIcon, useBrandProjects } from '../components/content/shared';
 import { fill } from '../components/content/i18n';
 
 export function ContentPage({ brandId }: { brandId?: string }) {
   const t = useT();
-  const can = useCan();
   const navigate = useNavigate();
   const brands = useContentBrands();
   const [creating, setCreating] = useState(false);
-  // A guest of a project reads its brands but never creates one.
-  const mayCreate = can('projects.read');
+  // A brand is created in a project where the user is a member or admin; a
+  // guest of a project reads its brands but never creates one.
+  const targets = useBrandProjects('member').projects;
+  const mayCreate = targets.length > 0;
   const list = brands.data ?? [];
 
   return (
@@ -60,7 +60,7 @@ export function ContentPage({ brandId }: { brandId?: string }) {
       </PageBody>
 
       <BrandPanel brandId={brandId ?? null} onClose={() => navigate('/content')} />
-      <NewBrandDialog open={creating} onClose={() => setCreating(false)} />
+      <NewBrandDialog open={creating} onClose={() => setCreating(false)} projects={targets} />
     </div>
   );
 }
@@ -98,11 +98,10 @@ function BrandRow({ brand: b, onOpen }: { brand: ContentBrand; onOpen: () => voi
   );
 }
 
-function NewBrandDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+function NewBrandDialog({ open, onClose, projects }: { open: boolean; onClose: () => void; projects: ProjectOption[] }) {
   const t = useT();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const projects = useProjectsLookup();
   const [name, setName] = useState('');
   const [projectId, setProjectId] = useState('');
   const [color, setColor] = useState('#6b7280');
@@ -134,7 +133,7 @@ function NewBrandDialog({ open, onClose }: { open: boolean; onClose: () => void 
           <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.project')}</span>
           <Select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="w-full">
             <option value="" disabled>{t('content.pickProject')}</option>
-            {(projects.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.key ? `${p.key} · ` : ''}{p.name}</option>)}
+            {projects.map((p) => <option key={p.id} value={p.id}>{p.key ? `${p.key} · ` : ''}{p.name}</option>)}
           </Select>
         </label>
         <div className="flex items-end gap-3">
