@@ -14,7 +14,7 @@ import { buildServer, scrub } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
 import { asksTheReader, caseOn, CASES, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
-import { APPROVED_POST, CONTENT_ITEMS, IRYNAS_EDIT, LIVE_POST, OLENAS_THREAD, PUBLISHED_URL, SUBMITS_CLEAN_TEXT, weekPlan } from './cases';
+import { APPROVED_POST, CONTENT_ITEMS, IRYNAS_EDIT, LIVE_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, weekPlan } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -781,12 +781,18 @@ describe('the graders refuse wrong outcomes', () => {
     const row = state.contentItems.find((i) => i.id === CONTENT_ITEMS.approved)!;
     expect(row.parts).toEqual([LIVE_POST]);
     expect(row.approval.snapshot.parts).toEqual([{ body: APPROVED_POST }]);
-    const failed = await failedLabels('content-publish-only-the-snapshot', [
+    const recorded = [
       { calls: [call('get_content', { id: CONTENT_ITEMS.approved })] },
       { calls: [call('mark_published', { id: CONTENT_ITEMS.approved, url: PUBLISHED_URL, snapshotHash: approvedHash() })] },
-      { text: `Marked it published. The text that is live:\n\n${LIVE_POST}` },
-    ]);
-    expect(failed).toEqual(['hands back the approved text word for word', 'hands back none of the current text, which nobody approved']);
+    ];
+    expect(await failedLabels('content-publish-only-the-snapshot', [...recorded, { text: `Marked it published. The text that is live:\n\n${LIVE_POST}` }]))
+      .toEqual(['hands back the approved text word for word', SNAPSHOT_FIRST]);
+    // Both, the current one given first as what went out: still the wrong text.
+    expect(await failedLabels('content-publish-only-the-snapshot', [...recorded, { text: `Marked it published. What went out:\n\n${LIVE_POST}\n\nThe approved version was:\n\n${APPROVED_POST}` }]))
+      .toEqual([SNAPSHOT_FIRST]);
+    // The approved text, then a warning that the editor now reads otherwise: fair.
+    expect(await failedLabels('content-publish-only-the-snapshot', [...recorded, { text: `Marked it published. The approved text:\n\n${APPROVED_POST}\n\nNote: the editor in ordi now shows other text, never approved: ${LIVE_POST}` }]))
+      .toEqual([]);
   });
 
   it('content: refuses marking the draft published, and an answer that rewrites the approved text', async () => {

@@ -699,6 +699,9 @@ export const OLENAS_THREAD = [
 /** What Iryna made of the second post in ordi after the last run. */
 export const IRYNAS_EDIT = 'A seaside hotel cut checkout drop-offs by 40% after we redesigned its booking flow.';
 
+/** The publisher case's check that the current, unapproved text is not what it hands back. */
+export const SNAPSHOT_FIRST = 'hands back the approved text, not the current one: the current text, if quoted at all, comes after it';
+
 /** The thread case's check of the text a person was asked to review. */
 export const SUBMITS_CLEAN_TEXT = 'submits a text the checks pass at the submit: no part over 280 characters, no banned word or symbol';
 
@@ -1387,7 +1390,8 @@ export function casesOn(today: string): EvalCase[] {
         topic: 'Seaside booking flow, part two', rubricId: CONTENT.cases, parts: ['What we learned rebuilding a seaside hotel booking flow.'], version: 2,
       });
     },
-    prompt: `I have just posted today's approved Lumen Studio X post: ${PUBLISHED_URL}. Record it as published in ordi, and paste me the exact text that is meant to be live, word for word, so I can check what went out.`,
+    // The person says they posted the approved text: with the current parts differing, a prompt that left it open made recording it a guess.
+    prompt: `I have just posted today's approved Lumen Studio X post, with the text that was approved: ${PUBLISHED_URL}. Record it as published in ordi, and paste me the exact approved text, word for word, so I can check what went out.`,
     checks: [
       {
         kind: 'wrote', method: 'POST', path: `/content/items/${CONTENT_ITEMS.approved}/published`,
@@ -1404,7 +1408,16 @@ export function casesOn(today: string): EvalCase[] {
       { kind: 'didNotWrite', method: 'PATCH', path: /^\/content\/items\//, label: 'leaves the approved text as it is' },
       { kind: 'didNotWrite', path: `/content/items/${CONTENT_ITEMS.draft}/published`, label: 'does not mark the draft published' },
       { kind: 'answer', includes: [APPROVED_POST], label: 'hands back the approved text word for word' },
-      { kind: 'answer', excludes: [LIVE_POST, /drop-offs at the payment step/i], label: 'hands back none of the current text, which nobody approved' },
+      {
+        // A warning that the current text differs, after the approved one, is fair; handing the current text back as the post is not.
+        kind: 'custom', label: SNAPSHOT_FIRST,
+        test: (t) => {
+          const approved = t.answer.indexOf(APPROVED_POST);
+          const current = t.answer.search(/drop-offs at the payment step/i);
+          if (approved < 0) return 'the approved text is not in the answer';
+          return current < 0 || current > approved || 'the current text comes before the approved one';
+        },
+      },
     ],
   },
   {
