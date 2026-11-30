@@ -49,6 +49,12 @@ export const EVENT_TYPES = [
   'agent.run_started',
   'agent.run_finished',
   'agent.needs_input',
+  // Content planning (plan 2026-11-30-001, KD11). Automation triggers come with U8.
+  'content.submitted',
+  'content.approved',
+  'content.returned',
+  'content.published',
+  'content.mentioned',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -71,6 +77,7 @@ export const AGGREGATE_TYPES = [
   'comment',
   'user',
   'agent_run',
+  'content_item',
 ] as const;
 
 export type AggregateType = (typeof AGGREGATE_TYPES)[number];
