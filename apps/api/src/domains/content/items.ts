@@ -99,7 +99,7 @@ export interface ContentItemView {
   /** The card and writes, for people who read the brand card: what the text checks found (KD9). */
   warnings?: ContentTextWarning[];
   /** What this reader may do with it. */
-  access: { edit: boolean; review: boolean; delete: boolean; admin: boolean };
+  access: { edit: boolean; review: boolean; delete: boolean; admin: boolean; comment: boolean };
 }
 
 /** The statuses a publication cannot be in without a rubric: from review on (R7). */
@@ -236,6 +236,8 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
         review: person && member && (i.status === 'in_review' || i.status === 'approved'),
         delete: !guest && (role === 'admin' || (member && i.createdBy === actor.userId && (i.status === 'idea' || i.status === 'draft'))),
         admin: !guest && role === 'admin',
+        // The comments route's rule (addComment): a member of the brand's project, guests included.
+        comment: member,
       },
     };
     if (opts.card) {
@@ -796,9 +798,11 @@ export async function markPublished(actor: Actor, id: string, input: z.infer<typ
 }
 
 /** Project admin, or the creator while it is still an idea or a draft. */
-export async function deleteItem(actor: Actor, id: string): Promise<void> {
+export async function deleteItem(actor: Actor, id: string, version?: number): Promise<void> {
   const { item, role } = await assertItem(actor, id, 'viewer');
   assertItemWriter(actor);
+  // The version the confirmation was opened on, when the caller sends one: a publication changed since answers 409.
+  assertVersion(item, version, await cardView(actor, item));
   const own = item.createdBy === actor.userId && (item.status === 'idea' || item.status === 'draft') && role !== 'viewer';
   if (role !== 'admin' && !own) {
     throw err.forbidden('Deleting a publication needs project admin, or being its creator while it is an idea or a draft.');

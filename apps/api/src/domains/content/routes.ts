@@ -15,7 +15,7 @@ import {
   contentNetworkInputSchema, contentNetworkPatchSchema, contentRubricInputSchema, contentRubricPatchSchema,
   contentItemInputSchema, contentItemPatchSchema, contentItemActionSchema, contentItemApproveSchema,
   contentItemBulkApproveSchema, contentItemReturnSchema, contentItemPublishedSchema, contentItemDuplicateSchema,
-  contentCommentInputSchema, contentItemListQuerySchema,
+  contentCommentInputSchema, contentItemListQuerySchema, contentItemDeleteQuerySchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
@@ -96,7 +96,8 @@ export function contentRoutes() {
   app.patch('/content/items/:id', async (c) =>
     c.json(await items.updateItem(currentActor(c), c.req.param('id'), contentItemPatchSchema.parse(await c.req.json()))));
   app.delete('/content/items/:id', async (c) => {
-    await items.deleteItem(currentActor(c), c.req.param('id'));
+    const { version } = contentItemDeleteQuerySchema.parse(c.req.query());
+    await items.deleteItem(currentActor(c), c.req.param('id'), version);
     return c.json({ ok: true });
   });
   app.post('/content/items/:id/submit', async (c) =>

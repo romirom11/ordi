@@ -552,6 +552,18 @@ describe('deleting', () => {
     expect((await owner.get(`/content/items/${own.id}`)).status).toBe(404);
     expect((await member.del(`/content/items/${ownInReview.id}`)).status).toBe(200);
   });
+
+  it('refuses a delete sent with a version the publication has moved past', async () => {
+    const item = await readyDraft();
+    const edited = await json(owner.patch(`/content/items/${item.id}`, { version: item.version, topic: 'Edited meanwhile' }));
+    expect(edited.version).toBe(item.version + 1);
+    const stale = await owner.del(`/content/items/${item.id}?version=${item.version}`);
+    expect(stale.status).toBe(409);
+    expect((await owner.get(`/content/items/${item.id}`)).status).toBe(200);
+    expect((await owner.del(`/content/items/${item.id}?version=0`)).status).toBe(400);
+    expect((await owner.del(`/content/items/${item.id}?version=${edited.version}`)).status).toBe(200);
+    expect((await owner.get(`/content/items/${item.id}`)).status).toBe(404);
+  });
 });
 
 describe('comments', () => {
@@ -569,6 +581,19 @@ describe('comments', () => {
     expect(rows.map((r) => r.userId)).toEqual([users.member!.userId]);
     const comments = (await json(owner.get(`/content/items/${draft.id}/comments`))).data;
     expect(comments).toEqual([expect.objectContaining({ kind: 'comment', authorId: users.owner!.userId })]);
+  });
+
+  it('says on the card whether the reader may comment, as the comments route decides', async () => {
+    // A project viewer reads the publication and its thread but may not write in it.
+    await json(owner.post(`/projects/${acme}/members`, { userId: users.sales!.userId, role: 'viewer', canWriteTasks: false }));
+    const viewer = reqAs(users.sales!.cookie);
+    const item = await inReview(owner, { topic: 'Comment flags' });
+    for (const [who, may] of [[owner, true], [guest, true], [viewer, false]] as const) {
+      const card = await json(who.get(`/content/items/${item.id}`));
+      expect(card.access.comment).toBe(may);
+      expect((await who.get(`/content/items/${item.id}/comments`)).status).toBe(200);
+      expect((await who.post(`/content/items/${item.id}/comments`, { body: 'A note' })).status).toBe(may ? 201 : 403);
+    }
   });
 
   it('takes plain text and refuses an empty comment', async () => {
