@@ -164,10 +164,15 @@ const RESOLVERS: Record<string, Resolver> = {
       .from(contentBrands).innerJoin(projects, eq(projects.id, contentBrands.projectId))
       .where(and(isNull(contentBrands.deletedAt), isNull(projects.deletedAt),
         sql`(${contentBrands.id} = ${ref} or lower(${contentBrands.name}) = lower(${ref}))`));
-    // Names repeat across projects; only one the reader can open names it.
+    // Names repeat across projects. The approved call resolves the name
+    // with the approver's rights, the way this does for its reader: one
+    // match there is the brand it changes; two, and it refuses to guess
+    // (packages/mcp/src/content.ts), so the card names no single brand.
     const visible = await scope.projectIds();
-    const b = rows.find((r) => visible.has(r.projectId));
-    if (!b) return hidden;
+    const matches = rows.filter((r) => visible.has(r.projectId));
+    if (!matches.length) return hidden;
+    if (matches.length > 1) return { label: matches[0]!.name, context: 'more than one brand has this name; approving will fail', link: null };
+    const b = matches[0]!;
     return { label: b.name, context: b.project, link: `/content/brands/${b.id}` };
   },
 
