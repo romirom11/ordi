@@ -5,6 +5,25 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.50.0](https://github.com/romirom11/ordi/compare/v1.49.0...v1.50.0) (2026-11-30)
+
+
+### Features
+
+* A content calendar, publication cards and a review queue in Inbox ([#253](https://github.com/romirom11/ordi/issues/253)) ([9665b7b](https://github.com/romirom11/ordi/commit/9665b7b047599c5a0748afdce90a80b6aebff108))
+* A daily digest of tomorrow's posts, and content events that start automations ([#259](https://github.com/romirom11/ordi/issues/259)) ([fc5317c](https://github.com/romirom11/ordi/commit/fc5317cd996367352a28ebee0dca7840aa4a0091))
+* A media library for the content plan, pinned into approvals ([#258](https://github.com/romirom11/ordi/issues/258)) ([7e032fa](https://github.com/romirom11/ordi/commit/7e032fa9136370ea372d96daaa1753addf735fc7))
+* Agents plan, submit and publish content through MCP ([#254](https://github.com/romirom11/ordi/issues/254)) ([03afdd3](https://github.com/romirom11/ordi/commit/03afdd3b427406220e0867a605e0412019075f64))
+* An idea bank and a rubric balance for the content plan ([#257](https://github.com/romirom11/ordi/issues/257)) ([011c95c](https://github.com/romirom11/ordi/commit/011c95c08e0840a0228f5cbc5addb7860950f5dd))
+* Brands with their card, accounts and rubrics for content planning ([#251](https://github.com/romirom11/ordi/issues/251)) ([d708ed8](https://github.com/romirom11/ordi/commit/d708ed81892ad42a4791801330ff61158200a0d7))
+* Comments and replies from the content plan show on CRM leads ([#256](https://github.com/romirom11/ordi/issues/256)) ([582524e](https://github.com/romirom11/ordi/commit/582524ecb297a8df19952a959982a9b4c7374431))
+* Content publications with approval, and a snapshot the publisher posts ([#252](https://github.com/romirom11/ordi/issues/252)) ([f57c9e0](https://github.com/romirom11/ordi/commit/f57c9e0f4525f5d20ee4800e98e4eafcf236bb60))
+
+
+### Fixes
+
+* The assistant can read a long list of tasks, and list_my_tasks returns a page at a time ([#249](https://github.com/romirom11/ordi/issues/249)) ([c331f86](https://github.com/romirom11/ordi/commit/c331f86b45cdd89375b2eeccf6ff5490fc47aece))
+
 ## [1.49.0](https://github.com/romirom11/ordi/compare/v1.48.0...v1.49.0) (2026-11-29)
 
 
