@@ -13,13 +13,13 @@
  */
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Megaphone, Plus } from 'lucide-react';
+import { CalendarDays, Image as ImageIcon, Lightbulb, Megaphone, Plus, Tag } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
 import { useContentBrands, type ContentBrand } from '../lib/queries';
 import type { ProjectOption } from '../lib/projectRoles';
-import { Breadcrumbs, Button, EmptyState, Input, PageBody, PageHeader, Select, Skeleton, Tabs } from '../components/ui';
+import { Breadcrumbs, Button, EmptyState, Input, PageHeader, Select, Skeleton, Tabs } from '../components/ui';
 import { Dialog, toast } from '../components/overlays';
 import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel';
 import { BrandDot, NetworkIcon, useBrandProjects } from '../components/content/shared';
@@ -54,52 +54,56 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
   const seesIdeas = list.some((b) => b.rubrics !== undefined);
 
   return (
-    <div>
+    <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title={t('nav.content')}
         subtitle={tab === 'plan' ? t('content.planSubtitle') : tab === 'ideas' ? t('content.ideasSubtitle') : tab === 'media' ? t('content.media.subtitle') : t('content.subtitle')}
         breadcrumbs={<Breadcrumbs items={[{ label: t('nav.content') }]} />}
         actions={tab === 'brands' && mayCreate && <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>}
       />
-      <PageBody width="wide">
+      <div className="border-b border-border px-4">
         <Tabs<ContentTab>
-          className="mb-4"
           value={tab}
           onChange={(next) => navigate(TAB_PATHS[next])}
           tabs={[
-            { key: 'plan', label: t('content.tab.plan') },
-            ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas') }] : []),
-            { key: 'brands', label: t('content.tab.brands') },
-            ...(library ? [{ key: 'media' as const, label: t('content.tab.media') }] : []),
+            { key: 'plan', label: t('content.tab.plan'), icon: <CalendarDays size={15} /> },
+            ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas'), icon: <Lightbulb size={15} /> }] : []),
+            { key: 'brands', label: t('content.tab.brands'), icon: <Tag size={15} /> },
+            ...(library ? [{ key: 'media' as const, label: t('content.tab.media'), icon: <ImageIcon size={15} /> }] : []),
           ]}
         />
-        {tab === 'plan' ? (
-          <ContentPlan brands={list} brandsLoading={brands.isLoading} />
-        ) : tab === 'ideas' ? (
-          <IdeasView brands={list} brandsLoading={brands.isLoading} />
-        ) : tab === 'media' ? (
-          library
-            ? <MediaLibrary brands={list} onOpen={(id) => navigate(`/content/media/${id}`)} />
-            : <p className="text-sm text-muted-foreground">{t('content.media.loadFailed')}</p>
-        ) : brands.isLoading ? (
-          <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
-        ) : brands.isError ? (
-          <p className="text-sm text-destructive">{t('content.loadFailed')}</p>
-        ) : list.length === 0 ? (
-          <div className="rounded-lg border border-border bg-card">
-            <EmptyState
-              icon={<Megaphone size={18} />}
-              title={t('content.empty')}
-              hint={mayCreate ? t('content.emptyHint') : t('content.emptyGuestHint')}
-              action={mayCreate ? <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button> : undefined}
-            />
-          </div>
-        ) : (
-          <div className="divide-y divide-border rounded-lg border border-border bg-card">
-            {list.map((b) => <BrandRow key={b.id} brand={b} onOpen={() => navigate(`/content/brands/${b.id}`)} />)}
-          </div>
-        )}
-      </PageBody>
+      </div>
+
+      {tab === 'plan' ? (
+        <ContentPlan brands={list} brandsLoading={brands.isLoading} />
+      ) : tab === 'ideas' ? (
+        <IdeasView brands={list} brandsLoading={brands.isLoading} />
+      ) : tab === 'media' ? (
+        library
+          ? <MediaLibrary brands={list} onOpen={(id) => navigate(`/content/media/${id}`)} />
+          : <p className="p-4 text-sm text-muted-foreground">{t('content.media.loadFailed')}</p>
+      ) : (
+        <div className="p-4">
+          {brands.isLoading ? (
+            <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+          ) : brands.isError ? (
+            <p className="text-sm text-destructive">{t('content.loadFailed')}</p>
+          ) : list.length === 0 ? (
+            <div className="rounded-lg border border-border bg-card">
+              <EmptyState
+                icon={<Megaphone size={18} />}
+                title={t('content.empty')}
+                hint={mayCreate ? t('content.emptyHint') : t('content.emptyGuestHint')}
+                action={mayCreate ? <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button> : undefined}
+              />
+            </div>
+          ) : (
+            <div className="divide-y divide-border rounded-lg border border-border bg-card">
+              {list.map((b) => <BrandRow key={b.id} brand={b} onOpen={() => navigate(`/content/brands/${b.id}`)} />)}
+            </div>
+          )}
+        </div>
+      )}
 
       <BrandPanel brandId={brandId ?? null} onClose={() => navigate('/content/brands')} />
       {library && <AssetPanel assetId={assetId ?? null} onClose={() => navigate('/content/media')} />}

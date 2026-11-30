@@ -20,9 +20,10 @@ import {
   activeUsers, byName, useContentIdea, useContentIdeas, useUsersLookup, useWorkspaceTimeZone,
   type ContentBrand, type ContentIdea, type ContentItem,
 } from '../../lib/queries';
-import { Button, EmptyState, IconButton, Input, Select, Skeleton, Textarea, cn } from '../ui';
+import { Avatar, Button, EmptyState, IconButton, Input, Select, Skeleton, Textarea, cn } from '../ui';
 import { ConfirmDialog, Dialog, SidePanel, toast } from '../overlays';
-import { BrandDot } from './shared';
+import { SearchSelect } from '../SearchSelect';
+import { BrandDot, FILTER_PILL, filterPillTrigger } from './shared';
 import { fill } from './i18n';
 import { StatusBadge } from './itemBits';
 import { fromZonedInput } from './schedule';
@@ -125,83 +126,123 @@ export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; b
 
   if (!brandsLoading && !own.length) {
     return (
-      <div className="rounded-lg border border-border bg-card">
-        <EmptyState icon={<Lightbulb size={18} />} title={t('idea.noBrands')} hint={t('idea.noBrandsHint')} />
+      <div className="p-4">
+        <div className="rounded-lg border border-border bg-card">
+          <EmptyState icon={<Lightbulb size={18} />} title={t('idea.noBrands')} hint={t('idea.noBrandsHint')} />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="flex items-start gap-3">
-      <div className="min-w-0 flex-1 space-y-3">
-        <div className="flex flex-wrap items-center gap-2" data-testid="idea-filters">
-          <div className="relative w-56">
-            <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
-            <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('idea.search')} className="pl-7" aria-label={t('idea.search')} />
-          </div>
-          <Select value={brandId} onChange={(e) => setParam('brand', e.target.value || null)} aria-label={t('content.filter.brand')}>
-            <option value="">{t('content.filter.allBrands')}</option>
-            {own.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </Select>
-          {brand && (
-            <Select value={rubricId} onChange={(e) => setParam('rubric', e.target.value || null)} aria-label={t('content.filter.rubric')}>
-              <option value="">{t('content.filter.allRubrics')}</option>
-              {(brand.rubrics ?? []).filter((r) => !r.archived || r.id === rubricId).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-            </Select>
-          )}
-          <Select value={status} onChange={(e) => setParam('status', e.target.value === 'new' ? null : e.target.value)} aria-label={t('content.filter.status')}>
-            {CONTENT_IDEA_STATUSES.map((s) => <option key={s} value={s}>{t(`idea.status.${s}`)}</option>)}
-            <option value="all">{t('content.filter.anyStatus')}</option>
-          </Select>
-          <Select value={priority} onChange={(e) => setParam('priority', e.target.value || null)} aria-label={t('idea.priorityLabel')}>
-            <option value="">{t('idea.anyPriority')}</option>
-            {[...CONTENT_IDEA_PRIORITIES].reverse().map((p) => <option key={p} value={p}>{t(`idea.priority.${p}`)}</option>)}
-          </Select>
-          <Select value={proposedBy} onChange={(e) => setParam('by', e.target.value || null)} aria-label={t('idea.proposedBy')}>
-            <option value="">{t('idea.anyone')}</option>
-            {people.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-          </Select>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2" data-testid="idea-filters">
+        <div className="relative w-56">
+          <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
+          <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('idea.search')} className="pl-7" aria-label={t('idea.search')} />
         </div>
-
-        {/* A brand picked in the filter is where a quick add goes: none when the reader only reads it. */}
-        {writable.length > 0 && (!brand || brand.access.edit) && <QuickAdd brands={writable} brandId={brand?.id} />}
-
-        {ideas.isLoading || brandsLoading ? (
-          <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
-        ) : ideas.isError ? (
-          <p className="text-sm text-destructive">{t('idea.loadFailed')}</p>
-        ) : groups.length === 0 ? (
-          <div className="rounded-lg border border-border bg-card">
-            <EmptyState icon={<Lightbulb size={18} />} title={t('idea.empty')} hint={t('idea.emptyHint')} />
-          </div>
-        ) : (
-          <div className="space-y-4" data-testid="idea-list">
-            {groups.map((g) => (
-              <section key={g.brand.id} aria-label={g.brand.name}>
-                <h3 className="mb-1.5 flex items-center gap-2 px-1 text-xs font-semibold">
-                  <BrandDot color={g.brand.color} size={10} />
-                  {g.brand.name}
-                  <span className="font-normal tabular-nums text-faint">{g.ideas.length}</span>
-                </h3>
-                <div className="divide-y divide-border rounded-lg border border-border bg-card">
-                  {g.ideas.map((i) => (
-                    <IdeaRow key={i.id} idea={i} onOpen={() => openIdea(i.id)} onMake={() => setMaking(i)}
-                      onOpenItem={(id) => navigate(`/content?item=${id}`)} />
-                  ))}
-                </div>
-              </section>
-            ))}
-          </div>
+        <SearchSelect
+          className={FILTER_PILL}
+          triggerClassName={filterPillTrigger(!!brandId)}
+          ariaLabel={t('content.filter.brand')}
+          value={brandId}
+          onChange={(v) => setParam('brand', v || null)}
+          options={[
+            { value: '', label: t('content.filter.allBrands') },
+            ...own.map((b) => ({ value: b.id, label: b.name, icon: <BrandDot color={b.color} size={8} /> })),
+          ]}
+        />
+        {brand && (
+          <SearchSelect
+            className={FILTER_PILL}
+            triggerClassName={filterPillTrigger(!!rubricId)}
+            ariaLabel={t('content.filter.rubric')}
+            value={rubricId}
+            onChange={(v) => setParam('rubric', v || null)}
+            options={[
+              { value: '', label: t('content.filter.allRubrics') },
+              ...(brand.rubrics ?? []).filter((r) => !r.archived || r.id === rubricId).map((r) => ({ value: r.id, label: r.name })),
+            ]}
+          />
         )}
+        <SearchSelect
+          className={FILTER_PILL}
+          triggerClassName={filterPillTrigger(status !== 'new')}
+          ariaLabel={t('content.filter.status')}
+          value={status}
+          onChange={(v) => setParam('status', v === 'new' ? null : v)}
+          options={[
+            ...CONTENT_IDEA_STATUSES.map((st) => ({ value: st, label: t(`idea.status.${st}`) })),
+            { value: 'all', label: t('content.filter.anyStatus') },
+          ]}
+        />
+        <SearchSelect
+          className={FILTER_PILL}
+          triggerClassName={filterPillTrigger(!!priority)}
+          ariaLabel={t('idea.priorityLabel')}
+          value={priority}
+          onChange={(v) => setParam('priority', v || null)}
+          options={[
+            { value: '', label: t('idea.anyPriority') },
+            ...[...CONTENT_IDEA_PRIORITIES].reverse().map((p) => ({ value: p, label: t(`idea.priority.${p}`) })),
+          ]}
+        />
+        <SearchSelect
+          className={FILTER_PILL}
+          triggerClassName={filterPillTrigger(!!proposedBy)}
+          width={220}
+          ariaLabel={t('idea.proposedBy')}
+          value={proposedBy}
+          onChange={(v) => setParam('by', v || null)}
+          options={[
+            { value: '', label: t('idea.anyone') },
+            ...people.map((u) => ({ value: u.id, label: u.name, icon: <Avatar name={u.name} src={u.avatar} size={16} agent={u.actorType === 'agent'} /> })),
+          ]}
+        />
       </div>
 
-      <RubricBalancePanel
-        brands={own}
-        brandId={brandId || undefined}
-        refreshAt={ideas.dataUpdatedAt}
-        onOpenItem={(id) => navigate(`/content?item=${id}`)}
-        className="sticky top-3 hidden lg:block"
-      />
+      <div className="flex items-start gap-3 p-4">
+        <div className="min-w-0 flex-1 space-y-3">
+          {/* A brand picked in the filter is where a quick add goes: none when the reader only reads it. */}
+          {writable.length > 0 && (!brand || brand.access.edit) && <QuickAdd brands={writable} brandId={brand?.id} />}
+
+          {ideas.isLoading || brandsLoading ? (
+            <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+          ) : ideas.isError ? (
+            <p className="text-sm text-destructive">{t('idea.loadFailed')}</p>
+          ) : groups.length === 0 ? (
+            <div className="rounded-lg border border-border bg-card">
+              <EmptyState icon={<Lightbulb size={18} />} title={t('idea.empty')} hint={t('idea.emptyHint')} />
+            </div>
+          ) : (
+            <div className="space-y-4" data-testid="idea-list">
+              {groups.map((g) => (
+                <section key={g.brand.id} aria-label={g.brand.name}>
+                  <h3 className="mb-1.5 flex items-center gap-2 px-1 text-xs font-semibold">
+                    <BrandDot color={g.brand.color} size={10} />
+                    {g.brand.name}
+                    <span className="font-normal tabular-nums text-faint">{g.ideas.length}</span>
+                  </h3>
+                  <div className="divide-y divide-border rounded-lg border border-border bg-card">
+                    {g.ideas.map((i) => (
+                      <IdeaRow key={i.id} idea={i} onOpen={() => openIdea(i.id)} onMake={() => setMaking(i)}
+                        onOpenItem={(id) => navigate(`/content?item=${id}`)} />
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <RubricBalancePanel
+          brands={own}
+          brandId={brandId || undefined}
+          refreshAt={ideas.dataUpdatedAt}
+          onOpenItem={(id) => navigate(`/content?item=${id}`)}
+          className="sticky top-3 hidden lg:block"
+        />
+      </div>
 
       <IdeaPanel ideaId={ideaId} brands={own} onClose={() => openIdea(null)} onMake={(i) => setMaking(i)} />
       <MakePublicationDialog idea={making} brands={own} onClose={() => setMaking(null)} />

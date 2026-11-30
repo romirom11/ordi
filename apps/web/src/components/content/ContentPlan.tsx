@@ -102,71 +102,80 @@ export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[];
   const writable = brands.filter((b) => b.access.edit && b.accounts.some((a) => !a.archived));
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <SegmentedControl<CalendarMode>
-          value={mode}
-          onChange={(m) => setParam('mode', m === 'month' ? null : m)}
-          options={[
-            { key: 'month', label: t('content.mode.month') },
-            { key: 'week', label: t('content.mode.week') },
-            { key: 'list', label: t('content.mode.list') },
-          ]}
-          className="w-56"
-        />
-        <div className="flex items-center gap-0.5">
-          <IconButton size="sm" onClick={() => step(-1)} aria-label={t('content.prev')}><ChevronLeft size={15} /></IconButton>
-          <Button size="xs" variant="outline" onClick={() => setParam('date', null)}>{t('content.today')}</Button>
-          <IconButton size="sm" onClick={() => step(1)} aria-label={t('content.next')}><ChevronRight size={15} /></IconButton>
-        </div>
-        <h2 className="text-sm font-semibold capitalize" data-testid="content-range">{title}</h2>
-        <div className="ml-auto flex items-center gap-2">
-          {seesBalance && (
-            <Button size="sm" variant={showBalance ? 'outline' : 'ghost'} onClick={() => setParam('balance', showBalance ? null : '1')} aria-pressed={showBalance} data-testid="balance-toggle">
-              <BarChart3 size={14} /> {t('balance.toggle')}
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* One toolbar, two rows, like CRM's: where in time, then what is shown. */}
+      <div className="space-y-2 border-b border-border px-4 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl<CalendarMode>
+            value={mode}
+            onChange={(m) => setParam('mode', m === 'month' ? null : m)}
+            options={[
+              { key: 'month', label: t('content.mode.month') },
+              { key: 'week', label: t('content.mode.week') },
+              { key: 'list', label: t('content.mode.list') },
+            ]}
+            className="w-56"
+          />
+          <div className="flex items-center gap-0.5">
+            <IconButton size="sm" onClick={() => step(-1)} aria-label={t('content.prev')}><ChevronLeft size={15} /></IconButton>
+            <Button size="xs" variant="outline" onClick={() => setParam('date', null)}>{t('content.today')}</Button>
+            <IconButton size="sm" onClick={() => step(1)} aria-label={t('content.next')}><ChevronRight size={15} /></IconButton>
+          </div>
+          <h2 className="text-sm font-semibold capitalize" data-testid="content-range">{title}</h2>
+          <div className="ml-auto flex items-center gap-2">
+            {seesBalance && (
+              <Button size="sm" variant={showBalance ? 'outline' : 'ghost'} onClick={() => setParam('balance', showBalance ? null : '1')} aria-pressed={showBalance} data-testid="balance-toggle">
+                <BarChart3 size={14} /> {t('balance.toggle')}
+              </Button>
+            )}
+            <Button size="sm" variant={showUndated ? 'outline' : 'ghost'} onClick={() => setShowUndated((v) => !v)} aria-pressed={showUndated}>
+              <InboxIcon size={14} /> {t('content.undated')} <span className="tabular-nums text-faint">{undated.length}</span>
             </Button>
-          )}
-          <Button size="sm" variant={showUndated ? 'outline' : 'ghost'} onClick={() => setShowUndated((v) => !v)} aria-pressed={showUndated}>
-            <InboxIcon size={14} /> {t('content.undated')} <span className="tabular-nums text-faint">{undated.length}</span>
-          </Button>
-          {writable.length > 0 && (
-            <Button size="sm" variant="primary" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newItem')}</Button>
-          )}
-        </div>
-      </div>
-
-      <PlanFiltersBar filters={filters} brands={brands} onChange={setFilters} />
-      <PlanSavedViews current={{ filters, mode }} onApply={applyView} />
-
-      {!brandsLoading && brands.every((b) => !b.accounts.length) ? (
-        <div className="rounded-lg border border-border bg-card">
-          <EmptyState icon={<CalendarDays size={18} />} title={t('content.planEmpty')} hint={t('content.noAccountsYet')} />
-        </div>
-      ) : (
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            {items.isLoading ? (
-              <Skeleton className="h-96 w-full" />
-            ) : items.isError ? (
-              <p className="text-sm text-destructive">{t('content.itemsLoadFailed')}</p>
-            ) : mode === 'month' ? (
-              <MonthView days={days} anchor={anchor} items={dated} onOpen={open} onDrop={onDrop} />
-            ) : mode === 'week' ? (
-              <WeekView days={days} items={dated} onOpen={open} onDrop={onDrop} />
-            ) : dated.length === 0 ? (
-              <div className="rounded-lg border border-border bg-card">
-                <EmptyState icon={<CalendarDays size={18} />} title={t('content.planEmpty')} hint={t('content.planEmptyHint')} />
-              </div>
-            ) : (
-              <DayList days={days} items={dated} onOpen={open} focus={sp.get('date')} />
+            {writable.length > 0 && (
+              <Button size="sm" variant="primary" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newItem')}</Button>
             )}
           </div>
-          {showUndated && <UndatedTray items={undated} onOpen={open} />}
-          {showBalance && seesBalance && (
-            <RubricBalancePanel brands={brands} brandId={filters.brandId} refreshAt={items.dataUpdatedAt} onOpenItem={open} />
-          )}
         </div>
-      )}
+
+        <PlanFiltersBar
+          filters={filters}
+          brands={brands}
+          onChange={setFilters}
+          trailing={<PlanSavedViews className="ml-auto" current={{ filters, mode }} onApply={applyView} />}
+        />
+      </div>
+
+      <div className="p-4">
+        {!brandsLoading && brands.every((b) => !b.accounts.length) ? (
+          <div className="rounded-lg border border-border bg-card">
+            <EmptyState icon={<CalendarDays size={18} />} title={t('content.planEmpty')} hint={t('content.noAccountsYet')} />
+          </div>
+        ) : (
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              {items.isLoading ? (
+                <Skeleton className="h-96 w-full" />
+              ) : items.isError ? (
+                <p className="text-sm text-destructive">{t('content.itemsLoadFailed')}</p>
+              ) : mode === 'month' ? (
+                <MonthView days={days} anchor={anchor} items={dated} onOpen={open} onDrop={onDrop} />
+              ) : mode === 'week' ? (
+                <WeekView days={days} items={dated} onOpen={open} onDrop={onDrop} />
+              ) : dated.length === 0 ? (
+                <div className="rounded-lg border border-border bg-card">
+                  <EmptyState icon={<CalendarDays size={18} />} title={t('content.planEmpty')} hint={t('content.planEmptyHint')} />
+                </div>
+              ) : (
+                <DayList days={days} items={dated} onOpen={open} focus={sp.get('date')} />
+              )}
+            </div>
+            {showUndated && <UndatedTray items={undated} onOpen={open} />}
+            {showBalance && seesBalance && (
+              <RubricBalancePanel brands={brands} brandId={filters.brandId} refreshAt={items.dataUpdatedAt} onOpenItem={open} />
+            )}
+          </div>
+        )}
+      </div>
 
       <ItemPanel itemId={itemId} onClose={close} />
       <NewItemDialog open={creating} onClose={() => setCreating(false)} brands={writable} onCreated={(id) => { setCreating(false); open(id); }} />

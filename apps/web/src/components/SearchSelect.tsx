@@ -9,7 +9,7 @@
  * Filtering matches `label` + `hint`; `render` only changes what a row looks
  * like (a status pill, an avatar row), so custom rows stay searchable.
  */
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { cn } from './ui';
 import { DropdownMenu, MenuLabel, MenuSeparator, useMenuClose } from './overlays';
@@ -33,12 +33,40 @@ export interface SearchSelectOption {
   disabled?: boolean;
 }
 
+/**
+ * The look of a select control: SearchSelect's default trigger, and the
+ * trigger of any other menu that sits in a row of them (a multi-pick filter)
+ * and should not stand out from its neighbours.
+ */
+export function SelectTrigger({ icon, muted, children, className, ...props }: {
+  icon?: ReactNode;
+  /** A placeholder rather than a picked value. */
+  muted?: boolean;
+} & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className={cn(
+        'flex h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-input bg-transparent px-2.5 text-left text-[13px] outline-none',
+        'transition-colors duration-150 hover:border-border-strong focus:border-primary/60 focus:ring-2 focus:ring-ring/25',
+        'disabled:pointer-events-none disabled:opacity-50',
+        className,
+      )}
+    >
+      {icon && <span className="shrink-0 text-muted-foreground [&>svg]:block">{icon}</span>}
+      <span className={cn('min-w-0 flex-1 truncate', muted && 'text-faint')}>{children}</span>
+      <ChevronDown size={13} className="shrink-0 text-faint" />
+    </button>
+  );
+}
+
 /** Options stop fitting in one glance around here – that is when search appears. */
 const SEARCH_FROM = 8;
 
 export function SearchSelect({
   value, options, onChange, placeholder, disabled, className, triggerClassName,
-  width = 200, align = 'start', searchable, trigger, footer, menuLabel,
+  width = 200, align = 'start', searchable, trigger, footer, menuLabel, ariaLabel,
 }: {
   value?: string | null;
   options: SearchSelectOption[];
@@ -58,6 +86,8 @@ export function SearchSelect({
   /** Extra menu entries below the list (e.g. a "create new…" MenuItem). */
   footer?: ReactNode;
   menuLabel?: string;
+  /** Names the default trigger for assistive tech, as a filter's label would. */
+  ariaLabel?: string;
 }) {
   /* `width` is only a floor: the menu matches the control it drops from, so a
    * full-width field in a dialog gets a full-width menu instead of wrapping
@@ -66,22 +96,9 @@ export function SearchSelect({
   const current = options.find((option) => option.value === (value ?? ''));
 
   const defaultTrigger = (
-    <button
-      type="button"
-      disabled={disabled}
-      className={cn(
-        'flex h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-input bg-transparent px-2.5 text-left text-[13px] outline-none',
-        'transition-colors duration-150 hover:border-border-strong focus:border-primary/60 focus:ring-2 focus:ring-ring/25',
-        'disabled:pointer-events-none disabled:opacity-50',
-        triggerClassName,
-      )}
-    >
-      {current?.icon && <span className="shrink-0 text-muted-foreground [&>svg]:block">{current.icon}</span>}
-      <span className={cn('min-w-0 flex-1 truncate', !current && 'text-faint')}>
-        {current ? (current.render ?? current.label) : (placeholder ?? t('common.select'))}
-      </span>
-      <ChevronDown size={13} className="shrink-0 text-faint" />
-    </button>
+    <SelectTrigger disabled={disabled} className={triggerClassName} icon={current?.icon} muted={!current} aria-label={ariaLabel}>
+      {current ? (current.render ?? current.label) : (placeholder ?? t('common.select'))}
+    </SelectTrigger>
   );
 
   return (
