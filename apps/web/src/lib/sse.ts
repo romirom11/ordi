@@ -17,6 +17,7 @@ import { notifLink, notifText } from './notifications';
 import { useNavigate } from './router';
 import { loadPref, oneOfPref } from './prefs';
 import { toast } from '../components/overlays';
+import { HANDLED_EVENTS } from './sseEvents';
 
 /** Read one text/event-stream response, emitting (event, data) pairs. */
 async function readSseStream(
@@ -243,25 +244,10 @@ export function useRealtime(): { reconnecting: boolean } {
     let retryMs = 2000;
     let missedUpdates = false;
 
-    const handled = new Set([
-        'notification.created',
-        'deal.stage_changed', 'deal.won', 'deal.lost', 'project.created', 'project.completed',
-        'task.created', 'task.updated', 'task.status_changed', 'task.assigned',
-        'task.input_requested', 'task.input_answered', 'task.input_withdrawn',
-        'comment.created', 'comment.mentioned',
-        'cycle.completed', 'page.published', 'page.updated', 'page.mentioned', 'time.entry_created',
-        'quote.accepted', 'quote.declined', 'invoice.created', 'invoice.sent', 'invoice.viewed',
-        'invoice.overdue', 'invoice.paid', 'payment.recorded',
-        'git.branch_created', 'git.pr_opened', 'git.pr_merged', 'git.pr_closed',
-        'employee.onboarded', 'employee.exited', 'leave.requested', 'leave.decided',
-        'applicant.hired', 'role.updated',
-        'agent.run_queued', 'agent.run_started', 'agent.run_finished', 'agent.needs_input',
-        'agent.run_event', 'agent.proposal', 'assistant.conversation',
-    ]);
 
     const onEvent = (type: string, raw: string) => {
       retryMs = 2000; // any frame proves the connection is healthy
-      if (!handled.has(type)) return;
+      if (!HANDLED_EVENTS.has(type)) return;
       let data: any = {};
       try { data = JSON.parse(raw); } catch { /* ignore */ }
       if (type === 'notification.created') {

@@ -639,7 +639,8 @@ export interface ContentItem {
   approvedBy?: { id: string; name: string } | null;
   approvedAt?: string | null;
   warnings?: ContentTextWarningView[];
-  access: { edit: boolean; review: boolean; delete: boolean; admin: boolean };
+  /** `comment`: may post a comment, by the rule the comments route applies (member of the brand's project). */
+  access: { edit: boolean; review: boolean; delete: boolean; admin: boolean; comment: boolean };
 }
 
 /** Publications for the calendar and the day list, by the filters and range in `query`. */

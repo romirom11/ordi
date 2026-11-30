@@ -32,7 +32,8 @@ function docHasText(doc: unknown): boolean {
   return (node.content ?? []).some((c) => docHasText(c));
 }
 
-export function ItemThread({ itemId, guest }: { itemId: string; guest: boolean }) {
+/** `canComment` is the API's `access.comment`: the thread stays readable to all who see the publication. */
+export function ItemThread({ itemId, guest, canComment }: { itemId: string; guest: boolean; canComment: boolean }) {
   const t = useT();
   const [tab, setTab] = useState<Tab>('comments');
   return (
@@ -47,7 +48,7 @@ export function ItemThread({ itemId, guest }: { itemId: string; guest: boolean }
           { key: 'activity', label: t('content.tab.activity') },
         ]}
       />
-      {tab === 'comments' && <Comments itemId={itemId} />}
+      {tab === 'comments' && <Comments itemId={itemId} canComment={canComment} />}
       {tab === 'history' && (guest ? <TeamOnly /> : <History itemId={itemId} />)}
       {tab === 'activity' && (guest ? <TeamOnly /> : <Trail itemId={itemId} />)}
     </section>
@@ -59,7 +60,7 @@ function TeamOnly() {
   return <p className="text-xs text-muted-foreground">{t('content.teamOnly')}</p>;
 }
 
-function Comments({ itemId }: { itemId: string }) {
+function Comments({ itemId, canComment }: { itemId: string; canComment: boolean }) {
   const t = useT();
   const qc = useQueryClient();
   const users = useUserMap();
@@ -104,12 +105,12 @@ function Comments({ itemId }: { itemId: string }) {
           })}
         </ul>
       )}
-      <div>
+      {canComment && <div>
         <RichEditor key={composerKey} value={draft} onChange={setDraft} placeholder={t('content.comments.placeholder')} compact onSubmit={submit} />
         <div className="mt-2 flex justify-end">
           <Button size="sm" variant="primary" disabled={!canSend} onClick={submit}>{t('content.comments.send')}</Button>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

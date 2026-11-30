@@ -6,7 +6,7 @@
  * not here – except a proposal, which is approved or declined on its card.
  * The data and the links live in lib/inbox.ts.
  */
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AtSign, Bot, CalendarCheck, Inbox, Megaphone, MessageCircleQuestion, Repeat, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
@@ -15,7 +15,7 @@ import { useT, extendDict } from '../lib/i18n';
 import { EmptySection, EmptyState, PageHeader, Skeleton, cn, fmtDate, fmtRelative } from '../components/ui';
 import { ProposalCard } from '../components/task/ProposalCard';
 import { useModules } from '../components/ModuleGate';
-import { ReviewQueue } from '../components/content/ReviewQueue';
+import { ReviewQueue, type ReviewResult } from '../components/content/ReviewQueue';
 import { useContentReviewQueue } from '../lib/queries';
 import {
   approvalLink, automationRunLink, mentionLink, taskLink, useInbox,
@@ -221,6 +221,9 @@ export function InboxPage() {
   const modules = useModules();
   // Publications in review this person may approve (content plan, R13).
   const review = useContentReviewQueue(!modules.loading && modules.enabled('content')).data ?? [];
+  // The last bulk approval's answer: held here so it stays, until dismissed, after the queue empties.
+  const [reviewResult, setReviewResult] = useState<ReviewResult | null>(null);
+  const showReview = review.length > 0 || reviewResult !== null;
   const reports = d?.automationReports ?? [];
   const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length + review.length : 0;
 
@@ -233,7 +236,7 @@ export function InboxPage() {
         </div>
       ) : q.isError || !d ? (
         <EmptyState icon={<Inbox size={20} />} title={t('inbox.loadFailed')} />
-      ) : total === 0 ? (
+      ) : total === 0 && !showReview ? (
         <EmptyState icon={<Inbox size={20} />} title={t('inbox.allClear')} hint={t('inbox.allClearHint')} />
       ) : (
         <div className="pb-10">
@@ -244,14 +247,14 @@ export function InboxPage() {
             {(d.proposals ?? []).map((x) => <li key={x.id}><ProposalCard proposal={x} showTask /></li>)}
           </Section>
           {/* Only for someone who reviews publications, like the automation reports below. */}
-          {review.length > 0 && (
+          {showReview && (
             <section className="px-6 pt-5">
               <header className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 <Megaphone size={13} />
                 <h2>{t('content.review.section')}</h2>
                 <span className="font-normal tabular-nums text-faint">{review.length}</span>
               </header>
-              <ReviewQueue items={review} />
+              <ReviewQueue items={review} result={reviewResult} onResult={setReviewResult} />
             </section>
           )}
           <Section icon={<CalendarCheck size={13} />} title={t('inbox.approvals')} count={d.approvals.length} empty={t('inbox.emptyApprovals')}>

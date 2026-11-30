@@ -10,10 +10,10 @@
  * show only to a signed-in person who may review. A guest gets the narrowed
  * card the API gives them: no rubric, no warnings, no history.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Copy, ExternalLink, Megaphone, MoreHorizontal } from 'lucide-react';
-import { CONTENT_ITEM_TYPES, CONTENT_ITEM_TYPES_WITH_TARGET, checkContentText, type ContentItemStatus } from '@ordi/shared';
+import { CONTENT_ITEM_TYPES, CONTENT_ITEM_TYPES_WITH_TARGET, checkContentText } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import {
@@ -29,15 +29,27 @@ import { PartsEditor } from './PartsEditor';
 import { ItemThread } from './ItemThread';
 import { fromZonedInput, timeZones, toZonedInput } from './schedule';
 import {
-  MULTI_PART_TYPES, followItem, itemChanges, itemDirty, startItemDraft, withdrawsApproval,
-  type ItemDraft, type ItemDraftState,
+  MULTI_PART_TYPES, followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, withdrawsApproval,
+  type ItemActionResult, type ItemDraft, type ItemDraftState,
 } from './itemDraft';
 import './planI18n';
 
 export function ItemPanel({ itemId, onClose }: { itemId: string | null; onClose: () => void }) {
   const t = useT();
+  const qc = useQueryClient();
   const q = useContentItem(itemId);
-  const item = q.data;
+  // A 404 or 403 outranks the cache: the reader may no longer see it (a guest after it left review).
+  const lost = !!itemId && isItemLost(q.error);
+  const item = lost ? undefined : q.data;
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!lost || !itemId) return;
+    qc.removeQueries({ queryKey: ['content-item', itemId] });
+    qc.invalidateQueries({ queryKey: ['content-items'] });
+    toast(t('content.item.lost'));
+    closeRef.current();
+  }, [lost, itemId]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <SidePanel
       open={!!itemId}
@@ -62,10 +74,6 @@ export function ItemPanel({ itemId, onClose }: { itemId: string | null; onClose:
   );
 }
 
-/** A card answers an action; a receipt does when the move took the publication out of the reader's sight. */
-type ActionResult = ContentItem | { ok: true; id: string; status: ContentItemStatus };
-const isCard = (r: ActionResult): r is ContentItem => 'access' in r;
-
 function Field({ label, hint, children, className }: { label: string; hint?: string; children: ReactNode; className?: string }) {
   return (
     <label className={cn('block min-w-0', className)}>
@@ -85,6 +93,10 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
   const [state, setState] = useState<ItemDraftState>(() => startItemDraft(item));
   const [conflict, setConflict] = useState(false);
   const [dialog, setDialog] = useState<null | 'return' | 'published' | 'duplicate' | 'delete'>(null);
+  // What the confirmation was opened on: the version (and, to mark published, the
+  // snapshot hash) is sent as read then, so a change meanwhile answers 409.
+  const [opened, setOpened] = useState<{ version: number; snapshotHash: string | null }>({ version: item.version, snapshotHash: null });
+  const openDialog = (d: 'published' | 'delete') => { setOpened({ version: base.version, snapshotHash: item.snapshotHash ?? null }); setDialog(d); };
   useEffect(() => { setState((s) => followItem(s, item)); }, [item]);
   const { base, draft } = state;
   const stale = item.version !== base.version;
@@ -133,21 +145,25 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
     },
   });
 
-  /** Run a status action against the version shown; a 409 is said in words and the card reloads. */
+  /** Run a status action against the version shown (or the one a dialog opened on); a 409 is said in words and the card reloads. */
   const action = useMutation({
-    mutationFn: (a: { path: string; body?: Record<string, unknown>; method?: 'post' | 'patch'; done: string }) =>
-      (a.method === 'patch'
-        ? api.patch<ActionResult>(`/content/items/${item.id}`, { ...a.body, version: base.version })
-        : api.post<ActionResult>(`/content/items/${item.id}/${a.path}`, { ...a.body, version: base.version })
-      ).then((r) => ({ r, done: a.done })),
+    mutationFn: (a: { path: string; body?: Record<string, unknown>; method?: 'post' | 'patch'; done: string; version?: number }) => {
+      const version = a.version ?? base.version;
+      return (a.method === 'patch'
+        ? api.patch<ItemActionResult>(`/content/items/${item.id}`, { ...a.body, version })
+        : api.post<ItemActionResult>(`/content/items/${item.id}/${a.path}`, { ...a.body, version })
+      ).then((r) => ({ r, done: a.done }));
+    },
     onSuccess: ({ r, done }) => {
       setDialog(null);
-      if (isCard(r)) {
+      if (!isItemReceipt(r)) {
         setState(startItemDraft(r));
         qc.setQueryData(['content-item', item.id], r);
         refresh();
         toast(t(done));
       } else {
+        // Out of the reader's sight: the cached card goes too, so it cannot be reopened from the cache.
+        qc.removeQueries({ queryKey: ['content-item', item.id] });
         qc.invalidateQueries({ queryKey: ['content-items'] });
         toast(t('content.done.gone'));
         onGone();
@@ -174,16 +190,26 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.action.failed')),
   });
   const remove = useMutation({
-    mutationFn: () => api.del(`/content/items/${item.id}`),
+    mutationFn: (version: number) => api.del(`/content/items/${item.id}?version=${version}`),
     onSuccess: () => {
+      setDialog(null);
+      qc.removeQueries({ queryKey: ['content-item', item.id] });
       qc.invalidateQueries({ queryKey: ['content-items'] });
       toast(t('content.done.deleted'));
       onGone();
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.action.failed')),
+    onError: (e) => {
+      if (e instanceof ApiError && e.status === 409) {
+        setDialog(null);
+        toast.error(t('content.item.conflict'));
+        reload();
+      } else toast.error(e instanceof ApiError ? e.message : t('content.action.failed'));
+    },
   });
 
   const busy = action.isPending || save.isPending;
+  // Read-only while a save is in flight: its answer replaces the draft, so a keystroke then would be lost.
+  const editable = edit && !save.isPending;
   const multi = MULTI_PART_TYPES.includes(draft.type);
   const needsTarget = CONTENT_ITEM_TYPES_WITH_TARGET.includes(draft.type);
   const status = item.status;
@@ -206,10 +232,10 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
             onReturn={() => setDialog('return')}
             onPause={() => run('pause', 'content.done.paused')}
             onResume={() => run('resume', 'content.done.resumed')}
-            onPublished={() => setDialog('published')}
+            onPublished={() => openDialog('published')}
             onStatus={toStatus}
             onDuplicate={() => setDialog('duplicate')}
-            onDelete={() => setDialog('delete')}
+            onDelete={() => openDialog('delete')}
           />
         </div>
       </div>
@@ -240,13 +266,13 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
       {/* Where and when */}
       <div className="grid grid-cols-2 gap-3">
         <Field label={t('content.filter.account')}>
-          <Select value={draft.accountId} onChange={(e) => set('accountId', e.target.value)} disabled={!edit} className="w-full">
+          <Select value={draft.accountId} onChange={(e) => set('accountId', e.target.value)} disabled={!editable} className="w-full">
             {!accounts.some((a) => a.id === draft.accountId) && <option value={item.account.id}>{item.account.handle}</option>}
             {accounts.map((a) => <option key={a.id} value={a.id}>{a.network.name} · {a.handle}</option>)}
           </Select>
         </Field>
         <Field label={t('content.filter.type')}>
-          <Select value={draft.type} onChange={(e) => set('type', e.target.value as ItemDraft['type'])} disabled={!edit} className="w-full">
+          <Select value={draft.type} onChange={(e) => set('type', e.target.value as ItemDraft['type'])} disabled={!editable} className="w-full">
             {CONTENT_ITEM_TYPES.map((ty) => <option key={ty} value={ty}>{t(`content.type.${ty}`)}</option>)}
           </Select>
         </Field>
@@ -258,7 +284,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
             type="datetime-local"
             value={toZonedInput(draft.publishAt, draft.timezone)}
             onChange={(e) => set('publishAt', fromZonedInput(e.target.value, draft.timezone))}
-            disabled={!edit}
+            disabled={!editable}
           />
         </Field>
         <Field label={t('content.item.timezone')}>
@@ -272,18 +298,18 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
                 draft: { ...s.draft, timezone: tz, publishAt: s.draft.publishAt ? fromZonedInput(toZonedInput(s.draft.publishAt, s.draft.timezone), tz) : null },
               }));
             }}
-            disabled={!edit}
+            disabled={!editable}
             className="w-full"
           >
             {zones.map((z) => <option key={z} value={z}>{z}</option>)}
           </Select>
         </Field>
         <Field label={t('content.item.topic')} className="col-span-2">
-          <Input value={draft.topic} onChange={(e) => set('topic', e.target.value)} disabled={!edit} maxLength={500} placeholder={t('content.item.topicPlaceholder')} />
+          <Input value={draft.topic} onChange={(e) => set('topic', e.target.value)} disabled={!editable} maxLength={500} placeholder={t('content.item.topicPlaceholder')} />
         </Field>
         {!guest && (
           <Field label={t('content.item.rubric')}>
-            <Select value={draft.rubricId} onChange={(e) => set('rubricId', e.target.value)} disabled={!edit} className="w-full">
+            <Select value={draft.rubricId} onChange={(e) => set('rubricId', e.target.value)} disabled={!editable} className="w-full">
               <option value="">{t('content.item.noRubric')}</option>
               {!rubrics.some((r) => r.id === draft.rubricId) && item.rubric && <option value={item.rubric.id}>{item.rubric.name}</option>}
               {rubrics.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
@@ -291,7 +317,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
           </Field>
         )}
         <Field label={t('content.item.assignee')} className={guest ? 'col-span-2' : undefined}>
-          <Select value={draft.assigneeId} onChange={(e) => set('assigneeId', e.target.value)} disabled={!edit} className="w-full">
+          <Select value={draft.assigneeId} onChange={(e) => set('assigneeId', e.target.value)} disabled={!editable} className="w-full">
             <option value="">{t('content.item.unassigned')}</option>
             {item.assignee && !people.some((u) => u.id === item.assignee!.id) && <option value={item.assignee.id}>{item.assignee.name}</option>}
             {people.map((u) => <option key={u.id} value={u.id}>{u.name}{u.actorType === 'agent' ? ` (${t('content.item.agent')})` : ''}</option>)}
@@ -299,7 +325,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         </Field>
         {(needsTarget || draft.targetUrl) && (
           <Field label={t('content.item.targetUrl')} hint={t('content.item.targetUrlHint')} className="col-span-2">
-            <Input type="url" value={draft.targetUrl} onChange={(e) => set('targetUrl', e.target.value)} disabled={!edit} placeholder="https://" />
+            <Input type="url" value={draft.targetUrl} onChange={(e) => set('targetUrl', e.target.value)} disabled={!editable} placeholder="https://" />
           </Field>
         )}
       </div>
@@ -310,7 +336,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
           <h3 className="text-[13px] font-semibold">{t('content.item.text')}</h3>
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><NetworkIcon kind={network.kind} size={12} /> {network.name}</span>
         </div>
-        <PartsEditor parts={draft.parts} onChange={(p) => set('parts', p)} editable={edit} multi={multi} network={network} warnings={warnings} />
+        <PartsEditor parts={draft.parts} onChange={(p) => set('parts', p)} editable={editable} multi={multi} network={network} warnings={warnings} />
         {warnings.length > 0 && (
           <p className="mt-2 text-xs text-warning">{fill(t('content.item.checks'), { n: warnings.length })}</p>
         )}
@@ -318,21 +344,21 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
 
       <div className="grid grid-cols-2 gap-3">
         <Field label={t('content.item.mediaNote')} hint={t('content.item.mediaNoteHint')}>
-          <Textarea rows={2} value={draft.mediaNote} onChange={(e) => set('mediaNote', e.target.value)} disabled={!edit} maxLength={2000} />
+          <Textarea rows={2} value={draft.mediaNote} onChange={(e) => set('mediaNote', e.target.value)} disabled={!editable} maxLength={2000} />
         </Field>
         <Field label={t('content.item.blocker')} hint={t('content.item.blockerHint')}>
           <Textarea
             rows={2}
             value={draft.blocker}
             onChange={(e) => set('blocker', e.target.value)}
-            disabled={!edit}
+            disabled={!editable}
             maxLength={2000}
             className={cn(draft.blocker.trim() && 'border-destructive/50 bg-destructive/5')}
           />
         </Field>
         <div className="col-span-2">
           <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.item.sources')}</span>
-          <ChipInput value={draft.sources} onChange={(v) => set('sources', v)} disabled={!edit} ariaLabel={t('content.item.sources')} placeholder="https://" />
+          <ChipInput value={draft.sources} onChange={(v) => set('sources', v)} disabled={!editable} ariaLabel={t('content.item.sources')} placeholder="https://" />
           <span className="mt-1 block text-[11px] text-faint">{t('content.item.sourcesHint')}</span>
         </div>
       </div>
@@ -351,20 +377,22 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
 
       {item.snapshot && <Snapshot item={item} />}
 
-      <ItemThread itemId={item.id} guest={guest} />
+      <ItemThread itemId={item.id} guest={guest} canComment={item.access.comment} />
 
       <ReturnDialog open={dialog === 'return'} pending={action.isPending} onClose={() => setDialog(null)} onReturn={(comment) => run('return', 'content.done.returned', { comment })} />
       <PublishedDialog
         open={dialog === 'published'}
         pending={action.isPending}
         onClose={() => setDialog(null)}
-        onConfirm={(url) => action.mutate({ path: 'published', done: 'content.done.published', body: { url, snapshotHash: item.snapshotHash } })}
+        onConfirm={(url) => action.mutate({
+          path: 'published', done: 'content.done.published', version: opened.version, body: { url, snapshotHash: opened.snapshotHash },
+        })}
       />
       <DuplicateDialog open={dialog === 'duplicate'} item={item} brands={brands.data ?? []} pending={duplicate.isPending} onClose={() => setDialog(null)} onConfirm={(id) => duplicate.mutate(id)} />
       <ConfirmDialog
         open={dialog === 'delete'}
         onClose={() => setDialog(null)}
-        onConfirm={() => remove.mutate()}
+        onConfirm={() => remove.mutate(opened.version)}
         title={t('content.delete.title')}
         body={fill(t('content.delete.body'), { topic: itemTitle(item, t('content.untitled')) })}
         confirmLabel={t('content.action.delete')}

@@ -8,7 +8,7 @@
  * ones that changed meanwhile instead of approving them; the section shows
  * that answer as it is, so nothing changed is approved unseen.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckCheck, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
@@ -22,9 +22,15 @@ import { fill } from './i18n';
 import { fmtDayHeading, itemTitle } from './itemBits';
 import { FullItem } from './PlanViews';
 import { localDay } from './schedule';
+import { approveInBatches, reconcilePicked, togglePicked, type BulkResult, type Picked } from './reviewSelection';
 import './planI18n';
 
-interface BulkResult { approved: string[]; changed: string[]; refused: Array<{ id: string; reason: string }> }
+/**
+ * The last bulk answer, by title: approved items leave the queue, so the
+ * names are kept here. The Inbox holds it, so it outlives an emptied queue
+ * until the reviewer dismisses it.
+ */
+export interface ReviewResult { approved: string[]; changed: string[]; refused: Array<{ title: string; reason: string }> }
 
 /** Items by the local day they go out, in time order; those with no date last. */
 function groupByDay(items: ContentItem[]): Array<{ key: string; day: Date | null; items: ContentItem[] }> {
@@ -40,41 +46,54 @@ function groupByDay(items: ContentItem[]): Array<{ key: string; day: Date | null
   return [...groups.values()];
 }
 
-export function ReviewQueue({ items }: { items: ContentItem[] }) {
+export function ReviewQueue({ items, result, onResult }: {
+  items: ContentItem[];
+  result: ReviewResult | null;
+  onResult: (r: ReviewResult | null) => void;
+}) {
   const t = useT();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  // The last answer, kept with the titles it was about: approved ones leave the queue.
-  const [result, setResult] = useState<{ approved: string[]; changed: string[]; refused: Array<{ title: string; reason: string }> } | null>(null);
+  // Each tick keeps the version shown when it was ticked: that is what is approved.
+  const [picked, setPicked] = useState<Picked>(new Map());
+  // Items that changed after they were ticked: unticked, to be read again.
+  const [moved, setMoved] = useState<ReadonlySet<string>>(new Set());
   const groups = useMemo(() => groupByDay(items), [items]);
-  const live = [...picked].filter((id) => items.some((i) => i.id === id));
-  const toggle = (ids: string[], on: boolean) => setPicked((s) => {
-    const next = new Set(s);
-    for (const id of ids) { if (on) next.add(id); else next.delete(id); }
-    return next;
-  });
+  useEffect(() => {
+    const r = reconcilePicked(picked, items);
+    if (r.picked === picked) return;
+    setPicked(r.picked);
+    if (r.changed.length) setMoved((m) => new Set([...m, ...r.changed]));
+  }, [items, picked]);
+  const toggle = (sel: ContentItem[], on: boolean) => {
+    setPicked((p) => togglePicked(p, sel, on));
+    // Ticked again at the version now shown: read, so no longer marked.
+    if (on) setMoved((m) => { const next = new Set(m); for (const i of sel) next.delete(i.id); return next; });
+  };
 
   const approve = useMutation({
-    mutationFn: (sel: ContentItem[]) =>
-      api.post<BulkResult>('/content/items/approve-bulk', { items: sel.map((i) => ({ id: i.id, version: i.version })) })
-        .then((r) => ({ r, sel })),
+    mutationFn: (sel: Array<{ item: ContentItem; version: number }>) =>
+      approveInBatches(
+        sel.map((s) => ({ id: s.item.id, version: s.version })),
+        (batch) => api.post<BulkResult>('/content/items/approve-bulk', { items: batch }),
+      ).then((r) => ({ r, sel })),
     onSuccess: ({ r, sel }) => {
-      const title = (id: string) => itemTitle(sel.find((i) => i.id === id) ?? { topic: '', parts: [] }, t('content.untitled'));
-      setResult({
+      const title = (id: string) => itemTitle(sel.find((s) => s.item.id === id)?.item ?? { topic: '', parts: [] }, t('content.untitled'));
+      onResult({
         approved: r.approved.map(title),
         changed: r.changed.map(title),
         refused: r.refused.map((x) => ({ title: title(x.id), reason: x.reason })),
       });
-      // What was approved leaves the selection; what changed stays picked, to be read again.
-      setPicked(new Set(r.changed));
+      // Everything sent leaves the selection. What changed meanwhile is marked, to be read and ticked again.
+      setPicked((p) => { const next = new Map(p); for (const s of sel) next.delete(s.item.id); return next; });
+      if (r.changed.length) setMoved((m) => new Set([...m, ...r.changed]));
       qc.invalidateQueries({ queryKey: ['content-items'] });
       qc.invalidateQueries({ queryKey: ['content-item'] });
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.review.failed')),
   });
 
-  const selected = items.filter((i) => live.includes(i.id));
+  const selected = items.filter((i) => picked.get(i.id) === i.version);
   return (
     <div className="space-y-3" data-testid="review-queue">
       {result && (
@@ -87,18 +106,17 @@ export function ReviewQueue({ items }: { items: ContentItem[] }) {
                 <p className="text-destructive">{fill(t('content.review.refused'), { list: result.refused.map((x) => `${x.title} (${x.reason})`).join('; ') })}</p>
               )}
             </div>
-            <button type="button" onClick={() => setResult(null)} aria-label={t('content.review.dismiss')} className="text-faint hover:text-foreground"><X size={13} /></button>
+            <button type="button" onClick={() => onResult(null)} aria-label={t('content.review.dismiss')} className="text-faint hover:text-foreground"><X size={13} /></button>
           </div>
         </div>
       )}
       {groups.map((g) => {
-        const ids = g.items.map((i) => i.id);
-        const all = ids.every((id) => live.includes(id));
+        const all = g.items.every((i) => picked.get(i.id) === i.version);
         const label = g.day ? fmtDayHeading(g.day) : t('content.review.noDate');
         return (
           <section key={g.key}>
             <div className="mb-1.5 flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <Checkbox checked={all} onChange={(on) => toggle(ids, on)} ariaLabel={fill(t('content.review.selectDay'), { day: label })} />
+              <Checkbox checked={all} onChange={(on) => toggle(g.items, on)} ariaLabel={fill(t('content.review.selectDay'), { day: label })} />
               <span className="capitalize">{label}</span>
             </div>
             <div className="space-y-2">
@@ -108,11 +126,18 @@ export function ReviewQueue({ items }: { items: ContentItem[] }) {
                   item={it}
                   onOpen={(id) => navigate(`/content?item=${id}`)}
                   lead={(
-                    <Checkbox
-                      checked={live.includes(it.id)}
-                      onChange={(on) => toggle([it.id], on)}
-                      ariaLabel={fill(t('content.review.select'), { topic: itemTitle(it, t('content.untitled')) })}
-                    />
+                    <>
+                      <Checkbox
+                        checked={picked.get(it.id) === it.version}
+                        onChange={(on) => toggle([it], on)}
+                        ariaLabel={fill(t('content.review.select'), { topic: itemTitle(it, t('content.untitled')) })}
+                      />
+                      {moved.has(it.id) && (
+                        <span className="rounded bg-warning/15 px-1.5 py-px text-[11px] font-medium text-warning" data-testid="review-moved">
+                          {t('content.review.moved')}
+                        </span>
+                      )}
+                    </>
                   )}
                 />
               ))}
@@ -120,14 +145,14 @@ export function ReviewQueue({ items }: { items: ContentItem[] }) {
           </section>
         );
       })}
-      <div className="flex items-center justify-end gap-2 pt-1">
+      {items.length > 0 && <div className="flex items-center justify-end gap-2 pt-1">
         {selected.length === 1 && (
           <Link to={`/content?item=${selected[0]!.id}`} className="text-xs text-primary hover:underline">{t('content.review.open')}</Link>
         )}
-        <Button size="sm" variant="primary" disabled={!selected.length || approve.isPending} onClick={() => approve.mutate(selected)}>
+        <Button size="sm" variant="primary" disabled={!selected.length || approve.isPending} onClick={() => approve.mutate(selected.map((item) => ({ item, version: picked.get(item.id)! })))}>
           <CheckCheck size={14} /> {fill(t('content.review.approveSelected'), { n: selected.length })}
         </Button>
-      </div>
+      </div>}
     </div>
   );
 }

@@ -1,0 +1,80 @@
+import { describe, it, expect } from 'vitest';
+import {
+  BULK_APPROVE_LIMIT, approveInBatches, mergeBulkResults, reconcilePicked, toBatches, togglePicked, type BulkResult,
+} from './reviewSelection';
+
+const it2 = (id: string, version: number) => ({ id, version });
+
+describe('the review selection', () => {
+  it('keeps the version each item had when it was ticked', () => {
+    const picked = togglePicked(new Map(), [it2('a', 3), it2('b', 1)], true);
+    expect([...picked]).toEqual([['a', 3], ['b', 1]]);
+    expect([...togglePicked(picked, [it2('a', 3)], false)]).toEqual([['b', 1]]);
+  });
+
+  it('unticks an item a refetch brought at a newer version, and names it as changed', () => {
+    const picked = new Map([['a', 3], ['b', 1]]);
+    const r = reconcilePicked(picked, [it2('a', 4), it2('b', 1)]);
+    expect(r.changed).toEqual(['a']);
+    expect([...r.picked]).toEqual([['b', 1]]);
+  });
+
+  it('drops an item that left the queue without calling it changed', () => {
+    const r = reconcilePicked(new Map([['a', 3], ['b', 1]]), [it2('b', 1)]);
+    expect(r.changed).toEqual([]);
+    expect([...r.picked]).toEqual([['b', 1]]);
+  });
+
+  it('answers with the same selection when nothing moved', () => {
+    const picked = new Map([['a', 3]]);
+    expect(reconcilePicked(picked, [it2('a', 3), it2('c', 9)]).picked).toBe(picked);
+  });
+});
+
+describe('bulk approval in batches', () => {
+  const ok = (batch: Array<{ id: string }>): BulkResult => ({ approved: batch.map((b) => b.id), changed: [], refused: [] });
+
+  it('splits into runs the API takes', () => {
+    expect(BULK_APPROVE_LIMIT).toBe(100);
+    expect(toBatches(Array.from({ length: 250 }, (_, i) => i)).map((b) => b.length)).toEqual([100, 100, 50]);
+    expect(toBatches([])).toEqual([]);
+  });
+
+  it('sends 250 items as three requests of at most 100, each at its ticked version, and answers once', async () => {
+    const sel = Array.from({ length: 250 }, (_, i) => it2(`i${i}`, i + 1));
+    const sent: Array<Array<{ id: string; version: number }>> = [];
+    const r = await approveInBatches(sel, async (batch) => {
+      sent.push(batch);
+      // The API reports the 150th item as changed meanwhile.
+      return { approved: batch.filter((b) => b.id !== 'i150').map((b) => b.id), changed: batch.some((b) => b.id === 'i150') ? ['i150'] : [], refused: [] };
+    });
+    expect(sent.map((b) => b.length)).toEqual([100, 100, 50]);
+    expect(sent.flat()).toEqual(sel);
+    expect(r.approved).toHaveLength(249);
+    expect(r.changed).toEqual(['i150']);
+  });
+
+  it('keeps what earlier batches did when a later one fails, and reports the rest as not approved', async () => {
+    const sel = Array.from({ length: 150 }, (_, i) => it2(`i${i}`, 1));
+    let calls = 0;
+    const r = await approveInBatches(sel, async (batch) => {
+      calls++;
+      if (calls === 2) throw new Error('Network down');
+      return ok(batch);
+    });
+    expect(r.approved).toHaveLength(100);
+    expect(r.refused).toHaveLength(50);
+    expect(r.refused[0]).toEqual({ id: 'i100', reason: 'Network down' });
+  });
+
+  it('fails as a whole when the first request fails', async () => {
+    await expect(approveInBatches([it2('a', 1)], async () => { throw new Error('Forbidden'); })).rejects.toThrow('Forbidden');
+  });
+
+  it('merges results in order', () => {
+    expect(mergeBulkResults([
+      { approved: ['a'], changed: ['b'], refused: [] },
+      { approved: ['c'], changed: [], refused: [{ id: 'd', reason: 'It is draft, not in review' }] },
+    ])).toEqual({ approved: ['a', 'c'], changed: ['b'], refused: [{ id: 'd', reason: 'It is draft, not in review' }] });
+  });
+});

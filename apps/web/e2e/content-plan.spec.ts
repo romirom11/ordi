@@ -2,7 +2,8 @@
  * The content plan end to end (plan 2026-11-30-001, U3): a brand with an
  * account and a rubric, a thread drafted in the publication's card with the
  * brand's checks live as it is typed, submitted for review, approved in bulk
- * from the Inbox queue, and its approved snapshot on the card.
+ * from the Inbox queue, its approved snapshot on the card, and marked
+ * published against that snapshot.
  */
 import { test, expect } from '@playwright/test';
 import { login, api } from './utils';
@@ -69,6 +70,11 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await queue.getByRole('checkbox', { name: 'Select "Launch thread"' }).click();
   await queue.getByRole('button', { name: 'Approve selected (1)' }).click();
   await expect(page.getByTestId('review-result')).toContainText('Approved: Launch thread');
+  // The answer stays after the approved item has left the queue, until it is dismissed.
+  await expect(queue.getByText('Approval is by a person, always.')).toHaveCount(0);
+  await expect(page.getByTestId('review-result')).toContainText('Approved: Launch thread');
+  await page.getByTestId('review-result').getByRole('button', { name: 'Dismiss' }).click();
+  await expect(page.getByTestId('review-result')).toHaveCount(0);
 
   // The card now carries the approved snapshot, part by part, with its hash.
   await page.goto(`/content?item=${itemId}`);
@@ -79,4 +85,11 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await expect(snapshot.getByTestId('snapshot-part-1')).toHaveText('Approval is by a person, always.');
   await expect(snapshot.getByRole('button', { name: 'Copy the text of part 2' })).toBeVisible();
   await expect(snapshot.getByText(/Hash: [0-9a-f]{64}/)).toBeVisible();
+
+  // Marking it published sends the snapshot hash the dialog was opened on.
+  await approved.getByRole('button', { name: 'Mark published' }).click();
+  const publish = page.getByRole('dialog', { name: 'Mark published' });
+  await publish.getByLabel('Link to the post').fill('https://x.com/ordi/status/1');
+  await publish.getByRole('button', { name: 'Mark published' }).click();
+  await expect(approved.getByText('Published', { exact: true }).first()).toBeVisible();
 });

@@ -109,3 +109,19 @@ export function withdrawsApproval(item: ContentItem, changes: Record<string, unk
 
 /** Types written as several parts: a thread, or a batch of replies. */
 export const MULTI_PART_TYPES: readonly ContentItemType[] = ['thread', 'reply_batch'];
+
+/** A card answers an action; a receipt does when the move took the publication out of the reader's sight. */
+export type ItemActionResult = ContentItem | { ok: true; id: string; status: ContentItem['status'] };
+
+export function isItemReceipt(r: ItemActionResult): r is Exclude<ItemActionResult, ContentItem> {
+  return !('access' in r);
+}
+
+/**
+ * A read of the card that answers 404 or 403: the reader may no longer see
+ * the publication. That answer wins over whatever the cache still holds.
+ */
+export function isItemLost(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 404 || status === 403;
+}

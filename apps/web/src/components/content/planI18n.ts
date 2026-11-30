@@ -84,6 +84,7 @@ extendDict({
 
     'content.item.title': 'Publication',
     'content.item.notFound': 'This publication is gone, or you cannot open it.',
+    'content.item.lost': 'This publication is no longer available to you.',
     'content.item.publishAt': 'Publish at',
     'content.item.timezone': 'Time zone',
     'content.item.yourTime': 'Your time: {when}',
@@ -216,6 +217,7 @@ extendDict({
     'content.review.dismiss': 'Dismiss',
     'content.review.failed': 'Could not approve',
     'content.review.noDate': 'No date',
+    'content.review.moved': 'Changed since you ticked it: read it again',
   },
   uk: {
     'content.tab.plan': 'План',
@@ -295,6 +297,7 @@ extendDict({
 
     'content.item.title': 'Публікація',
     'content.item.notFound': 'Цієї публікації вже немає, або у вас немає до неї доступу.',
+    'content.item.lost': 'Ця публікація вам більше не доступна.',
     'content.item.publishAt': 'Час публікації',
     'content.item.timezone': 'Часовий пояс',
     'content.item.yourTime': 'За вашим часом: {when}',
@@ -427,5 +430,6 @@ extendDict({
     'content.review.dismiss': 'Закрити',
     'content.review.failed': 'Не вдалося погодити',
     'content.review.noDate': 'Без дати',
+    'content.review.moved': 'Змінилася після того, як ви її позначили: перегляньте ще раз',
   },
 });

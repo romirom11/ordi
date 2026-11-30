@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { ContentItem } from '../../lib/queries';
-import { followItem, itemChanges, itemDirty, startItemDraft, withdrawsApproval } from './itemDraft';
+import { followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, withdrawsApproval } from './itemDraft';
 
 function item(version: number, extra: Partial<ContentItem> = {}): ContentItem {
   return {
@@ -11,7 +11,7 @@ function item(version: number, extra: Partial<ContentItem> = {}): ContentItem {
     sources: [], targetUrl: null, publishedUrl: null, publishedAt: null, assignee: null, rubric: null,
     ideaId: null, siblingOf: null, externalKey: null, parts: [{ body: 'One' }, { body: 'Two' }],
     createdBy: 'u1', createdAt: '2026-11-30T10:00:00.000Z', updatedAt: '2026-11-30T10:00:00.000Z', version,
-    access: { edit: true, review: false, delete: true, admin: false },
+    access: { edit: true, review: false, delete: true, admin: false, comment: true },
     ...extra,
   };
 }
@@ -51,5 +51,21 @@ describe('the publication draft', () => {
     expect(withdrawsApproval(approved, { publishAt: null })).toBe(true);
     expect(withdrawsApproval(item(3, { status: 'paused', pausedFrom: 'approved' }), { parts: [] })).toBe(true);
     expect(withdrawsApproval(item(3), { parts: [] })).toBe(false);
+  });
+});
+
+describe('when the reader loses the publication', () => {
+  it('tells a receipt from a card', () => {
+    expect(isItemReceipt({ ok: true, id: 'i1', status: 'draft' })).toBe(true);
+    expect(isItemReceipt(item(2))).toBe(false);
+  });
+
+  it('treats a 404 or a 403 as lost, and nothing else', () => {
+    expect(isItemLost({ status: 404 })).toBe(true);
+    expect(isItemLost({ status: 403 })).toBe(true);
+    expect(isItemLost({ status: 409 })).toBe(false);
+    expect(isItemLost({ status: 500 })).toBe(false);
+    expect(isItemLost(null)).toBe(false);
+    expect(isItemLost(undefined)).toBe(false);
   });
 });
