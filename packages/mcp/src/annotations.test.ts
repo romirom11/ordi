@@ -56,6 +56,19 @@ describe('tool annotations', () => {
     expect(byName.get('get_brand')?.idempotentHint).toBe(true);
   });
 
+  it('marks the idea and balance lookups read-only, and adding or taking an idea a plain write (content plan U5)', async () => {
+    const byName = new Map((await listTools()).map((t) => [t.name, t]));
+    for (const name of ['list_ideas', 'get_rubric_balance']) {
+      expect(byName.get(name)?.annotations, name).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
+    }
+    for (const name of ['create_idea', 'idea_to_content']) {
+      // Neither is idempotent: a second call adds a second idea, or is refused as taken.
+      expect(byName.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false });
+    }
+    expect(byName.get('idea_to_content')?.title).toBe('Make a publication of an idea');
+    expect(byName.get('get_rubric_balance')?.title).toBe('Get a brand\'s rubric balance');
+  });
+
   it('lists no loading hint on a normal connection: a person\'s Claude Code defers every ordi tool (ORD-65)', async () => {
     for (const tool of await listTools()) expect(tool._meta, tool.name).toBeUndefined();
   });

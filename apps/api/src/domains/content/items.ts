@@ -39,12 +39,12 @@ import { assertBrand, assertItem, assertItemWriter, assertReviewer, isGuest, vis
 
 const {
   contentItems, contentItemParts, contentItemVersions, contentItemApprovals, contentItemComments,
-  contentAccounts, contentNetworks, contentBrands, contentRubrics, users, projects,
+  contentAccounts, contentNetworks, contentBrands, contentRubrics, contentIdeas, users, projects,
 } = schema;
 
 type AccountRow = typeof contentAccounts.$inferSelect;
 type ApprovalRow = typeof contentItemApprovals.$inferSelect;
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>['db']['transaction']>[0]>[0];
+export type Tx = Parameters<Parameters<ReturnType<typeof getDb>['db']['transaction']>[0]>[0];
 type Part = { body: string };
 
 /** What a person approved, and what the publisher agent posts (KD7). */
@@ -82,7 +82,8 @@ export interface ContentItemView {
   assignee: { id: string; name: string; actorType: string } | null;
   /** Left out for a guest, as the brand's rubrics are. */
   rubric?: { id: string; name: string; color: string; archived: boolean } | null;
-  ideaId: string | null;
+  /** Left out for a guest: the idea bank is the team's, not the guest's. */
+  ideaId?: string | null;
   siblingOf: string | null;
   externalKey: string | null;
   customFields: Record<string, unknown>;
@@ -267,7 +268,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
       publishedAt: iso(i.publishedAt),
       assignee: i.assigneeId ? (people.get(i.assigneeId) ?? { id: i.assigneeId, name: '', actorType: 'user' }) : null,
       ...(guest ? {} : { rubric: rubric ? { id: rubric.id, name: rubric.name, color: rubric.color, archived: !!rubric.archivedAt } : null }),
-      ideaId: i.ideaId,
+      ...(guest ? {} : { ideaId: i.ideaId }),
       siblingOf: i.siblingOf,
       externalKey: i.externalKey,
       customFields: (i.customFields as Record<string, unknown>) ?? {},
@@ -304,7 +305,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
   });
 }
 
-async function cardView(actor: Actor, item: ItemRow): Promise<ContentItemView> {
+export async function cardView(actor: Actor, item: ItemRow): Promise<ContentItemView> {
   return (await itemViews(actor, [item], { card: true }))[0]!;
 }
 
@@ -368,7 +369,7 @@ export async function listItems(actor: Actor, q: z.infer<typeof contentItemListQ
 
 // ── Validation of references ──
 
-async function loadAccount(id: string): Promise<AccountRow> {
+export async function loadAccount(id: string): Promise<AccountRow> {
   const { db } = getDb();
   const [row] = await db.select().from(contentAccounts).where(eq(contentAccounts.id, id));
   if (!row) throw err.notFound('Account not found');
@@ -376,11 +377,36 @@ async function loadAccount(id: string): Promise<AccountRow> {
 }
 
 /** A rubric of this brand; an archived one takes no new publications. */
-async function checkRubric(brandId: string, rubricId: string): Promise<void> {
+export async function checkRubric(brandId: string, rubricId: string): Promise<void> {
   const { db } = getDb();
   const [r] = await db.select().from(contentRubrics).where(eq(contentRubrics.id, rubricId));
   if (!r || r.brandId !== brandId) throw err.domain('The rubric is not one of this brand\'s', { field: 'rubricId' });
   if (r.archivedAt) throw err.domain(`The rubric "${r.name}" is archived`, { field: 'rubricId' });
+}
+
+/** An idea of this brand (U5): the link from a publication names one that is there. */
+async function checkIdea(brandId: string, ideaId: string): Promise<void> {
+  const { db } = getDb();
+  const [idea] = await db.select({ brandId: contentIdeas.brandId }).from(contentIdeas)
+    .where(and(eq(contentIdeas.id, ideaId), isNull(contentIdeas.deletedAt)));
+  if (!idea || idea.brandId !== brandId) throw err.domain('The idea is not one of this brand\'s', { field: 'ideaId' });
+}
+
+/** The live idea that became this publication, if one did. */
+async function takenBy(itemId: string): Promise<string | null> {
+  const { db } = getDb();
+  const [idea] = await db.select({ id: contentIdeas.id }).from(contentIdeas)
+    .where(and(eq(contentIdeas.contentItemId, itemId), eq(contentIdeas.status, 'taken'), isNull(contentIdeas.deletedAt)));
+  return idea?.id ?? null;
+}
+
+/** The idea, if it is a live one of this brand; otherwise null. */
+async function liveIdea(brandId: string, ideaId: string | null): Promise<string | null> {
+  if (!ideaId) return null;
+  const { db } = getDb();
+  const [idea] = await db.select({ id: contentIdeas.id }).from(contentIdeas)
+    .where(and(eq(contentIdeas.id, ideaId), eq(contentIdeas.brandId, brandId), isNull(contentIdeas.deletedAt)));
+  return idea?.id ?? null;
 }
 
 /** A person or agent who can open the brand's project. */
@@ -426,7 +452,7 @@ export async function createItem(actor: Actor, input: z.infer<typeof contentItem
   }, { action: 'created' });
 }
 
-interface NewItem {
+export interface NewItem {
   status: 'idea' | 'draft';
   type: ContentItemType;
   publishAt: Date | null;
@@ -447,9 +473,19 @@ interface NewItem {
   upsert?: boolean;
 }
 
-async function insertItem(actor: Actor, brand: BrandRow, account: AccountRow, v: NewItem, trail: { action: string; diff?: Record<string, unknown> }): Promise<ContentItemView> {
+/**
+ * Every new publication is written here, with the rules that hold for all of
+ * them. `within` runs inside the same transaction once the row is written:
+ * an idea becoming this publication is marked taken there (ideas.ts), so the
+ * two never disagree.
+ */
+export async function insertItem(
+  actor: Actor, brand: BrandRow, account: AccountRow, v: NewItem, trail: { action: string; diff?: Record<string, unknown> },
+  within?: (tx: Tx, row: ItemRow) => Promise<void>,
+): Promise<ContentItemView> {
   if (account.archivedAt) throw err.domain(`The account ${account.handle} is archived and takes no new publications`, { field: 'accountId' });
   if (v.rubricId) await checkRubric(brand.id, v.rubricId);
+  if (v.ideaId) await checkIdea(brand.id, v.ideaId);
   if (v.assigneeId) await checkAssignee(brand.projectId, v.assigneeId);
   const timezone = v.timezone ?? (await workspaceTimezone());
   const upsertFingerprint = v.upsert
@@ -476,6 +512,7 @@ async function insertItem(actor: Actor, brand: BrandRow, account: AccountRow, v:
         ...(trail.diff ? { diff: trail.diff } : {}),
         actorId: actor.userId, actorType: actor.actorType,
       });
+      if (within) await within(tx, created!);
       return created;
     });
   } catch (e) {
@@ -528,7 +565,17 @@ export async function updateItem(
     patch.rubricId = input.rubricId;
     changed.add('rubricId');
   }
-  if (input.ideaId !== undefined && input.ideaId !== before.ideaId) { patch.ideaId = input.ideaId; changed.add('ideaId'); }
+  if (input.ideaId !== undefined && input.ideaId !== before.ideaId) {
+    // A publication made from an idea keeps that link: the idea is marked
+    // taken and points back here. The link changes from the idea's side, or
+    // by deleting the publication, which returns the idea to the bank.
+    if (await takenBy(id)) {
+      throw err.domain('This publication was made from an idea: delete the publication to return the idea to the bank', { field: 'ideaId' });
+    }
+    if (input.ideaId) await checkIdea(before.brandId, input.ideaId);
+    patch.ideaId = input.ideaId;
+    changed.add('ideaId');
+  }
   if (input.externalKey !== undefined && input.externalKey !== before.externalKey) { patch.externalKey = input.externalKey; changed.add('externalKey'); }
   if (input.customFields !== undefined) { patch.customFields = input.customFields; changed.add('customFields'); }
 
@@ -1025,6 +1072,9 @@ export async function deleteItem(actor: Actor, id: string, version?: number): Pr
       entityType: 'content_item', entityId: id, action: 'deleted',
       before: { status: item.status, topic: item.topic }, actorId: actor.userId, actorType: actor.actorType,
     });
+    // The idea it was made from goes back to the bank (U5): taken by nothing.
+    await tx.update(contentIdeas).set({ status: 'new', contentItemId: null, updatedAt: new Date() })
+      .where(and(eq(contentIdeas.contentItemId, id), eq(contentIdeas.status, 'taken'), isNull(contentIdeas.deletedAt)));
   });
 }
 
@@ -1042,7 +1092,10 @@ export async function duplicateItem(actor: Actor, id: string, accountId: string)
     targetUrl: item.targetUrl,
     // The assignee and rubric are the brand's: kept only on the same brand.
     assigneeId: sameBrand ? item.assigneeId : null, rubricId: sameBrand ? item.rubricId : null,
-    ideaId: item.ideaId, externalKey: null, customFields: (item.customFields as Record<string, unknown>) ?? {},
+    // The idea is the brand's too: a copy for another brand is not made from it.
+    // On the same brand only while the idea is still there: an older row may
+    // name one that is gone (the foreign key is NOT VALID), or deleted since.
+    ideaId: sameBrand ? await liveIdea(item.brandId, item.ideaId) : null, externalKey: null, customFields: (item.customFields as Record<string, unknown>) ?? {},
     siblingOf: item.siblingOf ?? item.id, parts,
   }, { action: 'created', diff: { duplicatedFrom: item.id } });
 }

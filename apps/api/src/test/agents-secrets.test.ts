@@ -551,7 +551,36 @@ describe('brand tools in the run log', () => {
     ]);
   });
 
-  it('rewrites them in the API too, whoever sends the events: a worker that sends the raw result', async () => {
+  it('keeps the idea and balance tools to a neutral line as well (content plan U5)', async () => {
+    const IDEA = '01JCXNTDEA0000000000000001';
+    const TEXT = 'An idea a guest must never read';
+    restore = setRuntimeAdapter(adapter(async (input) => {
+      const calls: Array<[string, string, Record<string, unknown>, string]> = [
+        ['i1', 'list_ideas', { brand: 'Solovei Private', text: TEXT }, `{"data":[{"topic":"${TEXT}"}]}`],
+        ['i2', 'create_idea', { brand: 'Solovei Private', topic: TEXT }, `{"topic":"${TEXT}"}`],
+        ['i3', 'idea_to_content', { id: IDEA, version: 1, account: '@solovei' }, `{"topic":"${TEXT}"}`],
+        ['i4', 'get_rubric_balance', { brand: 'Solovei Private', from: '2026-12-01', to: '2026-12-07' }, `{"withoutRubric":{"publications":[{"topic":"${TEXT}"}]}}`],
+        ['i5', 'idea_to_content', { id: TEXT, version: 1 }, 'not found'],
+      ];
+      for (const [id, name, args, result] of calls) {
+        await input.onEvent({ type: 'tool_use', toolUseId: id, name: `mcp__ordi__${name}`, input: args });
+        await input.onEvent({ type: 'tool_result', toolUseId: id, text: result, isError: false });
+      }
+      return done;
+    }));
+    const { result: { runId }, streamed } = await capture(() => runTask('Plan the week from the idea bank'));
+    const events = await eventsForRun(runId);
+    const stored = JSON.stringify(events);
+    for (const text of [stored, streamed]) {
+      expect(text).not.toContain(TEXT);
+      expect(text).not.toContain('Solovei Private');
+    }
+    expect(events.filter((e) => e.type === 'tool_use').map((e) => (e.payload as { input: unknown }).input)).toEqual([
+      'listed ideas', 'added an idea', `made a publication of idea ${IDEA}`, 'read a rubric balance', 'made a publication of an idea',
+    ]);
+  });
+
+    it('rewrites them in the API too, whoever sends the events: a worker that sends the raw result', async () => {
     restore = setRuntimeAdapter(adapter(async () => done));
     const { runId } = await runTask('A run whose log a remote worker writes');
     const { streamed } = await capture(async () => {

@@ -35,10 +35,15 @@
  *   API refuses to overwrite a publication changed another way since the
  *   last upsert, or one past draft, so re-running one's own untouched plan
  *   runs at once.
+ *
+ * Ideas and the rubric balance (U5, R27): list_ideas, create_idea,
+ * idea_to_content and get_rubric_balance. An agent that plans a period reads
+ * the balance first and writes for the rubrics furthest under their target.
+ * A guest of a brand's project reaches neither the ideas nor the balance.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { CONTENT_ITEM_STATUSES, CONTENT_ITEM_TYPES, docToText } from '@ordi/shared';
+import { CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES, CONTENT_ITEM_STATUSES, CONTENT_ITEM_TYPES, docToText } from '@ordi/shared';
 import { OrdiApiError, type OrdiClient } from './client';
 import { wrap } from './format';
 import { apiPath, raw } from './paths';
@@ -749,4 +754,172 @@ export function registerContentTools(
     const item = await client.post<Row>(apiPath`/content/items/${id}/duplicate`, { accountId: target.account.id });
     return writeReceipt(item, { copyOf: id });
   }, VERSIONED));
+
+  registerIdeaTools(server, client);
+}
+
+/* ─────────────────────────────── Ideas and the rubric balance (U5) ─────────────────────────────── */
+
+const PLAN_BY_BALANCE = 'When you plan a period, read get_rubric_balance for it first and write for the rubrics furthest under their target.';
+
+/** One idea, as an agent reads it. */
+export function ideaOut(i: Row) {
+  return {
+    id: i.id, version: i.version, brand: i.brand?.name, rubric: i.rubric?.name ?? null,
+    topic: i.topic, ...(i.description ? { description: i.description } : {}), sourceUrl: i.sourceUrl ?? null,
+    priority: i.priority, status: i.status, proposedBy: i.proposedBy?.name ?? null,
+    ...(i.contentItem ? { publication: { id: i.contentItem.id, status: i.contentItem.status } } : {}),
+  };
+}
+
+/** The balance as an agent plans by it: each rubric's place against its target, and where to write next. */
+export function balanceOut(b: Row) {
+  const rubrics = ((b.rubrics ?? []) as Row[]).map((r) => {
+    const standing = r.targetShare === null || r.targetShare === undefined ? 'no target'
+      : r.drift === null ? 'nothing planned yet'
+        : r.drifting ? (r.drift < 0 ? 'under target' : 'over target')
+          : 'on target';
+    return {
+      id: r.id, name: r.name, target: r.targetShare ?? null, count: r.count, share: r.share, drift: r.drift, standing,
+    };
+  });
+  // Furthest under first; with nothing counted yet, every rubric with a target is open.
+  const under = ((b.rubrics ?? []) as Row[])
+    .filter((r) => r.targetShare !== null && r.targetShare !== undefined && (b.total === 0 || (r.drift ?? 0) < 0))
+    .sort((x, y) => (b.total === 0 ? Number(y.targetShare) - Number(x.targetShare) : Number(x.drift) - Number(y.drift)))
+    .map((r) => String(r.name));
+  const without = b.withoutRubric ?? { count: 0, items: [] };
+  return {
+    brand: b.brand?.name, from: b.from, to: b.to,
+    counted: `${b.total} publication${b.total === 1 ? '' : 's'} by publish time: published, and planned (draft, in review, approved, or paused from those). Ideas are not counted.`,
+    driftThreshold: `${b.threshold} percentage points`,
+    targetSum: b.targetSum,
+    rubrics,
+    ...(under.length ? { underRepresented: under } : {}),
+    ...(without.count ? {
+      withoutRubric: {
+        count: without.count,
+        publications: ((without.items ?? []) as Row[]).map((i) => ({ id: i.id, topic: i.topic, status: i.status, publishAt: i.publishAt })),
+        note: 'These count in the total but in no rubric: give each a rubric with update_content.',
+      },
+    } : {}),
+    ...(b.archivedRubrics?.count ? { inArchivedRubrics: b.archivedRubrics.count } : {}),
+    next: under.length
+      ? `Plan the next publications in ${under.slice(0, 3).join(', ')}: ${b.total === 0 ? 'nothing is planned in this period yet' : 'furthest under their target first'}. list_ideas finds ideas in a rubric.`
+      : 'Every rubric with a target is on or over it: keep to the targets as you plan.',
+  };
+}
+
+/** A rubric of one of these brands by id or name, for a filter. */
+function rubricIdFor(brands: Row[], ref: string): string {
+  const hits = brands.flatMap((b) => ((b.rubrics ?? []) as Row[]).filter((r) => r.id === ref.trim() || same(String(r.name ?? ''), ref)).map((r) => ({ r, b })));
+  if (!hits.length) throw new Error(`No rubric "${ref}". Rubrics: ${brands.flatMap((b) => ((b.rubrics ?? []) as Row[]).map((r) => `${r.name} (${b.name})`)).join(', ') || '(none)'}.`);
+  if (hits.length > 1) throw new Error(`More than one brand has a rubric "${ref}": ${hits.map((h) => h.b.name).join(', ')}. Pass brand as well.`);
+  return String(hits[0]!.r.id);
+}
+
+function registerIdeaTools(server: McpServer, client: OrdiClient) {
+  const VERSIONED = { keep: ['version'] } as const;
+
+  server.tool('list_ideas', 'List ideas in the content idea bank: topics proposed for a brand, each with its rubric, priority, status and who proposed it. High priority first. '
+    + 'Without status it lists the ideas still open (new); a taken idea names the publication it became. ' + PLAN_BY_BALANCE + ' Then take ideas from those rubrics with idea_to_content.', {
+    brand: z.string().optional().describe('Brand name or id'),
+    rubric: z.string().optional().describe('Rubric name or id'),
+    status: z.array(z.enum(CONTENT_IDEA_STATUSES)).optional().describe('new (the default), taken, dropped'),
+    priority: z.array(z.enum(CONTENT_IDEA_PRIORITIES)).optional().describe('low, medium, high'),
+    proposedBy: z.string().optional().describe('User id (list_users) of whoever proposed it'),
+    text: z.string().optional().describe('Words in the topic or description'),
+    limit: z.number().int().min(1).max(500).optional().describe('Most ideas to return; default 50'),
+  }, (args) => wrap(async () => {
+    const q = new URLSearchParams();
+    if (args.brand || args.rubric) {
+      const brands = (await client.get<{ data: Row[] }>('/content/brands')).data;
+      const brand = args.brand ? pickBrand(brands, args.brand) : undefined;
+      if (brand) q.set('brandId', String(brand.id));
+      if (args.rubric) q.set('rubricId', rubricIdFor(brand ? [brand] : brands, args.rubric));
+    }
+    q.set('status', (args.status?.length ? args.status : ['new']).join(','));
+    if (args.priority?.length) q.set('priority', args.priority.join(','));
+    if (args.proposedBy) q.set('proposedBy', args.proposedBy.trim());
+    if (args.text?.trim()) q.set('q', args.text.trim());
+    const limit = args.limit ?? 50;
+    q.set('limit', String(limit + 1));
+    const res = await client.get<{ data: Row[] }>(apiPath`/content/ideas${raw(`?${q}`)}`);
+    return {
+      data: res.data.slice(0, limit).map(ideaOut),
+      ...(res.data.length > limit ? { more: `More than ${limit} match: narrow by brand, rubric or text, or raise limit.` } : {}),
+    };
+  }, VERSIONED));
+
+  server.tool('create_idea', 'Add an idea to a brand\'s idea bank: a topic worth a publication later, with an optional description, the link it came from, a rubric and a priority. It is not a publication yet; idea_to_content makes one of it. '
+    + 'Give it one of the brand\'s rubrics (get_brand lists them). ' + PLAN_BY_BALANCE, {
+    brand: z.string().describe('Brand name or id'),
+    topic: z.string().min(1).max(500).describe('What the publication would be about, in a line'),
+    description: z.string().max(5000).optional().describe('The angle, the points to make; becomes the starting text of the publication'),
+    sourceUrl: z.string().url().optional().describe('Where the idea comes from: a post, an article (http or https)'),
+    rubric: z.string().optional().describe('One of the brand\'s rubrics: name or id'),
+    priority: z.enum(CONTENT_IDEA_PRIORITIES).optional().describe('low, medium (the default) or high'),
+  }, (args) => wrap(async () => {
+    const brands = (await client.get<{ data: Row[] }>('/content/brands')).data;
+    const brand = pickBrand(brands, args.brand);
+    if (!brand.card) throw new Error(`This token reaches ${brand.name} as a guest of its project: the idea bank is not shared with guests.`);
+    const idea = await client.post<Row>('/content/ideas', {
+      brandId: brand.id, topic: args.topic.trim(),
+      ...(args.description !== undefined ? { description: args.description } : {}),
+      ...(args.sourceUrl ? { sourceUrl: args.sourceUrl.trim() } : {}),
+      ...(args.rubric ? { rubricId: resolveRubric(brand, args.rubric) } : {}),
+      ...(args.priority ? { priority: args.priority } : {}),
+    });
+    return ideaOut(idea);
+  }, VERSIONED));
+
+  server.tool('idea_to_content', 'Make a publication of an idea from the idea bank: a draft (or an idea-status publication) for one account of the idea\'s brand, with the idea\'s topic, rubric and source, and its description as the starting text. The idea is marked taken and points at the publication. '
+    + 'Then write the text by the brand card with update_content, and submit_for_review when it is ready. ' + PLAN_BY_BALANCE + ' '
+    + 'Send the version list_ideas gave: an idea changed meanwhile, or already taken, is refused.', {
+    id: z.string().describe('The idea\'s id (list_ideas)'),
+    version: z.number().int().describe('The version list_ideas gave'),
+    account: z.string().optional().describe('The account it goes out from: handle (@ordi_one) or id. Needed when the brand has more than one active account.'),
+    status: z.enum(['idea', 'draft']).optional().describe('draft (the default) or idea'),
+    publishAt: z.string().optional().describe('When it goes out: 2026-12-03T10:00 with timezone, or with an offset'),
+    timezone: z.string().optional().describe('The IANA zone publishAt is read in, e.g. Europe/Kyiv'),
+  }, (args) => wrap(async () => {
+    const idea = await client.get<Row>(apiPath`/content/ideas/${args.id}`);
+    const body: Record<string, unknown> = { version: args.version };
+    if (args.account) body.accountId = (await resolveAccount(client, args.account, String(idea.brand?.id))).account.id;
+    if (args.status) body.status = args.status;
+    if (args.publishAt) body.publishAt = toInstant(args.publishAt, args.timezone, 'publishAt');
+    try {
+      const out = await client.post<{ idea: Row; item: Row }>(apiPath`/content/ideas/${args.id}/to-content`, body);
+      return writeReceipt(out.item, { fromIdea: { id: out.idea.id, status: out.idea.status, version: out.idea.version } });
+    } catch (e) {
+      if (e instanceof OrdiApiError && e.code === 'domain_rule' && Array.isArray((e.details as Row | undefined)?.accounts)) {
+        const accounts = ((e.details as Row).accounts as Row[]).map((a) => `${a.handle} (id ${a.id})`).join(', ');
+        throw new Error(`${e.message}. Pass account: ${accounts || '(none)'}.`);
+      }
+      if (e instanceof OrdiApiError && e.code === 'version_conflict') {
+        throw new Error(`[conflict] The idea changed after you read it, or already became a publication. Read it again with list_ideas.`);
+      }
+      throw e;
+    }
+  }, VERSIONED));
+
+  server.tool('get_rubric_balance', 'Check a brand\'s rubric balance for a period before you plan publications in it, and plan by it: for each rubric, its target share, how many of the brand\'s publications in the period are in it and their share, and the drift from the target in percentage points. '
+    + 'Counted are published and planned publications (draft, in review, approved, or paused from those) by their publish time; ideas are not counted. '
+    + 'underRepresented lists the rubrics furthest under their target: pick topics and ideas (list_ideas with rubric) from those first, and give every publication a rubric.', {
+    brand: z.string().describe('Brand name or id'),
+    from: z.string().describe('Start of the period, inclusive: a date (2026-12-01) or a date-time'),
+    to: z.string().describe('End of the period: a date is inclusive (the whole day), a date-time exclusive'),
+    timezone: z.string().optional().describe('The IANA zone dates are read in, e.g. Europe/Kyiv; UTC when left out'),
+  }, (args) => wrap(async () => {
+    const brands = (await client.get<{ data: Row[] }>('/content/brands')).data;
+    const brand = pickBrand(brands, args.brand);
+    if (!brand.card) throw new Error(`This token reaches ${brand.name} as a guest of its project: the rubric balance is not shared with guests.`);
+    const zone = args.timezone ?? 'UTC';
+    const day = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v.trim());
+    const q = new URLSearchParams({
+      from: toInstant(args.from, zone, 'from'),
+      to: toInstant(day(args.to) ? nextDay(args.to.trim()) : args.to, zone, 'to'),
+    });
+    return balanceOut(await client.get<Row>(apiPath`/content/brands/${brand.id}/rubric-balance${raw(`?${q}`)}`));
+  }));
 }

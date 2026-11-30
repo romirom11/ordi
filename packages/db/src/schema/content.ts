@@ -124,8 +124,12 @@ export const contentItems = pgTable('content_items', {
   publishedAt: timestamp('published_at', { withTimezone: true }),
   assigneeId: text('assignee_id').references(() => users.id),
   rubricId: text('rubric_id').references(() => contentRubrics.id),
-  /** The idea bank comes in U5; no FK until then. */
-  ideaId: text('idea_id'),
+  /**
+   * The idea it was made from (U5). The constraint is added NOT VALID
+   * (migration 0066): rows written before the idea bank existed are left
+   * as they are, every new value must name an idea.
+   */
+  ideaId: text('idea_id').references((): AnyPgColumn => contentIdeas.id),
   /** The publication this one was duplicated from, for another account. */
   siblingOf: text('sibling_of').references((): AnyPgColumn => contentItems.id),
   externalKey: text('external_key'),
@@ -223,4 +227,35 @@ export const contentItemComments = pgTable('content_item_comments', {
   deletedAt: deletedAt(),
 }, (t) => ({
   itemIdx: index('content_item_comments_item_idx').on(t.itemId, t.createdAt),
+}));
+
+/**
+ * The idea bank (U5, R15): topics a person or an agent proposes for a brand,
+ * before anyone writes them. Internal working material: a guest of the
+ * brand's project never sees one (KD3). "Make a publication" turns an idea
+ * into a publication and marks it taken; the two point at each other.
+ */
+export const contentIdeas = pgTable('content_ideas', {
+  id: pk(),
+  brandId: text('brand_id').notNull().references(() => contentBrands.id),
+  /** One of the brand's rubrics, or none yet. */
+  rubricId: text('rubric_id').references(() => contentRubrics.id),
+  topic: text('topic').notNull(),
+  description: text('description').notNull().default(''),
+  sourceUrl: text('source_url'),
+  /** CONTENT_IDEA_PRIORITIES: low | medium | high */
+  priority: text('priority').notNull().default('medium'),
+  /** Who came up with it: a person or an agent user. */
+  proposedBy: text('proposed_by').references(() => users.id),
+  /** CONTENT_IDEA_STATUSES: new | taken | dropped */
+  status: text('status').notNull().default('new'),
+  /** The publication it became; set with status taken. */
+  contentItemId: text('content_item_id').references((): AnyPgColumn => contentItems.id),
+  createdBy: createdBy(),
+  ...timestamps,
+  version: version(),
+  deletedAt: deletedAt(),
+}, (t) => ({
+  brandStatusIdx: index('content_ideas_brand_status_idx').on(t.brandId, t.status),
+  itemIdx: index('content_ideas_content_item_idx').on(t.contentItemId),
 }));

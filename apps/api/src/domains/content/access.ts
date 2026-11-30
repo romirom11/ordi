@@ -177,3 +177,45 @@ export async function userCanSeeContentItem(userId: string, itemId: string): Pro
   const [user] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, userId));
   return !!user && (await loadRolePermissions(user.roleId)).has('projects.read');
 }
+
+/* ─────────────────────────────── Ideas (U5) ─────────────────────────────── */
+
+export type IdeaRow = typeof schema.contentIdeas.$inferSelect;
+
+const IDEA_NOT_FOUND = 'Idea not found';
+
+/**
+ * The idea bank and the rubric balance are the agency's working material,
+ * like the brand card: a guest of the brand's project reads neither.
+ */
+export function assertNotGuest(actor: Actor, what = 'the idea bank or the rubric balance'): void {
+  if (isGuest(actor)) throw err.forbidden(`A guest of the project does not see ${what}.`, 'projects.read');
+}
+
+/**
+ * A live idea and the actor's right to it, by its brand's project: 404 for
+ * someone who cannot open that project, and for a guest of it, who is not
+ * told the idea exists; 403 below minRole.
+ */
+export async function assertIdea(actor: Actor, ideaId: string, minRole: ProjectRole = 'viewer'): Promise<{ idea: IdeaRow; brand: BrandRow; role: ProjectRole }> {
+  const { db } = getDb();
+  const [row] = await db
+    .select({ idea: schema.contentIdeas, brand: schema.contentBrands, visibility: schema.projects.visibility })
+    .from(schema.contentIdeas)
+    .innerJoin(schema.contentBrands, eq(schema.contentBrands.id, schema.contentIdeas.brandId))
+    .innerJoin(schema.projects, eq(schema.projects.id, schema.contentBrands.projectId))
+    .where(and(
+      eq(schema.contentIdeas.id, ideaId), isNull(schema.contentIdeas.deletedAt),
+      isNull(schema.contentBrands.deletedAt), isNull(schema.projects.deletedAt),
+    ));
+  if (!row || isGuest(actor)) throw err.notFound(IDEA_NOT_FOUND);
+  const project = { id: row.brand.projectId, visibility: row.visibility as 'workspace' | 'private' };
+  try {
+    assertProjectRank(actor, project, 'viewer');
+  } catch (e) {
+    if ((e as { code?: string }).code === 'not_found') throw err.notFound(IDEA_NOT_FOUND);
+    throw e;
+  }
+  if (minRole !== 'viewer') assertProjectRank(actor, project, minRole);
+  return { idea: row.idea, brand: row.brand, role: effectiveProjectRole(actor, project) ?? 'viewer' };
+}

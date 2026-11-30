@@ -14,7 +14,7 @@ const TABLES = [
   'invoices', 'quote_items', 'quotes', 'recurring_invoices', 'expenses', 'expense_categories', 'reminder_log',
   'ledger_postings', 'ledger_transactions', 'accounts', 'recurring_payments',
   'comments', 'task_assignees', 'task_labels', 'task_relations', 'task_links', 'tasks',
-  'content_item_comments', 'content_item_approvals', 'content_item_versions', 'content_item_parts', 'content_items',
+  'content_ideas', 'content_item_comments', 'content_item_approvals', 'content_item_versions', 'content_item_parts', 'content_items',
   'content_rubrics', 'content_accounts', 'content_brands',
   'cycle_snapshots', 'cycles', 'task_statuses', 'task_types', 'project_resources', 'project_secret_audience', 'project_secret_payloads', 'project_secrets', 'project_secret_provider_links', 'secret_provider_connections', 'project_members', 'projects',
   'kb_page_versions', 'kb_page_comments', 'kb_page_links', 'kb_pages', 'space_members', 'kb_spaces',
