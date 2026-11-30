@@ -181,7 +181,7 @@ export const MCP_TOOLS = {
   get_brand: { title: 'Get a brand card', kind: 'read' },
   // Destructive so that an agent's call always waits for a person (KD8 of
   // the content plan): a brand card is the rulebook every writer follows.
-  update_brand: { title: 'Change a brand card', kind: 'destructive', idempotent: true },
+  update_brand: { title: 'Change a brand card', kind: 'destructive' },
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
