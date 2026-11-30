@@ -8,7 +8,7 @@ import { getDb, schema, eq, and, isNull } from '@ordi/db';
 import type { AppEnv, Actor } from '../context';
 import { err } from '../lib/errors';
 import { sha256 } from '../lib/crypto';
-import { LEGACY_PERSONAL_AGENT_SCOPES, PERSONAL_AGENT_PERMISSIONS } from '@ordi/shared';
+import { PERSONAL_AGENT_PERMISSIONS } from '@ordi/shared';
 import { effectivePermissions, loadRolePermissions } from './rbac';
 import { buildAccessContext, buildPersonalAgentAccess } from './access';
 import { isMcpInternal, MCP_INTERNAL_HEADER } from './mcp-internal';
@@ -90,12 +90,7 @@ export async function resolveActor(
       if (!owner?.isActive) return null;
       // The owner's role as it stands now, like every actor's.
       const ownerPerms = await loadRolePermissions(owner.roleId);
-      // A token minted with the whole set of its day carries today's (LEGACY_PERSONAL_AGENT_SCOPES).
-      const scopes = tokenScopes;
-      const legacy = !!scopes && scopes.length === LEGACY_PERSONAL_AGENT_SCOPES.length
-        && LEGACY_PERSONAL_AGENT_SCOPES.every((p) => scopes.includes(p));
-      const cap = legacy ? null : scopes;
-      const allowed = PERSONAL_AGENT_PERMISSIONS.filter((p) => ownerPerms.has(p) && (!cap || cap.includes(p)));
+      const allowed = PERSONAL_AGENT_PERMISSIONS.filter((p) => ownerPerms.has(p) && (!tokenScopes || tokenScopes.includes(p)));
       const permissions = new Set<string>(allowed);
       return {
         userId: user.id,

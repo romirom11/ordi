@@ -10,7 +10,6 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { getDb, schema, eq, and } from '@ordi/db';
 import { createHash } from 'node:crypto';
 import { ulid } from 'ulid';
-import { LEGACY_PERSONAL_AGENT_SCOPES } from '@ordi/shared';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 
 type Req = ReturnType<typeof reqAs>;
@@ -96,20 +95,16 @@ describe('a personal agent in the content plan', () => {
     expect((await owner.get(`/content/brands/${brand}`)).status).toBe(200);
   });
 
-  it('reaches the CRM with a token minted before crm joined its permissions', async () => {
+  it('does not widen a token minted before crm joined its permissions: that client reconnects', async () => {
     const raw = `ordi_${ulid()}`;
     await getDb().db.insert(schema.apiTokens).values({
       id: ulid(), userId: agentUserId, name: 'Older client', hash: createHash('sha256').update(raw).digest('hex'), prefix: raw.slice(0, 12),
-      scopes: [...LEGACY_PERSONAL_AGENT_SCOPES], readOnly: false,
+      scopes: ['projects.read', 'projects.write', 'kb.read'], readOnly: false,
     });
-    expect((await bearer(raw).get('/sales-touches?leadId=' + ulid())).status).not.toBe(403);
-    // A narrower token stays narrow.
-    const narrow = `ordi_${ulid()}`;
-    await getDb().db.insert(schema.apiTokens).values({
-      id: ulid(), userId: agentUserId, name: 'Read only CRM-less', hash: createHash('sha256').update(narrow).digest('hex'), prefix: narrow.slice(0, 12),
-      scopes: ['projects.read'], readOnly: false,
-    });
-    expect((await bearer(narrow).get('/sales-touches?leadId=' + ulid())).status).toBe(403);
+    const old = bearer(raw);
+    expect((await old.get(`/sales-touches?leadId=${ulid()}`)).status).toBe(403);
+    // The content plan itself is in its old scope.
+    expect((await old.get('/content/brands')).status).toBe(200);
   });
 
   it('never holds more than its owner: a member\'s agent reads the CRM but does not write it', async () => {

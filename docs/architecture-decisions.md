@@ -384,8 +384,8 @@ request and the task in review.
   an @-mention does. Since 2026-12-01 the set also holds `crm.read` and
   `crm.write`: the content plan's social touches land on CRM leads, and the
   owner's SMM agent runs that process end to end. A token minted before then
-  carries the old set as its scope, which reads as today's
-  (`LEGACY_PERSONAL_AGENT_SCOPES`), so no client has to connect again.
+  keeps the scope it was consented with, so it is not widened silently: its
+  client connects again to reach the CRM.
 - **The agent stops at `in_review`.** It moves the task to the project's status
   in the profile's completion category and never to a `done` one; the pull
   request is attached with `add_task_link`, and the existing `pr_merged` git
