@@ -119,6 +119,19 @@ export const SALES_ACTIVITY_TYPES = [
   'other',
 ] as const;
 
+/**
+ * Activity types ordi records itself, never scheduled by hand (content plan
+ * 2026-11-30-001, KD10):
+ * - social_comment: a public comment or reply from the content plan, linked
+ *   to the lead; planned until it is published, then completed;
+ * - reply: what a lead wrote back – a comment, a DM, an email – logged as
+ *   it arrives.
+ * A DM is not a publication: it is a reply or an outreach activity here.
+ */
+export const SALES_ACTIVITY_RECORDED_TYPES = ['social_comment', 'reply'] as const;
+export const SOCIAL_TOUCH_ACTIVITY_TYPE = 'social_comment' satisfies (typeof SALES_ACTIVITY_RECORDED_TYPES)[number];
+export const LEAD_REPLY_ACTIVITY_TYPE = 'reply' satisfies (typeof SALES_ACTIVITY_RECORDED_TYPES)[number];
+
 export const SALES_SEQUENCE_STATUSES = ['active', 'completed', 'stopped'] as const;
 export const SALES_TEMPLATE_VARIABLES = [
   'companyName',
@@ -274,6 +287,26 @@ export const salesSequenceEnrollSchema = z.object({
 
 export const salesSequenceStopSchema = z.object({
   version: z.number().int().optional(),
+});
+
+/**
+ * A lead's reply, as it arrived (R21): recorded as a completed `reply`
+ * activity, with an optional follow-up scheduled in the same write. A DM is
+ * logged here too, with the network as its channel: DMs are not
+ * publications.
+ */
+export const leadReplyInputSchema = z.object({
+  channel: z.string().trim().min(1).max(80),
+  text: z.string().trim().min(1).max(20_000),
+  url: publicHttpUrlSchema.nullable().optional(),
+  receivedAt: z.string().datetime({ offset: true }).optional(),
+  contactId: idSchema.nullable().optional(),
+  followUp: z.object({
+    dueAt: z.string().datetime({ offset: true }),
+    subject: z.string().trim().max(500).nullable().optional(),
+    type: z.enum(SALES_ACTIVITY_TYPES).default('follow_up'),
+    ownerId: idSchema.nullable().optional(),
+  }).optional(),
 });
 
 export const salesActivityUpdateSchema = z.object({

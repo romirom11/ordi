@@ -79,9 +79,12 @@ export function activityFeedPermission(entityType: string): Permission | undefin
  * of its project may not read; it is served by content/service brandActivity.
  * A publication's trail answers to the publication's rule – a guest of its
  * project sees nothing of an idea or a draft – and is served by
- * content/items itemActivity.
+ * content/items itemActivity. An idea is working material a guest of its
+ * brand's project never sees (content/ideas); its trail stays out of every
+ * feed with it. A media library asset's trail is the library's, which a
+ * guest does not see at all (content/media assetActivity).
  */
-export const PRIVATE_ACTIVITY_TYPES: readonly string[] = ['project_secret', 'content_brand', 'content_item'];
+export const PRIVATE_ACTIVITY_TYPES: readonly string[] = ['project_secret', 'content_brand', 'content_item', 'content_idea', 'content_asset'];
 const PRIVATE_ACTIVITY = new Set(PRIVATE_ACTIVITY_TYPES);
 
 /** Where an activity record lives: entity type -> the project or space that owns it. */

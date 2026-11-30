@@ -154,7 +154,8 @@ function WorkRow({ row, index, action, canWrite, onComplete, onSchedule }: {
         </div>
         {row.nextActivity?.dueAt && <span className="hidden shrink-0 text-xs text-muted-foreground sm:block">{fmtRelative(row.nextActivity.dueAt)}</span>}
       </button>
-      {canWrite && action === 'complete' && row.nextActivity && (
+      {/* A publication's touch completes when it is published, not here. */}
+      {canWrite && action === 'complete' && row.nextActivity && row.nextActivity.type !== 'social_comment' && (
         <Button size="xs" variant="outline" className="mr-3 shrink-0" onClick={onComplete}>
           <Check size={12} /> {t('crm.completeAction')}
         </Button>

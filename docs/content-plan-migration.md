@@ -6,6 +6,10 @@ section. The plan is the content planning plan,
 [2026-11-30-001](plans/2026-11-30-001-feature-content-planning-plan.md); this
 runbook covers its migration point (units U1-U4).
 
+Once the plan is in, the team works it day to day as
+[content-smm-process.md](content-smm-process.md) describes: drafts, tomorrow's
+batch, approval, publishing.
+
 The order matters: brands, then accounts and rubrics, then the
 publications, each with its own key, then a check. Steps 1-3 are a
 person's work in the app. Steps 4-6 can be an agent's, through ordi's MCP
@@ -152,7 +156,8 @@ would file every row again.
 ## 7. Cut over
 
 When the check passes, stop editing the old plan: from here on the plan
-lives in ordi. Keep the old file read-only as the archive of what went out
+lives in ordi, and the team follows
+[the SMM process](content-smm-process.md). Keep the old file read-only as the archive of what went out
 before the move. A generation run that writes more of the plan uses
 `upsert_content` with the same key scheme.
 

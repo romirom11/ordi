@@ -15,6 +15,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Copy, ExternalLink, Megaphone, MoreHorizontal } from 'lucide-react';
 import { CONTENT_ITEM_TYPES, CONTENT_ITEM_TYPES_WITH_TARGET, checkContentText } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
+import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import {
   activeUsers, byName, useContentBrands, useContentItem, useUsersLookup, useWorkspaceTimeZone,
@@ -27,12 +28,16 @@ import { fill } from './i18n';
 import { AccountLabel, StatusBadge, fmtWhen, itemTitle, partLabel } from './itemBits';
 import { PartsEditor } from './PartsEditor';
 import { ItemThread } from './ItemThread';
+import { CrmLinkSection } from './CrmLinkSection';
+import { ItemMedia } from './ItemMedia';
+import { MediaThumb, OpenableThumb } from './MediaThumb';
 import { fromZonedInput, timeZones, toZonedInput } from './schedule';
 import {
   MULTI_PART_TYPES, followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, withdrawsApproval,
   type ItemActionResult, type ItemDraft, type ItemDraftState,
 } from './itemDraft';
 import './planI18n';
+import './mediaI18n';
 
 export function ItemPanel({ itemId, onClose }: { itemId: string | null; onClose: () => void }) {
   const t = useT();
@@ -89,6 +94,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
   const qc = useQueryClient();
   const brands = useContentBrands();
   const users = useUsersLookup();
+  const can = useCan();
   const workspaceTz = useWorkspaceTimeZone();
   const [state, setState] = useState<ItemDraftState>(() => startItemDraft(item));
   const [conflict, setConflict] = useState(false);
@@ -363,6 +369,19 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         </div>
       </div>
 
+      <ItemMedia
+        item={item}
+        version={base.version}
+        editable={edit && !busy && !stale}
+        blockedByDraft={dirty}
+        onChanged={(next) => {
+          setState(startItemDraft(next));
+          qc.setQueryData(['content-item', item.id], next);
+          refresh();
+        }}
+        onConflict={reload}
+      />
+
       {dirty && edit && (
         <div className="sticky bottom-0 z-10 -mx-5 flex items-center justify-between gap-3 border-t border-border bg-elevated px-5 py-2.5">
           <span className="text-xs text-muted-foreground">
@@ -376,6 +395,11 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
       )}
 
       {item.snapshot && <Snapshot item={item} />}
+
+      {/* A comment or reply under someone's post is a touch on their lead (U7); never a guest's to see. */}
+      {!guest && can('crm.read') && (CONTENT_ITEM_TYPES_WITH_TARGET as readonly string[]).includes(item.type) && (
+        <CrmLinkSection itemId={item.id} itemVersion={item.version} canWrite={can('crm.write')} />
+      )}
 
       <ItemThread itemId={item.id} guest={guest} canComment={item.access.comment} />
 
@@ -493,6 +517,22 @@ function Snapshot({ item }: { item: ContentItem }) {
           </div>
         ))}
       </div>
+      {snap.assets.length > 0 && (
+        <div className="mt-3">
+          <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.snapshot.media')}</span>
+          <ol className="flex flex-wrap gap-2" data-testid="snapshot-media">
+            {snap.assets.map((id, i) => {
+              const m = item.assets?.find((a) => a.assetVersionId === id);
+              return (
+                <li key={id} className="w-32 overflow-hidden rounded border border-border bg-card" title={m ? `${m.title} · v${m.versionNo}` : id}>
+                  <OpenableThumb file={m?.file} alt={m ? `${i + 1}. ${m.title}` : String(i + 1)} label={fill(t('content.itemMedia.open'), { title: m?.title ?? String(i + 1) })} className="aspect-[4/3] w-full" />
+                  {m && <div className="truncate px-1 py-0.5 text-[11px]">{i + 1}. {m.title} <span className="font-mono text-faint">v{m.versionNo}</span></div>}
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
       {item.snapshotHash && (
         <p className="mt-2 truncate font-mono text-[11px] text-faint" title={item.snapshotHash}>
           {t('content.snapshot.hash')}: {item.snapshotHash}

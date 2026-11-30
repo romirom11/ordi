@@ -43,6 +43,47 @@ function mimeFromExt(ext: string): string | null {
   return map[ext] ?? null;
 }
 
+/**
+ * The bytes of a file an agent hands over, as base64 data or a public URL,
+ * with its MIME type: checked against the blocked extensions and the size
+ * cap before anything is sent. Shared by upload_attachment and upload_asset.
+ */
+export async function readUploadBytes(args: { filename: string; data?: string; url?: string; mimeType?: string }): Promise<{ bytes: Uint8Array; mime: string }> {
+  const { filename, data, url, mimeType } = args;
+  if (!data && !url) throw new Error('One of data (base64) or url is required.');
+  if (data && url) throw new Error('Provide either data or url, not both.');
+  const ext = extOf(filename);
+  if (isBlockedFilename(filename)) {
+    throw new Error(`File type .${fileExtension(filename)} is not allowed (blocked: ${BLOCKED_FILE_EXTENSIONS.join(', ')}; names with bidi control characters are refused too).`);
+  }
+  if (data) {
+    const { clean, mimeFromPrefix } = stripDataUriPrefix(data);
+    // Validate base64 shape early – Buffer.from silently ignores garbage.
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean.replace(/\s/g, ''))) {
+      throw new Error('data is not valid base64.');
+    }
+    const buf = Buffer.from(clean, 'base64');
+    if (!buf.length) throw new Error('Decoded file is empty.');
+    if (buf.length > MAX_UPLOAD_BYTES) {
+      throw new Error(`File is ${buf.length} bytes, exceeds the ${MAX_UPLOAD_BYTES} byte cap (${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB).`);
+    }
+    return { bytes: new Uint8Array(buf), mime: mimeType?.trim() || mimeFromPrefix || mimeFromExt(ext) || 'application/octet-stream' };
+  }
+  // Fetch server-side (agent has a URL but no bytes) – public
+  // addresses only, streamed up to the cap (see remote-fetch.ts).
+  const remote = await fetchPublicUrl(url!, { maxBytes: MAX_UPLOAD_BYTES });
+  if (!remote.bytes.byteLength) throw new Error('Remote file is empty.');
+  const headerMime = remote.contentType?.split(';')[0]?.trim();
+  return { bytes: remote.bytes, mime: mimeType?.trim() || headerMime || mimeFromExt(ext) || 'application/octet-stream' };
+}
+
+/** A loose upload (POST /attachments with no record): what a media asset version then claims. */
+export async function uploadLoose(client: OrdiClient, filename: string, bytes: Uint8Array, mime: string): Promise<{ id: string; src: string }> {
+  const form = new FormData();
+  form.append('file', new Blob([bytes], { type: mime }), filename);
+  return client.postForm<{ id: string; src: string }>('/attachments', form);
+}
+
 export function registerAttachmentTools(server: McpServer, client: OrdiClient): void {
   server.tool(
     'upload_attachment',
@@ -70,36 +111,7 @@ export function registerAttachmentTools(server: McpServer, client: OrdiClient): 
         if (entityType && !entityId) throw new Error('entityId is required when entityType is set.');
         if (entityId && !entityType) throw new Error('entityType is required when entityId is set.');
 
-        const ext = extOf(filename);
-        if (isBlockedFilename(filename)) {
-          throw new Error(`File type .${fileExtension(filename)} is not allowed (blocked: ${BLOCKED_FILE_EXTENSIONS.join(', ')}; names with bidi control characters are refused too).`);
-        }
-
-        let bytes: Uint8Array;
-        let mime: string;
-
-        if (data) {
-          const { clean, mimeFromPrefix } = stripDataUriPrefix(data);
-          // Validate base64 shape early – Buffer.from silently ignores garbage.
-          if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean.replace(/\s/g, ''))) {
-            throw new Error('data is not valid base64.');
-          }
-          const buf = Buffer.from(clean, 'base64');
-          if (!buf.length) throw new Error('Decoded file is empty.');
-          if (buf.length > MAX_UPLOAD_BYTES) {
-            throw new Error(`File is ${buf.length} bytes, exceeds the ${MAX_UPLOAD_BYTES} byte cap (${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB).`);
-          }
-          bytes = new Uint8Array(buf);
-          mime = mimeType?.trim() || mimeFromPrefix || mimeFromExt(ext) || 'application/octet-stream';
-        } else {
-          // Fetch server-side (agent has a URL but no bytes) – public
-          // addresses only, streamed up to the cap (see remote-fetch.ts).
-          const remote = await fetchPublicUrl(url!, { maxBytes: MAX_UPLOAD_BYTES });
-          if (!remote.bytes.byteLength) throw new Error('Remote file is empty.');
-          bytes = remote.bytes;
-          const headerMime = remote.contentType?.split(';')[0]?.trim();
-          mime = mimeType?.trim() || headerMime || mimeFromExt(ext) || 'application/octet-stream';
-        }
+        const { bytes, mime } = await readUploadBytes({ filename, data, url, mimeType });
 
         // Build multipart the way POST /attachments expects.
         const blob = new Blob([bytes], { type: mime });

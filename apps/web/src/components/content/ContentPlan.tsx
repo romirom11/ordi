@@ -7,7 +7,7 @@
  */
 import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CalendarDays, ChevronLeft, ChevronRight, Inbox as InboxIcon, Plus } from 'lucide-react';
+import { BarChart3, CalendarDays, ChevronLeft, ChevronRight, Inbox as InboxIcon, Plus } from 'lucide-react';
 import { CONTENT_ITEM_TYPES, type ContentItemType } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
@@ -20,6 +20,7 @@ import type { SavedView } from '../views/SavedViewsBar';
 import { fill } from './i18n';
 import { fmtDayHeading, fmtWhen, itemTitle } from './itemBits';
 import { ItemPanel } from './ItemPanel';
+import { RubricBalancePanel } from './RubricBalancePanel';
 import { PlanFiltersBar, PlanSavedViews } from './PlanFiltersBar';
 import { DayList, MonthView, UndatedTray, WeekView, type DropTarget } from './PlanViews';
 import {
@@ -27,6 +28,7 @@ import {
 } from './planFilters';
 import { moveToDay, moveToHour, placeOnDay, stepAnchor, viewRange, type CalendarMode } from './schedule';
 import './planI18n';
+import './ideasI18n';
 
 export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[]; brandsLoading: boolean }) {
   const t = useT();
@@ -38,6 +40,9 @@ export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[];
   const filters = filtersFromParams(sp);
   const itemId = sp.get('item');
   const [showUndated, setShowUndated] = useState(sp.get('undated') === '1');
+  // The rubric balance beside the calendar (U5): in the URL, so a planner's link keeps it open.
+  const showBalance = sp.get('balance') === '1';
+  const seesBalance = brands.some((b) => b.rubrics !== undefined);
   const [creating, setCreating] = useState(false);
   const [pendingMove, setPendingMove] = useState<{ item: ContentItem; publishAt: string } | null>(null);
 
@@ -116,6 +121,11 @@ export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[];
         </div>
         <h2 className="text-sm font-semibold capitalize" data-testid="content-range">{title}</h2>
         <div className="ml-auto flex items-center gap-2">
+          {seesBalance && (
+            <Button size="sm" variant={showBalance ? 'outline' : 'ghost'} onClick={() => setParam('balance', showBalance ? null : '1')} aria-pressed={showBalance} data-testid="balance-toggle">
+              <BarChart3 size={14} /> {t('balance.toggle')}
+            </Button>
+          )}
           <Button size="sm" variant={showUndated ? 'outline' : 'ghost'} onClick={() => setShowUndated((v) => !v)} aria-pressed={showUndated}>
             <InboxIcon size={14} /> {t('content.undated')} <span className="tabular-nums text-faint">{undated.length}</span>
           </Button>
@@ -148,10 +158,13 @@ export function ContentPlan({ brands, brandsLoading }: { brands: ContentBrand[];
                 <EmptyState icon={<CalendarDays size={18} />} title={t('content.planEmpty')} hint={t('content.planEmptyHint')} />
               </div>
             ) : (
-              <DayList days={days} items={dated} onOpen={open} />
+              <DayList days={days} items={dated} onOpen={open} focus={sp.get('date')} />
             )}
           </div>
           {showUndated && <UndatedTray items={undated} onOpen={open} />}
+          {showBalance && seesBalance && (
+            <RubricBalancePanel brands={brands} brandId={filters.brandId} refreshAt={items.dataUpdatedAt} onOpenItem={open} />
+          )}
         </div>
       )}
 

@@ -11,12 +11,13 @@
  * reader may see the document, and the paths in it are signed for them there.
  */
 import { getDb, schema, eq, and, isNull } from '@ordi/db';
-import type { Permission } from '@ordi/shared';
+import { CONTENT_ASSET_FILE_ENTITY, type Permission } from '@ordi/shared';
 import type { Actor } from '../context';
 import { assertProject } from './access';
 import { ATTACHMENT_READ_PERM } from './activity';
 import { ApiException, err } from '../lib/errors';
 import { getPage } from '../domains/kb/service';
+import { canReadAssetVersionFile } from '../domains/content/access';
 
 /** Which permission covers files hanging off each entity type (shared with the activity feed's rule). */
 export const READ_PERM: Record<string, Permission> = ATTACHMENT_READ_PERM;
@@ -118,8 +119,39 @@ async function readableThroughRecord(actor: Actor, attachmentId: string): Promis
   return false;
 }
 
+type Reader = Pick<ReturnType<typeof getDb>['db'], 'select'>;
+
+/**
+ * Whether any record names this file: a leave request, an expense, an
+ * applicant's CV, an employee document, a knowledge-base page of any type,
+ * a project resource, a media library version. A loose file named by one
+ * opens for that record's readers (readableThroughRecord), so a record that
+ * claims files (content media) must never take one of these: it would move
+ * the file out from under the record that names it.
+ */
+export async function fileIsNamedByRecord(reader: Reader, attachmentId: string): Promise<boolean> {
+  const checks = [
+    reader.select({ id: schema.leaveRequests.id }).from(schema.leaveRequests).where(eq(schema.leaveRequests.attachmentId, attachmentId)).limit(1),
+    reader.select({ id: schema.expenses.id }).from(schema.expenses).where(eq(schema.expenses.attachmentId, attachmentId)).limit(1),
+    reader.select({ id: schema.applicants.id }).from(schema.applicants).where(eq(schema.applicants.resumeAttachmentId, attachmentId)).limit(1),
+    reader.select({ id: schema.employeeDocuments.id }).from(schema.employeeDocuments).where(eq(schema.employeeDocuments.attachmentId, attachmentId)).limit(1),
+    reader.select({ id: schema.kbPages.id }).from(schema.kbPages).where(eq(schema.kbPages.fileId, attachmentId)).limit(1),
+    reader.select({ id: schema.projectResources.id }).from(schema.projectResources).where(eq(schema.projectResources.attachmentId, attachmentId)).limit(1),
+    reader.select({ id: schema.contentAssetVersions.id }).from(schema.contentAssetVersions).where(eq(schema.contentAssetVersions.attachmentId, attachmentId)).limit(1),
+  ];
+  // One after another: inside a transaction they share its connection.
+  for (const check of checks) if ((await check).length) return true;
+  return false;
+}
+
 /** Whether the actor may open this file by its id, outside any document. */
 export async function canReadAttachment(actor: Actor, att: AttachmentRef): Promise<boolean> {
+  // A media library file answers to its asset's brand, and to the
+  // publications that pin it, with no workspace permission in front: a
+  // guest holds none, yet sees the media of a publication in review.
+  if (att.entityType === CONTENT_ASSET_FILE_ENTITY) {
+    return !!att.entityId && canReadAssetVersionFile(actor, att.entityId);
+  }
   if (att.entityType) {
     const needed = READ_PERM[att.entityType];
     if (!needed || !actor.access.permissions.has(needed)) return false;

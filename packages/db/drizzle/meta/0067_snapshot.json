@@ -1,6 +1,6 @@
 {
-  "id": "8796af3b-2423-4f5c-a2cb-339bada7ffe6",
-  "prevId": "3a542f25-8715-4b94-8536-3471064b0241",
+  "id": "d6321e9f-1f29-46d2-a62c-4ce6e30b4120",
+  "prevId": "8b506fc7-c803-4c4e-a5d0-8b6b73f4f6e2",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2130,12 +2130,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "client": {
-          "name": "client",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -2600,19 +2594,12 @@
           "notNull": true,
           "default": "'Europe/Kyiv'"
         },
-        "instance_id": {
-          "name": "instance_id",
-          "type": "text",
+        "content_rubric_drift_pp": {
+          "name": "content_rubric_drift_pp",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "default": "gen_random_uuid()::text"
-        },
-        "telemetry_enabled": {
-          "name": "telemetry_enabled",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": true
+          "default": 10
         },
         "created_at": {
           "name": "created_at",
@@ -3836,6 +3823,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "content_item_id": {
+          "name": "content_item_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by": {
           "name": "created_by",
           "type": "text",
@@ -4017,6 +4010,37 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "sales_activities_content_item_idx": {
+          "name": "sales_activities_content_item_idx",
+          "columns": [
+            {
+              "expression": "content_item_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "sales_activities_content_item_live_idx": {
+          "name": "sales_activities_content_item_live_idx",
+          "columns": [
+            {
+              "expression": "content_item_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "content_item_id is not null and status <> 'cancelled' and deleted_at is null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -16104,6 +16128,205 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.content_ideas": {
+      "name": "content_ideas",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "brand_id": {
+          "name": "brand_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rubric_id": {
+          "name": "rubric_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "topic": {
+          "name": "topic",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "source_url": {
+          "name": "source_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "priority": {
+          "name": "priority",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'medium'"
+        },
+        "proposed_by": {
+          "name": "proposed_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'new'"
+        },
+        "content_item_id": {
+          "name": "content_item_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "content_ideas_brand_status_idx": {
+          "name": "content_ideas_brand_status_idx",
+          "columns": [
+            {
+              "expression": "brand_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "content_ideas_content_item_idx": {
+          "name": "content_ideas_content_item_idx",
+          "columns": [
+            {
+              "expression": "content_item_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "content_ideas_brand_id_content_brands_id_fk": {
+          "name": "content_ideas_brand_id_content_brands_id_fk",
+          "tableFrom": "content_ideas",
+          "tableTo": "content_brands",
+          "columnsFrom": [
+            "brand_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "content_ideas_rubric_id_content_rubrics_id_fk": {
+          "name": "content_ideas_rubric_id_content_rubrics_id_fk",
+          "tableFrom": "content_ideas",
+          "tableTo": "content_rubrics",
+          "columnsFrom": [
+            "rubric_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "content_ideas_proposed_by_users_id_fk": {
+          "name": "content_ideas_proposed_by_users_id_fk",
+          "tableFrom": "content_ideas",
+          "tableTo": "users",
+          "columnsFrom": [
+            "proposed_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "content_ideas_content_item_id_content_items_id_fk": {
+          "name": "content_ideas_content_item_id_content_items_id_fk",
+          "tableFrom": "content_ideas",
+          "tableTo": "content_items",
+          "columnsFrom": [
+            "content_item_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.content_item_approvals": {
       "name": "content_item_approvals",
       "schema": "",
@@ -16817,6 +17040,19 @@
           "tableTo": "content_rubrics",
           "columnsFrom": [
             "rubric_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "content_items_idea_id_content_ideas_id_fk": {
+          "name": "content_items_idea_id_content_ideas_id_fk",
+          "tableFrom": "content_items",
+          "tableTo": "content_ideas",
+          "columnsFrom": [
+            "idea_id"
           ],
           "columnsTo": [
             "id"

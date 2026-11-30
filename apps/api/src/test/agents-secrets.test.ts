@@ -551,6 +551,72 @@ describe('brand tools in the run log', () => {
     ]);
   });
 
+  it('keeps the idea and balance tools to a neutral line as well (content plan U5)', async () => {
+    const IDEA = '01JCXNTDEA0000000000000001';
+    const TEXT = 'An idea a guest must never read';
+    restore = setRuntimeAdapter(adapter(async (input) => {
+      const calls: Array<[string, string, Record<string, unknown>, string]> = [
+        ['i1', 'list_ideas', { brand: 'Solovei Private', text: TEXT }, `{"data":[{"topic":"${TEXT}"}]}`],
+        ['i2', 'create_idea', { brand: 'Solovei Private', topic: TEXT }, `{"topic":"${TEXT}"}`],
+        ['i3', 'idea_to_content', { id: IDEA, version: 1, account: '@solovei' }, `{"topic":"${TEXT}"}`],
+        ['i4', 'get_rubric_balance', { brand: 'Solovei Private', from: '2026-12-01', to: '2026-12-07' }, `{"withoutRubric":{"publications":[{"topic":"${TEXT}"}]}}`],
+        ['i5', 'idea_to_content', { id: TEXT, version: 1 }, 'not found'],
+      ];
+      for (const [id, name, args, result] of calls) {
+        await input.onEvent({ type: 'tool_use', toolUseId: id, name: `mcp__ordi__${name}`, input: args });
+        await input.onEvent({ type: 'tool_result', toolUseId: id, text: result, isError: false });
+      }
+      return done;
+    }));
+    const { result: { runId }, streamed } = await capture(() => runTask('Plan the week from the idea bank'));
+    const events = await eventsForRun(runId);
+    const stored = JSON.stringify(events);
+    for (const text of [stored, streamed]) {
+      expect(text).not.toContain(TEXT);
+      expect(text).not.toContain('Solovei Private');
+    }
+    expect(events.filter((e) => e.type === 'tool_use').map((e) => (e.payload as { input: unknown }).input)).toEqual([
+      'listed ideas', 'added an idea', `made a publication of idea ${IDEA}`, 'read a rubric balance', 'made a publication of an idea',
+    ]);
+  });
+
+  it('keeps the CRM touch tools to their names and a line with no id or text, a prospect\'s DM included (content plan U7)', async () => {
+    const ITEM = '01JCXNTENT0000000000000002';
+    const LEAD = '01JLEADLEADLEADLEADLEADLE0';
+    const DM = 'DM from a prospect: our budget is 40k, call me on +380 50 000 0000';
+    const TOPIC = 'A touch topic off the project';
+    restore = setRuntimeAdapter(adapter(async (input) => {
+      await input.onEvent({ type: 'assistant', text: '', toolUses: [{ id: 't1', name: 'mcp__ordi__log_lead_reply', input: { leadId: LEAD, channel: 'linkedin', text: DM } }] });
+      const calls: Array<[string, string, Record<string, unknown>, string]> = [
+        ['t1', 'log_lead_reply', { leadId: LEAD, channel: 'linkedin', text: DM }, `{"activityId":"${ITEM}","context":"${DM}"}`],
+        ['t2', 'link_content_to_lead', { id: ITEM, leadId: LEAD }, `{"lead":{"id":"${LEAD}"},"subject":"${TOPIC}"}`],
+        ['t3', 'link_content_to_lead', { id: ITEM, unlink: true }, `{"activityId":"${ITEM}"}`],
+        ['t4', 'list_lead_touches', { leadId: LEAD }, `[{"subject":"${TOPIC}","context":"${DM}"}]`],
+      ];
+      for (const [id, name, args, result] of calls) {
+        await input.onEvent({ type: 'tool_use', toolUseId: id, name: `mcp__ordi__${name}`, input: args });
+        await input.onEvent({ type: 'tool_result', toolUseId: id, text: result, isError: false });
+      }
+      return done;
+    }));
+    const { result: { runId }, streamed } = await capture(() => runTask('Log the prospect\'s reply'));
+    const events = await eventsForRun(runId);
+    const stored = JSON.stringify(events);
+    for (const text of [stored, streamed]) {
+      for (const secret of [DM, TOPIC, ITEM, LEAD, 'budget']) expect(text).not.toContain(secret);
+    }
+    expect(events.filter((e) => e.type === 'tool_use').map((e) => (e.payload as { input: unknown }).input)).toEqual([
+      'logged a lead\'s reply', 'linked a publication to the CRM', 'unlinked a publication from the CRM', 'listed social touches',
+    ]);
+
+    // The API rewrites them too, when a worker sends the raw call and result.
+    const { streamed: again } = await capture(async () => {
+      await recordRunEvent(runId, 'tool_use', { toolUseId: 'w1', name: 'log_lead_reply', input: { leadId: LEAD, channel: 'x', text: DM } });
+      await recordRunEvent(runId, 'tool_result', { toolUseId: 'w1', text: DM, isError: false });
+    });
+    for (const text of [JSON.stringify(await eventsForRun(runId)), again]) expect(text).not.toContain(DM);
+  });
+
   it('rewrites them in the API too, whoever sends the events: a worker that sends the raw result', async () => {
     restore = setRuntimeAdapter(adapter(async () => done));
     const { runId } = await runTask('A run whose log a remote worker writes');
@@ -573,5 +639,33 @@ describe('brand tools in the run log', () => {
     const results = events.filter((e) => e.type === 'tool_result').map((e) => e.payload as Record<string, unknown>);
     expect(results.find((r) => r.toolUseId === 'r2')).toMatchObject({ isError: true });
     expect(results.find((r) => r.toolUseId === 'r3')).toMatchObject({ text: 'README.md' });
+  });
+
+  it('replaces signed file links with a placeholder in every event, absolute or relative, stored and streamed (content plan U6)', async () => {
+    restore = setRuntimeAdapter(adapter(async () => done));
+    const { runId } = await runTask('A run that downloads a publication\'s media');
+    const token = `1999999999.${'0123456789abcdef'.repeat(2)}`;
+    const absolute = `https://ordi.example.com/api/v1/files/01JATT0000000000000000001/${token}`;
+    const relative = `/api/v1/files/01JATT0000000000000000002/${'f'.repeat(32)}`;
+    const { streamed } = await capture(async () => {
+      // The link reaches the log through a later command, not the tool that handed it out.
+      await recordRunEvent(runId, 'tool_use', { toolUseId: 'f1', name: 'Bash', input: { command: `curl -sSo cover.png "${absolute}"` } });
+      await recordRunEvent(runId, 'tool_result', { toolUseId: 'f1', text: `saved from ${absolute}`, isError: false });
+      await recordRunEvent(runId, 'assistant', { text: `The cover is at ${relative}.`, toolUses: [{ id: 'f2', name: 'WebFetch', input: { url: absolute } }] });
+      // Written another way: JSON-escaped inside a string, or percent-encoded in a query. The token goes either way.
+      await recordRunEvent(runId, 'log', { message: JSON.stringify(JSON.stringify({ url: absolute })), query: `?next=${encodeURIComponent(absolute)}`, twice: encodeURIComponent(encodeURIComponent(absolute)), unicode: absolute.replace(/\//g, '\\u002F') });
+    });
+    const events = await eventsForRun(runId);
+    const stored = JSON.stringify(events);
+    for (const text of [stored, streamed]) {
+      expect(text).not.toContain('/api/v1/files/');
+      expect(text).not.toContain(token);
+      expect(text).not.toContain(token.split('.')[1]!);
+    }
+    expect(events.map((e) => e.payload)).toEqual(expect.arrayContaining([
+      { toolUseId: 'f1', name: 'Bash', input: { command: 'curl -sSo cover.png "[file link removed]"' } },
+      { toolUseId: 'f1', text: 'saved from [file link removed]', isError: false },
+      { text: 'The cover is at [file link removed].', toolUses: [{ id: 'f2', name: 'WebFetch', input: { url: '[file link removed]' } }] },
+    ]));
   });
 });

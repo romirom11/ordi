@@ -12,6 +12,7 @@ import { runAllDailyJobs, runAutomations, runOAuthTokenCleanup } from './schedul
 import { pollIntakeMailboxes } from './imap';
 import { startEmailDeliveryWorker } from './email-delivery';
 import { runSalesWorkDigests } from './sales-digest';
+import { runContentDigests } from '../domains/content/digest';
 import { startAgentRunsWorker } from './agent-runs';
 import { localRunBackend } from '../domains/agents/run-service';
 import { sweepAgentProposals } from '../domains/agents/proposals';
@@ -41,6 +42,11 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(digestQueue);
     await boss.work(digestQueue, async () => { await runSalesWorkDigests(); });
     await boss.schedule(digestQueue, '5 * * * *');
+    // Tomorrow's publications (content plan U8): hourly, each person once a day from the workspace's hour.
+    const contentDigestQueue = 'content-digests';
+    await boss.createQueue(contentDigestQueue);
+    await boss.work(contentDigestQueue, async () => { await runContentDigests(); });
+    await boss.schedule(contentDigestQueue, '10 * * * *');
 
     // IMAP intake polling (PRD §8.6): every 10 minutes
     const imapQueue = 'imap-poll';
@@ -70,11 +76,12 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(telemetryQueue);
     await boss.work(telemetryQueue, async () => { await sendHeartbeat(); });
     await boss.schedule(telemetryQueue, '20 3 * * *');
-    logger.info('pg-boss scheduled daily jobs + sales digests + imap polling + oauth clean-up + proposal expiry + automations + usage statistics');
+    logger.info('pg-boss scheduled daily jobs + sales and content digests + imap polling + oauth clean-up + proposal expiry + automations + usage statistics');
   } catch (e) {
     logger.warn({ err: e }, 'pg-boss unavailable; using interval fallback for daily jobs');
     setInterval(() => { runAllDailyJobs().catch((err) => logger.error({ err }, 'daily jobs failed')); }, 6 * 3600_000);
     setInterval(() => { runSalesWorkDigests().catch((err) => logger.error({ err }, 'sales digest failed')); }, 60 * 60_000);
+    setInterval(() => { runContentDigests().catch((err) => logger.error({ err }, 'content digest failed')); }, 60 * 60_000);
     setInterval(() => { pollIntakeMailboxes().catch((err) => logger.error({ err }, 'imap poll failed')); }, 10 * 60_000);
     setInterval(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'oauth clean-up failed')); }, 60 * 60_000);
     setInterval(() => { sweepAgentProposals().catch((err) => logger.error({ err }, 'proposal sweep failed')); }, 60 * 60_000);
@@ -85,6 +92,7 @@ export async function startWorkers(): Promise<void> {
   // run once shortly after boot so a fresh instance catches up
   setTimeout(() => { runAllDailyJobs().catch((err) => logger.error({ err }, 'initial daily jobs failed')); }, 5_000);
   setTimeout(() => { runSalesWorkDigests().catch((err) => logger.error({ err }, 'initial sales digest failed')); }, 7_000);
+  setTimeout(() => { runContentDigests().catch((err) => logger.error({ err }, 'initial content digest failed')); }, 8_000);
   setTimeout(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'initial oauth clean-up failed')); }, 9_000);
   // A new install shows up the day it starts; a restart the same day sends the same event again.
   setTimeout(() => { void sendHeartbeat(); }, 60_000);

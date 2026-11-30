@@ -205,6 +205,13 @@ export const salesActivities = pgTable('sales_activities', {
   messageTemplateId: text('message_template_id').references(() => salesMessageTemplates.id, { onDelete: 'set null' }),
   sequenceEnrollmentId: text('sequence_enrollment_id').references(() => salesSequenceEnrollments.id, { onDelete: 'set null' }),
   sequenceStepId: text('sequence_step_id').references(() => salesSequenceSteps.id, { onDelete: 'set null' }),
+  /**
+   * The publication this activity is the social touch of (content plan
+   * 2026-11-30-001, KD10): a public comment or reply linked to the lead.
+   * The FK to content_items(id) lives in the SQL migration – the content
+   * schema imports projects, which imports this module.
+   */
+  contentItemId: text('content_item_id'),
   createdBy: createdBy(),
   ...timestamps,
   version: version(),
@@ -218,6 +225,10 @@ export const salesActivities = pgTable('sales_activities', {
   dueIdx: index('sales_activities_due_idx').on(t.status, t.dueAt),
   leadDueIdx: index('sales_activities_lead_due_idx').on(t.leadId, t.status, t.dueAt),
   dealDueIdx: index('sales_activities_deal_due_idx').on(t.dealId, t.status, t.dueAt),
+  contentItemIdx: index('sales_activities_content_item_idx').on(t.contentItemId),
+  /** One live touch per publication: a cancelled one stays as history beside the next. */
+  contentItemLiveIdx: uniqueIndex('sales_activities_content_item_live_idx').on(t.contentItemId)
+    .where(sql`content_item_id is not null and status <> 'cancelled' and deleted_at is null`),
   parentCheck: check('sales_activities_parent_check', sql`(${t.leadId} is null) <> (${t.dealId} is null)`),
 }));
 

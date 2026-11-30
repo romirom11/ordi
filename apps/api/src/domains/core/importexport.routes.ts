@@ -183,7 +183,7 @@ export function importExportRoutes() {
    * without them it is every lead in the workspace.
    */
   app.get('/export/leads.csv', guard('crm.export'), async (c) => {
-    const { header, rows } = await exportLeads({
+    const { header, rows } = await exportLeads(currentActor(c), {
       q: c.req.query('q'),
       status: c.req.query('status'),
       companyId: c.req.query('companyId'),

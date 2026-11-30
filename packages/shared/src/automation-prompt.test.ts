@@ -104,6 +104,45 @@ describe('an automation that starts on an event', () => {
     expect(automationEventSchema.safeParse({ type: 'agent.run_finished' }).success).toBe(false);
   });
 
+  it('gives a publication event its id, brand and status and the tool to read it with, never its topic or text', () => {
+    const approved = {
+      type: 'content.approved' as const, aggregateType: 'content_item' as const, aggregateId: '01JITEM',
+      payload: { itemId: '01JITEM', brandId: '01JBRAND', projectId: '01JPROJ', accountId: '01JACC', status: 'approved', version: 3, snapshotHash: 'abc', topic: 'Secret launch' },
+    };
+    const brief = buildAutomationBrief({
+      name: 'Publish', trigger: { type: 'event', event: { type: 'content.approved', filters: { brandId: '01JBRAND' } } },
+      instruction: fillPlaceholders('Publish {{event.itemId}} of {{event.brandId}} ({{event.status}}).', approved),
+      startedBy: { kind: 'event', event: { ...approved, actorName: 'Roman' } }, timeZone: 'Europe/Kyiv', now: new Date('2026-11-23T07:00:00Z'),
+    });
+    expect(brief).toContain('Automation: "Publish" · When a publication is approved');
+    expect(brief).toContain('Event: content.approved · content_item 01JITEM · itemId 01JITEM · brandId 01JBRAND · status approved\n');
+    expect(brief).toContain('Read it with: get_content (id 01JITEM). The event carries no text of its own.');
+    expect(brief).toContain('Publish 01JITEM of 01JBRAND (approved).');
+    expect(brief).not.toContain('Secret launch');
+    expect(brief).not.toContain('abc');
+    // A task event's record is named by its ref: no read line.
+    expect(buildAutomationBrief({
+      name: 'Triage', trigger: { type: 'event', event: { type: 'task.created', filters: {} } }, instruction: 'x',
+      startedBy: { kind: 'event', event: { ...ev, actorName: null } }, timeZone: 'Europe/Kyiv', now: new Date('2026-11-23T07:00:00Z'),
+    })).not.toContain('Read it with');
+  });
+
+  it('starts on the four publication events, filtered by brand and nothing else', () => {
+    for (const type of ['content.submitted', 'content.approved', 'content.returned', 'content.published'] as const) {
+      expect(TRIGGER_EVENT_TYPES).toContain(type);
+      expect(automationEventSchema.safeParse({ type, filters: { brandId: 'b1' } }).success).toBe(true);
+      expect(automationEventSchema.safeParse({ type, filters: { status: 'approved' } }).success).toBe(false);
+      expect(automationEventSchema.safeParse({ type, filters: { projectId: 'p1' } }).success).toBe(false);
+      expect(unknownPlaceholders('{{event.itemId}} {{event.brandId}} {{event.status}}', type)).toEqual([]);
+      expect(unknownPlaceholders('{{event.topic}}', type)).toEqual(['event.topic']);
+    }
+    expect(TRIGGER_EVENT_TYPES).not.toContain('content.mentioned');
+    expect(TRIGGER_EVENT_TYPES).not.toContain('content.digest_due');
+    const returned = { type: 'content.returned' as const, aggregateId: 'i1', payload: { brandId: 'b1', status: 'draft' } };
+    expect(eventMatchesFilters(returned, { brandId: 'b1' })).toBe(true);
+    expect(eventMatchesFilters(returned, { brandId: 'b2' })).toBe(false);
+  });
+
   it('declares only events the catalogue has, lead.created among them', () => {
     for (const type of TRIGGER_EVENT_TYPES) expect(EVENT_TYPES).toContain(type);
     expect(TRIGGER_EVENT_TYPES).toContain('lead.created');

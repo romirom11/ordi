@@ -43,6 +43,10 @@ const anyOf = (col: SQL, ids: string[]): SQL => (ids.length ? sql`${col} = any($
  * it left). So a guest's mention on an item that went back to draft, or whose
  * brand moved to a project they are not on, is hidden.
  *
+ * The tomorrow digest (content.digest) lists publications of several brands
+ * and carries their projects in `projectIds`: it is hidden once the caller
+ * cannot open any one of them.
+ *
  * The Inbox's Mentions section reads the bell through this same rule
  * (inbox.routes.ts), so the two never disagree on what a person may open.
  */
@@ -69,8 +73,14 @@ export async function visibleToCaller(actor: Actor): Promise<SQL> {
           ${guest ? sql`and (ci.status = any(${guestStatuses}::text[])
             or (ci.status = 'paused' and ci.paused_from = any(${guestStatuses}::text[])))` : sql``})`
     : sql`false`;
+  // The tomorrow digest names publications of several brands: shown while
+  // the caller can still open every brand's project it lists, and never to a
+  // guest, who gets no digest (someone who became one since loses it here).
+  const digestOk = guest ? sql`false` : sql`not exists (select 1 from jsonb_array_elements_text(coalesce(${n.payload}->'projectIds', '[]'::jsonb)) as dp(id)
+    where not ${anyOf(sql`dp.id`, projectIds)})`;
   return sql`(
     (split_part(${n.type}, '.', 1) <> 'content' or ${n.payload}->>'itemId' is null or ${contentOk})
+    and (${n.type} <> 'content.digest' or ${digestOk})
     and (${n.payload}->>'pageId' is null or ${pageOk})
     and (${n.payload}->>'pageId' is not null
       or split_part(${n.type}, '.', 1) <> all(${sql.param(PROJECT_WORK_TYPES)}::text[])

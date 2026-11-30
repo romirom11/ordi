@@ -191,6 +191,9 @@ const RESOLVERS: Record<string, Resolver> = {
   // the arguments carry new text that has not been submitted for review.
   update_content: async (actor, args) => contentTarget(actor, str(args.id)),
   upsert_content: async (actor, _args, _scope, targetId) => contentTarget(actor, targetId ?? ''),
+  // A media change on an approved publication (U6), by the id it names.
+  attach_asset_to_content: async (actor, args) => contentTarget(actor, str(args.id)),
+  detach_asset_from_content: async (actor, args) => contentTarget(actor, str(args.id)),
 
   send_invoice: async (actor, args) => {
     if (!actor.access.permissions.has('finance.read')) return hidden;

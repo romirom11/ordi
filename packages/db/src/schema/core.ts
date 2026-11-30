@@ -443,5 +443,16 @@ export const workspaceSettings = pgTable('workspace_settings', {
   instanceId: text('instance_id').notNull().default(sql`gen_random_uuid()::text`),
   /** Send the daily anonymous usage statistics (docs/telemetry.md). ORDI_TELEMETRY=off overrides it. */
   telemetryEnabled: boolean('telemetry_enabled').notNull().default(true),
+  /**
+   * How far, in percentage points, a rubric's actual share of a brand's
+   * publications may stray from its target before the rubric balance marks
+   * it drifting (content plan 2026-11-30-001, R17).
+   */
+  contentRubricDriftPp: integer('content_rubric_drift_pp').notNull().default(10),
+  /**
+   * The local hour, in `timezone`, each person's digest of tomorrow's
+   * publications goes out (content plan 2026-11-30-001, R23).
+   */
+  contentDigestHour: integer('content_digest_hour').notNull().default(17),
   ...timestamps,
 });

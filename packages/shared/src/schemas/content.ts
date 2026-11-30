@@ -1,7 +1,7 @@
 /**
  * Content planning (plan 2026-11-30-001): brands, the networks their accounts
  * live on, accounts and rubrics (U1); publications, their statuses and
- * approval (U2).
+ * approval (U2); the idea bank and the rubric balance (U5).
  *
  * A brand belongs to a project; the project decides who sees it (KD3).
  */
@@ -164,6 +164,28 @@ export function contentItemVisibleToGuest(status: string, pausedFrom: string | n
   return !!s && (CONTENT_GUEST_STATUSES as readonly string[]).includes(s);
 }
 
+/**
+ * Linking a comment or reply to the CRM (KD10): exactly one of a lead, a
+ * contact or a company. A contact or company is linked through its open
+ * lead (or open deal), since a sales activity hangs on one of those.
+ * `version` is the publication's, as the card showed it.
+ */
+export const contentCrmLinkSchema = z.object({
+  leadId: idSchema.optional(),
+  contactId: idSchema.optional(),
+  companyId: idSchema.optional(),
+  version: z.number().int().optional(),
+}).superRefine((v, ctx) => {
+  if ((v.leadId ? 1 : 0) + (v.contactId ? 1 : 0) + (v.companyId ? 1 : 0) !== 1) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Give exactly one of leadId, contactId or companyId' });
+  }
+});
+
+/** Unlinking: `version` is the touch's (the sales activity's), as the card showed it. */
+export const contentCrmUnlinkQuerySchema = z.object({
+  version: z.coerce.number().int().optional(),
+});
+
 /** An IANA zone ("Europe/Kyiv"). */
 const timeZoneSchema = z.string().trim().min(1).max(64).refine((tz) => {
   try {
@@ -204,7 +226,7 @@ const contentItemFields = {
   assigneeId: idSchema.nullable(),
   /** One of the brand's rubrics; required before review. */
   rubricId: idSchema.nullable(),
-  /** The idea it came from (the idea bank comes in a later unit). */
+  /** The idea it came from: one of the same brand's (U5). */
   ideaId: z.string().trim().min(1).max(40).nullable(),
   /** A key of the caller's own, unique per brand, for repeated imports and generation runs. */
   externalKey: z.string().trim().min(1).max(200).nullable(),
@@ -348,3 +370,258 @@ export const contentItemListQuerySchema = z.object({
   undated: z.enum(['0', '1']).optional(),
   limit: z.coerce.number().int().min(1).max(2000).default(500),
 });
+
+/* ─────────────────────────────── Idea bank and rubric balance (U5) ─────────────────────────────── */
+
+/** new: in the bank; taken: became a publication; dropped: decided against. */
+export const CONTENT_IDEA_STATUSES = ['new', 'taken', 'dropped'] as const;
+export type ContentIdeaStatus = (typeof CONTENT_IDEA_STATUSES)[number];
+
+export const CONTENT_IDEA_PRIORITIES = ['low', 'medium', 'high'] as const;
+export type ContentIdeaPriority = (typeof CONTENT_IDEA_PRIORITIES)[number];
+
+const ideaFields = {
+  /** One of the brand's rubrics, or none yet. */
+  rubricId: idSchema.nullable(),
+  topic: z.string().trim().min(1).max(500),
+  description: z.string().max(5000),
+  /** Where the idea comes from: a post, an article, a thread. */
+  sourceUrl: urlSchema.nullable(),
+  priority: z.enum(CONTENT_IDEA_PRIORITIES),
+  /** Who came up with it, a person or an agent user; the caller when left out. */
+  proposedBy: idSchema.nullable(),
+};
+
+export const contentIdeaInputSchema = z.object({
+  brandId: idSchema,
+  ...ideaFields,
+  priority: ideaFields.priority.default('medium'),
+}).partial({ rubricId: true, description: true, sourceUrl: true, proposedBy: true });
+
+export const contentIdeaPatchSchema = z.object({
+  ...ideaFields,
+  /** new ↔ dropped. An idea becomes taken only by turning into a publication. */
+  status: z.enum(['new', 'dropped']),
+}).partial().extend({
+  /** The version read: an idea someone changed meanwhile is a 409, not an overwrite. */
+  version: z.number().int().min(1),
+});
+
+/** POST /content/ideas/:id/to-content: make a publication of the idea. */
+export const contentIdeaToContentSchema = z.object({
+  /** The publication starts as an idea or a draft. */
+  status: z.enum(['idea', 'draft']).default('draft'),
+  /** The account it goes out from; needed when the brand has more than one active account. */
+  accountId: idSchema.optional(),
+  publishAt: z.string().datetime({ offset: true }).nullable().optional(),
+  /** The idea's version as read. */
+  version: z.number().int().min(1),
+});
+
+/** DELETE /content/ideas/:id?version=: the version the confirmation showed, required as for an edit. */
+export const contentIdeaDeleteQuerySchema = z.object({
+  version: z.coerce.number().int().min(1),
+});
+
+/** GET /content/ideas. */
+export const contentIdeaListQuerySchema = z.object({
+  brandId: idSchema.optional(),
+  rubricId: idSchema.optional(),
+  status: z.preprocess(csv, z.array(z.enum(CONTENT_IDEA_STATUSES)).optional()),
+  priority: z.preprocess(csv, z.array(z.enum(CONTENT_IDEA_PRIORITIES)).optional()),
+  proposedBy: idSchema.optional(),
+  /** Words in the topic or the description, any case. */
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(1000).default(500),
+});
+
+/**
+ * The publications the rubric balance counts (R17): published, and planned –
+ * a draft, one in review or approved, or one paused from any of these. An
+ * idea, in the bank or as a publication in status idea, is not counted.
+ */
+export const CONTENT_BALANCE_STATUSES: readonly ContentItemStatus[] = ['draft', 'in_review', 'approved', 'published'];
+
+/** Whether the rubric balance counts a publication in this status; a paused one by the status it left. */
+export function contentItemCountsInBalance(status: string, pausedFrom: string | null | undefined): boolean {
+  if (status === 'paused') return !!pausedFrom && (CONTENT_BALANCE_STATUSES as readonly string[]).includes(pausedFrom);
+  return (CONTENT_BALANCE_STATUSES as readonly string[]).includes(status);
+}
+
+/** GET /content/brands/:id/rubric-balance?from&to: publish_at from (inclusive) to (exclusive). */
+export const contentRubricBalanceQuerySchema = z.object({
+  from: z.string().datetime({ offset: true }),
+  to: z.string().datetime({ offset: true }),
+}).refine((v) => new Date(v.to).getTime() > new Date(v.from).getTime(), { message: 'to must be after from', path: ['to'] })
+  .refine((v) => new Date(v.to).getTime() - new Date(v.from).getTime() <= 400 * 86_400_000, { message: 'A period of at most 400 days', path: ['to'] });
+
+/** The drift threshold's default, in percentage points: workspace setting contentRubricDriftPp. */
+export const CONTENT_RUBRIC_DRIFT_PP_DEFAULT = 10;
+
+/* ─────────────────────────────── Media library (U6) ─────────────────────────────── */
+
+/** What an asset is. */
+export const CONTENT_ASSET_TYPES = ['cover', 'banner', 'card', 'screenshot', 'video', 'other'] as const;
+export type ContentAssetType = (typeof CONTENT_ASSET_TYPES)[number];
+
+/** Where an asset stands. Set by people (or agents) by hand; nothing moves it on its own. */
+export const CONTENT_ASSET_STATUSES = ['draft', 'approved', 'in_use', 'archived'] as const;
+export type ContentAssetStatus = (typeof CONTENT_ASSET_STATUSES)[number];
+
+/** The entity type an asset version's file hangs off (attachments.entity_type). */
+export const CONTENT_ASSET_FILE_ENTITY = 'content_asset_version';
+
+const assetDimension = z.number().int().min(1).max(20000);
+
+const contentAssetFields = {
+  title: z.string().trim().min(1).max(200),
+  type: z.enum(CONTENT_ASSET_TYPES),
+  /** The networks it is made for, by id. */
+  networks: z.array(idSchema).max(20).transform((xs) => [...new Set(xs)]),
+  /** The label of one of those networks' size presets. */
+  sizePreset: z.string().trim().min(1).max(80).nullable(),
+  width: assetDimension.nullable(),
+  height: assetDimension.nullable(),
+  tags: z.array(z.string().trim().min(1).max(60)).max(50).transform((xs) => [...new Set(xs)]),
+  status: z.enum(CONTENT_ASSET_STATUSES),
+  /** Where it is used now: "X @romirom11 banner". */
+  usedAt: z.string().trim().max(500).nullable(),
+  description: z.string().max(5000),
+};
+
+/** POST /content/assets: a new asset, and its first file when attachmentId names one (an upload of the caller's own). */
+export const contentAssetInputSchema = z.object({
+  brandId: idSchema,
+  ...contentAssetFields,
+  type: contentAssetFields.type.default('other'),
+  status: contentAssetFields.status.default('draft'),
+  attachmentId: idSchema.optional(),
+  /** The first version's comment. */
+  comment: z.string().trim().max(2000).optional(),
+}).partial({
+  networks: true, sizePreset: true, width: true, height: true, tags: true, usedAt: true, description: true,
+});
+
+export const contentAssetPatchSchema = z.object(contentAssetFields).partial().extend({
+  /** The version read: an asset someone else changed meanwhile is a 409, not an overwrite. */
+  version: z.number().int().min(1),
+});
+
+/** POST /content/assets/:id/versions: a new file for the asset, uploaded first through /attachments. */
+export const contentAssetVersionInputSchema = z.object({
+  attachmentId: idSchema,
+  comment: z.string().trim().max(2000).optional(),
+});
+
+/** POST /content/asset-versions/:id/reject: why this file is not to be used. */
+export const contentAssetRejectSchema = z.object({
+  reason: z.string().trim().min(1).max(2000),
+});
+
+/** GET /content/assets: the library and the card's picker read through this. */
+export const contentAssetListQuerySchema = z.object({
+  brandId: idSchema.optional(),
+  type: z.preprocess(csv, z.array(z.enum(CONTENT_ASSET_TYPES)).optional()),
+  networkId: idSchema.optional(),
+  status: z.preprocess(csv, z.array(z.enum(CONTENT_ASSET_STATUSES)).optional()),
+  /** Assets carrying every one of these tags. */
+  tags: z.preprocess(csv, z.array(z.string().trim().min(1).max(60)).optional()),
+  /** Words in the title, description or "used at". */
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(200),
+});
+
+/**
+ * Attach to a publication: an asset (its latest version) or one version of
+ * it. With `replaces`, the new version takes the place of that one: a swap.
+ * Every media change sends the publication's version, as a text edit does.
+ */
+export const contentItemAssetAttachSchema = z.object({
+  version: z.number().int().min(1),
+  assetId: idSchema.optional(),
+  assetVersionId: idSchema.optional(),
+  /** 0-based place among the publication's media; the end when left out. */
+  position: z.number().int().min(0).max(100).optional(),
+  /** The pinned version this one replaces, in its place. */
+  replaces: idSchema.optional(),
+}).refine((v) => !!v.assetId !== !!v.assetVersionId, 'Name either assetId or assetVersionId');
+
+/** PUT /content/items/:id/assets: the media in this order, the same versions as now (reorder). */
+export const contentItemAssetOrderSchema = z.object({
+  version: z.number().int().min(1),
+  assetVersionIds: z.array(idSchema).max(100),
+});
+
+/** DELETE /content/items/:id/assets/:assetVersionId?version= */
+export const contentItemAssetDetachQuerySchema = z.object({
+  version: z.coerce.number().int().min(1),
+});
+
+/** A warning an attach answers with: it is attached anyway (R19). */
+export type ContentMediaWarningCode = 'asset_draft' | 'asset_archived' | 'version_rejected' | 'not_latest';
+export interface ContentMediaWarning {
+  code: ContentMediaWarningCode;
+  assetId: string;
+  assetVersionId: string;
+  message: string;
+}
+
+/**
+ * Whether an image's pixel size matches a preset: the helper the library
+ * shows next to a network's presets. Null when there is nothing to compare.
+ */
+export function assetSizeMatches(
+  actual: { width: number; height: number } | null | undefined,
+  wanted: { width: number | null; height: number | null } | null | undefined,
+): boolean | null {
+  if (!actual || !wanted || !wanted.width || !wanted.height) return null;
+  return actual.width === wanted.width && actual.height === wanted.height;
+}
+
+/* ─────────────────────────── The tomorrow digest (U8, R23) ─────────────────────────── */
+
+/** The local hour the digest of tomorrow's publications goes out: workspace setting contentDigestHour. */
+export const CONTENT_DIGEST_HOUR_DEFAULT = 17;
+
+/** Statuses a publication can go out in; anything else on tomorrow's list is flagged. */
+export const CONTENT_DIGEST_READY_STATUSES: readonly ContentItemStatus[] = ['approved', 'published'];
+
+/** One publication of tomorrow, as the digest lists it: what goes out when, never its text. */
+export interface ContentDigestItem {
+  id: string;
+  publishAt: string;
+  account: string;
+  /** The account's network kind (CONTENT_NETWORK_KINDS). */
+  network: string;
+  type: ContentItemType;
+  topic: string;
+  status: ContentItemStatus;
+  /** Back in draft with a correction to make. */
+  returned: boolean;
+  /** Has a blocker set. */
+  blocked: boolean;
+  /** Not approved yet: it cannot go out as it stands. */
+  notApproved: boolean;
+}
+
+export interface ContentDigestBrand {
+  id: string;
+  name: string;
+  color: string;
+  items: ContentDigestItem[];
+}
+
+/**
+ * The payload of a `content.digest` notification: one person's publications
+ * of `date`, a local day in `timeZone` (the workspace's), grouped by brand.
+ * `projectIds` are the brands' projects, for the bell to hide the row from
+ * someone who has since lost one of them.
+ */
+export interface ContentDigestPayload {
+  date: string;
+  timeZone: string;
+  total: number;
+  notApproved: number;
+  brands: ContentDigestBrand[];
+  projectIds: string[];
+}

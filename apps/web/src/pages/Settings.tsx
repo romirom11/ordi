@@ -26,6 +26,8 @@ import { McpConnectorsPanel } from '../components/settings/McpConnectorsPanel';
 import { InvoicesPanel } from '../components/settings/InvoicesPanel';
 import { ModulesPanel } from '../components/settings/ModulesPanel';
 import { ContentNetworksPanel } from '../components/settings/ContentNetworksPanel';
+import { ContentBalanceSetting } from '../components/settings/ContentBalanceSetting';
+import { ContentDigestSetting } from '../components/settings/ContentDigestSetting';
 import { TelemetrySection } from '../components/settings/TelemetrySection';
 import { ChartOfAccountsBlock, ExpenseCategoriesBlock } from '../components/finance/accounts';
 import { ProjectTypesPanel } from '../components/settings/ProjectTypesPanel';
@@ -442,7 +444,7 @@ export function SettingsPage({ section }: { section?: string }) {
             {active.id === 'leave-types' && <LeaveTypesPanel />}
             {active.id === 'holidays' && <HolidaysPanel />}
             {active.id === 'custom-fields' && <CustomFieldsPanel />}
-            {active.id === 'content' && <ContentNetworksPanel />}
+            {active.id === 'content' && <><ContentBalanceSetting /><ContentDigestSetting /><ContentNetworksPanel /></>}
             {active.id === 'finance' && <FinancePanel />}
             {active.id === 'invoices' && <InvoicesPanel />}
             {active.id === 'email' && <EmailPanel />}

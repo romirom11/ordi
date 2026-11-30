@@ -24,6 +24,7 @@ import { LeadLabelsRailPicker } from '../components/crm/LeadLabels';
 import { FilesSection } from '../components/FilesSection';
 import { CompleteActivityDialog, SalesActivityPanel, ScheduleActivityDialog } from '../components/crm/SalesActivityPanel';
 import { ContactDialog } from '../components/crm/dialogs';
+import { SocialTouchesSection } from '../components/crm/SocialTouches';
 import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 
 export function LeadDetailPage({ id }: { id: string }) {
@@ -149,7 +150,8 @@ export function LeadDetailPage({ id }: { id: string }) {
                 </div>
                 {/* The card is the Focus slot: it offers the action, not just
                   * the state – schedule when empty, complete when due. */}
-                {next && canWrite && (
+                {/* A publication's touch completes when it is published, not here. */}
+                {next && canWrite && next.type !== 'social_comment' && (
                   <Button size="sm" variant="outline" className="shrink-0" onClick={() => setCompleting(true)}>
                     <CheckCircle2 size={13} /> {t('crm.completeAction')}
                   </Button>
@@ -268,6 +270,7 @@ export function LeadDetailPage({ id }: { id: string }) {
                   contactId={lead.contactId}
                   canWrite={canWrite}
                 />
+                <SocialTouchesSection leadId={id} canWrite={canWrite} />
                 <NotesSection leadId={id} canWrite={canWrite} />
               </>
             )}

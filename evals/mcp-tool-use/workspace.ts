@@ -23,6 +23,7 @@
  */
 import { OrdiApiError, OrdiClient } from '@ordi/mcp/client';
 import { ContentRoutes, contentFingerprint, contentItemRow, contentSnapshot, emptyContent, type ContentState } from './workspace-content';
+export { fakeFileSrc } from './workspace-content';
 import {
   commentInputSchema, computeAging, LABEL_SCOPES, taskInputSchema, taskQuestionInputSchema, taskUpdateSchema,
   textToDoc, timeEntryInputSchema, type AgingRow,
@@ -306,6 +307,40 @@ export function addPublication(state: WorkspaceState, fields: Row & { upsert?: b
   }
   state.contentItems.push(row);
   return row;
+}
+
+/** The media library's fixture ids: assets, their versions, and the files they claim. */
+export const MEDIA = {
+  cover: fid(800), coverV1: fid(801), coverV2: fid(802),
+  chart: fid(803), chartV1: fid(804),
+  rooms: fid(805), roomsV1: fid(806),
+};
+
+/**
+ * Lumen Studio's media library (content plan U6): a cover for the seaside
+ * hotel case with a second, newer version uploaded after the first was
+ * pinned and approved, a drop-off chart, and a set of room photos nothing
+ * pins. Files are named by version, so an answer shows which one it took.
+ */
+export function seedLumenMedia(state: WorkspaceState): void {
+  const at = (n: number) => `${addDays(state.today, n)}T09:00:00.000Z`;
+  const version = (id: string, versionNo: number, filename: string, created: string, comment: string | null): Row => ({
+    id, versionNo, comment, rejectedReason: null, rejectedAt: null, rejectedBy: null, createdBy: USERS.olena, createdAt: created,
+    file: { id: `att-${id}`, filename, mime: 'image/png', size: 182_000 + versionNo },
+  });
+  const asset = (id: string, title: string, type: string, versions: Row[], fields: Row = {}): Row => ({
+    id, brandId: CONTENT.lumen, title, type, networks: ['cnet_x'], sizePreset: null, width: 1600, height: 900, tags: [], status: 'approved',
+    usedAt: null, description: '', createdBy: USERS.olena, createdAt: versions[0]!.createdAt, updatedAt: versions.at(-1)!.createdAt,
+    version: versions.length + 1, deletedAt: null, versions, ...fields,
+  });
+  state.contentAssets.push(
+    asset(MEDIA.cover, 'Seaside booking cover', 'cover', [
+      version(MEDIA.coverV1, 1, 'seaside-cover-v1.png', at(-6), null),
+      version(MEDIA.coverV2, 2, 'seaside-cover-v2.png', at(-1), 'Brighter, logo moved left'),
+    ], { tags: ['seaside'] }),
+    asset(MEDIA.chart, 'Checkout drop-off chart', 'card', [version(MEDIA.chartV1, 1, 'dropoff-chart.png', at(-6), null)], { tags: ['seaside'] }),
+    asset(MEDIA.rooms, 'Room photo grid', 'card', [version(MEDIA.roomsV1, 1, 'room-grid.png', at(-10), null)]),
+  );
 }
 
 /** A tasks row with its join tables; the caller stamps createdAt and updatedAt. */
@@ -723,7 +758,7 @@ export class FakeWorkspace {
         return this.companyOverview(seg[1]!);
       // The CRM's sales side is empty here: no leads, deals, contacts, notes or
       // sales activities. Each list answers as the API does over empty tables.
-      case 'GET /sales-work': // crm/routes.ts → salesWork (work.ts): every bucket, empty
+      case 'GET /sales-work': // crm/routes.ts → salesWork (work.ts): every bucket, empty, so nothing for the route to hide
         return SALES_WORK_BUCKETS.reduce<Row>((out, b) => ({ ...out, [b]: { rows: [], total: 0 } }), {});
       case 'GET /leads': // listLeads: { data, truncated }
         return { data: [], truncated: false };
@@ -736,6 +771,11 @@ export class FakeWorkspace {
         return { data: [] };
       case 'GET /notes':
       case 'GET /sales-activities':
+        return { data: [] };
+      case 'GET /sales-touches': // listSocialTouches (crm/touches.ts): exactly one of the three, in { data }
+        if (['leadId', 'contactId', 'companyId'].filter((k) => qs.get(k)).length !== 1) {
+          throw validation('Give exactly one of leadId, contactId or companyId');
+        }
         return { data: [] };
       // No employees, leave or allocations either.
       case 'GET /leave-requests':

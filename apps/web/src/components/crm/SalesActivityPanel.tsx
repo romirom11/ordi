@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, Check, MoreHorizontal, Pencil, Play, Plus, Workflow, X } from 'lucide-react';
+import { CalendarClock, Check, ExternalLink, MoreHorizontal, Pencil, Play, Plus, Workflow, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { activeUsers } from '../../lib/queries';
 import { useT } from '../../lib/i18n';
@@ -24,6 +24,14 @@ import {
   type SalesSequenceEnrollment,
 } from './shared';
 import { SectionHeader } from './detail';
+import { NetworkIcon } from '../content/shared';
+import { Link } from '../../lib/router';
+import './touchesI18n';
+
+/** A publication's comment or reply linked to the record (content plan U7): it moves with the publication, not here. */
+function isTouch(activity: SalesActivity): boolean {
+  return activity.type === 'social_comment';
+}
 
 /** History rows shown before "show all" – enough to read the recent story. */
 const VISIBLE_ACTIVITIES = 8;
@@ -116,8 +124,23 @@ export function SalesActivityPanel({ leadId, dealId, companyId, contactId, canWr
               }`} />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px]">
-                  <span className="font-medium">{activity.subject || salesActivityTypeLabel(t, activity.type)}</span>
+                  {isTouch(activity) && <NetworkIcon kind={activity.channel ?? ''} size={13} className="text-muted-foreground" />}
+                  {activity.contentItemId ? (
+                    <Link to={`/content?item=${activity.contentItemId}`} className="font-medium hover:underline" title={t('crm.touches.openPublication')}>
+                      {activity.subject || salesActivityTypeLabel(t, activity.type)}
+                    </Link>
+                  ) : (
+                    <span className="font-medium">{activity.subject || salesActivityTypeLabel(t, activity.type)}</span>
+                  )}
                   {activity.channel && <span className="text-muted-foreground">{activity.channel}</span>}
+                  {isTouch(activity) && !activity.contentItemId && activity.status !== 'completed' && (
+                    <span className="text-xs text-faint">{t('crm.touches.hidden')}</span>
+                  )}
+                  {activity.contentItemId && (activity.outcome || activity.context) && (
+                    <a href={(activity.outcome || activity.context)!} target="_blank" rel="noreferrer" aria-label={activity.outcome ? t('crm.touches.published') : t('crm.touches.target')} className="text-faint hover:text-primary">
+                      <ExternalLink size={12} />
+                    </a>
+                  )}
                 </div>
                 {(activity.outcome || activity.context) && (
                   <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{activity.outcome || activity.context}</p>
@@ -130,7 +153,7 @@ export function SalesActivityPanel({ leadId, dealId, companyId, contactId, canWr
                       : t('crm.noNextAction')}
                 </p>
               </div>
-              {canWrite && activity.status === 'planned' && (
+              {canWrite && activity.status === 'planned' && !isTouch(activity) && (
                 <div className="flex shrink-0 items-center gap-1">
                   <Button size="xs" variant="ghost" onClick={() => setComplete(activity)}>
                     <Check size={13} /> {t('crm.completeAction')}

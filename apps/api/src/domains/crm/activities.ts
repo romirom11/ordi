@@ -17,11 +17,13 @@ import {
   stopSequenceForActivity,
 } from './playbooks';
 import { assertSalesWrite } from './sales-access';
+import { hideUnseenTouches } from './touches';
 import {
   assertContactCompany,
   boundedLimit,
   CANCELS_PLANNED_LEAD_STATUSES,
   pickDefined,
+  wakeNurtureLead,
   type DbReader,
 } from './common';
 
@@ -37,7 +39,25 @@ const ACTIVITY_UPDATE_FIELDS = [
   'ownerId',
 ] as const satisfies readonly (keyof SalesActivityUpdate)[];
 
-export async function listSalesActivities(params: {
+/**
+ * A publication's touch reaches a reader who cannot open its brand's project
+ * as its type, channel, date and status only (hideUnseenTouches): `viewer`
+ * is whom the rows are for.
+ */
+/**
+ * A publication's touch (content plan U7) moves with its publication: it
+ * completes when that is marked published, is cancelled by unlinking it, and
+ * carries its topic and links. The sales-activity routes leave it alone, so
+ * a CRM writer who cannot open the brand's project never reads or rewrites
+ * them through a version conflict or an edit.
+ */
+function assertNotTouch(activity: { contentItemId: string | null }): void {
+  if (activity.contentItemId) {
+    throw err.domain('This is a publication\'s touch: it completes when the publication is marked published, and its topic, link and time follow the publication. Change it in the content plan, or unlink it there.');
+  }
+}
+
+export async function listSalesActivities(viewer: Actor, params: {
   leadId?: string;
   dealId?: string;
   companyId?: string;
@@ -49,7 +69,7 @@ export async function listSalesActivities(params: {
 }) {
   const { db } = getDb();
   const limit = boundedLimit(params.limit, 100, 200);
-  return db.select().from(schema.salesActivities).where(and(
+  const rows = await db.select().from(schema.salesActivities).where(and(
     isNull(schema.salesActivities.deletedAt),
     params.leadId ? eq(schema.salesActivities.leadId, params.leadId) : undefined,
     params.dealId ? eq(schema.salesActivities.dealId, params.dealId) : undefined,
@@ -63,9 +83,11 @@ export async function listSalesActivities(params: {
     asc(schema.salesActivities.dueAt),
     desc(schema.salesActivities.createdAt),
   ).limit(limit);
+  return hideUnseenTouches(viewer, rows);
 }
 
-export async function nextSalesActivities(params: { leadIds?: string[]; dealIds?: string[] }) {
+/** The next planned step of each lead and deal, cut down for `viewer` as listSalesActivities is. */
+export async function nextSalesActivities(viewer: Actor, params: { leadIds?: string[]; dealIds?: string[] }) {
   const { db } = getDb();
   const leadIds = [...new Set(params.leadIds ?? [])];
   const dealIds = [...new Set(params.dealIds ?? [])];
@@ -85,7 +107,7 @@ export async function nextSalesActivities(params: { leadIds?: string[]; dealIds?
       )).orderBy(schema.salesActivities.dealId, asc(schema.salesActivities.dueAt), asc(schema.salesActivities.createdAt))
       : [],
   ]);
-  return [...leadActivities, ...dealActivities];
+  return hideUnseenTouches(viewer, [...leadActivities, ...dealActivities]);
 }
 
 export async function getSalesActivity(id: string) {
@@ -121,9 +143,7 @@ async function activityParent(dbOrTx: DbReader, input: SalesActivityInput) {
         ownerId: input.ownerId ?? lead.ownerId,
       },
       title: lead.title,
-      nurture: lead.status === 'nurture'
-        ? { status: lead.status, nurtureUntil: lead.nurtureUntil }
-        : null,
+      lead,
     };
   }
   // salesActivityInputSchema already enforces exactly one parent; restate it here
@@ -151,31 +171,17 @@ async function activityParent(dbOrTx: DbReader, input: SalesActivityInput) {
       ownerId: input.ownerId ?? deal.ownerId,
     },
     title: deal.title,
-    nurture: null,
+    lead: null,
   };
 }
 
 export async function createSalesActivity(actor: Actor, input: SalesActivityInput) {
   const { db } = getDb();
   return db.transaction(async (tx) => {
-    const { parent, nurture, title } = await activityParent(tx, input);
+    const { parent, lead, title } = await activityParent(tx, input);
     assertSalesWrite(actor, parent.dealId);
     const id = ulid();
-    if (nurture && parent.leadId) {
-      await tx.update(schema.leads).set({
-        status: 'ready',
-        nurtureUntil: null,
-      }).where(eq(schema.leads.id, parent.leadId));
-      await writeActivity(tx, {
-        entityType: 'lead',
-        entityId: parent.leadId,
-        action: 'updated',
-        before: nurture,
-        after: { status: 'ready', nurtureUntil: null },
-        actorId: actor.userId,
-        actorType: actor.actorType,
-      });
-    }
+    if (lead) await wakeNurtureLead(tx, actor, lead);
     const copy = await resolveActivityTemplate(tx, { ...parent, title }, input);
     await tx.insert(schema.salesActivities).values({
       id,
@@ -203,6 +209,8 @@ export async function updateSalesActivity(actor: Actor, id: string, input: Sales
   return db.transaction(async (tx) => {
     const before = await salesActivityRecord(tx, id, true);
     assertSalesWrite(actor, before.dealId);
+    // Before the version check, whose 409 would hand back the touch's topic and links.
+    assertNotTouch(before);
     assertVersion(before, input.version, before);
     if (before.status !== 'planned') throw err.domain('Only planned activities can be edited');
     const patch = pickDefined(input, ACTIVITY_UPDATE_FIELDS);
@@ -238,6 +246,7 @@ export async function completeSalesActivity(actor: Actor, id: string, input: Sal
     )).for('update');
     if (!before) throw err.notFound('Sales activity not found');
     assertSalesWrite(actor, before.dealId);
+    if (before.status === 'planned') assertNotTouch(before);
     if (before.status === 'completed') {
       const [next] = before.sequenceEnrollmentId
         ? await tx.select({ id: schema.salesActivities.id }).from(schema.salesActivities).where(and(
@@ -311,6 +320,7 @@ export async function cancelSalesActivity(actor: Actor, id: string, version?: nu
     const before = await salesActivityRecord(tx, id, true);
     assertSalesWrite(actor, before.dealId);
     if (before.status === 'cancelled') return;
+    assertNotTouch(before);
     if (before.status !== 'planned') throw err.domain('Only planned activities can be cancelled');
     assertVersion(before, version, before);
     const [cancelled] = await tx.update(schema.salesActivities).set({ status: 'cancelled' })

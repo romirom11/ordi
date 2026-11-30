@@ -22,6 +22,7 @@ extendDict({
     'notif.leave.decided': 'Leave request decided',
     'notif.git.pr_merged': 'Pull request merged',
     'notif.sales.work_digest': 'Your sales work is ready',
+    'notif.content.digest': 'Tomorrow\'s publications',
     'notif.agent.run_finished': 'An agent finished your task',
     'notif.agent.needs_input': 'An agent needs your input',
     'notif.agent.credential_expiring': 'A Claude credential expires soon',
@@ -45,6 +46,7 @@ extendDict({
     'notif.leave.decided': 'Рішення щодо відпустки',
     'notif.git.pr_merged': 'Пулреквест злито',
     'notif.sales.work_digest': 'Черга продажів готова',
+    'notif.content.digest': 'Публікації на завтра',
     'notif.agent.run_finished': 'Агент завершив вашу задачу',
     'notif.agent.needs_input': 'Агенту потрібна ваша відповідь',
     'notif.agent.credential_expiring': 'Доступ Claude скоро протермінується',
@@ -84,6 +86,8 @@ export function notifLink(n: NotifRef): string | null {
     || n.type === 'agent.run_finished' || n.type === 'agent.needs_input') {
     return projectId && taskId ? `/projects/${projectId}/tasks/${taskId}` : '/my-tasks';
   }
+  // The tomorrow digest opens that day in the plan's list.
+  if (n.type === 'content.digest') return p.date ? `/content?mode=list&date=${p.date as string}` : '/content?mode=list';
   if (n.type.startsWith('content.')) return p.itemId ? `/content?item=${p.itemId as string}` : '/content';
   if (n.type.startsWith('secret.')) {
     return projectId && p.secretId ? `/projects/${projectId}?secret=${p.secretId as string}` : null;

@@ -119,6 +119,40 @@ export function isRecentFileToken(attachmentId: string, token: string, now = now
  */
 export const FILE_PATH_PATTERN = /\/api\/v1\/files\/([0-9A-Za-z_-]{1,64})\/([0-9]{1,12}\.[0-9a-f]{32}|[0-9a-f]{32})(?![0-9A-Za-z])/g;
 
+/** What a signed file link in a run's log reads as instead (redactFileLinks). */
+export const FILE_LINK_PLACEHOLDER = '[file link removed]';
+
+/**
+ * A file link with whatever comes before its path when it is absolute: the
+ * scheme, the host, and any path prefix of the instance.
+ */
+const FILE_LINK_ANYWHERE = new RegExp(`(?:https?://[^\\s"'<>()\\[\\]{}]*?)?${FILE_PATH_PATTERN.source}`, 'g');
+
+/**
+ * A live token on its own, `<expiry>.<signature>`: what opens the file,
+ * however the link around it is written. A link JSON-escaped (`\/api\/v1\/…`,
+ * `\u002F`) or percent-encoded once or more (`%2F`, `%252F`) does not match
+ * the path above, but its token is still this. Whatever comes before it does
+ * not matter; the signature only must not be part of a longer hex run.
+ */
+const FILE_TOKEN_ANYWHERE = /[0-9]{1,12}\.[0-9a-f]{32}(?![0-9a-f])/g;
+/** A cheap first look: text with neither a file path nor a token is returned as it is. */
+const MAY_HOLD_LINK = /\/api\/v1\/files\/|\.[0-9a-f]{32}/;
+
+/**
+ * Text with every signed file link in it replaced by a placeholder: the
+ * whole link when it reads as one, absolute or root-relative, and any token
+ * left over in a link written some other way. A run's log is read by
+ * everyone who sees its task, a guest of the project included, and a link
+ * opens its file for whoever holds it until it expires: an agent handed one
+ * for its own work (a publication's media, get_content) can paste it into a
+ * later command, and the log must not pass it on.
+ */
+export function redactFileLinks(text: string): string {
+  if (!MAY_HOLD_LINK.test(text)) return text;
+  return text.replace(FILE_LINK_ANYWHERE, FILE_LINK_PLACEHOLDER).replace(FILE_TOKEN_ANYWHERE, FILE_LINK_PLACEHOLDER);
+}
+
 /**
  * The path an editor stores in a document's image node. Root-relative on
  * purpose: the web app resolves it against its own origin and the desktop app

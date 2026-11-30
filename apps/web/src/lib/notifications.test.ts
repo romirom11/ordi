@@ -42,6 +42,8 @@ describe('notifLink', () => {
     expect(notifLink({ type: 'leave.requested', entityRef: null, payload: {} })).toBe('/people');
     expect(notifLink({ type: 'leave.decided', entityRef: null, payload: {} })).toBe('/people');
     expect(notifLink({ type: 'sales.work_digest', entityRef: null, payload: {} })).toBe('/crm/work');
+    expect(notifLink({ type: 'content.digest', entityRef: null, payload: { date: '2026-12-02' } })).toBe('/content?mode=list&date=2026-12-02');
+    expect(notifLink({ type: 'content.returned', entityRef: null, payload: { itemId: 'c1' } })).toBe('/content?item=c1');
     expect(notifLink({ type: 'agent.credential_expired', entityRef: null, payload: {} })).toBe('/settings/agents');
   });
 

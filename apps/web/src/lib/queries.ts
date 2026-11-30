@@ -12,6 +12,7 @@ import { api, qs } from './api';
 import type { AgentProposal } from './inbox';
 import {
   AGENT_RUN_ACTIVE_STATUSES, type AutomationEvent, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
+  type ContentAssetStatus, type ContentAssetType,
 } from '@ordi/shared';
 
 export interface UserLookup {
@@ -625,7 +626,8 @@ export interface ContentItem {
   assignee: { id: string; name: string; actorType: string } | null;
   /** Absent for a guest of the brand's project. */
   rubric?: { id: string; name: string; color: string; archived: boolean } | null;
-  ideaId: string | null;
+  /** Absent for a guest of the brand's project. */
+  ideaId?: string | null;
   siblingOf: string | null;
   externalKey: string | null;
   parts: ContentItemPart[];
@@ -639,6 +641,8 @@ export interface ContentItem {
   approvedBy?: { id: string; name: string } | null;
   approvedAt?: string | null;
   warnings?: ContentTextWarningView[];
+  /** The card only: the media pinned on it, in order (U6). */
+  assets?: ContentItemAsset[];
   /** `comment`: may post a comment, by the rule the comments route applies (member of the brand's project). */
   access: { edit: boolean; review: boolean; delete: boolean; admin: boolean; comment: boolean };
 }
@@ -672,6 +676,162 @@ export function useContentItem(id: string | null): UseQueryResult<ContentItem> {
   return useQuery({
     queryKey: ['content-item', id],
     queryFn: () => api.get<ContentItem>(`/content/items/${id}`),
+    enabled: !!id,
+  });
+}
+
+/* ────────────────────────── Idea bank and rubric balance (U5) ────────────────────────── */
+
+/** An idea in a brand's idea bank, as GET /content/ideas describes it; guests see none. */
+export interface ContentIdea {
+  id: string;
+  brand: { id: string; name: string; color: string; projectId: string };
+  rubric: { id: string; name: string; color: string; archived: boolean } | null;
+  topic: string;
+  description: string;
+  sourceUrl: string | null;
+  priority: 'low' | 'medium' | 'high';
+  status: 'new' | 'taken' | 'dropped';
+  proposedBy: { id: string; name: string; actorType: string } | null;
+  /** The publication it became, while that publication lives. */
+  contentItem: { id: string; status: ContentItemStatus; topic: string; publishAt: string | null } | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+  access: { edit: boolean; delete: boolean };
+}
+
+/** Ideas by the filters in `query` (brandId, rubricId, status, priority, proposedBy, q). */
+export function useContentIdeas(query: Record<string, string | number | undefined>, enabled = true): UseQueryResult<ContentIdea[]> {
+  const q = qs(query);
+  return useQuery({
+    queryKey: ['content-ideas', q],
+    queryFn: () => api.get<{ data: ContentIdea[] }>(`/content/ideas${q}`).then((r) => r.data),
+    enabled,
+  });
+}
+
+/** One idea, for its side panel. */
+export function useContentIdea(id: string | null): UseQueryResult<ContentIdea> {
+  return useQuery({
+    queryKey: ['content-idea', id],
+    queryFn: () => api.get<ContentIdea>(`/content/ideas/${id}`),
+    enabled: !!id,
+  });
+}
+
+export interface RubricBalanceRow {
+  id: string;
+  name: string;
+  color: string;
+  targetShare: number | null;
+  count: number;
+  share: number | null;
+  drift: number | null;
+  drifting: boolean;
+}
+
+/** GET /content/brands/:id/rubric-balance: each live rubric's share of the period against its target. */
+export interface RubricBalance {
+  brand: { id: string; name: string; color: string };
+  from: string;
+  to: string;
+  threshold: number;
+  statuses: ContentItemStatus[];
+  total: number;
+  targetSum: number;
+  rubrics: RubricBalanceRow[];
+  archivedRubrics: { count: number; share: number | null };
+  withoutRubric: {
+    count: number;
+    share: number | null;
+    items: Array<{ id: string; topic: string; status: ContentItemStatus; publishAt: string | null; account: string }>;
+  };
+}
+
+/** A brand's rubric balance for publish times from `from` (inclusive) to `to` (exclusive). */
+export function useRubricBalance(brandId: string | null, from: string, to: string): UseQueryResult<RubricBalance> {
+  return useQuery({
+    queryKey: ['content-rubric-balance', brandId, from, to],
+    queryFn: () => api.get<RubricBalance>(`/content/brands/${brandId}/rubric-balance${qs({ from, to })}`),
+    enabled: !!brandId,
+  });
+}
+
+/* ────────────────────────── Content media library (U6) ────────────────────────── */
+
+export interface ContentAssetFile { id: string; filename: string; mime: string; size: number; src: string }
+
+export interface ContentAssetVersion {
+  id: string;
+  versionNo: number;
+  comment: string | null;
+  rejectedReason: string | null;
+  rejectedAt: string | null;
+  rejectedBy: { id: string; name: string } | null;
+  createdBy: { id: string; name: string } | null;
+  createdAt: string;
+  file: ContentAssetFile;
+}
+
+export interface ContentAsset {
+  id: string;
+  brand: { id: string; name: string; color: string; projectId: string };
+  title: string;
+  type: ContentAssetType;
+  networks: Array<{ id: string; name: string; kind: string; sizePresets: ContentSizePreset[] }>;
+  sizePreset: string | null;
+  width: number | null;
+  height: number | null;
+  tags: string[];
+  status: ContentAssetStatus;
+  usedAt: string | null;
+  description: string;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+  latest: ContentAssetVersion | null;
+  versionCount: number;
+  /** The asset's own read only. */
+  versions?: ContentAssetVersion[];
+  usedIn?: Array<{ itemId: string; topic: string; status: ContentItemStatus; publishAt: string | null; assetVersionId: string; versionNo: number }>;
+  access: { edit: boolean; delete: boolean };
+}
+
+/** A pinned asset version on a publication's card. The library's state is left out for a guest. */
+export interface ContentItemAsset {
+  assetVersionId: string;
+  position: number;
+  assetId: string;
+  title: string;
+  type: ContentAssetType;
+  versionNo: number;
+  file: ContentAssetFile;
+  assetStatus?: ContentAssetStatus;
+  latestVersionNo?: number;
+  /** The newest version's id: what "Use vN" pins, so a version uploaded after the card was read is not the one attached. */
+  latestVersionId?: string;
+  rejectedReason?: string | null;
+  assetDeleted?: boolean;
+}
+
+/** The media library, by the filters in `query`. A guest of a project gets a 403: the library is not theirs. */
+export function useContentAssets(query: Record<string, string | number | undefined>, enabled = true): UseQueryResult<ContentAsset[]> {
+  const q = qs(query);
+  return useQuery({
+    queryKey: ['content-assets', q],
+    queryFn: () => api.get<{ data: ContentAsset[] }>(`/content/assets${q}`).then((r) => r.data),
+    enabled,
+  });
+}
+
+/** One asset with its versions and the publications that pin it. */
+export function useContentAsset(id: string | null): UseQueryResult<ContentAsset> {
+  return useQuery({
+    queryKey: ['content-asset', id],
+    queryFn: () => api.get<ContentAsset>(`/content/assets/${id}`),
     enabled: !!id,
   });
 }
