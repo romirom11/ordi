@@ -1,4 +1,5 @@
 import { clsx } from 'clsx';
+import { extendTailwindMerge } from 'tailwind-merge';
 import { forwardRef, Fragment, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { Bot, ChevronDown, ChevronRight } from 'lucide-react';
@@ -7,8 +8,25 @@ import { Link } from '../lib/router';
 import { resolveFileSrc } from '../lib/uploads';
 import { appLocale, formatDay } from '../lib/dates';
 
+/*
+ * tailwind-merge, so a class a caller passes beats the component's own of the
+ * same kind: `<Input className="w-40" />` is 160px wide, not the base
+ * `w-full`. Plain clsx kept both, and whichever Tailwind happened to emit last
+ * in the stylesheet won – usually the base. The theme's own names are taught
+ * here (tailwind.config.js), so they are merged with their kind instead of
+ * being mistaken for another: `shadow-pop` is a shadow, not a shadow colour.
+ */
+const twMerge = extendTailwindMerge({
+  extend: {
+    classGroups: {
+      shadow: [{ shadow: ['pop', 'modal'] }],
+      ease: [{ ease: ['smooth-out', 'bounce'] }],
+    },
+  },
+});
+
 export function cn(...args: Parameters<typeof clsx>): string {
-  return clsx(...args);
+  return twMerge(clsx(...args));
 }
 
 /* ───────────────────────── Buttons ───────────────────────── */
