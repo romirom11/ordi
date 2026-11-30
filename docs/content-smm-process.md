@@ -1,0 +1,114 @@
+# The SMM process in ordi
+
+A short guide for the SMM team: who does what each day, from a draft to a
+published post, once the plan lives in ordi's Content section. Moving an
+old plan in is a separate runbook,
+[content-plan-migration.md](content-plan-migration.md). The product rules
+behind both are in the PRD, §12a, and in the plan,
+[2026-11-30-001](plans/2026-11-30-001-feature-content-planning-plan.md).
+
+The day in one line: agents write drafts, the Lead assembles tomorrow's
+batch, a person approves each publication, and an agent publishes exactly
+what was approved and records the link.
+
+## Who is who
+
+| Role | Who | Does |
+|---|---|---|
+| Writer | Agents (and people) | Ideas and drafts, by the brand card |
+| Lead | The SMM lead, a person or an agent | Assembles tomorrow's batch and sends it to review |
+| Approver | A person on the brand's project | Approves or returns each publication |
+| Publisher | An agent | Posts the approved snapshot, then marks it published with the link |
+
+Only a person approves. No MCP tool approves or returns a publication, and
+an API token cannot do it either: approval happens in the ordi app or the
+desktop app, signed in.
+
+## 1. Write drafts (writers)
+
+- Read the brand card first: `get_brand`. Its bans, tone, number rules and
+  facts are the rules of the text.
+- Start from the idea bank (`list_ideas`, `idea_to_content`) or write a new
+  publication (`create_content`). A run that writes the plan again and again
+  uses `upsert_content` with its own keys.
+- Every write returns warnings: a part over the network's limit, a word or
+  symbol the card bans (the em dash included). The draft is saved anyway.
+  Fix every warning with `update_content` before it goes to review.
+- A draft needs an account, a time, a rubric and text before it can go to
+  review. Something it waits for (a chart, a fact to confirm) goes in its
+  blocker, which stops it from being submitted.
+
+## 2. Assemble tomorrow's batch (the Lead)
+
+- In the afternoon, read tomorrow: `list_content` for that day, or the
+  Content plan in the app, List view.
+- Check the rubric balance for the week (`get_rubric_balance`, or the
+  balance beside the calendar) and fill the gaps from the idea bank.
+- Send each ready draft to review: `submit_for_review`. A refusal lists
+  what is missing.
+- Do this before the digest hour, 17:00 unless Settings → Content says
+  otherwise, so the digest shows the batch as it will be approved.
+
+## 3. Read the digest (everyone on the plan)
+
+At the digest hour, in the workspace's time zone, ordi sends one
+notification, "Tomorrow's publications". Everyone who approves in a
+brand's project gets that brand's publications for tomorrow. Everyone
+assigned a publication tomorrow gets theirs. It lists each publication's
+time, account, topic and status, by brand. Anything not approved yet
+(draft, in review, returned, blocked) is flagged. Clicking it opens
+tomorrow in the plan's day list. The same summary goes by email, unless
+you switch "Tomorrow's publications" off under Profile → Notifications.
+
+## 4. Approve (a person)
+
+- Inbox → In review lists every publication waiting in the brands you
+  approve in, with its full text.
+- Tick the ones that are right and approve them in bulk, or open one and
+  approve it on its card. A publication someone changed since you loaded
+  the list is not approved: the result names it, so you can read it again.
+- To ask for a correction, return it with a comment. It goes back to draft,
+  marked returned, and the writer gets a notification.
+- Approving freezes a snapshot: the text part by part, the media in order,
+  the account and the time. Any later change to those sends the
+  publication back to draft, and it needs approval again.
+
+## 5. Publish (the publisher agent)
+
+- Read the approved publication with `get_content`. Its `snapshot` is what
+  the person approved.
+- Post exactly `snapshot.parts`, in order, with the snapshot's media in
+  order, from `snapshot.account`. Nothing else: not the current parts, not
+  a fix of your own.
+- Then call `mark_published` with the post's URL and `snapshot.hash`. If
+  the publication changed after approval, the call is refused. Do not post
+  it then: it goes out once a person approves it again.
+- A comment or reply under a prospect's post can be linked to their lead
+  (`link_content_to_lead`). A direct message is not a publication: log it on
+  the lead with `log_lead_reply`.
+
+## Let automations call the agents
+
+An automation (Automations in the navigation) can start an agent when a
+publication moves. The events are: submitted for review, approved, returned
+with a correction, and marked published. Each can be filtered by brand. The
+run is told the publication's id, brand and status, never its text. It
+reads the publication with `get_content` under its own access. For example:
+
+- **When a publication is approved** (brand Solovei) → the publisher agent:
+  "Publish {{event.itemId}} as the snapshot says, then mark it published."
+- **When a publication is returned with a correction** → the writer agent:
+  "Read the review comment on {{event.itemId}}, fix the draft and submit it
+  again."
+
+What an agent run does starts no other automation, so a publisher marking
+a post published does not start a chain.
+
+## Don'ts
+
+- Do not approve in chat. "1-3 yes" in a message approves nothing. Approve
+  in ordi.
+- Do not post from the current text of an approved publication. Post from
+  its snapshot.
+- Do not edit an approved publication to fix a typo on the way out. The
+  edit sends it back for approval: return it, fix it, and approve it again.
