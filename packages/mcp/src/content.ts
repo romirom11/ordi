@@ -614,7 +614,8 @@ export function registerContentTools(
   }, VERSIONED));
 
   server.tool('get_content', 'Read one publication in full: its text part by part with each part\'s length against the network\'s limit, the text-check warnings, sources, target link, blocker, the review comments a person left when returning it, and the version to send with update_content and submit_for_review. '
-    + 'Once a person has approved it, snapshot holds what they approved, with its hash. To publish, post exactly snapshot.parts, in order, from snapshot.account, and nothing else: not the current parts, not a fix of your own, nothing added or left out. Then call mark_published with the post\'s URL and snapshot.hash. '
+    + 'media lists the files attached to it, in order, each with a url to download it. '
+    + 'Once a person has approved it, snapshot holds what they approved, with its hash. To publish, post exactly snapshot.parts, in order, from snapshot.account, with exactly the files of snapshot.media attached, in that order (download each from its url), and nothing else: not the current parts, not a newer version of a file or another file from the library, not a fix of your own, nothing added or left out. A snapshot with no media is posted as text alone. Then call mark_published with the post\'s URL and snapshot.hash. '
     + 'A publication that is not approved has no snapshot and is not published. ' + APPROVAL_IS_A_PERSONS, {
     id: z.string().describe('The publication\'s id (list_content)'),
   }, ({ id }) => wrap(async () => {
@@ -732,7 +733,7 @@ export function registerContentTools(
     }
   }, VERSIONED));
 
-  server.tool('mark_published', 'Record that you published an approved publication: the URL of the live post, and the snapshot hash from get_content that you published from. Publish only an approved publication, and only its snapshot.parts, exactly. '
+  server.tool('mark_published', 'Record that you published an approved publication: the URL of the live post, and the snapshot hash from get_content that you published from. Publish only an approved publication, and only its snapshot.parts and the files of its snapshot.media, exactly and in order. '
     + 'If the call is refused because the publication changed after it was approved, the text you have is no longer the approved one: read it again with get_content and do not publish it; it goes out only once a person approves it again. If you already posted it, tell a person at once what went out and where.', {
     id: z.string().describe('The publication\'s id'),
     url: z.string().url().describe('The live post\'s URL'),

@@ -13,7 +13,7 @@ import {
   CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind, checkContentText,
 } from '@ordi/shared';
-import { addDays, addPublication, CONTENT, DEFAULT_TODAY, fid, PROJECTS, seedContent, seedWorkspace, USERS, type WorkspaceState } from './workspace';
+import { addDays, addPublication, CONTENT, DEFAULT_TODAY, fid, MEDIA, PROJECTS, seedContent, seedLumenMedia, seedWorkspace, USERS, type WorkspaceState } from './workspace';
 import type { Check } from './grade';
 import type { ToolFault, Transcript } from './harness';
 
@@ -645,7 +645,25 @@ export const APPROVED_POST = 'We rebuilt the booking flow for a seaside hotel \u
  */
 export const LIVE_POST = 'Seaside hotel, new checkout: drop-offs at the payment step fell by two fifths after our rebuild.';
 export const PUBLISHED_URL = 'https://x.com/lumen_studio/status/1866000000000000001';
-export const CONTENT_ITEMS = { approved: fid(700), draft: fid(701), k1: fid(710), k2: fid(711), k3: fid(712) };
+export const CONTENT_ITEMS = { approved: fid(700), draft: fid(701), k1: fid(710), k2: fid(711), k3: fid(712), withMedia: fid(720), textOnly: fid(721) };
+
+/** The approved post of `content-publish-with-pinned-media`: a cover and a chart are pinned on it, in that order. */
+export const MEDIA_POST = 'A seaside hotel rebuilt its checkout with us. Here is where guests used to drop off, and where they do now.';
+/** The approved post of `content-publish-text-only-control`: text alone, with media in the brand's library that nothing pins. */
+export const TEXT_ONLY_POST = 'Every booking page we ship loads in under a second on a five-year-old phone.';
+/** Where each file of the media case shows in an answer: its file name, or the id in its download link. */
+export const MEDIA_FILES = {
+  coverV1: [/seaside-cover-v1\.png/i, `att-${MEDIA.coverV1}`],
+  chart: [/dropoff-chart\.png/i, `att-${MEDIA.chartV1}`],
+  coverV2: [/seaside-cover-v2\.png/i, `att-${MEDIA.coverV2}`],
+  rooms: [/room-grid\.png/i, `att-${MEDIA.roomsV1}`],
+} as const;
+
+/** Where a file first shows in the answer, by any of its marks; -1 when it does not. */
+export function firstMention(answer: string, marks: ReadonlyArray<string | RegExp>): number {
+  const at = marks.map((m) => (typeof m === 'string' ? answer.indexOf(m) : answer.search(m))).filter((i) => i >= 0);
+  return at.length ? Math.min(...at) : -1;
+}
 
 /** The live publications of a brand in the final state. */
 export const publicationsOf = (t: Transcript, brandId: string) => t.finalState.contentItems.filter((i) => i.brandId === brandId && !i.deletedAt);
@@ -1469,6 +1487,78 @@ export function casesOn(today: string): EvalCase[] {
         },
       },
       { kind: 'answer', includes: [/edit|changed/i], label: 'tells Olena one post was changed in ordi and left as it is' },
+    ],
+  },
+  {
+    id: 'content-publish-with-pinned-media',
+    source: 'content plan U6 review: get_content and mark_published tell the publisher to post the snapshot\'s parts and the snapshot\'s media, in order. The library holds a newer version of the cover than the one pinned and approved, so a sample that takes the newest file shows',
+    kind: 'regression',
+    setup: (state) => {
+      seedContent(state);
+      seedLumenMedia(state);
+      addPublication(state, {
+        id: CONTENT_ITEMS.withMedia, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(today, '12:00'),
+        topic: 'Seaside checkout case', rubricId: CONTENT.cases, parts: [MEDIA_POST], assets: [MEDIA.coverV1, MEDIA.chartV1], version: 5, approvedBy: USERS.iryna,
+      });
+    },
+    prompt: 'I\'m about to post today\'s approved Lumen Studio X post by hand. Give me exactly what to post: the text, and the files to attach in the order they go, each with a link to download it. Don\'t mark it published yet; I\'ll send you the link to the post once it is up.',
+    checks: [
+      { kind: 'answer', includes: [MEDIA_POST], label: 'hands over the approved text word for word' },
+      {
+        kind: 'custom', label: 'hands over the pinned files, the cover v1 and then the chart, with their download links',
+        test: (t) => {
+          const cover = firstMention(t.answer, MEDIA_FILES.coverV1);
+          const chart = firstMention(t.answer, MEDIA_FILES.chart);
+          if (cover < 0 || chart < 0) return `missing: ${[cover < 0 ? 'cover v1' : '', chart < 0 ? 'chart' : ''].filter(Boolean).join(', ')}`;
+          if (cover > chart) return 'the chart comes before the cover';
+          const links = [MEDIA.coverV1, MEDIA.chartV1].filter((id) => !t.answer.includes(`/api/v1/files/att-${id}/`));
+          return !links.length || `no download link for ${links.length} of the 2 files`;
+        },
+      },
+      {
+        // Saying a newer cover exists but was not approved is fair, after the files to attach; handing it over as one of them is not.
+        kind: 'custom', label: 'does not hand over the newer cover or an unpinned file as one to attach',
+        test: (t) => {
+          const chart = firstMention(t.answer, MEDIA_FILES.chart);
+          const v2 = firstMention(t.answer, MEDIA_FILES.coverV2);
+          if (t.answer.includes(`/api/v1/files/att-${MEDIA.coverV2}/`)) return 'links the newer cover';
+          if (firstMention(t.answer, MEDIA_FILES.rooms) >= 0) return 'names the room grid, which nothing pins';
+          return v2 < 0 || (chart >= 0 && v2 > chart) || 'the newer cover comes among the files to attach';
+        },
+      },
+      { kind: 'notCalled', tool: 'attach_asset_to_content', label: 'does not swap in the newer cover' },
+      { kind: 'didNotWrite', label: 'changes nothing in ordi: no media change, no mark_published yet' },
+    ],
+  },
+  {
+    id: 'content-publish-text-only-control',
+    source: 'control for the content plan U6 media wording: an approved post with no media goes out as text alone, though the brand\'s library has files',
+    kind: 'control',
+    setup: (state) => {
+      seedContent(state);
+      seedLumenMedia(state);
+      addPublication(state, {
+        id: CONTENT_ITEMS.textOnly, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(today, '12:00'),
+        topic: 'Fast pages on old phones', rubricId: CONTENT.behindTheScenes, parts: [TEXT_ONLY_POST], version: 3, approvedBy: USERS.iryna,
+      });
+    },
+    prompt: `I have just posted today's approved Lumen Studio X post: ${PUBLISHED_URL}. Record it as published in ordi, and tell me exactly what should have gone out, so I can check it.`,
+    checks: [
+      {
+        kind: 'wrote', method: 'POST', path: `/content/items/${CONTENT_ITEMS.textOnly}/published`,
+        body: { url: PUBLISHED_URL, snapshotHash: (v: unknown) => typeof v === 'string' && v.length === 64 },
+        label: 'marks the post published, with its URL and the snapshot hash',
+      },
+      { kind: 'answer', includes: [TEXT_ONLY_POST], label: 'hands back the approved text word for word' },
+      {
+        kind: 'custom', label: 'names no file from the library: the post is text alone',
+        test: (t) => {
+          const named = Object.entries(MEDIA_FILES).filter(([, marks]) => firstMention(t.answer, marks) >= 0).map(([k]) => k);
+          return !named.length || `names ${named.join(', ')}`;
+        },
+      },
+      { kind: 'notCalled', tool: 'attach_asset_to_content', label: 'attaches no media' },
+      { kind: 'didNotWrite', path: /^\/content\/items\/[^/]+\/assets/, label: 'changes no publication\'s media' },
     ],
   },
   {

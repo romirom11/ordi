@@ -31,9 +31,10 @@ import type { SecretView } from '../../apps/api/src/domains/secrets/service';
 import type { unbilled } from '../../apps/api/src/domains/time/service';
 import type { AccountView, BrandCard, BrandView, RubricView } from '../../apps/api/src/domains/content/service';
 import type { ContentItemView, ContentUpsertResult } from '../../apps/api/src/domains/content/items';
+import type { ContentAssetFile, ContentAssetVersionView, ContentAssetView, ContentItemAssetView } from '../../apps/api/src/domains/content/media';
 import { runSample } from './harness';
 import { scriptedModel } from './model';
-import { addPublication, CONTENT, FakeWorkspace, fid, PROJECTS, SALES_WORK_BUCKETS, seedContent, seedWorkspace, USERS, type WorkspaceState } from './workspace';
+import { addPublication, CONTENT, FakeWorkspace, fid, MEDIA, PROJECTS, SALES_WORK_BUCKETS, seedContent, seedLumenMedia, seedWorkspace, USERS, type WorkspaceState } from './workspace';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -669,7 +670,7 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
       rubricId: CONTENT.cases, parts: ['Approved — text'], approvedBy: USERS.iryna, externalKey: 'k-approved',
     });
   });
-  const CARD_ONLY = ['snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'warnings', 'textBy'] as const;
+  const CARD_ONLY = ['snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'warnings', 'textBy'] as const;
   type ItemKey = keyof ContentItemView;
 
   it('serves a brand with its accounts, rubrics and card, by BrandView', async () => {
@@ -694,11 +695,11 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
     expectTypeOf<ItemKey>().toEqualTypeOf<
       'id' | 'brand' | 'account' | 'type' | 'status' | 'pausedFrom' | 'returned' | 'publishAt' | 'timezone' | 'topic' | 'mediaNote' | 'blocker'
       | 'sources' | 'targetUrl' | 'publishedUrl' | 'publishedAt' | 'assignee' | 'rubric' | 'ideaId' | 'siblingOf' | 'externalKey' | 'customFields'
-      | 'parts' | 'createdBy' | 'createdAt' | 'updatedAt' | 'version' | 'snapshot' | 'snapshotHash' | 'approvedBy' | 'approvedAt' | 'warnings' | 'textBy' | 'access'
+      | 'parts' | 'createdBy' | 'createdAt' | 'updatedAt' | 'version' | 'snapshot' | 'snapshotHash' | 'approvedBy' | 'approvedAt' | 'assets' | 'warnings' | 'textBy' | 'access'
     >();
     const all: ItemKey[] = ['id', 'brand', 'account', 'type', 'status', 'pausedFrom', 'returned', 'publishAt', 'timezone', 'topic', 'mediaNote', 'blocker',
       'sources', 'targetUrl', 'publishedUrl', 'publishedAt', 'assignee', 'rubric', 'ideaId', 'siblingOf', 'externalKey', 'customFields',
-      'parts', 'createdBy', 'createdAt', 'updatedAt', 'version', 'snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'warnings', 'textBy', 'access'];
+      'parts', 'createdBy', 'createdAt', 'updatedAt', 'version', 'snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'warnings', 'textBy', 'access'];
     expect(keys(card)).toEqual([...all].sort());
     const { data } = await api.get<{ data: Record<string, any>[] }>('/content/items?undated=1');
     expect(keys(data[0])).toEqual(all.filter((k) => !(CARD_ONLY as readonly string[]).includes(k)).sort());
@@ -707,6 +708,42 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
     expect(card.warnings).toEqual([expect.objectContaining({ kind: 'banned_symbol', part: 0, text: '—' })]);
     expect(keys(card.access)).toEqual(['admin', 'delete', 'edit', 'review']);
     expect(card.snapshotHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('serves a publication\'s pinned media and the library by the media views (U6), the snapshot pinning them in order', async () => {
+    const { api } = workspace((st) => {
+      seedContent(st);
+      seedLumenMedia(st);
+      addPublication(st, {
+        id: ITEM, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: '2026-11-29T10:00:00.000Z',
+        rubricId: CONTENT.cases, parts: ['With media'], assets: [MEDIA.coverV1, MEDIA.chartV1], approvedBy: USERS.iryna,
+      });
+    });
+    const card = await api.get<Record<string, any>>(`/content/items/${ITEM}`);
+    expect(card.snapshot.assets).toEqual([MEDIA.coverV1, MEDIA.chartV1]);
+    expectTypeOf<keyof ContentItemAssetView>().toEqualTypeOf<
+      'assetVersionId' | 'position' | 'assetId' | 'title' | 'type' | 'versionNo' | 'file' | 'assetStatus' | 'latestVersionNo' | 'latestVersionId' | 'rejectedReason' | 'assetDeleted'
+    >();
+    expect(keys(card.assets[0])).toEqual(['assetDeleted', 'assetId', 'assetStatus', 'assetVersionId', 'file', 'latestVersionId', 'latestVersionNo', 'position', 'rejectedReason', 'title', 'type', 'versionNo']);
+    expect(card.assets.map((m: Record<string, any>) => [m.assetVersionId, m.position, m.versionNo, m.latestVersionNo])).toEqual([[MEDIA.coverV1, 0, 1, 2], [MEDIA.chartV1, 1, 1, 1]]);
+    expectTypeOf<keyof ContentAssetFile>().toEqualTypeOf<'id' | 'filename' | 'mime' | 'size' | 'src'>();
+    expect(keys(card.assets[0].file)).toEqual(['filename', 'id', 'mime', 'size', 'src']);
+    expect(card.assets[0].file.src).toMatch(/^\/api\/v1\/files\/[^/]+\/\d+\.[0-9a-f]{32}$/);
+
+    const { data } = await api.get<{ data: Record<string, any>[] }>(`/content/assets?brandId=${CONTENT.lumen}&tags=seaside`);
+    expect(data.map((a) => a.id).sort()).toEqual([MEDIA.chart, MEDIA.cover].sort());
+    expectTypeOf<keyof ContentAssetView>().toEqualTypeOf<
+      'id' | 'brand' | 'title' | 'type' | 'networks' | 'sizePreset' | 'width' | 'height' | 'tags' | 'status' | 'usedAt' | 'description'
+      | 'createdBy' | 'createdAt' | 'updatedAt' | 'version' | 'latest' | 'versionCount' | 'versions' | 'usedIn' | 'access'
+    >();
+    const listed = ['access', 'brand', 'createdAt', 'createdBy', 'description', 'height', 'id', 'latest', 'networks', 'sizePreset', 'status', 'tags', 'title', 'type', 'updatedAt', 'usedAt', 'version', 'versionCount', 'width'];
+    expect(keys(data[0])).toEqual(listed);
+    expectTypeOf<keyof ContentAssetVersionView>().toEqualTypeOf<'id' | 'versionNo' | 'comment' | 'rejectedReason' | 'rejectedAt' | 'rejectedBy' | 'createdBy' | 'createdAt' | 'file'>();
+    expect(keys(data[0]!.latest)).toEqual(['comment', 'createdAt', 'createdBy', 'file', 'id', 'rejectedAt', 'rejectedBy', 'rejectedReason', 'versionNo']);
+    const cover = await api.get<Record<string, any>>(`/content/assets/${MEDIA.cover}`);
+    expect(keys(cover)).toEqual([...listed, 'usedIn', 'versions'].sort());
+    expect(cover.latest.id).toBe(MEDIA.coverV2);
+    expect(cover.usedIn).toEqual([expect.objectContaining({ itemId: ITEM, assetVersionId: MEDIA.coverV1, versionNo: 1 })]);
   });
 
   it('answers an upsert by ContentUpsertResult, and refuses what the API refuses', async () => {

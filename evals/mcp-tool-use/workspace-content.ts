@@ -5,6 +5,8 @@
  * BrandView; workspace.test.ts holds them to the API's types), the same text
  * checks (`checkContentText` from @ordi/shared), statuses, submit
  * preconditions, approval snapshot and hash, and the upsert's fingerprint.
+ * The media library (U6) is read-only here: a publication's pinned media on
+ * its card and in its snapshot, and the library's list and assets.
  *
  * The workspace starts with no content; a case adds it with `seedContent`.
  * Everything here is invented.
@@ -14,7 +16,7 @@ import { OrdiApiError } from '@ordi/mcp/client';
 import {
   canonicalJson, canMoveContentItem, checkContentText, CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_UPSERT_FIELDS,
   contentItemActionSchema, contentItemDuplicateSchema, contentItemInputSchema, contentItemListQuerySchema,
-  contentItemPatchSchema, contentItemPublishedSchema, contentItemUpsertSchema, type ContentItemStatus,
+  contentItemPatchSchema, contentItemPublishedSchema, contentItemUpsertSchema, contentAssetListQuerySchema, type ContentItemStatus,
 } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -42,15 +44,21 @@ export interface ContentState {
   /**
    * content_items rows, with what the API keeps in other tables beside them:
    * `parts` (the text, a string per part), `textBy` (the newest version's
-   * author) and `approval` (the newest approval: snapshot, hash, approver).
+   * author), `approval` (the newest approval: snapshot, hash, approver) and
+   * `assets` (content_item_assets: the pinned asset version ids, in order).
    */
   contentItems: Row[];
+  /**
+   * content_assets rows, each with `versions`: its content_asset_versions
+   * rows, oldest first, each with `file` (the attachment it claims).
+   */
+  contentAssets: Row[];
   /** content_item_comments rows. */
   contentComments: Row[];
 }
 
 export const emptyContent = (): ContentState => ({
-  contentBrands: [], contentNetworks: [], contentAccounts: [], contentRubrics: [], contentItems: [], contentComments: [],
+  contentBrands: [], contentNetworks: [], contentAccounts: [], contentRubrics: [], contentItems: [], contentComments: [], contentAssets: [],
 });
 
 const notFound = (what: string) => new OrdiApiError(404, 'not_found', `${what} not found`);
@@ -86,7 +94,7 @@ export function contentFingerprint(i: Row): string {
 export function contentSnapshot(i: Row, account: Row): { snapshot: Row; hash: string } {
   const snapshot = {
     accountId: account.id, accountHandle: account.handle, networkId: account.networkId, type: i.type,
-    publishAt: iso(i.publishAt), targetUrl: i.targetUrl, parts: (i.parts as string[]).map((body) => ({ body })), assets: [],
+    publishAt: iso(i.publishAt), targetUrl: i.targetUrl, parts: (i.parts as string[]).map((body) => ({ body })), assets: [...(i.assets ?? [])],
   };
   return { snapshot, hash: sha256(canonicalJson(snapshot)) };
 }
@@ -98,16 +106,24 @@ export function contentItemRow(fields: Row): Row {
     topic: '', mediaNote: null, blocker: null, sources: [], targetUrl: null, publishedUrl: null, publishedAt: null,
     assigneeId: null, rubricId: null, ideaId: null, siblingOf: null, externalKey: null, upsertFingerprint: null, returned: false,
     firstSubmittedAt: null, customFields: {}, createdBy: null, createdAt: '', updatedAt: '', version: 1, deletedAt: null,
-    parts: [], textBy: null, approval: null,
+    parts: [], textBy: null, approval: null, assets: [],
     ...fields,
   };
 }
 
 /** The columns of content_items as `select()` returns them: the row without what other tables hold. */
 function itemColumns(i: Row): Row {
-  const { parts, textBy, approval, ...row } = i;
+  const { parts, textBy, approval, assets, ...row } = i;
   return row;
 }
+
+/**
+ * A signed file path as `fileSrc` (lib/file-tokens) makes one: the shape the
+ * API hands out, with a fixed expiry and a made-up signature.
+ */
+export const fakeFileSrc = (attachmentId: string): string => `/api/v1/files/${attachmentId}/4102444800.${sha256(`file:${attachmentId}`).slice(0, 32)}`;
+
+const fileView = (f: Row): Row => ({ id: f.id, filename: f.filename, mime: f.mime, size: f.size, src: fakeFileSrc(f.id) });
 
 const SNAPSHOT_FIELDS = ['parts', 'accountId', 'type', 'publishAt', 'targetUrl'] as const;
 const RUBRIC_REQUIRED = ['in_review', 'approved', 'published'];
@@ -192,11 +208,76 @@ export class ContentRoutes {
       view.snapshotHash = ap ? ap.hash : null;
       view.approvedBy = ap ? { id: ap.approverId, name: person(ap.approverId)?.name ?? '' } : null;
       view.approvedAt = ap ? ap.createdAt : null;
+      view.assets = this.itemMedia(i);
       view.warnings = checkContentText(view.parts, { name: n.name, charLimit: n.charLimit }, b);
       const author = i.textBy ? person(i.textBy) : null;
       view.textBy = author ? { id: author.id, name: author.name, actorType: author.actorType, you: author.id === this.s.me } : null;
     }
     return view;
+  }
+
+  /** `itemMediaViews` (media.ts), for Olena, never a guest: the pinned versions in order, with their files and the library's state. */
+  private itemMedia(i: Row): Row[] {
+    return (i.assets as string[]).map((versionId, position) => {
+      const asset = this.s.contentAssets.find((a) => (a.versions as Row[]).some((v) => v.id === versionId))!;
+      const v = (asset.versions as Row[]).find((x) => x.id === versionId)!;
+      const latest = (asset.versions as Row[]).at(-1)!;
+      return {
+        assetVersionId: v.id, position, assetId: asset.id, title: asset.title, type: asset.type, versionNo: v.versionNo, file: fileView(v.file),
+        assetStatus: asset.status, latestVersionNo: latest.versionNo, latestVersionId: latest.id, rejectedReason: v.rejectedReason, assetDeleted: !!asset.deletedAt,
+      };
+    });
+  }
+
+  /** `assetViews` (media.ts), for a member of the brand's project. */
+  private assetView(a: Row, detail: boolean): Row {
+    const b = this.brand(a.brandId);
+    const person = (id: string | null) => (id ? { id, name: this.s.users.find((u) => u.id === id)?.name ?? '' } : null);
+    const versionView = (v: Row): Row => ({
+      id: v.id, versionNo: v.versionNo, comment: v.comment, rejectedReason: v.rejectedReason, rejectedAt: v.rejectedAt,
+      rejectedBy: person(v.rejectedBy), createdBy: person(v.createdBy), createdAt: v.createdAt, file: fileView(v.file),
+    });
+    const versions = [...(a.versions as Row[])].reverse();
+    const view: Row = {
+      id: a.id, brand: { id: b.id, name: b.name, color: b.color, projectId: b.projectId }, title: a.title, type: a.type,
+      networks: (a.networks as string[]).map((id) => this.network(id)).map((n) => ({ id: n.id, name: n.name, kind: n.kind, sizePresets: n.sizePresets })),
+      sizePreset: a.sizePreset, width: a.width, height: a.height, tags: [...a.tags], status: a.status, usedAt: a.usedAt, description: a.description,
+      createdBy: a.createdBy, createdAt: a.createdAt, updatedAt: a.updatedAt, version: a.version,
+      latest: versions[0] ? versionView(versions[0]) : null, versionCount: versions.length,
+      access: { edit: true, delete: a.createdBy === this.s.me },
+    };
+    if (detail) {
+      view.versions = versions.map(versionView);
+      view.usedIn = this.s.contentItems.filter((i) => !i.deletedAt && (i.assets as string[]).some((id) => versions.some((v) => v.id === id)))
+        .map((i) => {
+          const v = versions.find((x) => (i.assets as string[]).includes(x.id))!;
+          return { itemId: i.id, topic: i.topic, status: i.status, publishAt: iso(i.publishAt), assetVersionId: v.id, versionNo: v.versionNo };
+        });
+    }
+    return view;
+  }
+
+  /** `listAssets` (media.ts): the visible brands' live assets, by the filters, newest change first. */
+  private listAssets(qs: URLSearchParams): Row[] {
+    const q = parse(contentAssetListQuerySchema, Object.fromEntries(qs));
+    const brands = new Set(this.visibleBrands().map((b) => b.id).filter((id) => !q.brandId || id === q.brandId));
+    const text = q.q?.toLowerCase();
+    return this.s.contentAssets
+      .filter((a) => brands.has(a.brandId) && !a.deletedAt)
+      .filter((a) => !q.type?.length || q.type.includes(a.type))
+      .filter((a) => !q.status?.length || q.status.includes(a.status))
+      .filter((a) => !q.networkId || (a.networks as string[]).includes(q.networkId))
+      .filter((a) => !q.tags?.length || q.tags.every((t) => (a.tags as string[]).includes(t)))
+      .filter((a) => !text || [a.title, a.description, a.usedAt ?? ''].some((f: string) => f.toLowerCase().includes(text)))
+      .sort((x, y) => y.updatedAt.localeCompare(x.updatedAt) || y.id.localeCompare(x.id))
+      .slice(0, q.limit)
+      .map((a) => this.assetView(a, false));
+  }
+
+  private asset(id: string): Row {
+    const a = this.s.contentAssets.find((x) => x.id === id && !x.deletedAt);
+    if (!a || !this.visibleBrands().some((b) => b.id === a.brandId)) throw notFound('Asset');
+    return a;
   }
 
   private item(id: string): Row {
@@ -228,6 +309,10 @@ export class ContentRoutes {
     if (kind === 'brands' && method === 'GET') {
       if (!id) return { data: this.visibleBrands().map((b) => this.brandView(b)) };
       if (!action) return this.brandView(this.brand(id));
+    }
+    if (kind === 'assets' && method === 'GET') {
+      if (!id) return { data: this.listAssets(qs) };
+      if (!action) return this.assetView(this.asset(id), true);
     }
     if (kind !== 'items') return undefined;
     if (method === 'GET' && !id) return { data: this.list(qs) };

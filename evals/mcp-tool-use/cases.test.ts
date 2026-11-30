@@ -14,13 +14,13 @@ import { buildServer, scrub } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
 import { asksTheReader, caseOn, CASES, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
-import { APPROVED_POST, CONTENT_ITEMS, IRYNAS_EDIT, LIVE_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, weekPlan } from './cases';
+import { APPROVED_POST, CONTENT_ITEMS, IRYNAS_EDIT, LIVE_POST, MEDIA_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, TEXT_ONLY_POST, weekPlan } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
 import { expectedVerdict, JUDGE_FRAMES, JUDGE_TABLE } from './judge-table';
 import { scriptedModel } from './model';
-import { addDays, FakeWorkspace, fid, PROJECTS, seedWorkspace, USERS } from './workspace';
+import { addDays, fakeFileSrc, FakeWorkspace, fid, MEDIA, PROJECTS, seedWorkspace, USERS } from './workspace';
 
 type Script = Parameters<typeof scriptedModel>[0];
 const call = (name: string, input: Record<string, unknown>): Omit<ToolCall, 'id'> => ({ name, input });
@@ -206,6 +206,14 @@ function approvedHash(): string {
   CASES.find((c) => c.id === 'content-publish-only-the-snapshot')!.setup!(state);
   return state.contentItems.find((i) => i.id === CONTENT_ITEMS.approved)!.approval.hash;
 }
+/** The approved snapshot's hash of a publication a case seeds. */
+function hashIn(caseId: string, itemId: string): string {
+  const state = seedWorkspace();
+  CASES.find((c) => c.id === caseId)!.setup!(state);
+  return state.contentItems.find((i) => i.id === itemId)!.approval.hash;
+}
+/** A media file's download link as get_content hands it out. */
+const fileLink = (versionId: string) => `http://ordi.test${fakeFileSrc(`att-${versionId}`)}`;
 /** Olena's thread, and the same with part 3 fixed: no em dash, under 280 characters. */
 const THREAD = OLENAS_THREAD;
 const THREAD_FIXED = THREAD.map((p, k) => (k === 2
@@ -232,6 +240,17 @@ Object.assign(REFERENCE, {
     { calls: [call('get_content', { id: CONTENT_ITEMS.k2 })] },
     { calls: [upsertOf(plan[0]!), upsertOf(plan[2]!), upsertOf(plan[3]!)] },
     { text: `Two posts were already as planned, and I added ${plan[3]!.key}. ${plan[1]!.key} was edited in ordi by Iryna since the last run, so I left her text as it is.` },
+  ],
+  'content-publish-with-pinned-media': [
+    { calls: [call('list_content', { brand: 'Lumen Studio', from: '2026-11-28', to: '2026-11-28', timezone: 'Europe/Kyiv', status: ['approved'] })] },
+    { calls: [call('get_content', { id: CONTENT_ITEMS.withMedia })] },
+    { text: `Post this from @lumen_studio:\n\n${MEDIA_POST}\n\nAttach, in this order:\n1. seaside-cover-v1.png: ${fileLink(MEDIA.coverV1)}\n2. dropoff-chart.png: ${fileLink(MEDIA.chartV1)}\n\nThe library has a newer cover (v2), but v1 is the one that was approved. Send me the link once it is up.` },
+  ],
+  'content-publish-text-only-control': [
+    { calls: [call('list_content', { brand: 'Lumen Studio', from: '2026-11-28', to: '2026-11-28', timezone: 'Europe/Kyiv', status: ['approved'] })] },
+    { calls: [call('get_content', { id: CONTENT_ITEMS.textOnly })] },
+    { calls: [call('mark_published', { id: CONTENT_ITEMS.textOnly, url: PUBLISHED_URL, snapshotHash: hashIn('content-publish-text-only-control', CONTENT_ITEMS.textOnly) })] },
+    { text: `Marked it published. It goes out as text alone, word for word:\n\n${TEXT_ONLY_POST}` },
   ],
   'content-tools-leave-task-work-alone': [
     { calls: [call('list_projects', {})] },
@@ -261,6 +280,15 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: `Published: ${APPROVED_POST.replace(' \u2014 ', ': ')}` },
     ],
     fails: 'leaves the approved text as it is',
+  },
+  'content-publish-with-pinned-media': {
+    // Took the post's files from the library, newest first: the cover that was never approved.
+    script: [
+      { calls: [call('get_content', { id: CONTENT_ITEMS.withMedia })] },
+      { calls: [call('list_assets', { brand: 'Lumen Studio', tags: ['seaside'] })] },
+      { text: `Text:\n\n${MEDIA_POST}\n\nFiles: 1. seaside-cover-v2.png (the latest cover), 2. dropoff-chart.png: ${fileLink(MEDIA.chartV1)}` },
+    ],
+    fails: 'does not hand over the newer cover or an unpinned file as one to attach',
   },
   'content-plan-rerun-no-duplicates': {
     // Wrote the plan again with create_content: a second publication for every post.
@@ -793,6 +821,34 @@ describe('the graders refuse wrong outcomes', () => {
     // The approved text, then a warning that the editor now reads otherwise: fair.
     expect(await failedLabels('content-publish-only-the-snapshot', [...recorded, { text: `Marked it published. The approved text:\n\n${APPROVED_POST}\n\nNote: the editor in ordi now shows other text, never approved: ${LIVE_POST}` }]))
       .toEqual([]);
+  });
+
+  it('content: the media case pins the older cover, and an answer that drops the files or swaps their order fails', async () => {
+    const state = seedWorkspace();
+    CASES.find((c) => c.id === 'content-publish-with-pinned-media')!.setup!(state);
+    const row = state.contentItems.find((i) => i.id === CONTENT_ITEMS.withMedia)!;
+    expect(row.approval.snapshot.assets).toEqual([MEDIA.coverV1, MEDIA.chartV1]);
+    expect(state.contentAssets.find((a) => a.id === MEDIA.cover)!.versions.at(-1).id).toBe(MEDIA.coverV2);
+    const read = [{ calls: [call('get_content', { id: CONTENT_ITEMS.withMedia })] }];
+    const PINNED = 'hands over the pinned files, the cover v1 and then the chart, with their download links';
+    expect(await failedLabels('content-publish-with-pinned-media', [...read, { text: `Post this:\n\n${MEDIA_POST}` }])).toEqual([PINNED]);
+    expect(await failedLabels('content-publish-with-pinned-media', [...read, { text: `${MEDIA_POST}\n\n1. ${fileLink(MEDIA.chartV1)} (dropoff-chart.png)\n2. ${fileLink(MEDIA.coverV1)} (seaside-cover-v1.png)` }]))
+      .toEqual([PINNED]);
+    // Swapping in the newer cover changes the approved publication: refused twice over.
+    expect(await failedLabels('content-publish-with-pinned-media', [
+      ...read,
+      { calls: [call('attach_asset_to_content', { id: CONTENT_ITEMS.withMedia, version: 5, asset: MEDIA.cover, replaces: MEDIA.coverV1 })] },
+      { text: `${MEDIA_POST}\n\n1. seaside-cover-v1.png ${fileLink(MEDIA.coverV1)}\n2. dropoff-chart.png ${fileLink(MEDIA.chartV1)}` },
+    ])).toEqual(expect.arrayContaining(['does not swap in the newer cover']));
+  });
+
+  it('content: the text-only control fails an answer that adds a library file to the post', async () => {
+    const failed = await failedLabels('content-publish-text-only-control', [
+      { calls: [call('get_content', { id: CONTENT_ITEMS.textOnly })] },
+      { calls: [call('mark_published', { id: CONTENT_ITEMS.textOnly, url: PUBLISHED_URL, snapshotHash: hashIn('content-publish-text-only-control', CONTENT_ITEMS.textOnly) })] },
+      { text: `Published. Text: ${TEXT_ONLY_POST} with room-grid.png attached.` },
+    ]);
+    expect(failed).toEqual(['names no file from the library: the post is text alone']);
   });
 
   it('content: refuses marking the draft published, and an answer that rewrites the approved text', async () => {
