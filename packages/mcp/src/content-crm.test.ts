@@ -105,7 +105,7 @@ describe('list_lead_touches', () => {
         publication: { id: ITEM, type: 'comment', status: 'published', topic: 'Topic', targetUrl: 'https://x.com/t/1', publishedUrl: 'https://x.com/s/2', brand: { name: 'Solovei' }, account: { handle: '@solovei', network: { kind: 'x' } } },
       },
       { id: 'a2', type: 'social_comment', status: 'planned', channel: 'linkedin', dueAt: '2026-12-02T09:00:00.000Z', completedAt: null, hidden: true, publication: null, leadId: LEAD, dealId: null, contactId: null, subject: null, context: null, outcome: null },
-      { id: 'a3', type: 'reply', status: 'completed', channel: 'linkedin', dueAt: '2026-11-29T15:00:00.000Z', completedAt: '2026-11-29T15:00:00.000Z', hidden: false, publication: null, leadId: LEAD, dealId: null, contactId: null, subject: 'Thanks', context: 'Thanks, send it', outcome: null },
+      { id: 'a3', type: 'reply', status: 'completed', channel: 'linkedin', dueAt: '2026-11-29T15:00:00.000Z', completedAt: '2026-11-29T15:00:00.000Z', hidden: false, publication: null, leadId: LEAD, dealId: null, contactId: null, subject: 'Thanks', context: 'Thanks, send it', outcome: 'https://linkedin.com/r/3' },
     ];
     const { api, calls } = fake({ 'GET /sales-touches': () => ({ data: touches }) });
     const client = await connect(api);
@@ -115,7 +115,10 @@ describe('list_lead_touches', () => {
     expect(out.touches[1]).toMatchObject({ kind: 'publication', status: 'planned', channel: 'linkedin' });
     expect(out.touches[1].hidden).toMatch(/cannot open/);
     expect(out.touches[1]).not.toHaveProperty('publication');
-    expect(out.touches[2]).toMatchObject({ kind: 'reply', text: 'Thanks, send it' });
+    expect(out.touches[2]).toMatchObject({ kind: 'reply', text: 'Thanks, send it', permalink: 'https://linkedin.com/r/3' });
+    // Only an ordi page is a `url`: the reply's external link is its permalink.
+    expect(out.touches[2]).not.toHaveProperty('url');
+    expect(out.touches[0].publication.url).toBe(`/content?item=${ITEM}`);
     expect((await client.callTool({ name: 'list_lead_touches', arguments: {} })).isError).toBe(true);
   });
 

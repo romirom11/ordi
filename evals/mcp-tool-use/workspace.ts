@@ -91,8 +91,12 @@ export interface WorkspaceState extends ContentState {
   questions: Row[];
   customFields: Row[];
   companies: Row[];
-  /** deal_stages rows: the pipeline a new workspace starts with (seed-baseline.ts). It holds no deals. */
+  /** deal_stages rows: the pipeline a new workspace starts with (seed-baseline.ts). */
   dealStages: Row[];
+  /** leads rows (no companyName: the list joins it). None by default; a case adds them. */
+  leads: Row[];
+  /** deals rows. None by default: the review cases need an empty pipeline; a case adds them. */
+  deals: Row[];
   invoices: Row[];
   /** project_secrets rows; `value` stands for the encrypted store and is never served. */
   secrets: Row[];
@@ -208,6 +212,8 @@ export function seedWorkspace(today: string = DEFAULT_TODAY): WorkspaceState {
     ].map(([name, probability, isWon, isLost], position) => ({
       id: fid(320 + position), name, position, probability, isWon, isLost, createdAt: CREATED, updatedAt: CREATED,
     })),
+    leads: [],
+    deals: [],
     invoices: [
       invoice(400, 'INV-0041', fid(300), 'sent', '4200.00', '0.00', day(-32), day(-18)),
       // Half paid: the API marks such an invoice partially_paid and counts what is left.
@@ -756,14 +762,37 @@ export class FakeWorkspace {
         break;
       case 'GET /companies/:/overview':
         return this.companyOverview(seg[1]!);
-      // The CRM's sales side is empty here: no leads, deals, contacts, notes or
-      // sales activities. Each list answers as the API does over empty tables.
+      // The CRM's sales side holds no contacts, notes or sales activities here,
+      // and leads and deals only where a case adds them. Each list answers as
+      // the API does over its tables.
       case 'GET /sales-work': // crm/routes.ts → salesWork (work.ts): every bucket, empty, so nothing for the route to hide
         return SALES_WORK_BUCKETS.reduce<Row>((out, b) => ({ ...out, [b]: { rows: [], total: 0 } }), {});
-      case 'GET /leads': // listLeads: { data, truncated }
-        return { data: [], truncated: false };
-      case 'GET /deals': // idPage + pageById
-        return { data: [], nextCursor: null };
+      case 'GET /leads': { // listLeads: { data, truncated }, each row with its company's name
+        const q = qs.get('q');
+        const rows = s.leads.filter((l) => !l.deletedAt && (!q || ilike(l.title, q) || ilike(l.painSignal ?? '', q))
+          && (!qs.get('status') || l.status === qs.get('status')) && (!qs.get('companyId') || l.companyId === qs.get('companyId')));
+        return { data: rows.map((l) => ({ ...l, companyName: s.companies.find((c) => c.id === l.companyId)?.name ?? null })), truncated: false };
+      }
+      case 'GET /leads/:': {
+        const l = s.leads.find((x) => x.id === seg[1] && !x.deletedAt);
+        if (!l) throw notFound('Lead');
+        return l;
+      }
+      case 'GET /deals': { // idPage + pageById
+        const cursor = decodeCursor(qs.get('cursor'));
+        const project = qs.get('projectId');
+        const rows = s.deals
+          .filter((d) => !d.deletedAt && (!qs.get('companyId') || d.companyId === qs.get('companyId'))
+            && (!project || (project === 'none' ? d.projectId === null : d.projectId === project)))
+          .filter((d) => !cursor || d.id <= cursor)
+          .sort(byIdDesc);
+        return pageById(rows, pageLimit(qs.get('limit'), 100, 200));
+      }
+      case 'GET /deals/:': {
+        const d = s.deals.find((x) => x.id === seg[1] && !x.deletedAt);
+        if (!d) throw notFound('Deal');
+        return d;
+      }
       case 'GET /deal-stages': // the table by position, in { data }
         return { data: [...s.dealStages].sort((a, b) => Number(a.position) - Number(b.position)).map((x) => ({ ...x })) };
       case 'GET /contacts':
@@ -1246,7 +1275,7 @@ export class FakeWorkspace {
 
   // ── Search (core/search.routes.ts) ──
 
-  /** Groups in the API's order and with its limits; only companies, projects, tasks and invoices exist here. */
+  /** Groups in the API's order and with its limits; only companies, leads, projects, tasks and invoices exist here (no notes or pages). Deals are not searched, as in the API. */
   private search(q: string): Row {
     if (!q) return { data: [] };
     const s = this.state;
@@ -1254,15 +1283,20 @@ export class FakeWorkspace {
     for (const c of s.companies.filter((x) => !x.deletedAt && (ftsMatch(x.name, q) || ilike(x.name, q))).slice(0, 6)) {
       results.push({ id: c.id, title: c.name, kind: 'company', url: `/companies/${c.id}` });
     }
+    for (const l of s.leads.filter((x) => !x.deletedAt && (ftsMatch(x.title, q) || ilike(x.title, q) || ilike(x.painSignal ?? '', q))).slice(0, 6)) {
+      results.push({ id: l.id, title: l.title, kind: 'lead', url: `/leads/${l.id}` });
+    }
     const projects = this.visibleProjects()
       .filter((p) => ilike(p.name, q) || ilike(p.key, q))
       .sort((a, b) => Number(!ilike(a.key, q)) - Number(!ilike(b.key, q)) || a.name.localeCompare(b.name))
       .slice(0, 6);
     for (const p of projects) results.push({ id: p.id, title: `${p.key} ${p.name}`, kind: 'project', url: `/projects/${p.id}` });
+    // A ref that is the whole query first (WEB-8 before WEB-80…89), then refs that contain it.
+    const rank = (t: Row) => (this.ref(t).toLowerCase() === q.toLowerCase() ? 0 : ilike(this.ref(t), q) ? 1 : 2);
     const tasks = s.tasks
       .filter((t) => !t.deletedAt && this.visible(t.projectId))
       .filter((t) => ftsMatch(t.title, q) || ilike(t.title, q) || ilike(this.ref(t), q))
-      .sort((a, b) => Number(!ilike(this.ref(a), q)) - Number(!ilike(this.ref(b), q)) || b.number - a.number)
+      .sort((a, b) => rank(a) - rank(b) || b.number - a.number)
       .slice(0, 8);
     for (const t of tasks) results.push({ id: t.id, title: `${this.ref(t)} ${t.title}`, kind: 'task', url: `/projects/${t.projectId}/tasks/${t.id}` });
     for (const i of s.invoices.filter((x) => !x.deletedAt && ilike(x.number, q)).slice(0, 5)) {

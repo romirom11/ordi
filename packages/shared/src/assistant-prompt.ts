@@ -6,6 +6,8 @@
  * holds the model to what the assistant is actually told.
  */
 
+import { linkRule } from './record-paths';
+
 /** The client an assistant turn's token names: "<person> via ordi assistant" in comments and the activity log (R19). */
 export const ASSISTANT_CLIENT_LABEL = 'ordi assistant';
 
@@ -59,7 +61,8 @@ export function buildAssistantRules(input: { personName: string; appUrl: string 
     `- A tool that answers forbidden, or not found for something ${name} named, means they have no access to it: say so plainly. Do not work around it, and do not show figures or records from anywhere else instead.`,
     `- A tool may answer with "proposed": true. That action did not run: it waits for ${name} to approve it here. Do not call it again and do not report it as done; say what you proposed and that it waits for their approval. A later message from ordi tells you what they decided.`,
     '- Before you change several records at once, name them; afterwards, say what you changed.',
-    `- Answer briefly, in Markdown, in ${name}'s language. Link a record with its ordi address (${app}/…) so it shows as a link. Never write HTML.`,
+    `- Answer briefly, in Markdown, in ${name}'s language. Never write HTML.`,
+    `- ${linkRule(app, 'Link a record')}`,
     '- You have the ordi tools and nothing else: no shell, files or web.',
   ].join('\n');
 }

@@ -170,6 +170,8 @@ describe('list_assets', () => {
     const client = await connect(fake().api);
     const res = body(await client.callTool({ name: 'list_assets', arguments: {} }));
     expect(res.data[0].latest).not.toHaveProperty('url');
+    // Its url is the asset's page in the library, not its file.
+    expect(res.data[0].url).toBe(`/content/media/${ASSET}`);
     expect(JSON.stringify(res)).not.toContain('/api/v1/files/');
     const desc = (await client.listTools()).tools.find((t) => t.name === 'list_assets')!.description!;
     expect(desc).toMatch(/no link to a file/);
@@ -290,7 +292,7 @@ describe('get_content', () => {
     });
     const client = await connect(fake({}, approved).api);
     const card = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM } }));
-    expect(card.media).toEqual([expect.objectContaining({ position: 1, assetVersionId: V1, versionNo: 1, newerVersion: 2, url: `http://test${SRC1}` })]);
+    expect(card.media).toEqual([expect.objectContaining({ position: 1, assetVersionId: V1, versionNo: 1, newerVersion: 2, fileUrl: `http://test${SRC1}` })]);
     expect(card.snapshot.media).toEqual([expect.objectContaining({ assetVersionId: V1, filename: 'cover.png' })]);
     expect(card.note).toMatch(/with snapshot\.media attached in that order/);
   });

@@ -15,7 +15,7 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { CONTENT_ASSET_STATUSES, CONTENT_ASSET_TYPES } from '@ordi/shared';
+import { CONTENT_ASSET_STATUSES, CONTENT_ASSET_TYPES, contentAssetPath } from '@ordi/shared';
 import { OrdiApiError, type OrdiClient } from './client';
 import { readUploadBytes, uploadLoose } from './attachments';
 import { pickBrand } from './content';
@@ -46,7 +46,8 @@ async function resolveNetworks(client: OrdiClient, refs: string[]): Promise<stri
 
 /**
  * One asset as an agent reads it: ids and what the file is, never a link to
- * it. A signed link an agent holds can end up in a later command and so in
+ * it (its url is the asset's page in the library, which opens only for a
+ * person who can see the brand). A signed link an agent holds can end up in a later command and so in
  * the run log, which a guest of the project reads; the library is not a
  * guest's. The file of a pinned version opens from get_content, on a
  * publication the caller can see.
@@ -54,7 +55,7 @@ async function resolveNetworks(client: OrdiClient, refs: string[]): Promise<stri
 export function assetOut(a: Row) {
   const latest = a.latest as Row | null;
   return {
-    id: a.id, version: a.version, title: a.title, type: a.type, status: a.status,
+    id: a.id, url: contentAssetPath(String(a.id)), version: a.version, title: a.title, type: a.type, status: a.status,
     brand: a.brand?.name ?? null,
     networks: ((a.networks ?? []) as Row[]).map((n) => n.name),
     size: a.width && a.height ? `${a.width}×${a.height}` : null,
@@ -81,7 +82,7 @@ export function assetOut(a: Row) {
 export function mediaOut(client: OrdiClient | null, assets: Row[] | undefined) {
   return ((assets ?? []) as Row[]).map((m, i) => ({
     position: i + 1, assetVersionId: m.assetVersionId, assetId: m.assetId, title: m.title, type: m.type, versionNo: m.versionNo,
-    filename: m.file?.filename, mime: m.file?.mime, ...(client ? { url: absolute(client, m.file?.src) } : {}),
+    filename: m.file?.filename, mime: m.file?.mime, ...(client ? { fileUrl: absolute(client, m.file?.src) } : {}),
     ...(m.latestVersionNo && m.latestVersionNo > m.versionNo ? { newerVersion: m.latestVersionNo } : {}),
     ...(m.rejectedReason ? { rejected: m.rejectedReason } : {}),
   }));

@@ -10,7 +10,7 @@
  * The person a proposal waits on may not see everything the agent saw.
  */
 import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
-import { MCP_TOOLS, canSeePage, type McpToolMeta } from '@ordi/shared';
+import { MCP_TOOLS, canSeePage, contentBrandPath, contentItemPath, type McpToolMeta } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 import { userCanSeeContentItem } from '../content/access';
@@ -88,7 +88,7 @@ async function contentTarget(actor: Actor, itemId: string): Promise<ProposalTarg
   if (!itemId || !(await userCanSeeContentItem(actor.userId, itemId))) return hidden;
   const label = await itemLabel(itemId);
   if (!label) return hidden;
-  return { label: label.title || 'Untitled publication', context: label.ref, link: `/content?item=${itemId}` };
+  return { label: label.title || 'Untitled publication', context: label.ref, link: contentItemPath(itemId) };
 }
 
 const RESOLVERS: Record<string, Resolver> = {
@@ -183,7 +183,7 @@ const RESOLVERS: Record<string, Resolver> = {
       .from(contentBrands).innerJoin(projects, eq(projects.id, contentBrands.projectId))
       .where(and(eq(contentBrands.id, id), isNull(contentBrands.deletedAt), isNull(projects.deletedAt)));
     if (!b || !(await scope.projectIds()).has(b.projectId)) return hidden;
-    return { label: b.name, context: b.project, link: `/content/brands/${b.id}` };
+    return { label: b.name, context: b.project, link: contentBrandPath(b.id) };
   },
 
   // A publication, by the id update_content names or the one upsert_content's

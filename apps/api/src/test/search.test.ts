@@ -46,6 +46,22 @@ describe('global search', () => {
     expect(tasks.some((h) => h.kind === 'task')).toBe(true);
   });
 
+  // A ref is also the start of ten others (WEB-8 of WEB-80…WEB-89), and
+  // tasks sort by number, newest first, eight at most: the task the query
+  // names exactly used to fall off the list.
+  it('finds a task by its exact ref before the refs it is the start of', async () => {
+    const owner = reqAs(users.owner!.cookie);
+    const type = await json(owner.post('/project-types', { name: 'Ref test', revenueSource: 'none' }));
+    const project = await json(owner.post('/projects', { name: 'Refs', key: 'REF', projectTypeId: type.id }));
+    const ids: string[] = [];
+    for (let i = 1; i <= 29; i += 1) {
+      ids.push((await json(owner.post('/tasks', { projectId: project.id, title: `Item ${i}`, priority: 'none', assigneeIds: [], labelIds: [] }))).id);
+    }
+    const tasks = ((await json(owner.get('/search?q=ref-2'))).data as any[]).filter((h) => h.kind === 'task');
+    expect(tasks[0]).toMatchObject({ id: ids[1], title: 'REF-2 Item 2', url: `/projects/${project.id}/tasks/${ids[1]}` });
+    expect(tasks.slice(1).every((h) => /^REF-2\d /.test(h.title))).toBe(true);
+  });
+
   it('does not leak projects to actors without access', async () => {
     const guest = reqAs(users.guest!.cookie);
     const hits = (await json(guest.get('/search?q=Solovei'))).data as any[];

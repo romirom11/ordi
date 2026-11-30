@@ -11,6 +11,7 @@
 import type { AutomationSchedule, AutomationTrigger } from './schemas/automations';
 import { DEFAULT_SCHEDULE_TIMEZONE } from './calc/schedule';
 import { EVENT_TRIGGERS, eventFields, isTriggerEventType, type DomainEvent } from './events';
+import { linkRule } from './record-paths';
 
 const LANGUAGES: Record<string, string> = { en: 'English', uk: 'Ukrainian' };
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -82,7 +83,8 @@ export function buildAutomationRules(input: AutomationRulesInput): string {
     '- Look ids up with the tools (search, list_*, get_*); never guess one.',
     '- A tool that answers forbidden, or not found for something the instruction names, means this run has no access to it: say so in the report. Do not work around it, and do not show figures or records from anywhere else instead.',
     `- A tool may answer with "proposed": true. That action did not run: it waits for a person (${owner}, or whoever the answer names) to approve it in ordi. Do not call it again and do not report it as done; say in the report what waits for approval.`,
-    `- Your final answer is the report: "summary" is what you did and found, for ${owner} to read – brief, in Markdown, in ${language}, with each record it names linked by its ordi address (${app}/…). Never write HTML.`,
+    `- Your final answer is the report: "summary" is what you did and found, for ${owner} to read – brief, in Markdown, in ${language}. Never write HTML.`,
+    `- ${linkRule(app, 'Link each record the report names')}`,
     '- You have the ordi tools and nothing else: no shell, files or web.',
   ].join('\n');
 }

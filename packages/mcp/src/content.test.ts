@@ -90,7 +90,9 @@ describe('reading brands', () => {
     expect(b.card.neverMention).toEqual(['the 2023 pivot']);
     expect(b.card.facts[0]).toMatchObject({ id: 'f-1', confirmed: false, status: expect.stringMatching(/unconfirmed: do not state as fact/) });
     expect(b.card.facts[1].status).toBe('confirmed');
-    expect(b.accounts[0]).toMatchObject({ network: 'X', networkKind: 'x', charLimit: 280 });
+    expect(b.accounts[0]).toMatchObject({ network: 'X', networkKind: 'x', charLimit: 280, profileUrl: null });
+    // Only an ordi page is a `url`: an account's external profile is its profileUrl.
+    expect(b.accounts[0]).not.toHaveProperty('url');
     expect(b.rubrics).toHaveLength(3);
     expect(b.rubricTargetSum).toBe(75);
   });
