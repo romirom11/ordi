@@ -14,8 +14,10 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { getDb, schema, eq, and } from '@ordi/db';
 import { canonicalJson } from '@ordi/shared';
 import { createHash } from 'node:crypto';
+import { ulid } from 'ulid';
 import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { FILE_PATH_PATTERN, deadFileToken, verifyFileToken } from '../lib/file-tokens';
+import { isPrivateTool, privateToolLine } from '../domains/agents/private-tools';
 
 vi.mock('../lib/s3', () => import('./s3-mock'));
 
@@ -293,7 +295,7 @@ describe('approval integrity', () => {
     expect(item.snapshotHash).toBe(hashOf(item.snapshot));
   });
 
-  const changes: Array<[string, (item: { id: string; version: number; assets: Array<{ assetVersionId: string }> }, spare: { id: string; latest: { id: string } }) => Promise<Response>]> = [
+  const changes: Array<[string, (item: { id: string; version: number; assets: Array<{ assetVersionId: string }> }, spare: { id: string; latest: { id: string } }) => Response | Promise<Response>]> = [
     ['attaching', (item, spare) => attach(owner, item, { assetId: spare.id })],
     ['detaching', (item) => owner.del(`/content/items/${item.id}/assets/${item.assets[0]!.assetVersionId}?version=${item.version}`)],
     ['reordering', (item) => owner.put(`/content/items/${item.id}/assets`, { version: item.version, assetVersionIds: item.assets.map((a) => a.assetVersionId).reverse() })],
@@ -398,5 +400,18 @@ describe('a stale version', () => {
     const a = await asset();
     const item = await json(attach(owner, await draft(), { assetId: a.id }));
     expect((await owner.put(`/content/items/${item.id}/assets`, { version: item.version, assetVersionIds: [] })).status).toBe(422);
+  });
+});
+
+describe('the run log', () => {
+  it('keeps the media tools to a neutral line that names a publication only by its id', () => {
+    const ITEM = ulid();
+    for (const name of ['upload_asset', 'list_assets', 'attach_asset_to_content', 'mcp__ordi__detach_asset_from_content']) expect(isPrivateTool(name), name).toBe(true);
+    expect(privateToolLine('upload_asset', { filename: 'secret-launch.png', title: 'Secret launch', brand: 'Solovei' })).toBe('uploaded a media asset');
+    expect(privateToolLine('list_assets', { text: 'launch' })).toBe('listed media assets');
+    expect(privateToolLine('attach_asset_to_content', { id: ITEM, asset: 'x' })).toBe(`attached media to publication ${ITEM}`);
+    expect(privateToolLine('detach_asset_from_content', { id: 'Secret launch' })).toBe('detached media from a publication');
+    // A line the worker already wrote is kept as it is.
+    expect(privateToolLine('attach_asset_to_content', `attached media to publication ${ITEM}`)).toBe(`attached media to publication ${ITEM}`);
   });
 });

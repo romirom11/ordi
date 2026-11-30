@@ -48,6 +48,7 @@ import { OrdiApiError, type OrdiClient } from './client';
 import { wrap } from './format';
 import { apiPath, raw } from './paths';
 import { proposeCall, type ConfirmPolicy } from './proposals';
+import { mediaOut } from './content-media';
 
 type Row = Record<string, any>;
 
@@ -283,7 +284,7 @@ async function resolveAccount(client: OrdiClient, ref: string, brandRef?: string
   return hits[0]!;
 }
 
-function pickBrand(all: Row[], ref: string): Row {
+export function pickBrand(all: Row[], ref: string): Row {
   const wanted = ref.trim();
   const byId = all.find((b) => b.id === wanted);
   if (byId) return byId;
@@ -346,9 +347,12 @@ const length = (t: string) => [...t].length;
 const APPROVAL_IS_A_PERSONS = 'Approving and returning a publication are a person\'s, in the ordi app: no tool does either.';
 
 /** The card an agent reads: the text part by part, warnings, and the snapshot it may publish. */
-function cardOut(item: Row, reviewComments: Row[]) {
+function cardOut(client: OrdiClient, item: Row, reviewComments: Row[]) {
   const limit = item.account?.network?.charLimit ?? null;
   const approved = item.status === 'approved';
+  // The media library (U6): the attached media, in order, with their files.
+  const media = mediaOut(client, item.assets);
+  const pinned = new Map(media.map((m) => [m.assetVersionId, m]));
   return {
     id: item.id, version: item.version, status: item.status,
     ...(item.status === 'paused' ? { pausedFrom: item.pausedFrom } : {}),
@@ -360,6 +364,7 @@ function cardOut(item: Row, reviewComments: Row[]) {
     assignee: item.assignee ? { id: item.assignee.id, name: item.assignee.name } : null,
     parts: ((item.parts ?? []) as Row[]).map((p, i) => ({ part: i + 1, text: String(p.body), length: length(String(p.body)), ...(limit ? { limit } : {}) })),
     warnings: warningLines(item),
+    media,
     mediaNote: item.mediaNote ?? null, blocker: item.blocker ?? null, sources: item.sources ?? [], targetUrl: item.targetUrl ?? null,
     externalKey: item.externalKey ?? null, siblingOf: item.siblingOf ?? null,
     textBy: item.textBy ? { name: item.textBy.name, you: !!item.textBy.you } : null,
@@ -371,13 +376,14 @@ function cardOut(item: Row, reviewComments: Row[]) {
           hash: item.snapshotHash,
           account: item.snapshot.accountHandle, type: item.snapshot.type, publishAt: item.snapshot.publishAt,
           targetUrl: item.snapshot.targetUrl, parts: ((item.snapshot.parts ?? []) as Row[]).map((p) => String(p.body)),
+          media: ((item.snapshot.assets ?? []) as string[]).map((id) => pinned.get(id) ?? { assetVersionId: id }),
           approvedBy: item.approvedBy?.name ?? null, approvedAt: item.approvedAt ?? null,
         },
       }
       : { snapshot: null }),
     ...(item.status === 'published' ? { publishedUrl: item.publishedUrl, publishedAt: item.publishedAt } : {}),
     note: approved
-      ? 'Approved. To publish: post exactly snapshot.parts, in order, from snapshot.account, then mark_published with the URL and snapshot.hash.'
+      ? `Approved. To publish: post exactly snapshot.parts, in order, from snapshot.account${(item.snapshot?.assets ?? []).length ? ', with snapshot.media attached in that order' : ''}, then mark_published with the URL and snapshot.hash.`
       : item.status === 'published'
         ? 'Already published.'
         : `Not approved: do not publish it. ${APPROVAL_IS_A_PERSONS}`,
@@ -613,7 +619,7 @@ export function registerContentTools(
     id: z.string().describe('The publication\'s id (list_content)'),
   }, ({ id }) => wrap(async () => {
     const item = await client.get<Row>(apiPath`/content/items/${id}`);
-    return cardOut(item, await reviewCommentsOf(client, id));
+    return cardOut(client, item, await reviewCommentsOf(client, id));
   }, VERSIONED));
 
   server.tool('create_content', 'Add a publication to the content plan, for one account of a brand, as an idea or a draft. Read the brand\'s card with get_brand first and write by it. '

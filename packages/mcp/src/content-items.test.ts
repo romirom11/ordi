@@ -181,7 +181,7 @@ describe('get_content', () => {
     const card = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM } }));
     expect(card.snapshot).toEqual({
       hash: HASH, account: '@ordi_one', type: 'thread', publishAt: '2026-12-03T08:00:00.000Z', targetUrl: null,
-      parts: ['1/ Approved one', '2/ Approved two'], approvedBy: 'Roman', approvedAt: '2026-12-02T10:00:00.000Z',
+      parts: ['1/ Approved one', '2/ Approved two'], media: [], approvedBy: 'Roman', approvedAt: '2026-12-02T10:00:00.000Z',
     });
     expect(card.note).toMatch(/post exactly snapshot\.parts/);
     expect(card.version).toBe(3);

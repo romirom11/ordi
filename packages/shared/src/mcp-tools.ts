@@ -206,6 +206,14 @@ export const MCP_TOOLS = {
   link_content_to_lead: { title: 'Link a comment or reply to a lead', kind: 'write' },
   list_lead_touches: { title: 'List a lead\'s social touches', kind: 'read' },
   log_lead_reply: { title: 'Log a lead\'s reply', kind: 'write' },
+  // The media library (U6). Media are part of what an approval covers, so
+  // attaching or detaching on an approved publication waits for a person,
+  // as update_content does; on a draft it runs at once
+  // (MCP_SOMETIMES_APPROVAL_TOOLS).
+  upload_asset: { title: 'Upload a media asset', kind: 'write' },
+  list_assets: { title: 'List media assets', kind: 'read' },
+  attach_asset_to_content: { title: 'Attach media to a publication', kind: 'destructive', idempotent: true },
+  detach_asset_from_content: { title: 'Detach media from a publication', kind: 'destructive', idempotent: true },
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
@@ -256,10 +264,16 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
  *   change made another way since the last upsert, or one a person has in
  *   review or approved. Without force the API refuses those outright, so an
  *   agent re-running its own untouched plan, and creating, run at once.
- * Both decide in their handlers, after reading the publication
- * (packages/mcp/src/content.ts).
+ * - attach_asset_to_content and detach_asset_from_content, when the
+ *   publication is approved (or paused from approved): its media are part
+ *   of the snapshot, so the change withdraws a person's approval. On a
+ *   draft they run at once.
+ * They decide in their handlers, after reading the publication
+ * (packages/mcp/src/content.ts, content-media.ts).
  */
-export const MCP_SOMETIMES_APPROVAL_TOOLS = ['upsert_task', 'update_task', 'update_content', 'upsert_content'] as const satisfies readonly McpToolName[];
+export const MCP_SOMETIMES_APPROVAL_TOOLS = [
+  'upsert_task', 'update_task', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
+] as const satisfies readonly McpToolName[];
 
 /** The update_task arguments that replace what people wrote: a call that sets one of them waits for approval. */
 export const UPDATE_TASK_REWRITE_FIELDS = ['title', 'text'] as const;
@@ -272,7 +286,9 @@ const SOMETIMES = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
  * confirm policy (packages/mcp/src/annotations.ts). Each passes the record it
  * found as the proposal's target, and an approved call is pinned to it.
  */
-export const MCP_SELF_PROPOSING_TOOLS = ['upsert_task', 'update_brand', 'update_content', 'upsert_content'] as const satisfies readonly McpToolName[];
+export const MCP_SELF_PROPOSING_TOOLS = [
+  'upsert_task', 'update_brand', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
+] as const satisfies readonly McpToolName[];
 
 /** The self-proposing tools whose approved call refuses when its key now names another record (pinnedUpsertTarget). */
 export const MCP_PINNED_UPSERT_TOOLS = ['upsert_task', 'upsert_content'] as const satisfies readonly McpToolName[];
