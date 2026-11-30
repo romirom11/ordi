@@ -179,9 +179,9 @@ function NewBrandDialog({ open, onClose, projects }: { open: boolean; onClose: (
   });
 
   return (
-    <Dialog open={open} onClose={onClose} title={t('content.newBrand')}>
+    <Dialog open={open} onClose={onClose} title={t('content.newBrand')} width={460}>
       <form
-        className="space-y-3"
+        className="space-y-3 px-4 pb-4 pt-1"
         onSubmit={(e) => { e.preventDefault(); if (name.trim() && projectId) create.mutate(); }}
       >
         <label className="block">
