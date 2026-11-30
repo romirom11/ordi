@@ -75,7 +75,10 @@ test('an idea becomes a publication, and the rubric balance moves with it', asyn
 
   // Beside the calendar the balance now counts both, each rubric on its target.
   await page.goto(`/content?brand=${brand.id}`);
-  await page.getByTestId('balance-toggle').click();
+  // The balance is a display option of the plan, behind the floating Display button.
+  await page.getByRole('button', { name: 'Display', exact: true }).click();
+  await page.getByRole('switch', { name: 'Rubric balance' }).click();
+  await page.keyboard.press('Escape');
   await expect(page).toHaveURL(/balance=1/);
   const planBalance = page.getByTestId('rubric-balance');
   await expect(planBalance.getByTestId('rubric-balance-total')).toContainText('Publications in the period: 2');

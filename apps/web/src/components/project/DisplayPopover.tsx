@@ -5,10 +5,10 @@
  */
 import type { ReactNode } from 'react';
 import {
-  ArrowDownWideNarrow, ArrowUpNarrowWide, CalendarDays, Columns3, GanttChart, List, SlidersHorizontal, Table2,
+  ArrowDownWideNarrow, ArrowUpNarrowWide, CalendarDays, Columns3, GanttChart, List, Table2,
 } from 'lucide-react';
 import { IconButton, SegmentedControl, Select, Switch, Tooltip, cn } from '../ui';
-import { DropdownMenu } from '../overlays';
+import { DisplayMenu, DisplayRow } from '../views/ViewControls';
 import { useT } from '../../lib/i18n';
 import {
   DEFAULT_PREFS, DISPLAY_PROPS, GROUPINGS, ORDERINGS,
@@ -22,15 +22,6 @@ const VIEW_ICONS: { key: TaskView; icon: ReactNode; labelKey: string }[] = [
   { key: 'timeline', icon: <GanttChart size={14} />, labelKey: 'tasks.timeline' },
   { key: 'spreadsheet', icon: <Table2 size={14} />, labelKey: 'tasks.spreadsheet' },
 ];
-
-function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex h-8 items-center justify-between gap-3 px-1">
-      <span className="truncate text-[13px] text-muted-foreground">{label}</span>
-      <span className="shrink-0">{children}</span>
-    </div>
-  );
-}
 
 export function DisplayPopover({ prefs, onChange, side = 'bottom', cyclesEnabled = false }: {
   prefs: TaskViewPrefs; onChange: (patch: Partial<TaskViewPrefs>) => void;
@@ -59,18 +50,7 @@ export function DisplayPopover({ prefs, onChange, side = 'bottom', cyclesEnabled
   const dirLabel = t(desc ? 'tasksview.orderDesc' : 'tasksview.orderAsc');
 
   return (
-    <DropdownMenu
-      align="end"
-      side={side}
-      width={300}
-      trigger={
-        <Tooltip label={t('tasksview.display')} side={side}>
-          <IconButton size="md" aria-label={t('tasksview.display')}>
-            <SlidersHorizontal size={15} />
-          </IconButton>
-        </Tooltip>
-      }
-    >
+    <DisplayMenu side={side}>
       <div className="px-1.5 pb-1.5 pt-1.5">
         <SegmentedControl
           className="w-full"
@@ -81,7 +61,7 @@ export function DisplayPopover({ prefs, onChange, side = 'bottom', cyclesEnabled
       </div>
 
       <div className="border-t border-border px-1 py-1">
-        <Row label={t('tasksview.grouping')}>
+        <DisplayRow label={t('tasksview.grouping')}>
           <Select
             value={prefs.grouping}
             disabled={!isListy}
@@ -90,8 +70,8 @@ export function DisplayPopover({ prefs, onChange, side = 'bottom', cyclesEnabled
           >
             {GROUPINGS.filter((g) => g !== 'cycle' || cyclesEnabled).map((g) => <option key={g} value={g}>{groupingLabel[g]}</option>)}
           </Select>
-        </Row>
-        <Row label={t('tasksview.ordering')}>
+        </DisplayRow>
+        <DisplayRow label={t('tasksview.ordering')}>
           <span className="flex items-center gap-1">
             <Select
               value={prefs.ordering}
@@ -110,13 +90,13 @@ export function DisplayPopover({ prefs, onChange, side = 'bottom', cyclesEnabled
               </IconButton>
             </Tooltip>
           </span>
-        </Row>
-        <Row label={t('tasksview.showSubtasks')}>
+        </DisplayRow>
+        <DisplayRow label={t('tasksview.showSubtasks')}>
           <Switch checked={prefs.showSubtasks} onChange={(v) => onChange({ showSubtasks: v })} label={t('tasksview.showSubtasks')} />
-        </Row>
-        <Row label={t('tasksview.showEmptyGroups')}>
+        </DisplayRow>
+        <DisplayRow label={t('tasksview.showEmptyGroups')}>
           <Switch checked={prefs.showEmptyGroups} onChange={(v) => onChange({ showEmptyGroups: v })} label={t('tasksview.showEmptyGroups')} />
-        </Row>
+        </DisplayRow>
       </div>
 
       <div className="border-t border-border px-1 pb-1.5 pt-1.5">
@@ -153,6 +133,6 @@ export function DisplayPopover({ prefs, onChange, side = 'bottom', cyclesEnabled
           {t('tasksview.reset')}
         </button>
       </div>
-    </DropdownMenu>
+    </DisplayMenu>
   );
 }

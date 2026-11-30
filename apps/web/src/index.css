@@ -570,3 +570,20 @@ body {
 @media (min-width: 1024px) {
   :root[data-assistant-open] { --assistant-inset: 428px; }
 }
+
+/* A tab strip whose trailing side holds the active tab's own controls (the
+   content plan's date navigation). One line when both fit; below that the
+   controls get a row of their own under the tabs, left-aligned with them,
+   separated by a hairline, rather than wrapping into a ragged second line. */
+.tab-strip { container-type: inline-size; }
+/* 800px: the widest one-line case is the Week range in Ukrainian ("пн, 30 лист. – нд, 6 груд."), which needs a 767px strip. */
+@container (max-width: 800px) {
+  .tab-strip-row { flex-direction: column; align-items: stretch; }
+  .tab-strip-tools:not(:empty) {
+    margin-inline: -1rem;
+    padding: 0.25rem 1rem;
+    min-height: 44px;
+    border-top: 1px solid hsl(var(--border));
+  }
+  .tab-strip-divider { display: none; }
+}

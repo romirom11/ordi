@@ -11,7 +11,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Bot, ExternalLink, Lightbulb, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Bot, CircleDot, ExternalLink, Hash, Lightbulb, Plus, Search, SignalHigh, Sparkles, Tag, Trash2, UserCircle2 } from 'lucide-react';
 import { CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
@@ -20,8 +20,9 @@ import {
   activeUsers, byName, useContentIdea, useContentIdeas, useUsersLookup, useWorkspaceTimeZone,
   type ContentBrand, type ContentIdea, type ContentItem,
 } from '../../lib/queries';
-import { Button, EmptyState, IconButton, Input, Select, Skeleton, Textarea, cn } from '../ui';
+import { Avatar, Button, EmptyState, IconButton, Input, Select, Skeleton, Textarea, cn } from '../ui';
 import { ConfirmDialog, Dialog, SidePanel, toast } from '../overlays';
+import { FilterChipsRow, FilterMenu, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
 import { BrandDot } from './shared';
 import { fill } from './i18n';
 import { StatusBadge } from './itemBits';
@@ -68,6 +69,10 @@ function RubricChip({ rubric }: { rubric: NonNullable<ContentIdea['rubric']> }) 
     </Chip>
   );
 }
+
+const rubricDot = (color: string, size = 8) => (
+  <span aria-hidden className="mx-0.5 block shrink-0 rounded-full" style={{ width: size, height: size, background: color }} />
+);
 
 /** What a failed idea write tells the reader. */
 function ideaError(e: unknown, t: (k: string) => string): string {
@@ -123,85 +128,127 @@ export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; b
   const people = byName(activeUsers(users.data));
   const openIdea = (id: string | null) => setParam('idea', id);
 
+  // The filters, in the shared Filter popover: picking the picked value again
+  // takes it back; a brand change clears the rubric (setParam does).
+  const pick = (k: string, cur: string, v: string) => setParam(k, cur === v ? null : v);
+  const rubrics = (brand?.rubrics ?? []).filter((r) => !r.archived || r.id === rubricId);
+  const statusLabel = (st: string) => (st === 'all' ? t('content.filter.anyStatus') : t(`idea.status.${st}`));
+  const dims: FilterDim[] = [
+    {
+      key: 'brand', label: t('content.filter.brand'), icon: <Tag size={14} />, count: brandId ? 1 : 0,
+      options: own.map((b) => ({ key: b.id, icon: <BrandDot color={b.color} size={9} />, label: b.name, selected: brandId === b.id, toggle: () => pick('brand', brandId, b.id) })),
+    },
+    // Rubrics belong to a brand: the kind appears once a brand is picked.
+    ...(brand ? [{
+      key: 'rubric', label: t('content.filter.rubric'), icon: <Hash size={14} />, count: rubricId ? 1 : 0,
+      options: rubrics.map((r) => ({ key: r.id, icon: rubricDot(r.color), label: r.name, selected: rubricId === r.id, toggle: () => pick('rubric', rubricId, r.id) })),
+    }] : []),
+    {
+      // "New" is the default: picking it, or the picked one again, goes back to it.
+      key: 'status', label: t('content.filter.status'), icon: <CircleDot size={14} />, count: status !== 'new' ? 1 : 0,
+      options: [...CONTENT_IDEA_STATUSES, 'all'].map((st) => ({
+        key: st, icon: <CircleDot size={14} />, label: statusLabel(st), selected: status === st,
+        toggle: () => setParam('status', st === 'new' || status === st ? null : st),
+      })),
+    },
+    {
+      key: 'priority', label: t('idea.priorityLabel'), icon: <SignalHigh size={14} />, count: priority ? 1 : 0,
+      options: [...CONTENT_IDEA_PRIORITIES].reverse().map((p) => ({ key: p, icon: <SignalHigh size={14} />, label: t(`idea.priority.${p}`), selected: priority === p, toggle: () => pick('priority', priority, p) })),
+    },
+    {
+      key: 'by', label: t('idea.proposedBy'), icon: <UserCircle2 size={14} />, count: proposedBy ? 1 : 0,
+      options: people.map((u) => ({
+        key: u.id, icon: <Avatar name={u.name} src={u.avatar} size={16} agent={u.actorType === 'agent'} />, label: u.name,
+        selected: proposedBy === u.id, toggle: () => pick('by', proposedBy, u.id),
+      })),
+    },
+  ];
+  const chips: ChipSpec[] = [];
+  if (brandId) chips.push({ key: 'brand', icon: brand ? <BrandDot color={brand.color} size={8} /> : <Tag size={12} />, label: brand?.name ?? t('content.filter.brand'), onRemove: () => setParam('brand', null) });
+  if (rubricId) {
+    const r = brand?.rubrics?.find((x) => x.id === rubricId);
+    chips.push({ key: 'rubric', icon: r ? rubricDot(r.color, 7) : <Hash size={12} />, label: r?.name ?? t('content.filter.rubric'), onRemove: () => setParam('rubric', null) });
+  }
+  if (status !== 'new') chips.push({ key: 'status', icon: <CircleDot size={12} className="text-muted-foreground" />, label: statusLabel(status), onRemove: () => setParam('status', null) });
+  if (priority) chips.push({ key: 'priority', icon: <SignalHigh size={12} className="text-muted-foreground" />, label: t(`idea.priority.${priority}`), onRemove: () => setParam('priority', null) });
+  if (proposedBy) {
+    const u = (users.data ?? []).find((x) => x.id === proposedBy);
+    chips.push({ key: 'by', icon: <Avatar name={u?.name ?? '?'} src={u?.avatar} size={14} agent={u?.actorType === 'agent'} />, label: u?.name ?? '?', onRemove: () => setParam('by', null) });
+  }
+  const clearFilters = () => {
+    const next = new URLSearchParams(sp);
+    for (const k of ['brand', 'rubric', 'status', 'priority', 'by']) next.delete(k);
+    go(next);
+  };
+
   if (!brandsLoading && !own.length) {
     return (
-      <div className="rounded-lg border border-border bg-card">
-        <EmptyState icon={<Lightbulb size={18} />} title={t('idea.noBrands')} hint={t('idea.noBrandsHint')} />
+      <div className="p-4">
+        <div className="rounded-lg border border-border bg-card">
+          <EmptyState icon={<Lightbulb size={18} />} title={t('idea.noBrands')} hint={t('idea.noBrandsHint')} />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="flex items-start gap-3">
-      <div className="min-w-0 flex-1 space-y-3">
-        <div className="flex flex-wrap items-center gap-2" data-testid="idea-filters">
-          <div className="relative w-56">
-            <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
-            <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('idea.search')} className="pl-7" aria-label={t('idea.search')} />
-          </div>
-          <Select value={brandId} onChange={(e) => setParam('brand', e.target.value || null)} aria-label={t('content.filter.brand')}>
-            <option value="">{t('content.filter.allBrands')}</option>
-            {own.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </Select>
-          {brand && (
-            <Select value={rubricId} onChange={(e) => setParam('rubric', e.target.value || null)} aria-label={t('content.filter.rubric')}>
-              <option value="">{t('content.filter.allRubrics')}</option>
-              {(brand.rubrics ?? []).filter((r) => !r.archived || r.id === rubricId).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-            </Select>
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* One quiet line with the search; the filters sit behind the floating
+          Filter button and show as chips once set, as on the plan. */}
+      <div className="flex min-h-[44px] items-center gap-2 border-b border-border px-4 py-1.5" data-testid="idea-filters">
+        <div className="relative w-56">
+          <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
+          <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('idea.search')} className="pl-7" aria-label={t('idea.search')} />
+        </div>
+      </div>
+      <FilterChipsRow chips={chips} onClear={clearFilters} />
+      <ViewFab>
+        <FilterMenu dims={dims} active={chips.length > 0} side="top" />
+      </ViewFab>
+
+      {/* pb-16: room under the last row for the floating filter button. */}
+      <div className="flex items-start gap-3 p-4 pb-16">
+        <div className="min-w-0 flex-1 space-y-3">
+          {/* A brand picked in the filter is where a quick add goes: none when the reader only reads it. */}
+          {writable.length > 0 && (!brand || brand.access.edit) && <QuickAdd brands={writable} brandId={brand?.id} />}
+
+          {ideas.isLoading || brandsLoading ? (
+            <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+          ) : ideas.isError ? (
+            <p className="text-sm text-destructive">{t('idea.loadFailed')}</p>
+          ) : groups.length === 0 ? (
+            <div className="rounded-lg border border-border bg-card">
+              <EmptyState icon={<Lightbulb size={18} />} title={t('idea.empty')} hint={t('idea.emptyHint')} />
+            </div>
+          ) : (
+            <div className="space-y-4" data-testid="idea-list">
+              {groups.map((g) => (
+                <section key={g.brand.id} aria-label={g.brand.name}>
+                  <h3 className="mb-1.5 flex items-center gap-2 px-1 text-xs font-semibold">
+                    <BrandDot color={g.brand.color} size={10} />
+                    {g.brand.name}
+                    <span className="font-normal tabular-nums text-faint">{g.ideas.length}</span>
+                  </h3>
+                  <div className="divide-y divide-border rounded-lg border border-border bg-card">
+                    {g.ideas.map((i) => (
+                      <IdeaRow key={i.id} idea={i} onOpen={() => openIdea(i.id)} onMake={() => setMaking(i)}
+                        onOpenItem={(id) => navigate(`/content?item=${id}`)} />
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
           )}
-          <Select value={status} onChange={(e) => setParam('status', e.target.value === 'new' ? null : e.target.value)} aria-label={t('content.filter.status')}>
-            {CONTENT_IDEA_STATUSES.map((s) => <option key={s} value={s}>{t(`idea.status.${s}`)}</option>)}
-            <option value="all">{t('content.filter.anyStatus')}</option>
-          </Select>
-          <Select value={priority} onChange={(e) => setParam('priority', e.target.value || null)} aria-label={t('idea.priorityLabel')}>
-            <option value="">{t('idea.anyPriority')}</option>
-            {[...CONTENT_IDEA_PRIORITIES].reverse().map((p) => <option key={p} value={p}>{t(`idea.priority.${p}`)}</option>)}
-          </Select>
-          <Select value={proposedBy} onChange={(e) => setParam('by', e.target.value || null)} aria-label={t('idea.proposedBy')}>
-            <option value="">{t('idea.anyone')}</option>
-            {people.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-          </Select>
         </div>
 
-        {/* A brand picked in the filter is where a quick add goes: none when the reader only reads it. */}
-        {writable.length > 0 && (!brand || brand.access.edit) && <QuickAdd brands={writable} brandId={brand?.id} />}
-
-        {ideas.isLoading || brandsLoading ? (
-          <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
-        ) : ideas.isError ? (
-          <p className="text-sm text-destructive">{t('idea.loadFailed')}</p>
-        ) : groups.length === 0 ? (
-          <div className="rounded-lg border border-border bg-card">
-            <EmptyState icon={<Lightbulb size={18} />} title={t('idea.empty')} hint={t('idea.emptyHint')} />
-          </div>
-        ) : (
-          <div className="space-y-4" data-testid="idea-list">
-            {groups.map((g) => (
-              <section key={g.brand.id} aria-label={g.brand.name}>
-                <h3 className="mb-1.5 flex items-center gap-2 px-1 text-xs font-semibold">
-                  <BrandDot color={g.brand.color} size={10} />
-                  {g.brand.name}
-                  <span className="font-normal tabular-nums text-faint">{g.ideas.length}</span>
-                </h3>
-                <div className="divide-y divide-border rounded-lg border border-border bg-card">
-                  {g.ideas.map((i) => (
-                    <IdeaRow key={i.id} idea={i} onOpen={() => openIdea(i.id)} onMake={() => setMaking(i)}
-                      onOpenItem={(id) => navigate(`/content?item=${id}`)} />
-                  ))}
-                </div>
-              </section>
-            ))}
-          </div>
-        )}
+        <RubricBalancePanel
+          brands={own}
+          brandId={brandId || undefined}
+          refreshAt={ideas.dataUpdatedAt}
+          onOpenItem={(id) => navigate(`/content?item=${id}`)}
+          className={cn('sticky hidden lg:block', chips.length > 0 ? 'top-12' : 'top-3')}
+        />
       </div>
-
-      <RubricBalancePanel
-        brands={own}
-        brandId={brandId || undefined}
-        refreshAt={ideas.dataUpdatedAt}
-        onOpenItem={(id) => navigate(`/content?item=${id}`)}
-        className="sticky top-3 hidden lg:block"
-      />
 
       <IdeaPanel ideaId={ideaId} brands={own} onClose={() => openIdea(null)} onMake={(i) => setMaking(i)} />
       <MakePublicationDialog idea={making} brands={own} onClose={() => setMaking(null)} />

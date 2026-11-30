@@ -13,6 +13,10 @@ import { useMe } from '../../lib/auth';
 import type { ProjectOption } from '../../lib/projectRoles';
 import { brandProjects } from './brandProjects';
 
+/* A SearchSelect in a Content toolbar (the media library's Upload to): a
+ * long brand truncates instead of stretching the row. */
+export const FILTER_PILL = 'max-w-[14rem]';
+
 /**
  * The projects where the user may create a brand (`member`) or move one to
  * (`admin`), by their effective role (brandProjects.ts). `loading` while the

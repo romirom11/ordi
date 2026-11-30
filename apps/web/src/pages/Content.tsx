@@ -13,18 +13,18 @@
  */
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Megaphone, Plus } from 'lucide-react';
+import { CalendarDays, Image as ImageIcon, Lightbulb, Megaphone, Plus, Tag } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
 import { useContentBrands, type ContentBrand } from '../lib/queries';
 import type { ProjectOption } from '../lib/projectRoles';
-import { Breadcrumbs, Button, EmptyState, Input, PageBody, PageHeader, Select, Skeleton, Tabs } from '../components/ui';
+import { Breadcrumbs, Button, EmptyState, Input, PageHeader, Select, Skeleton, Tabs } from '../components/ui';
 import { Dialog, toast } from '../components/overlays';
 import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel';
 import { BrandDot, NetworkIcon, useBrandProjects } from '../components/content/shared';
 import { fill } from '../components/content/i18n';
-import { ContentPlan } from '../components/content/ContentPlan';
+import { ContentPlan, writableBrands } from '../components/content/ContentPlan';
 import { IdeasView } from '../components/content/IdeasView';
 import { MediaLibrary } from '../components/content/MediaLibrary';
 import { AssetPanel } from '../components/content/AssetPanel';
@@ -45,6 +45,8 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
   const library = can('projects.read');
   const brands = useContentBrands();
   const [creating, setCreating] = useState(false);
+  const [creatingItem, setCreatingItem] = useState(false);
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
   // A brand is created in a project where the user is a member or admin; a
   // guest of a project reads its brands but never creates one.
   const targets = useBrandProjects('member').projects;
@@ -54,52 +56,71 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
   const seesIdeas = list.some((b) => b.rubrics !== undefined);
 
   return (
-    <div>
+    <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title={t('nav.content')}
         subtitle={tab === 'plan' ? t('content.planSubtitle') : tab === 'ideas' ? t('content.ideasSubtitle') : tab === 'media' ? t('content.media.subtitle') : t('content.subtitle')}
         breadcrumbs={<Breadcrumbs items={[{ label: t('nav.content') }]} />}
-        actions={tab === 'brands' && mayCreate && <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>}
+        actions={
+          // The one primary action of the tab, as CRM's New deal.
+          tab === 'plan' ? (writableBrands(list).length > 0 && (
+            <Button size="sm" onClick={() => setCreatingItem(true)}><Plus size={14} /> {t('content.newItem')}</Button>
+          )) : tab === 'brands' ? (mayCreate && (
+            <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>
+          )) : undefined
+        }
       />
-      <PageBody width="wide">
-        <Tabs<ContentTab>
-          className="mb-4"
-          value={tab}
-          onChange={(next) => navigate(TAB_PATHS[next])}
-          tabs={[
-            { key: 'plan', label: t('content.tab.plan') },
-            ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas') }] : []),
-            { key: 'brands', label: t('content.tab.brands') },
-            ...(library ? [{ key: 'media' as const, label: t('content.tab.media') }] : []),
-          ]}
-        />
-        {tab === 'plan' ? (
-          <ContentPlan brands={list} brandsLoading={brands.isLoading} />
-        ) : tab === 'ideas' ? (
-          <IdeasView brands={list} brandsLoading={brands.isLoading} />
-        ) : tab === 'media' ? (
-          library
-            ? <MediaLibrary brands={list} onOpen={(id) => navigate(`/content/media/${id}`)} />
-            : <p className="text-sm text-muted-foreground">{t('content.media.loadFailed')}</p>
-        ) : brands.isLoading ? (
-          <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
-        ) : brands.isError ? (
-          <p className="text-sm text-destructive">{t('content.loadFailed')}</p>
-        ) : list.length === 0 ? (
-          <div className="rounded-lg border border-border bg-card">
-            <EmptyState
-              icon={<Megaphone size={18} />}
-              title={t('content.empty')}
-              hint={mayCreate ? t('content.emptyHint') : t('content.emptyGuestHint')}
-              action={mayCreate ? <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button> : undefined}
-            />
-          </div>
-        ) : (
-          <div className="divide-y divide-border rounded-lg border border-border bg-card">
-            {list.map((b) => <BrandRow key={b.id} brand={b} onOpen={() => navigate(`/content/brands/${b.id}`)} />)}
-          </div>
-        )}
-      </PageBody>
+      <div className="tab-strip border-b border-border">
+        <div className="tab-strip-row flex min-h-[44px] items-center gap-x-3 px-4">
+          <Tabs<ContentTab>
+            className="py-1"
+            value={tab}
+            onChange={(next) => navigate(TAB_PATHS[next])}
+            tabs={[
+              { key: 'plan', label: t('content.tab.plan'), icon: <CalendarDays size={15} /> },
+              ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas'), icon: <Lightbulb size={15} /> }] : []),
+              { key: 'brands', label: t('content.tab.brands'), icon: <Tag size={15} /> },
+              ...(library ? [{ key: 'media' as const, label: t('content.tab.media'), icon: <ImageIcon size={15} /> }] : []),
+            ]}
+          />
+          {/* The plan's date navigation renders here (ContentPlan's toolbarSlot),
+              on the tabs' line. When the strip is too narrow for both, it
+              becomes a row of its own under the tabs, left-aligned with them
+              (.tab-strip container query in index.css), instead of wrapping. */}
+          <div ref={setToolbarSlot} className="tab-strip-tools flex min-w-0 grow flex-wrap items-center gap-2 empty:hidden" />
+        </div>
+      </div>
+
+      {tab === 'plan' ? (
+        <ContentPlan brands={list} brandsLoading={brands.isLoading} creating={creatingItem} onCreating={setCreatingItem} toolbarSlot={toolbarSlot} />
+      ) : tab === 'ideas' ? (
+        <IdeasView brands={list} brandsLoading={brands.isLoading} />
+      ) : tab === 'media' ? (
+        library
+          ? <MediaLibrary brands={list} onOpen={(id) => navigate(`/content/media/${id}`)} />
+          : <p className="p-4 text-sm text-muted-foreground">{t('content.media.loadFailed')}</p>
+      ) : (
+        <div className="p-4">
+          {brands.isLoading ? (
+            <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+          ) : brands.isError ? (
+            <p className="text-sm text-destructive">{t('content.loadFailed')}</p>
+          ) : list.length === 0 ? (
+            <div className="rounded-lg border border-border bg-card">
+              <EmptyState
+                icon={<Megaphone size={18} />}
+                title={t('content.empty')}
+                hint={mayCreate ? t('content.emptyHint') : t('content.emptyGuestHint')}
+                action={mayCreate ? <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button> : undefined}
+              />
+            </div>
+          ) : (
+            <div className="divide-y divide-border rounded-lg border border-border bg-card">
+              {list.map((b) => <BrandRow key={b.id} brand={b} onOpen={() => navigate(`/content/brands/${b.id}`)} />)}
+            </div>
+          )}
+        </div>
+      )}
 
       <BrandPanel brandId={brandId ?? null} onClose={() => navigate('/content/brands')} />
       {library && <AssetPanel assetId={assetId ?? null} onClose={() => navigate('/content/media')} />}
