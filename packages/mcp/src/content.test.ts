@@ -134,6 +134,8 @@ describe('update_brand', () => {
       method: 'PATCH', path: `/content/brands/${BRAND_ID}`,
       body: { tone: 'Dry', bannedWords: ['revolutionary', 'AgentPass'], version: 4 },
     });
+    // A receipt, not the card: an approved proposal keeps this as its result.
+    expect(body(res)).toEqual({ action: 'updated', brandId: BRAND_ID, version: 5 });
   });
 
   it('refuses a call that changes nothing', async () => {
@@ -144,7 +146,7 @@ describe('update_brand', () => {
     expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
   });
 
-  it('is destructive, so under the irreversible policy every call is a proposal and nothing reaches the API', async () => {
+  it('is destructive, so under the irreversible policy every call is a proposal and nothing is written', async () => {
     expect(MCP_TOOLS.update_brand.kind).toBe('destructive');
     expect(mcpToolNeedsApproval('update_brand')).toBe(true);
     expect(mcpToolNeedsApproval('get_brand')).toBe(false);
@@ -155,10 +157,27 @@ describe('update_brand', () => {
     });
     const res = body(await client.callTool({ name: 'update_brand', arguments: { brand: 'Solovei', bannedWords: { add: ['AgentPass'] } } }));
     expect(res).toMatchObject({ proposed: true, proposalId: 'p1', waitingOn: 'Roman' });
-    expect(proposed).toEqual([{ tool: 'update_brand', arguments: { brand: 'Solovei', bannedWords: { add: ['AgentPass'] } } }]);
-    expect(calls).toEqual([]);
+    // The name is looked up with the proposer's access; the proposal names the brand by its id.
+    expect(proposed).toEqual([{ tool: 'update_brand', arguments: { brand: BRAND_ID, bannedWords: { add: ['AgentPass'] } }, target: BRAND_ID }]);
+    expect(calls).toEqual([{ method: 'GET', path: '/content/brands' }]);
     // Reading is never held.
     expect(body(await client.callTool({ name: 'get_brand', arguments: { brand: 'Solovei' } })).name).toBe('Solovei');
+  });
+
+  it('proposes nothing for a name two of the proposer\'s projects share, a guest\'s brand, or a call that changes nothing', async () => {
+    const proposed: ProposedCall[] = [];
+    const confirm = { propose: async (call: ProposedCall) => { proposed.push(call); return { proposalId: 'p1', waitingOn: 'Roman' }; } };
+    const twice = fake();
+    twice.api.get = async <T>(): Promise<T> => ({ data: [brand(), brand({ id: '01JBRAND000000000000000003', project: { id: 'p-3', key: 'CLI', name: 'Client' } })] } as T);
+    const ambiguous: any = await (await connect(twice.api, { confirm })).callTool({ name: 'update_brand', arguments: { brand: 'Solovei', tone: 'Dry' } });
+    expect(ambiguous.isError).toBe(true);
+    expect(ambiguous.content[0].text).toMatch(/More than one brand.*Pass the id/);
+    const guest: any = await (await connect(fake(brand({ card: undefined })).api, { confirm })).callTool({ name: 'update_brand', arguments: { brand: BRAND_ID, tone: 'Dry' } });
+    expect(guest.isError).toBe(true);
+    expect(guest.content[0].text).toMatch(/guest/);
+    const nothing: any = await (await connect(fake().api, { confirm })).callTool({ name: 'update_brand', arguments: { brand: BRAND_ID } });
+    expect(nothing.isError).toBe(true);
+    expect(proposed).toEqual([]);
   });
 
   it('tells the agent to read first and that a person approves the change', async () => {

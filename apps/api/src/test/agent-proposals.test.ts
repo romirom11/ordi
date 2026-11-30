@@ -775,6 +775,50 @@ describe('update_brand (content plan KD8)', () => {
     expect(trail[0]).toMatchObject({ action: 'updated', actorId: ws.users.member!.userId });
   });
 
+  it('names the brand the agent found by its id: approved, it changes that one, never another the approver sees by the name', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const type = await json(owner.post('/project-types', { name: 'Twin type', revenueSource: 'none' }));
+    // The agent's brand sits in a project the approver cannot open; another
+    // project the approver sees has a brand of the same name.
+    const agentsOwn = await json(owner.post('/projects', { name: 'Agent Only', key: 'AGO', projectTypeId: type.id, visibility: 'private' }));
+    const open = await json(owner.post('/projects', { name: 'Open Twin', key: 'OTW', projectTypeId: type.id, visibility: 'workspace' }));
+    await owner.post(`/projects/${agentsOwn.id}/members`, { userId: agentId, role: 'member', canWriteTasks: true });
+    const meant = await json(owner.post('/content/brands', { projectId: agentsOwn.id, name: 'Twin' }));
+    const other = await json(owner.post('/content/brands', { projectId: open.id, name: 'Twin' }));
+
+    const { res } = await agentCalls('update_brand', { brand: 'twin', bannedWords: { add: ['AgentPass'] } });
+    const body = JSON.parse(textOf(res));
+    expect(body.proposed, textOf(res)).toBe(true);
+    const [row] = await getDb().db.select().from(schema.agentProposals).where(eq(schema.agentProposals.id, body.proposalId));
+    expect(row!.arguments).toEqual({ brand: meant.id, bannedWords: { add: ['AgentPass'] } });
+    expect(row!.targetId).toBe(meant.id);
+
+    // The approver cannot open the agent's brand: the card names no brand, and approving changes none.
+    const member = reqAs(ws.users.member!.cookie);
+    const card = await json(member.get(`/agent-proposals/${body.proposalId}`));
+    expect(card.summary).toBe('Change a brand card: a record you cannot open');
+    const decided = await json(member.post(`/agent-proposals/${body.proposalId}/approve`));
+    expect(decided.status).not.toBe('approved');
+    expect((await json(owner.get(`/content/brands/${other.id}`))).card.bannedWords).toEqual([]);
+    expect((await json(owner.get(`/content/brands/${meant.id}`))).card.bannedWords).toEqual([]);
+  });
+
+  it('keeps a receipt as the decided proposal\'s result, not the card', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const brand = await json(owner.post('/content/brands', {
+      projectId: ws.projectId, name: 'Receipt Brand', positioning: 'Confidential positioning line', neverMention: ['the 2023 pivot'],
+    }));
+    const { res } = await agentCalls('update_brand', { brand: brand.id, tone: 'Dry' });
+    const { proposalId } = JSON.parse(textOf(res));
+    const member = reqAs(ws.users.member!.cookie);
+    const approved = await json(member.post(`/agent-proposals/${proposalId}/approve`));
+    expect(approved.status, approved.error).toBe('approved');
+    expect(JSON.parse(approved.result)).toEqual({ action: 'updated', brandId: brand.id, version: brand.version + 1 });
+    const [row] = await getDb().db.select().from(schema.agentProposals).where(eq(schema.agentProposals.id, proposalId));
+    expect(row!.result).not.toContain('Confidential positioning');
+    expect(row!.result).not.toContain('2023 pivot');
+  });
+
   it('is refused outright for an agent whose run does not ask first', async () => {
     const owner = reqAs(ws.users.owner!.cookie);
     const brand = await json(owner.post('/content/brands', { projectId: ws.projectId, name: 'Direct Brand' }));

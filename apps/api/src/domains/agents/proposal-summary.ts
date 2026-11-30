@@ -153,26 +153,20 @@ const RESOLVERS: Record<string, Resolver> = {
     return { label: pg.title, context: pg.space, link: `/kb/${pg.spaceId}/${pg.id}` };
   },
 
-  // The brand by id or name, under its project; the arguments carry card
-  // content, which a guest of the project may not read.
+  // The brand by the id the proposal carries: update_brand resolves the
+  // name it was given with the proposer's access before it proposes
+  // (packages/mcp/src/content.ts), and the approved call changes that id.
+  // The arguments carry card content, which a guest of the project may not
+  // read.
   update_brand: async (actor, args, scope) => {
     if (!actor.access.permissions.has('projects.read')) return hidden;
-    const ref = str(args.brand);
-    if (!ref) return hidden;
+    const id = str(args.brand);
+    if (!id) return hidden;
     const { db } = getDb();
-    const rows = await db.select({ id: contentBrands.id, name: contentBrands.name, projectId: contentBrands.projectId, project: projects.name })
+    const [b] = await db.select({ id: contentBrands.id, name: contentBrands.name, projectId: contentBrands.projectId, project: projects.name })
       .from(contentBrands).innerJoin(projects, eq(projects.id, contentBrands.projectId))
-      .where(and(isNull(contentBrands.deletedAt), isNull(projects.deletedAt),
-        sql`(${contentBrands.id} = ${ref} or lower(${contentBrands.name}) = lower(${ref}))`));
-    // Names repeat across projects. The approved call resolves the name
-    // with the approver's rights, the way this does for its reader: one
-    // match there is the brand it changes; two, and it refuses to guess
-    // (packages/mcp/src/content.ts), so the card names no single brand.
-    const visible = await scope.projectIds();
-    const matches = rows.filter((r) => visible.has(r.projectId));
-    if (!matches.length) return hidden;
-    if (matches.length > 1) return { label: matches[0]!.name, context: 'more than one brand has this name; approving will fail', link: null };
-    const b = matches[0]!;
+      .where(and(eq(contentBrands.id, id), isNull(contentBrands.deletedAt), isNull(projects.deletedAt)));
+    if (!b || !(await scope.projectIds()).has(b.projectId)) return hidden;
     return { label: b.name, context: b.project, link: `/content/brands/${b.id}` };
   },
 

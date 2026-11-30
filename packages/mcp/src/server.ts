@@ -660,7 +660,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   // Upload + project/task cards need their own machinery (multipart, name resolution, fingerprints).
   registerAttachmentTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
-  registerContentTools(server, client);
+  registerContentTools(server, client, { confirm: options.confirm });
 
   if (options.tools === 'on-demand') enableToolsOnDemand(server, registry);
 

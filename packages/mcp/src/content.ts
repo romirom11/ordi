@@ -14,12 +14,19 @@
  * changes, not a whole card: lists and facts change by add and remove,
  * applied to the card as it is when the call runs, so nothing a person
  * added in between is lost.
+ *
+ * update_brand stores its proposal itself (annotations.ts leaves it so):
+ * the brand it names is looked up first, with the proposer's own access,
+ * and the proposal carries that brand's id. Approved, the call changes that
+ * brand and no other, though the approver may see another brand by the
+ * same name; the proposal's summary names the same one.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { OrdiClient } from './client';
 import { wrap } from './format';
 import { apiPath } from './paths';
+import { proposeCall, type ConfirmPolicy } from './proposals';
 
 type Row = Record<string, any>;
 
@@ -175,7 +182,8 @@ export function brandOut(b: Row) {
   };
 }
 
-export function registerContentTools(server: McpServer, client: OrdiClient) {
+export function registerContentTools(server: McpServer, client: OrdiClient, opts: { confirm?: ConfirmPolicy } = {}) {
+  const { confirm } = opts;
   server.tool('list_brands', 'List the content brands this token can see (each belongs to a project), with their accounts: the way to find a brand before get_brand. The rules a writer follows are on the card, which only get_brand returns.', {
     project: z.string().optional().describe('Only the brands of this project: its key (e.g. SOL) or id'),
   }, ({ project }) => wrap(async () => {
@@ -221,7 +229,10 @@ export function registerContentTools(server: McpServer, client: OrdiClient) {
     if (!current.card) throw new Error('This token reaches the brand as a guest of its project and cannot change its card.');
     const patch = brandPatch(current as { name: string; color: string; card: BrandCard }, args);
     if (!Object.keys(patch).length) throw new Error('Nothing to change: name at least one field of the card.');
+    // Stored, not run: by the id of the brand this token found.
+    if (confirm) return proposeCall(confirm, { tool: 'update_brand', arguments: { ...args, brand: String(current.id) }, target: String(current.id) });
     const updated = await client.patch<Row>(apiPath`/content/brands/${current.id}`, { ...patch, version: current.version });
-    return brandOut(updated);
-  }));
+    // A receipt, not the card: an approved proposal keeps what its call answered.
+    return { action: 'updated' as const, brandId: String(updated.id), version: Number(updated.version) };
+  }, { keep: ['version'] }));
 }
