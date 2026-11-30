@@ -470,6 +470,13 @@
       "when": 1796052041638,
       "tag": "0066_instance_telemetry",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796057036727,
+      "tag": "0067_session_client",
+      "breakpoints": true
     }
   ]
 }

@@ -4,10 +4,19 @@ import { PERMISSIONS } from '../permissions';
 import { DATE_FORMATS, type DateFormat } from '../constants';
 import { MY_AGENT_TOKEN_DEFAULT_DAYS } from './agents';
 
+/** Which app a sign-in comes from (sessions.client): the desktop app or a browser. */
+export const sessionClientSchema = z.enum(['desktop', 'web']);
+
 export const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
   totp: z.string().optional(),
+  /**
+   * Which client is signing in, recorded on the session for the usage
+   * statistics. A body field rather than a header: an older server strips
+   * it, where an unknown header would fail the desktop app's CORS preflight.
+   */
+  client: sessionClientSchema.optional(),
 });
 
 export const acceptInviteSchema = z.object({

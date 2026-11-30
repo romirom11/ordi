@@ -53,6 +53,9 @@ export function authRoutes() {
       id: ulid(), userId: user.id, token,
       expiresAt: new Date(Date.now() + 30 * 24 * 3600_000),
       ipAddress: ip, userAgent: c.req.header('user-agent') ?? '',
+      // For the usage statistics only. A client that does not say (an older
+      // build, a script) is left unknown rather than guessed.
+      client: body.client ?? null,
     });
     setCookie(c, SESSION_COOKIE, token, {
       httpOnly: true, sameSite: 'Lax', secure: env.isProd, path: '/', maxAge: 30 * 24 * 3600,
@@ -413,7 +416,7 @@ export function authRoutes() {
     await db.insert(schema.sessions).values({
       id: ulid(), userId: user.id, token,
       expiresAt: new Date(Date.now() + 30 * 24 * 3600_000),
-      ipAddress: ip, userAgent: row.deviceLabel,
+      ipAddress: ip, userAgent: row.deviceLabel, client: 'desktop',
     });
     // Single use: burn the request rather than leaving a redeemable code around.
     await db.delete(schema.desktopAuthRequests).where(eq(schema.desktopAuthRequests.id, row.id));

@@ -7,8 +7,9 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { getDb, schema, eq, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
-import { buildHeartbeat, heartbeatTimestamp, heartbeatUuid, moduleOfEntity, sendHeartbeat, uuidV5 } from '../core/telemetry';
+import { sha256 } from '../lib/crypto';
+import { resetDb, seedRolesAndUsers, reqAs, anon, json } from './helpers';
+import { SIZE_BUCKETS, buildHeartbeat, heartbeatTimestamp, heartbeatUuid, moduleOfEntity, sendHeartbeat, sizeBucket, uuidV5 } from '../core/telemetry';
 
 const WORKSPACE_NAME = 'Hidden Workspace Name Ltd';
 const COMPANY_NAME = 'Confidential Client Corp';
@@ -19,6 +20,8 @@ let member: ReturnType<typeof reqAs>;
 let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
 let agentUserId: string;
 let previousName: string | undefined;
+let projectId: string;
+let goneUserId: string;
 const now = new Date();
 const ago = (hours: number) => new Date(now.getTime() - hours * 3600_000);
 
@@ -49,6 +52,7 @@ beforeAll(async () => {
   expect((await owner.post('/companies', { name: COMPANY_NAME, status: 'active' })).status).toBe(201);
   const type = await json(owner.post('/project-types', { name: 'Delivery', revenueSource: 'none' }));
   const project = await json(owner.post('/projects', { name: 'Project Nightingale', key: 'NGT', projectTypeId: type.id }));
+  projectId = project.id;
   expect((await owner.post('/tasks', { projectId: project.id, title: TASK_TITLE })).status).toBe(201);
 
   // Start the counts from a known state: everything above is wiped, and the
@@ -82,8 +86,9 @@ beforeAll(async () => {
   await activity('task', agentUserId, ago(1), { actorType: 'agent' });
   await db.insert(schema.agentRuns).values({ id: ulid(), agentUserId, subject: 'conversation', conversationId: ulid(), status: 'succeeded', trigger: 'manual', runtime: 'claude_code', createdAt: ago(1), startedAt: ago(1) });
   // A person who has left: counted in total, not in active.
+  goneUserId = ulid();
   await db.insert(schema.users).values({
-    id: ulid(), email: 'gone@test.local', name: 'Gone Person', roleId: (await db.select().from(schema.users).where(eq(schema.users.id, users.member!.userId)))[0]!.roleId, isActive: false,
+    id: goneUserId, email: 'gone@test.local', name: 'Gone Person', roleId: (await db.select().from(schema.users).where(eq(schema.users.id, users.member!.userId)))[0]!.roleId, isActive: false,
   });
 });
 
@@ -117,8 +122,9 @@ describe('the heartbeat', () => {
     expect(event.properties.$geoip_disable).toBe(true);
     // Every value is a count, a switch, a version or a fixed label.
     for (const [key, value] of Object.entries(event.properties)) {
-      if (typeof value === 'string') expect(['$lib', 'app_version', 'deployment'], key).toContain(key);
+      if (typeof value === 'string') expect(['$lib', 'app_version', 'deployment', 'size_projects', 'size_clients', 'size_tasks'], key).toContain(key);
     }
+    for (const key of ['size_projects', 'size_clients', 'size_tasks']) expect(SIZE_BUCKETS).toContain(event.properties[key]);
   });
 
   it('counts people, modules, agents and MCP use correctly', async () => {
@@ -152,6 +158,26 @@ describe('the heartbeat', () => {
     expect(p.mcp_people_active_30d).toBe(1);
   });
 
+  it('gives the size of the install as a range: one live project, client and task', async () => {
+    const { properties: p } = await buildHeartbeat(now);
+    expect(p.size_projects).toBe('1-10');
+    expect(p.size_clients).toBe('1-10');
+    expect(p.size_tasks).toBe('1-10');
+  });
+
+  it('size ranges at their edges', () => {
+    expect(sizeBucket(0)).toBe('0');
+    expect(sizeBucket(1)).toBe('1-10');
+    expect(sizeBucket(10)).toBe('1-10');
+    expect(sizeBucket(11)).toBe('11-50');
+    expect(sizeBucket(50)).toBe('11-50');
+    expect(sizeBucket(51)).toBe('51-200');
+    expect(sizeBucket(200)).toBe('51-200');
+    expect(sizeBucket(201)).toBe('201-1000');
+    expect(sizeBucket(1000)).toBe('201-1000');
+    expect(sizeBucket(1001)).toBe('1000+');
+  });
+
   it('one event per install per day, whoever sends it', () => {
     const id = '0d6f6c2e-1111-4222-8333-444455556666';
     expect(heartbeatUuid(id, new Date('2026-11-30T00:01:00Z'))).toBe(heartbeatUuid(id, new Date('2026-11-30T23:59:00Z')));
@@ -167,6 +193,64 @@ describe('the heartbeat', () => {
     expect(moduleOfEntity('sales_sequence')).toBe('crm');
     expect(moduleOfEntity('time_entry')).toBe('time');
     expect(moduleOfEntity('something_new')).toBe('other');
+  });
+});
+
+// Runs after the counts above, so the records and sign-ins it adds change none of them.
+describe('size and clients', () => {
+  const day = 24;
+  async function session(userId: string, client: 'desktop' | 'web' | null, createdHoursAgo: number, expiresHoursAhead: number) {
+    await getDb().db.insert(schema.sessions).values({
+      id: ulid(), userId, token: `t-${ulid()}`, client,
+      createdAt: ago(createdHoursAgo), expiresAt: new Date(now.getTime() + expiresHoursAhead * 3600_000),
+    });
+  }
+
+  it('counts people signed in from the desktop app and from a browser', async () => {
+    // Owner: desktop 25 days ago. Member: both. Finance: web.
+    await session(users.owner!.userId, 'desktop', 25 * day, 5 * day);
+    await session(users.member!.userId, 'desktop', 3 * day, 27 * day);
+    await session(users.member!.userId, 'web', 10 * day, 20 * day);
+    await session(users.finance!.userId, 'web', 2 * day, 28 * day);
+    // Not counted: an expired desktop sign-in, one that did not say its client,
+    // a person who has left, and an agent.
+    await session(users.sales!.userId, 'desktop', 31 * day, -day);
+    await session(users.admin!.userId, null, 4 * day, 26 * day);
+    await session(goneUserId, 'desktop', 5 * day, 25 * day);
+    await session(agentUserId, 'web', 5 * day, 25 * day);
+    const { properties: p } = await buildHeartbeat(now);
+    expect(p.people_desktop_30d).toBe(2);
+    expect(p.people_web_30d).toBe(2);
+  });
+
+  it('counts live records only, and sends a range, never the count', async () => {
+    const { db } = getDb();
+    // 22 more tasks, one of them deleted again: 22 live in this project, and
+    // one more in the archived project below. The deleted project's task is not counted.
+    for (let i = 0; i < 22; i++) expect((await owner.post('/tasks', { projectId, title: `Task ${i}` })).status).toBe(201);
+    await db.execute(sql`update tasks set deleted_at = now() where id = (select id from tasks where deleted_at is null order by id desc limit 1)`);
+    // An archived and a deleted client; an archived and a deleted project.
+    await db.insert(schema.companies).values([
+      { id: ulid(), name: 'Old Client', status: 'archived' },
+      { id: ulid(), name: 'Removed Client', status: 'active', deletedAt: now },
+    ]);
+    const type = await json(owner.post('/project-types', { name: 'Internal', revenueSource: 'none' }));
+    for (const key of ['ARC', 'DEL']) {
+      const pr = await json(owner.post('/projects', { name: `Project ${key}`, key, projectTypeId: type.id }));
+      expect((await owner.post('/tasks', { projectId: pr.id, title: 'In a project that goes away' })).status).toBe(201);
+      if (key === 'ARC') await db.update(schema.projects).set({ status: 'archived' }).where(eq(schema.projects.id, pr.id));
+      else await db.update(schema.projects).set({ deletedAt: now }).where(eq(schema.projects.id, pr.id));
+    }
+    const [counted] = await db.execute(sql`select count(*)::int as n from tasks t join projects p on p.id = t.project_id where t.deleted_at is null and p.deleted_at is null`);
+    expect(counted!.n).toBe(23);
+
+    const { properties: p } = await buildHeartbeat(now);
+    expect(p.size_projects).toBe('1-10');
+    expect(p.size_clients).toBe('1-10');
+    expect(p.size_tasks).toBe('11-50');
+    // The exact count appears nowhere in the payload.
+    expect(Object.values(p)).not.toContain(23);
+    expect(Object.values(p)).not.toContain('23');
   });
 });
 
@@ -279,5 +363,33 @@ describe('settings', () => {
     const [logged] = await getDb().db.select().from(schema.activityLog).where(eq(schema.activityLog.action, 'telemetry_updated'));
     expect(logged).toBeDefined();
     expect((await owner.patch('/settings/workspace', { telemetryEnabled: true })).status).toBe(200);
+  });
+});
+
+describe('sign-ins record their client', () => {
+  const clientOf = async (token: string) => {
+    const [row] = await getDb().db.select({ client: schema.sessions.client }).from(schema.sessions).where(eq(schema.sessions.token, token));
+    return row?.client;
+  };
+  const login = async (client?: string) => {
+    const res = await anon().post('/auth/login', { email: 'member@test.local', password: 'password', ...(client ? { client } : {}) });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { sessionToken: string }).sessionToken;
+  };
+
+  it('a password sign-in stores the client it names, and leaves an unnamed one unknown', async () => {
+    expect(await clientOf(await login('desktop'))).toBe('desktop');
+    expect(await clientOf(await login('web'))).toBe('web');
+    expect(await clientOf(await login())).toBeNull();
+    expect((await anon().post('/auth/login', { email: 'member@test.local', password: 'password', client: 'toaster' })).status).toBe(400);
+  });
+
+  it('the desktop app signing in through the browser is a desktop session', async () => {
+    const verifier = `v-${ulid()}-${ulid()}`;
+    const state = `s-${ulid()}`;
+    expect((await anon().post('/auth/desktop/start', { state, codeChallenge: sha256(verifier), deviceLabel: 'Mac' })).status).toBe(200);
+    const { code } = await json(owner.post('/auth/desktop/approve', { state }));
+    const { sessionToken } = await json(anon().post('/auth/desktop/exchange', { code, verifier }));
+    expect(await clientOf(sessionToken)).toBe('desktop');
   });
 });

@@ -181,6 +181,7 @@ export function SetupPage() {
         name: name.trim(),
         email: email.trim().toLowerCase(),
         password,
+        client: isTauri ? 'desktop' : 'web',
       });
       // Desktop (tauri:// origin) cannot use same-site cookies – keep the token.
       if (isTauri && res.sessionToken) setSessionToken(res.sessionToken);

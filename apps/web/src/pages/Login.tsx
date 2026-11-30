@@ -53,7 +53,7 @@ export function LoginPage() {
     setLoading(true);
     try {
       const res = await api.post<{ ok: boolean; sessionToken?: string }>(
-        '/auth/login', { email, password, totp: totp || undefined },
+        '/auth/login', { email, password, totp: totp || undefined, client: isTauri ? 'desktop' : 'web' },
       );
       // Desktop (tauri:// origin) cannot use same-site cookies – keep the
       // session token and send it as a bearer credential instead.

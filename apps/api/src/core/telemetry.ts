@@ -1,7 +1,7 @@
 /**
  * Anonymous usage statistics (docs/telemetry.md). Once a day every install
- * sends one `instance_heartbeat` event: counts, the version and which modules
- * are on – never a name, an email, the workspace's name or domain, an entity
+ * sends one `instance_heartbeat` event: counts, size ranges, the version and
+ * which modules are on – never a name, an email, the workspace's name or domain, an entity
  * id, any text anyone wrote, or an IP address.
  *
  * Dependency-free, like lib/sentry.ts: one fetch to PostHog's capture
@@ -117,6 +117,21 @@ export function moduleOfEntity(entityType: string): (typeof TELEMETRY_MODULES)[n
   return 'other';
 }
 
+/**
+ * How big an install is, as a range: enough to tell a working install from
+ * someone trying ordi, never the size of anyone's business. The exact count
+ * never leaves this function.
+ */
+export const SIZE_BUCKETS = ['0', '1-10', '11-50', '51-200', '201-1000', '1000+'] as const;
+export function sizeBucket(count: number): (typeof SIZE_BUCKETS)[number] {
+  if (count <= 0) return '0';
+  if (count <= 10) return '1-10';
+  if (count <= 50) return '11-50';
+  if (count <= 200) return '51-200';
+  if (count <= 1000) return '201-1000';
+  return '1000+';
+}
+
 function deploymentKind(): string {
   if (process.env.KUBERNETES_SERVICE_HOST) return 'kubernetes';
   try {
@@ -173,7 +188,7 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
   // client, the desktop app's or a script's – in it. Sessions are never
   // touched after sign-in and a token keeps only its last use, so neither
   // alone sees someone who reads all day without writing.
-  const [people, active, activity, runs, agents, mcp] = await Promise.all([
+  const [people, active, activity, runs, agents, mcp, size, clients] = await Promise.all([
     db.execute(sql`
       select count(*) filter (where is_active) as active_users, count(*) as total_users
       from users where actor_type = 'user'`),
@@ -216,6 +231,22 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
       from api_tokens t join users u on u.id = t.user_id and u.actor_type = 'user'
       where t.revoked_at is null and (t.oauth_client_id is not null or t.for_client)
         and t.last_used_at >= ${d30} and t.last_used_at <= ${until}`),
+    // Live records only: not deleted, not archived. A task counts while its project is not deleted.
+    db.execute(sql`
+      select
+        (select count(*) from projects where deleted_at is null and status <> 'archived') as projects,
+        (select count(*) from companies where deleted_at is null and status <> 'archived') as clients,
+        (select count(*) from tasks t join projects p on p.id = t.project_id
+          where t.deleted_at is null and p.deleted_at is null) as tasks`),
+    // A session lasts a fixed 30 days and is never renewed, so a live one
+    // means its person signed in within the last 30 days. Sessions that do
+    // not say which client made them are counted in neither.
+    db.execute(sql`
+      select
+        count(distinct s.user_id) filter (where s.client = 'desktop') as desktop,
+        count(distinct s.user_id) filter (where s.client = 'web') as web
+      from sessions s join users u on u.id = s.user_id and u.actor_type = 'user' and u.is_active
+      where s.expires_at > ${until} and s.created_at <= ${until}`),
   ]);
 
   const p: TelemetryProperties = {
@@ -235,6 +266,15 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
   p.dau = n(activeRow.dau);
   p.wau = n(activeRow.wau);
   p.mau = n(activeRow.mau);
+
+  const peopleByClient = clients[0] ?? {};
+  p.people_desktop_30d = n(peopleByClient.desktop);
+  p.people_web_30d = n(peopleByClient.web);
+
+  const sizeRow = size[0] ?? {};
+  p.size_projects = sizeBucket(n(sizeRow.projects));
+  p.size_clients = sizeBucket(n(sizeRow.clients));
+  p.size_tasks = sizeBucket(n(sizeRow.tasks));
 
   const modules = (ws.modules ?? {}) as Record<string, boolean | undefined>;
   p.modules_enabled = MODULE_KEYS.filter((k) => modules[k] !== false);

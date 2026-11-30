@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MODULE_KEYS } from '../constants';
+import { sessionClientSchema } from './auth';
 
 /** First-run setup (POST /setup): creates the owner + baseline config. */
 export const setupSchema = z.object({
@@ -7,6 +8,8 @@ export const setupSchema = z.object({
   name: z.string().min(1),
   email: z.string().email(),
   password: z.string().min(8),
+  /** Which client is setting up, as in loginSchema. */
+  client: sessionClientSchema.optional(),
 });
 export type SetupInput = z.infer<typeof setupSchema>;
 

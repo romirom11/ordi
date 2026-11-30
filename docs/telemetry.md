@@ -37,6 +37,8 @@ that view is built by the same code that sends it.
 | `node_major` | The Node.js major version. |
 | `users_active`, `users_total` | People (not agents) with an account, active and in all. |
 | `dau`, `wau`, `mau` | People active in the last 1, 7 and 30 days. Active means they changed something (the activity log), signed in, or used a token of theirs – an MCP client, the desktop app's or a script's. |
+| `people_desktop_30d`, `people_web_30d` | People signed in to the desktop app, and in a browser. A sign-in lasts a fixed 30 days, so this is who signed in within the last 30 days; someone who uses both is counted in both. A sign-in that did not say which app it came from (one made before this was recorded, or by an older app) is counted in neither. |
+| `size_projects`, `size_clients`, `size_tasks` | How many projects, clients (CRM companies) and tasks the install has, as a range, never the number: `0`, `1-10`, `11-50`, `51-200`, `201-1000` or `1000+`. Deleted and archived records are not counted; a task counts while its project is not deleted. Enough to tell an install in real use from someone trying ordi out, without saying how big anyone's business is. |
 | `modules_enabled` | Which of `crm`, `kb`, `time`, `finance`, `people`, `resourcing`, `dashboards`, `content` are switched on. |
 | `activity_1d_<module>`, `activity_30d_<module>` | How many changes were recorded in the last 1 and 30 days, per area: `projects`, `crm`, `kb`, `time`, `finance`, `people`, `resourcing`, `dashboards`, `content`, `agents`, `settings`, `other`. |
 | `actions_1d_people`, `actions_30d_people` | Of those, how many people made. |
@@ -49,7 +51,8 @@ that view is built by the same code that sends it.
 | `mcp_clients_active_30d`, `mcp_people_active_30d` | MCP clients (Claude, Cursor and the like) used in the last 30 days, and how many people they belong to. |
 
 Every value is a number, a true/false, a version or one of the fixed labels
-above. What a record is called, who made it and what it says never leaves
+above. The number of projects, clients and tasks is turned into its range on
+the server; the number itself is never sent. What a record is called, who made it and what it says never leaves
 the server.
 
 ## How often

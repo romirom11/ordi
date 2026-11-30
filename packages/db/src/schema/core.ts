@@ -49,6 +49,12 @@ export const sessions = pgTable('sessions', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   ipAddress: text('ip_address'),
   userAgent: text('user_agent'),
+  /**
+   * Which client signed in: 'desktop' (the Tauri app) or 'web'. Null when
+   * unknown: sessions made before it was recorded, or a sign-in that did not
+   * say. Read only by the usage statistics.
+   */
+  client: text('client'),
   ...timestamps,
 });
 

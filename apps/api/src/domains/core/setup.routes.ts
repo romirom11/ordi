@@ -58,6 +58,7 @@ export function setupRoutes() {
       id: ulid(), userId, token,
       expiresAt: new Date(Date.now() + 30 * 24 * 3600_000),
       ipAddress: ip, userAgent: c.req.header('user-agent') ?? '',
+      client: body.client ?? null,
     });
     setCookie(c, SESSION_COOKIE, token, {
       httpOnly: true, sameSite: 'Lax', secure: env.isProd, path: '/', maxAge: 30 * 24 * 3600,
