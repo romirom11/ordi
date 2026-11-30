@@ -48,7 +48,7 @@ describe('which tools wait for approval', () => {
   it('every call: exactly the destructive ones but those that wait only sometimes, and openWorld alone is not enough', () => {
     expect(mcpApprovalTools()).toEqual([
       'update_project', 'delete_workflow_status', 'remove_project_resource',
-      'update_note', 'update_kb_page', 'send_invoice',
+      'update_note', 'update_kb_page', 'send_invoice', 'update_brand',
     ]);
     const sometimes = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
     for (const [name, meta] of Object.entries(MCP_TOOLS)) expect(mcpToolNeedsApproval(name), name).toBe(meta.kind === 'destructive' && !sometimes.has(name));
@@ -104,6 +104,7 @@ describe('a destructive call under the confirm policy', () => {
       update_note: { noteId: 'n1', text: 'X' },
       update_kb_page: { pageId: 'pg1', text: 'X' },
       send_invoice: { invoiceId: 'inv1' },
+      update_brand: { brand: 'Solovei', bannedWords: { add: ['AgentPass'] } },
     };
     for (const name of mcpApprovalTools()) {
       const res = await client.callTool({ name, arguments: args[name]! });

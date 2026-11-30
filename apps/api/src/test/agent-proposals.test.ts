@@ -743,6 +743,54 @@ describe('summaries', () => {
   });
 });
 
+describe('update_brand (content plan KD8)', () => {
+  it('waits for a person, reads as the brand, and changes the card as the approver once approved', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const brand = await json(owner.post('/content/brands', { projectId: ws.projectId, name: 'Proposal Brand', bannedWords: ['revolutionary'] }));
+    const { res } = await agentCalls('update_brand', { brand: 'proposal brand', bannedWords: { add: ['AgentPass'] } });
+    const body = JSON.parse(textOf(res));
+    expect(body).toMatchObject({ proposed: true, waitingOn: 'Member' });
+    expect((await json(owner.get(`/content/brands/${brand.id}`))).card.bannedWords).toEqual(['revolutionary']);
+
+    // A person adds a word while the proposal waits: approving keeps it.
+    const current = await json(owner.get(`/content/brands/${brand.id}`));
+    await json(owner.patch(`/content/brands/${brand.id}`, { version: current.version, bannedWords: ['revolutionary', 'disrupt'] }));
+
+    const member = reqAs(ws.users.member!.cookie);
+    const card = await json(member.get(`/agent-proposals/${body.proposalId}`));
+    expect(card.summary).toBe('Change a brand card: Proposal Brand – Project AGT');
+    expect(card.target.link).toBe(`/content/brands/${brand.id}`);
+    // A guest of the project reads the proposal on its task, but not the change: it is card content.
+    await owner.post(`/projects/${ws.projectId}/members`, { userId: ws.users.guest!.userId, role: 'member', canWriteTasks: true });
+    const forGuest = await json(reqAs(ws.users.guest!.cookie).get(`/agent-proposals/${body.proposalId}`));
+    expect(forGuest.summary).toBe('Change a brand card: a record you cannot open');
+    expect(forGuest.arguments).toBeNull();
+    expect(JSON.stringify(forGuest)).not.toContain('AgentPass');
+
+    const approved = await json(member.post(`/agent-proposals/${body.proposalId}/approve`));
+    expect(approved.status, approved.error).toBe('approved');
+    const after = await json(owner.get(`/content/brands/${brand.id}`));
+    expect(after.card.bannedWords).toEqual(['revolutionary', 'disrupt', 'AgentPass']);
+    const trail = (await json(owner.get(`/content/brands/${brand.id}/activity`))).data as any[];
+    expect(trail[0]).toMatchObject({ action: 'updated', actorId: ws.users.member!.userId });
+  });
+
+  it('is refused outright for an agent whose run does not ask first', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const brand = await json(owner.post('/content/brands', { projectId: ws.projectId, name: 'Direct Brand' }));
+    const { db } = getDb();
+    const minted = generateToken();
+    await db.insert(schema.apiTokens).values({ id: ulid(), userId: agentId, name: 'direct', hash: sha256(minted), prefix: minted.slice(0, 8), scopes: [] });
+    const res = await app.request(`/api/v1/content/brands/${brand.id}`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${minted}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ bannedWords: ['AgentPass'], version: brand.version }),
+    });
+    expect(res.status).toBe(403);
+    expect((await json(owner.get(`/content/brands/${brand.id}`))).card.bannedWords).toEqual([]);
+  });
+});
+
 describe('policy none', () => {
   it('an agent with "Ask before irreversible actions" off runs its destructive calls as before', async () => {
     const owner = reqAs(ws.users.owner!.cookie);
