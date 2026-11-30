@@ -246,7 +246,7 @@ export function IdeasView({ brands, brandsLoading }: { brands: ContentBrand[]; b
           brandId={brandId || undefined}
           refreshAt={ideas.dataUpdatedAt}
           onOpenItem={(id) => navigate(`/content?item=${id}`)}
-          className="sticky top-3 hidden lg:block"
+          className={cn('sticky hidden lg:block', chips.length > 0 ? 'top-12' : 'top-3')}
         />
       </div>
 

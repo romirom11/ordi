@@ -45,14 +45,18 @@ export function FilterChip({ icon, label, onRemove }: { icon: ReactNode; label: 
 /** One active filter value, as its chip shows it. */
 export interface ChipSpec { key: string; icon: ReactNode; label: string; onRemove: () => void }
 
-/** The chips themselves, with "Clear filters" once there is more than one. */
-export function FilterChips({ chips, onClear }: { chips: ChipSpec[]; onClear: () => void }) {
+/**
+ * The chips themselves, with "Clear filters" once there is more than one, or
+ * when some active filter has no chip to show (a saved view naming a label or
+ * status deleted since): Clear is then the only way to drop it.
+ */
+export function FilterChips({ chips, onClear, hidden = 0 }: { chips: ChipSpec[]; onClear: () => void; hidden?: number }) {
   const t = useT();
-  if (chips.length === 0) return null;
+  if (chips.length === 0 && hidden === 0) return null;
   return (
     <>
       {chips.map((c) => <FilterChip key={c.key} icon={c.icon} label={c.label} onRemove={c.onRemove} />)}
-      {chips.length > 1 && (
+      {(chips.length > 1 || hidden > 0) && (
         <button
           type="button"
           onClick={onClear}
@@ -69,12 +73,12 @@ export function FilterChips({ chips, onClear }: { chips: ChipSpec[]; onClear: ()
  * The row above the list that shows the active filters; nothing at all when
  * none is set, so an unfiltered view has no filter chrome.
  */
-export function FilterChipsRow({ chips, onClear }: { chips: ChipSpec[]; onClear: () => void }) {
-  if (chips.length === 0) return null;
+export function FilterChipsRow({ chips, onClear, hidden = 0 }: { chips: ChipSpec[]; onClear: () => void; hidden?: number }) {
+  if (chips.length === 0 && hidden === 0) return null;
   return (
     <div className="sticky top-0 z-20 border-b border-border bg-surface/95 px-4 backdrop-blur-sm" data-testid="filter-chips">
       <div className="flex min-h-[38px] flex-wrap items-center gap-1.5 py-1">
-        <FilterChips chips={chips} onClear={onClear} />
+        <FilterChips chips={chips} onClear={onClear} hidden={hidden} />
       </div>
     </div>
   );

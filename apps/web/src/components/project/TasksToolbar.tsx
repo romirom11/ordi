@@ -17,7 +17,7 @@ import { FilterPopover, type CycleLite, type LabelLite, type MilestoneLite, type
 import { DisplayPopover } from './DisplayPopover';
 import {
   DUE_LABEL_KEY, PRIORITY_LABEL_KEY, EMPTY_FILTERS,
-  isTaskView, sanitizeFilters,
+  countFilters, isTaskView, sanitizeFilters,
   type TaskFilters, type TaskViewPrefs,
 } from './taskViewPrefs';
 import type { UserLite } from './pickers';
@@ -156,7 +156,7 @@ export function TasksToolbar({ projectId, prefs, onPrefs, filters, onFilters, st
   const chips = taskChips({ filters, onFilters, statuses, labels, users, milestones, cycles, t });
   return (
     <>
-      <FilterChipsRow chips={chips} onClear={() => onFilters(EMPTY_FILTERS)} />
+      <FilterChipsRow chips={chips} hidden={Math.max(0, countFilters(filters) - chips.length)} onClear={() => onFilters(EMPTY_FILTERS)} />
 
       <ViewFab>
         <SavedViewsMenu
