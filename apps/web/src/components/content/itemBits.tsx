@@ -12,7 +12,7 @@ import { fill } from './i18n';
 import './planI18n';
 
 /** Status tones from the theme tokens: review waits, approved is good to go, published is done. */
-const STATUS_TONE: Record<ContentItemStatus, string> = {
+export const STATUS_TONE: Record<ContentItemStatus, string> = {
   idea: 'bg-muted text-muted-foreground',
   draft: 'bg-muted text-foreground/80',
   in_review: 'bg-warning/15 text-warning',
@@ -25,8 +25,8 @@ export function StatusBadge({ status, returned, className }: { status: ContentIt
   const t = useT();
   return (
     <span className={cn('inline-flex shrink-0 items-center gap-1', className)}>
-      <span className={cn('rounded px-1.5 py-px text-[11px] font-medium', STATUS_TONE[status])}>{t(`content.status.${status}`)}</span>
-      {returned && <span className="rounded bg-destructive/10 px-1.5 py-px text-[11px] font-medium text-destructive">{t('content.returnedMark')}</span>}
+      <span className={cn('min-w-0 truncate rounded px-1.5 py-px text-[11px] font-medium', STATUS_TONE[status])}>{t(`content.status.${status}`)}</span>
+      {returned && <span className="min-w-0 truncate rounded bg-destructive/10 px-1.5 py-px text-[11px] font-medium text-destructive">{t('content.returnedMark')}</span>}
     </span>
   );
 }

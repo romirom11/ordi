@@ -8,13 +8,15 @@
  * hour. What happens next – asking first for an approved one – is the
  * caller's (`onDrop`), so the views only say where it landed.
  */
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { appLocale, toDayValue, today as todayDate, isSameDay, weekdayLabels } from '../../lib/dates';
 import { useT } from '../../lib/i18n';
 import type { ContentItem } from '../../lib/queries';
+import { DropdownMenu, MenuItem } from '../overlays';
 import { cn } from '../ui';
 import { fill } from './i18n';
-import { AccountLabel, StatusBadge, fmtDayHeading, fmtTime, itemTitle, partLabel } from './itemBits';
+import { AccountLabel, STATUS_TONE, StatusBadge, fmtDayHeading, fmtTime, itemTitle, partLabel } from './itemBits';
+import { BrandDot, NetworkIcon } from './shared';
 import { byDay } from './schedule';
 import './planI18n';
 
@@ -65,7 +67,7 @@ export function ItemChip({ item, onOpen, compact }: { item: ContentItem; onOpen:
       data-testid="content-chip"
       title={itemTitle(item, t('content.untitled'))}
       className={cn(
-        'group block w-full rounded-md border border-border border-l-[3px] bg-card px-1.5 py-1 text-left text-[11px] leading-tight shadow-sm transition-colors hover:bg-muted/60',
+        'group block w-full min-w-0 overflow-hidden rounded-md border border-border border-l-[3px] bg-card px-1.5 py-1 text-left text-[11px] leading-tight shadow-sm transition-colors hover:bg-muted/60',
         draggable && 'cursor-grab active:cursor-grabbing',
         item.status === 'paused' && 'opacity-60',
       )}
@@ -80,11 +82,39 @@ export function ItemChip({ item, onOpen, compact }: { item: ContentItem; onOpen:
       {!compact && (
         <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1">
           <span className="text-faint">{t(`content.type.${item.type}`)}</span>
-          <StatusBadge status={item.status} returned={item.returned} />
+          {/* It may use the card's right padding before it shortens, as it always has; the card clips it. */}
+          <StatusBadge status={item.status} returned={item.returned} className="max-w-[calc(100%+0.375rem)]" />
         </span>
       )}
     </button>
   );
+}
+
+/**
+ * The narrowest day, in pixels, that still shows a card's time, title and
+ * status. A narrower day – a phone, or a narrow window beside the undated
+ * tray – shows each publication as a bar instead.
+ */
+const MIN_CARD_DAY = 80;
+/** Bars a narrow day shows before the rest go behind "+n". */
+const MAX_BARS = 3;
+
+/** Whether the month's days are too narrow for cards, from the grid's own width. */
+function useNarrowDays() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  // Before paint, so a phone never flashes the cards it cannot fit.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setNarrow(el.clientWidth / 7 < MIN_CARD_DAY);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return { ref, narrow };
 }
 
 export function MonthView({ days, anchor, items, onOpen, onDrop }: {
@@ -92,22 +122,23 @@ export function MonthView({ days, anchor, items, onOpen, onDrop }: {
 }) {
   const grouped = byDay(items);
   const labels = weekdayLabels();
+  const { ref, narrow } = useNarrowDays();
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-card" data-testid="content-month">
+    <div className="overflow-hidden rounded-lg border border-border bg-card" data-testid="content-month" data-narrow={narrow || undefined}>
       <div className="grid grid-cols-7 border-b border-border bg-muted/40">
-        {labels.map((l) => <div key={l} className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{l}</div>)}
+        {labels.map((l) => <div key={l} className={cn('truncate py-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground', narrow ? 'px-1' : 'px-2')}>{l}</div>)}
       </div>
-      <div className="grid grid-cols-7">
+      <div ref={ref} className="grid grid-cols-7">
         {days.map((d) => (
-          <MonthCell key={toDayValue(d)} day={d} outside={d.getMonth() !== anchor.getMonth()} items={grouped.get(toDayValue(d)) ?? []} onOpen={onOpen} onDrop={onDrop} />
+          <MonthCell key={toDayValue(d)} day={d} outside={d.getMonth() !== anchor.getMonth()} items={grouped.get(toDayValue(d)) ?? []} narrow={narrow} onOpen={onOpen} onDrop={onDrop} />
         ))}
       </div>
     </div>
   );
 }
 
-function MonthCell({ day, outside, items, onOpen, onDrop }: {
-  day: Date; outside: boolean; items: ContentItem[]; onOpen: (id: string) => void; onDrop: (id: string, target: DropTarget) => void;
+function MonthCell({ day, outside, items, narrow, onOpen, onDrop }: {
+  day: Date; outside: boolean; items: ContentItem[]; narrow: boolean; onOpen: (id: string) => void; onDrop: (id: string, target: DropTarget) => void;
 }) {
   const zone = useDropZone({ day }, onDrop);
   const isToday = isSameDay(day, todayDate());
@@ -116,7 +147,8 @@ function MonthCell({ day, outside, items, onOpen, onDrop }: {
       {...zone.props}
       data-day={toDayValue(day)}
       className={cn(
-        'min-h-[7.5rem] border-b border-r border-border p-1 transition-colors [&:nth-child(7n)]:border-r-0',
+        // min-w-0: a grid cell is otherwise as wide as its widest card, and spills into the next day.
+        'min-h-[7.5rem] min-w-0 border-b border-r border-border p-1 transition-colors [&:nth-child(7n)]:border-r-0',
         outside && 'bg-muted/30',
         zone.over && 'bg-primary/10',
       )}
@@ -124,10 +156,97 @@ function MonthCell({ day, outside, items, onOpen, onDrop }: {
       <div className={cn('mb-1 flex h-5 w-5 items-center justify-center rounded-full text-[11px] tabular-nums', isToday ? 'bg-primary font-semibold text-primary-foreground' : outside ? 'text-faint' : 'text-muted-foreground')}>
         {day.getDate()}
       </div>
-      <div className="space-y-1">
-        {items.map((it) => <ItemChip key={it.id} item={it} onOpen={onOpen} />)}
-      </div>
+      {narrow ? <DayBars day={day} items={items} onOpen={onOpen} /> : (
+        <div className="space-y-1">
+          {items.map((it) => <ItemChip key={it.id} item={it} onOpen={onOpen} />)}
+        </div>
+      )}
     </div>
+  );
+}
+
+/** What a bar or a menu row says aloud: time, account, title and status. */
+function itemSummary(item: ContentItem, t: (k: string) => string): string {
+  return [
+    item.publishAt ? fmtTime(item.publishAt) : null,
+    item.account.handle,
+    itemTitle(item, t('content.untitled')),
+    t(`content.status.${item.status}`),
+    item.returned ? t('content.returnedMark') : null,
+  ].filter(Boolean).join(', ');
+}
+
+/**
+ * A narrow day's publications: one bar each, in its status tone and edged
+ * in its brand's colour, and "+n" for the rest when they do not fit. The
+ * "+n" menu lists the whole day with times, titles and statuses.
+ */
+function DayBars({ day, items, onOpen }: { day: Date; items: ContentItem[]; onOpen: (id: string) => void }) {
+  const t = useT();
+  if (items.length === 0) return null;
+  const shown = items.length > MAX_BARS ? items.slice(0, MAX_BARS - 1) : items;
+  const hidden = items.length - shown.length;
+  return (
+    <div className="space-y-1">
+      {shown.map((it) => <ItemBar key={it.id} item={it} onOpen={onOpen} />)}
+      {hidden > 0 && (
+        <DropdownMenu
+          className="w-full"
+          width={280}
+          trigger={(
+            <button
+              type="button"
+              data-testid="content-day-more"
+              aria-label={fill(t('content.dayAll'), { hidden, n: items.length, day: fmtDayHeading(day) })}
+              className="flex h-7 w-full min-w-0 items-center justify-center rounded border border-dashed border-border text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-muted/60"
+            >
+              +{hidden}
+            </button>
+          )}
+        >
+          {/* A busy day can outgrow the screen; the list scrolls instead. */}
+          <div className="max-h-[60vh] overflow-y-auto">
+          {items.map((it) => (
+            <MenuItem key={it.id} icon={<BrandDot color={it.brand.color} size={8} />} onSelect={() => onOpen(it.id)}>
+              <span className="flex min-w-0 items-center gap-1.5">
+                {it.publishAt && <span className="shrink-0 tabular-nums text-muted-foreground">{fmtTime(it.publishAt)}</span>}
+                <span className="min-w-0 flex-1 truncate">{itemTitle(it, t('content.untitled'))}</span>
+                <StatusBadge status={it.status} returned={it.returned} />
+              </span>
+            </MenuItem>
+          ))}
+          </div>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
+
+/** One publication on a day too narrow for its card; opens like the card does. */
+function ItemBar({ item, onOpen }: { item: ContentItem; onOpen: (id: string) => void }) {
+  const t = useT();
+  const draggable = item.access.edit;
+  const summary = itemSummary(item, t);
+  return (
+    <button
+      type="button"
+      draggable={draggable}
+      onDragStart={draggable ? (e) => startDrag(e, item) : undefined}
+      onClick={() => onOpen(item.id)}
+      data-testid="content-bar"
+      aria-label={summary}
+      title={summary}
+      className={cn(
+        'flex h-7 w-full min-w-0 items-center justify-center overflow-hidden rounded border border-border border-l-[3px] transition-opacity hover:opacity-80',
+        STATUS_TONE[item.status],
+        draggable && 'cursor-grab active:cursor-grabbing',
+        item.status === 'paused' && 'opacity-60',
+      )}
+      // The brand's colour is data, like its dot.
+      style={{ borderLeftColor: item.brand.color }}
+    >
+      <NetworkIcon kind={item.account.network.kind} size={12} />
+    </button>
   );
 }
 
