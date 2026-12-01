@@ -4,7 +4,7 @@
  * credential is there to spend. Lives next to the credential on Settings →
  * Agents; nothing is added to the credential model.
  */
-import { getDb, schema, eq, and, sql, inArray, type Database } from '@ordi/db';
+import { getDb, schema, eq, and, gte, sql, inArray, type Database } from '@ordi/db';
 import type { AssistantSettingsInput } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
@@ -79,12 +79,20 @@ export async function assistantCredentialKind(reader: Reader = getDb().db): Prom
  * An assistant turn this month: a person's own conversation run, or a run
  * of their personal automation (R33: an assistant turn too), that was not
  * called off before it started. A team automation's run is its agent's.
+ *
+ * The month starts by the app's clock (UTC), not the database's: runs such
+ * as an automation's are stamped with the app's clock, and the two must
+ * agree on which month a run belongs to.
  */
-const monthTurns = and(
-  inArray(agentRuns.subject, ['conversation', 'automation']),
-  sql`${agentRuns.createdAt} >= date_trunc('month', now())`,
-  sql`(${agentRuns.status} <> 'cancelled' or ${agentRuns.startedAt} is not null)`,
-);
+function monthTurns() {
+  const now = new Date();
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  return and(
+    inArray(agentRuns.subject, ['conversation', 'automation']),
+    gte(agentRuns.createdAt, monthStart),
+    sql`(${agentRuns.status} <> 'cancelled' or ${agentRuns.startedAt} is not null)`,
+  );
+}
 
 const costOf = sql<string>`coalesce(sum((${agentRuns.usage} ->> 'costUsd')::numeric), 0)`;
 
@@ -92,7 +100,7 @@ export interface Usage { turns: number; costUsd: number }
 
 export async function monthUsage(userId: string, reader: Reader = getDb().db): Promise<Usage> {
   const [row] = await reader.select({ turns: sql<number>`count(*)::int`, cost: costOf }).from(agentRuns)
-    .where(and(monthTurns, eq(agentRuns.agentUserId, userId)));
+    .where(and(monthTurns(), eq(agentRuns.agentUserId, userId)));
   return { turns: Number(row?.turns ?? 0), costUsd: Number(row?.cost ?? 0) };
 }
 
@@ -101,7 +109,7 @@ export async function usageByPerson(): Promise<Array<Usage & { userId: string; n
   const { db } = getDb();
   const rows = await db.select({ userId: agentRuns.agentUserId, name: users.name, turns: sql<number>`count(*)::int`, cost: costOf })
     .from(agentRuns).innerJoin(users, and(eq(users.id, agentRuns.agentUserId), eq(users.actorType, 'user')))
-    .where(monthTurns).groupBy(agentRuns.agentUserId, users.name)
+    .where(monthTurns()).groupBy(agentRuns.agentUserId, users.name)
     .orderBy(sql`count(*) desc`);
   return rows.map((r) => ({ userId: r.userId, name: r.name, turns: Number(r.turns), costUsd: Number(r.cost) }));
 }
