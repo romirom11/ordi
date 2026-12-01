@@ -11,12 +11,12 @@ import { deflateSync } from 'node:zlib';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { login, api } from './utils';
 
-/** Tomorrow at 10:00, as a datetime-local field takes it. */
-function tomorrowAtTen(): string {
+/** Tomorrow, typed into a date field as yyyy-MM-dd. */
+function tomorrow(): string {
   const d = new Date();
   d.setDate(d.getDate() + 1);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T10:00`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 test('a thread goes from draft through bulk approval in Inbox to its snapshot', async ({ page }) => {
@@ -59,7 +59,10 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await card.getByLabel('Part 2', { exact: true }).fill('Approval is by a person, always.');
   await expect(card.getByText('Uses "—", which the brand bans.')).toHaveCount(0);
 
-  await card.locator('input[type="datetime-local"]').fill(tomorrowAtTen());
+  // Tomorrow at 10:00, on the app's own date field and 24-hour clock.
+  await card.getByLabel('Publish at', { exact: true }).fill(tomorrow());
+  await card.getByLabel('Publish at', { exact: true }).press('Enter');
+  await card.getByLabel('Time', { exact: true }).fill('10:00');
   await card.getByRole('button', { name: 'Rubric', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Product', exact: true }).click();
   await card.getByRole('button', { name: 'Save', exact: true }).click();

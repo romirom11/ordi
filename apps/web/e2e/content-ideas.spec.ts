@@ -14,7 +14,8 @@ function midMonth(hour: number): Date {
   const d = new Date();
   return new Date(d.getFullYear(), d.getMonth(), 15, hour, 0);
 }
-const fieldValue = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const dayValue = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const timeValue = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 test('an idea becomes a publication, and the rubric balance moves with it', async ({ page }) => {
   await login(page);
@@ -63,7 +64,10 @@ test('an idea becomes a publication, and the rubric balance moves with it', asyn
   // Make a publication of it: the brand's only account, planned mid-month; its card opens on the plan.
   await row.getByTestId('idea-make').click();
   const make = page.getByTestId('idea-make-dialog');
-  await make.locator('input[type="datetime-local"]').fill(fieldValue(midMonth(12)));
+  const date = make.getByLabel(/^Publish at/);
+  await date.fill(dayValue(midMonth(12)));
+  await date.press('Enter');
+  await make.getByLabel('Time', { exact: true }).fill(timeValue(midMonth(12)));
   await make.getByRole('button', { name: 'Make and open' }).click();
   await expect(page).toHaveURL(/\/content\?item=/);
   const card = page.getByRole('dialog', { name: 'A customer story' });
