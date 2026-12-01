@@ -4,7 +4,8 @@
  * ORD-57 takes passwords, keys and tokens people paste into a task out of
  * the brief ordi writes for a run (domains/agents/pasted-secrets.ts). The
  * run then reads the same task through the ordi tools – get_task and its
- * comment pages, search, get_kb_page – and those answers come from this API.
+ * comment pages, search, get_kb_page, a publication's comments in
+ * get_content – and those answers come from this API.
  * For a request made with a run's token (api_tokens.purpose = 'run'), the
  * people-written text of those answers is redacted the same way. A person,
  * the assistant (which acts as its person) and personal or external clients
@@ -42,6 +43,7 @@ const COVERED_ROUTES: RegExp[] = [
   /^\/search$/, // search, find_kb_page
   /^\/spaces\/[^/]+\/pages$/, // list_kb_pages: the titles
   /^\/pages\/[^/]+$/, // get_kb_page, update_kb_page
+  /^\/content\/items\/[^/]+\/comments$/, // get_content: a publication's comments
 ];
 
 /** Fields that hold what people wrote: a plain string, or a rich-text document. */
