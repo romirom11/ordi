@@ -64,6 +64,19 @@ export function fromZonedInput(value: string, tz: string): string | null {
   return zonedToInstant({ y: +m[1]!, m: +m[2]!, d: +m[3]!, h: +m[4]!, mi: +m[5]! }, tz).toISOString();
 }
 
+/**
+ * Whether two zones show this instant on different clocks. Names are not
+ * enough: a browser may report the same zone under an older name
+ * ("Europe/Kiev" for "Europe/Kyiv"), and two zones can share an offset.
+ */
+export function clocksDiffer(iso: string, a: string, b: string): boolean {
+  try {
+    return toZonedInput(iso, a) !== toZonedInput(iso, b);
+  } catch {
+    return a !== b;
+  }
+}
+
 /** The local calendar day (reader's zone) an instant falls on. */
 export function localDay(iso: string): Date {
   const d = new Date(iso);
