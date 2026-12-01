@@ -21,6 +21,7 @@ import {
   type ContentBrand, type ContentIdea, type ContentItem,
 } from '../../lib/queries';
 import { Avatar, Button, EmptyState, IconButton, Input, Skeleton, Textarea, cn } from '../ui';
+import { DateTimeField } from '../DatePicker';
 import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, Dialog, DialogBody, DialogFooter, SidePanel, toast } from '../overlays';
 import { FilterChipsRow, FilterMenu, ToolbarPortal, ToolbarSearch, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
@@ -609,7 +610,7 @@ function MakePublicationDialog({ idea, brands, onClose }: { idea: ContentIdea | 
               />
             </Field>
             <Field label={fill(t('idea.when'), { tz })}>
-              <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+              <DateTimeField clearable aria-label={fill(t('idea.when'), { tz })} value={when} onChange={setWhen} />
             </Field>
           </div>
           <DialogFooter>

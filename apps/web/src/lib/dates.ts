@@ -232,3 +232,31 @@ export function guessTimeZone(): string {
     return 'UTC';
   }
 }
+
+/* ────────────────────────── Clock values (HH:mm) ────────────────────────── */
+
+/**
+ * A typed time of day as 'HH:mm' on a 24-hour clock, or null when it is not
+ * one. Takes what people type in a hurry: "9", "930", "0930", "9:30",
+ * "9.30", "21 05". The browser's own time control is not used for this,
+ * because it follows the browser's language (AM/PM in English) rather than
+ * the app's.
+ */
+export function readTypedTime(input: string): string | null {
+  const s = input.trim();
+  let h: number;
+  let m: number;
+  const sep = /^(\d{1,2})\s*[:.\s]\s*(\d{1,2})$/.exec(s);
+  if (sep) {
+    h = Number(sep[1]);
+    m = Number(sep[2]);
+    if (sep[2]!.length === 1) m *= 10;
+  } else if (/^\d{1,4}$/.test(s)) {
+    if (s.length <= 2) { h = Number(s); m = 0; } else { h = Number(s.slice(0, -2)); m = Number(s.slice(-2)); }
+  } else {
+    return null;
+  }
+  if (h > 23 || m > 59) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(h)}:${pad(m)}`;
+}

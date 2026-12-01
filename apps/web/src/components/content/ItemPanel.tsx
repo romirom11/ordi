@@ -22,6 +22,7 @@ import {
   type ContentBrand, type ContentItem,
 } from '../../lib/queries';
 import { Avatar, Button, Input, Skeleton, Textarea, cn } from '../ui';
+import { DateTimeField } from '../DatePicker';
 import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuSeparator, SidePanel, toast } from '../overlays';
 import { BrandDot, ChipInput, NetworkIcon, accountOptions } from './shared';
@@ -304,10 +305,11 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
           label={t('content.item.publishAt')}
           hint={draft.publishAt && draft.timezone !== browserTz ? fill(t('content.item.yourTime'), { when: fmtWhen(draft.publishAt) }) : undefined}
         >
-          <Input
-            type="datetime-local"
+          <DateTimeField
+            clearable
+            aria-label={t('content.item.publishAt')}
             value={toZonedInput(draft.publishAt, draft.timezone)}
-            onChange={(e) => set('publishAt', fromZonedInput(e.target.value, draft.timezone))}
+            onChange={(v) => set('publishAt', fromZonedInput(v, draft.timezone))}
             disabled={!editable}
           />
         </Field>
