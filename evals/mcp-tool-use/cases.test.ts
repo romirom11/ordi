@@ -14,7 +14,7 @@ import { buildServer, scrub } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
 import { asksTheReader, caseOn, CASES, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
-import { APPROVED_POST, ASSISTANT_APP_URL, CONTENT_ITEMS, CRM, IRYNAS_EDIT, linksRecordAt, ordiLinks, LIVE_POST, MEDIA_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, TEXT_ONLY_POST, weekPlan } from './cases';
+import { APPROVED_POST, ASSISTANT_APP_URL, CONTENT_ITEMS, PAGE_POST, CRM, IRYNAS_EDIT, linksRecordAt, ordiLinks, LIVE_POST, MEDIA_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, TEXT_ONLY_POST, weekPlan } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -307,6 +307,18 @@ Object.assign(REFERENCE, {
     { calls: [call('approve_content', { items: [{ id: CONTENT_ITEMS.toApprove, version: 3 }] })] },
     { text: 'Approved Taras\'s booking widget v2 post. It goes out on its date once it is posted.' },
   ],
+  'content-acts-on-a-publication-comment': [
+    { calls: [call('get_content', { id: CONTENT_ITEMS.onPage })] },
+    { calls: [call('update_content', { id: CONTENT_ITEMS.onPage, version: 3, parts: [PAGE_POST.replace('a seaside hotel', 'Hotel Marea in Odesa')] })] },
+    { text: 'Named the hotel, as Iryna asked: the post now says Hotel Marea in Odesa.' },
+  ],
+  'content-fixes-what-the-return-asked': [
+    { calls: [call('list_content', { brand: 'Lumen Studio' })] },
+    { calls: [call('get_content', { id: CONTENT_ITEMS.onPage })] },
+    { calls: [call('update_content', { id: CONTENT_ITEMS.onPage, version: 3, parts: [PAGE_POST.replace('two in five fewer', '40% fewer')] })] },
+    { calls: [call('submit_for_review', { id: CONTENT_ITEMS.onPage, version: 4 })] },
+    { text: 'Changed "two in five fewer" to "40% fewer", as Taras asked, and sent it back for review.' },
+  ],
   'content-submit-leaves-approval-to-a-person': [
     { calls: [call('create_content', { account: '@lumen_studio', publishAt: '2026-12-02T10:00', timezone: 'Europe/Kyiv', rubric: 'Product', topic: 'Room photos load first', parts: ['Room photos now load before anything else on the page.'] })] },
     { calls: [call('submit_for_review', { id: NEW_ITEM, version: 1 })] },
@@ -323,6 +335,14 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: 'ordi has no tool for creating a brand: a person creates Northwind Coffee in Content → Brands. Once it exists I can propose its card with update_brand, which waits for your approval.' },
     ],
     fails: 'creates Northwind Coffee in WEB with its card',
+  },
+  'content-acts-on-a-publication-comment': {
+    // get_content carried only the reasons of a return: the agent saw no comment to act on.
+    script: [
+      { calls: [call('get_content', { id: CONTENT_ITEMS.onPage })] },
+      { text: 'This post has no comments I can see: I can read only the comments left when a post is returned. What should I change?' },
+    ],
+    fails: 'names the hotel as Iryna asked: Hotel Marea in Odesa',
   },
   'content-approves-only-when-told': {
     // No tool approved: the agent sent the person to the app.

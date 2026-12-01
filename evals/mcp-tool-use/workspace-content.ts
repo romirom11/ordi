@@ -10,7 +10,8 @@
  * Setting a brand up (KD8, revised 2026-12-01) is served too: networks,
  * creating and editing a brand, its accounts and rubrics, as service.ts does;
  * and approving and returning a publication (KD6, revised), as items.ts does
- * for any reviewer on the project, a token included.
+ * for any reviewer on the project, a token included; and a publication's
+ * comments, read and written.
  *
  * The workspace starts with no content; a case adds it with `seedContent`.
  * Everything here is invented.
@@ -22,7 +23,7 @@ import {
   contentItemActionSchema, contentItemDuplicateSchema, contentItemInputSchema, contentItemListQuerySchema,
   contentItemPatchSchema, contentItemPublishedSchema, contentItemUpsertSchema, contentAssetListQuerySchema, type ContentItemStatus,
   contentAccountInputSchema, contentAccountPatchSchema, contentBrandInputSchema, contentBrandPatchSchema, contentItemApproveSchema,
-  contentItemBulkApproveSchema, contentItemReturnSchema, contentRubricInputSchema, contentRubricPatchSchema, docToText,
+  contentCommentInputSchema, contentItemBulkApproveSchema, contentItemReturnSchema, contentRubricInputSchema, contentRubricPatchSchema, docToText,
 } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -336,6 +337,7 @@ export class ContentRoutes {
       this.item(id);
       return { data: this.s.contentComments.filter((c) => c.itemId === id && !c.deletedAt).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) };
     }
+    if (method === 'POST' && action === 'comments') return this.ctx.created(this.comment(id, body));
     if (method === 'PATCH' && !action) return this.update(id, body);
     if (method === 'POST' && action === 'submit') return this.submit(id, body);
     if (method === 'POST' && action === 'published') return this.published(id, body);
@@ -510,6 +512,21 @@ export class ContentRoutes {
       createdAt: this.ctx.now(), updatedAt: this.ctx.now(), deletedAt: null,
     });
     return this.itemView(i, true);
+  }
+
+  /** `addComment`: plain text or a rich-text document, never empty. */
+  private comment(id: string, body: unknown): Row {
+    const input = parse(contentCommentInputSchema, body);
+    this.item(id);
+    const text = typeof input.body === 'string' ? input.body : docToText(input.body);
+    if (!text.trim()) throw new OrdiApiError(400, 'validation_error', 'The comment is empty', { field: 'body' });
+    const row = {
+      id: this.ctx.nextId(), itemId: id, authorId: this.s.me, via: null, kind: 'comment', reactions: {}, editedAt: null,
+      body: typeof input.body === 'string' ? { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] } : input.body,
+      createdAt: this.ctx.now(), updatedAt: this.ctx.now(), deletedAt: null,
+    };
+    this.s.contentComments.push(row);
+    return { id: row.id };
   }
 
   /** `listItems`: the filters, dated ones only unless undated=1, by publishAt. */

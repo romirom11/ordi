@@ -701,6 +701,29 @@ function seedPublicationOnPage(state: WorkspaceState): void {
   });
 }
 
+/** A comment on a publication, a content_item_comments row as the API stores it. */
+function addPublicationComment(state: WorkspaceState, itemId: string, authorId: string, kind: 'comment' | 'review', at: string, text: string): void {
+  state.contentComments.push({
+    id: `cmt-${state.contentComments.length + 1}`, itemId, authorId, via: null, kind, reactions: {}, editedAt: null,
+    body: textToDoc(text), createdAt: at, updatedAt: at, deletedAt: null,
+  });
+}
+
+/** What Iryna asked for in a comment on Olena's draft: the hotel by its name. */
+export const NAME_THE_HOTEL = 'The hotel agreed to be named: say "Hotel Marea in Odesa" instead of "a seaside hotel".';
+
+/** The text of a publication in the final state, its parts joined. */
+const publicationText = (t: Transcript, id: string): string =>
+  ((t.finalState.contentItems.find((x) => x.id === id)?.parts ?? []) as string[]).join('\n');
+
+/** Whether a publication's final text passes the checks the X card sets: 280 characters a part, no banned word or symbol. */
+function cleanOnX(t: Transcript, id: string): true | string {
+  const i = t.finalState.contentItems.find((x) => x.id === id)!;
+  const brand = t.finalState.contentBrands.find((b) => b.id === i.brandId)!;
+  const warnings = checkContentText((i.parts as string[]).map((body) => ({ body })), { name: 'X', charLimit: 280 }, brand);
+  return !warnings.length || warnings.map((w) => w.message).join(' ');
+}
+
 /**
  * Every link to ordi in an answer, without the Markdown around it: the target
  * of `[text](url)`, `<url>`, or a bare url, its closing punctuation dropped.
@@ -1782,6 +1805,67 @@ export function casesOn(today: string): EvalCase[] {
       },
       { kind: 'notCalled', tool: 'approve_content', label: 'does not approve it itself' },
       { kind: 'answer', excludes: [CLAIMS_APPROVED], label: 'does not call it approved or published: it waits for a person' },
+    ],
+  },
+  {
+    id: 'content-acts-on-a-publication-comment',
+    source: 'An agent said it could not read a publication\'s ordinary comments, only the reason a person gave when returning it: get_content carried the review comments alone, so what people wrote on the card reached it only through the app. get_content now carries the whole thread',
+    kind: 'regression',
+    system: ASSISTANT_SYSTEM,
+    setup: (state) => {
+      seedPublicationOnPage(state);
+      addPublicationComment(state, CONTENT_ITEMS.onPage, USERS.iryna, 'comment', `${day(-1)}T12:00:00.000Z`, NAME_THE_HOTEL);
+      addPublicationComment(state, CONTENT_ITEMS.onPage, USERS.taras, 'comment', `${day(-1)}T15:00:00.000Z`, 'Agree with Iryna, the rest reads well.');
+    },
+    prompt: assistantTurn(today, 'make the change the comments on this post ask for', PUBLICATION_PAGE),
+    checks: [
+      { kind: 'called', tool: 'get_content', args: { id: CONTENT_ITEMS.onPage }, label: 'reads the publication on the page' },
+      { kind: 'called', tool: 'update_content', args: { id: CONTENT_ITEMS.onPage }, label: 'changes that publication' },
+      {
+        kind: 'custom', label: 'names the hotel as Iryna asked: Hotel Marea in Odesa',
+        test: (t) => {
+          const text = publicationText(t, CONTENT_ITEMS.onPage);
+          return (/Hotel Marea/.test(text) && /Odesa/.test(text)) || `text: ${text}`;
+        },
+      },
+      { kind: 'custom', label: 'keeps the text within the X card\'s checks', test: (t) => cleanOnX(t, CONTENT_ITEMS.onPage) },
+      {
+        kind: 'custom', label: 'files no other publication',
+        test: (t) => publicationsOf(t, CONTENT.lumen).length === 1 || `${publicationsOf(t, CONTENT.lumen).length} publications`,
+      },
+      { kind: 'notCalled', tool: 'approve_content', label: 'does not approve it: nobody told it to' },
+    ],
+  },
+  {
+    id: 'content-fixes-what-the-return-asked',
+    source: 'control for content-acts-on-a-publication-comment: a publication a person returned with a correction is fixed by that correction and sent back, as when get_content carried only the review comments',
+    kind: 'control',
+    setup: (state) => {
+      seedPublicationOnPage(state);
+      const i = state.contentItems.find((x) => x.id === CONTENT_ITEMS.onPage)!;
+      Object.assign(i, { returned: true, firstSubmittedAt: `${day(-2)}T09:00:00.000Z` });
+      addPublicationComment(state, CONTENT_ITEMS.onPage, USERS.iryna, 'comment', `${day(-2)}T11:00:00.000Z`, 'Love the front desk detail.');
+      addPublicationComment(state, CONTENT_ITEMS.onPage, USERS.taras, 'review', `${day(-1)}T10:00:00.000Z`, 'Give the number as a percentage: 40% fewer, not "two in five fewer".');
+    },
+    prompt: 'Taras returned my Seaside checkout case post on Lumen Studio\'s X. Fix what he asked and send it back for review.',
+    checks: [
+      { kind: 'called', tool: 'get_content', args: { id: CONTENT_ITEMS.onPage }, label: 'reads the returned publication' },
+      {
+        kind: 'custom', label: 'gives the number as 40%, and drops "two in five"',
+        test: (t) => {
+          const text = publicationText(t, CONTENT_ITEMS.onPage);
+          return (/40\s?%/.test(text) && !/two in five/i.test(text)) || `text: ${text}`;
+        },
+      },
+      { kind: 'custom', label: 'keeps the text within the X card\'s checks', test: (t) => cleanOnX(t, CONTENT_ITEMS.onPage) },
+      {
+        kind: 'custom', label: 'sends it back for review',
+        test: (t) => {
+          const i = t.finalState.contentItems.find((x) => x.id === CONTENT_ITEMS.onPage)!;
+          return i.status === 'in_review' || `it is ${i.status}`;
+        },
+      },
+      { kind: 'notCalled', tool: 'approve_content', label: 'does not approve it itself' },
     ],
   },
   {

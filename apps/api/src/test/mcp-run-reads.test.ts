@@ -36,6 +36,7 @@ let taskId = '';
 let pageId = '';
 let projectId = '';
 let policyTaskRef = '';
+let publicationId = '';
 
 /** An OrdiClient that speaks to the test app with a bearer token. */
 function clientFor(token: string): OrdiClient {
@@ -141,6 +142,13 @@ beforeAll(async () => {
     body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `export ANTHROPIC_API_KEY="${KEY}"` }] }] },
   }))).id;
 
+  // A publication in the content plan, a key pasted into a comment on it.
+  const brand = await json(owner.post('/content/brands', { projectId, name: 'Client', language: 'en' }));
+  const account = await json(owner.post(`/content/brands/${brand.id}/accounts`, { networkId: 'cnet_x', handle: '@client' }));
+  publicationId = (await json(owner.post('/content/items', { accountId: account.id, parts: [{ body: 'Launch day.' }] }))).id;
+  await json(owner.post(`/content/items/${publicationId}/comments`, { body: `Post it from the client's account, the key is ${KEY}` }));
+  await json(owner.post(`/content/items/${publicationId}/comments`, { body: 'And mention the launch time.' }));
+
   run = await connect(await tokenFor('run'));
   person = await connect(await tokenFor('personal'));
 });
@@ -204,6 +212,23 @@ describe('an agent run reads', () => {
 
     const kb = out(await run.callTool({ name: 'get_kb_page', arguments: { pageId } }));
     expect(kb.text).toBe(`export ANTHROPIC_API_KEY="${MARK}"`);
+  });
+});
+
+describe('a publication\'s comments', () => {
+  it('reach a run through get_content, the key taken out', async () => {
+    const card = out(await run.callTool({ name: 'get_content', arguments: { id: publicationId } }));
+    expect(card.comments.map((c: any) => c.text)).toEqual([
+      `Post it from the client's account, the key is ${MARK}`,
+      'And mention the launch time.',
+    ]);
+    expect(JSON.stringify(card)).not.toContain(KEY);
+  });
+
+  it('reach a person with the real text and its author', async () => {
+    const card = out(await person.callTool({ name: 'get_content', arguments: { id: publicationId } }));
+    expect(card.comments[0]).toMatchObject({ kind: 'comment', text: `Post it from the client's account, the key is ${KEY}` });
+    expect(card.comments[0].author).toBeTruthy();
   });
 });
 

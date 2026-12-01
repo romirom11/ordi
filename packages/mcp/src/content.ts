@@ -345,7 +345,7 @@ const length = (t: string) => [...t].length;
 export const APPROVAL_RULE = 'A person decides whether a publication goes out: approve or return one (approve_content, return_content) only when a person who read it tells you to, never on your own judgement, your own drafts included.';
 
 /** The card an agent reads: the text part by part, warnings, and the snapshot it may publish. */
-function cardOut(client: OrdiClient, item: Row, reviewComments: Row[]) {
+function cardOut(client: OrdiClient, item: Row, thread: CommentThread) {
   const limit = item.account?.network?.charLimit ?? null;
   const approved = item.status === 'approved';
   // The media library (U6): the attached media, in order, with their files.
@@ -367,7 +367,9 @@ function cardOut(client: OrdiClient, item: Row, reviewComments: Row[]) {
     externalKey: item.externalKey ?? null, siblingOf: item.siblingOf ?? null,
     textBy: item.textBy ? { name: item.textBy.name, you: !!item.textBy.you } : null,
     canEdit: !!item.access?.edit,
-    ...(reviewComments.length ? { reviewComments } : {}),
+    ...(item.returned && thread.returnReason ? { returnReason: thread.returnReason } : {}),
+    comments: thread.comments,
+    olderCommentsCursor: thread.olderCommentsCursor,
     ...(item.snapshot && (approved || item.status === 'published' || item.status === 'paused')
       ? {
         snapshot: {
@@ -388,15 +390,46 @@ function cardOut(client: OrdiClient, item: Row, reviewComments: Row[]) {
   };
 }
 
-/** The review comments a person left when returning it, newest first. */
-async function reviewCommentsOf(client: OrdiClient, id: string): Promise<Row[]> {
-  try {
-    const res = await client.get<{ data: Row[] }>(apiPath`/content/items/${id}/comments`);
-    return res.data.filter((c) => c.kind === 'review').reverse().slice(0, 5)
-      .map((c) => ({ text: docToText(c.body).trim(), at: c.createdAt }));
-  } catch {
-    return [];
+/** How many comments get_content shows at once: the newest, with older ones by cursor, as get_task does. */
+const COMMENT_PAGE = 20;
+
+interface CommentThread {
+  comments: Row[];
+  olderCommentsCursor: string | null;
+  /** The latest review comment: what the person who returned it asked to correct. */
+  returnReason: string | null;
+}
+
+/**
+ * The publication's comments, oldest first, like a thread: the newest page,
+ * or the page before the comment `before` names. Every comment a person or an
+ * agent left, and each review comment a return left (kind review). The API
+ * gives the whole thread, a guest's cut of it included (listComments), so
+ * the pages are cut here.
+ */
+async function commentThread(client: OrdiClient, id: string, before?: string): Promise<CommentThread> {
+  const [res, users] = await Promise.all([
+    client.get<{ data: Row[] }>(apiPath`/content/items/${id}/comments`),
+    client.get<{ data: Row[] }>('/users/lookup').catch(() => ({ data: [] as Row[] })),
+  ]);
+  const all = res.data;
+  let end = all.length;
+  if (before !== undefined) {
+    end = all.findIndex((c) => c.id === before);
+    if (end < 0) throw new Error(`[not found] No comment ${before} on this publication: read it again with get_content and page from its olderCommentsCursor.`);
   }
+  const start = Math.max(0, end - COMMENT_PAGE);
+  const names = new Map(users.data.map((u) => [u.id, u.name]));
+  const text = (c: Row) => docToText(c.body).trim();
+  const lastReview = [...all].reverse().find((c) => c.kind === 'review');
+  return {
+    comments: all.slice(start, end).map((c) => ({
+      id: c.id, author: names.get(c.authorId) ?? null, kind: c.kind === 'review' ? 'review' : 'comment',
+      text: text(c), at: c.createdAt, ...(c.editedAt ? { editedAt: c.editedAt } : {}),
+    })),
+    olderCommentsCursor: start > 0 ? String(all[start]!.id) : null,
+    returnReason: lastReview ? text(lastReview) : null,
+  };
 }
 
 /**
@@ -581,14 +614,24 @@ export function registerContentTools(
     return { data: rows, ...(res.data.length > limit ? { more: `More than ${limit} match: narrow the period or raise limit.` } : {}) };
   }, VERSIONED));
 
-  server.tool('get_content', 'Read one publication in full: its text part by part with each part\'s length against the network\'s limit, the text-check warnings, sources, target link, blocker, the review comments a person left when returning it, and the version to send with update_content and submit_for_review. '
+  server.tool('get_content', 'Read one publication in full: its text part by part with each part\'s length against the network\'s limit, the text-check warnings, sources, target link, blocker, its comments, and the version to send with update_content and submit_for_review. '
+    + `comments holds the latest ${COMMENT_PAGE} comments people and agents left on it, oldest first, each with its author: notes, questions and requests about the text, and the reasons given when it was returned (kind review). `
+    + 'returned means a person sent it back to draft, and returnReason says what to correct. When the thread is longer, olderCommentsCursor is set: pass it back as commentsCursor to read the comments before those, without the card again. '
     + 'media lists the files attached to it, in order, each with a fileUrl to download it. '
     + 'Once a person has approved it, snapshot holds what they approved, with its hash. To publish, post exactly snapshot.parts, in order, from snapshot.account, with exactly the files of snapshot.media attached, in that order (download each from its fileUrl), and nothing else: not the current parts, not a newer version of a file or another file from the library, not a fix of your own, nothing added or left out. A snapshot with no media is posted as text alone. Then call mark_published with the post\'s URL and snapshot.hash. '
     + 'A publication that is not approved has no snapshot and is not published. ' + APPROVAL_RULE, {
     id: z.string().describe('The publication\'s id (list_content)'),
-  }, ({ id }) => wrap(async () => {
-    const item = await client.get<Row>(apiPath`/content/items/${id}`);
-    return cardOut(client, item, await reviewCommentsOf(client, id));
+    commentsCursor: z.string().optional().describe('olderCommentsCursor from a previous get_content: answers only the comments before that page, not the card'),
+  }, ({ id, commentsCursor }) => wrap(async () => {
+    if (commentsCursor !== undefined) {
+      const { comments, olderCommentsCursor } = await commentThread(client, id, commentsCursor);
+      return {
+        id, comments, olderCommentsCursor,
+        ...(olderCommentsCursor ? { next: `Older comments exist: call get_content with id "${id}" and commentsCursor set to olderCommentsCursor to read them.` } : {}),
+      };
+    }
+    const [item, thread] = await Promise.all([client.get<Row>(apiPath`/content/items/${id}`), commentThread(client, id)]);
+    return cardOut(client, item, thread);
   }, VERSIONED));
 
   server.tool('create_content', 'Add a publication to the content plan, for one account of a brand, as an idea or a draft. Read the brand\'s card with get_brand first and write by it. '
@@ -776,7 +819,7 @@ export function registerContentTools(
     }
   }, VERSIONED));
 
-  server.tool('comment_on_content', 'Leave a comment on a publication, for the people working on it: a question, a note on the text, an answer to their comment. It changes nothing in the publication. '
+  server.tool('comment_on_content', 'Leave a comment on a publication, for the people working on it: a question, a note on the text, an answer to their comment (get_content lists the comments). It changes nothing in the publication. '
     + 'To send a publication back with corrections, use return_content instead.', {
     id: z.string().describe('The publication\'s id'),
     text: z.string().min(1).max(10000).describe('The comment, plain text'),

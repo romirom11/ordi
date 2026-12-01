@@ -58,6 +58,9 @@ function item(overrides: Record<string, any> = {}) {
   };
 }
 
+/** A comment body as the API stores it: a rich-text document. */
+const doc = (text: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
+
 type Handler = (call: Call) => unknown;
 
 function fake(routes: Record<string, Handler> = {}, current: Record<string, any> = item()) {
@@ -191,11 +194,11 @@ describe('get_content', () => {
     expect(card.version).toBe(3);
   });
 
-  it('marks a draft not approved, counts each part against the limit, and carries the review comments', async () => {
+  it('marks a draft not approved, counts each part against the limit, and carries the return reason', async () => {
     const { api } = fake({
       [`GET /content/items/${ITEM}/comments`]: () => ({ data: [
-        { kind: 'comment', body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'nice' }] }] }, createdAt: '2026-12-01T09:00:00Z' },
-        { kind: 'review', body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Drop the dash in part 2' }] }] }, createdAt: '2026-12-01T10:00:00Z' },
+        { id: 'c-1', authorId: 'u-iryna', kind: 'comment', body: doc('nice'), createdAt: '2026-12-01T09:00:00Z' },
+        { id: 'c-2', authorId: 'u-roman', kind: 'review', body: doc('Drop the dash in part 2'), createdAt: '2026-12-01T10:00:00Z' },
       ] }),
     }, item({ returned: true }));
     const client = await connect(api);
@@ -204,8 +207,59 @@ describe('get_content', () => {
     expect(card.note).toMatch(/Not approved: do not publish it/);
     expect(card.parts[1]).toEqual({ part: 2, text: '2/ They write — a lot', length: 21, limit: 280 });
     expect(card.warnings).toEqual(['Part 2 contains the banned symbol "—".']);
-    expect(card.reviewComments).toEqual([{ text: 'Drop the dash in part 2', at: '2026-12-01T10:00:00Z' }]);
     expect(card.returned).toBe(true);
+    expect(card.returnReason).toBe('Drop the dash in part 2');
+  });
+
+  // The fix: an agent read only the reasons a return left, never what people
+  // wrote in the publication's comments.
+  it('carries every comment on the publication, oldest first, each with its author', async () => {
+    const { api } = fake({
+      [`GET /content/items/${ITEM}/comments`]: () => ({ data: [
+        { id: 'c-1', authorId: 'u-iryna', kind: 'comment', body: doc('Mention the 20% discount in part 1'), createdAt: '2026-12-01T09:00:00Z' },
+        { id: 'c-2', authorId: 'u-roman', kind: 'review', body: doc('Drop the dash in part 2'), createdAt: '2026-12-01T10:00:00Z' },
+        { id: 'c-3', authorId: 'u-agent', kind: 'comment', body: doc('Done, the dash is gone'), createdAt: '2026-12-01T11:00:00Z', editedAt: '2026-12-01T11:05:00Z' },
+      ] }),
+      'GET /users/lookup': () => ({ data: [{ id: 'u-iryna', name: 'Iryna' }, { id: 'u-roman', name: 'Roman' }, { id: 'u-agent', name: 'Writer' }] }),
+    });
+    const client = await connect(api);
+    const card = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM } }));
+    expect(card.comments).toEqual([
+      { id: 'c-1', author: 'Iryna', kind: 'comment', text: 'Mention the 20% discount in part 1', at: '2026-12-01T09:00:00Z' },
+      { id: 'c-2', author: 'Roman', kind: 'review', text: 'Drop the dash in part 2', at: '2026-12-01T10:00:00Z' },
+      { id: 'c-3', author: 'Writer', kind: 'comment', text: 'Done, the dash is gone', at: '2026-12-01T11:00:00Z', editedAt: '2026-12-01T11:05:00Z' },
+    ]);
+    expect(card.olderCommentsCursor).toBeNull();
+    // Not returned: no reason to show, though a review comment is in the thread.
+    expect(card.returnReason).toBeUndefined();
+  });
+
+  it('gives a long thread a page at a time, the newest first, and older pages by cursor', async () => {
+    const thread = Array.from({ length: 45 }, (_, i) => ({
+      id: `c-${i}`, authorId: 'u-iryna', kind: 'comment', body: doc(`Note ${i}`), createdAt: `2026-12-01T10:${String(i).padStart(2, '0')}:00Z`,
+    }));
+    const { api, calls } = fake({ [`GET /content/items/${ITEM}/comments`]: () => ({ data: thread }) });
+    const client = await connect(api);
+    const card = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM } }));
+    expect(card.comments.map((c: any) => c.text)).toEqual(thread.slice(25).map((_, i) => `Note ${i + 25}`));
+    expect(card.olderCommentsCursor).toBe('c-25');
+
+    const before = calls.length;
+    const older = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM, commentsCursor: card.olderCommentsCursor } }));
+    // Only the comments: the card is not read again.
+    expect(calls.slice(before).some((c) => c.path === `/content/items/${ITEM}`)).toBe(false);
+    expect(older.parts).toBeUndefined();
+    expect(older.comments.map((c: any) => c.text)).toEqual(thread.slice(5, 25).map((_, i) => `Note ${i + 5}`));
+    expect(older.olderCommentsCursor).toBe('c-5');
+    expect(older.next).toMatch(/commentsCursor/);
+
+    const oldest = body(await client.callTool({ name: 'get_content', arguments: { id: ITEM, commentsCursor: older.olderCommentsCursor } }));
+    expect(oldest.comments.map((c: any) => c.text)).toEqual(['Note 0', 'Note 1', 'Note 2', 'Note 3', 'Note 4']);
+    expect(oldest.olderCommentsCursor).toBeNull();
+    expect(oldest.next).toBeUndefined();
+
+    const gone = await client.callTool({ name: 'get_content', arguments: { id: ITEM, commentsCursor: 'c-missing' } });
+    expect(gone.isError).toBe(true);
   });
 });
 
