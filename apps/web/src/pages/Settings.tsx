@@ -43,6 +43,7 @@ import { useLocale, useT } from '../lib/i18n';
 import { previewTail } from '../components/settings/deactivatePreview';
 import { extendDict } from '../lib/i18n';
 import { APP_VERSION, compareVersions, isVersion } from '../lib/version';
+import { TIME_ZONES, offsetLabel } from '../lib/dates';
 
 extendDict({
   en: {
@@ -70,6 +71,8 @@ extendDict({
     'settings.logoInvalid': "Couldn't read that image.",
     'settings.logoUpdated': 'Logo updated',
     'settings.workingDays': 'Working days',
+    'settings.timezone': 'Time zone',
+    'settings.timezoneHint': 'New publications, the tomorrow digest and automation schedules use it unless they name their own zone.',
     'settings.defaultBillable': 'Default billable',
     'settings.defaultBillableHint': 'New tasks are billable by default.',
     'settings.estimateUnit': 'Estimate unit',
@@ -162,6 +165,8 @@ extendDict({
     'settings.logoInvalid': 'Не вдалося прочитати зображення.',
     'settings.logoUpdated': 'Логотип оновлено',
     'settings.workingDays': 'Робочі дні',
+    'settings.timezone': 'Часовий пояс',
+    'settings.timezoneHint': 'Його беруть нові публікації, дайджест на завтра й розклади автоматизацій, якщо в них не вказано свій.',
     'settings.defaultBillable': 'Оплачувані за замовчуванням',
     'settings.defaultBillableHint': 'Нові задачі є оплачуваними за замовчуванням.',
     'settings.estimateUnit': 'Одиниця оцінки',
@@ -469,8 +474,11 @@ const DAY_LABELS: Record<number, string> = { 1: 'Mon', 2: 'Tue', 3: 'Wed', 4: 'T
 
 interface WorkspaceData {
   name?: string; logo?: string | null; defaultCurrency?: string; workingDays?: number[];
-  defaultBillable?: boolean; defaultEstimateUnit?: string;
+  defaultBillable?: boolean; defaultEstimateUnit?: string; timezone?: string;
 }
+
+/** The database default, for a workspace whose settings row is not there yet. */
+const WORKSPACE_TIMEZONE_DEFAULT = 'Europe/Kyiv';
 
 function WorkspacePanel() {
   const t = useT();
@@ -485,6 +493,7 @@ function WorkspacePanel() {
   const [days, setDays] = useState<number[]>([1, 2, 3, 4, 5]);
   const [billable, setBillable] = useState(true);
   const [unit, setUnit] = useState('hours');
+  const [timezone, setTimezone] = useState(WORKSPACE_TIMEZONE_DEFAULT);
 
   useEffect(() => {
     if (ws.data) {
@@ -493,6 +502,7 @@ function WorkspacePanel() {
       setDays(ws.data.workingDays ?? [1, 2, 3, 4, 5]);
       setBillable(ws.data.defaultBillable ?? true);
       setUnit(ws.data.defaultEstimateUnit ?? 'hours');
+      setTimezone(ws.data.timezone ?? WORKSPACE_TIMEZONE_DEFAULT);
     }
   }, [ws.data]);
 
@@ -511,12 +521,13 @@ function WorkspacePanel() {
     currency !== (ws.data.defaultCurrency ?? 'USD') ||
     JSON.stringify([...days].sort()) !== JSON.stringify([...(ws.data.workingDays ?? [1, 2, 3, 4, 5])].sort()) ||
     billable !== (ws.data.defaultBillable ?? true) ||
-    unit !== (ws.data.defaultEstimateUnit ?? 'hours')
+    unit !== (ws.data.defaultEstimateUnit ?? 'hours') ||
+    timezone !== (ws.data.timezone ?? WORKSPACE_TIMEZONE_DEFAULT)
   );
 
   const saveForm = () => {
     patch.mutate(
-      { name, defaultCurrency: currency, workingDays: [...days].sort((a, b) => a - b), defaultBillable: billable, defaultEstimateUnit: unit },
+      { name, defaultCurrency: currency, workingDays: [...days].sort((a, b) => a - b), defaultBillable: billable, defaultEstimateUnit: unit, timezone },
       { onSuccess: () => { qc.invalidateQueries({ queryKey: ['workspace-settings'] }); qc.invalidateQueries({ queryKey: ['workspace'] }); toast(t('common.saved')); } },
     );
   };
@@ -579,6 +590,14 @@ function WorkspacePanel() {
       <SettingRow label={t('settings.defaultCurrency')}>
         <Select value={currency} onChange={(e) => setCurrency(e.target.value)} className="w-32">
           {currencyOptions(currency, WORKSPACE_CURRENCIES).map((c) => <option key={c} value={c}>{c}</option>)}
+        </Select>
+      </SettingRow>
+
+      {/* Time zone */}
+      <SettingRow label={t('settings.timezone')} hint={t('settings.timezoneHint')}>
+        <Select value={timezone} onChange={(e) => setTimezone(e.target.value)} className="w-64" aria-label={t('settings.timezone')}>
+          {!TIME_ZONES.includes(timezone) && <option value={timezone}>{timezone}</option>}
+          {TIME_ZONES.map((tz) => <option key={tz} value={tz}>{tz.replace(/_/g, ' ')} ({offsetLabel(tz)})</option>)}
         </Select>
       </SettingRow>
 

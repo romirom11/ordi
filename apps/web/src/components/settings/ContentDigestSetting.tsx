@@ -4,6 +4,7 @@
  * settings, 17:00 unless set.
  */
 import { useEffect, useState } from 'react';
+import { Link } from '../../lib/router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CONTENT_DIGEST_HOUR_DEFAULT } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
@@ -35,7 +36,16 @@ export function ContentDigestSetting() {
     <div className="mb-8">
       <SubHead title={t('settings.contentDigest')} desc={t('settings.contentDigestDesc')} />
       <form onSubmit={(e) => { e.preventDefault(); if (value !== stored) save.mutate(); }}>
-        <SettingRow label={t('settings.digestHourLabel')} hint={fill(t('settings.digestHourHint'), { zone: ws.data?.timezone ?? 'Europe/Kyiv' })}>
+        <SettingRow
+          label={t('settings.digestHourLabel')}
+          hint={(
+            <>
+              {fill(t('settings.digestHourHint'), { zone: ws.data?.timezone ?? 'Europe/Kyiv' })}{' '}
+              {/* The zone is a workspace setting: say where it is set. */}
+              <Link to="/settings/workspace" className="text-primary hover:underline">{t('settings.digestZoneLink')}</Link>
+            </>
+          )}
+        >
           <Select
             value={String(value)} onChange={(e) => setValue(Number(e.target.value))}
             className="w-24" aria-label={t('settings.digestHourLabel')} data-testid="content-digest-hour"

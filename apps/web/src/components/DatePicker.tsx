@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, X } from 'lucide-react';
 import {
   addDays, addMonths, formatDay, formatMonthTitle, isSameDay, parseDay,
-  toDayValue, today, weekdayLabels, weekStartsOn,
+  readTypedTime, toDayValue, today, weekdayLabels, weekStartsOn,
 } from '../lib/dates';
 import { checkDay, readTypedDay, type DateProblem } from '../lib/dateBounds';
 import { useT, extendDict } from '../lib/i18n';
@@ -491,61 +491,110 @@ export function DateField({
 }
 
 /**
- * A required local date-time value (`yyyy-MM-ddTHH:mm`) rendered with the
- * canonical date picker instead of the browser's locale-dependent combined
- * control. The caller remains responsible for converting the local value to
- * an ISO timestamp at the API boundary.
+ * A local date-time value (`yyyy-MM-ddTHH:mm`) rendered with the canonical
+ * date picker and a 24-hour clock, instead of the browser's combined control,
+ * whose order of day and month and whose AM/PM follow the browser's language
+ * rather than the user's date format. Required unless `clearable`, which lets
+ * the date be cleared and reports '' for an empty field. The caller remains
+ * responsible for converting the local value to an ISO timestamp at the API
+ * boundary.
  */
-export function DateTimeField({ value, onChange, disabled, min, max, className, id }: {
+export function DateTimeField({ value, onChange, disabled, clearable = false, min, max, className, id, 'aria-label': ariaLabel }: {
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
+  clearable?: boolean;
   min?: string | null;
   max?: string | null;
   className?: string;
   id?: string;
+  /** Names the date part; the clock is named "Time". */
+  'aria-label'?: string;
 }) {
-  const t = useT();
   const day = value.slice(0, 10);
   const time = value.slice(11, 16);
 
   return (
-    <div className={cn('grid grid-cols-[minmax(0,1fr)_9rem] items-start gap-2', className)}>
+    <div className={cn('grid grid-cols-[minmax(0,1fr)_6.5rem] items-start gap-2', className)}>
       <div className="min-w-0">
       <DateField
         id={id ? `${id}-date` : undefined}
+        aria-label={ariaLabel}
         value={day}
         onChange={(nextDay) => {
           if (nextDay) onChange(`${nextDay}T${time || '09:00'}`);
+          else if (clearable) onChange('');
         }}
         disabled={disabled}
-        clearable={false}
-        required
+        clearable={clearable}
         min={min}
         max={max}
       />
       </div>
-      <div
-        className={cn(
-          'flex h-9 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-[13px]',
-          'transition-colors duration-150 focus-within:border-primary/60',
-          disabled ? 'cursor-not-allowed opacity-60' : 'hover:border-border-strong',
-        )}
-      >
-        <Clock3 size={14} className="shrink-0 text-faint" />
-        <input
-          id={id ? `${id}-time` : undefined}
-          type="time"
-          required
-          value={time}
-          disabled={disabled}
-          aria-label={t('date.time')}
-          onChange={(event) => {
-            if (day && event.target.value) onChange(`${day}T${event.target.value}`);
-          }}
-          className="min-w-0 flex-1 bg-transparent text-foreground outline-none disabled:cursor-not-allowed"
-        />
-      </div>
+      <TimeInput
+        id={id ? `${id}-time` : undefined}
+        value={time}
+        required={!clearable}
+        // A time with no day has nothing to attach to: the day comes first.
+        disabled={disabled || (clearable && !day)}
+        onChange={(next) => { if (day) onChange(`${day}T${next}`); }}
+      />
+    </div>
+  );
+}
+
+/**
+ * A time of day typed as `HH:mm` on a 24-hour clock. A complete time is taken
+ * as it is typed; anything else is read on leaving the field (`930` is 09:30),
+ * and text that is not a time goes back to the value it had.
+ */
+function TimeInput({ value, onChange, disabled, required, id }: {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  required?: boolean;
+  id?: string;
+}) {
+  const t = useT();
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const read = readTypedTime(draft);
+    setDraft(null);
+    if (read && read !== value) onChange(read);
+  };
+
+  return (
+    <div
+      className={cn(
+        'flex h-9 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-[13px]',
+        'transition-colors duration-150 focus-within:border-primary/60',
+        disabled ? 'cursor-not-allowed opacity-60' : 'hover:border-border-strong',
+      )}
+    >
+      <Clock3 size={14} className="shrink-0 text-faint" aria-hidden />
+      <input
+        id={id}
+        value={draft ?? value}
+        disabled={disabled}
+        required={required}
+        placeholder="HH:mm"
+        inputMode="numeric"
+        autoComplete="off"
+        maxLength={5}
+        aria-label={t('date.time')}
+        onChange={(event) => {
+          const text = event.target.value;
+          setDraft(text);
+          if (/^\d{2}:\d{2}$/.test(text)) {
+            const read = readTypedTime(text);
+            if (read && read !== value) onChange(read);
+          }
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); commit(); } }}
+        className="min-w-0 flex-1 bg-transparent tabular-nums text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed"
+      />
     </div>
   );
 }
