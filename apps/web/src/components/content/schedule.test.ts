@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  byDay, daysBetween, fromZonedInput, moveToDay, moveToHour, stepAnchor, toZonedInput, viewRange, zonedParts, zonedToInstant,
+  byDay, clocksDiffer, daysBetween, fromZonedInput, moveToDay, moveToHour, stepAnchor, toZonedInput, viewRange, zonedParts, zonedToInstant,
 } from './schedule';
 
 describe('zoned time', () => {
@@ -22,6 +22,23 @@ describe('zoned time', () => {
     expect(fromZonedInput('2026-12-01T09:30', 'Europe/Kyiv')).toBe(iso);
     expect(toZonedInput(null, 'UTC')).toBe('');
     expect(fromZonedInput('', 'UTC')).toBeNull();
+  });
+});
+
+describe('clocksDiffer', () => {
+  const iso = '2026-12-03T08:00:00.000Z';
+
+  it('is false for one zone under its old and new name', () => {
+    expect(clocksDiffer(iso, 'Europe/Kyiv', 'Europe/Kiev')).toBe(false);
+  });
+
+  it('is false for two zones on the same offset at that instant', () => {
+    expect(clocksDiffer(iso, 'Europe/Kyiv', 'Europe/Bucharest')).toBe(false);
+  });
+
+  it('is true when the clocks read differently', () => {
+    expect(clocksDiffer(iso, 'Europe/Kyiv', 'Europe/Warsaw')).toBe(true);
+    expect(clocksDiffer(iso, 'Europe/Kyiv', 'America/New_York')).toBe(true);
   });
 });
 

@@ -33,7 +33,7 @@ import { CrmLinkSection } from './CrmLinkSection';
 import { ItemMedia } from './ItemMedia';
 import { AskAssistantButton } from '../assistant/AskAssistantButton';
 import { MediaThumb, OpenableThumb } from './MediaThumb';
-import { fromZonedInput, timeZones, toZonedInput } from './schedule';
+import { clocksDiffer, fromZonedInput, timeZones, toZonedInput } from './schedule';
 import {
   MULTI_PART_TYPES, followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, withdrawsApproval,
   type ItemActionResult, type ItemDraft, type ItemDraftState,
@@ -302,7 +302,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         </Field>
         <Field
           label={t('content.item.publishAt')}
-          hint={draft.publishAt && draft.timezone !== browserTz ? fill(t('content.item.yourTime'), { when: fmtWhen(draft.publishAt) }) : undefined}
+          hint={draft.publishAt && clocksDiffer(draft.publishAt, draft.timezone, browserTz) ? fill(t('content.item.yourTime'), { when: fmtWhen(draft.publishAt) }) : undefined}
         >
           <Input
             type="datetime-local"
