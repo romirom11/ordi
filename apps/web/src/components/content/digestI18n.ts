@@ -15,6 +15,7 @@ extendDict({
     'settings.contentDigestDesc': 'Once a day, everyone who approves in a brand, or is assigned a publication tomorrow, gets tomorrow\'s publications in their notifications, with anything not approved flagged.',
     'settings.digestHourLabel': 'Sent at',
     'settings.digestHourHint': 'In the workspace time zone, {zone}.',
+    'settings.digestZoneLink': 'Change it',
   },
   uk: {
     'content.digest.summary': 'Заплановано: {total}, не погоджено: {notApproved}',
@@ -26,5 +27,6 @@ extendDict({
     'settings.contentDigestDesc': 'Раз на день кожен, хто погоджує в бренді або має публікацію на завтра, отримує в нотифікаціях публікації на завтра; непогоджені позначено.',
     'settings.digestHourLabel': 'Надсилати о',
     'settings.digestHourHint': 'За часовим поясом робочого простору, {zone}.',
+    'settings.digestZoneLink': 'Змінити',
   },
 });
