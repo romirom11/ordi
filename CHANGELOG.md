@@ -5,6 +5,21 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.54.0](https://github.com/romirom11/ordi/compare/v1.53.0...v1.54.0) (2026-12-01)
+
+
+### Features
+
+* The workspace time zone is set in Settings → Workspace ([#274](https://github.com/romirom11/ordi/issues/274)) ([e0dd396](https://github.com/romirom11/ordi/commit/e0dd3962c63c6b84b0bb46a3e7769d0f68fad43f))
+
+
+### Fixes
+
+* A publication shows "Your time" only when your clock reads it differently ([#276](https://github.com/romirom11/ordi/issues/276)) ([849dda6](https://github.com/romirom11/ordi/commit/849dda6e06c73ab2a63086e790b9b0e15bc38a71))
+* A publication's date and time follow your date format and a 24-hour clock ([#275](https://github.com/romirom11/ordi/issues/275)) ([8797e24](https://github.com/romirom11/ordi/commit/8797e2463e67ae49e463026e5c2c3215c8d30fd4))
+* Agents read every comment on a publication, not only the reasons it was returned ([#279](https://github.com/romirom11/ordi/issues/279)) ([4ef3851](https://github.com/romirom11/ordi/commit/4ef38512080c10504121bff0d144666a57f23827))
+* The assistant's monthly use counts runs by the clock that stamps them ([#277](https://github.com/romirom11/ordi/issues/277)) ([af66080](https://github.com/romirom11/ordi/commit/af66080351a2e4a6d0d67f8b2c2c2fb2b20a43cf))
+
 ## [1.53.0](https://github.com/romirom11/ordi/compare/v1.52.0...v1.53.0) (2026-11-30)
 
 
