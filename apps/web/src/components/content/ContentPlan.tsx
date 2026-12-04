@@ -12,7 +12,7 @@ import { CONTENT_ITEM_TYPES, type ContentItemType } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { useNavigate, useSearchParams } from '../../lib/router';
-import { formatMonthTitle, today as todayDate, weekStartsOn } from '../../lib/dates';
+import { formatMonthTitle, today as todayDate } from '../../lib/dates';
 import { useContentItems, type ContentBrand, type ContentItem } from '../../lib/queries';
 import { Button, EmptyState, IconButton, Input, Skeleton, Tooltip } from '../ui';
 import { SearchSelect } from '../SearchSelect';
@@ -70,7 +70,7 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
   const open = (id: string) => { const next = new URLSearchParams(sp); next.set('item', id); go(next, false); };
   const close = () => setParam('item', null);
 
-  const { days, from, to } = useMemo(() => viewRange(mode, anchor, weekStartsOn()), [mode, anchor.getTime()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { days, from, to } = useMemo(() => viewRange(mode, anchor), [mode, anchor.getTime()]); // eslint-disable-line react-hooks/exhaustive-deps
   // One query for the range and the undated ones: the API takes both at once.
   const items = useContentItems({ from: from.toISOString(), to: to.toISOString(), undated: 1, limit: 2000, ...filtersQuery(filters) });
   const all = items.data ?? [];

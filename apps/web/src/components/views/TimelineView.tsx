@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button, PriorityIcon, appLocale, cn } from '../ui';
+import { startOfWeek } from '../../lib/dates';
 
 interface GanttStatus { id: string; category?: string }
 interface GanttTask {
@@ -23,12 +24,6 @@ const NAME_W = 224; // px, matches w-56
 function parseDay(s: string): Date {
   const parts = s.slice(0, 10).split('-').map(Number);
   return new Date(parts[0] ?? 1970, (parts[1] ?? 1) - 1, parts[2] ?? 1);
-}
-
-function startOfWeek(d: Date): Date {
-  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); // Monday-first
-  return x;
 }
 
 function dayIndex(windowStart: Date, d: Date): number {

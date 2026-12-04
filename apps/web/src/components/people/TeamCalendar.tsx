@@ -12,6 +12,7 @@ import { api } from '../../lib/api';
 import { useHolidays, useUserMap, type Holiday } from '../../lib/queries';
 import { useT, extendDict } from '../../lib/i18n';
 import { Avatar, Button, Skeleton, appLocale, cn } from '../ui';
+import { isWeekend, monthGrid, weekdayLabels } from '../../lib/dates';
 import { DropdownMenu } from '../overlays';
 
 extendDict({
@@ -127,11 +128,7 @@ export function TeamCalendar() {
   const holidaysQ = useHolidays();
   const employeesQ = useQuery({ queryKey: ['employees'], queryFn: () => api.get<{ data: EmpRow[] }>('/employees') });
 
-  // Monday-first 6x7 grid, same as the tasks calendar.
-  const offset = (cursor.getDay() + 6) % 7;
-  const gridStart = new Date(cursor.getFullYear(), cursor.getMonth(), 1 - offset);
-  const cells: Date[] = Array.from({ length: 42 }, (_, i) =>
-    new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i));
+  const cells = monthGrid(cursor);
   const gridFrom = ymd(cells[0]!);
   const gridTo = ymd(cells[41]!);
 
@@ -182,11 +179,6 @@ export function TeamCalendar() {
 
   const todayKey = ymd(now);
   const monthLabel = cursor.toLocaleDateString(appLocale(), { month: 'long', year: 'numeric' });
-  const weekdayLabels = useMemo(() => {
-    // Monday-first localized weekday initials (2026-01-05 is a Monday).
-    return Array.from({ length: 7 }, (_, i) =>
-      new Date(2026, 0, 5 + i).toLocaleDateString(appLocale(), { weekday: 'short' }));
-  }, []);
   const loading = leavesQ.isLoading || holidaysQ.isLoading || employeesQ.isLoading;
 
   return (
@@ -218,15 +210,15 @@ export function TeamCalendar() {
       ) : (
         <div className="overflow-hidden rounded-lg border border-border bg-card">
           <div className="grid grid-cols-7 border-b border-border">
-            {weekdayLabels.map((d, i) => (
-              <div key={d} className={cn('px-2 py-1.5 text-center text-xs font-medium capitalize', i >= 5 ? 'text-faint' : 'text-muted-foreground')}>{d}</div>
+            {weekdayLabels().map((d, i) => (
+              <div key={d} className={cn('px-2 py-1.5 text-center text-xs font-medium capitalize', isWeekend(cells[i]!) ? 'text-faint' : 'text-muted-foreground')}>{d}</div>
             ))}
           </div>
           <div className="grid grid-cols-7">
             {cells.map((day, i) => {
               const key = ymd(day);
               const inMonth = day.getMonth() === cursor.getMonth();
-              const weekend = i % 7 >= 5;
+              const weekend = isWeekend(day);
               const holidays = holidaysByDay.get(key) ?? [];
               const birthdays = birthdaysByDay.get(key) ?? [];
               const leaves = leavesByDay.get(key) ?? [];

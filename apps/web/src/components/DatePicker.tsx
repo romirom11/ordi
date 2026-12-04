@@ -5,14 +5,14 @@
  * that also accepts typing. `DateTimeField` pairs that same date control with
  * a clock input for timestamp-backed values. Everything that used to render a
  * native date control goes through here, so the popup looks the same, follows
- * the user's date format, and starts the week where their locale does.
+ * the user's date format, and starts the week where every other calendar does.
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, X } from 'lucide-react';
 import {
-  addDays, addMonths, formatDay, formatMonthTitle, isSameDay, parseDay,
-  readTypedTime, toDayValue, today, weekdayLabels, weekStartsOn,
+  addDays, addMonths, formatDay, formatMonthTitle, isSameDay, monthGrid, parseDay,
+  readTypedTime, toDayValue, today, weekdayLabels,
 } from '../lib/dates';
 import { checkDay, readTypedDay, type DateProblem } from '../lib/dateBounds';
 import { useT, extendDict } from '../lib/i18n';
@@ -46,14 +46,6 @@ extendDict({
     'date.nextYears': 'Пізніші роки',
   },
 });
-
-/** The 42 cells of a month grid, padded with the neighbouring months. */
-function monthGrid(month: Date): Date[] {
-  const first = new Date(month.getFullYear(), month.getMonth(), 1);
-  const offset = (first.getDay() - weekStartsOn() + 7) % 7;
-  const start = addDays(first, -offset);
-  return Array.from({ length: 42 }, (_, i) => addDays(start, i));
-}
 
 export function Calendar({ value, onSelect, min, max, footer }: {
   value?: string | Date | null;

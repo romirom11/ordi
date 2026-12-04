@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button, PriorityIcon, appLocale, cn } from '../ui';
+import { monthGrid, weekdayLabels } from '../../lib/dates';
 
 interface CalTask {
   id: string;
@@ -10,8 +11,6 @@ interface CalTask {
   priority?: string;
   dueDate?: string | null;
 }
-
-const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 function ymd(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -29,11 +28,7 @@ export function CalendarView({ tasks, projectKey, onOpenTask }: {
   const now = new Date();
   const [cursor, setCursor] = useState(() => new Date(now.getFullYear(), now.getMonth(), 1));
 
-  // Monday-first 6x7 grid.
-  const offset = (cursor.getDay() + 6) % 7;
-  const gridStart = new Date(cursor.getFullYear(), cursor.getMonth(), 1 - offset);
-  const cells: Date[] = Array.from({ length: 42 }, (_, i) =>
-    new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i));
+  const cells = monthGrid(cursor);
 
   const byDay = new Map<string, CalTask[]>();
   for (const t of tasks) {
@@ -66,7 +61,7 @@ export function CalendarView({ tasks, projectKey, onOpenTask }: {
 
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <div className="grid grid-cols-7 border-b border-border">
-          {WEEKDAYS.map((d) => (
+          {weekdayLabels().map((d) => (
             <div key={d} className="px-2 py-1.5 text-center text-xs font-medium text-muted-foreground">{d}</div>
           ))}
         </div>

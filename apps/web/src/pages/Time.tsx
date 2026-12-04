@@ -12,6 +12,7 @@ import { SortHeader, sortRows, useTableSort, type SortState } from '../component
 import { ChevronLeft, ChevronRight, Plus, Play, Square, Clock, Timer, BarChart3 } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref } from '../lib/prefs';
+import { startOfWeek } from '../lib/dates';
 import { useActiveTimer, useStopTimer, useTimerElapsed } from '../lib/timer';
 import {
   EntryListSkeleton, LogTimeDialog, TaskSelect, TimeEntryPanel, TimeEntryRow, entryDay, fmtDur, invalidateTime, isoDay,
@@ -116,13 +117,6 @@ interface ReportRow {
   people?: { id: string; name: string; avatar?: string | null; actorType?: string | null }[];
 }
 
-function mondayOf(d: Date): Date {
-  const date = new Date(d);
-  const dow = (date.getDay() + 6) % 7;
-  date.setDate(date.getDate() - dow);
-  date.setHours(0, 0, 0, 0);
-  return date;
-}
 function fmtClock(sec: number): string {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
@@ -288,7 +282,7 @@ function TimerHero() {
 
 function MyWeekView() {
   const t = useT();
-  const [weekStart, setWeekStart] = useState(() => isoDay(mondayOf(new Date())));
+  const [weekStart, setWeekStart] = useState(() => isoDay(startOfWeek(new Date())));
   const week = useQuery({
     queryKey: ['myWeek', weekStart],
     queryFn: () => {
@@ -319,7 +313,7 @@ function MyWeekView() {
   const shift = (deltaDays: number) => {
     const d = new Date(weekStart + 'T00:00:00');
     d.setDate(d.getDate() + deltaDays);
-    setWeekStart(isoDay(mondayOf(d)));
+    setWeekStart(isoDay(startOfWeek(d)));
   };
   const scrollToDay = (d: string) => document.getElementById(`time-day-${d}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
@@ -333,7 +327,7 @@ function MyWeekView() {
           <span className="min-w-[8.5rem] text-center text-[13px] font-medium tabular-nums">{weekRangeLabel(weekStart)}</span>
           <IconButton size="sm" onClick={() => shift(7)} aria-label="Next week"><ChevronRight size={15} /></IconButton>
         </div>
-        <button className="text-xs text-muted-foreground transition-colors hover:text-foreground" onClick={() => setWeekStart(isoDay(mondayOf(new Date())))}>{t('tasks.thisWeek')}</button>
+        <button className="text-xs text-muted-foreground transition-colors hover:text-foreground" onClick={() => setWeekStart(isoDay(startOfWeek(new Date())))}>{t('tasks.thisWeek')}</button>
 
         <Card className="ml-auto flex items-center gap-2.5 px-3 py-1.5">
           <span className="text-xs text-muted-foreground">{t('time.weekTotal')}</span>
@@ -427,12 +421,12 @@ function periodRange(p: Period): { from?: string; to?: string } {
   const now = new Date();
   switch (p) {
     case 'week': {
-      const from = mondayOf(now);
+      const from = startOfWeek(now);
       const to = new Date(from); to.setDate(to.getDate() + 6);
       return { from: isoDay(from), to: isoDay(to) };
     }
     case 'lastWeek': {
-      const from = mondayOf(now); from.setDate(from.getDate() - 7);
+      const from = startOfWeek(now); from.setDate(from.getDate() - 7);
       const to = new Date(from); to.setDate(to.getDate() + 6);
       return { from: isoDay(from), to: isoDay(to) };
     }

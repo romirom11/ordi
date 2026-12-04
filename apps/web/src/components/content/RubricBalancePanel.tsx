@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, BarChart3 } from 'lucide-react';
 import { useT } from '../../lib/i18n';
-import { today as todayDate, weekStartsOn } from '../../lib/dates';
+import { today as todayDate } from '../../lib/dates';
 import { useRubricBalance, type ContentBrand, type RubricBalanceRow } from '../../lib/queries';
 import { SegmentedControl, Skeleton, cn } from '../ui';
 import { DateField } from '../DatePicker';
@@ -45,7 +45,7 @@ export function RubricBalancePanel({ brands, brandId: preferred, refreshAt, onOp
   const now = todayDate();
   const [custom, setCustom] = useState(() => ({ from: dayValue(new Date(now.getFullYear(), now.getMonth(), 1)), to: dayValue(now) }));
   const range = useMemo(
-    () => periodRange(period, now, weekStartsOn(), custom),
+    () => periodRange(period, now, custom),
     [period, custom.from, custom.to, now.getTime()], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const q = useRubricBalance(range ? brandId : null, range?.from ?? '', range?.to ?? '');

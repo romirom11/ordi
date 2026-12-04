@@ -8,7 +8,7 @@
  * planned for 09:30 Kyiv stays at 09:30 Kyiv on its new day, across a DST
  * change too. Pure functions, so they are tested on their own.
  */
-import { addDays, toDayValue } from '../../lib/dates';
+import { addDays, startOfWeek, toDayValue } from '../../lib/dates';
 
 export interface WallClock { y: number; m: number; d: number; h: number; mi: number }
 
@@ -114,27 +114,22 @@ export function placeOnDay(target: Date, hour = 10): string {
 export type CalendarMode = 'month' | 'week' | 'list';
 export const CALENDAR_MODES: readonly CalendarMode[] = ['month', 'week', 'list'];
 
-function startOfWeek(d: Date, weekStart: 0 | 1): Date {
-  const back = (d.getDay() - weekStart + 7) % 7;
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back);
-}
-
 /**
  * The days a view shows and the instant range it asks the API for
  * (`to` exclusive). Month: whole weeks covering the month. Week and list: the
  * week of the anchor.
  */
-export function viewRange(mode: CalendarMode, anchor: Date, weekStart: 0 | 1): { days: Date[]; from: Date; to: Date } {
+export function viewRange(mode: CalendarMode, anchor: Date): { days: Date[]; from: Date; to: Date } {
   let first: Date;
   let count: number;
   if (mode === 'month') {
     const monthStart = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
     const monthEnd = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0);
-    first = startOfWeek(monthStart, weekStart);
-    const last = addDays(startOfWeek(monthEnd, weekStart), 6);
+    first = startOfWeek(monthStart);
+    const last = addDays(startOfWeek(monthEnd), 6);
     count = daysBetween(first, last) + 1;
   } else {
-    first = startOfWeek(anchor, weekStart);
+    first = startOfWeek(anchor);
     count = 7;
   }
   const days = Array.from({ length: count }, (_, i) => addDays(first, i));

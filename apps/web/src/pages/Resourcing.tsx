@@ -7,6 +7,7 @@ import { Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuLabel, Me
 import { ChevronLeft, ChevronRight, Plus, Trash2, Users } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
 import { activeUsers, useUsersLookup } from '../lib/queries';
+import { startOfWeek } from '../lib/dates';
 import { DateField } from '../components/DatePicker';
 
 extendDict({
@@ -63,13 +64,6 @@ interface LeaveRow {
 const WEEKS_SHOWN = 6;
 const CAPACITY_HOURS = 40;
 
-function mondayOf(d: Date): Date {
-  const date = new Date(d);
-  const dow = (date.getDay() + 6) % 7;
-  date.setDate(date.getDate() - dow);
-  date.setHours(0, 0, 0, 0);
-  return date;
-}
 function isoDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
@@ -130,10 +124,10 @@ function ResourcingView() {
   const can = useCan();
   const qc = useQueryClient();
   const canWrite = can('people.write');
-  const [rangeStart, setRangeStart] = useState(() => isoDate(mondayOf(new Date())));
+  const [rangeStart, setRangeStart] = useState(() => isoDate(startOfWeek(new Date())));
   const weekCols = Array.from({ length: WEEKS_SHOWN }, (_, i) => addDays(rangeStart, i * 7));
   const rangeEnd = addDays(weekCols[weekCols.length - 1]!, 6);
-  const thisWeek = isoDate(mondayOf(new Date()));
+  const thisWeek = isoDate(startOfWeek(new Date()));
 
   const allocations = useQuery({
     queryKey: ['allocations'],
