@@ -5,6 +5,18 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.55.0](https://github.com/romirom11/ordi/compare/v1.54.0...v1.55.0) (2026-12-04)
+
+
+### Features
+
+* See what changed before you update ordi ([#280](https://github.com/romirom11/ordi/issues/280)) ([be698ba](https://github.com/romirom11/ordi/commit/be698ba5efcb246ac3088a6128af84c331dc1ba2))
+
+
+### Fixes
+
+* Every calendar starts the week on Monday ([#282](https://github.com/romirom11/ordi/issues/282)) ([a8a5ec8](https://github.com/romirom11/ordi/commit/a8a5ec899b01b3bcb377a5df4ede97e89ed3b775))
+
 ## [1.54.0](https://github.com/romirom11/ordi/compare/v1.53.0...v1.54.0) (2026-12-01)
 
 
