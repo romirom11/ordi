@@ -23,6 +23,7 @@ import {
   Avatar, Badge, Button, Card, Checkbox, Input, SegmentedControl, Select, Skeleton,
   Spinner, Switch, Textarea, cn, fmtDate, fmtRelative,
 } from '../ui';
+import { DateField } from '../DatePicker';
 import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
 import { SectionHead, SubHead, Field, RowList, StatusChip, Disclosure } from './primitives';
 import { CreateTeamBotDialog, TeamBotDialog, TeamBotSummary, useTeamBots } from './ExternalAgentsSection';
@@ -502,7 +503,7 @@ function RotateSecretDialog({ open, onClose, cred }: { open: boolean; onClose: (
           <Input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoFocus autoComplete="off" />
         </Field>
         <Field label={t('agents.expiresAt')}>
-          <Input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+          <DateField value={expires} onChange={(v) => setExpires(v ?? '')} />
         </Field>
         <DialogFooter>
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
@@ -609,7 +610,7 @@ function AddCredentialDialog({ open, onClose, credentials }: {
             {slot && taken(slot) && <p className="mt-1 text-[11px] text-warning">{t(`agents.slotTaken.${slot}`)}</p>}
           </div>
           <Field label={t('agents.expiresAt')}>
-            <Input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+            <DateField value={expires} onChange={(v) => setExpires(v ?? '')} />
           </Field>
         </div>
 

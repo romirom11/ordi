@@ -64,8 +64,8 @@ describe('moving on the calendar', () => {
 });
 
 describe('view ranges', () => {
-  it('covers a month in whole weeks from the locale week start', () => {
-    const { days, from, to } = viewRange('month', new Date(2026, 11, 15), 1);
+  it('covers a month in whole weeks from Monday', () => {
+    const { days, from, to } = viewRange('month', new Date(2026, 11, 15));
     expect(days[0]!.getDay()).toBe(1);
     expect(days.length % 7).toBe(0);
     expect(days.some((d) => d.getMonth() === 11 && d.getDate() === 1)).toBe(true);
@@ -74,10 +74,10 @@ describe('view ranges', () => {
   });
 
   it('shows one week in the week and list views', () => {
-    const { days } = viewRange('week', new Date(2026, 11, 3), 0);
+    const { days } = viewRange('week', new Date(2026, 11, 3));
     expect(days).toHaveLength(7);
-    expect(days[0]!.getDay()).toBe(0);
-    expect(viewRange('list', new Date(2026, 11, 3), 1).days[0]!.getDay()).toBe(1);
+    expect(days[0]!.getDay()).toBe(1);
+    expect(viewRange('list', new Date(2026, 11, 3)).days[0]!.getDay()).toBe(1);
   });
 
   it('steps a month or a week', () => {

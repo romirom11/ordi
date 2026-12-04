@@ -5,27 +5,25 @@ describe('periodRange', () => {
   // Thursday 10 December 2026, mid-afternoon, in the reader's zone.
   const today = new Date(2026, 11, 10, 15, 30);
 
-  it('takes this week from the workspace\'s first weekday, seven whole days', () => {
-    const monday = periodRange('week', today, 1)!;
+  it('takes this week from Monday, seven whole days', () => {
+    const monday = periodRange('week', today)!;
     expect(new Date(monday.from)).toEqual(new Date(2026, 11, 7));
     expect(new Date(monday.to)).toEqual(new Date(2026, 11, 14));
-    const sunday = periodRange('week', today, 0)!;
-    expect(new Date(sunday.from)).toEqual(new Date(2026, 11, 6));
   });
 
   it('takes this month from its first day to the next month\'s', () => {
-    const r = periodRange('month', today, 1)!;
+    const r = periodRange('month', today)!;
     expect(new Date(r.from)).toEqual(new Date(2026, 11, 1));
     expect(new Date(r.to)).toEqual(new Date(2027, 0, 1));
   });
 
   it('counts a custom range\'s last day whole, and has none until both ends make a range', () => {
-    const r = periodRange('custom', today, 1, { from: '2026-12-01', to: '2026-12-15' })!;
+    const r = periodRange('custom', today, { from: '2026-12-01', to: '2026-12-15' })!;
     expect(new Date(r.from)).toEqual(new Date(2026, 11, 1));
     expect(new Date(r.to)).toEqual(new Date(2026, 11, 16));
-    expect(periodRange('custom', today, 1, { from: '2026-12-15', to: '2026-12-01' })).toBeNull();
-    expect(periodRange('custom', today, 1, { from: '', to: '2026-12-01' })).toBeNull();
-    expect(periodRange('custom', today, 1)).toBeNull();
+    expect(periodRange('custom', today, { from: '2026-12-15', to: '2026-12-01' })).toBeNull();
+    expect(periodRange('custom', today, { from: '', to: '2026-12-01' })).toBeNull();
+    expect(periodRange('custom', today)).toBeNull();
   });
 
   it('writes a day as a date field does', () => {

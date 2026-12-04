@@ -3,7 +3,7 @@
  * period it asks for, in the reader's days, and how long each bar is. Kept
  * apart from the component so it is tested without a browser.
  */
-import { addDays, addMonths } from '../../lib/dates';
+import { addDays, addMonths, startOfWeek } from '../../lib/dates';
 
 export type BalancePeriod = 'week' | 'month' | 'custom';
 
@@ -25,16 +25,15 @@ function parseDayValue(v: string): Date | null {
 
 /**
  * The window the balance counts, from (inclusive) to (exclusive), as ISO
- * instants of the reader's local midnights: this week (from the workspace's
- * first weekday), this month, or a custom range whose last day counts whole.
+ * instants of the reader's local midnights: this week, this month, or a custom range whose last day counts whole.
  * Null for a custom range that is not one yet.
  */
 export function periodRange(
-  period: BalancePeriod, today: Date, weekStart: 0 | 1, custom?: { from: string; to: string },
+  period: BalancePeriod, today: Date, custom?: { from: string; to: string },
 ): { from: string; to: string } | null {
   const day = midnight(today);
   if (period === 'week') {
-    const start = addDays(day, -((day.getDay() - weekStart + 7) % 7));
+    const start = startOfWeek(day);
     return { from: start.toISOString(), to: addDays(start, 7).toISOString() };
   }
   if (period === 'month') {

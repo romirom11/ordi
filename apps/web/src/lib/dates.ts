@@ -38,10 +38,12 @@ export function appLocale(): string | undefined {
   return undefined;
 }
 
-/** Sunday-first only for locales that actually start there. */
-export function weekStartsOn(): 0 | 1 {
-  return appLocale() === 'en-US' ? 0 : 1;
-}
+/**
+ * The day every week in the app starts on (0 = Sunday, 1 = Monday), whatever
+ * the language. Calendars, week views and week totals all read it through
+ * startOfWeek, monthGrid and weekdayLabels; none of them works it out itself.
+ */
+const WEEK_STARTS_ON = 1;
 
 /* ────────────────────────── Day values (yyyy-MM-dd) ────────────────────────── */
 
@@ -82,6 +84,21 @@ export function addMonths(date: Date, delta: number): Date {
 
 export function addDays(date: Date, delta: number): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + delta);
+}
+
+/** Local midnight of the first day of this date's week. */
+export function startOfWeek(date: Date): Date {
+  return addDays(date, -((date.getDay() - WEEK_STARTS_ON + 7) % 7));
+}
+
+/** The 42 cells of a month grid, padded with the neighbouring months. */
+export function monthGrid(month: Date): Date[] {
+  const start = startOfWeek(new Date(month.getFullYear(), month.getMonth(), 1));
+  return Array.from({ length: 42 }, (_, i) => addDays(start, i));
+}
+
+export function isWeekend(date: Date): boolean {
+  return date.getDay() === 0 || date.getDay() === 6;
 }
 
 /* ────────────────────────────── Formatting ────────────────────────────── */
@@ -141,12 +158,11 @@ export function formatMonthTitle(date: Date): string {
   return date.toLocaleDateString(appLocale(), { month: 'long', year: 'numeric' });
 }
 
-/** Short weekday initials, ordered from the locale's first day. */
+/** Short weekday names, ordered from the first day of the week. */
 export function weekdayLabels(): string[] {
-  const start = weekStartsOn();
   const fmt = new Intl.DateTimeFormat(appLocale(), { weekday: 'short' });
   // 2021-08-01 was a Sunday, which makes the offset arithmetic obvious.
-  return Array.from({ length: 7 }, (_, i) => fmt.format(new Date(2021, 7, 1 + ((start + i) % 7))));
+  return Array.from({ length: 7 }, (_, i) => fmt.format(new Date(2021, 7, 1 + ((WEEK_STARTS_ON + i) % 7))));
 }
 
 /** What the chosen format looks like, for the picker in settings. */
