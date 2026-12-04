@@ -74,6 +74,11 @@ export function releasesBetween(all: ChangelogRelease[], seen: string, current: 
     .slice(0, max);
 }
 
+/** The versions with something to do before upgrading (a breaking change), newest first. */
+export function breakingVersions(releases: ChangelogRelease[]): string[] {
+  return releases.filter((r) => r.groups.some((g) => /breaking changes/i.test(g.title ?? ''))).map((r) => r.version);
+}
+
 const SEEN_KEY = 'ordi:whatsNewSeen';
 
 /**

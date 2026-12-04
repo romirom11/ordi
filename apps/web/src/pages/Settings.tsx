@@ -37,12 +37,13 @@ import { CustomFieldsPanel } from '../components/settings/CustomFieldsPanel';
 import { FieldGroupMatrix } from '../components/settings/FieldGroupMatrix';
 import { SectionHead, SettingRow, Field, RowList, AnimatedRow } from '../components/settings/primitives';
 import { downscaleImage } from '../components/settings/image';
-import { useMcpConnectors } from '../lib/queries';
+import { useMcpConnectors, useServerUpdate } from '../lib/queries';
+import { ServerUpdateDialog } from '../components/UpdateDialogs';
 import { usePageTitle } from '../lib/tabs';
 import { useLocale, useT } from '../lib/i18n';
 import { previewTail } from '../components/settings/deactivatePreview';
 import { extendDict } from '../lib/i18n';
-import { APP_VERSION, compareVersions, isVersion } from '../lib/version';
+import { APP_VERSION } from '../lib/version';
 import { TIME_ZONES, offsetLabel } from '../lib/dates';
 
 extendDict({
@@ -355,34 +356,24 @@ const GROUPS: NavGroup[] = [
 
 /**
  * "ordi vX.Y.Z" under the settings nav, and – for people who can update the
- * instance – a link when a newer release exists. The GitHub check is
- * best-effort: air-gapped installs simply never see the link.
+ * server – a newer release, with its notes and how to install it. It stays
+ * here after the sidebar's row is dismissed.
  */
 function VersionFooter() {
   const t = useT();
   const can = useCan();
-  const latest = useQuery({
-    queryKey: ['latest-release'],
-    queryFn: async () => {
-      const res = await fetch('https://api.github.com/repos/romirom11/ordi/releases/latest');
-      if (!res.ok) return null;
-      const body = await res.json() as { tag_name?: string; html_url?: string };
-      const version = (body.tag_name ?? '').replace(/^v/, '');
-      return isVersion(version) ? { version, url: body.html_url ?? 'https://github.com/romirom11/ordi/releases/latest' } : null;
-    },
-    enabled: can('settings.manage'),
-    staleTime: 6 * 3600_000,
-    retry: false,
-  });
-
-  const newer = latest.data && compareVersions(latest.data.version, APP_VERSION) > 0 ? latest.data : null;
+  const update = useServerUpdate(can('settings.manage'));
+  const [open, setOpen] = useState(false);
   return (
     <div className="mt-6 space-y-0.5 px-2 text-[11px] text-faint">
       <div>ordi v{APP_VERSION}</div>
-      {newer && (
-        <a href={newer.url} target="_blank" rel="noreferrer" className="block text-primary hover:underline">
-          {t('settings.newVersion').replace('{version}', `v${newer.version}`)}
-        </a>
+      {update && (
+        <>
+          <button type="button" onClick={() => setOpen(true)} className="block text-primary hover:underline">
+            {t('settings.newVersion').replace('{version}', `v${update.latest}`)}
+          </button>
+          <ServerUpdateDialog update={update} open={open} onClose={() => setOpen(false)} />
+        </>
       )}
     </div>
   );
