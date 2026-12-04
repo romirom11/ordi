@@ -71,16 +71,19 @@ async function fetchLatest(): Promise<DesktopRelease> {
   }
 }
 
+/** The newest published release, cached. Its desktop installers and the server image are the same version. */
+export async function latestRelease(): Promise<DesktopRelease> {
+  const ttl = cache && Object.keys(cache.value.downloads).length === 0 ? EMPTY_CACHE_TTL_MS : CACHE_TTL_MS;
+  if (!cache || Date.now() - cache.at > ttl) {
+    cache = { at: Date.now(), value: await fetchLatest() };
+  }
+  return cache.value;
+}
+
 export function desktopRoutes() {
   const app = new Hono<AppEnv>();
 
-  app.get('/latest', async (c) => {
-    const ttl = cache && Object.keys(cache.value.downloads).length === 0 ? EMPTY_CACHE_TTL_MS : CACHE_TTL_MS;
-    if (!cache || Date.now() - cache.at > ttl) {
-      cache = { at: Date.now(), value: await fetchLatest() };
-    }
-    return c.json(cache.value);
-  });
+  app.get('/latest', async (c) => c.json(await latestRelease()));
 
   return app;
 }

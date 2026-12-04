@@ -9,6 +9,7 @@
 import { useMemo } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, qs } from './api';
+import { compareVersions, isVersion } from './version';
 import type { AgentProposal } from './inbox';
 import {
   AGENT_RUN_ACTIVE_STATUSES, type AutomationEvent, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
@@ -834,4 +835,42 @@ export function useContentAsset(id: string | null): UseQueryResult<ContentAsset>
     queryFn: () => api.get<ContentAsset>(`/content/assets/${id}`),
     enabled: !!id,
   });
+}
+
+/** The version the server runs. Long-lived tabs and desktop sessions should notice a deploy within minutes. */
+export function useServerVersion(): string | undefined {
+  return useQuery({
+    queryKey: ['server-version'],
+    queryFn: () => api.get<{ status: string; version?: string }>('/healthz').catch(() => null),
+    refetchInterval: 5 * 60_000,
+    staleTime: 5 * 60_000,
+  }).data?.version;
+}
+
+export interface ServerUpdate {
+  current: string;
+  latest: string;
+  /** The GitHub repository the release is in, "owner/name". */
+  repo: string;
+}
+
+/**
+ * A newer release than the server runs, for the people who can update it.
+ * Null when there is none, on ordi cloud, and on a server with no way out to
+ * GitHub or one too old to answer.
+ */
+export function useServerUpdate(enabled: boolean): ServerUpdate | null {
+  const running = useServerVersion();
+  const { data } = useQuery({
+    queryKey: ['server-update'],
+    queryFn: () => api.get<{ current: string; latest: string | null; releaseUrl: string | null }>('/settings/server-update').catch(() => null),
+    enabled,
+    staleTime: 60 * 60_000,
+    refetchInterval: 60 * 60_000,
+  });
+  const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\//.exec(data?.releaseUrl ?? '')?.[1];
+  if (!enabled || !data || !repo || !isVersion(data.latest)) return null;
+  // healthz is asked more often, so it knows first that the server was updated.
+  const current = isVersion(running) ? running : data.current;
+  return isVersion(current) && compareVersions(data.latest, current) > 0 ? { current, latest: data.latest, repo } : null;
 }

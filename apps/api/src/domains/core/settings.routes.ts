@@ -17,7 +17,9 @@ import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
 import { listDeletedProjects } from '../projects/service';
 import { accessibleProjectIds } from '../../core/access';
-import { buildHeartbeat, telemetryStatus } from '../../core/telemetry';
+import { buildHeartbeat, hostingKind, telemetryStatus } from '../../core/telemetry';
+import { SERVER_VERSION } from '../../version';
+import { latestRelease } from './desktop.routes';
 
 /**
  * Mask a secret webhook URL for GET responses shown to non-managers: keep the
@@ -99,6 +101,14 @@ export function settingsRoutes() {
   app.get('/telemetry', guard('settings.manage'), async (c) => {
     const [status, payload] = await Promise.all([telemetryStatus(), buildHeartbeat()]);
     return c.json({ ...status, payload });
+  });
+
+  // The newest release, for the people who can update this server. ordi cloud
+  // updates its tenants itself, so their admins are offered nothing.
+  app.get('/server-update', guard('settings.manage'), async (c) => {
+    if (hostingKind() === 'cloud') return c.json({ current: SERVER_VERSION, latest: null, releaseUrl: null });
+    const { version, releaseUrl } = await latestRelease();
+    return c.json({ current: SERVER_VERSION, latest: version, releaseUrl });
   });
 
   // Is outgoing mail actually working? Blocked SMTP ports are the single most

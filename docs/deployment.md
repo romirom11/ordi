@@ -176,8 +176,15 @@ it against its own:
   so the reverse check matters too: if the server is *older* than the app, a
   warning appears with a link here. Seen it? Time to run
   `docker compose pull && docker compose up -d` on the server.
-- **Settings** shows the current version at the bottom of the navigation, and
-  for administrators also a link to the newer release as soon as it comes out.
+- **A newer release than the server runs** shows people who manage settings a
+  "Server update" row in the sidebar. It opens what changed in every version
+  since theirs, and the commands above. The row can be dismissed for that
+  version; the same list stays available at the bottom of the Settings
+  navigation, next to the current version. The server asks GitHub for the
+  newest release at most once an hour while someone has the app open, so an
+  install with no outbound network shows nothing. The browser reads the notes
+  from GitHub when the list is opened. On ordi cloud (`ORDI_HOSTING=cloud`)
+  the row never shows.
 
 ## 3a. Email
 

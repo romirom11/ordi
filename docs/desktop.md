@@ -196,13 +196,15 @@ Enabled and working through GitHub releases:
   **downloads** the new build and keeps it in memory, then emits
   `ordi://update-ready`. Until a build is ready, the user sees nothing.
 - Once the build is ready, an "Update to vX" row appears in the sidebar
-  footer above Settings (`UpdateIndicator.tsx`). Clicking it calls
-  `install_update`: install and relaunch. Installing deliberately does not
+  footer above Settings (`UpdateIndicator.tsx`). Clicking it opens what changed
+  since this build (the CHANGELOG at the new version's tag, read from GitHub)
+  and asks; "Restart and update" calls `install_update`: install and relaunch. Installing deliberately does not
   happen in the background: on Windows the installer closes the app, and
   the `.deb` asks for a password. On macOS the downloaded build is also
   installed when the app quits.
 - If the server is older than the app, the same spot shows a yellow
-  "Server needs an update" row with a link to the instructions; it can be
+  "Server needs an update" row with a link to the instructions (people who
+  manage settings get the "Server update" row instead, see deployment.md §3); it can be
   dismissed for a specific pair of versions. On the web, a new bundle is
   picked up by a full reload on the next page navigation.
 

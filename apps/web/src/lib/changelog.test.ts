@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { markSeen, parseChangelog, releasesBetween, unseenSince, type ChangelogItem } from './changelog';
+import { breakingVersions, markSeen, parseChangelog, releasesBetween, unseenSince, type ChangelogItem } from './changelog';
 
 const RELEASE_PLEASE = `# Changelog
 
@@ -124,5 +124,11 @@ describe('unseenSince', () => {
 
   it('says nothing when the running version is older than the one seen', () => {
     expect(unseenSince('1.43.0', memoryStorage({ 'ordi:whatsNewSeen': '1.44.0' }))).toBeNull();
+  });
+});
+
+describe('breakingVersions', () => {
+  it('names the versions that ask for something before upgrading', () => {
+    expect(breakingVersions(parseChangelog(RELEASE_PLEASE))).toEqual(['1.44.0']);
   });
 });

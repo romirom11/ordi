@@ -136,7 +136,7 @@ export function sizeBucket(count: number): (typeof SIZE_BUCKETS)[number] {
  * Whether this install runs on ordi cloud (ordi.one), whose tenants set
  * ORDI_HOSTING=cloud, or on someone's own server.
  */
-function hostingKind(): 'cloud' | 'self_hosted' {
+export function hostingKind(): 'cloud' | 'self_hosted' {
   return process.env.ORDI_HOSTING?.trim().toLowerCase() === 'cloud' ? 'cloud' : 'self_hosted';
 }
 
