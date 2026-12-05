@@ -44,7 +44,7 @@ import { useLocale, useT } from '../lib/i18n';
 import { previewTail } from '../components/settings/deactivatePreview';
 import { extendDict } from '../lib/i18n';
 import { APP_VERSION } from '../lib/version';
-import { TIME_ZONES, offsetLabel } from '../lib/dates';
+import { TIME_ZONES, formatDateTime, offsetLabel } from '../lib/dates';
 
 extendDict({
   en: {
@@ -1352,7 +1352,7 @@ function AuditPanel() {
                 <Badge>{r.entityType}</Badge>
                 <span className="font-medium">{r.action}</span>
                 {r.sensitivity === 'sensitive' && <Badge className="bg-destructive/10 text-destructive">{t('settings.sensitive')}</Badge>}
-                <span className="ml-auto text-xs text-faint">{r.actorType ?? 'user'} · {new Date(r.createdAt).toLocaleString()}</span>
+                <span className="ml-auto text-xs text-faint">{r.actorType ?? 'user'} · {formatDateTime(r.createdAt)}</span>
               </div>
               {r.diff && Object.keys(r.diff).length > 0 && (
                 <pre className="mt-1 overflow-x-auto rounded bg-muted/60 p-2 text-[11px] text-muted-foreground">{JSON.stringify(r.diff, null, 1)}</pre>

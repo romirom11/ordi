@@ -29,6 +29,8 @@ export const users = pgTable('users', {
   locale: text('locale').notNull().default('en'),
   /** How dates are written for this person: 'auto' follows the language. */
   dateFormat: text('date_format').notNull().default('auto'),
+  /** How times of day are written: 'auto' follows the language, or '24h' / '12h'. */
+  timeFormat: text('time_format').notNull().default('auto'),
   isActive: boolean('is_active').notNull().default(true),
   actorType: text('actor_type').notNull().default('user'), // user | agent
   totpSecret: text('totp_secret'),

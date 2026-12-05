@@ -235,3 +235,10 @@ export type ModuleKey = (typeof MODULE_KEYS)[number];
  */
 export const DATE_FORMATS = ['auto', 'dd.MM.yyyy', 'dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd', 'd MMM yyyy'] as const;
 export type DateFormat = (typeof DATE_FORMATS)[number];
+
+/**
+ * How a person wants a time of day written: 'auto' follows their language
+ * (12-hour in English, 24-hour in Ukrainian); the others pin the clock.
+ */
+export const TIME_FORMATS = ['auto', '24h', '12h'] as const;
+export type TimeFormat = (typeof TIME_FORMATS)[number];

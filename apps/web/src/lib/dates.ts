@@ -10,11 +10,12 @@
  * unqualified: that parses as UTC midnight and shifts a day in negative
  * offsets. Use parseDay/formatDay for those and keep timestamps separate.
  */
-import { DATE_FORMATS, type DateFormat } from '@ordi/shared';
+import { DATE_FORMATS, TIME_FORMATS, type DateFormat, type TimeFormat } from '@ordi/shared';
 
 const STORAGE_KEY = 'ordi:dateFormat';
+const TIME_STORAGE_KEY = 'ordi:timeFormat';
 
-export { DATE_FORMATS, type DateFormat };
+export { DATE_FORMATS, TIME_FORMATS, type DateFormat, type TimeFormat };
 
 export function rememberDateFormat(format: string): void {
   try { localStorage.setItem(STORAGE_KEY, format); } catch { /* private mode */ }
@@ -26,6 +27,25 @@ export function currentDateFormat(): DateFormat {
     if (raw && (DATE_FORMATS as readonly string[]).includes(raw)) return raw as DateFormat;
   } catch { /* private mode */ }
   return 'auto';
+}
+
+export function rememberTimeFormat(format: string): void {
+  try { localStorage.setItem(TIME_STORAGE_KEY, format); } catch { /* private mode */ }
+}
+
+export function currentTimeFormat(): TimeFormat {
+  try {
+    const raw = localStorage.getItem(TIME_STORAGE_KEY);
+    if (raw && (TIME_FORMATS as readonly string[]).includes(raw)) return raw as TimeFormat;
+  } catch { /* private mode */ }
+  return 'auto';
+}
+
+/** Whether times are written with AM/PM: the person's choice, or their language's habit. */
+export function uses12HourClock(format: TimeFormat = currentTimeFormat()): boolean {
+  if (format !== 'auto') return format === '12h';
+  const cycle = new Intl.DateTimeFormat(appLocale(), { hour: 'numeric' }).resolvedOptions().hourCycle;
+  return cycle === 'h11' || cycle === 'h12';
 }
 
 /** BCP-47 locale matching the APP language (not the browser). */
@@ -145,12 +165,39 @@ export function formatDay(value?: string | Date | null, opts?: { compact?: boole
     : { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+/**
+ * A time of day as the person reads it: "16:00" on a 24-hour clock,
+ * "4:00 PM" on a 12-hour one, as their profile says (or their language, when
+ * it says 'auto'). Every time the app shows goes through here, so one choice
+ * holds everywhere. `seconds` adds them, for logs; `hourOnly` is for an hour
+ * grid ("16:00", "4 PM"); `timeZone` reads the clock in another zone than
+ * the reader's; `format` overrides the stored choice, for a preview of it.
+ */
+export function formatClock(value: string | Date, opts?: {
+  seconds?: boolean; hourOnly?: boolean; timeZone?: string; format?: TimeFormat;
+}): string {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const twelve = uses12HourClock(opts?.format);
+  return date.toLocaleTimeString(appLocale(), {
+    hourCycle: twelve ? 'h12' : 'h23',
+    hour: twelve ? 'numeric' : '2-digit',
+    ...(twelve && opts?.hourOnly ? {} : { minute: '2-digit' }),
+    ...(opts?.seconds ? { second: '2-digit' } : {}),
+    ...(opts?.timeZone ? { timeZone: opts.timeZone } : {}),
+  });
+}
+
+/** What the chosen clock looks like, for the picker in the profile. */
+export function timeFormatSample(format: TimeFormat): string {
+  return formatClock(new Date(2026, 2, 9, 16, 30), { format });
+}
+
 /** Day plus clock, for timestamps rather than calendar days. */
 export function formatDateTime(value?: string | Date | null): string {
   const date = value instanceof Date ? value : value ? new Date(value) : null;
   if (!date || Number.isNaN(date.getTime())) return '';
-  const time = date.toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit' });
-  return `${formatDay(date)}, ${time}`;
+  return `${formatDay(date)}, ${formatClock(date)}`;
 }
 
 /** Month heading in the calendar, e.g. "July 2026". */
@@ -254,12 +301,20 @@ export function guessTimeZone(): string {
 /**
  * A typed time of day as 'HH:mm' on a 24-hour clock, or null when it is not
  * one. Takes what people type in a hurry: "9", "930", "0930", "9:30",
- * "9.30", "21 05". The browser's own time control is not used for this,
- * because it follows the browser's language (AM/PM in English) rather than
- * the app's.
+ * "9.30", "21 05", and on either clock an AM/PM mark: "4pm", "4:30 PM",
+ * "12 am", "4:30 пп". The browser's own time control is not used for this,
+ * because it follows the browser's language rather than the person's choice.
  */
 export function readTypedTime(input: string): string | null {
-  const s = input.trim();
+  let s = input.trim().toLowerCase();
+  // a, am, a.m. (p likewise) and the Ukrainian дп / пп; the space before is optional.
+  const mark = /\s*(?:([ap])\.?(?:m\.?)?|([дп])п)$/.exec(s);
+  let meridiem: 'am' | 'pm' | null = null;
+  if (mark) {
+    const letter = mark[1] ?? mark[2];
+    meridiem = letter === 'a' || letter === 'д' ? 'am' : 'pm';
+    s = s.slice(0, mark.index);
+  }
   let h: number;
   let m: number;
   const sep = /^(\d{1,2})\s*[:.\s]\s*(\d{1,2})$/.exec(s);
@@ -272,7 +327,21 @@ export function readTypedTime(input: string): string | null {
   } else {
     return null;
   }
+  if (meridiem) {
+    if (h < 1 || h > 12) return null;
+    h = (h % 12) + (meridiem === 'pm' ? 12 : 0);
+  }
   if (h > 23 || m > 59) return null;
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(h)}:${pad(m)}`;
+}
+
+/**
+ * A stored 'HH:mm' written for a time field, on the person's clock:
+ * "16:30" or "4:30 PM". Plain spaces, so what is shown can be typed back.
+ */
+export function formatTimeValue(value: string): string {
+  const read = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!read || !uses12HourClock()) return value;
+  return formatClock(new Date(2000, 0, 1, Number(read[1]), Number(read[2]))).replace(/\s/g, ' ');
 }

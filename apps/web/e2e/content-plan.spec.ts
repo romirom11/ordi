@@ -59,7 +59,7 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await card.getByLabel('Part 2', { exact: true }).fill('Approval is by a person, always.');
   await expect(card.getByText('Uses "—", which the brand bans.')).toHaveCount(0);
 
-  // Tomorrow at 10:00, on the app's own date field and 24-hour clock.
+  // Tomorrow at 10:00, on the app's own date and time fields.
   await card.getByLabel('Publish at', { exact: true }).fill(tomorrow());
   await card.getByLabel('Publish at', { exact: true }).press('Enter');
   await card.getByLabel('Time', { exact: true }).fill('10:00');

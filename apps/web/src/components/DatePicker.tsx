@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, X } from 'lucide-react';
 import {
   addDays, addMonths, formatDay, formatMonthTitle, isSameDay, monthGrid, parseDay,
-  readTypedTime, toDayValue, today, weekdayLabels,
+  formatTimeValue, readTypedTime, toDayValue, uses12HourClock, today, weekdayLabels,
 } from '../lib/dates';
 import { checkDay, readTypedDay, type DateProblem } from '../lib/dateBounds';
 import { useT, extendDict } from '../lib/i18n';
@@ -536,9 +536,10 @@ export function DateTimeField({ value, onChange, disabled, clearable = false, mi
 }
 
 /**
- * A time of day typed as `HH:mm` on a 24-hour clock. A complete time is taken
- * as it is typed; anything else is read on leaving the field (`930` is 09:30),
- * and text that is not a time goes back to the value it had.
+ * A time of day, shown on the person's clock ("16:30" or "4:30 PM") and
+ * stored as `HH:mm`. A complete time is taken as it is typed ("16:30",
+ * "4:30 PM"); anything else is read on leaving the field (`930` is 09:30, `4pm`
+ * is 16:00), and text that is not a time goes back to the value it had.
  */
 function TimeInput({ value, onChange, disabled, required, id }: {
   value: string;
@@ -548,6 +549,7 @@ function TimeInput({ value, onChange, disabled, required, id }: {
   id?: string;
 }) {
   const t = useT();
+  const twelve = uses12HourClock();
   const [draft, setDraft] = useState<string | null>(null);
   const commit = () => {
     if (draft === null) return;
@@ -567,18 +569,21 @@ function TimeInput({ value, onChange, disabled, required, id }: {
       <Clock3 size={14} className="shrink-0 text-faint" aria-hidden />
       <input
         id={id}
-        value={draft ?? value}
+        value={draft ?? formatTimeValue(value)}
         disabled={disabled}
         required={required}
-        placeholder="HH:mm"
-        inputMode="numeric"
+        placeholder={twelve ? 'h:mm AM' : 'HH:mm'}
+        // "4:30 PM" needs letters, and "12:30 AM" eight characters.
+        inputMode={twelve ? 'text' : 'numeric'}
         autoComplete="off"
-        maxLength={5}
+        maxLength={twelve ? 10 : 5}
         aria-label={t('date.time')}
         onChange={(event) => {
           const text = event.target.value;
           setDraft(text);
-          if (/^\d{2}:\d{2}$/.test(text)) {
+          // A complete time is taken at once; "04:30" still waiting for its
+          // PM is taken as it stands and corrected when the PM arrives.
+          if (/^\d{2}:\d{2}$/.test(text) || /^\d{1,2}:\d{2}\s*(am|pm|дп|пп)$/i.test(text)) {
             const read = readTypedTime(text);
             if (read && read !== value) onChange(read);
           }

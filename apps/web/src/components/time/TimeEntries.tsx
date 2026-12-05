@@ -14,6 +14,7 @@ import { useT, extendDict } from '../../lib/i18n';
 import { Avatar, Badge, Button, Input, Select, Skeleton, Switch, Textarea, appLocale, cn } from '../ui';
 import { ConfirmDialog, Dialog, DialogBody, DialogFooter, SidePanel, toast } from '../overlays';
 import { DateField } from '../DatePicker';
+import { formatClock } from '../../lib/dates';
 
 extendDict({
   en: {
@@ -141,15 +142,11 @@ export function entryDay(e: Pick<TimeEntry, 'startedAt'>): string {
   return hasTimeOfDay(e.startedAt) ? isoDay(new Date(e.startedAt)) : e.startedAt.slice(0, 10);
 }
 
-function fmtClockTime(d: Date): string {
-  return d.toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit' });
-}
-
 export function timeRange(e: Pick<TimeEntry, 'startedAt' | 'durationSeconds'>): string | null {
   if (!hasTimeOfDay(e.startedAt)) return null;
   const start = new Date(e.startedAt);
   const end = new Date(start.getTime() + Number(e.durationSeconds) * 1000);
-  return `${fmtClockTime(start)} – ${fmtClockTime(end)}`;
+  return `${formatClock(start)} – ${formatClock(end)}`;
 }
 
 function fmtLongDay(iso: string): string {

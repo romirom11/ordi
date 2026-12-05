@@ -10,7 +10,10 @@ import { Link, useNavigate } from '../lib/router';
 import { usePageTitle } from '../lib/tabs';
 import { McpPanel } from '../components/settings/McpPanel';
 import { SectionHead } from '../components/settings/primitives';
-import { DATE_FORMATS, TIME_ZONES, formatSample, offsetLabel, rememberDateFormat, type DateFormat } from '../lib/dates';
+import {
+  DATE_FORMATS, TIME_FORMATS, TIME_ZONES, formatSample, offsetLabel, rememberDateFormat, rememberTimeFormat,
+  timeFormatSample, type DateFormat, type TimeFormat,
+} from '../lib/dates';
 import { downscaleImage } from '../components/settings/image';
 import { usePersistedState, oneOfPref } from '../lib/prefs';
 
@@ -304,14 +307,16 @@ function PreferencesCard() {
   const [timezone, setTimezone] = useState(me.user.timezone);
   const [locale, setLocale] = useState<string>(me.user.locale);
   const [dateFormat, setDateFormat] = useState<DateFormat>(me.user.dateFormat ?? 'auto');
+  const [timeFormat, setTimeFormat] = useState<TimeFormat>(me.user.timeFormat ?? 'auto');
   const dirty = timezone.trim() !== me.user.timezone || locale !== me.user.locale
-    || dateFormat !== (me.user.dateFormat ?? 'auto');
+    || dateFormat !== (me.user.dateFormat ?? 'auto') || timeFormat !== (me.user.timeFormat ?? 'auto');
 
   const save = useMutation({
-    mutationFn: () => api.patch('/me', { timezone: timezone.trim(), locale, dateFormat }),
+    mutationFn: () => api.patch('/me', { timezone: timezone.trim(), locale, dateFormat, timeFormat }),
     onSuccess: () => {
-      // Formatting reads the mirror, so it has to move with the saved value.
+      // Formatting reads the mirrors, so they have to move with the saved values.
       rememberDateFormat(dateFormat);
+      rememberTimeFormat(timeFormat);
       qc.invalidateQueries({ queryKey: ['me'] });
       toast(t('common.saved'));
     },
@@ -341,7 +346,7 @@ function PreferencesCard() {
             {TIME_ZONES.map((tz) => <option key={tz} value={tz}>{tz.replace(/_/g, ' ')} ({offsetLabel(tz)})</option>)}
           </Select>
         </label>
-        <label className="space-y-1.5 text-xs text-muted-foreground sm:col-span-2">
+        <label className="space-y-1.5 text-xs text-muted-foreground">
           <span className="block">{t('profile.dateFormat')}</span>
           <Select
             value={dateFormat}
@@ -351,6 +356,20 @@ function PreferencesCard() {
             {DATE_FORMATS.map((f) => (
               <option key={f} value={f}>
                 {f === 'auto' ? `${t('profile.dateFormatAuto')} – ${formatSample(f)}` : `${f} – ${formatSample(f)}`}
+              </option>
+            ))}
+          </Select>
+        </label>
+        <label className="space-y-1.5 text-xs text-muted-foreground">
+          <span className="block">{t('profile.timeFormat')}</span>
+          <Select
+            value={timeFormat}
+            onChange={(e) => setTimeFormat(e.target.value as TimeFormat)}
+            className="block w-full"
+          >
+            {TIME_FORMATS.map((f) => (
+              <option key={f} value={f}>
+                {`${t(`profile.timeFormat.${f}`)} – ${timeFormatSample(f)}`}
               </option>
             ))}
           </Select>

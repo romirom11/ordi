@@ -4,7 +4,7 @@
  * zone's, wherever the reader's browser is; the zone is named only when it
  * reads differently from the reader's own.
  */
-import { appLocale, guessTimeZone } from '../../lib/dates';
+import { formatClock, guessTimeZone } from '../../lib/dates';
 
 /** The zone, when this engine knows it; otherwise none (the reader's own). */
 function knownZone(timeZone: unknown): string | undefined {
@@ -36,7 +36,7 @@ export interface DigestClock {
  */
 export function digestClock(timeZone: unknown, at: Date, readerZone: string = guessTimeZone()): DigestClock {
   const zone = knownZone(timeZone);
-  const time = (iso: string) => new Date(iso).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', timeZone: zone });
+  const time = (iso: string) => formatClock(iso, { timeZone: zone });
   if (!zone || zone === readerZone) return { time, zoneLabel: null };
   const offset = offsetAt(zone, at);
   const reader = knownZone(readerZone);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { monthGrid, readTypedTime, startOfWeek, weekdayLabels } from './dates';
+import { formatClock, formatTimeValue, monthGrid, readTypedTime, startOfWeek, weekdayLabels } from './dates';
 
 describe('readTypedTime', () => {
   it('reads a 24-hour clock with or without a separator', () => {
@@ -16,8 +16,19 @@ describe('readTypedTime', () => {
     expect(readTypedTime('9:3')).toBe('09:30');
   });
 
+  it('reads an AM/PM mark, in English or Ukrainian', () => {
+    expect(readTypedTime('4pm')).toBe('16:00');
+    expect(readTypedTime('4:30 PM')).toBe('16:30');
+    expect(readTypedTime('4:30\u202fPM')).toBe('16:30');
+    expect(readTypedTime('10:00 a.m.')).toBe('10:00');
+    expect(readTypedTime('12 am')).toBe('00:00');
+    expect(readTypedTime('12:15 pm')).toBe('12:15');
+    expect(readTypedTime('4:30 пп')).toBe('16:30');
+    expect(readTypedTime('9 дп')).toBe('09:00');
+  });
+
   it('refuses what is not a time of day', () => {
-    for (const bad of ['', '24:00', '12:60', '10:00 AM', 'noon', '12345', '1:2:3']) {
+    for (const bad of ['', '24:00', '12:60', '13:00 PM', '0 am', 'noon', '12345', '1:2:3', 'pm']) {
       expect(readTypedTime(bad), bad).toBeNull();
     }
   });
@@ -33,5 +44,61 @@ describe('the week', () => {
     // December 2026 starts on a Tuesday; 6 December is a Sunday.
     expect(monthGrid(new Date(2026, 11, 15))[0]).toEqual(new Date(2026, 10, 30));
     expect(startOfWeek(new Date(2026, 11, 6, 18, 30))).toEqual(new Date(2026, 10, 30));
+  });
+});
+
+describe('formatClock', () => {
+  const at = new Date(2026, 11, 4, 16, 5, 9);
+  const as = (locale: string, timeFormat?: string) => vi.stubGlobal('localStorage', {
+    getItem: (key: string) => (key === 'ordi:locale' ? locale : key === 'ordi:timeFormat' ? timeFormat ?? null : null),
+  });
+  const plain = (s: string) => s.replace(/\s/g, ' ');
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('follows the language when the profile says auto', () => {
+    as('en');
+    expect(plain(formatClock(at))).toBe('4:05 PM');
+    as('uk');
+    expect(formatClock(at)).toBe('16:05');
+  });
+
+  it('keeps a 24-hour clock in English when the profile asks for it', () => {
+    as('en', '24h');
+    expect(formatClock(at)).toBe('16:05');
+    expect(formatClock(new Date(2026, 11, 4, 0, 30))).toBe('00:30');
+    expect(formatClock(at, { seconds: true })).toBe('16:05:09');
+  });
+
+  it('keeps a 12-hour clock in Ukrainian when the profile asks for it', () => {
+    as('uk', '12h');
+    expect(plain(formatClock(at))).toMatch(/^4:05 \S+$/);
+  });
+
+  it('writes an hour grid as hours', () => {
+    as('en', '12h');
+    expect(plain(formatClock(at, { hourOnly: true }))).toBe('4 PM');
+    as('en', '24h');
+    expect(formatClock(new Date(2026, 11, 4, 16), { hourOnly: true })).toBe('16:00');
+  });
+
+  it('reads the clock in another zone when asked', () => {
+    as('en', '24h');
+    expect(formatClock('2026-12-02T14:00:00Z', { timeZone: 'America/New_York' })).toBe('09:00');
+  });
+
+  it('writes nothing for a value that is not a time', () => {
+    expect(formatClock('not a date')).toBe('');
+  });
+});
+
+describe('formatTimeValue', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('writes a field value on the person\'s clock, in a form it reads back', () => {
+    vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'ordi:locale' ? 'en' : key === 'ordi:timeFormat' ? '12h' : null) });
+    expect(formatTimeValue('16:30')).toBe('4:30 PM');
+    expect(readTypedTime(formatTimeValue('00:15'))).toBe('00:15');
+    vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'ordi:locale' ? 'en' : key === 'ordi:timeFormat' ? '24h' : null) });
+    expect(formatTimeValue('16:30')).toBe('16:30');
   });
 });
