@@ -5,6 +5,13 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.56.0](https://github.com/romirom11/ordi/compare/v1.55.0...v1.56.0) (2026-12-05)
+
+
+### Features
+
+* Choose a 12- or 24-hour clock in your profile ([#283](https://github.com/romirom11/ordi/issues/283)) ([810cdfc](https://github.com/romirom11/ordi/commit/810cdfcd744fa55548a701640b671fdac2a00885))
+
 ## [1.55.0](https://github.com/romirom11/ordi/compare/v1.54.0...v1.55.0) (2026-12-04)
 
 
