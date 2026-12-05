@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
+import { formatClock } from '../../lib/dates';
 import { digestClock } from './digestTime';
 
 // Tomorrow 09:00 in New York, in winter: 14:00 UTC, 16:00 in Kyiv.
 const AT = new Date('2026-12-02T14:00:00Z');
-const hm = (s: string) => s.replace(/\s/g, ' ').match(/\d{1,2}:\d{2}/)?.[0];
+// The hour and minutes, whichever clock the test machine reads on.
+const hm = (s: string) => s.match(/(\d{1,2}):(\d{2})/)?.slice(1).map((n) => n.padStart(2, '0')).join(':');
 
 describe('the digest clock', () => {
   it('reads times on the workspace clock, not the reader\'s', () => {
@@ -29,7 +31,7 @@ describe('the digest clock', () => {
     for (const zone of [undefined, '', 'Mars/Olympus', 42]) {
       const clock = digestClock(zone, AT, 'UTC');
       expect(clock.zoneLabel).toBeNull();
-      expect(hm(clock.time('2026-12-02T14:00:00Z'))).toBe(hm(new Date('2026-12-02T14:00:00Z').toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })));
+      expect(clock.time('2026-12-02T14:00:00Z')).toBe(formatClock('2026-12-02T14:00:00Z'));
     }
   });
 });

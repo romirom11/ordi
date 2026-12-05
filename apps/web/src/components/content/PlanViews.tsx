@@ -9,7 +9,7 @@
  * caller's (`onDrop`), so the views only say where it landed.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { appLocale, toDayValue, today as todayDate, isSameDay, weekdayLabels } from '../../lib/dates';
+import { formatClock, toDayValue, today as todayDate, isSameDay, weekdayLabels } from '../../lib/dates';
 import { useT } from '../../lib/i18n';
 import type { ContentItem } from '../../lib/queries';
 import { DropdownMenu, MenuItem } from '../overlays';
@@ -251,8 +251,8 @@ function ItemBar({ item, onOpen }: { item: ContentItem; onOpen: (id: string) => 
 }
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
-/** An hour of the week view's gutter, in the locale's clock like the chips' times. */
-const fmtHour = (h: number) => new Date(2000, 0, 1, h).toLocaleTimeString(appLocale(), { hour: 'numeric' });
+/** An hour of the week view's gutter, on the same clock as the chips' times. */
+const fmtHour = (h: number) => formatClock(new Date(2000, 0, 1, h), { hourOnly: true });
 
 export function WeekView({ days, items, onOpen, onDrop }: {
   days: Date[]; items: ContentItem[]; onOpen: (id: string) => void; onDrop: (id: string, target: DropTarget) => void;

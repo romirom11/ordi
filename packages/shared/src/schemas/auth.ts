@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { idSchema } from './common';
 import { PERMISSIONS } from '../permissions';
-import { DATE_FORMATS, type DateFormat } from '../constants';
+import { DATE_FORMATS, TIME_FORMATS, type DateFormat, type TimeFormat } from '../constants';
 import { MY_AGENT_TOKEN_DEFAULT_DAYS } from './agents';
 
 /** Which app a sign-in comes from (sessions.client): the desktop app or a browser. */
@@ -50,6 +50,7 @@ export const updateProfileSchema = z.object({
   timezone: z.string().optional(),
   locale: z.enum(['uk', 'en']).optional(),
   dateFormat: z.enum(DATE_FORMATS).optional(),
+  timeFormat: z.enum(TIME_FORMATS).optional(),
   avatar: z.string().nullable().optional(),
   emailNotificationPrefs: z.record(z.string(), z.boolean()).optional(),
 });
@@ -90,6 +91,7 @@ export interface MeResponse {
     timezone: string;
     locale: 'uk' | 'en';
     dateFormat: DateFormat;
+    timeFormat: TimeFormat;
     emailNotificationPrefs: Record<string, boolean>;
     roleId: string;
     roleName: string;

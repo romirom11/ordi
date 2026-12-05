@@ -4,7 +4,7 @@
  */
 import type { ContentItemStatus } from '@ordi/shared';
 import { useT } from '../../lib/i18n';
-import { appLocale } from '../../lib/dates';
+import { appLocale, formatClock } from '../../lib/dates';
 import type { ContentItem } from '../../lib/queries';
 import { cn } from '../ui';
 import { NetworkIcon } from './shared';
@@ -49,7 +49,7 @@ export function itemTitle(item: Pick<ContentItem, 'topic' | 'parts'>, untitled: 
 
 /** Hours and minutes in the reader's zone. */
 export function fmtTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit' });
+  return formatClock(iso);
 }
 
 /** A day heading: weekday, day and month. */
@@ -59,7 +59,8 @@ export function fmtDayHeading(d: Date): string {
 
 /** Date and time in the reader's zone. */
 export function fmtWhen(iso: string): string {
-  return new Date(iso).toLocaleString(appLocale(), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const d = new Date(iso);
+  return `${d.toLocaleDateString(appLocale(), { weekday: 'short', day: 'numeric', month: 'short' })}, ${formatClock(d)}`;
 }
 
 /** A part's label in a thread: "1/", "2/", as it is numbered when posted. */

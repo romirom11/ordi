@@ -28,7 +28,7 @@ export function meRoutes() {
       user: {
         id: actor.userId, email: actor.email, name: actor.name,
         avatar: user?.avatar ?? null, timezone: user?.timezone ?? 'UTC',
-        locale: actor.locale, dateFormat: user?.dateFormat ?? 'auto',
+        locale: actor.locale, dateFormat: user?.dateFormat ?? 'auto', timeFormat: user?.timeFormat ?? 'auto',
         emailNotificationPrefs: user?.emailNotificationPrefs ?? {},
         roleId: actor.roleId, roleName: actor.roleName,
         isActive: user?.isActive ?? true,
@@ -53,6 +53,7 @@ export function meRoutes() {
       ...(body.timezone !== undefined ? { timezone: body.timezone } : {}),
       ...(body.locale !== undefined ? { locale: body.locale } : {}),
       ...(body.dateFormat !== undefined ? { dateFormat: body.dateFormat } : {}),
+      ...(body.timeFormat !== undefined ? { timeFormat: body.timeFormat } : {}),
       ...(body.avatar !== undefined ? { avatar: body.avatar } : {}),
       ...(body.emailNotificationPrefs !== undefined ? { emailNotificationPrefs: body.emailNotificationPrefs } : {}),
     }).where(eq(schema.users.id, actor.userId));

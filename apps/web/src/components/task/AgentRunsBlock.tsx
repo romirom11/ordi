@@ -24,6 +24,7 @@ import { ProposalCard } from './ProposalCard';
 import { Badge, Button, Spinner, cn, fmtMoney, fmtRelative } from '../ui';
 import { toast } from '../overlays';
 import { useT, extendDict } from '../../lib/i18n';
+import { formatClock } from '../../lib/dates';
 
 extendDict({
   en: {
@@ -188,7 +189,7 @@ function str(value: unknown): string {
 export function EventLine({ event }: { event: RunEvent }) {
   const t = useT();
   const p = event.payload ?? {};
-  const time = <span className="shrink-0 font-mono text-[10px] text-faint">{new Date(event.createdAt).toLocaleTimeString()}</span>;
+  const time = <span className="shrink-0 font-mono text-[10px] text-faint">{formatClock(event.createdAt, { seconds: true })}</span>;
 
   const shell = (icon: ReactNode, body: ReactNode) => (
     <div className="flex items-start gap-2 py-0.5">
