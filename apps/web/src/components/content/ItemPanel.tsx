@@ -33,7 +33,7 @@ import { ItemThread } from './ItemThread';
 import { CrmLinkSection } from './CrmLinkSection';
 import { ItemMedia } from './ItemMedia';
 import { AskAssistantButton } from '../assistant/AskAssistantButton';
-import { MediaThumb, OpenableThumb } from './MediaThumb';
+import { MediaPreviewDialog, MediaThumb, OpenableThumb } from './MediaThumb';
 import { clocksDiffer, fromZonedInput, timeZones, toZonedInput } from './schedule';
 import {
   MULTI_PART_TYPES, followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, withdrawsApproval,
@@ -518,6 +518,8 @@ function StatusActions({ item, guest, disabled, onSubmit, onApprove, onReturn, o
 function Snapshot({ item }: { item: ContentItem }) {
   const t = useT();
   const snap = item.snapshot!;
+  const [viewing, setViewing] = useState<number | null>(null);
+  const pinned = snap.assets.map((id) => item.assets?.find((a) => a.assetVersionId === id));
   const copy = async (text: string) => {
     try {
       if (!navigator.clipboard) throw new Error('no clipboard');
@@ -560,15 +562,18 @@ function Snapshot({ item }: { item: ContentItem }) {
           <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.snapshot.media')}</span>
           <ol className="flex flex-wrap gap-2" data-testid="snapshot-media">
             {snap.assets.map((id, i) => {
-              const m = item.assets?.find((a) => a.assetVersionId === id);
+              const m = pinned[i];
               return (
                 <li key={id} className="w-32 overflow-hidden rounded border border-border bg-card" title={m ? `${m.title} · v${m.versionNo}` : id}>
-                  <OpenableThumb file={m?.file} alt={m ? `${i + 1}. ${m.title}` : String(i + 1)} label={fill(t('content.itemMedia.open'), { title: m?.title ?? String(i + 1) })} className="aspect-[4/3] w-full" />
+                  <OpenableThumb file={m?.file} alt={m ? `${i + 1}. ${m.title}` : String(i + 1)} label={fill(t('content.itemMedia.open'), { title: m?.title ?? String(i + 1) })} className="aspect-[4/3] w-full" onOpen={() => setViewing(i)} />
                   {m && <div className="truncate px-1 py-0.5 text-[11px]">{i + 1}. {m.title} <span className="font-mono text-faint">v{m.versionNo}</span></div>}
                 </li>
               );
             })}
           </ol>
+          {viewing !== null && (
+            <MediaPreviewDialog items={pinned.map((m) => ({ file: m?.file, title: m?.title ?? '' }))} start={viewing} onClose={() => setViewing(null)} />
+          )}
         </div>
       )}
       {item.snapshotHash && (

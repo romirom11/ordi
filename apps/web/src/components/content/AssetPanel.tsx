@@ -11,13 +11,12 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ExternalLink, ImagePlus, MoreHorizontal, Upload } from 'lucide-react';
+import { AlertTriangle, Eye, ImagePlus, MoreHorizontal, Upload } from 'lucide-react';
 import { CONTENT_ASSET_STATUSES, CONTENT_ASSET_TYPES, type ContentAssetStatus, type ContentAssetType } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
-import { openExternal } from '../../lib/desktop';
 import { useT } from '../../lib/i18n';
 import { useNavigate } from '../../lib/router';
-import { UploadError, resolveFileSrc, uploadAttachment } from '../../lib/uploads';
+import { UploadError, uploadAttachment } from '../../lib/uploads';
 import { useContentAsset, useContentNetworks, type ContentAsset, type ContentAssetVersion } from '../../lib/queries';
 import { Button, Input, Skeleton, Textarea, cn } from '../ui';
 import { SearchSelect } from '../SearchSelect';
@@ -25,7 +24,7 @@ import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem
 import { BrandDot, ChipInput, NetworkIcon } from './shared';
 import { fill } from './i18n';
 import { fmtWhen, StatusBadge } from './itemBits';
-import { MediaThumb } from './MediaThumb';
+import { MediaPreviewDialog, MediaThumb } from './MediaThumb';
 import { AssetStatusBadge } from './MediaLibrary';
 import { isImageMime, keepEdits, presetsOf, sizeCheck } from './mediaHelpers';
 import './mediaI18n';
@@ -113,6 +112,8 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
   const [pixels, setPixels] = useState<{ width: number; height: number } | null>(null);
   const [rejecting, setRejecting] = useState<ContentAssetVersion | null>(null);
   const [deleting, setDeleting] = useState(false);
+  /** The version open in the viewer, by its place in the list. */
+  const [viewing, setViewing] = useState<number | null>(null);
   const edit = asset.access.edit;
   const changes = useMemo(() => changesOf(base.draft, draft), [base.draft, draft]);
   const dirty = Object.keys(changes).length > 0;
@@ -182,6 +183,7 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
   const wanted = { width: dim(draft.width), height: dim(draft.height) };
   const check = sizeCheck(pixels, wanted);
   const latest = asset.latest;
+  const versions = versionsOf(asset);
 
   return (
     <div className="space-y-5 pb-4">
@@ -190,8 +192,8 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
         {asset.usedAt && <span className="truncate text-xs text-muted-foreground">{asset.usedAt}</span>}
         <div className="ml-auto flex items-center gap-1.5">
           {latest && (
-            <Button size="sm" variant="outline" onClick={() => openExternal(resolveFileSrc(latest.file.src))}>
-              <ExternalLink size={13} /> {t('content.asset.open')}
+            <Button size="sm" variant="outline" onClick={() => setViewing(Math.max(0, versions.findIndex((v) => v.id === latest.id)))}>
+              <Eye size={13} /> {t('content.asset.open')}
             </Button>
           )}
           {asset.access.delete && (
@@ -339,7 +341,7 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
         </div>
       )}
 
-      <Versions asset={asset} edit={edit} onReject={setRejecting} onAdded={rebase} onError={onError} />
+      <Versions asset={asset} edit={edit} onOpen={setViewing} onReject={setRejecting} onAdded={rebase} onError={onError} />
 
       <section>
         <h3 className="mb-2 text-[13px] font-semibold">{t('content.asset.usedIn')}</h3>
@@ -361,6 +363,13 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
         )}
       </section>
 
+      {viewing !== null && (
+        <MediaPreviewDialog
+          items={versions.map((v) => ({ file: v.file, title: `${asset.title} · ${fill(t('content.asset.version'), { n: v.versionNo })}` }))}
+          start={viewing}
+          onClose={() => setViewing(null)}
+        />
+      )}
       <RejectDialog
         version={rejecting}
         pending={reject.isPending}
@@ -381,9 +390,12 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
   );
 }
 
-/** The versions, newest first, and the upload of the next one with its comment. */
-function Versions({ asset, edit, onReject, onAdded, onError }: {
-  asset: ContentAsset; edit: boolean; onReject: (v: ContentAssetVersion) => void; onAdded: (a: ContentAsset) => void; onError: (e: unknown) => void;
+/** The versions, newest first. */
+const versionsOf = (asset: ContentAsset): ContentAssetVersion[] => asset.versions ?? (asset.latest ? [asset.latest] : []);
+
+/** The versions, newest first, each opening in the viewer, and the upload of the next one with its comment. */
+function Versions({ asset, edit, onOpen, onReject, onAdded, onError }: {
+  asset: ContentAsset; edit: boolean; onOpen: (index: number) => void; onReject: (v: ContentAssetVersion) => void; onAdded: (a: ContentAsset) => void; onError: (e: unknown) => void;
 }) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -397,7 +409,7 @@ function Versions({ asset, edit, onReject, onAdded, onError }: {
     onError,
     onSettled: () => { if (inputRef.current) inputRef.current.value = ''; },
   });
-  const versions = asset.versions ?? (asset.latest ? [asset.latest] : []);
+  const versions = versionsOf(asset);
   return (
     <section>
       <h3 className="mb-2 text-[13px] font-semibold">{t('content.asset.versionsTitle')}</h3>
@@ -416,7 +428,7 @@ function Versions({ asset, edit, onReject, onAdded, onError }: {
         <ul className="space-y-2">
           {versions.map((v, i) => (
             <li key={v.id} className={cn('flex gap-3 rounded-md border p-2', v.rejectedReason ? 'border-destructive/40 bg-destructive/5' : 'border-border')}>
-              <button type="button" onClick={() => openExternal(resolveFileSrc(v.file.src))} className="shrink-0" aria-label={t('content.asset.open')}>
+              <button type="button" onClick={() => onOpen(i)} className="shrink-0" aria-label={t('content.asset.open')}>
                 <MediaThumb file={v.file} alt={fill(t('content.asset.version'), { n: v.versionNo })} className="h-14 w-20 rounded" />
               </button>
               <div className="min-w-0 flex-1 text-xs">

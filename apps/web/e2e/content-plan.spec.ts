@@ -196,6 +196,30 @@ test('media from the library is attached to a publication and pinned into its ap
   await page.getByTestId('media-picker').getByRole('button', { name: /launch-cover/ }).click();
   await expect(page.getByText('Media attached').first()).toBeVisible();
   await expect(card.getByTestId('item-media').getByText('launch-cover')).toBeVisible();
+  // The banner is for no network in particular: widen the picker past X to find it.
+  await card.getByRole('button', { name: 'Attach from library' }).click();
+  await page.getByRole('checkbox', { name: 'Only for X' }).click();
+  await page.getByTestId('media-picker').getByRole('button', { name: /december-banner/ }).click();
+  await expect(card.getByTestId('item-media').getByText('december-banner')).toBeVisible();
+
+  // A thumbnail opens the file inside ordi, not in a new tab; ← and → step through the card's media.
+  const tabs = page.context().pages().length;
+  await card.getByTestId('item-media').getByRole('button', { name: 'Open file: launch-cover' }).click();
+  const viewer = page.getByRole('dialog', { name: 'launch-cover' });
+  await expect(viewer.getByRole('img', { name: 'launch-cover.png' })).toBeVisible();
+  await expect(viewer.getByTestId('media-preview-position')).toHaveText('1 of 2');
+  await shot(viewer, 'media-preview');
+  await page.keyboard.press('ArrowRight');
+  const next = page.getByRole('dialog', { name: 'december-banner' });
+  await expect(next.getByRole('img', { name: 'december-banner.png' })).toBeVisible();
+  await expect(next.getByTestId('media-preview-position')).toHaveText('2 of 2');
+  await next.getByRole('button', { name: 'Previous file' }).click();
+  await expect(viewer.getByRole('img', { name: 'launch-cover.png' })).toBeVisible();
+  expect(page.context().pages()).toHaveLength(tabs);
+  await page.keyboard.press('Escape');
+  await expect(viewer).toBeHidden();
+  await expect(card).toBeVisible();
+
   await card.getByRole('button', { name: 'Submit for review' }).click();
   await expect(card.getByText('In review', { exact: true })).toBeVisible();
   await card.getByRole('button', { name: 'Approve', exact: true }).click();
