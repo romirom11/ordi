@@ -51,10 +51,12 @@ function useReturnTarget(open: boolean): RefObject<HTMLElement | null> {
   return target;
 }
 
-function focusInitial(panel: HTMLElement) {
+function focusInitial(panel: HTMLElement, startAtClose?: boolean) {
   const list = tabbables(panel);
-  // The header's close button is a last resort, not the place to start.
-  const first = list.find((el) => !el.hasAttribute('data-dialog-close')) ?? list[0] ?? panel;
+  const close = list.find((el) => el.hasAttribute('data-dialog-close'));
+  // The header's close button is a last resort, not the place to start –
+  // unless the dialog asks for it (see Dialog's `initialFocus`).
+  const first = (startAtClose ? close : undefined) ?? list.find((el) => el !== close) ?? list[0] ?? panel;
   first.focus({ preventScroll: true });
 }
 
@@ -64,15 +66,19 @@ function focusInitial(panel: HTMLElement) {
  * the ends, and focus handed back on close – to the opener, or to the layer
  * below / the page when the opener has gone away.
  */
-function useModalLayer({ active, rootRef, panelRef, onEscape, returnTo }: {
+function useModalLayer({ active, rootRef, panelRef, onEscape, returnTo, startAtClose, onKey }: {
   active: boolean;
   rootRef: RefObject<HTMLElement | null>;
   panelRef: RefObject<HTMLElement | null>;
   onEscape: () => void;
   returnTo: RefObject<HTMLElement | null>;
+  startAtClose?: boolean;
+  /** Keys pressed while this layer is the topmost one, wherever focus is. */
+  onKey?: (e: KeyboardEvent) => void;
 }) {
   const escRef = useRef(onEscape);
-  useEffect(() => { escRef.current = onEscape; });
+  const keyRef = useRef(onKey);
+  useEffect(() => { escRef.current = onEscape; keyRef.current = onKey; });
 
   useEffect(() => {
     if (!active) return;
@@ -85,7 +91,7 @@ function useModalLayer({ active, rootRef, panelRef, onEscape, returnTo }: {
       background: Array.from(document.body.children).filter((el) => el !== root),
     };
     const pop = overlayStack.push(layer);
-    if (!panel.contains(document.activeElement)) focusInitial(panel);
+    if (!panel.contains(document.activeElement)) focusInitial(panel, startAtClose);
 
     // Native listener on the panel: menus and pickers are portaled elsewhere,
     // so their own Tab handling never reaches it.
@@ -97,9 +103,16 @@ function useModalLayer({ active, rootRef, panelRef, onEscape, returnTo }: {
       if (next !== null) { e.preventDefault(); list[next]!.focus(); }
     };
     panel.addEventListener('keydown', onKey);
+    // On window, not the panel: focus may have dropped to the body (a button
+    // that just disabled itself). Only the topmost layer hears the keys.
+    const onLayerKey = (e: KeyboardEvent) => {
+      if (overlayStack.isTop(layer)) keyRef.current?.(e);
+    };
+    window.addEventListener('keydown', onLayerKey);
 
     return () => {
       panel.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onLayerKey);
       const below = overlayStack.below(layer)?.element?.() ?? null;
       pop(); // releases inert first – an inert opener cannot take focus
       if (focusIsLost(root)) restoreFocus(returnTo.current, below);
@@ -213,10 +226,18 @@ export function SidePanel({ open, onClose, children, width = 560, title, subtitl
  * inner spacing. Raw children are for the few dialogs that draw their own
  * frame edge to edge, such as the command palette.
  */
-export function Dialog({ open, onClose, children, width = 480, title, hideClose, ariaLabel }: {
+export function Dialog({ open, onClose, children, width = 480, title, hideClose, ariaLabel, initialFocus, onKeyDown }: {
   open: boolean; onClose: () => void; children: ReactNode; width?: number; title?: ReactNode; hideClose?: boolean;
   /** Accessible name for a dialog without a visible `title`. Defaults to its first heading. */
   ariaLabel?: string;
+  /**
+   * Where focus starts: the first control (the default), or the header's
+   * close button – for a dialog whose first focusable thing is embedded
+   * content, such as a PDF frame, that would swallow Escape.
+   */
+  initialFocus?: 'first' | 'close';
+  /** Keys pressed while this dialog is the topmost overlay, wherever focus is inside it. */
+  onKeyDown?: (e: KeyboardEvent) => void;
 }) {
   const t = useT();
   // Keep mounted briefly while closing so the exit animation can play.
@@ -236,7 +257,10 @@ export function Dialog({ open, onClose, children, width = 480, title, hideClose,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  useModalLayer({ active: open && visible && !closing, rootRef, panelRef, onEscape: onClose, returnTo });
+  useModalLayer({
+    active: open && visible && !closing, rootRef, panelRef, onEscape: onClose, returnTo,
+    startAtClose: initialFocus === 'close', onKey: onKeyDown,
+  });
 
   // A dialog with its own header instead of `title` is named by that heading.
   useEffect(() => {

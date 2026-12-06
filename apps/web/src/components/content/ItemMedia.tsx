@@ -9,8 +9,9 @@
  * Every change names the asset version it pins, the one the person saw: a
  * version uploaded meanwhile is never the one attached.
  *
- * Every pinned file opens from its thumbnail, a guest of the project
- * included; a guest sees nothing to change.
+ * Every pinned file opens from its thumbnail in ordi's own viewer, which
+ * steps through the publication's media in order; a guest of the project
+ * opens them too, and sees nothing to change.
  */
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
@@ -22,7 +23,7 @@ import { useContentAssets, type ContentItem, type ContentItemAsset } from '../..
 import { Button, Checkbox, Skeleton, cn } from '../ui';
 import { Dialog, DialogBody, toast } from '../overlays';
 import { fill } from './i18n';
-import { MediaThumb, OpenableThumb } from './MediaThumb';
+import { MediaPreviewDialog, MediaThumb, OpenableThumb } from './MediaThumb';
 import { AssetStatusBadge } from './MediaLibrary';
 import { moveEntry } from './mediaHelpers';
 import './mediaI18n';
@@ -52,6 +53,7 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
 }) {
   const t = useT();
   const [picking, setPicking] = useState(false);
+  const [viewing, setViewing] = useState<string | null>(null);
   const media = item.assets ?? [];
   const approved = item.status === 'approved' || (item.status === 'paused' && item.pausedFrom === 'approved');
   const can = editable && !blockedByDraft && item.status !== 'published';
@@ -111,11 +113,15 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
               count={media.length}
               can={can && !change.isPending}
               onMove={move}
+              onOpen={() => setViewing(m.assetVersionId)}
               onDetach={() => change.mutate({ kind: 'detach', assetVersionId: m.assetVersionId })}
               onUseNewer={(assetVersionId) => change.mutate({ kind: 'swap', assetVersionId, replaces: m.assetVersionId })}
             />
           ))}
         </ol>
+      )}
+      {viewing !== null && (
+        <MediaPreviewDialog items={media.map((m) => ({ id: m.assetVersionId, file: m.file, title: m.title }))} openId={viewing} onClose={() => setViewing(null)} />
       )}
       {picking && (
         <PickDialog
@@ -130,9 +136,9 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
   );
 }
 
-function MediaCard({ m, index, count, can, onMove, onDetach, onUseNewer }: {
+function MediaCard({ m, index, count, can, onMove, onOpen, onDetach, onUseNewer }: {
   m: ContentItemAsset; index: number; count: number; can: boolean;
-  onMove: (from: number, to: number) => void; onDetach: () => void; onUseNewer: (assetVersionId: string) => void;
+  onMove: (from: number, to: number) => void; onOpen: () => void; onDetach: () => void; onUseNewer: (assetVersionId: string) => void;
 }) {
   const t = useT();
   const newer = m.latestVersionNo && m.latestVersionNo > m.versionNo ? m.latestVersionNo : null;
@@ -140,7 +146,7 @@ function MediaCard({ m, index, count, can, onMove, onDetach, onUseNewer }: {
   return (
     <li className="w-36 overflow-hidden rounded-md border border-border bg-card">
       <div className="relative">
-        <OpenableThumb file={m.file} alt={m.title} label={fill(t('content.itemMedia.open'), { title: m.title })} className="aspect-[4/3] w-full" />
+        <OpenableThumb file={m.file} alt={m.title} label={fill(t('content.itemMedia.open'), { title: m.title })} className="aspect-[4/3] w-full" onOpen={onOpen} />
         <span className="absolute left-1 top-1 rounded bg-background/85 px-1 font-mono text-[11px]">{index + 1}</span>
       </div>
       <div className="space-y-1 px-2 py-1.5 text-[11px]">
