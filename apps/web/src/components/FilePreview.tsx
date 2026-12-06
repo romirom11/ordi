@@ -40,7 +40,7 @@ const MD = /\.(md|markdown)$/i;
 /** Reading a whole file into a <pre> stops making sense long before 25MB. */
 const TEXT_PREVIEW_CAP = 1024 * 1024;
 
-function kindOf(file: FileRow): PreviewKind {
+function kindOf(file: PreviewFile): PreviewKind {
   const mime = file.mime ?? '';
   if (/^image\//i.test(mime)) return 'image';
   if (/^application\/pdf$/i.test(mime)) return 'pdf';
@@ -50,6 +50,9 @@ function kindOf(file: FileRow): PreviewKind {
   if (TEXT_MIME.test(mime) || TEXT_EXT.test(file.filename)) return 'text';
   return 'none';
 }
+
+/** What the viewer needs to know about a file to pick how to show it. */
+interface PreviewFile { filename: string; mime?: string | null; size?: number | null }
 
 function TextPreview({ url, markdown }: { url: string; markdown?: boolean }) {
   const t = useT();
@@ -81,34 +84,37 @@ function TextPreview({ url, markdown }: { url: string; markdown?: boolean }) {
   );
 }
 
-export function FilePreviewDialog({ file, onClose }: { file: FileRow; onClose: () => void }) {
+/**
+ * The preview itself, for a file whose link is already in hand (or still
+ * coming: `href` null with `failed` false shows a placeholder).
+ */
+export function FilePreviewFrame({ file, title, href, failed, onClose, onDownload }: {
+  file: PreviewFile;
+  /** The dialog's title; the filename when not given. */
+  title?: string;
+  href: string | null;
+  failed?: boolean;
+  onClose: () => void;
+  onDownload: () => void;
+}) {
   const t = useT();
   const kind = kindOf(file);
-
-  // The signed path comes from the record, not the list, so ask for it once.
-  const urlQ = useQuery({
-    queryKey: ['attachment-url', file.id],
-    queryFn: () => api.get<{ url: string }>(`/attachments/${file.id}/url`),
-    staleTime: 5 * 60_000,
-  });
-  const href = urlQ.data ? resolveFileSrc(urlQ.data.url) : null;
-
   const isTextual = kind === 'text' || kind === 'markdown';
   const textTooLarge = isTextual && (file.size ?? 0) > TEXT_PREVIEW_CAP;
 
   return (
-    <Dialog open onClose={onClose} title={file.filename} width={kind === 'pdf' || kind === 'video' ? 860 : 680}>
+    <Dialog open onClose={onClose} title={title ?? file.filename} width={kind === 'pdf' || kind === 'video' ? 860 : 680}>
       <DialogBody>
         {!href ? (
-          urlQ.isError
+          failed
             ? <p className="text-[13px] text-destructive">{t('files.previewFailed')}</p>
             : <Skeleton className="h-48" />
         ) : kind === 'image' ? (
           <div className="grid place-items-center">
-            <img src={href} alt={file.filename} className="max-h-[70vh] max-w-full rounded-md object-contain" />
+            <img src={href} alt={title ?? file.filename} className="max-h-[70vh] max-w-full rounded-md object-contain" />
           </div>
         ) : kind === 'pdf' ? (
-          <iframe src={href} title={file.filename} className="h-[70vh] w-full rounded-md border border-border" />
+          <iframe src={href} title={title ?? file.filename} className="h-[70vh] w-full rounded-md border border-border" />
         ) : kind === 'video' ? (
           // eslint-disable-next-line jsx-a11y/media-has-caption
           <video src={href} controls className="max-h-[70vh] w-full rounded-md bg-black" />
@@ -125,16 +131,36 @@ export function FilePreviewDialog({ file, onClose }: { file: FileRow; onClose: (
           />
         )}
         <DialogFooter>
-          {/* The link in hand may have outlived its hour: ask for a fresh one. */}
-          <Button size="sm" variant="outline" disabled={!href} onClick={() => {
-            void api.get<{ url: string }>(`/attachments/${file.id}/url`)
-              .then((r) => openExternal(resolveFileSrc(r.url)))
-              .catch(() => href && openExternal(href));
-          }}>
+          <Button size="sm" variant="outline" disabled={!href} onClick={onDownload}>
             <Download size={13} /> {t('crm.downloadFile')}
           </Button>
         </DialogFooter>
       </DialogBody>
     </Dialog>
+  );
+}
+
+export function FilePreviewDialog({ file, onClose }: { file: FileRow; onClose: () => void }) {
+  // The signed path comes from the record, not the list, so ask for it once.
+  const urlQ = useQuery({
+    queryKey: ['attachment-url', file.id],
+    queryFn: () => api.get<{ url: string }>(`/attachments/${file.id}/url`),
+    staleTime: 5 * 60_000,
+  });
+  const href = urlQ.data ? resolveFileSrc(urlQ.data.url) : null;
+
+  return (
+    <FilePreviewFrame
+      file={file}
+      href={href}
+      failed={urlQ.isError}
+      onClose={onClose}
+      onDownload={() => {
+        // The link in hand may have outlived its hour: ask for a fresh one.
+        void api.get<{ url: string }>(`/attachments/${file.id}/url`)
+          .then((r) => openExternal(resolveFileSrc(r.url)))
+          .catch(() => href && openExternal(href));
+      }}
+    />
   );
 }
