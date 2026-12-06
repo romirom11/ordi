@@ -53,7 +53,7 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
 }) {
   const t = useT();
   const [picking, setPicking] = useState(false);
-  const [viewing, setViewing] = useState<number | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
   const media = item.assets ?? [];
   const approved = item.status === 'approved' || (item.status === 'paused' && item.pausedFrom === 'approved');
   const can = editable && !blockedByDraft && item.status !== 'published';
@@ -113,7 +113,7 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
               count={media.length}
               can={can && !change.isPending}
               onMove={move}
-              onOpen={() => setViewing(i)}
+              onOpen={() => setViewing(m.assetVersionId)}
               onDetach={() => change.mutate({ kind: 'detach', assetVersionId: m.assetVersionId })}
               onUseNewer={(assetVersionId) => change.mutate({ kind: 'swap', assetVersionId, replaces: m.assetVersionId })}
             />
@@ -121,7 +121,7 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
         </ol>
       )}
       {viewing !== null && (
-        <MediaPreviewDialog items={media.map((m) => ({ file: m.file, title: m.title }))} start={viewing} onClose={() => setViewing(null)} />
+        <MediaPreviewDialog items={media.map((m) => ({ id: m.assetVersionId, file: m.file, title: m.title }))} openId={viewing} onClose={() => setViewing(null)} />
       )}
       {picking && (
         <PickDialog

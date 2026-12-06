@@ -112,8 +112,8 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
   const [pixels, setPixels] = useState<{ width: number; height: number } | null>(null);
   const [rejecting, setRejecting] = useState<ContentAssetVersion | null>(null);
   const [deleting, setDeleting] = useState(false);
-  /** The version open in the viewer, by its place in the list. */
-  const [viewing, setViewing] = useState<number | null>(null);
+  /** The version open in the viewer, by its id. */
+  const [viewing, setViewing] = useState<string | null>(null);
   const edit = asset.access.edit;
   const changes = useMemo(() => changesOf(base.draft, draft), [base.draft, draft]);
   const dirty = Object.keys(changes).length > 0;
@@ -192,7 +192,7 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
         {asset.usedAt && <span className="truncate text-xs text-muted-foreground">{asset.usedAt}</span>}
         <div className="ml-auto flex items-center gap-1.5">
           {latest && (
-            <Button size="sm" variant="outline" onClick={() => setViewing(Math.max(0, versions.findIndex((v) => v.id === latest.id)))}>
+            <Button size="sm" variant="outline" onClick={() => setViewing(latest.id)}>
               <Eye size={13} /> {t('content.asset.open')}
             </Button>
           )}
@@ -365,8 +365,8 @@ function AssetBody({ asset, onGone }: { asset: ContentAsset; onGone: () => void 
 
       {viewing !== null && (
         <MediaPreviewDialog
-          items={versions.map((v) => ({ file: v.file, title: `${asset.title} · ${fill(t('content.asset.version'), { n: v.versionNo })}` }))}
-          start={viewing}
+          items={versions.map((v) => ({ id: v.id, file: v.file, title: `${asset.title} · ${fill(t('content.asset.version'), { n: v.versionNo })}` }))}
+          openId={viewing}
           onClose={() => setViewing(null)}
         />
       )}
@@ -395,7 +395,7 @@ const versionsOf = (asset: ContentAsset): ContentAssetVersion[] => asset.version
 
 /** The versions, newest first, each opening in the viewer, and the upload of the next one with its comment. */
 function Versions({ asset, edit, onOpen, onReject, onAdded, onError }: {
-  asset: ContentAsset; edit: boolean; onOpen: (index: number) => void; onReject: (v: ContentAssetVersion) => void; onAdded: (a: ContentAsset) => void; onError: (e: unknown) => void;
+  asset: ContentAsset; edit: boolean; onOpen: (versionId: string) => void; onReject: (v: ContentAssetVersion) => void; onAdded: (a: ContentAsset) => void; onError: (e: unknown) => void;
 }) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -428,7 +428,7 @@ function Versions({ asset, edit, onOpen, onReject, onAdded, onError }: {
         <ul className="space-y-2">
           {versions.map((v, i) => (
             <li key={v.id} className={cn('flex gap-3 rounded-md border p-2', v.rejectedReason ? 'border-destructive/40 bg-destructive/5' : 'border-border')}>
-              <button type="button" onClick={() => onOpen(i)} className="shrink-0" aria-label={t('content.asset.open')}>
+              <button type="button" onClick={() => onOpen(v.id)} className="shrink-0" aria-label={t('content.asset.open')}>
                 <MediaThumb file={v.file} alt={fill(t('content.asset.version'), { n: v.versionNo })} className="h-14 w-20 rounded" />
               </button>
               <div className="min-w-0 flex-1 text-xs">

@@ -105,8 +105,12 @@ export function FileDownloadButton({ disabled, onClick }: { disabled?: boolean; 
  * the caller is still fetching it, and `failed` when that fetch failed.
  * `footer` holds the actions (a FileDownloadButton, as a rule), `footerStart`
  * anything that belongs at the footer's far left.
+ *
+ * Focus starts on the close button: a PDF frame, the first control
+ * otherwise, would take Escape and the dialog's keys into the embedded
+ * viewer. The frame stays reachable with Tab.
  */
-export function FileViewerDialog({ file, href, failed, title, footer, footerStart, onClose }: {
+export function FileViewerDialog({ file, href, failed, title, footer, footerStart, onKeyDown, onClose }: {
   file: PreviewFile;
   href: string | null;
   failed?: boolean;
@@ -114,6 +118,8 @@ export function FileViewerDialog({ file, href, failed, title, footer, footerStar
   title?: ReactNode;
   footer: ReactNode;
   footerStart?: ReactNode;
+  /** Keys pressed while the viewer is the topmost overlay. */
+  onKeyDown?: (e: KeyboardEvent) => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -122,7 +128,14 @@ export function FileViewerDialog({ file, href, failed, title, footer, footerStar
   const textTooLarge = isTextual && (file.size ?? 0) > TEXT_PREVIEW_CAP;
 
   return (
-    <Dialog open onClose={onClose} title={title ?? file.filename} width={kind === 'pdf' || kind === 'video' ? 860 : 680}>
+    <Dialog
+      open
+      onClose={onClose}
+      title={title ?? file.filename}
+      width={kind === 'pdf' || kind === 'video' ? 860 : 680}
+      initialFocus="close"
+      onKeyDown={onKeyDown}
+    >
       <DialogBody>
         {!href ? (
           failed

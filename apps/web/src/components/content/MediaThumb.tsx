@@ -7,11 +7,12 @@
  * opens that way, for whoever can see the publication, a guest reviewing it
  * included. Only the dialog's Download button leaves ordi.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, FileText, Film } from 'lucide-react';
 import { cn, IconButton } from '../ui';
 import { FileDownloadButton, FileViewerDialog } from '../FilePreview';
 import { openExternal } from '../../lib/desktop';
+import { freshFileHref } from '../../lib/fileLinks';
 import { useT } from '../../lib/i18n';
 import { isTextEntry } from '../../lib/overlayA11y';
 import { resolveFileSrc } from '../../lib/uploads';
@@ -75,57 +76,81 @@ export function OpenableThumb({ file, alt, label, className, onOpen }: {
 }
 
 /** One file of a list the viewer steps through; an entry without a file is skipped. */
-export interface MediaEntry { file: ContentAssetFile | null | undefined; title: string }
+export interface MediaEntry {
+  /** Stable across refetches: the asset version the entry shows. */
+  id: string;
+  file: ContentAssetFile | null | undefined;
+  title: string;
+}
 
 /**
- * Media files shown inside ordi, starting at `items[start]`. With several,
- * the arrows in the footer and the ← and → keys step to the previous and
- * next one. Download opens the original outside ordi.
+ * Media files shown inside ordi, starting at the entry `openId`. With
+ * several, the arrows in the footer and the ← and → keys step to the
+ * previous and next one. Download opens the original outside ordi.
+ *
+ * The file in view is held by its id, not its place, so a list that
+ * changes underneath (a file removed, another version swapped in) never
+ * puts a different file on screen: the viewer closes when its file goes.
  */
-export function MediaPreviewDialog({ items, start, onClose }: { items: MediaEntry[]; start: number; onClose: () => void }) {
+export function MediaPreviewDialog({ items, openId, onClose }: { items: MediaEntry[]; openId: string; onClose: () => void }) {
   const t = useT();
+  const [id, setId] = useState(openId);
   const shown = items.filter((m): m is MediaEntry & { file: ContentAssetFile } => !!m.file);
-  const [at, setAt] = useState(() => Math.max(0, shown.findIndex((m) => m === items[start])));
-  const i = Math.min(at, shown.length - 1);
+  const i = shown.findIndex((m) => m.id === id);
+  const cur = i === -1 ? undefined : shown[i];
   const count = shown.length;
 
-  useEffect(() => {
-    if (count < 2) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      // A video or audio player seeks with the arrows, a text field moves its caret.
-      const el = e.target instanceof Element ? e.target : null;
-      if (el && (isTextEntry(el) || el.closest('video, audio'))) return;
-      e.preventDefault();
-      const step = e.key === 'ArrowLeft' ? -1 : 1;
-      setAt((n) => Math.min(count - 1, Math.max(0, n + step)));
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [count]);
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; });
+  const gone = !cur;
+  useEffect(() => { if (gone) closeRef.current(); }, [gone]);
 
-  const cur = shown[i];
+  // Signed links lapse within the hour, and a card may have been open longer:
+  // the file in view gets a fresh one, the stored one if that fails.
+  const src = cur?.file.src;
+  const [fresh, setFresh] = useState<{ src: string; href: string } | null>(null);
+  useEffect(() => {
+    if (!src) return;
+    let alive = true;
+    freshFileHref(src)
+      .catch(() => resolveFileSrc(src))
+      .then((href) => { if (alive) setFresh({ src, href }); });
+    return () => { alive = false; };
+  }, [src]);
+
   if (!cur) return null;
-  const href = resolveFileSrc(cur.file.src);
+  const href = fresh?.src === cur.file.src ? fresh.href : null;
+  const go = (to: number) => { const next = shown[to]; if (next) setId(next.id); };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (count < 2 || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    // A video or audio player seeks with the arrows, a text field moves its caret.
+    const el = e.target instanceof Element ? e.target : null;
+    if (el && (isTextEntry(el) || el.closest('video, audio'))) return;
+    e.preventDefault();
+    go(i + (e.key === 'ArrowLeft' ? -1 : 1));
+  };
+
   return (
     <FileViewerDialog
       file={cur.file}
       href={href}
       title={cur.title}
       onClose={onClose}
+      onKeyDown={onKeyDown}
       footerStart={count > 1 && (
         <>
-          <IconButton type="button" size="sm" disabled={i === 0} onClick={() => setAt(i - 1)} aria-label={t('content.mediaPreview.prev')}>
+          <IconButton type="button" size="sm" disabled={i === 0} onClick={() => go(i - 1)} aria-label={t('content.mediaPreview.prev')}>
             <ChevronLeft size={14} />
           </IconButton>
           <span className="font-mono text-xs text-muted-foreground" data-testid="media-preview-position">{fill(t('content.mediaPreview.position'), { n: i + 1, total: count })}</span>
-          <IconButton type="button" size="sm" disabled={i === count - 1} onClick={() => setAt(i + 1)} aria-label={t('content.mediaPreview.next')}>
+          <IconButton type="button" size="sm" disabled={i === count - 1} onClick={() => go(i + 1)} aria-label={t('content.mediaPreview.next')}>
             <ChevronRight size={14} />
           </IconButton>
         </>
       )}
-      footer={<FileDownloadButton onClick={() => openExternal(href)} />}
+      footer={<FileDownloadButton onClick={() => { void freshFileHref(cur.file.src).then(openExternal); }} />}
     />
   );
 }

@@ -206,12 +206,15 @@ test('media from the library is attached to a publication and pinned into its ap
   const tabs = page.context().pages().length;
   await card.getByTestId('item-media').getByRole('button', { name: 'Open file: launch-cover' }).click();
   const viewer = page.getByRole('dialog', { name: 'launch-cover' });
+  const loaded = (img: Locator) => expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete ? el.naturalWidth : 0)).toBeGreaterThan(0);
   await expect(viewer.getByRole('img', { name: 'launch-cover.png' })).toBeVisible();
+  await loaded(viewer.getByRole('img', { name: 'launch-cover.png' }));
   await expect(viewer.getByTestId('media-preview-position')).toHaveText('1 of 2');
   await shot(viewer, 'media-preview');
   await page.keyboard.press('ArrowRight');
   const next = page.getByRole('dialog', { name: 'december-banner' });
   await expect(next.getByRole('img', { name: 'december-banner.png' })).toBeVisible();
+  await loaded(next.getByRole('img', { name: 'december-banner.png' }));
   await expect(next.getByTestId('media-preview-position')).toHaveText('2 of 2');
   await next.getByRole('button', { name: 'Previous file' }).click();
   await expect(viewer.getByRole('img', { name: 'launch-cover.png' })).toBeVisible();
