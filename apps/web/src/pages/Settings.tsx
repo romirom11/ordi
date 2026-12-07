@@ -431,7 +431,8 @@ export function SettingsPage({ section }: { section?: string }) {
           <VersionFooter />
         </aside>
         <div className="min-w-0 flex-1">
-          <PageBody key={active.id} width="default" className="anim-fade-in">
+          {/* Invoices sets a form beside a live preview: it needs the wider body. */}
+          <PageBody key={active.id} width={active.id === 'invoices' ? 'wide' : 'default'} className="anim-fade-in">
             {active.id === 'workspace' && <WorkspacePanel />}
             {active.id === 'users' && <UsersPanel />}
             {active.id === 'roles' && <RolesPanel />}

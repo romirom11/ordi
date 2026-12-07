@@ -247,8 +247,8 @@ export function InvoicesPanel() {
     <div>
       <SectionHead title={t('settings.invoices')} desc={t('settings.invoicesDesc')} />
 
-      <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-[minmax(0,380px),minmax(0,1fr)]">
-        {/* Form: stacked, full-width – the page has the room, use it. Fields sit
+      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1fr)_340px]">
+        {/* Form: takes the free width, the preview keeps a fixed one. Fields sit
             in a card like every other settings section; Save stays outside. */}
         <div className="space-y-4">
         <div className="space-y-6 rounded-lg border border-border bg-card p-4">
@@ -416,9 +416,10 @@ export function InvoicesPanel() {
         </div>
 
         {/* Live preview: big enough to read, sticky while the form scrolls,
-            and it highlights the region you are editing. */}
-        <div className="lg:sticky lg:top-6">
-          <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">{t('settings.invoicePreview')}</div>
+            and it highlights the region you are editing. Beside the form its
+            label sits above the column, so both cards start on one line. */}
+        <div className="relative lg:sticky lg:top-6">
+          <div className="mb-2 text-[11px] font-semibold uppercase leading-none tracking-wider text-faint lg:absolute lg:-top-5 lg:mb-0">{t('settings.invoicePreview')}</div>
           <div className="mx-auto w-full max-w-md">
             <InvoicePreview
               accent={safeAccent}
