@@ -84,6 +84,16 @@ export function ItemPanel({ itemId, onClose }: { itemId: string | null; onClose:
   );
 }
 
+/** Only a complete http(s) address gets an open button: a half-typed one would open nothing useful. */
+function isWebUrl(value: string): boolean {
+  try {
+    const { protocol } = new URL(value.trim());
+    return protocol === 'https:' || protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 function Field({ label, hint, children, className }: { label: string; hint?: string; children: ReactNode; className?: string }) {
   return (
     <label className={cn('block min-w-0', className)}>
@@ -369,7 +379,21 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         </Field>
         {(needsTarget || draft.targetUrl) && (
           <Field label={t('content.item.targetUrl')} hint={t('content.item.targetUrlHint')} className="col-span-2">
-            <Input type="url" value={draft.targetUrl} onChange={(e) => set('targetUrl', e.target.value)} disabled={!editable} placeholder="https://" />
+            <div className="flex items-center gap-1.5">
+              <Input type="url" value={draft.targetUrl} onChange={(e) => set('targetUrl', e.target.value)} disabled={!editable} placeholder="https://" />
+              {isWebUrl(draft.targetUrl) && (
+                <a
+                  href={draft.targetUrl.trim()}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={t('content.item.openTarget')}
+                  aria-label={t('content.item.openTarget')}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-input text-muted-foreground transition-colors duration-150 hover:border-border-strong hover:bg-muted hover:text-foreground"
+                >
+                  <ExternalLink size={14} aria-hidden />
+                </a>
+              )}
+            </div>
           </Field>
         )}
       </div>
