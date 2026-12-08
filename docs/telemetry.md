@@ -61,8 +61,7 @@ the server.
 ## How often
 
 Once a day, at 03:20 UTC (pg-boss; every 24 hours if pg-boss is
-unavailable), and a minute after the server starts, so a new install
-shows up the day it is set up. A restart or a second API replica sends the
+unavailable), and a minute after the server starts. A restart or a second API replica sends the
 same event again, and PostHog keeps one: its `uuid` is the same for the
 install and the day.
 
