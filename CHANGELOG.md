@@ -5,6 +5,20 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.56.0](https://github.com/romirom11/ordi/compare/v1.55.0...v1.56.0) (2026-12-08)
+
+
+### Features
+
+* Choose a 12- or 24-hour clock in your profile ([#283](https://github.com/romirom11/ordi/issues/283)) ([810cdfc](https://github.com/romirom11/ordi/commit/810cdfcd744fa55548a701640b671fdac2a00885))
+* Open the post a reply goes under straight from its field ([#288](https://github.com/romirom11/ordi/issues/288)) ([10022d9](https://github.com/romirom11/ordi/commit/10022d90a425effcfad67df43a7c438ae53ded96))
+
+
+### Fixes
+
+* Invoice settings use the full page width ([#287](https://github.com/romirom11/ordi/issues/287)) ([b308a9e](https://github.com/romirom11/ordi/commit/b308a9ed21282abcc35fba62f94cd88b3e8d42d1))
+* Media on a publication opens inside ordi instead of a new tab ([#285](https://github.com/romirom11/ordi/issues/285)) ([b04f9d4](https://github.com/romirom11/ordi/commit/b04f9d4e6563d34eacb9b262c7990d86655fd97c))
+
 ## [1.55.0](https://github.com/romirom11/ordi/compare/v1.54.0...v1.55.0) (2026-12-04)
 
 
