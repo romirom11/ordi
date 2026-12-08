@@ -98,7 +98,10 @@ A development server (`NODE_ENV` other than `production`) never sends;
 
 An image built from a checkout with `docker-compose.build.yml` (a branch, a
 fork, a Dockerfile change) runs with `ORDI_TELEMETRY=off` unless `.env` sets
-`ORDI_TELEMETRY=on`.
+`ORDI_TELEMETRY=on`. That holds on a production server too: if you run a fork
+of ordi with that overlay and want to be counted, set `ORDI_TELEMETRY=on`.
+Servers that run the published image (`docker-compose.yml` or
+`docker-compose.prod.yml` alone) are not affected.
 
 ## Environment variables
 

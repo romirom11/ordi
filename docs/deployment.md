@@ -19,7 +19,9 @@ every release also has a version tag (`ghcr.io/romirom11/ordi:1.36.1`) – pin
 to that (`ORDI_VERSION=1.36.1` in env) and roll back to it. The server builds
 nothing: `pnpm install` and the web build happen once, in CI. You only need to
 build the image locally for a fork or a change to `docker/Dockerfile.api` –
-the `docker-compose.build.yml` overlay exists for that.
+the `docker-compose.build.yml` overlay exists for that. A server running that
+overlay sends no anonymous usage statistics unless `ORDI_TELEMETRY=on` is set
+(`docs/telemetry.md`).
 
 Since v1.6.0 **one container is the whole application**: `api` itself serves
 the SPA, `/api/*`, SSE and the OAuth discovery for MCP (`/.well-known/*`).
