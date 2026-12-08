@@ -9,7 +9,7 @@ import { getDb, schema, eq, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import { sha256 } from '../lib/crypto';
 import { resetDb, seedRolesAndUsers, reqAs, anon, json } from './helpers';
-import { SIZE_BUCKETS, TELEMETRY_PROJECT_KEY, buildHeartbeat, heartbeatTimestamp, heartbeatUuid, moduleOfEntity, sendHeartbeat, sizeBucket, uuidV5 } from '../core/telemetry';
+import { SIZE_BUCKETS, TELEMETRY_PROJECT_KEY, URL_SCOPES, buildHeartbeat, heartbeatTimestamp, heartbeatUuid, moduleOfEntity, sendHeartbeat, sizeBucket, telemetryStatus, urlScope, uuidV5 } from '../core/telemetry';
 
 const WORKSPACE_NAME = 'Hidden Workspace Name Ltd';
 const COMPANY_NAME = 'Confidential Client Corp';
@@ -122,9 +122,61 @@ describe('the heartbeat', () => {
     expect(event.properties.$geoip_disable).toBe(true);
     // Every value is a count, a switch, a version or a fixed label.
     for (const [key, value] of Object.entries(event.properties)) {
-      if (typeof value === 'string') expect(['$lib', 'app_version', 'hosting', 'deployment', 'size_projects', 'size_clients', 'size_tasks'], key).toContain(key);
+      if (typeof value === 'string') expect(['$lib', 'app_version', 'hosting', 'deployment', 'url_scope', 'size_projects', 'size_clients', 'size_tasks'], key).toContain(key);
     }
     for (const key of ['size_projects', 'size_clients', 'size_tasks']) expect(SIZE_BUCKETS).toContain(event.properties[key]);
+    expect(URL_SCOPES).toContain(event.properties.url_scope);
+  });
+
+  it('says where APP_URL points, never the address itself', async () => {
+    vi.stubEnv('APP_URL', 'https://ordi.acme-secret.example.com');
+    let event = await buildHeartbeat(now);
+    expect(event.properties.url_scope).toBe('public');
+    expect(JSON.stringify(event)).not.toContain('acme-secret');
+    vi.stubEnv('APP_URL', 'http://localhost:8080');
+    event = await buildHeartbeat(now);
+    expect(event.properties.url_scope).toBe('loopback');
+    // Unset is unknown: env.ts's localhost fallback does not make it a trial.
+    vi.stubEnv('APP_URL', '');
+    expect((await buildHeartbeat(now)).properties.url_scope).toBe('unknown');
+  });
+
+  it('says how many whole days the install has existed', async () => {
+    const { db } = getDb();
+    const [ws] = await db.select({ createdAt: schema.workspaceSettings.createdAt }).from(schema.workspaceSettings)
+      .where(eq(schema.workspaceSettings.id, 'workspace'));
+    try {
+      await db.update(schema.workspaceSettings).set({ createdAt: ago(10 * 24 + 5) }).where(eq(schema.workspaceSettings.id, 'workspace'));
+      expect((await buildHeartbeat(now)).properties.install_age_days).toBe(10);
+      await db.update(schema.workspaceSettings).set({ createdAt: ago(1) }).where(eq(schema.workspaceSettings.id, 'workspace'));
+      expect((await buildHeartbeat(now)).properties.install_age_days).toBe(0);
+    } finally {
+      await db.update(schema.workspaceSettings).set({ createdAt: ws!.createdAt }).where(eq(schema.workspaceSettings.id, 'workspace'));
+    }
+  });
+
+  it.each([
+    // Unset, empty or unreadable.
+    [undefined, 'unknown'], ['', 'unknown'], ['   ', 'unknown'], ['not a url', 'unknown'], ['localhost:8080', 'unknown'],
+    // Loopback: the quick start, and anything else on this machine.
+    ['http://localhost:8080', 'loopback'], ['http://LOCALHOST', 'loopback'], ['http://ordi.localhost:8080', 'loopback'],
+    ['http://127.0.0.1:8080', 'loopback'], ['http://127.8.9.10', 'loopback'], ['http://[::1]:8080', 'loopback'],
+    ['http://0.0.0.0:8080', 'loopback'], ['http://[::ffff:127.0.0.1]', 'loopback'],
+    // RFC 1918, link-local, carrier-grade NAT.
+    ['http://10.0.0.5', 'private'], ['http://172.16.0.1', 'private'], ['http://172.31.255.255', 'private'],
+    ['http://192.168.1.20:8080', 'private'], ['http://169.254.10.10', 'private'], ['http://100.64.0.1', 'private'],
+    ['http://100.127.255.254', 'private'],
+    // IPv6 unique local and link-local.
+    ['http://[fd12:3456:789a::1]', 'private'], ['http://[fc00::1]', 'private'], ['http://[fe80::1]', 'private'],
+    // Local names.
+    ['http://ordi.local', 'private'], ['http://nas.lan:8080', 'private'], ['https://ordi.corp.internal', 'private'],
+    ['http://ordi.home.arpa', 'private'], ['http://ordi-server:8080', 'private'],
+    // The internet.
+    ['https://ordi.example.com', 'public'], ['https://ordi.example.com.', 'public'], ['http://203.0.113.7', 'public'],
+    ['http://172.32.0.1', 'public'], ['http://100.128.0.1', 'public'], ['http://[2001:db8::1]', 'public'],
+    ['https://localhost.example.com', 'public'],
+  ] as const)('url_scope of %s is %s', (appUrl, scope) => {
+    expect(urlScope(appUrl)).toBe(scope);
   });
 
   it('counts people, modules, agents and MCP use correctly', async () => {
@@ -283,6 +335,7 @@ describe('sending', () => {
   it('posts the heartbeat to PostHog when everything allows it', async () => {
     allow();
     const fetchMock = capture();
+    expect((await telemetryStatus()).sends).toBe(true);
     expect(await sendHeartbeat(now)).toBe('sent');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0]!;
@@ -406,5 +459,23 @@ describe('sign-ins record their client', () => {
     const { code } = await json(owner.post('/auth/desktop/approve', { state }));
     const { sessionToken } = await json(anon().post('/auth/desktop/exchange', { code, verifier }));
     expect(await clientOf(sessionToken)).toBe('desktop');
+  });
+});
+
+// Last: it empties the database.
+describe('before setup', () => {
+  it('sends nothing until the setup wizard has made the first account', async () => {
+    await resetDb();
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('ORDI_TELEMETRY_KEY', 'phc_test_key');
+    vi.stubEnv('ORDI_TELEMETRY', '');
+    vi.stubEnv('DO_NOT_TRACK', '');
+    const fetchMock = vi.fn(async () => new Response('{"status":"Ok"}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await sendHeartbeat(now)).toBe('not_set_up');
+    expect(fetchMock).not.toHaveBeenCalled();
+    const status = await telemetryStatus();
+    expect(status.enabled).toBe(true);
+    expect(status.sends).toBe(false);
   });
 });

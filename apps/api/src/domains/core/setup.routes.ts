@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { setCookie } from 'hono/cookie';
-import { getDb, schema, sql, eq } from '@ordi/db';
+import { getDb, schema, eq } from '@ordi/db';
 import { ulid } from 'ulid';
 import { setupSchema } from '@ordi/shared';
 import type { AppEnv } from '../../context';
@@ -9,16 +9,12 @@ import { err } from '../../lib/errors';
 import { SESSION_COOKIE } from '../../core/auth';
 import { hashPassword, generateToken } from '../../lib/crypto';
 import { seedBaseline } from '../../seed-baseline';
+import { needsSetup } from '../../core/setup-state';
 
 /**
  * First-run setup (PRD §20). Public – mounted like /auth. Available only while
  * the users table is empty; once an owner exists this is locked (403).
  */
-async function needsSetup(): Promise<boolean> {
-  const { db } = getDb();
-  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.users);
-  return (row?.n ?? 0) === 0;
-}
 
 export function setupRoutes() {
   const app = new Hono<AppEnv>();

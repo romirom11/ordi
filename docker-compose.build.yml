@@ -15,6 +15,12 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.api
+    environment:
+      # A build from a checkout (a branch, a fork, a Dockerfile change) is not
+      # an install: its anonymous usage statistics are off unless .env says
+      # ORDI_TELEMETRY=on (docs/telemetry.md). The api is the one service that
+      # sends them; the agent-worker has no database and sends nothing.
+      ORDI_TELEMETRY: ${ORDI_TELEMETRY:-off}
   # Same image, second container: the build above produces it, so the worker
   # only has to stop pulling the registry tag.
   agent-worker:

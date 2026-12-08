@@ -94,7 +94,8 @@ export async function startWorkers(): Promise<void> {
   setTimeout(() => { runSalesWorkDigests().catch((err) => logger.error({ err }, 'initial sales digest failed')); }, 7_000);
   setTimeout(() => { runContentDigests().catch((err) => logger.error({ err }, 'initial content digest failed')); }, 8_000);
   setTimeout(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'initial oauth clean-up failed')); }, 9_000);
-  // A new install shows up the day it starts; a restart the same day sends the same event again.
+  // A new install shows up the day it starts (once its setup wizard has made the
+  // first account); a restart the same day sends the same event again.
   setTimeout(() => { void sendHeartbeat(); }, 60_000);
 }
 
