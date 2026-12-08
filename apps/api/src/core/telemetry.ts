@@ -7,7 +7,8 @@
  * Dependency-free, like lib/sentry.ts: one fetch to PostHog's capture
  * endpoint. Off when an admin switches it off in Settings → Workspace, when
  * the server has ORDI_TELEMETRY=off or DO_NOT_TRACK=1, when no project key is
- * configured, and on a development server unless ORDI_TELEMETRY=on.
+ * configured, on a development server unless ORDI_TELEMETRY=on, and until
+ * the setup wizard has made the first account.
  *
  * The event's uuid and timestamp are derived from the instance id and the
  * UTC date, so several API replicas, a restart or the interval fallback all
@@ -18,6 +19,7 @@ import { existsSync } from 'node:fs';
 import { getDb, schema, eq, sql } from '@ordi/db';
 import { MODULE_KEYS } from '@ordi/shared';
 import { logger } from '../lib/logger';
+import { needsSetup } from './setup-state';
 import { SERVER_VERSION } from '../version';
 
 /**
@@ -140,6 +142,73 @@ export function hostingKind(): 'cloud' | 'self_hosted' {
   return process.env.ORDI_HOSTING?.trim().toLowerCase() === 'cloud' ? 'cloud' : 'self_hosted';
 }
 
+/**
+ * Where the install's APP_URL points, as a label – the hostname itself never
+ * leaves the server. `loopback` is someone trying ordi on their own machine
+ * (the README's quick start runs on http://localhost:8080), `private` a
+ * server on a home or office network, `public` one reachable by name or
+ * address from the internet. Unset or unparseable is `unknown`: env.ts's
+ * localhost fallback is not applied, so a missing APP_URL is not taken for a
+ * trial.
+ */
+export type UrlScope = 'loopback' | 'private' | 'public' | 'unknown';
+export const URL_SCOPES: readonly UrlScope[] = ['loopback', 'private', 'public', 'unknown'];
+
+const PRIVATE_SUFFIXES = ['.local', '.lan', '.internal', '.home.arpa'];
+
+export function urlScope(appUrl: string | undefined): UrlScope {
+  const raw = appUrl?.trim();
+  if (!raw) return 'unknown';
+  let host: string;
+  try {
+    host = new URL(raw).hostname.toLowerCase();
+  } catch {
+    return 'unknown';
+  }
+  // IPv6 hostnames come bracketed; a fully qualified name may end in a dot.
+  host = host.replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '');
+  if (!host) return 'unknown';
+
+  if (host.includes(':')) return ipv6Scope(host);
+  const v4 = ipv4Octets(host);
+  if (v4) return ipv4Scope(v4);
+
+  if (host === 'localhost' || host.endsWith('.localhost')) return 'loopback';
+  if (!host.includes('.')) return 'private';
+  if (PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix))) return 'private';
+  return 'public';
+}
+
+function ipv4Octets(host: string): number[] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4 || !parts.every((p) => /^\d{1,3}$/.test(p))) return null;
+  const octets = parts.map(Number);
+  return octets.every((o) => o <= 255) ? octets : null;
+}
+
+function ipv4Scope(octets: number[]): UrlScope {
+  const [a, b] = octets as [number, number, number, number];
+  if (a === 127 || octets.every((o) => o === 0)) return 'loopback';
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return 'private';
+  if ((a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)) return 'private';
+  return 'public';
+}
+
+/** `host` is a canonical IPv6 address as URL gives it: lower-case, `::` compressed. */
+function ipv6Scope(host: string): UrlScope {
+  if (host === '::1' || host === '::') return 'loopback';
+  // IPv4-mapped (::ffff:a.b.c.d, which URL writes as ::ffff:xxxx:xxxx).
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (mapped) {
+    const hi = parseInt(mapped[1]!, 16); const lo = parseInt(mapped[2]!, 16);
+    return ipv4Scope([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff]);
+  }
+  const first = host.startsWith(':') ? 0 : parseInt(host.split(':')[0]!, 16);
+  if ((first & 0xfe00) === 0xfc00) return 'private'; // fc00::/7, unique local
+  if ((first & 0xffc0) === 0xfe80) return 'private'; // fe80::/10, link-local
+  return 'public';
+}
+
 function deploymentKind(): string {
   if (process.env.KUBERNETES_SERVICE_HOST) return 'kubernetes';
   try {
@@ -162,12 +231,13 @@ export interface TelemetryEvent {
 const n = (v: unknown) => Number(v ?? 0);
 
 /** The workspace row, made if this install has none yet: its instance id comes from the database default. */
-async function settingsRow(): Promise<{ instanceId: string; telemetryEnabled: boolean; modules: unknown }> {
+async function settingsRow(): Promise<{ instanceId: string; telemetryEnabled: boolean; modules: unknown; createdAt: Date }> {
   const { db } = getDb();
   const read = () => db.select({
     instanceId: schema.workspaceSettings.instanceId,
     telemetryEnabled: schema.workspaceSettings.telemetryEnabled,
     modules: schema.workspaceSettings.modules,
+    createdAt: schema.workspaceSettings.createdAt,
   }).from(schema.workspaceSettings).where(eq(schema.workspaceSettings.id, 'workspace'));
   let [row] = await read();
   if (!row) {
@@ -268,6 +338,12 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
     app_version: SERVER_VERSION,
     hosting: hostingKind(),
     deployment: deploymentKind(),
+    // Read at call time, like hostingKind(): env.appUrl is frozen at boot and
+    // falls back to localhost, which would make an unset APP_URL look like a trial.
+    url_scope: urlScope(process.env.APP_URL),
+    // Whole days since the workspace row was made: a new install from one
+    // that has been running since before the statistics existed.
+    install_age_days: Math.max(0, Math.floor((now.getTime() - ws.createdAt.getTime()) / DAY_MS)),
   };
 
   const peopleRow = people[0] ?? {};
@@ -344,18 +420,18 @@ export async function buildHeartbeat(now = new Date()): Promise<TelemetryEvent> 
   };
 }
 
-export type HeartbeatOutcome = 'sent' | 'disabled_env' | 'disabled_setting' | 'not_production' | 'no_key' | 'failed';
+export type HeartbeatOutcome = 'sent' | 'disabled_env' | 'disabled_setting' | 'not_production' | 'no_key' | 'not_set_up' | 'failed';
 
 /** Whether the next heartbeat would be sent, and if not, why. */
 export async function telemetryStatus(): Promise<{ enabled: boolean; envDisabled: boolean; keyConfigured: boolean; sends: boolean; host: string }> {
-  const ws = await settingsRow();
+  const [ws, setUpPending] = await Promise.all([settingsRow(), needsSetup()]);
   const { host, key } = telemetryTarget();
   const envDisabled = telemetryEnvDisabled();
   return {
     enabled: ws.telemetryEnabled,
     envDisabled,
     keyConfigured: !!key,
-    sends: ws.telemetryEnabled && !envDisabled && !!key && sendsFromThisBuild(),
+    sends: ws.telemetryEnabled && !envDisabled && !!key && sendsFromThisBuild() && !setUpPending,
     host,
   };
 }
@@ -369,6 +445,9 @@ export async function sendHeartbeat(now = new Date()): Promise<HeartbeatOutcome>
     if (!sendsFromThisBuild()) return 'not_production';
     const ws = await settingsRow();
     if (!ws.telemetryEnabled) return 'disabled_setting';
+    // A `docker compose up` nobody has finished setting up is not an install
+    // yet. The next daily run or the next boot after setup sends.
+    if (await needsSetup()) return 'not_set_up';
     const event = await buildHeartbeat(now);
     const res = await fetch(`${host}/i/v0/e/`, {
       method: 'POST',

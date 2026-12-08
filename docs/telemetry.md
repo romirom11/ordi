@@ -35,6 +35,8 @@ that view is built by the same code that sends it.
 | `app_version` | The ordi version, e.g. `1.49.0`. |
 | `hosting` | `cloud` on ordi cloud (its tenants run with `ORDI_HOSTING=cloud`), `self_hosted` everywhere else. |
 | `deployment` | `docker`, `kubernetes` or `other`. |
+| `url_scope` | Where the server's `APP_URL` points, as one label, never the address itself: `loopback` (`localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0` – someone trying ordi on their own machine, as the quick start does), `private` (a home or office network: `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, IPv6 `fc00::/7` and `fe80::/10`, names ending `.local`, `.lan`, `.internal` or `.home.arpa`, and names with no dot), `public` (anything else) or `unknown` (unset or unreadable). |
+| `install_age_days` | Whole days since the install's database was set up (`workspace_settings.created_at`): a new install from one that ran before the statistics existed. |
 | `users_active`, `users_total` | People (not agents) with an account, active and in all. |
 | `people_locale_uk`, `people_locale_en`, `people_locale_other` | How many active people use the interface in Ukrainian, in English, in anything else. |
 | `dau`, `wau`, `mau` | People active in the last 1, 7 and 30 days. Active means they changed something (the activity log), signed in, or used a token of theirs – an MCP client, the desktop app's or a script's. |
@@ -64,6 +66,10 @@ shows up the day it is set up. A restart or a second API replica sends the
 same event again, and PostHog keeps one: its `uuid` is the same for the
 install and the day.
 
+Nothing is sent until the setup wizard has made the first account: a server
+started and never set up is not counted. Once setup is done, the next daily
+run or the next restart sends.
+
 ## Where it goes
 
 To the ordi project in [PostHog](https://posthog.com)'s EU cloud
@@ -90,6 +96,10 @@ of their own with `ORDI_TELEMETRY_HOST` and `ORDI_TELEMETRY_KEY`.
 
 A development server (`NODE_ENV` other than `production`) never sends;
 `ORDI_TELEMETRY=on` makes it, for testing the statistics themselves.
+
+An image built from a checkout with `docker-compose.build.yml` (a branch, a
+fork, a Dockerfile change) runs with `ORDI_TELEMETRY=off` unless `.env` sets
+`ORDI_TELEMETRY=on`.
 
 ## Environment variables
 
