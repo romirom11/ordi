@@ -523,8 +523,25 @@ Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
 - **Confirmation applies to task agents too (KD5).** "Ask before
   irreversible actions" is on by default for every agent ordi runs, so a
   coding agent cannot send an invoice or delete a status without someone
-  saying yes. External and personal agents keep the policy `none`: offering
-  it to connected clients is a later change.
+  saying yes. External team agents keep the policy `none`.
+- **A person's own agent asks when its owner says so (2026-12-09).** Once
+  its owner may give it finance (§12), a connected Claude Code can send an
+  invoice, so the owner gets the same switch on the agent's card, off by
+  default as the agent behaved before. It is a column on the agent
+  (`external_agents.confirm_irreversible`), not a token's policy: read on
+  every request, it applies to every connected client at once, and a token
+  minted by OAuth or by hand needs nothing stamped on it. On, the MCP
+  endpoint builds the catalog with the proposal policy, and the agent's
+  tokens are refused outside it, as a run token under the policy is – the
+  question would mean nothing if the agent could call REST around it. Such a
+  proposal has no run; it is marked `subject = 'personal_agent'`, waits on
+  the owner alone, and only the owner reads or decides it, from a signed-in
+  session, as with an assistant conversation's. Approval runs as the
+  approver – here always the owner – so an approved call may use a
+  permission the owner did not switch on for the agent: the owner said yes
+  to that one call with their own rights, which they could have made
+  themselves. The client is not told the decision; it sees the result when
+  it next reads the record.
 
 ## 15. Agent automations
 

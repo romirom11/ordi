@@ -50,6 +50,8 @@ export interface ExternalAgentView {
   permissions: Permission[] | null;
   /** Whether the owner has chosen them, rather than the default applying. */
   permissionsChosen: boolean;
+  /** A personal agent asks its owner before an irreversible action. False for a team bot. */
+  confirmIrreversible: boolean;
   projects: { id: string; key: string; name: string }[];
   /** Projects it is on that the viewer cannot open. */
   hiddenProjects: number;
@@ -188,6 +190,7 @@ async function views(actor: Actor, ids: string[]): Promise<ExternalAgentView[]> 
     kind: ext.kind === 'personal' ? 'personal' as const : 'team' as const,
     permissions: ext.kind === 'personal' ? catalogOrder(ext.permissions ?? PERSONAL_AGENT_PERMISSIONS) : null,
     permissionsChosen: ext.kind === 'personal' && ext.permissions !== null,
+    confirmIrreversible: ext.kind === 'personal' && ext.confirmIrreversible,
     // Projects the viewer cannot open are counted, not named.
     projects: memberships.filter((m) => m.userId === user.id && reachable.has(m.id)).map(({ id, key, name }) => ({ id, key, name })),
     hiddenProjects: memberships.filter((m) => m.userId === user.id && !reachable.has(m.id)).length,
@@ -533,6 +536,35 @@ export async function setMyAgentPermissions(actor: Actor, permissions: Permissio
     },
   });
   return (await views(actor, [id]))[0]!;
+}
+
+/**
+ * Whether the agent asks its owner before an irreversible action. On, a
+ * destructive MCP call becomes a proposal in the owner's Inbox, and the
+ * agent's tokens are refused outside ordi's MCP server so the question cannot
+ * be gone around. Read on every request: it applies to every client at once.
+ */
+export async function setMyAgentConfirm(actor: Actor, confirmIrreversible: boolean): Promise<ExternalAgentView> {
+  assertPerson(actor);
+  const id = await myAgentId(actor);
+  const { db } = getDb();
+  await db.update(externalAgents).set({ confirmIrreversible, updatedAt: new Date() }).where(eq(externalAgents.userId, id));
+  await writeActivity(db, {
+    entityType: 'agent', entityId: id, action: 'updated', actorId: actor.userId, actorType: actor.actorType,
+    diff: { confirmIrreversible },
+  });
+  return (await views(actor, [id]))[0]!;
+}
+
+/**
+ * The owner of a personal agent that asks before irreversible actions, or
+ * null: a team bot, a personal agent with the switch off, or not an agent.
+ */
+export async function personalAgentAsking(agentUserId: string): Promise<{ ownerUserId: string } | null> {
+  const { db } = getDb();
+  const [row] = await db.select({ ownerUserId: externalAgents.ownerUserId }).from(externalAgents)
+    .where(and(eq(externalAgents.userId, agentUserId), eq(externalAgents.kind, 'personal'), eq(externalAgents.confirmIrreversible, true)));
+  return row ?? null;
 }
 
 export async function setMyAgentActive(actor: Actor, active: boolean): Promise<ExternalAgentView> {

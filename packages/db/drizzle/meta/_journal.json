@@ -512,6 +512,13 @@
       "when": 1796834608668,
       "tag": "0072_personal_agent_permissions",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1796835330804,
+      "tag": "0073_personal_agent_confirm",
+      "breakpoints": true
     }
   ]
 }
