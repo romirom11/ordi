@@ -11,7 +11,7 @@ import {
   agentCredentialInputSchema, updateAgentCredentialSchema, createAgentSchema, updateAgentSchema,
   customMcpConnectorInputSchema, libraryMcpConnectorInputSchema, updateMcpConnectorSchema, listAgentRunsQuerySchema,
   createExternalAgentSchema, updateExternalAgentSchema, issueExternalAgentTokenSchema,
-  myAgentInputSchema, issueMyAgentTokenSchema, listAgentProposalsQuerySchema, declineAgentProposalSchema,
+  myAgentInputSchema, myAgentPermissionsSchema, issueMyAgentTokenSchema, listAgentProposalsQuerySchema, declineAgentProposalSchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, requireSession, currentActor } from '../../core/auth';
@@ -122,6 +122,10 @@ export function agentsRoutes() {
   app.patch('/my-agent', async (c) => {
     const body = myAgentInputSchema.parse(await c.req.json());
     return c.json(await external.renameMyAgent(currentActor(c), body.name));
+  });
+  app.put('/my-agent/permissions', async (c) => {
+    const body = myAgentPermissionsSchema.parse(await c.req.json());
+    return c.json(await external.setMyAgentPermissions(currentActor(c), body.permissions));
   });
   app.post('/my-agent/disable', async (c) => c.json(await external.setMyAgentActive(currentActor(c), false)));
   app.post('/my-agent/enable', async (c) => c.json(await external.setMyAgentActive(currentActor(c), true)));

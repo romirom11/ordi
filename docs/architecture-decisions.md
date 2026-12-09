@@ -377,15 +377,33 @@ request and the task in review.
   `comments.via`), but it is never an assignee, member or role holder;
   `/me/tasks` returns its owner's tasks and tasks it files are reported by
   the owner. Its access is rebuilt on every request from the owner's current
-  state – permissions `PERSONAL_AGENT_PERMISSIONS ∩ owner's ∩ token's`,
-  the owner's memberships, `projectRankCap` member and `spaceRankCap` viewer –
-  so it never outlives or outgrows them, and it is switched off, never
-  handed on, when they leave. Its routine work does not notify its owner;
-  an @-mention does. Since 2026-12-01 the set also holds `crm.read` and
-  `crm.write`: the content plan's social touches land on CRM leads, and the
-  owner's SMM agent runs that process end to end. A token minted before then
-  keeps the scope it was consented with, so it is not widened silently: its
-  client connects again to reach the CRM.
+  state – its permissions intersected with the owner's, the owner's
+  memberships, `projectRankCap` member and `spaceRankCap` viewer (editor once
+  it holds `kb.write`) – so it never outlives or outgrows them, and it is
+  switched off, never handed on, when they leave. Its routine work does not
+  notify its owner; an @-mention does. Since 2026-12-01 the default set also
+  holds `crm.read` and `crm.write`: the content plan's social touches land on
+  CRM leads, and the owner's SMM agent runs that process end to end. A token
+  minted before then keeps the scope it was consented with, so it is not
+  widened silently: its client connects again to reach the CRM.
+- **Its owner decides what it may do (2026-12-09).** The rule that matters is
+  that an agent never holds more than its owner; a fixed ceiling below that
+  (`PERSONAL_AGENT_PERMISSIONS`: tasks, the knowledge base and the CRM, never
+  finance, deals, people, settings or secrets) only kept a person from handing
+  their own Claude Code work they are allowed to do, such as drafting an
+  invoice. So the fixed set became the default, and the owner switches any of
+  their own permissions on or off on the agent's card
+  (`external_agents.permissions`, `PUT /my-agent/permissions`, from a
+  signed-in session only, never a token). The API refuses a permission the
+  owner lacks, and every request intersects the chosen set with the owner's
+  permissions at that moment, so a role that loses a permission takes it from
+  the agent too. A chosen set applies to every token of the agent at once,
+  without reconnecting: it is the owner's explicit decision for all their
+  clients, where a token's scope was never chosen by anyone. Until the owner
+  chooses, the default is still narrowed by the token's scope, as above. A
+  project's admin rank stays out of reach whatever is chosen: the agent works
+  tasks, it does not run projects. Rejected: listing which permissions may be
+  given at all, which would put the same fixed ceiling back one level up.
 - **The agent stops at `in_review`.** It moves the task to the project's status
   in the profile's completion category and never to a `done` one; the pull
   request is attached with `add_task_link`, and the existing `pr_merged` git
@@ -462,7 +480,8 @@ Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
   connected client works either *as you* or *as your agent* (§12). The
   assistant uses *as you* and adds no third mode. The point is to take
   routine work off people across CRM, finance and time, and the personal
-  agent cannot reach finance, people, settings or secrets. A turn mints the
+  agent could not then reach finance, people, settings or secrets (it can
+  since 2026-12-09, when its owner turns them on, §12). A turn mints the
   person's own `api_tokens` row (purpose `assistant`, policy `irreversible`,
   15 minutes, revoked at turn end), so access is evaluated per request as for
   any token and the assistant never reaches more than the person does at that

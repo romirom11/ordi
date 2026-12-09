@@ -505,6 +505,13 @@
       "when": 1796499989022,
       "tag": "0071_user_time_format",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796834608668,
+      "tag": "0072_personal_agent_permissions",
+      "breakpoints": true
     }
   ]
 }

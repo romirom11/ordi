@@ -1,22 +1,25 @@
 /**
  * Profile → Connections → Your agent, the first thing on the page: one agent
  * of your own for Claude Code, Codex and the like. It works your tasks under
- * its own name – it asks you instead of writing as you – and can do only what
- * you can, as a member at most: tasks, the content plan, the knowledge base
- * and the CRM's leads, contacts and companies, never finance, deals, people,
- * settings or secrets. Its clients are connected below and listed
- * under Connected clients, so this card is only the agent itself: its name,
- * its switch, one line on what it does, and what it can do behind a disclosure.
+ * its own name – it asks you instead of writing as you. What it may do is
+ * yours to choose, from your own permissions: by default tasks, the content
+ * plan, the knowledge base and the CRM's leads, contacts and companies, and
+ * never more than you can or than a member on a project. Its clients are
+ * connected below and listed under Connected clients, so this card is only the
+ * agent itself: its name, its switch, one line on what it does, and what it
+ * can do behind a disclosure, where you change it.
  */
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Bot, Pencil, Zap } from 'lucide-react';
-import { mcpToolsOfKind } from '@ordi/shared';
+import { mcpToolsOfKind, type Permission } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { Avatar, Button, IconButton, Input, Skeleton, Spinner, Switch, cn } from '../ui';
 import { ConfirmDialog, toast } from '../overlays';
 import { useT, extendDict } from '../../lib/i18n';
-import { myAgentView, renameOutcome } from './myAgentView';
+import { useMe } from '../../lib/auth';
+import '../../lib/permissionLabels';
+import { agentPermissionGroups, myAgentView, renameOutcome, toggledPermissions } from './myAgentView';
 import { Disclosure, RowList, SubHead } from './primitives';
 import type { AgentToken } from './connections';
 
@@ -26,7 +29,12 @@ extendDict({
     'myAgent.summary': 'Works your tasks under its own name, and asks you when it is unsure instead of writing as you.',
     'myAgent.summaryOff': 'Switched off: no client can work as it until you switch it back on.',
     'myAgent.details': 'What it can do',
-    'myAgent.desc': 'It can only do what you can with tasks, the content plan, the knowledge base and CRM leads, contacts and companies – never finance, deals, people, settings or secrets – and no more than a member. A client connected as you instead works with everything your role allows.',
+    'myAgent.desc': 'By default it works with tasks, the content plan, the knowledge base and CRM leads, contacts and companies. You decide what else it may do, from what your role allows; it never gets more than you have, and on a project it works as a member at most. A client connected as you instead works with everything your role allows.',
+    'myAgent.permsTitle': 'What you let it do',
+    'myAgent.permsHint': 'A change applies at once to every client connected as your agent. If your role loses a permission, your agent loses it too.',
+    'myAgent.permsDefault': 'The default set. Change any switch to choose your own.',
+    'myAgent.permsSaved': 'Your agent’s permissions are saved.',
+    'myAgent.permsNone': 'Your role has no permissions to give your agent.',
     'myAgent.toolsHint': 'The tools ordi offers a connected client; each one still checks what it works as may do.',
     'myAgent.readTools': 'Read',
     'myAgent.actionTools': 'Actions',
@@ -49,7 +57,12 @@ extendDict({
     'myAgent.summary': 'Працює над вашими задачами під власним іменем і питає вас, коли не впевнений, а не пише від вашого імені.',
     'myAgent.summaryOff': 'Вимкнений: жоден клієнт не може працювати як він, доки ви його не ввімкнете.',
     'myAgent.details': 'Що він уміє',
-    'myAgent.desc': 'Він може лише те, що й ви, із задачами, контент-планом, базою знань і лідами, контактами та компаніями CRM – ніколи фінанси, угоди, людей, налаштування чи секрети – і не більше, ніж учасник. Клієнт, підключений як ви, натомість працює з усім, що дозволяє ваша роль.',
+    'myAgent.desc': 'Типово він працює із задачами, контент-планом, базою знань і лідами, контактами та компаніями CRM. Що ще йому можна, вирішуєте ви, з того, що дозволяє ваша роль; більше, ніж у вас, він не отримає ніколи, а в проєкті працює щонайбільше як учасник. Клієнт, підключений як ви, натомість працює з усім, що дозволяє ваша роль.',
+    'myAgent.permsTitle': 'Що ви йому дозволяєте',
+    'myAgent.permsHint': 'Зміна діє одразу для всіх клієнтів, підключених як ваш агент. Якщо ваша роль втратить право, агент його теж втратить.',
+    'myAgent.permsDefault': 'Типовий набір. Змініть будь-який перемикач, щоб обрати свій.',
+    'myAgent.permsSaved': 'Права агента збережено.',
+    'myAgent.permsNone': 'У вашій ролі немає прав, які можна дати агенту.',
     'myAgent.toolsHint': 'Інструменти, які ordi надає підключеному клієнту; кожен із них перевіряє, що дозволено тому, як він працює.',
     'myAgent.readTools': 'Читання',
     'myAgent.actionTools': 'Дії',
@@ -69,7 +82,12 @@ extendDict({
   },
 });
 
-export interface MyAgent { id: string; name: string; avatar: string | null; isActive: boolean; tokens: AgentToken[] }
+export interface MyAgent {
+  id: string; name: string; avatar: string | null; isActive: boolean; tokens: AgentToken[];
+  /** What it may do: the owner's choice, or the default set until they choose. */
+  permissions: Permission[];
+  permissionsChosen: boolean;
+}
 
 const KEY = ['my-agent'];
 
@@ -136,6 +154,7 @@ export function MyAgentSection() {
         <Disclosure label={t('myAgent.details')} className="mt-1.5 pl-12">
           <div className="space-y-3 pb-1 pl-5 pt-2">
             <p className="text-xs text-muted-foreground">{t('myAgent.desc')}</p>
+            {view === 'ready' && q.data && <AgentPermissions agent={q.data} onError={apiError} />}
             <p className="text-xs text-muted-foreground">{t('myAgent.toolsHint')}</p>
             <ToolGroup icon={<BookOpen size={13} aria-hidden />} label={t('myAgent.readTools')} tools={READ_TOOLS} />
             <ToolGroup icon={<Zap size={13} aria-hidden />} label={t('myAgent.actionTools')} tools={ACTION_TOOLS} />
@@ -275,6 +294,64 @@ function RenameForm({ agent, onDone, onError }: { agent: MyAgent; onDone: (saved
         <Button type="button" size="sm" variant="ghost" className="h-8" disabled={rename.isPending} onClick={() => onDone(false)}>{t('common.cancel')}</Button>
       </div>
     </form>
+  );
+}
+
+/**
+ * A switch for each of the owner's permissions. Each flip saves the whole set
+ * at once, so what the card shows is what the agent can do; switches wait
+ * while a save is in flight, so two quick flips never race.
+ */
+function AgentPermissions({ agent, onError }: { agent: MyAgent; onError: (e: unknown) => void }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const me = useMe();
+  const groups = agentPermissionGroups(me.permissions, agent.permissions);
+  const save = useMutation({
+    mutationFn: (permissions: Permission[]) => api.put<MyAgent>('/my-agent/permissions', { permissions }),
+    onSuccess: (saved) => {
+      qc.setQueryData<MyAgent | null>(KEY, (a) => (a ? { ...a, permissions: saved.permissions, permissionsChosen: saved.permissionsChosen } : a));
+      toast(t('myAgent.permsSaved'));
+    },
+    onError,
+  });
+
+  return (
+    <div className="rounded-lg border border-border bg-card p-3">
+      <div className="text-xs font-medium">{t('myAgent.permsTitle')}</div>
+      <p className="mt-0.5 text-xs text-muted-foreground">{t('myAgent.permsHint')}</p>
+      {!agent.permissionsChosen && <p className="mt-0.5 text-xs text-muted-foreground">{t('myAgent.permsDefault')}</p>}
+      {groups.length === 0 ? (
+        <p className="mt-2 text-xs text-muted-foreground">{t('myAgent.permsNone')}</p>
+      ) : (
+        <div className="mt-2.5 space-y-3">
+          {groups.map((g) => (
+            <div key={g.domain}>
+              <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-faint">{t(`permdomain.${g.domain}`, g.domain)}</div>
+              <div className="divide-y divide-border">
+                {g.perms.map((p) => {
+                  const label = t(`perm.${p.key}`, p.label);
+                  return (
+                    <label key={p.key} className="flex min-h-8 cursor-pointer items-center justify-between gap-3 py-1">
+                      <span className="min-w-0">
+                        <span className="block text-[13px]">{label}</span>
+                        <span className="block font-mono text-[10px] text-faint">{p.key}</span>
+                      </span>
+                      <Switch
+                        checked={p.on}
+                        disabled={save.isPending}
+                        label={label}
+                        onChange={(on) => save.mutate(toggledPermissions(me.permissions, agent.permissions, p.key, on))}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

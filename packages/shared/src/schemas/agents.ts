@@ -10,6 +10,7 @@ import {
   AGENT_RUN_STATUSES, AGENT_RUN_TRIGGERS, EXECUTABLE_AGENT_RUNTIMES,
   MCP_CONNECTOR_AUTH_MODES, MCP_CONNECTOR_TRANSPORTS,
 } from '../constants';
+import { PERMISSIONS } from '../permissions';
 
 // ── Agents ──
 
@@ -209,6 +210,15 @@ export const MY_AGENT_TOKEN_DEFAULT_DAYS = 90;
 
 export const myAgentInputSchema = z.object({
   name: z.string().trim().min(1).max(60),
+});
+
+/**
+ * What the owner lets their own agent do, chosen on its card. Any permission
+ * may be picked; the API refuses one the owner does not hold, and every
+ * request intersects the set with the owner's permissions at that moment.
+ */
+export const myAgentPermissionsSchema = z.object({
+  permissions: z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length),
 });
 
 export const issueMyAgentTokenSchema = z.object({

@@ -81,6 +81,14 @@ export const externalAgents = pgTable('external_agents', {
    * (bounded per request), never assigned, one per person, gone with them.
    */
   kind: text('kind').notNull().default('team'),
+  /**
+   * A personal agent's permissions, as its owner chose them on its card.
+   * Null: the default set (PERSONAL_AGENT_PERMISSIONS), which a token's scope
+   * still narrows. Either way every request intersects them with the owner's
+   * current permissions, so the agent never holds what its owner does not.
+   * Unused for a team bot, whose role decides.
+   */
+  permissions: jsonb('permissions').$type<string[]>(),
   createdBy: createdBy(),
   ...timestamps,
 }, (t) => ({

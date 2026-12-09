@@ -88,15 +88,16 @@ const AGENT: Permission[] = [
 ];
 
 /**
- * What a person's own agent may ever do, whatever the person can: work tasks
- * and the content plan of its owner's projects, read the knowledge base, and
- * read and write the CRM's leads, contacts and companies, which the content
- * plan's social touches land on (content plan 2026-11-30-001, U7).
- * Intersected on every request with the owner's current permissions and the
- * token's own scope – an agent never holds what its owner does not, and never
- * finance, people, deals, settings or secrets even when its owner does. A
+ * What a person's own agent may do until its owner chooses otherwise on its
+ * card: work tasks and the content plan of its owner's projects, read the
+ * knowledge base, and read and write the CRM's leads, contacts and companies,
+ * which the content plan's social touches land on (content plan 2026-11-30-001,
+ * U7). The owner may widen or narrow it to any of their own permissions
+ * (external_agents.permissions). Whatever the set, every request intersects it
+ * with the owner's current permissions: an agent never holds what its owner
+ * does not. While the default applies, the token's scope narrows it too, so a
  * token minted before crm joined this set (2026-12-01) keeps the scope it was
- * consented with: its client reconnects to reach the CRM.
+ * consented with until its client reconnects or the owner chooses a set.
  */
 export const PERSONAL_AGENT_PERMISSIONS: Permission[] = ['projects.read', 'projects.write', 'kb.read', 'crm.read', 'crm.write'];
 
