@@ -8,7 +8,7 @@
  */
 import { getDb, schema, eq, and, inArray, isNull } from '@ordi/db';
 import { ulid } from 'ulid';
-import { PERSONAL_AGENT_PERMISSIONS, type CreateExternalAgentInput, type UpdateExternalAgentInput } from '@ordi/shared';
+import { PERSONAL_AGENT_PERMISSIONS, PERMISSIONS, type CreateExternalAgentInput, type Permission, type UpdateExternalAgentInput } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { generateToken, sha256 } from '../../lib/crypto';
@@ -42,12 +42,25 @@ export interface ExternalAgentView {
   ownerName: string | null;
   /** 'team' – a shared bot; 'personal' – someone's own agent (Profile → Connections). */
   kind: 'team' | 'personal';
+  /**
+   * A personal agent's permissions as its owner chose them, or the default
+   * set until they do; each request still holds them to the owner's current
+   * permissions. Null for a team bot, whose role decides.
+   */
+  permissions: Permission[] | null;
+  /** Whether the owner has chosen them, rather than the default applying. */
+  permissionsChosen: boolean;
   projects: { id: string; key: string; name: string }[];
   /** Projects it is on that the viewer cannot open. */
   hiddenProjects: number;
   /** Live tokens only: revoked and expired ones are not listed. */
   tokens: ExternalAgentToken[];
   createdAt: string;
+}
+
+/** Known permissions only, once each, in catalog order: the same set always reads the same. */
+function catalogOrder(permissions: readonly string[]): Permission[] {
+  return PERMISSIONS.filter((p) => permissions.includes(p));
 }
 
 function agentEmail(id: string, name: string): string {
@@ -173,6 +186,8 @@ async function views(actor: Actor, ids: string[]): Promise<ExternalAgentView[]> 
     ownerUserId: ext.ownerUserId,
     ownerName: owners.find((o) => o.id === ext.ownerUserId)?.name ?? null,
     kind: ext.kind === 'personal' ? 'personal' as const : 'team' as const,
+    permissions: ext.kind === 'personal' ? catalogOrder(ext.permissions ?? PERSONAL_AGENT_PERMISSIONS) : null,
+    permissionsChosen: ext.kind === 'personal' && ext.permissions !== null,
     // Projects the viewer cannot open are counted, not named.
     projects: memberships.filter((m) => m.userId === user.id && reachable.has(m.id)).map(({ id, key, name }) => ({ id, key, name })),
     hiddenProjects: memberships.filter((m) => m.userId === user.id && !reachable.has(m.id)).length,
@@ -489,6 +504,34 @@ export async function renameMyAgent(actor: Actor, name: string): Promise<Externa
   const { db } = getDb();
   await db.update(users).set({ name }).where(eq(users.id, id));
   await writeActivity(db, { entityType: 'agent', entityId: id, action: 'updated', actorId: actor.userId, actorType: actor.actorType, diff: { name } });
+  return (await views(actor, [id]))[0]!;
+}
+
+/**
+ * What the owner lets their agent do: any of their own permissions, and
+ * nothing they lack – the agent never outgrows its owner, which each request
+ * checks again against the owner's role at that moment. The choice replaces
+ * the default set and applies at once to every client connected as the
+ * agent, without reconnecting.
+ */
+export async function setMyAgentPermissions(actor: Actor, permissions: Permission[]): Promise<ExternalAgentView> {
+  assertPerson(actor);
+  const id = await myAgentId(actor);
+  const own = await loadRolePermissions(actor.roleId);
+  const lacking = permissions.filter((p) => !own.has(p));
+  if (lacking.length) throw err.forbidden(`You cannot give your agent what you do not have: ${lacking.join(', ')}`, lacking[0]);
+  const chosen = catalogOrder(permissions);
+  const { db } = getDb();
+  const [before] = await db.select({ permissions: externalAgents.permissions }).from(externalAgents).where(eq(externalAgents.userId, id));
+  const previous = catalogOrder(before?.permissions ?? PERSONAL_AGENT_PERMISSIONS);
+  await db.update(externalAgents).set({ permissions: chosen, updatedAt: new Date() }).where(eq(externalAgents.userId, id));
+  await writeActivity(db, {
+    entityType: 'agent', entityId: id, action: 'permissions_changed', actorId: actor.userId, actorType: actor.actorType,
+    diff: {
+      added: chosen.filter((p) => !previous.includes(p)),
+      removed: previous.filter((p) => !chosen.includes(p)),
+    },
+  });
   return (await views(actor, [id]))[0]!;
 }
 

@@ -82,7 +82,7 @@ export async function resolveActor(
 
   // A person's own agent: its owner's current reach, bounded, every request.
   if (user.actorType === 'agent') {
-    const [ext] = await db.select({ kind: schema.externalAgents.kind, ownerUserId: schema.externalAgents.ownerUserId })
+    const [ext] = await db.select({ kind: schema.externalAgents.kind, ownerUserId: schema.externalAgents.ownerUserId, permissions: schema.externalAgents.permissions })
       .from(schema.externalAgents).where(eq(schema.externalAgents.userId, user.id));
     if (ext?.kind === 'personal') {
       const [owner] = await db.select({ isActive: schema.users.isActive, roleId: schema.users.roleId })
@@ -90,7 +90,13 @@ export async function resolveActor(
       if (!owner?.isActive) return null;
       // The owner's role as it stands now, like every actor's.
       const ownerPerms = await loadRolePermissions(owner.roleId);
-      const allowed = PERSONAL_AGENT_PERMISSIONS.filter((p) => ownerPerms.has(p) && (!tokenScopes || tokenScopes.includes(p)));
+      // What the owner chose on the agent's card, or the default set. A chosen
+      // set is the owner's own decision for all its clients, so it applies to
+      // every token at once; the default is still narrowed by the token's
+      // scope, which a token minted before the default grew was consented with.
+      const allowed = ext.permissions
+        ? ext.permissions.filter((p) => ownerPerms.has(p))
+        : PERSONAL_AGENT_PERMISSIONS.filter((p) => ownerPerms.has(p) && (!tokenScopes || tokenScopes.includes(p)));
       const permissions = new Set<string>(allowed);
       return {
         userId: user.id,

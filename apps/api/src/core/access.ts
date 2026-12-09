@@ -344,18 +344,20 @@ export async function userCanOpenPage(userId: string, pageId: string): Promise<b
 /**
  * A person's own agent reaches what its owner reaches – the owner's
  * memberships and, through the given permissions (already intersected with
- * the owner's), workspace projects – but as a member at most on a project and
- * a reader on a space: it works tasks, it does not run projects. Built on
- * every request, so losing a project or a permission takes effect at once.
+ * the owner's), workspace projects – but as a member at most on a project: it
+ * works tasks, it does not run projects. On a space it is a reader, or an
+ * editor where its owner is one when its owner let it write the knowledge
+ * base (kb.write). Built on every request, so losing a project or a
+ * permission takes effect at once.
  */
 export async function buildPersonalAgentAccess(ownerUserId: string, permissions: Set<string>, readOnly: boolean): Promise<AccessContext> {
   const base = await buildAccessContext(ownerUserId, permissions, readOnly, 'user');
   return {
     ...base,
     projectMemberships: new Map([...base.projectMemberships].map(([id, role]) => [id, role === 'admin' ? 'member' : role])),
-    spaceMemberships: new Map([...base.spaceMemberships].map(([id]) => [id, 'viewer' as const])),
+    spaceMemberships: new Map([...base.spaceMemberships].map(([id, role]) => [id, permissions.has('kb.write') ? role : 'viewer' as const])),
     membershipOnlyProjects: false,
-    projectRankCap: 2,
-    spaceRankCap: 1,
+    projectRankCap: PROJECT_RANK.member,
+    spaceRankCap: permissions.has('kb.write') ? SPACE_RANK.editor : SPACE_RANK.viewer,
   };
 }

@@ -1,7 +1,8 @@
 /**
  * A person's own agent: it works its owner's tasks under its own name, with
- * its owner's reach checked on every request – as a member at most, tasks and
- * the knowledge base only – and is never an assignee, a member or a role.
+ * its owner's reach checked on every request – as a member at most, with the
+ * permissions its owner chose for it (tasks, the knowledge base and the CRM
+ * until they do) – and is never an assignee, a member or a role.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { getDb, schema, eq, and } from '@ordi/db';
@@ -29,6 +30,9 @@ function bearer(raw: string) {
     }),
     patch: (path: string, body?: unknown) => app.request(`/api/v1${path}`, {
       method: 'PATCH', headers: headers({ 'content-type': 'application/json' }), body: body ? JSON.stringify(body) : undefined,
+    }),
+    put: (path: string, body?: unknown) => app.request(`/api/v1${path}`, {
+      method: 'PUT', headers: headers({ 'content-type': 'application/json' }), body: body ? JSON.stringify(body) : undefined,
     }),
   };
 }
@@ -125,7 +129,7 @@ describe('what it can do', () => {
     expect((await bot.patch(`/task-statuses/${ws.todoStatusId}`, { name: 'Hijacked' })).status).toBe(403);
   });
 
-  it('never reaches finance, people or settings, even when its owner can', async () => {
+  it('by default never reaches finance, people or settings, even when its owner can', async () => {
     const bot = bearer(token);
     expect((await owner().get('/invoices')).status).toBe(200);
     expect((await bot.get('/invoices')).status).toBe(403);
@@ -210,6 +214,83 @@ describe('what it can do', () => {
     } finally {
       await db.insert(schema.rolePermissions).values({ roleId: ownerUser!.roleId, permission: 'projects.write' });
     }
+  });
+});
+
+describe('what its owner lets it do', () => {
+  const ext = () => getDb().db.select({ permissions: schema.externalAgents.permissions }).from(schema.externalAgents)
+    .where(eq(schema.externalAgents.userId, agentId)).then((r) => r[0]!.permissions);
+  // Back to the default set, so the other blocks see the agent as they expect.
+  afterAll(async () => {
+    await getDb().db.update(schema.externalAgents).set({ permissions: null }).where(eq(schema.externalAgents.userId, agentId));
+  });
+
+  it('starts with the default set, and says so', async () => {
+    const mine = (await json(owner().get('/my-agent'))).agent;
+    expect(mine).toMatchObject({ permissions: ['crm.read', 'crm.write', 'projects.read', 'projects.write', 'kb.read'], permissionsChosen: false });
+  });
+
+  it('reaches finance once its owner turns it on, through the token it already has', async () => {
+    const bot = bearer(token);
+    expect((await bot.get('/invoices')).status).toBe(403);
+    const saved = await owner().put('/my-agent/permissions', { permissions: ['projects.read', 'projects.write', 'kb.read', 'finance.read', 'finance.write'] });
+    expect(saved.status).toBe(200);
+    expect(await json(saved)).toMatchObject({ permissionsChosen: true, permissions: ['projects.read', 'projects.write', 'kb.read', 'finance.read', 'finance.write'] });
+    expect((await bot.get('/invoices')).status).toBe(200);
+    // What it was not given it still does not reach: the CRM is off now.
+    expect((await bot.get('/companies')).status).toBe(403);
+    // People and settings were never turned on.
+    expect((await bot.get('/users')).status).toBe(403);
+  });
+
+  it('loses what its owner turns off, at once', async () => {
+    await owner().put('/my-agent/permissions', { permissions: ['projects.read', 'projects.write', 'kb.read'] });
+    expect((await bearer(token).get('/invoices')).status).toBe(403);
+    expect(await ext()).toEqual(['projects.read', 'projects.write', 'kb.read']);
+  });
+
+  it('never gets what its owner does not have', async () => {
+    // HR holds people, not finance.
+    const hr = reqAs(users.hr!.cookie);
+    expect((await hr.post('/my-agent', { name: 'Friday' })).status).toBe(201);
+    const refused = await hr.put('/my-agent/permissions', { permissions: ['people.read', 'finance.read'] });
+    expect(refused.status).toBe(403);
+    expect((await json(hr.get('/my-agent'))).agent.permissionsChosen).toBe(false);
+    expect((await hr.put('/my-agent/permissions', { permissions: ['people.read'] })).status).toBe(200);
+  });
+
+  it('loses a chosen permission when its owner\'s role does', async () => {
+    await owner().put('/my-agent/permissions', { permissions: ['projects.read', 'projects.write', 'kb.read', 'finance.read'] });
+    const bot = bearer(token);
+    expect((await bot.get('/invoices')).status).toBe(200);
+    const { db } = getDb();
+    const [ownerUser] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, users.owner!.userId));
+    const row = and(eq(schema.rolePermissions.roleId, ownerUser!.roleId), eq(schema.rolePermissions.permission, 'finance.read'));
+    await db.delete(schema.rolePermissions).where(row);
+    try {
+      expect((await bot.get('/invoices')).status).toBe(403);
+    } finally {
+      await db.insert(schema.rolePermissions).values({ roleId: ownerUser!.roleId, permission: 'finance.read' });
+    }
+    expect((await bot.get('/invoices')).status).toBe(200);
+  });
+
+  it('writes the knowledge base only once it is let to', async () => {
+    const space = await json(owner().post('/spaces', { name: 'Agent notes', visibility: 'workspace' }));
+    const bot = bearer(token);
+    expect((await bot.post('/pages', { spaceId: space.id, title: 'From the agent' })).status).toBe(403);
+    await owner().put('/my-agent/permissions', { permissions: ['projects.read', 'projects.write', 'kb.read', 'kb.write'] });
+    expect((await bot.post('/pages', { spaceId: space.id, title: 'From the agent' })).status).toBe(201);
+  });
+
+  it('is changed by its owner only, never through a token', async () => {
+    expect((await bearer(token).put('/my-agent/permissions', { permissions: ['projects.read'] })).status).toBe(403);
+    expect((await owner().put('/my-agent/permissions', { permissions: ['not.a.permission'] })).status).toBe(400);
+  });
+
+  it('keeps its owner a project admin and itself a member at most', async () => {
+    await owner().put('/my-agent/permissions', { permissions: ['projects.read', 'projects.write', 'projects.delete', 'settings.manage'] });
+    expect((await bearer(token).patch(`/projects/${ws.projectId}`, { name: 'Renamed by agent' })).status).toBe(403);
   });
 });
 
