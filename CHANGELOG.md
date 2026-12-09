@@ -5,6 +5,15 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.57.0](https://github.com/romirom11/ordi/compare/v1.56.0...v1.57.0) (2026-12-09)
+
+
+### Features
+
+* Usage statistics wait for setup and say whether an install is a local trial ([#289](https://github.com/romirom11/ordi/issues/289)) ([7bd112e](https://github.com/romirom11/ordi/commit/7bd112e3786a0d7f87c62cb0f59056e779fdd9f2))
+* You choose what your own agent may do ([#291](https://github.com/romirom11/ordi/issues/291)) ([d894e02](https://github.com/romirom11/ordi/commit/d894e02afb7e2b3436e918f3ebb3fba2ca239888))
+* Your own agent can ask you before irreversible actions ([#292](https://github.com/romirom11/ordi/issues/292)) ([751b207](https://github.com/romirom11/ordi/commit/751b2071580fac256bcfabc23f8be77125ba7758))
+
 ## [1.56.0](https://github.com/romirom11/ordi/compare/v1.55.0...v1.56.0) (2026-12-08)
 
 
