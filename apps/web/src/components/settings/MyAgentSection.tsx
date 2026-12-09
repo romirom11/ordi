@@ -35,6 +35,10 @@ extendDict({
     'myAgent.permsDefault': 'The default set. Change any switch to choose your own.',
     'myAgent.permsSaved': 'Your agent’s permissions are saved.',
     'myAgent.permsNone': 'Your role has no permissions to give your agent.',
+    'myAgent.confirm': 'Ask before irreversible actions',
+    'myAgent.confirmHint': 'Sending an invoice, deleting a status, rewriting a page or what a person wrote in a task waits in your Inbox until you approve it, and then runs with your rights. A client connected as your agent can then work only through ordi’s tools.',
+    'myAgent.confirmOn': 'Your agent now asks you before irreversible actions.',
+    'myAgent.confirmOff': 'Your agent no longer asks before irreversible actions.',
     'myAgent.toolsHint': 'The tools ordi offers a connected client; each one still checks what it works as may do.',
     'myAgent.readTools': 'Read',
     'myAgent.actionTools': 'Actions',
@@ -63,6 +67,10 @@ extendDict({
     'myAgent.permsDefault': 'Типовий набір. Змініть будь-який перемикач, щоб обрати свій.',
     'myAgent.permsSaved': 'Права агента збережено.',
     'myAgent.permsNone': 'У вашій ролі немає прав, які можна дати агенту.',
+    'myAgent.confirm': 'Питати перед незворотними діями',
+    'myAgent.confirmHint': 'Надсилання рахунку, видалення статусу, перезапис сторінки чи того, що людина написала в задачі, чекає у ваших Вхідних, доки ви не підтвердите, і тоді виконується з вашими правами. Клієнт, підключений як ваш агент, тоді працює лише через інструменти ordi.',
+    'myAgent.confirmOn': 'Тепер агент питатиме вас перед незворотними діями.',
+    'myAgent.confirmOff': 'Агент більше не питає перед незворотними діями.',
     'myAgent.toolsHint': 'Інструменти, які ordi надає підключеному клієнту; кожен із них перевіряє, що дозволено тому, як він працює.',
     'myAgent.readTools': 'Читання',
     'myAgent.actionTools': 'Дії',
@@ -87,6 +95,8 @@ export interface MyAgent {
   /** What it may do: the owner's choice, or the default set until they choose. */
   permissions: Permission[];
   permissionsChosen: boolean;
+  /** It asks its owner before an irreversible action. */
+  confirmIrreversible: boolean;
 }
 
 const KEY = ['my-agent'];
@@ -154,6 +164,7 @@ export function MyAgentSection() {
         <Disclosure label={t('myAgent.details')} className="mt-1.5 pl-12">
           <div className="space-y-3 pb-1 pl-5 pt-2">
             <p className="text-xs text-muted-foreground">{t('myAgent.desc')}</p>
+            {view === 'ready' && q.data && <AgentConfirm agent={q.data} onError={apiError} />}
             {view === 'ready' && q.data && <AgentPermissions agent={q.data} onError={apiError} />}
             <p className="text-xs text-muted-foreground">{t('myAgent.toolsHint')}</p>
             <ToolGroup icon={<BookOpen size={13} aria-hidden />} label={t('myAgent.readTools')} tools={READ_TOOLS} />
@@ -294,6 +305,29 @@ function RenameForm({ agent, onDone, onError }: { agent: MyAgent; onDone: (saved
         <Button type="button" size="sm" variant="ghost" className="h-8" disabled={rename.isPending} onClick={() => onDone(false)}>{t('common.cancel')}</Button>
       </div>
     </form>
+  );
+}
+
+/** "Ask before irreversible actions": saved on the flip, for every client at once. */
+function AgentConfirm({ agent, onError }: { agent: MyAgent; onError: (e: unknown) => void }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const save = useMutation({
+    mutationFn: (on: boolean) => api.put<MyAgent>('/my-agent/confirm', { confirmIrreversible: on }),
+    onSuccess: (saved) => {
+      qc.setQueryData<MyAgent | null>(KEY, (a) => (a ? { ...a, confirmIrreversible: saved.confirmIrreversible } : a));
+      toast(t(saved.confirmIrreversible ? 'myAgent.confirmOn' : 'myAgent.confirmOff'));
+    },
+    onError,
+  });
+  return (
+    <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-border bg-card p-3">
+      <span className="min-w-0">
+        <span className="block text-xs font-medium">{t('myAgent.confirm')}</span>
+        <span className="mt-0.5 block text-xs text-muted-foreground">{t('myAgent.confirmHint')}</span>
+      </span>
+      <Switch checked={agent.confirmIrreversible} disabled={save.isPending} label={t('myAgent.confirm')} onChange={(on) => save.mutate(on)} />
+    </label>
   );
 }
 

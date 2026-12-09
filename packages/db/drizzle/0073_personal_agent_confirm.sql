@@ -1,0 +1,1 @@
+ALTER TABLE "external_agents" ADD COLUMN "confirm_irreversible" boolean DEFAULT false NOT NULL;

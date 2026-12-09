@@ -89,6 +89,14 @@ export const externalAgents = pgTable('external_agents', {
    * Unused for a team bot, whose role decides.
    */
   permissions: jsonb('permissions').$type<string[]>(),
+  /**
+   * A personal agent asks its owner before an irreversible action: a
+   * destructive MCP call is stored as a proposal for the owner to approve,
+   * and its tokens work only through ordi's MCP server. Read on every
+   * request, so switching it applies to every connected client at once. Off
+   * by default, as it was before the switch existed. Unused for a team bot.
+   */
+  confirmIrreversible: boolean('confirm_irreversible').notNull().default(false),
   createdBy: createdBy(),
   ...timestamps,
 }, (t) => ({
@@ -268,7 +276,10 @@ export const agentProposals = pgTable('agent_proposals', {
   /** The run that proposed it; null when the run is gone or the token had none. */
   runId: text('run_id').references(() => agentRuns.id, { onDelete: 'set null' }),
   agentUserId: text('agent_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  /** The run's subject: task | conversation | automation, null without a run. */
+  /**
+   * The run's subject: task | conversation | automation; personal_agent for a
+   * person's own agent, which has no run; null otherwise without a run.
+   */
   subject: text('subject'),
   taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
   conversationId: text('conversation_id'),

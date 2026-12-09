@@ -16,8 +16,10 @@
  * before irreversible actions") gets the catalog with a confirm policy: a
  * destructive tool call is stored as a proposal for a person to approve
  * instead of running (domains/agents/proposals.ts, plan 2026-11-28-001 KTD2).
- * Every other token – personal, OAuth, external – has policy `none` and
- * behaves as before.
+ * So does every token of a person's own agent whose owner switched on
+ * "Ask before irreversible actions" (external_agents.confirm_irreversible),
+ * read on each request. Every other token – personal, OAuth, external – has
+ * policy `none` and behaves as before.
  *
  * `?tools=on-demand` on the URL lists only the core tools plus tool_search
  * and tool_call (packages/mcp/src/on-demand.ts). The option lives in the URL
@@ -38,6 +40,7 @@ import { sha256 } from '../../lib/crypto';
 import type { AppEnv } from '../../context';
 import { env } from '../../env';
 import { proposalPolicy } from '../agents/proposals';
+import { personalAgentAsking } from '../agents/external';
 import { mcpInternalHeaders } from '../../core/mcp-internal';
 
 /**
@@ -170,7 +173,8 @@ export function mcpRoutes() {
     const server = buildServer(client, {
       tools: toolsModeOfQuery(c.req.query(MCP_TOOLS_PARAM)),
       preload: preloadOfQuery(c.req.query(MCP_PRELOAD_PARAM)),
-      ...(bearer.token?.confirmPolicy === 'irreversible' ? { confirm: proposalPolicy(bearer.token) } : {}),
+      ...(bearer.token && (bearer.token.confirmPolicy === 'irreversible' || await personalAgentAsking(bearer.token.userId))
+        ? { confirm: proposalPolicy(bearer.token) } : {}),
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless

@@ -221,6 +221,11 @@ export const myAgentPermissionsSchema = z.object({
   permissions: z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length),
 });
 
+/** Whether the owner's own agent asks them before an irreversible action. */
+export const myAgentConfirmSchema = z.object({
+  confirmIrreversible: z.boolean(),
+});
+
 export const issueMyAgentTokenSchema = z.object({
   /** The client this token is for – shown next to what the agent writes through it. */
   client: z.string().trim().min(1).max(40),

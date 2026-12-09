@@ -82,9 +82,17 @@ export async function resolveActor(
 
   // A person's own agent: its owner's current reach, bounded, every request.
   if (user.actorType === 'agent') {
-    const [ext] = await db.select({ kind: schema.externalAgents.kind, ownerUserId: schema.externalAgents.ownerUserId, permissions: schema.externalAgents.permissions })
-      .from(schema.externalAgents).where(eq(schema.externalAgents.userId, user.id));
+    const [ext] = await db.select({
+      kind: schema.externalAgents.kind, ownerUserId: schema.externalAgents.ownerUserId,
+      permissions: schema.externalAgents.permissions, confirmIrreversible: schema.externalAgents.confirmIrreversible,
+    }).from(schema.externalAgents).where(eq(schema.externalAgents.userId, user.id));
     if (ext?.kind === 'personal') {
+      // Asking before irreversible actions holds only if the agent cannot go
+      // around ordi's MCP server, where the question is asked: its tokens are
+      // then no REST credential, like a run token under the same policy.
+      if (ext.confirmIrreversible && apiTokenId && !isMcpInternal(c.req.header(MCP_INTERNAL_HEADER))) {
+        throw err.forbidden('Your owner asks you to check with them before irreversible actions, so this token works only through ordi\'s MCP server: call the ordi tools, where such an action waits for their approval.');
+      }
       const [owner] = await db.select({ isActive: schema.users.isActive, roleId: schema.users.roleId })
         .from(schema.users).where(eq(schema.users.id, ext.ownerUserId));
       if (!owner?.isActive) return null;

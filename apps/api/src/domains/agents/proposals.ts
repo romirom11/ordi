@@ -42,12 +42,19 @@ import { env } from '../../env';
 import { recordRunEvent } from './run-events';
 import { agentActor } from './run-service';
 import { describeProposal, readerScope, type ProposalTarget, type ReaderScope } from './proposal-summary';
+import { personalAgentAsking } from './external';
 import { assistantHooks } from './assistant-hooks';
 
 const { agentProposals, agentRuns, agentProfiles, apiTokens, users, tasks, projects, externalAgents, rolePermissions } = schema;
 
 type ProposalRow = typeof agentProposals.$inferSelect;
 type TokenRow = typeof apiTokens.$inferSelect;
+
+/**
+ * The subject of a proposal a person's own agent made outside any run: it
+ * waits on the agent's owner, and only they read or decide it.
+ */
+const PERSONAL_AGENT_SUBJECT = 'personal_agent';
 
 /** How long the approver's token for one approved call lives. */
 const APPROVAL_TOKEN_MS = 5 * 60_000;
@@ -168,13 +175,18 @@ async function storeProposal(token: TokenRow, call: ProposedCall): Promise<Store
   // Nor the mark a run reads in place of a pasted secret (ORD-74): approved,
   // the call would store it over the real value.
   if (token.purpose === 'run' && JSON.stringify(args).includes(PASTED_SECRET_MARKER)) throw new Error(MARKER_WRITE_REFUSAL);
-  const waitingOn = await waitingOnFor(token.userId, run ?? null);
+  // A person's own agent asks its owner and nobody else: the proposal is
+  // theirs alone, as an assistant conversation's is.
+  const personal = run ? null : await personalAgentAsking(token.userId);
+  const waitingOn = personal
+    ? (await activePeople([personal.ownerUserId]))[0] ?? null
+    : await waitingOnFor(token.userId, run ?? null);
   // A proposal nobody can decide would only wait out its week: say so now.
   if (!waitingOn) throw new Error('Nobody in this workspace can approve this action (no active person who can open this project asked for the work or holds agents.manage). Do not try it again; tell the person it needs someone who can approve it.');
   const id = ulid();
   const row = {
     id, runId: run?.id ?? null, agentUserId: token.userId,
-    subject: run?.subject ?? null, taskId: run?.taskId ?? null, conversationId: run?.conversationId ?? null, automationId: run?.automationId ?? null,
+    subject: run?.subject ?? (personal ? PERSONAL_AGENT_SUBJECT : null), taskId: run?.taskId ?? null, conversationId: run?.conversationId ?? null, automationId: run?.automationId ?? null,
     tool: call.tool, arguments: args, targetId: call.target ?? null, waitingOn: waitingOn.id,
     expiresAt: new Date(Date.now() + AGENT_PROPOSAL_TTL_DAYS * 86_400_000),
   };
@@ -218,11 +230,13 @@ function ownConversationProposal(actor: Actor, row: Pick<ProposalRow, 'waitingOn
 
 /**
  * A proposal only its person reads or decides: an assistant conversation's,
- * or a personal automation's (ORD-48) – that run is its owner's own
- * assistant turn, so the proposal waits on the person whose token made it.
+ * a personal automation's (ORD-48) – that run is its owner's own assistant
+ * turn, so the proposal waits on the person whose token made it – or one
+ * from a person's own agent, which waits on its owner.
  */
 function personsOwnProposal(row: Pick<ProposalRow, 'conversationId' | 'subject' | 'agentUserId' | 'waitingOn'>): boolean {
-  return Boolean(row.conversationId) || (row.subject === 'automation' && row.agentUserId === row.waitingOn);
+  return Boolean(row.conversationId) || (row.subject === 'automation' && row.agentUserId === row.waitingOn)
+    || row.subject === PERSONAL_AGENT_SUBJECT;
 }
 
 /**
@@ -345,9 +359,13 @@ async function pendingFor(actor: Actor) {
   const onReadableTask = projectIds.length
     ? sql`(${agentProposals.taskId} is null or exists (select 1 from ${tasks} t where t.id = ${agentProposals.taskId} and t.deleted_at is null and t.project_id = any(${sql.param(projectIds)}::text[])))`
     : sql`${agentProposals.taskId} is null`;
-  // A conversation's proposals, and a personal automation's, are for its person's signed-in session only.
+  // A conversation's proposals, a personal automation's and a personal agent's are for its person's signed-in session only.
   const conversations = actor.tokenScopes === null ? sql`true`
-    : and(isNull(agentProposals.conversationId), sql`not coalesce(${agentProposals.subject} = 'automation' and ${agentProposals.agentUserId} = ${agentProposals.waitingOn}, false)`);
+    : and(
+      isNull(agentProposals.conversationId),
+      sql`not coalesce(${agentProposals.subject} = 'automation' and ${agentProposals.agentUserId} = ${agentProposals.waitingOn}, false)`,
+      sql`${agentProposals.subject} is distinct from ${PERSONAL_AGENT_SUBJECT}`,
+    );
   return and(eq(agentProposals.waitingOn, actor.userId), eq(agentProposals.status, 'pending'), sql`${agentProposals.expiresAt} > now()`, onReadableTask, conversations);
 }
 
