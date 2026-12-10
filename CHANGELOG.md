@@ -5,6 +5,13 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.57.1](https://github.com/romirom11/ordi/compare/v1.57.0...v1.57.1) (2026-12-10)
+
+
+### Fixes
+
+* Qty, price and amount on a shared invoice or quote no longer run together ([#293](https://github.com/romirom11/ordi/issues/293)) ([35c4e28](https://github.com/romirom11/ordi/commit/35c4e2874b5037bb4a76b3b5c8a668c7aa0ae8a1))
+
 ## [1.57.0](https://github.com/romirom11/ordi/compare/v1.56.0...v1.57.0) (2026-12-09)
 
 
