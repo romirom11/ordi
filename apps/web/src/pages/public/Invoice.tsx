@@ -165,19 +165,19 @@ function InvoiceDocument({ token, data }: { token: string; data: PublicPayload }
             <table className="mt-8 w-full text-sm">
               <thead>
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-400" style={{ borderBottom: `2px solid ${accent}` }}>
-                  <th className="pb-2 font-medium">{t('public.description')}</th>
-                  <th className="pb-2 text-right font-medium">{t('public.qty')}</th>
-                  <th className="pb-2 text-right font-medium">{t('public.price')}</th>
-                  <th className="pb-2 text-right font-medium">{t('public.amount')}</th>
+                  <th className="pb-2 pr-4 font-medium">{t('public.description')}</th>
+                  <th className="whitespace-nowrap pb-2 pl-4 text-right font-medium sm:pl-6">{t('public.qty')}</th>
+                  <th className="whitespace-nowrap pb-2 pl-4 text-right font-medium sm:pl-6">{t('public.price')}</th>
+                  <th className="whitespace-nowrap pb-2 pl-4 text-right font-medium sm:pl-6">{t('public.amount')}</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((it, i) => (
                   <tr key={String(i)} className="border-b border-slate-100">
-                    <td className="py-2.5 text-slate-800">{it.description ?? '–'}</td>
-                    <td className="py-2.5 text-right tabular-nums text-slate-600">{Number(it.quantity ?? 0)}</td>
-                    <td className="py-2.5 text-right tabular-nums text-slate-600">{fmtMoney(it.unitPrice ?? 0, cur)}</td>
-                    <td className="py-2.5 text-right font-medium tabular-nums text-slate-900">{fmtMoney(it.amount ?? Number(it.quantity ?? 0) * Number(it.unitPrice ?? 0), cur)}</td>
+                    <td className="py-2.5 pr-4 text-slate-800">{it.description ?? '–'}</td>
+                    <td className="whitespace-nowrap py-2.5 pl-4 text-right tabular-nums sm:pl-6 text-slate-600">{Number(it.quantity ?? 0)}</td>
+                    <td className="whitespace-nowrap py-2.5 pl-4 text-right tabular-nums sm:pl-6 text-slate-600">{fmtMoney(it.unitPrice ?? 0, cur)}</td>
+                    <td className="whitespace-nowrap py-2.5 pl-4 text-right font-medium tabular-nums sm:pl-6 text-slate-900">{fmtMoney(it.amount ?? Number(it.quantity ?? 0) * Number(it.unitPrice ?? 0), cur)}</td>
                   </tr>
                 ))}
               </tbody>
