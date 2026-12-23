@@ -321,6 +321,10 @@ export async function cardView(actor: Actor, item: ItemRow): Promise<ContentItem
   return (await itemViews(actor, [item], { card: true }))[0]!;
 }
 
+/** Publications the caller already holds the right to read: as cards, and as rows. */
+export const itemCards = (actor: Actor, rows: ItemRow[]): Promise<ContentItemView[]> => itemViews(actor, rows, { card: true });
+export const itemRows = (actor: Actor, rows: ItemRow[]): Promise<ContentItemView[]> => itemViews(actor, rows);
+
 /** What an action answers when its actor can no longer see the publication it moved. */
 export interface ContentItemReceipt {
   ok: true;

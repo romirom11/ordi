@@ -405,6 +405,29 @@ export interface ContentSuggestion {
   error: string | null;
 }
 
+/** GET /content/publish-queue: approved and overdue or due today, then the next seven days. */
+export interface PublishQueue {
+  date: string;
+  timeZone: string;
+  /** Cards: with the approved snapshot, its hash and the media. */
+  due: ContentItem[];
+  moreDue: boolean;
+  /** Of `due`, those whose time has come and that this person publishes. */
+  yours: string[];
+  later: ContentItem[];
+}
+
+/** Under ['content-items'], so whatever refreshes the plan refreshes the queue. */
+export function usePublishQueue(enabled = true): UseQueryResult<PublishQueue> {
+  return useQuery({
+    queryKey: ['content-items', 'publish-queue'],
+    queryFn: () => api.get<PublishQueue>('/content/publish-queue'),
+    enabled,
+    // Time passes too: what comes due shows up on a page left open.
+    refetchInterval: 60_000,
+  });
+}
+
 /** Under ['assistant']: the end of its turn arrives as the assistant's news (lib/sse.ts). Polls too, for a dropped stream. */
 export function useContentSuggestion(id: string | null): UseQueryResult<ContentSuggestion> {
   return useQuery({

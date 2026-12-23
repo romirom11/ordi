@@ -46,7 +46,7 @@ const MEMBER = 2;
 const TOPIC_MAX = 140;
 
 /** "2026-12-02" plus n days, as a calendar day (no zone involved). */
-function addDays(day: string, n: number): string {
+export function addDays(day: string, n: number): string {
   const d = new Date(`${day}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);

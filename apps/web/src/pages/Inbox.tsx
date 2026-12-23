@@ -2,21 +2,24 @@
  * Inbox ("Вхідні"): everything waiting on me, in one place – questions put to
  * me on tasks, agents' irreversible actions waiting for my approval, agent
  * runs that stopped on my work, my mentions and the leave requests waiting on
- * my decision, and what my automations reported. Each row links to the thing itself; the work is done there,
+ * my decision, publications whose time to go out has come, and what my automations reported. Each row links to the thing itself; the work is done there,
  * not here – except a proposal, which is approved or declined on its card.
  * The data and the links live in lib/inbox.ts.
  */
 import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AtSign, Bot, CalendarCheck, Inbox, Megaphone, MessageCircleQuestion, Repeat, ShieldAlert } from 'lucide-react';
+import { AtSign, Bot, CalendarCheck, Inbox, Megaphone, MessageCircleQuestion, Repeat, Send, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
+import { useCan } from '../lib/auth';
 import { Link } from '../lib/router';
 import { useT, extendDict } from '../lib/i18n';
 import { EmptySection, EmptyState, PageHeader, Skeleton, cn, fmtDate, fmtRelative } from '../components/ui';
 import { ProposalCard } from '../components/task/ProposalCard';
 import { useModules } from '../components/ModuleGate';
 import { ReviewQueue, type ReviewResult } from '../components/content/ReviewQueue';
-import { useContentReviewQueue } from '../lib/queries';
+import { useContentReviewQueue, usePublishQueue } from '../lib/queries';
+import { PublishRow } from '../components/content/PublishRow';
+import '../components/content/publishI18n';
 import {
   approvalLink, automationRunLink, mentionLink, taskLink, useInbox,
   type InboxApproval, type InboxAutomationReport, type InboxMention, type InboxQuestion, type InboxStoppedRun,
@@ -221,11 +224,15 @@ export function InboxPage() {
   const modules = useModules();
   // Publications in review this person may approve (content plan, R13).
   const review = useContentReviewQueue(!modules.loading && modules.enabled('content')).data ?? [];
+  // Approved publications whose time has come, for whoever publishes them by hand (plan 2026-12-24-004, R10).
+  const can = useCan();
+  const queue = usePublishQueue(!modules.loading && modules.enabled('content') && can('projects.read')).data;
+  const toPublish = queue ? queue.due.filter((i) => queue.yours.includes(i.id)) : [];
   // The last bulk approval's answer: held here so it stays, until dismissed, after the queue empties.
   const [reviewResult, setReviewResult] = useState<ReviewResult | null>(null);
   const showReview = review.length > 0 || reviewResult !== null;
   const reports = d?.automationReports ?? [];
-  const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length + review.length : 0;
+  const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length + review.length + toPublish.length : 0;
 
   return (
     <div className="launcher-gap flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -256,6 +263,11 @@ export function InboxPage() {
               </header>
               <ReviewQueue items={review} result={reviewResult} onResult={setReviewResult} />
             </section>
+          )}
+          {toPublish.length > 0 && (
+            <Section icon={<Send size={13} />} title={t('content.publish.section')} count={toPublish.length} empty="">
+              {toPublish.map((i) => <PublishRow key={i.id} item={i} />)}
+            </Section>
           )}
           <Section icon={<CalendarCheck size={13} />} title={t('inbox.approvals')} count={d.approvals.length} empty={t('inbox.emptyApprovals')}>
             {d.approvals.map((x) => <ApprovalRow key={x.id} a={x} to={approvalLink(d.approverEmployeeId)} />)}

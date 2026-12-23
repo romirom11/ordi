@@ -56,6 +56,7 @@ const routes: RouteDef[] = [
   { pattern: '/resourcing', render: () => <ModuleGate module="resourcing"><ResourcingPage /></ModuleGate> },
   { pattern: '/content', render: () => <ModuleGate module="content"><ContentPage /></ModuleGate> },
   { pattern: '/content/ideas', render: () => <ModuleGate module="content"><ContentPage tab="ideas" /></ModuleGate> },
+  { pattern: '/content/publish', render: () => <ModuleGate module="content"><ContentPage tab="publish" /></ModuleGate> },
   { pattern: '/content/brands', render: () => <ModuleGate module="content"><ContentPage tab="brands" /></ModuleGate> },
   { pattern: '/content/brands/:id', render: (p) => <ModuleGate module="content"><ContentPage tab="brands" brandId={p.id} /></ModuleGate> },
   { pattern: '/content/media', render: () => <ModuleGate module="content"><ContentPage tab="media" /></ModuleGate> },

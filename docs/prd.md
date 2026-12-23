@@ -675,7 +675,7 @@ The live stream sends publication events to the project's people with `projects.
 |---|---|
 | Brands | `list_brands`, `get_brand`, `create_brand`, `update_brand`, `delete_brand`, `add_brand_account`, `update_brand_account`, `set_rubrics` |
 | Networks | `list_networks`, `create_network`, `update_network` (settings.manage) |
-| Publications | `list_content`, `get_content`, `get_writing_brief`, `create_content`, `update_content`, `upsert_content`, `submit_for_review`, `approve_content`, `return_content`, `mark_published`, `duplicate_content`, `pause_content`, `comment_on_content`, `delete_content` |
+| Publications | `list_content`, `get_content`, `list_to_publish`, `get_writing_brief`, `create_content`, `update_content`, `upsert_content`, `submit_for_review`, `approve_content`, `return_content`, `mark_published`, `duplicate_content`, `pause_content`, `comment_on_content`, `delete_content` |
 | Ideas | `list_ideas`, `create_idea`, `update_idea`, `delete_idea`, `idea_to_content`, `get_rubric_balance` |
 | Media | `upload_asset`, `list_assets`, `update_asset`, `reject_asset_version`, `delete_asset`, `attach_asset_to_content`, `detach_asset_from_content` |
 | CRM | `link_content_to_lead`, `list_lead_touches`, `log_lead_reply` |
@@ -724,6 +724,15 @@ Plan [2026-12-24-004](plans/2026-12-24-004-feature-content-self-sufficient-plan.
 - **What it is told** is built from the brand card: language, positioning, audience, tone, bans, number rules, confirmed facts only, and the network's limit. It is told never to invent a number, a name or a fact.
 - **Without it the editor is complete.** Someone who cannot use the assistant sees nothing about it; someone with `agents.manage` sees where to turn it on.
 - **An agent writes itself**: `get_writing_brief` (`POST /content/writing-brief`) returns the same rules and task, saves nothing and spends no turn.
+
+### 12a.9. To publish
+
+Plan [2026-12-24-004](plans/2026-12-24-004-feature-content-self-sufficient-plan.md), U3. For what a person publishes by hand.
+
+- **The queue** (Content → To publish, `/content/publish`, `GET /content/publish-queue`) lists approved publications that are overdue or go out today in the workspace time zone, the longest waiting first, each with its approved snapshot: every part to copy, the media to download, the network to open and the field for the link. X and Threads open with the text already in their composer when it is a single part without media. The next seven days are folded below. A guest of a project has no queue.
+- **Only the snapshot is shown, and only the snapshot can be marked published.** The link is sent with the snapshot's hash. When the publication changed since its approval the API refuses, and the person is told not to publish the text they copied.
+- **The reminder.** When an approved publication's time comes, one notification (`content.publish_due`, with email under its own profile switch) goes to its assignee; with nobody assigned, to its author, or to whoever approved it when the author cannot publish it. Only a person who may mark it published is told, and none goes for a publication an agent is assigned to. Until it is published it also stays in that person's Inbox under "To publish". The `content_publish_reminders` ledger keeps it to one per publication and time; a time that passed more than a day ago is not reminded of.
+- An agent reads the same queue with `list_to_publish`.
 
 ---
 

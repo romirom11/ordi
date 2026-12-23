@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { EVENT_TYPES, GIT_PROVIDERS } from '@ordi/shared';
+import { EVENT_TYPES, GIT_PROVIDERS, INTERNAL_EVENT_TYPES } from '@ordi/shared';
 import {
   Github, Slack, GitBranch, Plus, Trash2, ChevronRight, ExternalLink, Copy, Webhook as WebhookIcon, RefreshCw, KeyRound,
 } from 'lucide-react';
@@ -1016,7 +1016,7 @@ function AddWebhookDialog({ open, onClose }: { open: boolean; onClose: () => voi
             {events.size === 0 && <span className="text-[11px] text-faint">{t('settings.selectEvents')}</span>}
           </div>
           <div className="grid max-h-52 grid-cols-2 gap-x-3 gap-y-1 overflow-y-auto rounded-md border border-border bg-card p-2">
-            {EVENT_TYPES.map((e) => (
+            {EVENT_TYPES.filter((e) => !INTERNAL_EVENT_TYPES.includes(e)).map((e) => (
               <label key={e} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs transition-colors hover:bg-muted/60">
                 <input type="checkbox" checked={events.has(e)} onChange={() => toggle(e)} className="accent-[hsl(var(--primary))]" />
                 <span className="truncate font-mono text-[11px]">{e}</span>

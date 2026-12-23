@@ -53,6 +53,16 @@ export async function freshFileHref(src: string): Promise<string> {
   return next ? appOrigin() + next : (/^[a-z][a-z0-9+.-]*:/i.test(src) ? src : appOrigin() + src);
 }
 
+/**
+ * Save a stored file under its name. The file link itself answers inline, so
+ * opening it would only show an image or a video in another tab.
+ */
+export async function downloadFile(src: string, filename: string): Promise<void> {
+  const path = filePathOf(await freshFileHref(src));
+  if (!path) throw new Error('Not a stored file');
+  await api.download(path.replace(/^\/api\/v1/, ''), filename);
+}
+
 let onStale: (() => void) | null = null;
 let lastStale = 0;
 

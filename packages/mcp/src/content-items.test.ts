@@ -316,6 +316,31 @@ describe('create_content', () => {
   });
 });
 
+describe('list_to_publish', () => {
+  it('gives the queue as rows without text, for one brand when asked, and says how to publish one', async () => {
+    const paths: string[] = [];
+    const api = new OrdiClient({ baseUrl: 'http://test', token: 't' });
+    api.get = async <T>(path: string) => {
+      paths.push(path);
+      if (path === '/content/brands') return { data: brands } as T;
+      return { date: '2026-12-24', timeZone: 'Europe/Kyiv', due: [item({ status: 'approved', snapshot: { parts: [{ body: 'Approved text' }] }, snapshotHash: HASH })], moreDue: false, later: [] } as T;
+    };
+    const client = new Client({ name: 'test', version: '0' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await buildServer(api).connect(b);
+    await client.connect(a);
+    const res = await client.callTool({ name: 'list_to_publish', arguments: { brand: 'Ordi' } });
+    expect(paths).toEqual(['/content/brands', `/content/publish-queue?brandId=${BRAND}`]);
+    const text = (res.content as { text: string }[])[0]!.text;
+    expect(JSON.parse(text)).toMatchObject({ today: '2026-12-24', due: [{ id: ITEM, version: 3, account: '@ordi_one' }], later: [] });
+    // Neither text: the approved one is read, and posted, from get_content.
+    expect(text).not.toMatch(/Approved text|Agents work/);
+    const tool = (await client.listTools()).tools.find((t) => t.name === 'list_to_publish')!;
+    expect(tool.description).toMatch(/read it with get_content, post exactly its approved snapshot, then call mark_published/);
+    expect(tool.annotations).toMatchObject({ readOnlyHint: true });
+  });
+});
+
 describe('get_writing_brief', () => {
   it('asks the API for the rules and the task, and says the agent writes and saves the text itself', async () => {
     const calls: Call[] = [];

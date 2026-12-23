@@ -39,6 +39,7 @@ import * as ideas from './ideas';
 import * as crmLinks from './crm-links';
 import * as media from './media';
 import * as writing from './writing';
+import * as publishing from './publishing';
 
 /** A JSON body, or {} when the request sends none: the schema then names what is missing. */
 async function body(c: { req: { text: () => Promise<string> } }): Promise<unknown> {
@@ -113,6 +114,9 @@ export function contentRoutes() {
     c.json({ data: await items.listItems(currentActor(c), contentItemListQuerySchema.parse(c.req.query())) }));
   app.post('/content/items', async (c) =>
     c.json(await items.createItem(currentActor(c), contentItemInputSchema.parse(await c.req.json())), 201));
+  // Approved and due: what a person publishes by hand today (plan 2026-12-24-004, U3).
+  app.get('/content/publish-queue', async (c) =>
+    c.json(await publishing.publishQueue(currentActor(c), { brandId: c.req.query('brandId') || undefined })));
   // By the caller's own key, for repeated imports and generation runs (U4).
   app.post('/content/items/upsert', async (c) => {
     const out = await items.upsertItem(currentActor(c), contentItemUpsertSchema.parse(await c.req.json()));

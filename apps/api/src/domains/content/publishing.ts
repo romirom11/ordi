@@ -1,0 +1,176 @@
+/**
+ * Publishing by hand (plan 2026-12-24-004, U3, R9, R10, KD4).
+ *
+ * The queue: approved publications that are overdue or go out today, in the
+ * workspace's time zone, each as its card, so the approved snapshot, its
+ * media and the hash to mark it published with come in one read; and what
+ * the next days hold, as rows. A guest of a project reviews but does not
+ * publish, so there is none for them.
+ *
+ * The reminder: when an approved publication's time comes, the person who
+ * publishes it hears once – its assignee, or its author, or whoever approved
+ * it, as long as they may mark it published. Nobody is told about one an
+ * agent is assigned to: publishing it is the agent's job. The row in
+ * `content_publish_reminders` is claimed in the transaction that queues the
+ * event, so any number of workers tell a person once, and one planned for
+ * another time is reminded of again. Who publishes it, and whether it still
+ * waits, is read again when the notification is written; a claim that told
+ * nobody is given back. After a day the moment has passed and only the queue
+ * shows it.
+ */
+import { getDb, schema, eq, and, isNull, gt, gte, lt, lte, or, asc, desc, inArray, sql } from '@ordi/db';
+import { ulid } from 'ulid';
+import type { Actor } from '../../context';
+import { publishEvent } from '../../core/events';
+import { moduleEnabled } from '../../core/modules';
+import { localDateKey } from '../../lib/timezone';
+import { logger } from '../../lib/logger';
+import { assertNotGuest, userWritesContent, visibleBrands } from './access';
+import { addDays, dayWindow, digestSettings } from './digest';
+import { itemCards, itemLabel, itemRows, type ContentItemView } from './items';
+
+const { contentItems, contentBrands, contentItemApprovals, contentPublishReminders, projects, users } = schema;
+
+const DAY_MS = 86_400_000;
+/** How far ahead the queue looks after today. */
+const AHEAD_DAYS = 7;
+const MOST_DUE = 100;
+const MOST_LATER = 50;
+
+export interface PublishQueue {
+  /** Today in the workspace, and its zone. */
+  date: string;
+  timeZone: string;
+  /** Overdue and today's, the longest waiting first, as cards. */
+  due: ContentItemView[];
+  /** More are due than `due` holds. */
+  moreDue: boolean;
+  /** Of `due`, the ones whose time has come and that this reader publishes: what their Inbox shows. */
+  yours: string[];
+  /** The next seven days, as rows. */
+  later: ContentItemView[];
+}
+
+export async function publishQueue(actor: Actor, opts: { brandId?: string } = {}, now = new Date()): Promise<PublishQueue> {
+  assertNotGuest(actor, 'the publishing queue');
+  const { timeZone } = await digestSettings();
+  const date = localDateKey(now, timeZone);
+  const endOfToday = dayWindow(date, timeZone).to;
+  let brandIds = (await visibleBrands(actor)).map((b) => b.id);
+  if (opts.brandId) brandIds = brandIds.filter((id) => id === opts.brandId);
+  const empty = { date, timeZone, due: [], moreDue: false, yours: [], later: [] };
+  if (!brandIds.length) return empty;
+  const { db } = getDb();
+  const approved = and(inArray(contentItems.brandId, brandIds), isNull(contentItems.deletedAt), eq(contentItems.status, 'approved'));
+  const [due, later] = await Promise.all([
+    db.select().from(contentItems).where(and(approved, lt(contentItems.publishAt, endOfToday)))
+      .orderBy(asc(contentItems.publishAt), asc(contentItems.id)).limit(MOST_DUE + 1),
+    db.select().from(contentItems).where(and(approved, gte(contentItems.publishAt, endOfToday), lt(contentItems.publishAt, dayWindow(addDays(date, AHEAD_DAYS), timeZone).to)))
+      .orderBy(asc(contentItems.publishAt), asc(contentItems.id)).limit(MOST_LATER),
+  ]);
+  const [dueViews, laterViews] = await Promise.all([itemCards(actor, due.slice(0, MOST_DUE)), itemRows(actor, later)]);
+  const yours: string[] = [];
+  const publishers = publisherLookup();
+  for (const v of dueViews) {
+    // Another person's own assignment is settled without a lookup.
+    if (new Date(v.publishAt!) > now || (v.assignee && v.assignee.id !== actor.userId)) continue;
+    if (await publishers({ projectId: v.brand.projectId, assigneeId: v.assignee?.id ?? null, createdBy: v.createdBy, approverId: v.approvedBy?.id ?? null }) === actor.userId) yours.push(v.id);
+  }
+  return { date, timeZone, due: dueViews, moreDue: due.length > MOST_DUE, yours, later: laterViews };
+}
+
+export interface PublishReminderResult {
+  /** Approved publications whose time came within the last day and nobody was reminded of. */
+  due: number;
+  /** Reminders queued by this run. */
+  reminded: number;
+}
+
+/**
+ * Who publishes it: the assignee; with none, its author, then whoever
+ * approved it. Null when that is nobody to tell: an agent, or a person who
+ * may not mark it published. One lookup asks about each person once a project.
+ */
+function publisherLookup() {
+  const known = new Map<string, Promise<boolean>>();
+  const may = (userId: string, projectId: string) => {
+    const key = `${userId}:${projectId}`;
+    if (!known.has(key)) known.set(key, userWritesContent(userId, projectId));
+    return known.get(key)!;
+  };
+  return async (i: { projectId: string; assigneeId: string | null; createdBy: string | null; approverId: string | null }): Promise<string | null> => {
+    for (const id of i.assigneeId ? [i.assigneeId] : [i.createdBy, i.approverId]) {
+      if (id && await may(id, i.projectId)) return id;
+    }
+    return null;
+  };
+}
+
+async function publisherOf(item: { id: string; assigneeId: string | null; createdBy: string | null }, projectId: string, lookup = publisherLookup()): Promise<string | null> {
+  const [approval] = item.assigneeId ? [] : await getDb().db.select({ approverId: contentItemApprovals.approverId }).from(contentItemApprovals)
+    .where(eq(contentItemApprovals.itemId, item.id)).orderBy(desc(contentItemApprovals.createdAt)).limit(1);
+  return lookup({ projectId, assigneeId: item.assigneeId, createdBy: item.createdBy, approverId: approval?.approverId ?? null });
+}
+
+/** The job of every minute: a reminder for each approved publication whose time has come. */
+export async function runPublishReminders(now = new Date()): Promise<PublishReminderResult> {
+  const result: PublishReminderResult = { due: 0, reminded: 0 };
+  if (!(await moduleEnabled('content'))) return result;
+  const { db } = getDb();
+  const rows = await db.select({ item: contentItems, projectId: contentBrands.projectId }).from(contentItems)
+    .innerJoin(contentBrands, eq(contentBrands.id, contentItems.brandId))
+    .innerJoin(projects, eq(projects.id, contentBrands.projectId))
+    .leftJoin(users, eq(users.id, contentItems.assigneeId))
+    .where(and(
+      // An agent's are its own job, and never fill the batch.
+      or(isNull(users.id), eq(users.actorType, 'user')),
+      eq(contentItems.status, 'approved'), isNull(contentItems.deletedAt), isNull(contentBrands.deletedAt), isNull(projects.deletedAt),
+      lte(contentItems.publishAt, now), gt(contentItems.publishAt, new Date(now.getTime() - DAY_MS)),
+      sql`not exists (select 1 from ${contentPublishReminders} r where r.item_id = ${contentItems.id} and r.publish_at = ${contentItems.publishAt})`,
+    ))
+    .orderBy(asc(contentItems.publishAt)).limit(200);
+  result.due = rows.length;
+  const lookup = publisherLookup();
+  for (const { item, projectId } of rows) {
+    const userId = await publisherOf(item, projectId, lookup);
+    if (!userId) continue;
+    const queued = await db.transaction(async (tx) => {
+      const claimed = await tx.insert(contentPublishReminders).values({ id: ulid(), itemId: item.id, publishAt: item.publishAt!, userId })
+        .onConflictDoNothing({ target: [contentPublishReminders.itemId, contentPublishReminders.publishAt] })
+        .returning({ id: contentPublishReminders.id });
+      if (!claimed.length) return false;
+      // Which one and who: the consumer reads the publication as it stands then.
+      await publishEvent(tx, {
+        type: 'content.publish_due', aggregateType: 'content_item', aggregateId: item.id,
+        payload: { itemId: item.id, userId, projectId, publishAt: item.publishAt!.toISOString() },
+      });
+      return true;
+    });
+    if (queued) result.reminded++;
+  }
+  if (result.reminded) logger.info(result, 'publish reminders queued');
+  return result;
+}
+
+/**
+ * Who hears the reminder and what it says, as things stand now; null when
+ * the publication no longer waits at that time, or nobody is left to publish
+ * it. The claim is then given back: approved again for the same time, or
+ * given to somebody else, it is reminded of.
+ */
+export async function publishReminderFor(itemId: string, publishAt: string): Promise<{ userId: string; payload: { ref: string } & Record<string, unknown> } | null> {
+  const { db } = getDb();
+  const [row] = (await moduleEnabled('content'))
+    ? await db.select({ item: contentItems, brand: contentBrands }).from(contentItems)
+      .innerJoin(contentBrands, eq(contentBrands.id, contentItems.brandId)).where(eq(contentItems.id, itemId))
+    : [];
+  const waits = row && !row.item.deletedAt && !row.brand.deletedAt && row.item.status === 'approved' && row.item.publishAt?.toISOString() === publishAt;
+  const userId = waits ? await publisherOf(row.item, row.brand.projectId) : null;
+  if (!waits || !userId) {
+    await db.delete(contentPublishReminders)
+      .where(and(eq(contentPublishReminders.itemId, itemId), eq(contentPublishReminders.publishAt, new Date(publishAt))));
+    return null;
+  }
+  const label = await itemLabel(itemId);
+  return { userId, payload: { itemId, projectId: row.brand.projectId, publishAt, ref: label?.ref ?? row.brand.name, title: label?.title ?? '' } };
+}

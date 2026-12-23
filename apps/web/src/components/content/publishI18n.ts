@@ -1,0 +1,56 @@
+/**
+ * Strings of the "To publish" queue (plan 2026-12-24-004, U3). Imported for
+ * its side effect, like ./planI18n.ts.
+ */
+import { extendDict } from '../../lib/i18n';
+
+extendDict({
+  en: {
+    'content.tab.publish': 'To publish',
+    'content.publish.subtitle': 'Approved and due: copy, publish, paste the link',
+    'content.publish.empty': 'Nothing to publish today',
+    'content.publish.emptyHint': 'Approved publications show up here on the day they go out.',
+    'content.publish.today': 'Today',
+    'content.publish.overdue': 'Overdue',
+    'content.publish.more': 'Only the first {n} are shown. Publish or reschedule these first.',
+    'content.publish.later': 'Next 7 days ({n})',
+    'content.publish.openTarget': 'Open the post',
+    'content.publish.openComposer': 'Open {network} with the text',
+    'content.publish.openNetwork': 'Open {network}',
+    'content.publish.link': 'Link to the published post',
+    'content.publish.done': 'Mark as published',
+    'content.publish.openCard': 'Open the card',
+    'content.publish.agent': '{name} publishes it',
+    'content.publish.assignee': 'Publishes: {name}',
+    'content.publish.changed': 'It changed since it was approved. Do not publish the text you copied; the list is up to date now.',
+    'content.publish.replaced': 'It was changed and approved again while this page was open. If you copied the text before, copy it again.',
+    'content.publish.section': 'To publish',
+    'content.publish.download': 'Download {title}',
+    'content.publish.downloadFailed': 'The file could not be downloaded.',
+    'content.publish.failed': 'The queue could not be loaded.',
+  },
+  uk: {
+    'content.tab.publish': 'До публікації',
+    'content.publish.subtitle': 'Погоджене й на сьогодні: скопіюйте, опублікуйте, вставте посилання',
+    'content.publish.empty': 'Сьогодні публікувати нічого',
+    'content.publish.emptyHint': 'Погоджені публікації з’являються тут у день виходу.',
+    'content.publish.today': 'Сьогодні',
+    'content.publish.overdue': 'Прострочено',
+    'content.publish.more': 'Показано лише перші {n}. Спершу опублікуйте або перенесіть їх.',
+    'content.publish.later': 'Наступні 7 днів ({n})',
+    'content.publish.openTarget': 'Відкрити пост',
+    'content.publish.openComposer': 'Відкрити {network} з текстом',
+    'content.publish.openNetwork': 'Відкрити {network}',
+    'content.publish.link': 'Посилання на опублікований пост',
+    'content.publish.done': 'Позначити опублікованим',
+    'content.publish.openCard': 'Відкрити картку',
+    'content.publish.agent': 'Публікує {name}',
+    'content.publish.assignee': 'Публікує: {name}',
+    'content.publish.changed': 'Публікацію змінили після погодження. Не публікуйте скопійований текст: список уже оновлено.',
+    'content.publish.replaced': 'Публікацію змінили й погодили знову, поки сторінка була відкрита. Якщо ви вже копіювали текст, скопіюйте його ще раз.',
+    'content.publish.section': 'До публікації',
+    'content.publish.download': 'Завантажити {title}',
+    'content.publish.downloadFailed': 'Не вдалося завантажити файл.',
+    'content.publish.failed': 'Не вдалося завантажити чергу.',
+  },
+});

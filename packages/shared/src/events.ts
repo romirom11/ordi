@@ -63,9 +63,18 @@ export const EVENT_TYPES = [
   'content.mentioned',
   // A job for the notifications consumer: one person's digest of tomorrow's publications (R23).
   'content.digest_due',
+  // Another: an approved publication's time has come, and a person publishes it (plan 2026-12-24-004, R10).
+  'content.publish_due',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/**
+ * Jobs for the notifications consumer, one person's each. The person hears
+ * through a notification; the job itself is not streamed and is not offered
+ * to, or sent to, outgoing webhooks.
+ */
+export const INTERNAL_EVENT_TYPES: readonly EventType[] = ['sales.work_digest_due', 'content.digest_due', 'content.publish_due'];
 
 export const AGGREGATE_TYPES = [
   'deal',
