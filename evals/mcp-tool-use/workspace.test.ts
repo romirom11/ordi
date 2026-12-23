@@ -335,8 +335,8 @@ describe('the empty sales, people and knowledge-base side, as the API answers ov
     const lakeside = await api.get<Record<string, any>>(`/companies/${fid(300)}/overview`);
     expect(keys(lakeside)).toEqual(['activeProjects', 'billing', 'company', 'openTasks', 'totalProjects', 'unbilledHours']);
     expect(keys(lakeside.company)).toEqual(columns(db.companies));
-    // CONTENT: three tasks open. INV-0041 sent (4200), INV-0043 a draft (2500): only the sent one is owed.
-    expect(lakeside).toMatchObject({ activeProjects: 1, totalProjects: 1, openTasks: 3, unbilledHours: 1.5, billing: [{ currency: 'EUR', invoiced: '6700.00', paid: '0.00', receivables: '4200.00' }] });
+    // CONTENT: three tasks open. INV-0041 sent (4200), INV-0043 a draft (2500): only the sent one counts.
+    expect(lakeside).toMatchObject({ activeProjects: 1, totalProjects: 1, openTasks: 3, unbilledHours: 1.5, billing: [{ currency: 'EUR', invoiced: '4200.00', paid: '0.00', receivables: '4200.00' }] });
     const northwind = await api.get<Record<string, any>>(`/companies/${fid(301)}/overview`);
     expect(northwind).toMatchObject({ openTasks: 2, unbilledHours: 0, billing: [{ invoiced: '1800.00', paid: '900.00', receivables: '900.00' }] });
     await expect(api.get(`/companies/${fid(399)}/overview`)).rejects.toMatchObject({ status: 404 });
@@ -344,7 +344,7 @@ describe('the empty sales, people and knowledge-base side, as the API answers ov
     expect(literalKeys(src, 'const out: Record<string, unknown> = {')).toEqual(['activeProjects', 'company', 'openTasks', 'totalProjects']);
     expect([...src.matchAll(/\bout\.(\w+) =/g)].map((m) => m[1])).toEqual(['billing', 'unbilledHours']);
     // The billing select: currency and the three sums, by those names.
-    for (const part of ['select currency,', ') as invoiced', ') as paid', "filter (where status not in ('paid','canceled','draft')),0) as receivables", 'group by currency']) expect(src).toContain(part);
+    for (const part of ['select i.currency,', ') as invoiced', ') as paid', "filter (where i.status <> 'paid'),0) as receivables", '${isIssued}', 'group by i.currency']) expect(src).toContain(part);
   });
 
   it('unbilled time: per project and task, with hours and amount', async () => {

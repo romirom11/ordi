@@ -23,6 +23,9 @@ export const SENSITIVE_ENTITIES = new Set<string>([
   'overhead_settings',
 ]);
 
+/** What an hour of someone's work costs: derived from their pay (PRD §11.10), so only finance.read_costs reads it, and no diff keeps it. */
+export const ENTRY_COST_FIELDS = ['costRate', 'costCurrency', 'overheadRate', 'overheadCurrency'] as const;
+
 /** Keys that must NEVER appear in a diff (excluded at serializer level). */
 export const SECRET_FIELDS = new Set<string>([
   'hash',
@@ -37,6 +40,7 @@ export const SECRET_FIELDS = new Set<string>([
   'portalToken',
   'publicToken',
   'formToken',
+  ...ENTRY_COST_FIELDS,
 ]);
 
 export type DiffValue = { action: 'changed' } | { from: unknown; to: unknown };

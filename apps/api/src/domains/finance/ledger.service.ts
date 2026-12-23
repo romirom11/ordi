@@ -532,17 +532,18 @@ export async function listTransactions(params: {
 }
 
 /**
- * Direct revenue for a project in [from, to]: net credits to revenue-type
- * accounts across all its ledger transactions (reversals net out).
+ * Direct revenue per project and currency in the period: net credits to
+ * revenue-type accounts across all of its ledger transactions (reversals net
+ * out).
  */
-export async function projectDirectRevenue(projectId: string, from: string, to: string): Promise<number> {
+export async function directRevenue(p: { from: string; to: string }): Promise<{ projectId: string; currency: string; amount: number }[]> {
   const { db } = getDb();
-  const [row] = await db.execute(sql`
-    select coalesce(sum(case when p.direction = 'credit' then p.amount_base else -p.amount_base end), 0) as revenue
+  const rows = await db.execute(sql`
+    select t.project_id, p.currency, sum(case when p.direction = 'credit' then p.amount else -p.amount end) as amount
     from ledger_postings p
     join ledger_transactions t on t.id = p.transaction_id
     join accounts a on a.id = p.account_id
-    where a.type = 'revenue' and t.project_id = ${projectId} and t.date >= ${from} and t.date <= ${to}
-  `) as any[];
-  return round2(Number(row?.revenue ?? 0));
+    where a.type = 'revenue' and t.project_id is not null and t.date >= ${p.from} and t.date <= ${p.to}
+    group by 1, 2`) as any[];
+  return rows.map((r) => ({ projectId: r.project_id, currency: r.currency, amount: Number(r.amount) }));
 }

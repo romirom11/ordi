@@ -20,6 +20,11 @@ export const timeEntries = pgTable('time_entries', {
    */
   rateCurrency: text('rate_currency'),
   costRate: money('cost_rate').notNull().default('0'),
+  /** The currency of cost_rate: the salary's. Null with no cost, or on an older entry whose compensation is gone (reads as the workspace's). */
+  costCurrency: text('cost_currency'),
+  /** Company overhead per hour, kept apart only when its currency is not the salary's; otherwise cost_rate includes it. */
+  overheadRate: money('overhead_rate').notNull().default('0'),
+  overheadCurrency: text('overhead_currency'),
   invoiceItemId: text('invoice_item_id'),
   ...timestamps,
   version: version(),

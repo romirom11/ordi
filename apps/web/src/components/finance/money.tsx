@@ -8,7 +8,7 @@ import { cn, fmtMoney } from '../ui';
 export interface CurrencyAmount { currency: string; amount: number }
 
 /** Σ per currency, biggest first; currencies that add up to nothing are left out. */
-export function sumByCurrency(rows: Iterable<{ currency?: string | null; amount: number | string | null | undefined }>): CurrencyAmount[] {
+export function sumByCurrency(rows: Iterable<{ currency?: string | null; amount?: number | string | null }>): CurrencyAmount[] {
   const cents = new Map<string, number>();
   for (const r of rows) {
     if (!r.currency) continue;

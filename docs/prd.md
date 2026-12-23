@@ -536,15 +536,18 @@ The page `/portal/{company.portal_token}` without authentication (unguessable to
 
 ### 11.9. Finance dashboard and lists
 
-Dashboard (finance.read): total receivables and aging 0-30/31-60/61-90/90+ (by currency), invoiced/paid for the period, a list of overdue invoices, expected payments by due_date, top debtors, unbilled billable time (the bridge in 10.3). Invoice/quote lists: filters for status/client/project/period, totals for the filter, bulk reminders, CSV export.
+Dashboard (finance.read): total receivables and aging 0-30/31-60/61-90/90+ (by currency), invoiced/paid for the chosen period, a list of overdue invoices, expected payments by due_date, top debtors, unbilled billable time (the bridge in 10.3). An invoice counts once it is issued, on its issue date; a draft and a canceled invoice do not, and a credit note takes its amount back on its own date. Paid is what was received in the period, by payment date and in the currency that came, whenever the invoice was issued. Amounts in different currencies are never added together: there are no exchange rates, so every total is one line per currency. The same rules hold on the client page, in profitability and in custom dashboard widgets.
+
+Invoice/quote lists: filters for status/client/project/period, totals for the filter, bulk reminders, CSV export.
 
 ### 11.10. Cost and profitability
 
 Reference: Productive.io (agency management: cost rates, overhead, project/client profit). This is the answer to "seeing salary costs and the like" at the business level: not how much to pay a person (payroll, which does not exist here), but how much the work costs us and how much we earn on it. Access: `finance.read_costs` (separate from finance.read: you can see invoices and receivables but not cost and salaries).
 
-- **Cost of an hour of labour:** takes the employee's cost rate (12.5) + overhead per hour (12.5, if enabled) as a snapshot at the moment time is logged; so every time entry has not only a billable amount (the client rate) but also a cost amount. Versioned compensation history guarantees correctness for past periods.
+- **Cost of an hour of labour:** takes the employee's cost rate (12.5) + overhead per hour (12.5, if enabled) as a snapshot at the moment time is logged; so every time entry has not only a billable amount (the client rate) but also a cost amount, in the currency of the salary (`cost_currency`). Overhead in another currency is kept beside it (`overhead_rate`, `overhead_currency`), not added. The cost of an entry is never written to the activity log. Versioned compensation history guarantees correctness for past periods.
 - **Project profitability:** revenue (invoiced, or billable time at client rates) minus costs (the cost of hours worked + the project's non-billable expenses from expenses + billable expenses without markup) = the project margin (amount and %). Shown on the project card (Overview tab, with finance.read_costs) and in the report.
-- **Client profitability:** the same model aggregated across all of the client's projects: shows who brings in profit and who is in the red (the key value of the Productive class of tools).
+- **Client profitability:** the same model aggregated across all of the client's projects: shows who brings in profit and who is in the red (the key value of the Productive class of tools). It includes what names only the client: an invoice across several projects, an expense made for the client.
+- **Currencies:** every row has `amounts`, one per currency. A margin percentage needs revenue and cost in one currency; a project billed in USD and paid for in UAH has a margin in each and no percentage.
 - **Labour cost:** an aggregated report: labour cost for a period, broken down by employee / team / project / client; billable vs non-billable hours in money (what non-billable time costs). This is what "salary costs" means in the operational sense.
 - **Utilisation:** % of billable hours out of available hours (taking absences from 12.2 into account) per person/team: shows how well workload converts into invoiced work.
 - **Report builder:** profit grouped by client/project/period with filters, as in Productive; CSV export; the same metrics are available as custom dashboard widgets (source "profitability", only with finance.read_costs).

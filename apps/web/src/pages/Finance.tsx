@@ -20,6 +20,8 @@ import { TransactionsTab, AddIncomeDialog } from '../components/finance/ledger';
 import { DateField } from '../components/DatePicker';
 import { DocumentForm, type DocumentFormValues } from '../components/finance/DocumentForm';
 import { queryView, type QueryView } from '../components/finance/queryState';
+import { Money, sumByCurrency, type CurrencyAmount } from '../components/finance/money';
+import { PeriodPicker, useFinancePeriod, type PeriodRange } from '../components/finance/period';
 
 extendDict({
   en: {
@@ -41,6 +43,7 @@ extendDict({
     'finance.copyPublicLink': 'Copy public link',
     'finance.linkCopied': 'Link copied',
     'finance.colNumber': 'Number',
+    'finance.nothingOwed': 'Nobody owes anything.',
   },
   uk: {
     'finance.newExpense': 'Нова витрата',
@@ -61,6 +64,7 @@ extendDict({
     'finance.copyPublicLink': 'Скопіювати публічне посилання',
     'finance.linkCopied': 'Посилання скопійовано',
     'finance.colNumber': 'Номер',
+    'finance.nothingOwed': 'Ніхто нічого не винен.',
   },
 });
 
@@ -137,16 +141,12 @@ interface DocRow {
   currency?: string | null;
   dueDate?: string | null;
   validUntil?: string | null;
-  isOverdue?: boolean;
   is_overdue?: boolean;
   publicToken?: string | null;
 }
 interface Expense { id: string; description?: string | null; category?: string | null; amount?: number | string; currency?: string; date?: string | null; projectName?: string | null }
-interface ProfitRow {
-  projectId?: string; name?: string; label?: string; revenue?: number | string; cost?: number | string;
-  laborCost?: number | string; expenseCost?: number | string;
-  margin?: number | string; marginPct?: number | string; marginPercent?: number | string; currency?: string;
-}
+interface CurrencyProfit { currency: string; revenue: number; cost: number; margin: number; marginPercent: number }
+interface ProfitRow { projectId: string; name: string; amounts: CurrencyProfit[] }
 type Tab = 'dashboard' | 'invoices' | 'quotes' | 'expenses' | 'transactions';
 
 export function FinancePage() {
@@ -221,20 +221,14 @@ interface FinanceDashboard {
   unbilledBillableHours?: number;
 }
 
-/** Sums a per-currency map/array of {currency, amount} rows into one number for display (single-currency workspaces are the common case). */
-function sumValues(rec?: Record<string, number>): number {
-  return Object.values(rec ?? {}).reduce((a, v) => a + Number(v || 0), 0);
-}
-function primaryCurrency(d?: FinanceDashboard): string {
-  return Object.keys(d?.receivables?.total ?? {})[0] ?? d?.invoicedPaid?.[0]?.currency ?? d?.overdue?.[0]?.currency ?? 'USD';
-}
-
 function DashboardView() {
   const t = useT();
   const can = useCan();
-  const dash = useQuery({ queryKey: ['financeDashboard'], queryFn: () => api.get<FinanceDashboard>('/finance/dashboard') });
+  const open = useOpen();
+  const [period, setPeriod] = useFinancePeriod('ordi:view:finance.period');
+  const { from, to } = period;
+  const dash = useQuery({ queryKey: ['financeDashboard', from, to], queryFn: () => api.get<FinanceDashboard>('/finance/dashboard' + qs({ from, to })), placeholderData: (prev) => prev });
   const d = dash.data;
-  const currency = primaryCurrency(d);
   const agingRows = d?.receivables?.aging ?? [];
   const agingBuckets: { label: string; key: keyof AgingRow }[] = [
     { label: '0–30', key: 'bucket_0_30' },
@@ -242,14 +236,13 @@ function DashboardView() {
     { label: '61–90', key: 'bucket_61_90' },
     { label: '90+', key: 'bucket_90_plus' },
   ];
-  const agingVal = (key: keyof AgingRow): number => agingRows.reduce((a, r) => a + Number(r[key] ?? 0), 0);
   const { view, stale } = queryView(dash);
   const retry = () => { void dash.refetch(); };
 
-  const outstandingTotal = sumValues(d?.receivables?.total);
-  const overdueTotal = (d?.overdue ?? []).reduce((a, r) => a + Number(r.outstanding || 0), 0);
-  const paidPeriod = (d?.invoicedPaid ?? []).reduce((a, r) => a + Number(r.paid || 0), 0);
-  const invoicedPeriod = (d?.invoicedPaid ?? []).reduce((a, r) => a + Number(r.invoiced || 0), 0);
+  const outstanding = sumByCurrency(Object.entries(d?.receivables?.total ?? {}).map(([currency, amount]) => ({ currency, amount })));
+  const overdueTotal = sumByCurrency((d?.overdue ?? []).map((r) => ({ currency: r.currency, amount: r.outstanding })));
+  const paidPeriod = sumByCurrency((d?.invoicedPaid ?? []).map((r) => ({ currency: r.currency, amount: r.paid })));
+  const invoicedPeriod = sumByCurrency((d?.invoicedPaid ?? []).map((r) => ({ currency: r.currency, amount: r.invoiced })));
 
   if (view === 'loading') {
     return (
@@ -264,13 +257,14 @@ function DashboardView() {
 
   return (
     <div className="launcher-gap space-y-6 p-6">
+      <PeriodPicker value={period} onChange={setPeriod} />
       {view === 'error' ? <LoadFailed onRetry={retry} retrying={dash.isFetching} /> : <>
       {stale && <StaleNotice onRetry={retry} retrying={dash.isFetching} />}
       <div className="grid grid-cols-[repeat(auto-fit,minmax(13rem,1fr))] gap-4">
-        <Tile icon={<Wallet size={16} />} label={t('finance.outstanding')} value={fmtMoney(outstandingTotal, currency)} />
-        <Tile icon={<AlertTriangle size={16} />} label={t('common.overdue')} value={fmtMoney(overdueTotal, currency)} tone="destructive" />
-        <Tile icon={<CheckCircle2 size={16} />} label={t('finance.paidPeriod')} value={fmtMoney(paidPeriod, currency)} tone="success" />
-        <Tile icon={<Receipt size={16} />} label={t('finance.invoicedPeriod')} value={fmtMoney(invoicedPeriod, currency)} />
+        <Tile icon={<Wallet size={16} />} label={t('finance.outstanding')} amounts={outstanding} />
+        <Tile icon={<AlertTriangle size={16} />} label={t('common.overdue')} amounts={overdueTotal} tone="destructive" />
+        <Tile icon={<CheckCircle2 size={16} />} label={t('finance.paidPeriod')} amounts={paidPeriod} tone="success" />
+        <Tile icon={<Receipt size={16} />} label={t('finance.invoicedPeriod')} amounts={invoicedPeriod} />
       </div>
 
       <Card className="overflow-hidden">
@@ -279,13 +273,18 @@ function DashboardView() {
         <table className="w-full min-w-[22rem] text-[13px]">
           <thead>
             <tr className="text-left text-xs text-muted-foreground">
+              {agingRows.length > 1 && <th className="px-4 py-2 font-medium">{t('common.currency')}</th>}
               {agingBuckets.map((b) => <th key={b.label} className="px-4 py-2 font-medium">{b.label}</th>)}
             </tr>
           </thead>
           <tbody>
-            <tr>
-              {agingBuckets.map((b) => <td key={b.label} className="px-4 py-2 tabular-nums">{fmtMoney(agingVal(b.key), currency)}</td>)}
-            </tr>
+            {agingRows.length === 0 && <tr><td colSpan={agingBuckets.length} className="px-4 py-2 text-muted-foreground">{t('finance.nothingOwed')}</td></tr>}
+            {agingRows.map((row) => (
+              <tr key={row.currency}>
+                {agingRows.length > 1 && <td className="px-4 py-2 text-muted-foreground">{row.currency}</td>}
+                {agingBuckets.map((b) => <td key={b.label} className="px-4 py-2 tabular-nums">{fmtMoney(Number(row[b.key]), row.currency)}</td>)}
+              </tr>
+            ))}
           </tbody>
         </table>
         </div>
@@ -297,11 +296,17 @@ function DashboardView() {
           <div className="divide-y divide-border">
             {(d?.overdue ?? []).length === 0 && <p className="px-4 py-6 text-[13px] text-muted-foreground">{t('finance.nothingOverdue')}</p>}
             {(d?.overdue ?? []).map((iv) => (
-              <div key={iv.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-[13px]">
+              <button
+                key={iv.id}
+                type="button"
+                onClick={(e) => open(`/finance/invoices/${iv.id}`, e)}
+                onAuxClick={(e) => open(`/finance/invoices/${iv.id}`, e)}
+                className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-[13px] transition-colors hover:bg-muted/60"
+              >
                 <span className="font-medium">{iv.number ?? iv.id}</span>
                 <span className="min-w-0 flex-1 truncate text-center text-muted-foreground">{iv.companyName ?? ''}</span>
-                <span className="tabular-nums font-medium text-destructive">{fmtMoney(iv.outstanding ?? 0, iv.currency ?? currency)}</span>
-              </div>
+                <span className="tabular-nums font-medium text-destructive">{fmtMoney(iv.outstanding, iv.currency)}</span>
+              </button>
             ))}
           </div>
         </Card>
@@ -313,12 +318,12 @@ function DashboardView() {
       </div>
       </>}
 
-      {can('finance.read_costs') && <ProfitabilityView />}
+      {can('finance.read_costs') && <ProfitabilityView period={period} />}
     </div>
   );
 }
 
-function Tile({ label, value, icon, tone }: { label: string; value: string; icon: ReactNode; tone?: 'success' | 'destructive' }) {
+function Tile({ label, amounts, icon, tone }: { label: string; amounts: CurrencyAmount[]; icon: ReactNode; tone?: 'success' | 'destructive' }) {
   return (
     <Card className="flex items-center gap-3 p-4">
       <div className={cn(
@@ -329,7 +334,7 @@ function Tile({ label, value, icon, tone }: { label: string; value: string; icon
       </div>
       <div className="min-w-0">
         <div className="truncate text-xs text-muted-foreground">{label}</div>
-        <div className={cn('text-xl font-semibold tabular-nums', tone === 'destructive' && 'text-destructive')}>{value}</div>
+        <Money amounts={amounts} empty="0" className={cn('font-semibold', amounts.length > 1 ? 'text-base' : 'text-xl', tone === 'destructive' && amounts.length > 0 && 'text-destructive')} />
       </div>
     </Card>
   );
@@ -337,29 +342,22 @@ function Tile({ label, value, icon, tone }: { label: string; value: string; icon
 
 type ProfitSortKey = 'name' | 'revenue' | 'cost' | 'margin' | 'pct';
 
-/** Cost and margin come in several API shapes – one place derives them for cells and sorting alike. */
-function profitDerived(r: ProfitRow) {
-  const cost = Number(r.cost ?? (Number(r.laborCost ?? 0) + Number(r.expenseCost ?? 0)));
-  const margin = Number(r.margin ?? Number(r.revenue ?? 0) - cost);
-  const marginPct = r.marginPct ?? r.marginPercent;
-  return { cost, margin, marginPct };
-}
-
-function ProfitabilityView() {
+function ProfitabilityView({ period: { from, to } }: { period: PeriodRange }) {
   const t = useT();
-  const prof = useQuery({ queryKey: ['profitability', 'project'], queryFn: () => api.get<{ rows: ProfitRow[] }>('/finance/profitability' + qs({ scope: 'project' })) });
+  const prof = useQuery({ queryKey: ['profitability', 'project', from, to], queryFn: () => api.get<{ rows: ProfitRow[] }>('/finance/profitability' + qs({ scope: 'project', from, to })), placeholderData: (prev) => prev });
   const rows = prof.data?.rows ?? [];
   const { view, stale } = queryView(prof, (d) => ((d as { rows?: ProfitRow[] }).rows ?? []).length === 0);
   const retry = () => { void prof.refetch(); };
   const { sort, toggle: toggleSort } = useTableSort<ProfitSortKey>();
+  // A project with money in several currencies sorts by its main one, which the API puts first.
   const sorted = sortRows(rows, sort, (r, key) => {
-    const d = profitDerived(r);
+    const main = r.amounts[0];
     switch (key) {
-      case 'name': return (r.label ?? r.name ?? '').toLowerCase() || null;
-      case 'revenue': return Number(r.revenue ?? 0);
-      case 'cost': return d.cost;
-      case 'margin': return d.margin;
-      case 'pct': return d.marginPct != null ? Number(d.marginPct) : null;
+      case 'name': return r.name.toLowerCase() || null;
+      case 'revenue': return main?.revenue ?? 0;
+      case 'cost': return main?.cost ?? 0;
+      case 'margin': return main?.margin ?? 0;
+      case 'pct': return r.amounts.length === 1 && main!.revenue > 0 ? main!.marginPercent : null;
     }
   });
   return (
@@ -381,16 +379,17 @@ function ProfitabilityView() {
         <tbody>
           {view === 'loading' && <tr><td colSpan={5} className="px-4 py-3"><Skeleton className="h-5 w-full" /></td></tr>}
           {view === 'empty' && <tr><td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">{t('finance.noProfitability')}</td></tr>}
-          {sorted.map((r, i) => {
-            const cur = r.currency ?? 'USD';
-            const { cost, margin, marginPct } = profitDerived(r);
+          {sorted.map((r) => {
+            const of = (key: 'revenue' | 'cost' | 'margin') => r.amounts.map((a) => ({ currency: a.currency, amount: a[key] }));
+            // A percentage needs revenue and cost in one currency.
+            const pct = r.amounts.length === 1 && r.amounts[0]!.revenue > 0 ? r.amounts[0]!.marginPercent : null;
             return (
-              <tr key={r.projectId ?? r.name ?? r.label ?? String(i)} className="border-t border-border">
-                <td className="px-4 py-2">{r.label ?? r.name ?? '–'}</td>
-                <td className="px-4 py-2 text-right tabular-nums">{fmtMoney(r.revenue ?? 0, cur)}</td>
-                <td className="px-4 py-2 text-right tabular-nums">{fmtMoney(cost, cur)}</td>
-                <td className={cn('px-4 py-2 text-right tabular-nums', margin < 0 && 'text-destructive')}>{fmtMoney(margin, cur)}</td>
-                <td className="px-4 py-2 text-right tabular-nums">{marginPct != null ? `${Number(marginPct).toFixed(0)}%` : '–'}</td>
+              <tr key={r.projectId} className="border-t border-border align-top">
+                <td className="px-4 py-2">{r.name}</td>
+                <td className="px-4 py-2"><Money amounts={of('revenue')} className="items-end text-right" /></td>
+                <td className="px-4 py-2"><Money amounts={of('cost')} className="items-end text-right" /></td>
+                <td className="px-4 py-2"><Money amounts={of('margin')} className="items-end text-right" lineClassName={(v) => (v < 0 ? 'text-destructive' : undefined)} /></td>
+                <td className="px-4 py-2 text-right tabular-nums">{pct != null ? `${pct.toFixed(0)}%` : '–'}</td>
               </tr>
             );
           })}
@@ -546,7 +545,7 @@ function DocTable({ rows, view, onRetry, retrying, kind, onRow, companies }: {
       case 'number': return r.number?.toLowerCase() || null;
       case 'company': return companyName(r)?.toLowerCase() || null;
       case 'status': {
-        const s = (kind === 'invoice' && (r.isOverdue || r.is_overdue)) ? 'overdue' : r.status;
+        const s = (kind === 'invoice' && r.is_overdue) ? 'overdue' : r.status;
         return s ? statusRank.get(s) ?? null : null;
       }
       case 'date': return (kind === 'invoice' ? r.dueDate : r.validUntil) ?? null;
@@ -591,7 +590,7 @@ function DocTable({ rows, view, onRetry, retrying, kind, onRow, companies }: {
         <SortHeader label={t('public.amount')} sortKey="total" sort={sort} onToggle={toggleSort} className="w-24 shrink-0 justify-end" />
       </div>
       {sorted.map((r, i) => {
-        const overdue = kind === 'invoice' && (r.isOverdue || r.is_overdue || r.status === 'overdue');
+        const overdue = kind === 'invoice' && (r.is_overdue || r.status === 'overdue');
         const detailUrl = `/finance/invoices/${r.id}`;
         const row = (
           <div

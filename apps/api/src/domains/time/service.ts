@@ -5,7 +5,7 @@
  */
 import { getDb, schema, eq, and, isNull, desc, gte, lt, lte, inArray, sql, type SQL } from '@ordi/db';
 import { ulid } from 'ulid';
-import { compensationAt, hourlyCostRate, overheadPerHour, type CompensationRecord } from '@ordi/shared';
+import { compensationAt, ENTRY_COST_FIELDS, hourlyCostRate, overheadPerHour, type CompensationRecord } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
@@ -51,36 +51,52 @@ async function snapshotHourlyRate(db: any, projectId: string, userId: string): P
   return rate ? { hourlyRate: String(rate.hourlyRate), rateCurrency: rate.currency } : { hourlyRate: '0', rateCurrency: null };
 }
 
+/** What an hour costs, as the entry keeps it: null currencies with no cost. */
+type EntryCost = Pick<typeof schema.timeEntries.$inferSelect, (typeof ENTRY_COST_FIELDS)[number]>;
+const NO_COST: EntryCost = { costRate: '0', costCurrency: null, overheadRate: '0', overheadCurrency: null };
+
 /**
- * cost_rate snapshot (PRD §11.10, §12.5): employee compensation effective at the
- * entry date + optional company overhead per hour. 0 when the user has no
- * linked employee / no effective compensation.
+ * The cost comes from compensation (PRD §11.10), so an entry only carries it
+ * for finance.read_costs – time.read_all alone must not reveal pay.
  */
-async function snapshotCostRate(db: any, userId: string, isoDate: string): Promise<string> {
+export function withoutCost<T extends Partial<EntryCost>>(actor: Actor, entry: T): T | Omit<T, keyof EntryCost> {
+  if (hasPerm(actor, 'finance.read_costs')) return entry;
+  return Object.fromEntries(Object.entries(entry).filter(([k]) => !(ENTRY_COST_FIELDS as readonly string[]).includes(k))) as Omit<T, keyof EntryCost>;
+}
+
+/**
+ * The cost of an hour (PRD §11.10, §12.5): employee compensation effective at
+ * the entry date + optional company overhead per hour. Overhead in another
+ * currency than the salary is kept apart: the two never add up. 0 when the
+ * user has no linked employee / no effective compensation.
+ */
+async function snapshotCost(db: any, userId: string, isoDate: string): Promise<EntryCost> {
   const dateStr = isoDate.slice(0, 10);
   const [emp] = await db.select({ id: schema.employees.id })
     .from(schema.employees)
     .where(and(eq(schema.employees.userId, userId), isNull(schema.employees.deletedAt)));
-  if (!emp) return '0';
+  if (!emp) return NO_COST;
 
   const comps = await db.select().from(schema.compensation).where(eq(schema.compensation.employeeId, emp.id));
-  const records: CompensationRecord[] = comps.map((r: any) => ({
+  const records: (CompensationRecord & { currency: string })[] = comps.map((r: any) => ({
+    currency: r.currency,
     compType: r.compType as CompensationRecord['compType'],
     amount: Number(r.amount),
     effectiveFrom: r.effectiveFrom,
     effectiveTo: r.effectiveTo,
   }));
-  const comp = compensationAt(records, dateStr);
-  if (!comp) return '0';
+  const comp = compensationAt(records, dateStr) as (typeof records)[number] | null;
+  if (!comp) return NO_COST;
 
   const [oh] = await db.select().from(schema.overheadSettings)
     .where(lte(schema.overheadSettings.effectiveFrom, dateStr))
     .orderBy(desc(schema.overheadSettings.effectiveFrom))
     .limit(1);
   const workingHoursPerWeek = oh ? Number(oh.workingHoursPerWeek) : 40;
-  let cost = hourlyCostRate(comp, workingHoursPerWeek);
-  if (oh) cost += overheadPerHour(Number(oh.monthlyBase), workingHoursPerWeek);
-  return String(cost);
+  const salary = hourlyCostRate(comp, workingHoursPerWeek);
+  const overhead = oh ? overheadPerHour(Number(oh.monthlyBase), workingHoursPerWeek) : 0;
+  if (!overhead || oh.currency === comp.currency) return { ...NO_COST, costRate: String(salary + overhead), costCurrency: comp.currency };
+  return { costRate: String(salary), costCurrency: comp.currency, overheadRate: String(overhead), overheadCurrency: oh.currency };
 }
 
 async function getEntry(id: string) {
@@ -115,7 +131,8 @@ const te = schema.timeEntries;
 const entryColumns = {
   id: te.id, taskId: te.taskId, userId: te.userId, projectId: te.projectId,
   startedAt: te.startedAt, durationSeconds: te.durationSeconds, note: te.note,
-  billable: te.billable, hourlyRate: te.hourlyRate, rateCurrency: te.rateCurrency, costRate: te.costRate,
+  billable: te.billable, hourlyRate: te.hourlyRate, rateCurrency: te.rateCurrency,
+  costRate: te.costRate, costCurrency: te.costCurrency, overheadRate: te.overheadRate, overheadCurrency: te.overheadCurrency,
   invoiceItemId: te.invoiceItemId, createdAt: te.createdAt, updatedAt: te.updatedAt, version: te.version,
   taskNumber: schema.tasks.number, taskTitle: schema.tasks.title,
   projectKey: schema.projects.key, projectName: schema.projects.name,
@@ -252,7 +269,7 @@ export async function createEntry(actor: Actor, actorInput: any): Promise<string
   const { projectId, settings } = await taskProject(actor, input.taskId);
   const billable = await resolveBillable(db, settings, input.billable);
   const rate = await snapshotHourlyRate(db, projectId, actor.userId);
-  const costRate = await snapshotCostRate(db, actor.userId, input.startedAt);
+  const cost = await snapshotCost(db, actor.userId, input.startedAt);
   const id = ulid();
   await db.insert(schema.timeEntries).values({
     id,
@@ -264,7 +281,7 @@ export async function createEntry(actor: Actor, actorInput: any): Promise<string
     note: input.note ?? '',
     billable,
     ...rate,
-    costRate,
+    ...cost,
   });
   await writeActivity(db, { entityType: 'time_entry', entityId: id, action: 'created', after: { taskId: input.taskId, projectId, durationSeconds: input.durationSeconds, billable }, actorId: actor.userId, actorType: actor.actorType });
   await publishEvent(db, { type: 'time.entry_created', aggregateType: 'time_entry', aggregateId: id, payload: { taskId: input.taskId, projectId, userId: actor.userId, durationSeconds: input.durationSeconds, billable }, actorId: actor.userId, actorType: actor.actorType });
@@ -279,8 +296,7 @@ export async function updateEntry(actor: Actor, id: string, input: any, canManag
     // The conflict hands back the entry as it is now, held to what the caller
     // may read: an edit opened before its task moved into a private project
     // must not learn the destination from the 409.
-    const { costRate, ...rest } = await shownRawEntry(actor, entry, canReadAll);
-    assertVersion(entry, input.version, hasPerm(actor, 'finance.read_costs') ? { ...rest, costRate } : rest);
+    assertVersion(entry, input.version, withoutCost(actor, await shownRawEntry(actor, entry, canReadAll)));
   }
 
   if (entry.invoiceItemId && input.durationSeconds !== undefined && input.durationSeconds !== entry.durationSeconds) {
@@ -296,7 +312,8 @@ export async function updateEntry(actor: Actor, id: string, input: any, canManag
 
   await db.update(schema.timeEntries).set(patch)
     .where(and(eq(schema.timeEntries.id, id), eq(schema.timeEntries.version, entry.version)));
-  await writeActivity(db, { entityType: 'time_entry', entityId: id, action: 'updated', before: entry as any, after: patch, actorId: actor.userId, actorType: actor.actorType });
+  const before = Object.fromEntries(Object.keys(patch).map((k) => [k, entry[k as keyof typeof entry]]));
+  await writeActivity(db, { entityType: 'time_entry', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
   return getEntry(id);
 }
 
@@ -332,7 +349,7 @@ async function timerToEntry(
   const durationSeconds = Math.max(0, Math.floor((Date.now() - timer.startedAt.getTime()) / 1000));
   const billable = await resolveBillable(db, proj?.settings ?? {}, undefined);
   const rate = await snapshotHourlyRate(db, task.projectId, timer.userId);
-  const costRate = await snapshotCostRate(db, timer.userId, timer.startedAt.toISOString());
+  const cost = await snapshotCost(db, timer.userId, timer.startedAt.toISOString());
   const id = ulid();
   await db.insert(schema.timeEntries).values({
     id,
@@ -344,7 +361,7 @@ async function timerToEntry(
     note: timer.note,
     billable,
     ...rate,
-    costRate,
+    ...cost,
   });
   await writeActivity(db, { entityType: 'time_entry', entityId: id, action: 'created', after: { taskId: timer.taskId, projectId: task.projectId, durationSeconds, billable, source: 'timer' }, actorId: actor.userId, actorType: actor.actorType });
   await publishEvent(db, { type: 'time.entry_created', aggregateType: 'time_entry', aggregateId: id, payload: { taskId: timer.taskId, projectId: task.projectId, userId: timer.userId, durationSeconds, billable, source: 'timer' }, actorId: actor.userId, actorType: actor.actorType });

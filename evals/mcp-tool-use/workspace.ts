@@ -1138,9 +1138,10 @@ export class FakeWorkspace {
     for (const r of open) receivablesTotal[r.currency] = round2((receivablesTotal[r.currency] ?? 0) + r.outstanding);
     const dated = open.filter((r): r is typeof r & { dueDate: string } => !!r.dueDate);
     const aging: AgingRow[] = computeAging(open.map((r) => ({ currency: r.currency, outstanding: r.outstanding, dueDate: r.dueDate ?? asOf })), asOf);
-    const period = new Map<string, { currency: string; invoiced: number; paid: number }>();
-    for (const i of s.invoices.filter((x) => !x.deletedAt && x.status !== 'canceled' && x.issueDate >= from && x.issueDate <= to)) {
-      const row = period.get(i.currency) ?? { currency: i.currency, invoiced: 0, paid: 0 };
+    // Paid counts by issue date here: the fixture keeps no payment dates.
+    const period = new Map<string, { currency: string; invoiced: number; credited: number; paid: number }>();
+    for (const i of s.invoices.filter((x) => !x.deletedAt && !['draft', 'canceled'].includes(x.status) && x.issueDate >= from && x.issueDate <= to)) {
+      const row = period.get(i.currency) ?? { currency: i.currency, invoiced: 0, credited: 0, paid: 0 };
       row.invoiced += Number(i.total);
       row.paid += Number(i.amountPaid);
       period.set(i.currency, row);
@@ -1215,11 +1216,11 @@ export class FakeWorkspace {
     const projects = this.visibleProjects().filter((p) => p.companyId === id && !p.deletedAt);
     const closed = new Set(s.statuses.filter((x) => x.category === 'done' || x.category === 'canceled').map((x) => x.id));
     const openTasks = s.tasks.filter((t) => !t.deletedAt && projects.some((p) => p.id === t.projectId) && !closed.has(t.statusId)).length;
-    const invoices = s.invoices.filter((i) => i.companyId === id && !i.deletedAt);
+    const invoices = s.invoices.filter((i) => i.companyId === id && !i.deletedAt && !['draft', 'canceled'].includes(i.status));
     const currencies = [...new Set(invoices.map((i) => i.currency))];
     const billing = currencies.map((currency) => {
       const mine = invoices.filter((i) => i.currency === currency);
-      const owed = mine.filter((i) => !['paid', 'canceled', 'draft'].includes(i.status));
+      const owed = mine.filter((i) => i.status !== 'paid');
       return {
         currency,
         invoiced: moneyText(mine.reduce((n, i) => n + Number(i.total), 0)),

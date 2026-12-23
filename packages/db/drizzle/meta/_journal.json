@@ -554,6 +554,13 @@
       "when": 1798068471792,
       "tag": "0078_assistant_read_at",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1798069074936,
+      "tag": "0079_time_entry_cost_currency",
+      "breakpoints": true
     }
   ]
 }

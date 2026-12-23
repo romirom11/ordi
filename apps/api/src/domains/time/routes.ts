@@ -12,16 +12,6 @@ import { err } from '../../lib/errors';
 import { page } from '../../lib/http';
 import * as svc from './service';
 
-/**
- * cost_rate is derived from compensation (PRD §11.10), so an entry only carries
- * it for finance.read_costs – time.read_all alone must not reveal pay.
- */
-function withoutCost<T extends { costRate?: unknown }>(actor: Actor, entry: T): T | Omit<T, 'costRate'> {
-  if (hasPerm(actor, 'finance.read_costs')) return entry;
-  const { costRate: _costRate, ...rest } = entry;
-  return rest;
-}
-
 /** Passes when the actor holds ANY of the given permissions (PRD §4.5). */
 function guardAny(...perms: Permission[]): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
@@ -58,18 +48,18 @@ export function timeRoutes() {
       userId: c.req.query('userId'), taskId: c.req.query('taskId'), companyId: c.req.query('companyId'), limit,
     }, hasPerm(actor, 'time.read_all'));
     const res = page(rows, limit, (r) => ({ startedAt: r.startedAt }));
-    return c.json({ ...res, data: res.data.map((r) => withoutCost(actor, r)) });
+    return c.json({ ...res, data: res.data.map((r) => svc.withoutCost(actor, r)) });
   });
 
   app.get('/time/entries/:id', guardAny('time.track', 'time.read_all'), async (c) => {
     const actor = currentActor(c);
-    return c.json(withoutCost(actor, await svc.getEntryDetail(actor, c.req.param('id'), hasPerm(actor, 'time.read_all'))));
+    return c.json(svc.withoutCost(actor, await svc.getEntryDetail(actor, c.req.param('id'), hasPerm(actor, 'time.read_all'))));
   });
 
   app.get('/time/tasks/:taskId', guardAny('time.track', 'time.read_all'), async (c) => {
     const actor = currentActor(c);
     const res = await svc.taskTime(actor, c.req.param('taskId'), hasPerm(actor, 'time.read_all'));
-    return c.json({ ...res, entries: res.entries.map((e) => withoutCost(actor, e)) });
+    return c.json({ ...res, entries: res.entries.map((e) => svc.withoutCost(actor, e)) });
   });
 
   app.post('/time/entries', guard('time.track'), async (c) => {
@@ -82,7 +72,7 @@ export function timeRoutes() {
     const body = timeEntryUpdateSchema.parse(await c.req.json());
     const actor = currentActor(c);
     const entry = await svc.updateEntry(actor, c.req.param('id'), body, hasPerm(actor, 'time.manage'), hasPerm(actor, 'time.read_all'));
-    return c.json(withoutCost(actor, await svc.shownRawEntry(actor, entry, hasPerm(actor, 'time.read_all'))));
+    return c.json(svc.withoutCost(actor, await svc.shownRawEntry(actor, entry, hasPerm(actor, 'time.read_all'))));
   });
 
   app.delete('/time/entries/:id', guardAny('time.track', 'time.manage'), async (c) => {
@@ -145,7 +135,7 @@ export function timeRoutes() {
     if (!weekStart || !/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) throw err.validation('weekStart (YYYY-MM-DD) required');
     const actor = currentActor(c);
     const week = await svc.myWeek(actor, weekStart, { from: c.req.query('from'), to: c.req.query('to') });
-    return c.json({ ...week, days: week.days.map((d) => ({ ...d, entries: d.entries.map((e) => withoutCost(actor, e)) })) });
+    return c.json({ ...week, days: week.days.map((d) => ({ ...d, entries: d.entries.map((e) => svc.withoutCost(actor, e)) })) });
   });
 
   return app;
