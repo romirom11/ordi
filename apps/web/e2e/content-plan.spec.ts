@@ -33,24 +33,23 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await api(page, 'post', `/content/brands/${brand.id}/accounts`, { networkId: x.id, handle: `@ordi_${stamp.toLowerCase()}` });
   await api(page, 'post', `/content/brands/${brand.id}/rubrics`, { name: 'Product', targetShare: 40 });
 
-  // A new thread from the plan opens in its card.
+  // Written in the composer, it is saved as a draft and opens in its card.
   await page.goto('/content');
   await expect(page.getByTestId('content-month')).toBeVisible();
   await page.getByRole('button', { name: 'New publication' }).click();
   const dialog = page.getByRole('dialog', { name: 'New publication' });
   await dialog.getByRole('button', { name: 'Account', exact: true }).click();
   await page.getByRole('menuitemradio', { name: `Ordi ${stamp} · @ordi_${stamp.toLowerCase()}` }).click();
-  await dialog.getByRole('button', { name: 'Type', exact: true }).click();
-  await page.getByRole('menuitemradio', { name: 'Thread', exact: true }).click();
+  await dialog.getByLabel('Part 1', { exact: true }).fill('We are launching ordi content planning today.');
+  await dialog.getByRole('button', { name: /^Details/ }).click();
   await dialog.getByPlaceholder('What it is about, in a few words').fill('Launch thread');
-  await dialog.getByRole('button', { name: 'Create' }).click();
+  await dialog.getByRole('button', { name: 'Save draft' }).click();
 
   const card = page.getByRole('dialog', { name: 'Launch thread' });
   await expect(card).toBeVisible();
   await expect(page).toHaveURL(/[?&]item=/);
 
-  // Two parts; the brand's ban shows under the part as it is typed.
-  await card.getByLabel('Part 1', { exact: true }).fill('We are launching ordi content planning today.');
+  // A second part makes the post a thread; the brand's ban shows under the part as it is typed.
   await card.getByRole('button', { name: 'Add part' }).click();
   await card.getByLabel('Part 2', { exact: true }).fill('Approval is by a person — always.');
   await expect(card.getByText('Uses "—", which the brand bans.')).toBeVisible();
@@ -63,8 +62,8 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await card.getByLabel('Publish at', { exact: true }).fill(tomorrow());
   await card.getByLabel('Publish at', { exact: true }).press('Enter');
   await card.getByLabel('Time', { exact: true }).fill('10:00');
-  await card.getByRole('button', { name: 'Rubric', exact: true }).click();
-  await page.getByRole('menuitemradio', { name: 'Product', exact: true }).click();
+  // The brand's rubric came with the composer; the fold says what it holds.
+  await expect(card.getByRole('button', { name: /^Details/ })).toContainText('Thread · Product · Launch thread');
   await card.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Saved', { exact: true }).first()).toBeVisible();
 

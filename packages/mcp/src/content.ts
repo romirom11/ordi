@@ -463,7 +463,7 @@ const writeFields = {
   publishAt: z.string().nullable().optional().describe('When it goes out: 2026-12-03T10:00 read in timezone, or with an offset (2026-12-03T10:00+02:00). null clears it.'),
   timezone: z.string().optional().describe('The IANA zone the time is planned in, e.g. Europe/Kyiv; also how a publishAt without an offset is read'),
   topic: z.string().optional().describe('A few words on what it is about'),
-  rubric: z.string().nullable().optional().describe('One of the brand\'s rubrics, by name or id (get_brand lists them); needed before review'),
+  rubric: z.string().nullable().optional().describe('One of the brand\'s rubrics, by name or id (get_brand lists them); needed before review, unless the brand has no rubrics'),
   mediaNote: z.string().nullable().optional().describe('What media it still needs, e.g. "a chart of the funnel"'),
   blocker: z.string().nullable().optional().describe('Why it cannot go to review yet; while set, submitting is refused. null clears it.'),
   sources: z.array(z.string().url()).optional().describe('Links to where the facts in it come from'),
@@ -731,7 +731,7 @@ export function registerContentTools(
     return { action: out.action, changed: out.changed, ...writeReceipt(out.item) };
   }, VERSIONED));
 
-  server.tool('submit_for_review', 'Send a draft to review, with the version from get_content or your last write. It needs an active account, a rubric, a publish time, text, no blocker, and for a comment or reply batch the target link; a refusal lists everything missing. Fix the text-check warnings first. '
+  server.tool('submit_for_review', 'Send a draft to review, with the version from get_content or your last write. It needs an active account, a rubric (when the brand has rubrics), a publish time, text, no blocker, and for a comment or reply batch the target link; a refusal lists everything missing. Fix the text-check warnings first. '
     + 'A person then reviews it: they approve or return it in the ordi app, or read it and tell you to (approve_content, return_content). Tell the person it waits for their review, never that it is approved.', {
     id: z.string().describe('The publication\'s id'),
     version: z.number().int().describe('The version get_content (or your last write) returned'),

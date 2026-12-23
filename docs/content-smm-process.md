@@ -29,6 +29,11 @@ its own drafts included.
 
 ## 0. Set up a brand (the Lead)
 
+In the app: Content → Plan, "Set up a brand" (or Brands → New brand). Name
+it, pick the network and type the handle, and pick the project or have one
+made. The brand gets one general rubric, and you can write at once. Fill in
+the brand card when you have time: the checks in the editor come from it.
+
 An agent sets a brand up as a person with its project role does; nothing
 here waits for approval.
 
@@ -48,6 +53,12 @@ here waits for approval.
 
 ## 1. Write drafts (writers)
 
+In the app, "New publication" opens on the text. The account, tomorrow's
+time and the rubric are filled in; change what is wrong, and open Details
+for the rest. "Submit for review" saves it and sends it in one step.
+
+An agent writes the same way over MCP:
+
 - Read the brand card first: `get_brand`. Its bans, tone, number rules and
   facts are the rules of the text.
 - Start from the idea bank (`list_ideas`, `idea_to_content`) or write a new
@@ -56,8 +67,8 @@ here waits for approval.
 - Every write returns warnings: a part over the network's limit, a word or
   symbol the card bans (the em dash included). The draft is saved anyway.
   Fix every warning with `update_content` before it goes to review.
-- A draft needs an account, a time, a rubric and text before it can go to
-  review. Something it waits for (a chart, a fact to confirm) goes in its
+- A draft needs an account, a time, text and a rubric (when the brand has
+  rubrics) before it can go to review. Something it waits for (a chart, a fact to confirm) goes in its
   blocker, which stops it from being submitted.
 
 ## 2. Assemble tomorrow's batch (the Lead)

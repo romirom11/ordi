@@ -10,7 +10,7 @@
  * holds the card, so it stays out of every general feed.
  */
 import { describe, it, expect, beforeAll, vi } from 'vitest';
-import { getDb, schema, eq } from '@ordi/db';
+import { getDb, schema, eq, sql } from '@ordi/db';
 import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 
 /**
@@ -86,6 +86,39 @@ describe('a brand and its card', () => {
     expect(b.card.facts).toEqual([{ id: expect.any(String), text: '40 clients', sourceUrl: null, confirmed: false }]);
     expect(b.accounts).toEqual([expect.objectContaining({ handle: '@solovei', network: expect.objectContaining({ id: 'cnet_x', kind: 'x', charLimit: 280 }) })]);
     expect(b.rubrics).toEqual([expect.objectContaining({ name: 'Analytics', targetShare: 40, color: '#1f6feb' })]);
+  });
+
+  it('is created with its first accounts and rubrics together, or not at all', async () => {
+    const res = await owner.post('/content/brands', {
+      projectId: acme, name: 'Starter', color: '#0a7d4f',
+      accounts: [{ networkId: 'cnet_telegram', handle: '@starter' }], rubrics: [{ name: 'General' }],
+    });
+    expect(res.status).toBe(201);
+    const brand = await json(res);
+    expect(brand.accounts).toEqual([expect.objectContaining({ handle: '@starter', kind: 'page', network: expect.objectContaining({ kind: 'telegram' }) })]);
+    expect(brand.rubrics).toEqual([expect.objectContaining({ name: 'General', targetShare: null, color: '#0a7d4f' })]);
+    const trail = (await json(owner.get(`/content/brands/${brand.id}/activity`))).data.map((a: { action: string }) => a.action);
+    expect(trail.sort()).toEqual(['account_added', 'created', 'rubric_added']);
+
+    const before = (await json(owner.get('/content/brands'))).data.length;
+    const bad = await owner.post('/content/brands', { projectId: acme, name: 'Half made', accounts: [{ networkId: 'cnet_nope', handle: '@x' }] });
+    expect(bad.status).toBe(404);
+    // A write that fails after the brand and its account are in takes them back out.
+    const { db } = getDb();
+    await db.execute(sql`create function refuse_rubric() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`);
+    await db.execute(sql`create trigger refuse_rubric before insert on content_rubrics for each row when (new.name = 'Refused') execute function refuse_rubric()`);
+    try {
+      const failed = await owner.post('/content/brands', {
+        projectId: acme, name: 'Half made', accounts: [{ networkId: 'cnet_x', handle: '@half' }], rubrics: [{ name: 'Refused' }],
+      });
+      expect(failed.status).toBe(500);
+    } finally {
+      await db.execute(sql`drop trigger refuse_rubric on content_rubrics`);
+      await db.execute(sql`drop function refuse_rubric()`);
+    }
+    expect((await json(owner.get('/content/brands'))).data).toHaveLength(before);
+    expect(await db.select().from(schema.contentAccounts).where(eq(schema.contentAccounts.handle, '@half'))).toEqual([]);
+    await owner.del(`/content/brands/${brand.id}`);
   });
 
   it('refuses a second brand of the same name in one project, whatever its case', async () => {

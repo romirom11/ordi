@@ -58,7 +58,8 @@ test('on a phone a day shows bars that stay inside it, and "+n" lists the whole 
   // A bar is a button named for its time, account, title and status, big enough to tap.
   const first = day.getByRole('button', { name: new RegExp(`${titles[0]}, Draft`) });
   await expect(first).toBeVisible();
-  expect((await first.boundingBox())!.height).toBeGreaterThanOrEqual(28);
+  // Polled: the page scales in when it opens, and is a little smaller until then.
+  await expect.poll(async () => (await first.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(28);
   await first.click();
   await expect(page.getByRole('dialog', { name: titles[0] })).toBeVisible();
   await page.keyboard.press('Escape');

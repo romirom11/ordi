@@ -364,6 +364,24 @@ export class ContentRoutes {
     return this.s.contentBrands.some((b) => !b.deletedAt && b.projectId === projectId && b.id !== except && b.name.toLowerCase() === name.toLowerCase());
   }
 
+  private addAccount(b: Row, input: { networkId: string; handle: string; url?: string | null; kind: string }): Row {
+    const row = {
+      id: this.ctx.nextId(), brandId: b.id, networkId: input.networkId, handle: input.handle, url: input.url ?? null, kind: input.kind,
+      position: this.s.contentAccounts.filter((a) => a.brandId === b.id).length, archived: false,
+    };
+    this.s.contentAccounts.push(row);
+    return row;
+  }
+
+  private addRubric(b: Row, input: { name: string; targetShare?: number | null; color?: string }): Row {
+    const row = {
+      id: this.ctx.nextId(), brandId: b.id, name: input.name, targetShare: input.targetShare ?? null, color: input.color ?? b.color,
+      position: this.s.contentRubrics.filter((r) => r.brandId === b.id).length, archived: false,
+    };
+    this.s.contentRubrics.push(row);
+    return row;
+  }
+
   private routeSetup(method: string, kind: string | undefined, id: string | undefined, action: string | undefined, qs: URLSearchParams, body: any): unknown {
     if (kind === 'networks' && method === 'GET' && !id) {
       return { data: this.s.contentNetworks.filter((n) => qs.get('archived') === '1' || !n.archivedAt).sort((a, b) => a.position - b.position).map((n) => this.networkView(n)) };
@@ -372,6 +390,8 @@ export class ContentRoutes {
       const input = parse(contentBrandInputSchema, body);
       if (!this.ctx.visible(input.projectId)) throw notFound('Project');
       if (this.nameTaken(input.projectId, input.name)) throw domainRule(`This project already has a brand named "${input.name}"`);
+      // All of it or nothing: the networks are checked before anything is written.
+      for (const a of input.accounts ?? []) this.liveNetwork(a.networkId);
       const row: Row = {
         id: this.ctx.nextId(), projectId: input.projectId, name: input.name, color: input.color, language: input.language,
         positioning: input.positioning ?? '', audience: input.audience ?? '', tone: input.tone ?? '',
@@ -381,6 +401,8 @@ export class ContentRoutes {
         position: this.s.contentBrands.length, version: 1, createdBy: this.s.me, createdAt: this.ctx.now(), updatedAt: this.ctx.now(), deletedAt: null,
       };
       this.s.contentBrands.push(row);
+      for (const a of input.accounts ?? []) this.addAccount(row, a);
+      for (const r of input.rubrics ?? []) this.addRubric(row, r);
       return this.ctx.created(this.brandView(row));
     }
     if (kind === 'brands' && id && !action && method === 'PATCH') {
@@ -410,11 +432,7 @@ export class ContentRoutes {
       const input = parse(contentAccountInputSchema, body);
       const b = this.brand(id);
       this.liveNetwork(input.networkId);
-      const row = {
-        id: this.ctx.nextId(), brandId: b.id, networkId: input.networkId, handle: input.handle, url: input.url ?? null, kind: input.kind,
-        position: this.s.contentAccounts.filter((a) => a.brandId === b.id).length, archived: false,
-      };
-      this.s.contentAccounts.push(row);
+      const row = this.addAccount(b, input);
       return this.ctx.created(this.accountView(row));
     }
     if (kind === 'accounts' && id && method === 'PATCH') {
@@ -428,11 +446,7 @@ export class ContentRoutes {
     if (kind === 'brands' && id && method === 'POST' && action === 'rubrics') {
       const input = parse(contentRubricInputSchema, body);
       const b = this.brand(id);
-      const row = {
-        id: this.ctx.nextId(), brandId: b.id, name: input.name, targetShare: input.targetShare ?? null, color: input.color ?? b.color,
-        position: this.s.contentRubrics.filter((r) => r.brandId === b.id).length, archived: false,
-      };
-      this.s.contentRubrics.push(row);
+      const row = this.addRubric(b, input);
       return this.ctx.created(this.rubricView(row));
     }
     if (kind === 'rubrics' && id && method === 'PATCH') {
@@ -625,7 +639,7 @@ export class ContentRoutes {
     if (snapshotChanged.length && i.status === 'approved' && next.status === i.status) next.status = 'draft';
     if (snapshotChanged.length && i.status === 'paused' && i.pausedFrom === 'approved') next.pausedFrom = 'draft';
     const standing = next.status === 'paused' ? next.pausedFrom : next.status;
-    if (!next.rubricId && RUBRIC_REQUIRED.includes(standing)) {
+    if (i.rubricId && !next.rubricId && RUBRIC_REQUIRED.includes(standing)) {
       throw domainRule(`A publication that is ${String(standing).replace('_', ' ')} keeps its rubric; move it back to draft to clear it`, { field: 'rubricId' });
     }
     if (!changed.size) return this.itemView(i, true);
@@ -694,8 +708,10 @@ export class ContentRoutes {
     const out: string[] = [];
     const a = this.s.contentAccounts.find((x) => x.id === i.accountId);
     if (!a || a.archived) out.push('its account is archived: pick an active one');
-    if (!i.rubricId) out.push('it has no rubric');
-    else {
+    if (!i.rubricId) {
+      // A brand with no rubrics in use is not held to one.
+      if (this.s.contentRubrics.some((r) => r.brandId === i.brandId && !r.archived)) out.push('it has no rubric');
+    } else {
       const r = this.s.contentRubrics.find((x) => x.id === i.rubricId);
       if (!r || r.brandId !== i.brandId) out.push('its rubric is not one of the brand\'s');
       else if (r.archived) out.push(`its rubric "${r.name}" is archived`);

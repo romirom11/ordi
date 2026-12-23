@@ -7,7 +7,7 @@
  * A clean draft follows every refetch; a dirty one is never overwritten, and
  * a newer version on the server shows as a notice offering to reload.
  */
-import type { ContentItemType } from '@ordi/shared';
+import { CONTENT_ITEM_TYPES_WITH_TARGET, type ContentItemType } from '@ordi/shared';
 import type { ContentItem } from '../../lib/queries';
 
 export interface ItemDraft {
@@ -124,4 +124,30 @@ export function isItemReceipt(r: ItemActionResult): r is Exclude<ItemActionResul
 export function isItemLost(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
   return status === 404 || status === 403;
+}
+
+/** What still stands between a draft and review, as the API's submit checks it (R7). */
+export type ReviewGap = 'text' | 'publishAt' | 'rubric' | 'rubricArchived' | 'target' | 'blocker';
+
+/** `rubrics`: the brand's, archived ones included; left out where the reader cannot see them. */
+export function reviewGaps(d: ItemDraft, rubrics: ReadonlyArray<{ id: string; archived: boolean }> | undefined): ReviewGap[] {
+  const out: ReviewGap[] = [];
+  if (!d.parts.some((p) => p.body.trim())) out.push('text');
+  if (!d.publishAt) out.push('publishAt');
+  if (!d.rubricId && rubrics?.some((r) => !r.archived)) out.push('rubric');
+  if (d.rubricId && rubrics?.some((r) => r.id === d.rubricId && r.archived)) out.push('rubricArchived');
+  if (CONTENT_ITEM_TYPES_WITH_TARGET.includes(d.type) && !d.targetUrl.trim()) out.push('target');
+  if (d.blocker.trim()) out.push('blocker');
+  return out;
+}
+
+/** The gaps that sit in the folded details: one of them opens the fold. */
+export const FOLDED_GAPS: readonly ReviewGap[] = ['rubric', 'rubricArchived', 'target', 'blocker'];
+
+/**
+ * The type once its parts changed: a post that got a second part is a
+ * thread. Nothing else moves on its own.
+ */
+export function typeForParts(type: ContentItemType, parts: number): ContentItemType {
+  return type === 'post' && parts > 1 ? 'thread' : type;
 }

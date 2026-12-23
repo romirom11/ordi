@@ -666,6 +666,29 @@ describe('the rubric from review on', () => {
   });
 });
 
+describe('a brand without rubrics', () => {
+  it('sends a publication to review and out without one, and holds the next to a rubric once the brand has one', async () => {
+    const brand = await json(owner.post('/content/brands', {
+      projectId: beta, name: 'Plain', accounts: [{ networkId: 'cnet_x', handle: '@plain' }],
+    }));
+    const post = () => json(owner.post('/content/items', { accountId: brand.accounts[0].id, publishAt: PUBLISH_AT, parts: [{ body: 'Hello.' }] }));
+    const first = await post();
+    const review = await json(owner.post(`/content/items/${first.id}/submit`, { version: first.version }));
+    expect(review).toMatchObject({ status: 'in_review', rubric: null });
+    // Editing it in review is not refused for the rubric it never had.
+    const edited = await json(owner.patch(`/content/items/${first.id}`, { version: review.version, topic: 'Greeting' }));
+    expect(edited).toMatchObject({ status: 'in_review', topic: 'Greeting' });
+    const ok = await json(owner.post(`/content/items/${first.id}/approve`, { version: edited.version }));
+    expect(ok).toMatchObject({ status: 'approved', snapshotHash: expect.any(String) });
+
+    await json(owner.post(`/content/brands/${brand.id}/rubrics`, { name: 'General' }));
+    const second = await post();
+    const refused = await owner.post(`/content/items/${second.id}/submit`, { version: second.version });
+    expect(refused.status).toBe(422);
+    expect((await json(refused)).error.details.problems).toEqual(['it has no rubric']);
+  });
+});
+
 describe('an edit to the account a publication goes out from', () => {
   it('pins the handle and the network in the snapshot, and withdraws the approvals on it when either changes', async () => {
     const account = (await json(owner.post(`/content/brands/${solovei}/accounts`, { networkId: 'cnet_x', handle: '@dest' }))).id;

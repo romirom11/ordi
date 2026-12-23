@@ -12,17 +12,13 @@
  *   side panel at /content/media/:id. Not offered to a guest of a project.
  */
 import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, Image as ImageIcon, Lightbulb, Megaphone, Plus, Search, Tag } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
 import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
 import { useContentBrands, type ContentBrand } from '../lib/queries';
-import type { ProjectOption } from '../lib/projectRoles';
-import { Breadcrumbs, Button, EmptyState, Input, PageHeader, Skeleton, Tabs } from '../components/ui';
-import { SearchSelect } from '../components/SearchSelect';
-import { Dialog, DialogBody, DialogFooter, toast } from '../components/overlays';
-import { BrandPanel, CONTENT_LANGUAGES } from '../components/content/BrandPanel';
+import { Breadcrumbs, Button, EmptyState, PageHeader, Skeleton, Tabs } from '../components/ui';
+import { BrandPanel } from '../components/content/BrandPanel';
+import { BrandStart } from '../components/content/BrandStart';
 import { BrandDot, NetworkIcon, useBrandProjects } from '../components/content/shared';
 import { fill } from '../components/content/i18n';
 import { ContentPlan, writableBrands } from '../components/content/ContentPlan';
@@ -46,14 +42,17 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
   const can = useCan();
   const library = can('projects.read');
   const brands = useContentBrands();
-  const [creating, setCreating] = useState(false);
+  // The guided start of a brand: from the Brands tab, or to write the first post.
+  const [starting, setStarting] = useState<null | 'brand' | 'write'>(null);
   const [creatingItem, setCreatingItem] = useState(false);
+  const [firstAccount, setFirstAccount] = useState<string | null>(null);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
   const [brandQuery, setBrandQuery] = useState('');
   // A brand is created in a project where the user is a member or admin; a
-  // guest of a project reads its brands but never creates one.
-  const targets = useBrandProjects('member').projects;
-  const mayCreate = targets.length > 0;
+  // guest of a project reads its brands but never creates one. Someone who may
+  // create projects can start with none (BrandStart).
+  const { projects: targets, all: allProjects, loading: projectsLoading } = useBrandProjects('member');
+  const mayCreate = targets.length > 0 || (library && can('projects.create'));
   const list = brands.data ?? [];
   // The idea bank is working material: a guest's brands carry no rubrics, and no ideas.
   const seesIdeas = list.some((b) => b.rubrics !== undefined);
@@ -69,7 +68,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
           tab === 'plan' ? (writableBrands(list).length > 0 && (
             <Button size="sm" onClick={() => setCreatingItem(true)}><Plus size={14} /> {t('content.newItem')}</Button>
           )) : tab === 'brands' ? (mayCreate && (
-            <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> {t('content.newBrand')}</Button>
+            <Button size="sm" onClick={() => setStarting('brand')}><Plus size={14} /> {t('content.newBrand')}</Button>
           )) : undefined
         }
       />
@@ -89,7 +88,10 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
       </TabToolbar>
 
       {tab === 'plan' ? (
-        <ContentPlan brands={list} brandsLoading={brands.isLoading} creating={creatingItem} onCreating={setCreatingItem} toolbarSlot={toolbarSlot} />
+        <ContentPlan
+          brands={list} brandsLoading={brands.isLoading} creating={creatingItem} onCreating={setCreatingItem}
+          accountId={firstAccount} onStart={mayCreate ? () => setStarting('write') : undefined} toolbarSlot={toolbarSlot}
+        />
       ) : tab === 'ideas' ? (
         <IdeasView brands={list} brandsLoading={brands.isLoading} toolbarSlot={toolbarSlot} />
       ) : tab === 'media' ? (
@@ -105,14 +107,29 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
           onQuery={setBrandQuery}
           toolbarSlot={toolbarSlot}
           mayCreate={mayCreate}
-          onCreate={() => setCreating(true)}
+          onCreate={() => setStarting('brand')}
           onOpen={(id) => navigate(`/content/brands/${id}`)}
         />
       )}
 
       <BrandPanel brandId={brandId ?? null} onClose={() => navigate('/content/brands')} />
       {library && <AssetPanel assetId={assetId ?? null} onClose={() => navigate('/content/media')} />}
-      <NewBrandDialog open={creating} onClose={() => setCreating(false)} projects={targets} />
+      <BrandStart
+        open={starting !== null}
+        writing={starting === 'write'}
+        onClose={() => setStarting(null)}
+        projects={targets}
+        allProjects={allProjects}
+        loadingProjects={projectsLoading}
+        onCreated={(brand) => {
+          const write = starting === 'write';
+          setStarting(null);
+          if (write) {
+            setFirstAccount(brand.accounts[0]?.id ?? null);
+            setCreatingItem(true);
+          } else navigate(`/content/brands/${brand.id}`);
+        }}
+      />
     </div>
   );
 }
@@ -193,69 +210,5 @@ function BrandRow({ brand: b, onOpen }: { brand: ContentBrand; onOpen: () => voi
       </div>
       {b.rubrics && <span className="shrink-0 text-xs text-faint">{fill(t('content.rubricCount'), { n: rubrics.length })}</span>}
     </button>
-  );
-}
-
-function NewBrandDialog({ open, onClose, projects }: { open: boolean; onClose: () => void; projects: ProjectOption[] }) {
-  const t = useT();
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-  const [name, setName] = useState('');
-  const [projectId, setProjectId] = useState('');
-  const [color, setColor] = useState('#6b7280');
-  const [language, setLanguage] = useState('uk');
-
-  const create = useMutation({
-    mutationFn: () => api.post<ContentBrand>('/content/brands', { name: name.trim(), projectId, color, language }),
-    onSuccess: (b) => {
-      qc.invalidateQueries({ queryKey: ['content-brands'] });
-      toast(t('content.created'));
-      setName('');
-      onClose();
-      navigate(`/content/brands/${b.id}`);
-    },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.saveFailed')),
-  });
-
-  return (
-    <Dialog open={open} onClose={onClose} title={t('content.newBrand')} width={460}>
-      <DialogBody onSubmit={(e) => { e.preventDefault(); if (name.trim() && projectId) create.mutate(); }}>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.name')}</span>
-          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.project')}</span>
-          <SearchSelect
-            className="w-full"
-            value={projectId}
-            onChange={setProjectId}
-            placeholder={t('content.pickProject')}
-            ariaLabel={t('content.project')}
-            options={projects.map((p) => ({ value: p.id, label: p.name, hint: p.key ?? undefined }))}
-          />
-        </label>
-        <div className="flex items-end gap-3">
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.color')}</span>
-            <input type="color" value={color} onChange={(e) => setColor(e.target.value)} className="h-8 w-12 cursor-pointer rounded-md border border-input bg-transparent p-0.5" />
-          </label>
-          <label className="block flex-1">
-            <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.language')}</span>
-            <SearchSelect
-              className="w-full"
-              value={language}
-              onChange={setLanguage}
-              ariaLabel={t('content.language')}
-              options={CONTENT_LANGUAGES.map((l) => ({ value: l, label: t(`content.lang.${l}`, l) }))}
-            />
-          </label>
-        </div>
-        <DialogFooter>
-          <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
-          <Button type="submit" size="sm" variant="primary" disabled={!name.trim() || !projectId || create.isPending}>{t('content.create')}</Button>
-        </DialogFooter>
-      </DialogBody>
-    </Dialog>
   );
 }

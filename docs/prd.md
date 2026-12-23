@@ -644,7 +644,7 @@ The content plan of the agency's own brands and its clients' brands: what goes o
 ### 12a.2. Statuses and approval
 
 - The statuses are fixed: `idea` → `draft` → `in_review` → `approved` → `published`, plus `paused`, which remembers the status it left and resumes to it.
-- **Submitting** needs an active account, a rubric of the brand, `publish_at`, a non-empty part and no blocker.
+- **Submitting** needs an active account, a rubric of the brand (when it has active ones: a brand without rubrics is not held to one), `publish_at`, a non-empty part and no blocker.
 - **A person decides; the approval names who recorded it.** Approving and returning take the same project access as any review step (member rank on the brand's project, a guest of it included), from a person in the app or an agent over a token: the owner reads a draft and tells their agent "approved", and the agent approves it with `approve_content`. Every MCP description tells an agent to approve or return only when a person who read the publication told it to, never on its own judgement. Bulk approval ("1-3 yes") approves each publication against the version that was read. One that changed meanwhile is listed as changed and left in review.
 - **The snapshot.** Approving freezes a snapshot of what goes out: the parts, the pinned media versions in order, the account (id, handle, network), the type, `publish_at` and the target URL. It is stored with its SHA-256 hash over a canonical JSON (`content_item_approvals`; the newest row is the live one). `get_content` returns the snapshot and its hash. `mark_published` takes the URL and the hash the agent published from, and refuses a stale one.
 - **Edits after approval** send it back. Any change to the text, account, type, time, target or media of an approved publication moves it to `draft` in the same transaction that bumps its version, and records why. A change to an account's handle or network withdraws the approvals on it.
@@ -678,7 +678,7 @@ The live stream sends publication events to the project's people with `projects.
 | CRM | `link_content_to_lead`, `list_lead_touches`, `log_lead_reply` |
 
 - Every write route of the module has a tool; a test (`content-mcp-parity.test.ts`) fails on a new route without one.
-- `create_brand` takes the card, accounts and rubrics in one call; `set_rubrics` adds and changes a brand's rubrics with their target shares in one call. Accounts and rubrics are archived, never deleted.
+- `create_brand` takes the card, accounts and rubrics in one call, and creates all of it or nothing; `set_rubrics` adds and changes a brand's rubrics with their target shares in one call. Accounts and rubrics are archived, never deleted.
 - `approve_content` and `return_content` are for a person's word: their descriptions, and those of every tool that touches status, say an agent approves or returns only when a person who read the publication told it to.
 - Every write returns the text-check warnings and saves anyway: a part over the network's limit, a word or symbol the brand card bans, the em dash included. The web editor shows the same checks, from one function in `@ordi/shared`.
 - `upsert_content` follows `upsert_task`: a re-run by the same key files no twin, and a person's edit since the last upsert is refused without `force`.
@@ -702,6 +702,15 @@ The live stream sends publication events to the project's people with `projects.
 - The run's brief names the publication and tells it to read the publication with `get_content`. The agent reads it under its own access, so text never travels in the event or the brief.
 - An automation starts only when the identity it runs as could see the publication's project on the live stream: never for a guest, and never for an agent outside the project.
 - A publication moved by an agent run starts no automation, so a publisher marking a post published does not start another run.
+
+### 12a.7. Writing a first post
+
+Plan [2026-12-24-004](plans/2026-12-24-004-feature-content-self-sufficient-plan.md), U1. Writing starts in the text, and every other field has a default the person sees and can change.
+
+- **The composer** ("New publication") opens with the cursor in the text. The account is the one used last in this browser; the time is tomorrow at the hour used last for the brand, or 10:00, in the workspace time zone; the rubric is the brand's furthest below its target this month, or its first. Rubric, type, topic, assignee, time zone, target link, sources, media note and blocker are folded under "Details", with a one-line summary. It saves a draft, or saves and submits in one step. A topic alone can be saved too, as a draft or an idea, to hold a slot in the plan. Text typed and not saved stays in this browser for a week, with the account it was written for.
+- **A second part makes a post a thread.** Other types do not change on their own.
+- **The card** has the same order: what was approved, the text, the account and time, the folded details, media. The fold opens by itself when something in it keeps a draft from review, and the card names what is missing.
+- **The guided start** asks for the brand's name, the network with the handle (or a pasted profile link) and the project, and offers a new project to someone who may create projects. `POST /content/brands` creates the brand with its first `accounts` and `rubrics` in one transaction: the start sends one account and one general rubric.
 
 ---
 

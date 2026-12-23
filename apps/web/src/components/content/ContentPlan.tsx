@@ -7,21 +7,19 @@
  */
 import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CalendarDays, ChevronLeft, ChevronRight, Inbox as InboxIcon } from 'lucide-react';
-import { CONTENT_ITEM_TYPES, type ContentItemType } from '@ordi/shared';
+import { CalendarDays, ChevronLeft, ChevronRight, Inbox as InboxIcon, PenLine } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { useNavigate, useSearchParams } from '../../lib/router';
 import { formatMonthTitle, today as todayDate } from '../../lib/dates';
 import { useContentItems, type ContentBrand, type ContentItem } from '../../lib/queries';
-import { Button, EmptyState, IconButton, Input, Skeleton, Tooltip } from '../ui';
-import { SearchSelect } from '../SearchSelect';
-import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
+import { Button, EmptyState, IconButton, Skeleton, Tooltip } from '../ui';
+import { ConfirmDialog, toast } from '../overlays';
 import type { SavedView } from '../views/SavedViewsBar';
 import { fill } from './i18n';
-import { accountOptions } from './shared';
 import { fmtDayHeading, fmtWhen, itemTitle } from './itemBits';
 import { ItemPanel } from './ItemPanel';
+import { Composer } from './Composer';
 import { RubricBalancePanel } from './RubricBalancePanel';
 import { FilterChipsRow, FilterMenu, ToolbarPortal, ViewFab } from '../views/ViewControls';
 import { PlanDisplayMenu, PlanSavedViews, usePlanFilters } from './PlanViewControls';
@@ -32,11 +30,16 @@ import {
 import { moveToDay, moveToHour, placeOnDay, stepAnchor, viewRange } from './schedule';
 import './planI18n';
 import './ideasI18n';
+import './composeI18n';
 
-export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolbarSlot }: {
+export function ContentPlan({ brands, brandsLoading, creating, onCreating, accountId, onStart, toolbarSlot }: {
   brands: ContentBrand[]; brandsLoading: boolean;
-  /** The New publication dialog: opened from the page header's primary action. */
+  /** The composer: opened from the page header's primary action. */
   creating: boolean; onCreating: (open: boolean) => void;
+  /** The account the composer starts on: the one the guided start just added. */
+  accountId?: string | null;
+  /** Opens the guided start; absent for someone who cannot create a brand. */
+  onStart?: () => void;
   /**
    * The trailing side of the page's tab strip (`TabToolbar`). The date
    * navigation and the undated tray render there, so tabs and "where in
@@ -113,6 +116,8 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
   const step = (dir: -1 | 1) => setParam('date', dayParam(stepAnchor(mode, anchor, dir)));
   const title = mode === 'month' ? formatMonthTitle(anchor) : `${fmtDayHeading(days[0]!)} – ${fmtDayHeading(days[days.length - 1]!)}`;
   const writable = writableBrands(brands);
+  // A brand of theirs that has no account to write for yet.
+  const bare = brands.find((b) => b.access.edit);
 
   const timeNav = (
     <>
@@ -166,7 +171,23 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
       {/* pb-16: room under the last row for the floating view controls. */}
       <div className="p-4 pb-16">
         {!brandsLoading && brands.every((b) => !b.accounts.length) ? (
-          <EmptyState icon={<CalendarDays size={20} />} title={t('content.planEmpty')} hint={t('content.noAccountsYet')} />
+          !brands.length && onStart ? (
+            <EmptyState
+              icon={<PenLine size={20} />}
+              title={t('content.start.title')}
+              hint={t('content.start.hint')}
+              action={<Button size="sm" variant="primary" onClick={onStart}>{t('content.start.action')}</Button>}
+            />
+          ) : bare ? (
+            <EmptyState
+              icon={<PenLine size={20} />}
+              title={t('content.start.noAccountTitle')}
+              hint={fill(t('content.start.noAccountHint'), { brand: bare.name })}
+              action={<Button size="sm" variant="primary" onClick={() => navigate(`/content/brands/${bare.id}`)}>{fill(t('content.start.openBrand'), { brand: bare.name })}</Button>}
+            />
+          ) : (
+            <EmptyState icon={<CalendarDays size={20} />} title={t('content.planEmpty')} hint={t('content.noAccountsYet')} />
+          )
         ) : (
           <div className="flex flex-col gap-3 md:flex-row md:items-start">
             <div className="min-w-0 flex-1">
@@ -198,7 +219,7 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
       </div>
 
       <ItemPanel itemId={itemId} onClose={close} />
-      <NewItemDialog open={creating} onClose={() => onCreating(false)} brands={writable} onCreated={(id) => { onCreating(false); open(id); }} />
+      <Composer open={creating} onClose={() => onCreating(false)} brands={writable} accountId={accountId} onCreated={(id) => { onCreating(false); open(id); }} />
       <ConfirmDialog
         open={!!pendingMove}
         onClose={() => setPendingMove(null)}
@@ -215,75 +236,4 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, toolb
 /** The brands a publication can be created for: writable, with an account in use. */
 export function writableBrands(brands: ContentBrand[]): ContentBrand[] {
   return brands.filter((b) => b.access.edit && b.accounts.some((a) => !a.archived));
-}
-
-function NewItemDialog({ open, onClose, brands, onCreated }: {
-  open: boolean; onClose: () => void; brands: ContentBrand[]; onCreated: (id: string) => void;
-}) {
-  const t = useT();
-  const qc = useQueryClient();
-  const accounts = brands.flatMap((b) => b.accounts.filter((a) => !a.archived).map((a) => ({ brand: b, account: a })));
-  const [accountId, setAccountId] = useState('');
-  const [type, setType] = useState<ContentItemType>('post');
-  const [status, setStatus] = useState<'idea' | 'draft'>('draft');
-  const [topic, setTopic] = useState('');
-  const chosen = accountId || accounts[0]?.account.id || '';
-  const create = useMutation({
-    mutationFn: () => api.post<ContentItem>('/content/items', { accountId: chosen, type, status, topic: topic.trim() }),
-    onSuccess: (it) => {
-      qc.invalidateQueries({ queryKey: ['content-items'] });
-      toast(t('content.new.created'));
-      setTopic('');
-      onCreated(it.id);
-    },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.action.failed')),
-  });
-  return (
-    <Dialog open={open} onClose={onClose} title={t('content.new.title')} width={460}>
-      <DialogBody onSubmit={(e) => { e.preventDefault(); if (chosen) create.mutate(); }}>
-        {accounts.length === 0 ? <p className="text-xs text-muted-foreground">{t('content.new.noAccounts')}</p> : (
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.filter.account')}</span>
-            <SearchSelect
-              className="w-full"
-              value={chosen}
-              onChange={setAccountId}
-              ariaLabel={t('content.filter.account')}
-              options={accountOptions(accounts)}
-            />
-          </label>
-        )}
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.filter.type')}</span>
-            <SearchSelect
-              className="w-full"
-              value={type}
-              onChange={(v) => setType(v as ContentItemType)}
-              ariaLabel={t('content.filter.type')}
-              options={CONTENT_ITEM_TYPES.map((ty) => ({ value: ty, label: t(`content.type.${ty}`) }))}
-            />
-          </label>
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.new.startAs')}</span>
-            <SearchSelect
-              className="w-full"
-              value={status}
-              onChange={(v) => setStatus(v as 'idea' | 'draft')}
-              ariaLabel={t('content.new.startAs')}
-              options={[{ value: 'draft', label: t('content.status.draft') }, { value: 'idea', label: t('content.status.idea') }]}
-            />
-          </label>
-        </div>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.item.topic')}</span>
-          <Input value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={500} placeholder={t('content.item.topicPlaceholder')} autoFocus />
-        </label>
-        <DialogFooter>
-          <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
-          <Button type="submit" size="sm" variant="primary" disabled={!chosen || create.isPending}>{t('content.new.create')}</Button>
-        </DialogFooter>
-      </DialogBody>
-    </Dialog>
-  );
 }
