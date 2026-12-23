@@ -26,7 +26,7 @@ import { Spinner, Button, Input, Card } from './components/ui';
 import { BrandMark } from './components/BrandMark';
 import { installErrorReporting } from './lib/sentry';
 import { installFileLinkRefresh } from './lib/fileLinks';
-import { isTauri, installExternalLinkHandler } from './lib/desktop';
+import { isTauri, installExternalLinkHandler, setTrayState } from './lib/desktop';
 import { getInstanceUrl, setInstanceUrl } from './lib/api';
 import { useT } from './lib/i18n';
 import { useState } from 'react';
@@ -36,6 +36,9 @@ applyStoredTheme();
 // Desktop only: the webview drops target="_blank" instead of asking the OS,
 // so every external link needs routing to the browser (no-op on the web).
 installExternalLinkHandler();
+// Desktop only: the tray menu's language, until the shell mounts for a
+// signed-in person and says the rest (components/DesktopTray.tsx).
+setTrayState({ locale: guessLocale(), signedIn: false });
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },

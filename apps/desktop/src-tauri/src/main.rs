@@ -1,8 +1,10 @@
 // ordi desktop (Tauri 2) – wraps apps/web unchanged (PRD §18).
-// Native features: tray (config), OS notifications (invoked from the web layer
+// Native features: the tray menu (tray.rs), OS notifications (invoked from the web layer
 // via the notification plugin), global quick-add shortcut (below), autostart,
 // deep links (ordi://…, handled by the web layer via plugin events), updater.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod tray;
 
 use tauri::{Emitter, Manager};
 // Only the runtime scheme registration below needs this trait, and that is
@@ -24,12 +26,19 @@ const UPDATE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(3
 #[derive(Default)]
 struct PendingUpdate(Mutex<Option<(Update, Vec<u8>)>>);
 
+/// One check at a time: the half-hourly round, the web layer and the tray menu
+/// may all ask at once, and each would download the same build.
+#[derive(Default)]
+struct UpdateCheck(tauri::async_runtime::Mutex<()>);
+
 /// Check for a newer build and download it, reporting what happened:
 /// "ready:<version>", "none" (nothing newer published yet) or "error". A build
 /// already downloaded is reported as ready without touching the network.
 /// Every successful download is announced to the web layer, which shows the
 /// quiet "Update" row in the sidebar.
 async fn check_and_download(app: tauri::AppHandle) -> String {
+    let check = app.state::<UpdateCheck>();
+    let _one_at_a_time = check.0.lock().await;
     if let Some(version) = pending_version(&app) {
         return format!("ready:{version}");
     }
@@ -45,6 +54,7 @@ async fn check_and_download(app: tauri::AppHandle) -> String {
                     *slot = Some((update, bytes));
                 }
                 let _ = app.emit("ordi://update-ready", version.clone());
+                tray::refresh(&app);
                 format!("ready:{version}")
             }
             Err(_) => "error".into(),
@@ -97,17 +107,38 @@ fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     app.restart();
 }
 
+/// Put the window in front of the person, wherever it was: minimised, behind
+/// other apps, or hidden together with the app (⌘H on macOS).
+fn show_main_window(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Hand a menu command to the web layer, which acts on it (lib/desktop.ts).
+fn send_menu_command(app: &tauri::AppHandle, command: &str) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.emit("ordi://menu", command);
+    }
+}
+
+/// For a tray command that ran without the window and has something to say.
+#[tauri::command]
+fn show_window(app: tauri::AppHandle) {
+    show_main_window(&app);
+}
+
 fn main() {
     tauri::Builder::default()
         // MUST be first (Tauri requirement). On Windows and Linux a deep link
         // starts a NEW process; without this the running window never hears
         // about ordi://auth and a browser sign-in can never finish.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
             // The second launch carries the URL in argv; hand it to the web
             // layer under the same event name the plugin uses.
             let urls: Vec<String> = argv
@@ -133,12 +164,8 @@ fn main() {
                     // Quick-add (PRD §18): bring the window up and let the web
                     // layer open its task quick-create modal.
                     if event.state() == ShortcutState::Pressed {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                            let _ = window.emit("ordi://quick-add", ());
-                        }
+                        show_main_window(app);
+                        let _ = app.emit("ordi://quick-add", ());
                     }
                 })
                 .build(),
@@ -148,13 +175,21 @@ fn main() {
             None,
         ))
         .manage(PendingUpdate::default())
-        .invoke_handler(tauri::generate_handler![check_update, update_status, install_update])
+        .manage(UpdateCheck::default())
+        .invoke_handler(tauri::generate_handler![
+            check_update,
+            update_status,
+            install_update,
+            show_window,
+            tray::set_tray_state
+        ])
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
+            if tray::on_menu_event(app, id) {
+                return;
+            }
             if let Some(command) = id.strip_prefix("ordi-") {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.emit("ordi://menu", command);
-                }
+                send_menu_command(app, command);
             }
         })
         .setup(|app| {
@@ -173,6 +208,7 @@ fn main() {
                 menu.append(&workspace)?;
                 app.set_menu(menu)?;
             }
+            tray::create(app.handle())?;
             // Best-effort: a failed registration (e.g. shortcut taken) must not
             // prevent the app from starting.
             let _ = app

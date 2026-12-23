@@ -27,12 +27,13 @@ export function timerElapsedAt(timer: ActiveTimer | null | undefined, receivedAt
     + Math.max(0, Math.floor((now - receivedAt) / 1000));
 }
 
-export function useActiveTimer(enabled = true) {
+export function useActiveTimer(enabled = true, inBackground = false) {
   return useQuery({
     queryKey: ['timer'],
     queryFn: () => api.get<ActiveTimer | null>('/time/timer'),
     enabled,
     refetchInterval: 30_000,
+    refetchIntervalInBackground: inBackground,
   });
 }
 

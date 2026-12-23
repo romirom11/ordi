@@ -25,7 +25,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUpCircle, TriangleAlert, X } from 'lucide-react';
 import { AppUpdateDialog, ServerUpdateDialog, UPDATE_DOCS_URL } from './UpdateDialogs';
 import { useCan } from '../lib/auth';
-import { checkDesktopUpdate, isTauri, onDesktopUpdateReady, openExternal, pendingDesktopUpdate } from '../lib/desktop';
+import { checkDesktopUpdate, isTauri, onDesktopMenu, onDesktopUpdateReady, openExternal, pendingDesktopUpdate } from '../lib/desktop';
 import { useServerUpdate, useServerVersion, type ServerUpdate } from '../lib/queries';
 import { usePathname } from '../lib/router';
 import { APP_VERSION, compareVersions, isVersion } from '../lib/version';
@@ -130,6 +130,8 @@ function VersionRow({ serverUpdate }: { serverUpdate: ServerUpdate | null }) {
   const path = usePathname();
   const [, bump] = useState(0);
   const [open, setOpen] = useState(false);
+  // "Install update" in the tray menu opens the same question as the row.
+  useEffect(() => onDesktopMenu((command) => { if (command === 'update') setOpen(true); }), []);
 
   const server = useServerVersion();
   const known = isVersion(server) && isVersion(APP_VERSION);

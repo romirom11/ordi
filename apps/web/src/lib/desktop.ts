@@ -41,6 +41,44 @@ export function setBadge(count: number): void {
   } catch { /* older runtime */ }
 }
 
+/** What the native tray menu shows (apps/desktop/src-tauri/src/tray.rs). */
+interface TrayState {
+  locale: string;
+  signedIn: boolean;
+  /** The person may use the assistant and it is on. */
+  assistant?: boolean;
+  /** What waits in the inbox. */
+  inbox?: number;
+  /** When the running timer started, by this computer's clock. */
+  timerStartedAt?: number | null;
+}
+
+/** Tell the tray menu what to show. */
+export function setTrayState(state: TrayState): void {
+  if (!isTauri) return;
+  try {
+    t()?.core?.invoke?.('set_tray_state', { state })?.catch?.(() => {});
+  } catch { /* a shell without the tray menu */ }
+}
+
+/** Bring the app window up: a tray command that ran without it has news. */
+export function showDesktopWindow(): void {
+  if (!isTauri) return;
+  try {
+    t()?.core?.invoke?.('show_window')?.catch?.(() => {});
+  } catch { /* a shell without the command */ }
+}
+
+/** Listen for commands from the menu bar and the tray menu. */
+export function onDesktopMenu(cb: (command: string) => void): () => void {
+  if (!isTauri) return () => {};
+  let un: Promise<() => void> | undefined;
+  try {
+    un = t()?.event?.listen?.('ordi://menu', (e: { payload: unknown }) => cb(String(e?.payload ?? '')));
+  } catch { /* event API absent */ }
+  return () => { un?.then((f) => f()).catch(() => {}); };
+}
+
 interface DesktopHandlers {
   onQuickAdd: () => void;
   onMenu: (command: string) => void;

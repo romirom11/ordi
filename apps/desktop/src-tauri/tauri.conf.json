@@ -21,6 +21,7 @@
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "dragDropEnabled": false,
+        "backgroundThrottling": "throttle",
         "trafficLightPosition": {
           "x": 18,
           "y": 18
@@ -29,10 +30,6 @@
     ],
     "security": {
       "csp": null
-    },
-    "trayIcon": {
-      "iconPath": "icons/icon.png",
-      "tooltip": "ordi"
     }
   },
   "plugins": {

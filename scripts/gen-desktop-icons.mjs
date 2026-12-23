@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Generates the ordi desktop icon set (PNG/ICO/ICNS) without dependencies:
- * a rounded #283b6b square with a white ring (the "o"). Run once; outputs are
- * committed so CI's tauri-action can bundle without extra tooling.
+ * a rounded #283b6b square with a white ring (the "o"), and the tray images.
+ * Run once; outputs are committed so CI's tauri-action can bundle without
+ * extra tooling.
  */
 import { deflateSync } from 'node:zlib';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -45,6 +46,47 @@ function raster(size) {
   return px;
 }
 
+// ── Tray images: the same ring, drawn small, so every edge is antialiased ──
+/** How much of a pixel a shape covers, given the distance to its edge. */
+const coverage = (signedDistance) => Math.min(1, Math.max(0, 0.5 - signedDistance));
+
+/** The ring on its own in black: macOS uses the transparency and picks the colour. */
+function trayTemplate(size) {
+  const px = Buffer.alloc(size * size * 4);
+  const c = size / 2;
+  const outer = size * 0.42;
+  const inner = outer * (0.17 / 0.30);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const d = Math.hypot(x + 0.5 - c, y + 0.5 - c);
+      px[(y * size + x) * 4 + 3] = Math.round(255 * coverage(d - outer) * (1 - coverage(d - inner)));
+    }
+  }
+  return px;
+}
+
+/** White ring on the navy square: reads on a light and on a dark taskbar. */
+function trayTile(size) {
+  const px = Buffer.alloc(size * size * 4);
+  const c = size / 2;
+  const r = size * 0.22;
+  const outer = size * 0.32;
+  const inner = outer * (0.17 / 0.30);
+  const bg = [0x28, 0x3b, 0x6b];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4;
+      const dx = Math.max(Math.abs(x + 0.5 - c) - (c - r), 0);
+      const dy = Math.max(Math.abs(y + 0.5 - c) - (c - r), 0);
+      const d = Math.hypot(x + 0.5 - c, y + 0.5 - c);
+      const white = coverage(d - outer) * (1 - coverage(d - inner));
+      for (let k = 0; k < 3; k++) px[i + k] = Math.round(bg[k] + (255 - bg[k]) * white);
+      px[i + 3] = Math.round(255 * coverage(Math.hypot(dx, dy) - r));
+    }
+  }
+  return px;
+}
+
 // ── PNG encoder ──
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -68,8 +110,7 @@ function chunk(type, data) {
   crc.writeUInt32BE(crc32(body));
   return Buffer.concat([len, body, crc]);
 }
-function png(size) {
-  const px = raster(size);
+function png(size, px = raster(size)) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(size, 0);
   ihdr.writeUInt32BE(size, 4);
@@ -132,4 +173,7 @@ writeFileSync(join(OUT, '128x128@2x.png'), png(256));
 writeFileSync(join(OUT, 'icon.png'), png(512));
 writeFileSync(join(OUT, 'icon.ico'), ico([32, 64, 256]));
 writeFileSync(join(OUT, 'icon.icns'), icns());
+// macOS shows the menu bar image 18 points high: 36 px is that on a retina screen.
+writeFileSync(join(OUT, 'tray-template.png'), png(36, trayTemplate(36)));
+writeFileSync(join(OUT, 'tray.png'), png(32, trayTile(32)));
 console.log('✓ icons written to', OUT);
