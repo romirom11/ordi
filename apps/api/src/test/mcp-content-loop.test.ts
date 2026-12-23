@@ -42,6 +42,7 @@ function clientFor(cookie: string): OrdiClient {
   client.get = (path) => call('GET', path);
   client.post = (path, body) => call('POST', path, body);
   client.patch = (path, body) => call('PATCH', path, body);
+  client.del = (path) => call('DELETE', path);
   return client;
 }
 
@@ -311,5 +312,25 @@ describe('who set the task', () => {
 
     const cleared = out(await tool('update_task', { taskId: created.task.id, reporterId: null, expectedVersion: card.version }));
     expect(cleared.task.reporterId).toBeNull();
+  });
+});
+
+describe('project hourly rate', () => {
+  it('is copied onto time logged after it is set, and clears again', async () => {
+    const task = out(await tool('create_task', { projectId: 'CNT', title: 'Billable work' })).task;
+    const logged = async () => {
+      const id = out(await tool('log_time', { taskId: task.id, durationSeconds: 3600 })).id;
+      const rows = (await json(owner.get(`/time/entries?projectId=${projectId}`))).data as any[];
+      return Number(rows.find((r) => r.id === id).hourlyRate);
+    };
+    expect(await logged()).toBe(0);
+
+    out(await tool('set_project_rate', { project: 'CNT', hourlyRate: 40, currency: 'EUR' }));
+    expect(out(await tool('get_project_rates', { project: 'CNT' })).default).toEqual({ hourlyRate: 40, currency: 'EUR' });
+    expect(await logged()).toBe(40);
+
+    out(await tool('set_project_rate', { project: 'CNT', hourlyRate: null }));
+    expect(out(await tool('get_project_rates', { project: 'CNT' })).default).toBeNull();
+    expect(await logged()).toBe(0);
   });
 });

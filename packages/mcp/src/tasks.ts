@@ -657,6 +657,42 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     };
   }, VERSIONED));
 
+  // ── Hourly rate: what an hour of the project's time is billed at ──
+
+  server.tool('get_project_rates', 'Hourly rates of a project: the default, and any rate set for one person, which wins over the default. '
+    + 'A rate is copied onto time when it is logged, and invoices made from time use that copy.', {
+    project: z.string().describe('Project key (e.g. CONTENT) or id'),
+  }, ({ project }) => wrap(async () => {
+    const projectId = await resolveProjectId(client, project);
+    const { data } = await client.get<{ data: Row[] }>(apiPath`/time/rates?projectId=${projectId}`);
+    const view = (r: Row) => ({ hourlyRate: Number(r.hourlyRate), currency: r.currency });
+    const base = data.find((r) => !r.userId);
+    return {
+      projectId,
+      default: base ? view(base) : null,
+      people: data.filter((r) => r.userId).map((r) => ({ userId: r.userId, ...view(r) })),
+    };
+  }));
+
+  server.tool('set_project_rate', 'Set a project\'s default hourly rate, or clear it with hourlyRate null. '
+    + 'It applies to time logged from now on: time already logged keeps the rate it was logged with. Rates set for one person stay as they are.', {
+    project: z.string().describe('Project key (e.g. CONTENT) or id'),
+    hourlyRate: z.number().min(0).nullable().describe('Amount per hour; null clears the default rate'),
+    currency: z.string().length(3).optional().describe('ISO code such as USD or EUR; required unless clearing'),
+  }, ({ project, hourlyRate, currency }) => wrap(async () => {
+    const projectId = await resolveProjectId(client, project);
+    if (hourlyRate === null) {
+      const { data } = await client.get<{ data: Row[] }>(apiPath`/time/rates?projectId=${projectId}`);
+      const base = data.find((r) => !r.userId);
+      if (base) await client.del(apiPath`/time/rates/${base.id}`);
+      return { projectId, default: null };
+    }
+    if (!currency) throw new Error('Pass currency with hourlyRate, for example USD.');
+    const code = currency.toUpperCase();
+    await client.post('/time/rates', { projectId, hourlyRate, currency: code });
+    return { projectId, default: { hourlyRate, currency: code } };
+  }));
+
   // ── Plan: milestones (what, by when) and cycles (time boxes) ──
 
   server.tool('create_milestone', 'Add a milestone – a stage of the project such as "Design sign-off" or "Launch", with an optional target date. Tasks join it through create_task / update_task `milestone`. A milestone is about scope; for a time box use a cycle.', {

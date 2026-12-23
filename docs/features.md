@@ -27,6 +27,7 @@ at v1.43.0.
 
 | Feature | PR |
 |---|---|
+| A project's hourly rate: the default rate time is billed at, set in the project settings or over MCP (`get_project_rates` / `set_project_rate`); it applies to time logged from then on | `feature/project-hourly-rate` |
 | "Ask before irreversible actions" for a person's own agent: a switch on its card, off by default; on, sending an invoice or rewriting what a person wrote waits in the owner's Inbox, only the owner decides it, and the agent's tokens work only through ordi's MCP server | `feature/personal-agent-asks-before-irreversible` |
 | A person chooses what their own agent may do: Profile → Connections → Your agent lists their permissions with a switch each, so a Claude Code connected as the agent can draft invoices or work deals when its owner allows it; never more than the owner holds, checked on every request; the old fixed set is the default | `feature/personal-agent-chosen-permissions` |
 | Time module, round two: entries open in a panel to view, edit and delete; reports have a period, totals and a drill-down by task and person; a task shows the time spent on it against its estimate | `feature/time-entries-open-and-task-time-spent` |

@@ -5,11 +5,13 @@ import { api, ApiError } from '../../lib/api';
 import { useCan, useProjectRole } from '../../lib/auth';
 import { Button, Input, Skeleton, Spinner, Switch, cn } from '../ui';
 import { ConfirmDialog, SidePanel, toast } from '../overlays';
+import { useModules } from '../ModuleGate';
 import { ProjectAccessPanel } from '../ProjectAccessPanel';
 import { CustomFieldsPanel } from '../settings/CustomFieldsPanel';
 import { IntakeSettingsSection } from './ProjectIntake';
 import { ProjectAutomationSection } from './ProjectAutomation';
 import { ProjectIntegrations } from './ProjectIntegrations';
+import { ProjectRateField, useProjectRates } from './ProjectRate';
 import { TaskStatusesSection } from './ProjectStatuses';
 import { PROJECT_STATUSES, STATUS_META } from './pickers';
 import { useT, extendDict } from '../../lib/i18n';
@@ -104,12 +106,13 @@ export function ProjectSettingsPanel({ projectId, open, onClose, onDeleted }: {
 
 function SettingRow({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-4 py-3">
+    // Stacked on a phone: beside a 256px control the label column was a few letters wide.
+    <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
       <div className="min-w-0">
         <p className="text-[13px] font-medium">{label}</p>
         {hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}
       </div>
-      <div className="w-64 shrink-0">{children}</div>
+      <div className="w-full shrink-0 sm:w-64">{children}</div>
     </div>
   );
 }
@@ -125,6 +128,10 @@ function ProjectSettings({ projectId, project, onDeleted }: {
   // The API wants both: project admin rights and the workspace delete permission.
   const canDelete = isAdmin && can('projects.delete');
   const canManageIntegrations = can('integrations.manage');
+  // Rates are the project admins' and the time readers' to see (the API decides the same way).
+  const modules = useModules();
+  const showRate = !modules.loading && modules.enabled('time') && (isAdmin || can('time.read_all'));
+  const ratesQ = useProjectRates(projectId, showRate);
   const patch = useProjectPatch(projectId, project?.version);
   const onPatch = (body: Record<string, unknown>) => patch.mutate(body);
 
@@ -185,6 +192,11 @@ function ProjectSettings({ projectId, project, onDeleted }: {
               ))}
             </div>
           </SettingRow>
+          {showRate && ratesQ.data && (
+            <SettingRow label={t('projects.hourlyRate')} hint={t('projects.hourlyRateHint')}>
+              <ProjectRateField projectId={projectId} label={t('projects.hourlyRate')} />
+            </SettingRow>
+          )}
           {/* Cycles are opt-in: projects that do not work in sprints never see them. */}
           <SettingRow label={t('plan.cycles')} hint={t('projects.cyclesToggleHint')}>
             <div className="flex justify-end">
