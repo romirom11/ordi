@@ -64,6 +64,23 @@ describe('document numbers', () => {
     expect(data[0]).toEqual({ docType: 'invoice', pattern: 'F-{seq}', resetPeriod: 'none', nextValue: 3, nextNumber: 'F-3' });
   });
 
+  it('a running count stored by an older version goes on from its yearly row', async () => {
+    const { db } = getDb();
+    await db.insert(schema.numberSequences).values([
+      { id: 'seq-a', docType: 'invoice', periodKey: String(YEAR - 1), lastValue: 90, pattern: 'X{seq}', resetPeriod: 'none' },
+      { id: 'seq-b', docType: 'invoice', periodKey: String(YEAR), lastValue: 12, pattern: 'R{seq}', resetPeriod: 'none' },
+    ]);
+    expect([await numberOf(), await numberOf()]).toEqual(['R13', 'R14']);
+  });
+
+  it('a change of prefix after the count was set back keeps the count that was shown', async () => {
+    await set({ pattern: 'A-{seq}', resetPeriod: 'none' });
+    await make(); await make();
+    expect((await json(set({ pattern: 'A-{seq}', resetPeriod: 'none', nextValue: 1 }))).data[0].nextNumber).toBe('A-3');
+    expect((await json(set({ pattern: 'B-{seq}', resetPeriod: 'none' }))).data[0].nextNumber).toBe('B-3');
+    expect(await numberOf()).toBe('B-3');
+  });
+
   it('two documents at once get two numbers', async () => {
     const numbers = await Promise.all([numberOf(), numberOf(), numberOf()]);
     expect(new Set(numbers).size).toBe(3);
