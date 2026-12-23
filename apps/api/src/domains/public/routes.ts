@@ -177,13 +177,19 @@ export function publicRoutes() {
     let viewedAt = inv.viewedAt;
     if (!inv.viewedAt) {
       viewedAt = new Date();
-      const patch: Record<string, unknown> = { viewedAt };
-      if (inv.status === 'sent') { patch.status = 'viewed'; status = 'viewed'; }
-      await db.update(schema.invoices).set(patch).where(eq(schema.invoices.id, inv.id));
-      await emit({
-        type: 'invoice.viewed', aggregateType: 'invoice', aggregateId: inv.id,
-        payload: { ref: inv.number }, actorId: null, actorType: 'system',
-      });
+      // Decided on the row as it is now, not as it was read: a payment or a
+      // cancellation committed in between must not be written back to "viewed".
+      const [seen] = await db.update(schema.invoices)
+        .set({ viewedAt, status: sql`case when ${schema.invoices.status} = 'sent' then 'viewed' else ${schema.invoices.status} end` })
+        .where(and(eq(schema.invoices.id, inv.id), isNull(schema.invoices.viewedAt)))
+        .returning({ status: schema.invoices.status });
+      if (seen) {
+        status = seen.status;
+        await emit({
+          type: 'invoice.viewed', aggregateType: 'invoice', aggregateId: inv.id,
+          payload: { ref: inv.number }, actorId: null, actorType: 'system',
+        });
+      }
     }
 
     const items = await db.select({

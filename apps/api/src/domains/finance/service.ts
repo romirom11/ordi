@@ -9,7 +9,7 @@ import {
 } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  computeDocumentTotals, computePaidState, equivalentAmount, wouldOverpay, computeAging, computeProfitability, utilization,
+  computeDocumentTotals, computePaidState, settledAmount, wouldOverpay, computeAging, computeProfitability, utilization,
   lineAmount, addMonthsIso, INVOICE_TRANSITIONS, QUOTE_TRANSITIONS,
   paymentAccountsOf, invoicePayCurrency, invoicePaymentDetails,
   type InvoiceStatus, type QuoteStatus, type PaymentAccountSettings,
@@ -518,23 +518,27 @@ export async function sendInvoice(actor: Actor, id: string, opts: { to?: string;
   const pdf = await renderInvoicePdf({ ...inv, amountCredited: await invoiceCredited(inv.id), taxRateName: await taxRateLabel(items) }, items, company, workspace);
 
   // Send first: marking the invoice "sent" before delivery succeeds would leave
-  // the status lying about reality whenever SMTP fails.
-  try {
-    await sendEmailNow({
-      to: mail.to,
-      senderId: sender.id,
-      subject: mail.subject,
-      body: mail.rendered.text,
-      html: mail.rendered.html,
-      attachments: [{ filename: mail.attachment, content: pdf, contentType: 'application/pdf' }],
-    });
-  } catch (e) {
-    deliveryError(e);
-  }
-  const sentAt = new Date();
-
+  // the status lying about reality whenever SMTP fails. The invoice stays
+  // locked while the mail goes out, so what the client gets is what is booked:
+  // an edit or a cancellation at the same moment waits, then meets a newer
+  // version. Everything the mail needs was read above, on other connections.
+  let sentAt = new Date();
   await db.transaction(async (tx) => {
     const locked = await lockInvoice(tx, id);
+    if (locked.version !== inv.version) throw err.conflict('The invoice changed while it was being sent. Check it and send it again', withOverdue(locked));
+    try {
+      await sendEmailNow({
+        to: mail.to,
+        senderId: sender.id,
+        subject: mail.subject,
+        body: mail.rendered.text,
+        html: mail.rendered.html,
+        attachments: [{ filename: mail.attachment, content: pdf, contentType: 'application/pdf' }],
+      });
+    } catch (e) {
+      deliveryError(e);
+    }
+    sentAt = new Date();
     if (locked.status === 'draft') await issueInvoice(tx, actor, locked, sentAt);
     // The sender is recorded with the send: the invoice page shows it, and
     // payment reminders follow up from the same address.
@@ -773,11 +777,14 @@ interface PaymentInput {
  * face value across currencies: 100 UAH is not 100 USD.
  */
 function settledBy(inv: typeof schema.invoices.$inferSelect, input: PaymentInput, outstanding: number): { amount: number; received: { amount: number; currency: string } | null } {
+  const rate = Number(inv.exchangeRate);
   if (input.currency === inv.currency) {
     const received = input.received && input.received.currency !== inv.currency ? input.received : null;
-    return { amount: input.amount, received };
+    if (received && received.currency !== inv.paymentCurrency) {
+      throw err.validation(`Set ${received.currency} as the currency the client pays in, with its rate, on the invoice first`, { field: 'received' });
+    }
+    return { amount: round2(input.amount), received: received && { ...received, amount: round2(received.amount) } };
   }
-  const rate = Number(inv.exchangeRate);
   if (input.currency !== inv.paymentCurrency || !(rate > 0)) {
     throw err.validation(
       inv.paymentCurrency
@@ -786,10 +793,9 @@ function settledBy(inv: typeof schema.invoices.$inferSelect, input: PaymentInput
       { field: 'currency' },
     );
   }
-  // The full equivalent settles the full balance: converting it back can miss by a cent.
-  const amount = input.amount === equivalentAmount(outstanding, rate) ? outstanding : round2(input.amount / rate);
+  const amount = settledAmount(input.amount, rate, outstanding);
   if (!(amount > 0)) throw err.validation('That amount is worth less than a cent of the invoice', { field: 'amount' });
-  return { amount, received: { amount: input.amount, currency: input.currency } };
+  return { amount, received: { amount: round2(input.amount), currency: input.currency } };
 }
 
 export async function recordPayment(actor: Actor, invoiceId: string, input: PaymentInput) {
@@ -801,6 +807,7 @@ export async function recordPayment(actor: Actor, invoiceId: string, input: Paym
     const { payments, creditNotes } = await settlement(tx, invoiceId);
     const { outstanding } = computePaidState({ total: Number(inv.total), payments, creditNotes });
     const { amount, received } = settledBy(inv, input, outstanding);
+    if (!(amount > 0)) throw err.validation('The amount is less than a cent', { field: 'amount' });
     if (wouldOverpay({ total: Number(inv.total), existingPayments: payments, existingCreditNotes: creditNotes, newAmount: amount })) {
       throw err.domain('Payment would overpay the invoice', { total: Number(inv.total), outstanding });
     }
@@ -845,8 +852,11 @@ export async function listCreditNotes(invoiceId: string) {
   return db.select().from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, invoiceId)).orderBy(desc(schema.creditNotes.date));
 }
 
-export async function createCreditNote(actor: Actor, invoiceId: string, input: { amount: number; reason: string; date: string }) {
+export async function createCreditNote(actor: Actor, invoiceId: string, raw: { amount: number; reason: string; date: string }) {
   const { db } = getDb();
+  // Cents are settled once, before anything is checked, stored or booked.
+  const input = { ...raw, amount: round2(raw.amount) };
+  if (!(input.amount > 0)) throw err.validation('The amount is less than a cent', { field: 'amount' });
   const id = ulid();
   await db.transaction(async (tx) => {
     const inv = await lockInvoice(tx, invoiceId);

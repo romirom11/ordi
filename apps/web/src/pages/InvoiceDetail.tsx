@@ -7,7 +7,7 @@ import { api, appOrigin, ApiError } from '../lib/api';
 import { Button, Input, Select, Textarea, Card, Breadcrumbs, Skeleton, Tooltip, Spinner, fmtMoney, fmtDate, cn } from '../components/ui';
 import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../components/overlays';
 import { Send, Download, Ban, CheckCheck, Plus, ExternalLink, FilePlus2, Eye, Banknote, Landmark, Mail, Paperclip, AlertTriangle, Pencil } from 'lucide-react';
-import { invoicePaymentDetails, equivalentAmount } from '@ordi/shared';
+import { invoicePaymentDetails, equivalentAmount, settledAmount } from '@ordi/shared';
 import { useT, extendDict } from '../lib/i18n';
 import { openExternal } from '../lib/desktop';
 import { InlineEdit } from '../components/crm/detail';
@@ -715,7 +715,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
                   id="pay-received" autoFocus type="number" min={0} step="0.01" value={pay.received}
                   onChange={(e) => {
                     const received = e.target.value;
-                    setPay((p) => ({ ...p, received, amount: Number(received) > 0 ? String(Math.round(Number(received) / payRate * 100) / 100) : '' }));
+                    setPay((p) => ({ ...p, received, amount: Number(received) > 0 ? String(settledAmount(Number(received), payRate, outstanding)) : '' }));
                   }}
                 />
               </div>

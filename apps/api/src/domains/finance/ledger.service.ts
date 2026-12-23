@@ -465,22 +465,28 @@ export async function deleteAccount(actor: Actor, id: string): Promise<void> {
   await writeActivity(db, { entityType: 'account', entityId: id, action: 'deleted', before: { name: acc.name }, actorId: actor.userId, actorType: actor.actorType });
 }
 
-/** Sign-adjusted balance: assets/expenses grow with debits, the rest with credits. */
-export async function accountBalance(id: string, params: { from?: string; to?: string }): Promise<{ accountId: string; balance: number }> {
+/**
+ * Sign-adjusted balance per currency: assets/expenses grow with debits, the
+ * rest with credits. `balance` is the one number older clients read; it is
+ * null when the account holds more than one currency.
+ */
+export async function accountBalance(id: string, params: { from?: string; to?: string }): Promise<{ accountId: string; balance: number | null; balances: { currency: string; balance: number }[] }> {
   const { db } = getDb();
   const [acc] = await db.select().from(schema.accounts).where(eq(schema.accounts.id, id));
   if (!acc) throw err.notFound('Account not found');
   const debitPositive = acc.type === 'asset' || acc.type === 'expense';
-  const [row] = await db.execute(sql`
-    select coalesce(sum(case when p.direction = 'debit' then p.amount_base else -p.amount_base end), 0) as net
+  const rows = await db.execute(sql`
+    select p.currency, sum(case when p.direction = 'debit' then p.amount else -p.amount end) as net
     from ledger_postings p
     join ledger_transactions t on t.id = p.transaction_id
     where p.account_id = ${id}
       ${params.from ? sql`and t.date >= ${params.from}` : sql``}
       ${params.to ? sql`and t.date <= ${params.to}` : sql``}
+    group by p.currency order by p.currency
   `) as any[];
-  const net = Number(row?.net ?? 0);
-  return { accountId: id, balance: round2(debitPositive ? net : -net) };
+  const balances = rows.map((r) => ({ currency: r.currency as string, balance: round2(debitPositive ? Number(r.net) : -Number(r.net)) }))
+    .filter((b) => b.balance !== 0);
+  return { accountId: id, balance: balances.length > 1 ? null : balances[0]?.balance ?? 0, balances };
 }
 
 // ─── journal ──────────────────────────────────────────────────────────────────

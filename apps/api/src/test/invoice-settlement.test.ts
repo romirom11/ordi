@@ -4,10 +4,16 @@
  * total even by two requests at once; and every step is mirrored in the ledger,
  * so receivables there equal what the invoices still ask for.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { getDb, schema, eq, sql } from '@ordi/db';
-import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
+import { resetDb, seedRolesAndUsers, reqAs, json, setTestSmtp } from './helpers';
 import { seedChartOfAccounts } from '../seed-baseline';
+
+// What the mail server does while a send is in progress; each test may slow it down.
+let duringSend: () => Promise<void> = async () => {};
+vi.mock('nodemailer', () => ({
+  default: { createTransport: () => ({ sendMail: async () => { await duringSend(); return { messageId: '<settle@ordi.test>' }; }, verify: async () => true }) },
+}));
 
 let owner: ReturnType<typeof reqAs>;
 let companyId: string;
@@ -17,8 +23,10 @@ beforeAll(async () => {
   await seedChartOfAccounts(getDb().db);
   const users = await seedRolesAndUsers();
   owner = reqAs(users.owner!.cookie);
-  companyId = (await json(owner.post('/companies', { name: 'Settle Ltd', status: 'active' }))).id;
+  companyId = (await json(owner.post('/companies', { name: 'Settle Ltd', status: 'active', billingEmail: 'ap@settle.test' }))).id;
 });
+
+afterAll(async () => { await setTestSmtp(false); });
 
 async function draft(unitPrice: number, extra: Record<string, unknown> = {}): Promise<string> {
   return (await json(owner.post('/invoices', {
@@ -112,6 +120,22 @@ describe('the currency of a payment', () => {
     expect((await get(id)).status).toBe('sent');
   });
 
+  it('what arrived has to be in the currency the invoice says the client pays in', async () => {
+    const id = await issued(100);
+    expect((await pay(id, 100, 'USD', { received: { amount: 100, currency: 'UAH' } })).status).toBe(400);
+    expect((await get(id)).status).toBe('sent');
+  });
+
+  it('fractions of a cent are settled before the check, so the books agree', async () => {
+    const id = await issued(10.07);
+    expect((await pay(id, 10.075)).status).toBe(201);
+    const inv = await get(id);
+    expect(inv.status).toBe('paid');
+    expect(Number(inv.amountPaid)).toBe(10.07);
+    expect(await ledgerOf(id, '1100')).toEqual({});
+    expect((await pay(await issued(5), 0.001)).status).toBe(400);
+  });
+
   it('the currency the client pays in converts at the invoice’s rate', async () => {
     const id = await issued(100, { paymentCurrency: 'UAH', exchangeRate: 40 });
     // The reported case: 100 UAH closed a 100 USD invoice.
@@ -128,6 +152,11 @@ describe('the currency of a payment', () => {
     expect(await ledgerOf(id, '1000')).toEqual({ UAH: 4000 });
     expect(await ledgerOf(id, '1100')).toEqual({});
     expect(await ledgerOf(id, '3900')).toEqual({ UAH: -4000, USD: 100 });
+    // An account's balance never adds the two.
+    const exchange = (await json(owner.get('/ledger/accounts'))).data.find((a: any) => a.code === '3900');
+    const balance = await json(owner.get(`/ledger/accounts/${exchange.id}/balance`));
+    expect(balance.balance).toBeNull();
+    expect(balance.balances).toEqual([{ currency: 'UAH', balance: 4000 }, { currency: 'USD', balance: -100 }]);
   });
 
   it('the full equivalent closes the balance even when converting it back misses a cent', async () => {
@@ -146,6 +175,29 @@ describe('the currency of a payment', () => {
 });
 
 describe('two requests at once', () => {
+  it('an edit while the mail goes out is refused: the client has what is booked', async () => {
+    await setTestSmtp(true);
+    const id = await draft(100);
+    const version = (await get(id)).version;
+    let edit: Promise<Response> | undefined;
+    duringSend = async () => {
+      edit = Promise.resolve(owner.patch(`/invoices/${id}`, { version, items: [{ description: 'Work', quantity: 1, unitPrice: 150 }] }));
+      await new Promise((r) => setTimeout(r, 200));
+    };
+    expect((await owner.post(`/invoices/${id}/send`, {})).status).toBe(200);
+    duringSend = async () => {};
+    expect((await edit!).status).toBe(409);
+    expect(Number((await get(id)).total)).toBe(100);
+    expect(await ledgerOf(id, '1100')).toEqual({ USD: 100 });
+  });
+
+  it('the client opening the invoice does not undo a payment landing meanwhile', async () => {
+    const id = await issued(100);
+    const { publicToken } = await get(id);
+    await Promise.all([pay(id, 100), owner.get(`/i/${publicToken}`), owner.get(`/i/${publicToken}`)]);
+    expect((await get(id)).status).toBe('paid');
+  });
+
   it('two payments of 70 against 100: one lands, one is refused', async () => {
     const id = await issued(100);
     const codes = (await Promise.all([pay(id, 70), pay(id, 70)])).map((r) => r.status).sort();

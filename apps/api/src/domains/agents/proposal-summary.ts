@@ -215,15 +215,18 @@ const RESOLVERS: Record<string, Resolver> = {
   attach_asset_to_content: async (actor, args) => contentTarget(actor, str(args.id)),
   detach_asset_from_content: async (actor, args) => contentTarget(actor, str(args.id)),
 
-  send_invoice: async (actor, args) => {
-    if (!actor.access.permissions.has('finance.read')) return hidden;
-    const { db } = getDb();
-    const [inv] = await db.select({ id: invoices.id, number: invoices.number, company: companies.name })
-      .from(invoices).leftJoin(companies, eq(companies.id, invoices.companyId))
-      .where(eq(invoices.id, str(args.invoiceId)));
-    return inv ? { label: inv.number, context: inv.company ?? null, link: `/finance/invoices/${inv.id}` } : hidden;
-  },
+  send_invoice: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
+  mark_invoice_sent: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
 };
+
+async function invoiceTarget(actor: Actor, id: string): Promise<ProposalTarget> {
+  if (!actor.access.permissions.has('finance.read')) return hidden;
+  const { db } = getDb();
+  const [inv] = await db.select({ id: invoices.id, number: invoices.number, company: companies.name })
+    .from(invoices).leftJoin(companies, eq(companies.id, invoices.companyId))
+    .where(eq(invoices.id, id));
+  return inv ? { label: inv.number, context: inv.company ?? null, link: `/finance/invoices/${inv.id}` } : hidden;
+}
 
 /** Tools with a resolver: every one that waits for approval has one (tested). */
 export const SUMMARY_TOOLS = Object.keys(RESOLVERS);

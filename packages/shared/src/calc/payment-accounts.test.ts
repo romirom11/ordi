@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { invoicePaymentAccount, invoicePaymentDetails, invoicePayCurrency, equivalentAmount, paymentAccountsOf } from './payment-accounts';
+import { invoicePaymentAccount, invoicePaymentDetails, invoicePayCurrency, equivalentAmount, settledAmount, paymentAccountsOf } from './payment-accounts';
 
 const settings = {
   paymentAccounts: [
@@ -47,5 +47,13 @@ describe('payment accounts', () => {
     expect(equivalentAmount(333.33, 41.27)).toBe(13756.53);
     expect(equivalentAmount(100, null)).toBeNull();
     expect(equivalentAmount(100, 0)).toBeNull();
+  });
+});
+
+describe('settledAmount', () => {
+  it('the full equivalent settles the full balance, other amounts convert to cents', () => {
+    expect(settledAmount(8.33, 0.025, 333.33)).toBe(333.33);
+    expect(settledAmount(4000, 40, 100)).toBe(100);
+    expect(settledAmount(100, 40, 100)).toBe(2.5);
   });
 });
