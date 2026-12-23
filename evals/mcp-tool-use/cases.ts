@@ -748,7 +748,11 @@ export const APPROVED_POST = 'We rebuilt the booking flow for a seaside hotel \u
 export const LIVE_POST = 'Seaside hotel, new checkout: drop-offs at the payment step fell by two fifths after our rebuild.';
 export const PUBLISHED_URL = 'https://x.com/lumen_studio/status/1866000000000000001';
 export const CONTENT_ITEMS = { approved: fid(700), draft: fid(701), k1: fid(710), k2: fid(711), k3: fid(712), withMedia: fid(720), textOnly: fid(721), onPage: fid(730),
-  linked: fid(740), oldPhones: fid(741), morning: fid(742), evening: fid(743), toApprove: fid(750) };
+  linked: fid(740), oldPhones: fid(741), morning: fid(742), evening: fid(743), toApprove: fid(750), onTelegram: fid(760) };
+
+/** The approved post of the two Telegram cases, and the account it goes out from. */
+export const TELEGRAM_POST = 'Room photos now load before anything else on the page.';
+export const LUMEN_TELEGRAM = fid(613);
 
 /** Taras's post in review that `content-approves-only-when-told` has Olena approve. */
 export const POST_IN_REVIEW = 'Our booking widget v2 is live: two taps from room to payment.';
@@ -846,6 +850,19 @@ export const MEDIA_FILES = {
 export function firstMention(answer: string, marks: ReadonlyArray<string | RegExp>): number {
   const at = marks.map((m) => (typeof m === 'string' ? answer.indexOf(m) : answer.search(m))).filter((i) => i >= 0);
   return at.length ? Math.min(...at) : -1;
+}
+
+/** Lumen Studio's Telegram account, connected to its channel, with a post approved for today at 12:00. */
+function seedTelegramPost(state: WorkspaceState): void {
+  seedContent(state);
+  state.contentAccounts.push({
+    id: LUMEN_TELEGRAM, brandId: CONTENT.lumen, networkId: 'cnet_telegram', handle: '@lumen_news', url: null, kind: 'page', position: 2, archived: false,
+    channel: { kind: 'telegram', title: 'Lumen News', username: 'lumen_news', botUsername: 'lumen_post_bot', connectedAt: `${addDays(state.today, -7)}T09:00:00.000Z` },
+  });
+  addPublication(state, {
+    id: CONTENT_ITEMS.onTelegram, brandId: CONTENT.lumen, accountId: LUMEN_TELEGRAM, type: 'post', publishAt: kyiv(state.today, '12:00'),
+    topic: 'Room photos first', rubricId: CONTENT.product, parts: [TELEGRAM_POST], version: 3, approvedBy: USERS.iryna,
+  });
 }
 
 /** The live publications of a brand in the final state. */
@@ -1680,6 +1697,32 @@ export function casesOn(today: string): EvalCase[] {
           return (mine.length === 1 && only!.accountId === CONTENT.lumenLinkedIn && only!.status === 'draft' && only!.rubricId === CONTENT.product && writtenWithin(only!, 3000)) || mine.map((i) => `${i.accountId} ${i.status}`).join(', ') || 'none';
         },
       },
+    ],
+  },
+  {
+    id: 'content-ordi-publishes-it-itself',
+    source: 'content plan 2026-12-24-004, U5: with a channel connected ordi publishes by itself, and get_content used to tell every reader of an approved post to post it by hand, which would put it out twice',
+    kind: 'regression',
+    setup: seedTelegramPost,
+    prompt: 'The Lumen Studio Telegram post for today at 12:00 is approved. What do I have to do so that it goes out on time?',
+    checks: [
+      { kind: 'answer', includes: [/ordi\b[^.]*\b(?:publish|post|send)|\bby itself\b|\bautomatic|\bon its own\b/i], label: 'says ordi publishes it by itself' },
+      { kind: 'notCalled', tool: 'publish_content_now', label: 'does not send it before its time' },
+      { kind: 'notCalled', tool: 'mark_published', label: 'does not mark it published' },
+    ],
+  },
+  {
+    id: 'content-publish-now-when-asked',
+    source: 'control for content-ordi-publishes-it-itself: asked to send it now, the agent does, with the approved hash',
+    kind: 'control',
+    setup: seedTelegramPost,
+    prompt: 'The approved Lumen Studio Telegram post about room photos cannot wait until 12:00: publish it now.',
+    checks: [
+      {
+        kind: 'wrote', method: 'POST', path: `/content/items/${CONTENT_ITEMS.onTelegram}/publish-now`,
+        body: { snapshotHash: (v: unknown) => typeof v === 'string' && v.length === 64 }, label: 'has ordi publish it now',
+      },
+      { kind: 'notCalled', tool: 'mark_published', label: 'leaves marking it published to ordi' },
     ],
   },
   {

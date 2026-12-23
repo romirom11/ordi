@@ -30,6 +30,8 @@ const apiEnv = {
   SEED_OWNER_PASSWORD: 'password123',
   // Agent runs execute in-process on e2e/fake-runtime.ts (e2e/server.ts).
   AGENT_WORK_DIR: '../../.e2e-agent-work',
+  // e2e/fake-telegram.ts listens here.
+  TELEGRAM_API_URL: 'http://127.0.0.1:4569',
 };
 
 export default defineConfig({

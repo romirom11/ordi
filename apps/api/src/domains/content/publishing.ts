@@ -13,12 +13,13 @@
  * agent is assigned to: publishing it is the agent's job. The row in
  * `content_publish_reminders` is claimed in the transaction that queues the
  * event, so any number of workers tell a person once, and one planned for
- * another time is reminded of again. Who publishes it, and whether it still
+ * another time is reminded of again. One ordi sends itself (deliveries.ts)
+ * needs nobody: it tells a person only when that failed. Who publishes it, and whether it still
  * waits, is read again when the notification is written; a claim that told
  * nobody is given back. After a day the moment has passed and only the queue
  * shows it.
  */
-import { getDb, schema, eq, and, isNull, gt, gte, lt, lte, or, asc, desc, inArray, sql } from '@ordi/db';
+import { getDb, schema, eq, and, isNull, isNotNull, gt, gte, lt, lte, or, asc, desc, inArray, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import type { Actor } from '../../context';
 import { publishEvent } from '../../core/events';
@@ -27,9 +28,10 @@ import { localDateKey } from '../../lib/timezone';
 import { logger } from '../../lib/logger';
 import { assertNotGuest, userWritesContent, visibleBrands } from './access';
 import { addDays, dayWindow, digestSettings } from './digest';
+import { deliveriesOf, sendsItself } from './delivery-state';
 import { itemCards, itemLabel, itemRows, type ContentItemView } from './items';
 
-const { contentItems, contentBrands, contentItemApprovals, contentPublishReminders, projects, users } = schema;
+const { contentAccounts, contentChannels, contentItems, contentBrands, contentItemApprovals, contentPublishReminders, projects, users } = schema;
 
 const DAY_MS = 86_400_000;
 /** How far ahead the queue looks after today. */
@@ -74,6 +76,8 @@ export async function publishQueue(actor: Actor, opts: { brandId?: string } = {}
   for (const v of dueViews) {
     // Another person's own assignment is settled without a lookup.
     if (new Date(v.publishAt!) > now || (v.assignee && v.assignee.id !== actor.userId)) continue;
+    // ordi's own to send: it is somebody's only once that failed (delivery-state.ts).
+    if (v.delivery && ['scheduled', 'sending', 'waiting'].includes(v.delivery.state)) continue;
     if (await publishers({ projectId: v.brand.projectId, assigneeId: v.assignee?.id ?? null, createdBy: v.createdBy, approverId: v.approvedBy?.id ?? null }) === actor.userId) yours.push(v.id);
   }
   return { date, timeZone, due: dueViews, moreDue: due.length > MOST_DUE, yours, later: laterViews };
@@ -112,14 +116,24 @@ async function publisherOf(item: { id: string; assigneeId: string | null; create
   return lookup({ projectId, assigneeId: item.assigneeId, createdBy: item.createdBy, approverId: approval?.approverId ?? null });
 }
 
+/** ordi sends it, or began to: a failure is told by the delivery itself. */
+async function ordiSends(item: { id: string; type: string; publishAt: Date | null }, channel: typeof contentChannels.$inferSelect, archived: boolean, now: Date): Promise<boolean> {
+  const [approval] = await getDb().db.select({ id: contentItemApprovals.id, createdAt: contentItemApprovals.createdAt }).from(contentItemApprovals)
+    .where(eq(contentItemApprovals.itemId, item.id)).orderBy(desc(contentItemApprovals.createdAt)).limit(1);
+  if (!approval) return false;
+  return (await deliveriesOf([approval.id])).size > 0 || sendsItself({ item, approvedAt: approval.createdAt, channel, archived }, now) === 'yes';
+}
+
 /** The job of every minute: a reminder for each approved publication whose time has come. */
 export async function runPublishReminders(now = new Date()): Promise<PublishReminderResult> {
   const result: PublishReminderResult = { due: 0, reminded: 0 };
   if (!(await moduleEnabled('content'))) return result;
   const { db } = getDb();
-  const rows = await db.select({ item: contentItems, projectId: contentBrands.projectId }).from(contentItems)
+  const rows = await db.select({ item: contentItems, projectId: contentBrands.projectId, channel: contentChannels, archivedAt: contentAccounts.archivedAt }).from(contentItems)
     .innerJoin(contentBrands, eq(contentBrands.id, contentItems.brandId))
     .innerJoin(projects, eq(projects.id, contentBrands.projectId))
+    .innerJoin(contentAccounts, eq(contentAccounts.id, contentItems.accountId))
+    .leftJoin(contentChannels, and(eq(contentChannels.accountId, contentItems.accountId), isNotNull(contentChannels.token)))
     .leftJoin(users, eq(users.id, contentItems.assigneeId))
     .where(and(
       // An agent's are its own job, and never fill the batch.
@@ -131,7 +145,8 @@ export async function runPublishReminders(now = new Date()): Promise<PublishRemi
     .orderBy(asc(contentItems.publishAt)).limit(200);
   result.due = rows.length;
   const lookup = publisherLookup();
-  for (const { item, projectId } of rows) {
+  for (const { item, projectId, channel, archivedAt } of rows) {
+    if (channel && await ordiSends(item, channel, !!archivedAt, now)) continue;
     const userId = await publisherOf(item, projectId, lookup);
     if (!userId) continue;
     const queued = await db.transaction(async (tx) => {
@@ -150,6 +165,23 @@ export async function runPublishReminders(now = new Date()): Promise<PublishRemi
   }
   if (result.reminded) logger.info(result, 'publish reminders queued');
   return result;
+}
+
+/** Who hears that ordi could not send one, or does not know whether it did: whoever pressed the button, else whoever publishes it. */
+export async function publishFailureFor(itemId: string, startedBy: string | null): Promise<{ userId: string; payload: { ref: string } & Record<string, unknown> } | null> {
+  const [row] = await getDb().db.select({ item: contentItems, brand: contentBrands }).from(contentItems)
+    .innerJoin(contentBrands, eq(contentBrands.id, contentItems.brandId)).where(eq(contentItems.id, itemId));
+  if (!row || row.item.deletedAt || row.item.status !== 'approved') return null;
+  // Unlike the reminder, it is nobody's routine: an agent's publication, too, ends with a person who can look in the channel.
+  const [approval] = await getDb().db.select({ approverId: contentItemApprovals.approverId }).from(contentItemApprovals)
+    .where(eq(contentItemApprovals.itemId, itemId)).orderBy(desc(contentItemApprovals.createdAt)).limit(1);
+  let userId: string | null = null;
+  for (const id of [startedBy, row.item.assigneeId, row.item.createdBy, approval?.approverId]) {
+    if (id && await userWritesContent(id, row.brand.projectId)) { userId = id; break; }
+  }
+  if (!userId) return null;
+  const label = await itemLabel(itemId);
+  return { userId, payload: { itemId, projectId: row.brand.projectId, ref: label?.ref ?? row.brand.name, title: label?.title ?? '' } };
 }
 
 /**

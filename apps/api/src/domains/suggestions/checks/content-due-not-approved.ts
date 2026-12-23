@@ -22,6 +22,7 @@ import {
 } from '@ordi/shared';
 import { localDateKey, safeTimeZone } from '../../../lib/timezone';
 import { defineCheck, type DescribeContext, type SuggestionAction } from '../check';
+import { SENT_TYPES } from '../../content/delivery-state';
 import { workCalendar } from '../calendar';
 import { SCORE } from '../scores';
 import { clip, dayText, daysSince, plural, quote, say } from '../words';
@@ -44,6 +45,8 @@ interface Item {
   publishAt: string;
   /** Asked for in the note, and nothing is attached. */
   mediaNote: string | null;
+  /** The channel ordi publishes it to by itself once it is approved. */
+  channel: string | null;
   problems: Problem[];
 }
 
@@ -58,7 +61,7 @@ interface Facts {
 interface Row {
   id: string; version: number; status: string; topic: string; type: string; publish_at: string; timezone: string; updated_at: string; group_key: string;
   returned: boolean; blocker: string | null; target_url: string | null; media_note: string | null; media: number; parts: string[] | null;
-  handle: string; account_archived: boolean; network: string; char_limit: number | null; rubric_ok: boolean;
+  handle: string; account_archived: boolean; channel: string | null; network: string; char_limit: number | null; rubric_ok: boolean;
   brand_id: string; brand: string; banned_symbols: string[]; banned_words: string[]; never_mention: string[]; brand_by: string | null;
   project_id: string; lead_id: string | null; writer: string | null; authors: string[]; members: string[] | null;
 }
@@ -111,7 +114,7 @@ export const contentDueNotApproved = defineCheck<Facts>({
         i.returned, i.blocker, i.target_url, i.media_note,
         (select count(*)::int from content_item_assets m where m.item_id = i.id) as media,
         (select jsonb_agg(p.body order by p.position) from content_item_parts p where p.item_id = i.id) as parts,
-        a.handle, a.archived_at is not null as account_archived, n.name as network, n.char_limit,
+        a.handle, a.archived_at is not null as account_archived, ch.title as channel, n.name as network, n.char_limit,
         case when i.rubric_id is null then not exists (select 1 from content_rubrics r where r.brand_id = b.id and r.archived_at is null)
           else exists (select 1 from content_rubrics r where r.id = i.rubric_id and r.brand_id = b.id and r.archived_at is null) end as rubric_ok,
         b.id as brand_id, b.name as brand, b.banned_symbols, b.banned_words, b.never_mention, b.created_by as brand_by, p.id as project_id, p.lead_id,
@@ -125,6 +128,7 @@ export const contentDueNotApproved = defineCheck<Facts>({
       join projects p on p.id = b.project_id and p.deleted_at is null and p.status = 'active'
       join content_accounts a on a.id = i.account_id
       join content_networks n on n.id = a.network_id
+      left join content_channels ch on ch.account_id = a.id and ch.token is not null
       where i.deleted_at is null and i.status in ('draft', 'in_review')
         and ${window(sql`i.publish_at`)}
         ${subjectIds ? sql`and b.id = any(${sql.param([...subjectIds])}::text[])` : sql``}
@@ -161,7 +165,8 @@ export const contentDueNotApproved = defineCheck<Facts>({
       for (const r of items) {
         posts.set(r.group_key, [...(posts.get(r.group_key) ?? []), {
           id: r.id, version: r.version, topic: clip(r.topic || (r.parts ?? []).join(' '), 90), parts: r.parts ?? [], account: `${r.network} ${r.handle}`,
-          publishAt: new Date(r.publish_at).toISOString(), mediaNote: r.media_note?.trim() && !r.media ? clip(r.media_note, 100) : null, problems: problemsOf(r),
+          publishAt: new Date(r.publish_at).toISOString(), mediaNote: r.media_note?.trim() && !r.media ? clip(r.media_note, 100) : null,
+          channel: r.channel !== null && SENT_TYPES.includes(r.type) ? clip(r.channel, 60) : null, problems: problemsOf(r),
         }]);
       }
       return {
@@ -215,7 +220,13 @@ export const contentDueNotApproved = defineCheck<Facts>({
     if (missing.length) reasons.push({ text: say(ctx, { en: `To fix: ${missing.slice(0, 2).join('; ')}`, uk: `Виправити: ${missing.slice(0, 2).join('; ')}` }), href });
     else if (note) reasons.push({ text: say(ctx, { en: `No media attached, the note says: ${note}`, uk: `Медіа не додано, а в нотатці: ${note}` }), href });
 
-    return { title, href, reasons, actions: [actionOf(f, ready, ctx, { one: one && !halves, halves, href, plan })] };
+    const action = actionOf(f, ready, ctx, { one: one && !halves, halves, href, plan });
+    // Approving here is the last thing a person does before it is public: said before the click.
+    const channels = [...new Set(ready.flat().flatMap((i) => i.channel ?? []))].map((c) => quote(c, ctx.locale)).join(', ');
+    if (action.id === 'approve' && channels) {
+      reasons.push({ text: say(ctx, { en: `Once approved, ordi publishes to ${channels} by itself`, uk: `Після погодження ordi публікує в ${channels} самостійно` }), href });
+    }
+    return { title, href, reasons, actions: [action] };
   },
 });
 

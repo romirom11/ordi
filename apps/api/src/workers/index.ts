@@ -13,6 +13,7 @@ import { pollIntakeMailboxes } from './imap';
 import { startEmailDeliveryWorker } from './email-delivery';
 import { runSalesWorkDigests } from './sales-digest';
 import { runContentDigests } from '../domains/content/digest';
+import { runDeliveries } from '../domains/content/deliveries';
 import { runPublishReminders } from '../domains/content/publishing';
 import { startAgentRunsWorker } from './agent-runs';
 import { localRunBackend } from '../domains/agents/run-service';
@@ -55,6 +56,13 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(publishReminderQueue);
     await boss.work(publishReminderQueue, async () => { await runPublishReminders(); });
     await boss.schedule(publishReminderQueue, '* * * * *');
+
+    // Approved publications of connected accounts (plan 2026-12-24-004, U5): sent at their time. The queue keeps one
+    // run at a time here; between workers the claims do.
+    const deliveryQueue = 'content-deliveries';
+    await boss.createQueue(deliveryQueue);
+    await boss.work(deliveryQueue, async () => { await runDeliveries(); });
+    await boss.schedule(deliveryQueue, '* * * * *');
 
     // IMAP intake polling (PRD §8.6): every 10 minutes
     const imapQueue = 'imap-poll';
@@ -99,6 +107,7 @@ export async function startWorkers(): Promise<void> {
     logger.warn({ err: e }, 'pg-boss unavailable; using interval fallback for daily jobs');
     setInterval(() => { runAllDailyJobs().catch((err) => logger.error({ err }, 'daily jobs failed')); }, 6 * 3600_000);
     setInterval(() => { runSalesWorkDigests().catch((err) => logger.error({ err }, 'sales digest failed')); }, 60 * 60_000);
+    setInterval(() => { runDeliveries().catch((err) => logger.error({ err }, 'publishing failed')); }, 60_000);
     setInterval(() => { runContentDigests().catch((err) => logger.error({ err }, 'content digest failed')); }, 60 * 60_000);
     setInterval(() => { pollIntakeMailboxes().catch((err) => logger.error({ err }, 'imap poll failed')); }, 10 * 60_000);
     setInterval(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'oauth clean-up failed')); }, 60 * 60_000);

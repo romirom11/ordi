@@ -241,6 +241,25 @@ describe('accounts', () => {
   });
 });
 
+describe('the channel ordi publishes to', () => {
+  it('connects and disconnects an account by its handle, and shows the channel without the token', async () => {
+    const { api, brands } = fake();
+    const account = { id: 'acc-tg', brandId: BRAND, network: { kind: 'telegram', name: 'Telegram', charLimit: 4096 }, handle: '@solovei_ua', kind: 'page', archived: false };
+    brands.push({ id: BRAND, name: 'Solovei', version: 1, color: '#000000', card: {}, accounts: [account], rubrics: [] });
+    const sent: unknown[] = [];
+    api.put = (async (path: string, b: unknown) => { sent.push(['PUT', path, b]); return { ...account, channel: { kind: 'telegram', title: 'Solovei UA', username: 'solovei_ua', botUsername: 'solovei_bot' } }; }) as typeof api.put;
+    api.del = (async (path: string) => { sent.push(['DELETE', path]); return { ...account, channel: null }; }) as typeof api.del;
+    const client = await connect(api);
+    const res = await call(client, 'connect_channel', { account: 'solovei_ua', channel: '@solovei_ua', botToken: '1:secret' });
+    expect(body(res)).toMatchObject({ action: 'connected', account: { publishesTo: { channel: 'Solovei UA', bot: 'solovei_bot' } }, note: expect.stringMatching(/get_content says for each publication what happens to it/) });
+    expect(res.content[0].text).not.toContain('secret');
+    expect(body(await call(client, 'disconnect_channel', { account: '@solovei_ua' })).account).not.toHaveProperty('publishesTo');
+    expect(sent).toEqual([['PUT', '/content/accounts/acc-tg/channel', { channel: '@solovei_ua', token: '1:secret' }], ['DELETE', '/content/accounts/acc-tg/channel']]);
+    const tool = (await client.listTools()).tools.find((t) => t.name === 'connect_channel')!;
+    expect(tool.description).toMatch(/Only when a person asked for this and gave you the bot token.*never repeat it back/);
+  });
+});
+
 describe('set_rubrics', () => {
   it('adds new rubrics, changes existing ones by name in any case, archives, and reports the target sum', async () => {
     const { api, calls, brands } = fake();
@@ -297,6 +316,9 @@ describe('publications: approve, return, pause, comment, delete', () => {
   it('approves and returns at once under the confirm policy, and proposes a delete', async () => {
     const { api, calls } = fake();
     const { proposed, confirm } = proposing();
+    // It reads the publication first: on a connected account the approval itself would publish it.
+    const get = api.get.bind(api);
+    api.get = (async (path: string) => (path === '/content/items/it-1' ? { id: 'it-1', delivery: null } : get(path))) as typeof api.get;
     const client = await connect(api, { confirm });
     expect(body(await call(client, 'approve_content', { items: [{ id: 'it-1', version: 3 }] })).approved).toHaveLength(1);
     expect(body(await call(client, 'delete_content', { id: 'it-1' }))).toMatchObject({ proposed: true });

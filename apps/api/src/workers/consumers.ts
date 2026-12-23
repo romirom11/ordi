@@ -24,7 +24,7 @@ import { startFromEvent } from '../domains/automations/service';
 import { userCanSeeContentItem } from '../domains/content/access';
 import { itemLabel } from '../domains/content/items';
 import { contentDigestFor } from '../domains/content/digest';
-import { publishReminderFor } from '../domains/content/publishing';
+import { publishFailureFor, publishReminderFor } from '../domains/content/publishing';
 import { noticeEvent } from '../domains/suggestions/engine';
 
 export interface Consumer {
@@ -178,7 +178,7 @@ const NOTIFY_KEYS = new Set([
   'task.assigned', 'comment.mentioned', 'comment.created', 'task.status_changed', 'task.input_requested',
   'invoice.paid', 'payment.recorded', 'quote.accepted', 'quote.declined',
   'leave.requested', 'leave.decided',
-  'sales.work_digest', 'agent.run_finished', 'agent.needs_input', 'content.returned', 'content.digest', 'content.publish_due',
+  'sales.work_digest', 'agent.run_finished', 'agent.needs_input', 'content.returned', 'content.digest', 'content.publish_due', 'content.publish_failed',
 ]);
 
 /**
@@ -212,7 +212,7 @@ export function notificationPath(type: string, payload: Record<string, unknown>)
   if (pageId && spaceId) return `/kb/${spaceId}/${pageId}`;
   // The digest opens tomorrow's day in the plan's list.
   if (type === 'content.digest') return payload.date ? `/content?mode=list&date=${payload.date as string}` : '/content?mode=list';
-  // Time to publish: the queue, at that publication.
+  // Time to publish: the queue, at that publication. One that failed opens on its card, as the rest do.
   if (type === 'content.publish_due') return payload.itemId ? `/content/publish?item=${payload.itemId as string}` : '/content/publish';
   if (type.startsWith('content.')) return payload.itemId ? contentItemPath(payload.itemId as string) : '/content';
   if (type.startsWith('task.') || type.startsWith('comment.') || type.startsWith('git.')
@@ -498,6 +498,12 @@ const notifications: Consumer = {
       case 'content.digest_due': {
         const digest = await contentDigestFor(p.userId, p.date, p.timeZone);
         if (digest) await notify(ev.id, [p.userId], 'content.digest', null, { ...digest }, self);
+        break;
+      }
+      // ordi could not send it, or cannot tell (content/deliveries.ts): somebody has to look.
+      case 'content.publish_failed': {
+        const failed = await publishFailureFor(ev.aggregateId, p.startedBy ?? null);
+        if (failed) await notify(ev.id, [failed.userId], 'content.publish_failed', failed.payload.ref, failed.payload, { ...self, contentItemId: ev.aggregateId });
         break;
       }
       // Time to publish by hand: read again, since it may have gone out or been withdrawn meanwhile (content/publishing.ts).

@@ -24,6 +24,8 @@ import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuSeparator, SidePanel, toast } from '../overlays';
 import { BrandDot, NetworkIcon, accountOptions } from './shared';
 import { Field, ItemDetails, ReviewGaps } from './ItemDetails';
+import { publishedByHand } from './delivery';
+import { DeliveryStatus } from './DeliveryStatus';
 import { fill } from './i18n';
 import { AccountLabel, StatusBadge, fmtWhen, itemTitle, partLabel } from './itemBits';
 import { PartsEditor } from './PartsEditor';
@@ -163,7 +165,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         setState(startItemDraft(r));
         qc.setQueryData(['content-item', item.id], r);
         refresh();
-        toast(t(done));
+        toast(t(done === 'content.done.approved' && r.delivery?.state === 'scheduled' ? 'content.done.approvedScheduled' : done));
       } else {
         // Out of the reader's sight: the cached card goes too, so it cannot be reopened from the cache.
         qc.removeQueries({ queryKey: ['content-item', item.id] });
@@ -265,6 +267,8 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
           <ExternalLink size={12} /> {fill(t('content.item.publishedLink'), { url: item.publishedUrl })}
         </a>
       )}
+
+      <DeliveryStatus item={item} disabled={dirty} />
 
       <ItemSiblings item={item} dirty={dirty} canAdd={!guest && !!brand?.access.edit} onAdd={() => setDialog('add')} />
 
@@ -431,7 +435,7 @@ function StatusActions({ item, guest, disabled, onSubmit, onApprove, onReturn, o
     buttons.push(<Button key="approve" size="sm" variant="primary" onClick={onApprove} disabled={disabled}>{t('content.action.approve')}</Button>);
     buttons.push(<Button key="return" size="sm" variant="outline" onClick={onReturn} disabled={disabled}>{t('content.action.return')}</Button>);
   }
-  if (s === 'approved' && edit) buttons.push(<Button key="pub" size="sm" variant="primary" onClick={onPublished} disabled={disabled}>{t('content.action.published')}</Button>);
+  if (s === 'approved' && edit && publishedByHand(item)) buttons.push(<Button key="pub" size="sm" variant={item.delivery?.canPublishNow ? 'outline' : 'primary'} onClick={onPublished} disabled={disabled}>{t('content.action.published')}</Button>);
   if (s === 'approved' && review) buttons.push(<Button key="return" size="sm" variant="outline" onClick={onReturn} disabled={disabled}>{t('content.action.return')}</Button>);
   if ((s === 'in_review' || s === 'approved') && edit) menu.push(<MenuItem key="withdraw" onSelect={() => onStatus('draft')}>{t('content.action.withdraw')}</MenuItem>);
   if (s === 'paused' && edit) buttons.push(<Button key="resume" size="sm" variant="primary" onClick={onResume} disabled={disabled}>{t('content.action.resume')}</Button>);

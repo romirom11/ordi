@@ -27,6 +27,8 @@ const WRITE_ROUTE_TOOLS: Record<string, keyof typeof MCP_TOOLS> = {
   'DELETE /content/brands/:id': 'delete_brand',
   'POST /content/brands/:id/accounts': 'add_brand_account',
   'PATCH /content/accounts/:id': 'update_brand_account',
+  'PUT /content/accounts/:id/channel': 'connect_channel',
+  'DELETE /content/accounts/:id/channel': 'disconnect_channel',
   'POST /content/brands/:id/rubrics': 'set_rubrics',
   'PATCH /content/rubrics/:id': 'set_rubrics',
   // AI in the editor: a person's request runs a text turn; an agent writes
@@ -45,6 +47,8 @@ const WRITE_ROUTE_TOOLS: Record<string, keyof typeof MCP_TOOLS> = {
   'POST /content/items/:id/pause': 'pause_content',
   'POST /content/items/:id/resume': 'pause_content',
   'POST /content/items/:id/published': 'mark_published',
+  'POST /content/items/:id/publish-now': 'publish_content_now',
+  'POST /content/items/:id/delivery/settle': 'settle_content_delivery',
   'POST /content/items/:id/duplicate': 'duplicate_content',
   'POST /content/items/:id/comments': 'comment_on_content',
   // Ideas.

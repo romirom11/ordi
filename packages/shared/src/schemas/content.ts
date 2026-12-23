@@ -355,6 +355,42 @@ export const contentItemPublishedSchema = z.object({
 });
 
 /** Cross-post: a linked copy for another account, as a draft (KD4). */
+/** The networks ordi can publish to by itself (plan 2026-12-24-004, U5). */
+export const CONTENT_CHANNEL_KINDS = ['telegram'] as const;
+export type ContentChannelKind = (typeof CONTENT_CHANNEL_KINDS)[number];
+
+/** PUT /content/accounts/:id/channel. The token is left out to keep the one stored, when only the channel changes. */
+export const contentChannelInputSchema = z.object({
+  token: z.string().trim().regex(/^\d{5,20}:[A-Za-z0-9_-]{30,100}$/, 'A bot token from @BotFather looks like 123456789:AAE...').optional(),
+  /** @name, a t.me link, or the numeric id of a private channel. */
+  channel: z.string().trim().min(2).max(200),
+});
+
+/**
+ * Sending an approved publication: sending; waiting to try again after
+ * something that certainly did not go out; published; failed, with nothing
+ * or a known part of it in the channel; unknown, when a request left and its
+ * answer never came, which a person settles.
+ */
+export const CONTENT_DELIVERY_STATUSES = ['sending', 'waiting', 'published', 'failed', 'unknown'] as const;
+export type ContentDeliveryStatus = (typeof CONTENT_DELIVERY_STATUSES)[number];
+
+/**
+ * POST /content/items/:id/delivery/settle: what a person found in the
+ * channel. posted: the message in question is there (`url`: its link);
+ * missing: it is not, so sending may go on from it; removed: nothing of the
+ * publication is there, so it starts over.
+ */
+export const CONTENT_DELIVERY_OUTCOMES = ['posted', 'missing', 'removed'] as const;
+export const contentDeliverySettleSchema = z.object({
+  outcome: z.enum(CONTENT_DELIVERY_OUTCOMES), url: urlSchema.optional(),
+  /** `delivery.attempt` of the card the person decided on. */
+  attempt: idSchema,
+});
+
+/** POST /content/items/:id/publish-now: sends the approved snapshot with this hash, or goes on with one that failed. */
+export const contentPublishNowSchema = z.object({ snapshotHash: z.string().regex(/^[0-9a-f]{64}$/) });
+
 export const contentItemDuplicateSchema = z.object({
   accountId: idSchema,
 });

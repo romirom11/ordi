@@ -260,6 +260,9 @@ export const MCP_TOOLS = {
   add_brand_account: { title: 'Add an account to a brand', kind: 'write' },
   update_brand_account: { title: 'Edit a brand\'s account', kind: 'write', idempotent: true },
   set_rubrics: { title: 'Set a brand\'s rubrics', kind: 'write', idempotent: true },
+  // Connecting a channel is the consent to publish what is approved after it.
+  connect_channel: { title: 'Connect an account to its Telegram channel', kind: 'write', idempotent: true, openWorld: true },
+  disconnect_channel: { title: 'Disconnect an account from its channel', kind: 'write', idempotent: true },
   // Publications (U4 of the content plan). A person decides whether one goes
   // out: they approve it in the app or tell their agent to, so
   // approve_content and return_content are plain writes that every
@@ -280,6 +283,9 @@ export const MCP_TOOLS = {
   approve_content: { title: 'Approve publications', kind: 'write' },
   return_content: { title: 'Return a publication for corrections', kind: 'write' },
   mark_published: { title: 'Mark a publication published', kind: 'write' },
+  // Sends it out of ordi, and a post cannot be called back.
+  publish_content_now: { title: 'Publish an approved publication now', kind: 'destructive', openWorld: true },
+  settle_content_delivery: { title: 'Settle what became of an unfinished publishing', kind: 'write' },
   duplicate_content: { title: 'Copy a publication to another account', kind: 'write' },
   pause_content: { title: 'Pause or resume a publication', kind: 'write' },
   comment_on_content: { title: 'Comment on a publication', kind: 'write' },
@@ -383,6 +389,10 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
  *   that is on emails clients by itself.
  * - accept_suggestion, when the tool the suggestion's action runs would wait
  *   itself (packages/mcp/src/suggestions.ts).
+ * - approve_content and pause_content with resume, when the account is
+ *   connected to a channel: ordi then publishes what is approved by itself,
+ *   which nobody can call back (publish_content_now, KD7). For any other
+ *   account they run at once.
  * They decide in their handlers, after reading the publication
  * (packages/mcp/src/content.ts, content-media.ts), or the rule
  * (finance-recurring.ts, finance-reminders.ts); update_task and
@@ -392,6 +402,7 @@ export const MCP_SOMETIMES_APPROVAL_TOOLS = [
   'upsert_task', 'update_task', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
   'create_recurring_invoice', 'update_recurring_invoice', 'set_reminder_rule',
   'accept_suggestion',
+  'approve_content', 'pause_content',
 ] as const satisfies readonly McpToolName[];
 
 /** The update_task arguments that replace what people wrote: a call that sets one of them waits for approval. */
@@ -409,6 +420,7 @@ export const MCP_SELF_PROPOSING_TOOLS = [
   'upsert_task', 'delete_brand', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
   'update_recurring_invoice', 'set_reminder_rule',
   'accept_suggestion',
+  'approve_content', 'pause_content',
 ] as const satisfies readonly McpToolName[];
 
 /** The self-proposing tools whose approved call refuses when its key now names another record (pinnedUpsertTarget). */
@@ -431,7 +443,8 @@ export function mcpApprovalTools(): McpToolName[] {
 /**
  * Whether this call, with these validated arguments, waits for approval
  * under that policy before it runs. upsert_task, update_content and
- * upsert_content answer false here: whether the call overwrites something is
+ * upsert_content answer false here: whether the call overwrites something, and
+ * for approve_content and pause_content whether ordi would publish it, is
  * known only once the handler has read the record, and it proposes by
  * itself then (MCP_SELF_PROPOSING_TOOLS).
  */

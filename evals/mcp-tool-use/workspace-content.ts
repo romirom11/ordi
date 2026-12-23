@@ -21,7 +21,7 @@ import { OrdiApiError } from '@ordi/mcp/client';
 import {
   canonicalJson, canMoveContentItem, checkContentText, CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_UPSERT_FIELDS,
   contentItemActionSchema, contentItemDuplicateSchema, contentItemInputSchema, contentItemListQuerySchema,
-  contentItemPatchSchema, contentItemPublishedSchema, contentItemUpsertSchema, contentAssetListQuerySchema, type ContentItemStatus,
+  contentItemPatchSchema, contentItemPublishedSchema, contentPublishNowSchema, contentItemUpsertSchema, contentAssetListQuerySchema, type ContentItemStatus,
   contentAccountInputSchema, contentAccountPatchSchema, contentBrandInputSchema, contentBrandPatchSchema, contentItemApproveSchema,
   contentCommentInputSchema, contentItemBulkApproveSchema, contentItemReturnSchema, contentRubricInputSchema, contentRubricPatchSchema, contentWritingInputSchema, docToText,
   buildContentWritingRules, buildContentWritingTask, type ContentWritingBrand, type ContentWritingNetwork,
@@ -45,7 +45,7 @@ export interface ContentState {
   contentBrands: Row[];
   /** content_networks rows. */
   contentNetworks: Row[];
-  /** content_accounts rows. */
+  /** content_accounts rows; `channel` is the content_channels row of one ordi publishes to. */
   contentAccounts: Row[];
   /** content_rubrics rows. */
   contentRubrics: Row[];
@@ -121,7 +121,7 @@ export function contentItemRow(fields: Row): Row {
 
 /** The columns of content_items as `select()` returns them: the row without what other tables hold. */
 function itemColumns(i: Row): Row {
-  const { parts, textBy, approval, assets, ...row } = i;
+  const { parts, textBy, approval, assets, sending, ...row } = i;
   return row;
 }
 
@@ -160,7 +160,7 @@ export class ContentRoutes {
     const n = this.network(a.networkId);
     return {
       id: a.id, brandId: a.brandId, network: { id: n.id, kind: n.kind, name: n.name, charLimit: n.charLimit },
-      handle: a.handle, url: a.url, kind: a.kind, position: a.position, archived: !!a.archived,
+      handle: a.handle, url: a.url, kind: a.kind, position: a.position, archived: !!a.archived, channel: a.channel ?? null,
     };
   }
 
@@ -217,6 +217,11 @@ export class ContentRoutes {
       view.approvedBy = ap ? { id: ap.approverId, name: person(ap.approverId)?.name ?? '' } : null;
       view.approvedAt = ap ? ap.createdAt : null;
       view.assets = this.itemMedia(i);
+      // delivery-state.ts, for text alone approved after its account was connected: before its time, or being sent.
+      view.delivery = a.channel && i.status !== 'published' ? {
+        state: i.sending ? 'sending' : i.status === 'approved' ? 'scheduled' : 'planned', channel: { title: a.channel.title, username: a.channel.username },
+        reason: null, problem: null, error: null, sent: 0, steps: 1, nextAttemptAt: null, links: [], canPublishNow: i.status === 'approved' && !i.sending,
+      } : null;
       const key = (x: Row) => x.siblingOf ?? x.id;
       const open = new Set(this.visibleBrands().map((x) => x.id));
       view.siblings = this.s.contentItems.filter((x) => !x.deletedAt && x.id !== i.id && key(x) === key(i) && open.has(x.brandId)).map((x) => {
@@ -349,6 +354,7 @@ export class ContentRoutes {
       if (!action) return this.assetView(this.asset(id), true);
     }
     if (kind === 'writing-brief' && method === 'POST' && !id) return this.writingBrief(body);
+    if (kind === 'publish-queue' && method === 'GET' && !id) return this.publishQueue(qs);
     const setup = this.routeSetup(method, kind, id, action, qs, body);
     if (setup !== undefined) return setup;
     if (kind !== 'items') return undefined;
@@ -369,6 +375,7 @@ export class ContentRoutes {
     if (method === 'PATCH' && !action) return this.update(id, body);
     if (method === 'POST' && action === 'submit') return this.submit(id, body);
     if (method === 'POST' && action === 'published') return this.published(id, body);
+    if (method === 'POST' && action === 'publish-now') return this.publishNow(id, body);
     if (method === 'POST' && action === 'duplicate') return this.ctx.created(this.duplicate(id, body));
     if (method === 'POST' && action === 'approve') return this.approve(id, parse(contentItemApproveSchema, body).version);
     if (method === 'POST' && action === 'return') return this.returnItem(id, body);
@@ -788,6 +795,32 @@ export class ContentRoutes {
     i.publishedUrl = input.url;
     i.publishedAt = this.ctx.now();
     this.touch(i);
+    return this.itemView(i, true);
+  }
+
+  /** `publishQueue` (publishing.ts): approved and due by the end of today, then the next seven days. */
+  private publishQueue(qs: URLSearchParams): Row {
+    const today = this.ctx.now().slice(0, 10);
+    const open = new Set(this.visibleBrands().map((b) => b.id).filter((id) => !qs.get('brandId') || id === qs.get('brandId')));
+    const waiting = this.s.contentItems.filter((i) => !i.deletedAt && i.status === 'approved' && i.publishAt && open.has(i.brandId))
+      .sort((a, b) => Date.parse(a.publishAt) - Date.parse(b.publishAt));
+    const day = (i: Row) => iso(i.publishAt)!.slice(0, 10);
+    const last = new Date(Date.parse(`${today}T00:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+    return {
+      date: today, timeZone: 'Europe/Kyiv', moreDue: false,
+      due: waiting.filter((i) => day(i) <= today).map((i) => this.itemView(i, true)),
+      later: waiting.filter((i) => day(i) > today && day(i) <= last).map((i) => this.itemView(i, true)),
+    };
+  }
+
+  /** `publishNow` (deliveries.ts): answers while it is being sent. */
+  private publishNow(id: string, body: unknown): Row {
+    const input = parse(contentPublishNowSchema, body);
+    const i = this.item(id);
+    if (i.status !== 'approved' || i.approval?.hash !== input.snapshotHash) throw conflict(CHANGED_SINCE_APPROVAL, { status: i.status });
+    if (!this.account(i.accountId).channel) throw domainRule('The account is not connected to a channel: connect it on the brand card, or publish by hand');
+    if (i.sending) throw domainRule('ordi is publishing this right now');
+    i.sending = true;
     return this.itemView(i, true);
   }
 
