@@ -30,6 +30,7 @@ import { GO_TO, MOD, SHORTCUTS, isTypingTarget } from '../lib/shortcuts';
 import { isNavActive } from '../lib/navSection';
 import { UpdateIndicator } from './UpdateIndicator';
 import { WhatsNew } from './WhatsNew';
+import { DesktopTray } from './DesktopTray';
 import { useActiveTimer, useStopTimer } from '../lib/timer';
 import { useScrollRestoration } from '../lib/scrollRestoration';
 import { useInboxCount } from '../lib/inbox';
@@ -822,6 +823,7 @@ function ShellInner({ children }: { children: ReactNode }) {
       <AssistantPanel />
       <QuickCreateTask open={quickOpen} onClose={() => setQuickOpen(false)} />
       <ShortcutsDialog open={keysOpen} onClose={() => setKeysOpen(false)} />
+      <DesktopTray />
       <Toaster />
     </div>
   );

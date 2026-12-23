@@ -60,24 +60,64 @@ Windows/Linux add `http://tauri.localhost` to the instance's `CORS_ORIGINS`.
 | Feature (PRD §18) | Implementation | Flow |
 |---|---|---|
 | OS notifications | `lib/sse.ts` → `notifyDesktop()` | SSE event from the catalogue (assignment, mention, payment, quote accepted, leave decision, PR merged) → `plugin:notification\|notify` |
-| Unread badge | `NotificationsBell.tsx` → `setBadge()` | `unread` change → `Window.setBadgeCount` (dock/taskbar; tray icon and tooltip come from the config) |
+| Unread badge | `NotificationsBell.tsx` → `setBadge()` | `unread` change → `Window.setBadgeCount` (dock/taskbar) |
+| Tray (menu bar) menu | Rust `src/tray.rs` + web `components/DesktopTray.tsx` | see §4a |
 | Global quick-add hotkey | Rust `main.rs` + `Shell.tsx` | `Cmd/Ctrl+Shift+O` registered in Rust (`setup`, best-effort) → show/focus the window + emit `ordi://quick-add` → Shell opens the quick task creation modal |
 | Deep links `ordi://task/KLD-42` | `deep-link` config + `lib/desktop.ts` | the plugin emits `deep-link://new-url` → parse `KEY-N` → `GET /search?q=KEY-N` → navigate to the task |
 | External links | `lib/desktop.ts` → `installExternalLinkHandler()` | delegated click on `document` → `plugin:opener\|open_url` in the system browser; the webview ignores `target="_blank"`, so without this handler links are simply dead |
-| Autostart | `autostart` plugin (Rust) | initialised; enabling it is a standard plugin call |
+| Start at login | `autostart` plugin (Rust) | "Start at login" in the tray menu turns it on and off (§4a) |
 | Auto-update | `updater` plugin + CI | signed artefacts from releases; endpoint and pubkey are in `tauri.conf.json → plugins.updater` |
 | Signing in to third-party services (GitHub App, GitHub OAuth, Slack, MCP connectors) | `lib/desktop.ts` → `startExternalFlow()` | on the web the tab itself goes to the provider; on the desktop the flow opens in the system browser, the window shows "Continue in your browser" and re-fetches what changed when focus returns (15 min). Provider callbacks are public and authenticated with a signed `state`, because the redirect does not carry the desktop bearer token. The browser gets the GitHub App manifest from the `GET /integrations/github-app/manifest/launch` page, which posts the form itself |
 | Two-finger swipe back/forward | web `components/tabs/SwipeNavigation.tsx` + `lib/swipeNav.ts` | read from plain wheel events and steps the **active tab's** history (`tabs.go`). The page stays still; an arrow slides in from the window edge as the swipe builds up. A gesture that opens vertically stays a scroll, content that can still scroll sideways (kanban, wide tables) keeps the swipe until its edge, and an open dialog blocks it. The webview's own gesture (`WKWebView.allowsBackForwardNavigationGestures` / WebKitGTK) is deliberately left off: it slides a snapshot of the whole window, sidebar included, the snapshot of an SPA page is often missing (a black half-window mid-swipe), and it walks the webview's global history rather than the tab's. Desktop app only – browsers answer the swipe themselves |
 | "Workspace" menu (macOS) | Rust `main.rs` | New Task `⌘N`, Search `⌘K`, Toggle Sidebar `⌘\`, Settings… `⌘,`, Keyboard Shortcuts `⌘/` – the items emit `ordi://menu` with the command id, and the web layer does the rest |
 
 The Rust code (`apps/desktop/src-tauri/src/main.rs`) is deliberately minimal: plugin
-initialisation, hotkey registration with its handler, the macOS menu and enabling swipe. All the logic is in the web layer, so that
+initialisation, hotkey registration with its handler, the macOS menu, the tray menu (`src/tray.rs`), updates and enabling swipe. All the logic is in the web layer, so that
 diffs do not require recompiling the native part.
+
+## 4a. The tray menu
+
+The icon in the menu bar (macOS) or the tray (Windows, Linux) opens a native
+menu built in `src/tray.rs`:
+
+| Item | What it does |
+|---|---|
+| Open ordi | brings the window up |
+| New task | the same dialog as `Cmd/Ctrl+Shift+O` |
+| Ask the assistant | opens the assistant; shown only to people who may use it, while it is on for the workspace |
+| Stop timer · 0:42 | stops the running timer without bringing the window up; shown only while one runs |
+| Inbox (3), My tasks | open the page; the number is what waits in the Inbox |
+| Check for updates | looks for a build and answers with a notification, because the menu is closed by then. Once one is downloaded the item reads "Install update X" and opens the same "Restart and update" question as the sidebar row; with nobody signed in it installs right away |
+| Start at login | the checkmark is what the `autostart` plugin reports, not a stored setting |
+| Settings… | the person's own preferences (`/profile`), as in the menu bar |
+| Quit ordi | quits |
+
+- **Who knows what.** Rust draws the menu and holds its texts in English and
+  Ukrainian. The language, the assistant, the Inbox count and the timer come
+  from the web layer with the `set_tray_state` command: `main.tsx` reports the
+  language as soon as it loads, `DesktopTray` the rest for a signed-in person.
+  Rust counts the elapsed time itself from the start it was given.
+- **Commands** go the other way as `ordi://menu`, the event the macOS
+  "Workspace" menu already uses. The window is shown, unminimised and focused
+  first (`show_main_window`). With nobody signed in no one listens, so the item
+  just opens the app.
+- **Clicks.** macOS opens the menu on any click. On Windows a left click opens
+  ordi and a right click the menu. Linux always shows the menu: it reports no
+  tray clicks to the app.
+- **The hidden window keeps working.** `backgroundThrottling: "throttle"` in
+  `tauri.conf.json` stops macOS 14+ from suspending the webview while the window
+  is hidden. Suspended, it sent the tray nothing and its live stream stood
+  still, so the counts and the timer went stale.
+- **Closing the window quits the app** on every platform, and the tray icon goes
+  with it. Minimising, or hiding with ⌘H, keeps it.
+- **Images.** `icons/tray-template.png` is a black silhouette with transparency:
+  macOS colours it to suit a light or dark menu bar. `icons/tray.png` (Windows,
+  Linux) carries its own background, because those trays show it as it is.
 
 ## 5. Icons
 
 `apps/desktop/src-tauri/icons/` (32/128/128@2x/512 PNG, `icon.ico`,
-`icon.icns`) – generated and **committed**; the bundler does not need to
+`icon.icns`, the tray images) – generated and **committed**; the bundler does not need to
 fetch anything. Regeneration (plain Node, no dependencies):
 
 ```bash
