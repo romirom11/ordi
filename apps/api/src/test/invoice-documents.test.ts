@@ -8,7 +8,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getDb } from '@ordi/db';
+import { getDb, schema, eq } from '@ordi/db';
 import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { seedChartOfAccounts } from '../seed-baseline';
 import { createApp } from '../app';
@@ -106,6 +106,7 @@ describe('public invoice page and PDF', () => {
       ],
     }));
     invoiceId = id;
+    await owner.post(`/invoices/${id}/mark-sent`);
     token = (await json(owner.get(`/invoices/${id}`))).publicToken;
   });
 
@@ -153,6 +154,7 @@ describe('public invoice page and PDF', () => {
       companyId, issueDate: '2026-09-28', validUntil: '2026-10-28', items: [{ description: 'Design sprint', quantity: 1, unitPrice: 1200 }],
     }));
     const q = await json(owner.get(`/quotes/${id}`));
+    await getDb().db.update(schema.quotes).set({ status: 'sent' }).where(eq(schema.quotes.id, id));
     const page = await owner.get(`/q/${q.publicToken}`);
     expect(page.status).toBe(200);
     const body = await json(page);

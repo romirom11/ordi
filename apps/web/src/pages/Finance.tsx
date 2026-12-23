@@ -143,6 +143,7 @@ interface DocRow {
   validUntil?: string | null;
   is_overdue?: boolean;
   publicToken?: string | null;
+  sentAt?: string | null;
 }
 interface Expense { id: string; description?: string | null; category?: string | null; amount?: number | string; currency?: string; date?: string | null; projectName?: string | null }
 interface CurrencyProfit { currency: string; revenue: number; cost: number; margin: number; marginPercent: number }
@@ -621,7 +622,7 @@ function DocTable({ rows, view, onRetry, retrying, kind, onRow, companies }: {
         const menu: ContextMenuEntry[] = [
           { key: 'open', label: t('finance.openInNewTab'), icon: <ExternalLink size={14} />, onSelect: () => tabs?.openInNewTab(detailUrl) },
           { key: 'copy', label: t('finance.copyLink'), icon: <Copy size={14} />, onSelect: () => copyToClipboard(`${appOrigin()}${detailUrl}`, t('finance.linkCopied')) },
-          ...(r.publicToken
+          ...(r.publicToken && r.status !== 'draft' && !(r.status === 'canceled' && !r.sentAt)
             ? [{ key: 'copyPublic', label: t('finance.copyPublicLink'), icon: <Link2 size={14} />, onSelect: () => copyToClipboard(`${appOrigin()}/i/${r.publicToken}`, t('finance.linkCopied')) } as ContextMenuEntry]
             : []),
         ];

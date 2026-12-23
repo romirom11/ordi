@@ -121,6 +121,9 @@ export const MCP_TOOLS = {
   get_company_overview: { title: 'Get a company overview', kind: 'read' },
   create_company: { title: 'Create a company', kind: 'write' },
   update_company: { title: 'Edit a company', kind: 'write', idempotent: true },
+  set_client_portal: { title: 'Turn a client portal on or off', kind: 'write', idempotent: true },
+  // The old address stops working for everyone who has it, for good.
+  renew_client_portal_link: { title: 'Replace a client portal link', kind: 'destructive' },
   list_contacts: { title: 'List contacts', kind: 'read' },
   get_contact: { title: 'Get a contact', kind: 'read' },
   create_contact: { title: 'Create a contact', kind: 'write' },

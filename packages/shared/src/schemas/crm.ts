@@ -26,6 +26,9 @@ export const companyInputSchema = z.object({
 });
 export const companyUpdateSchema = companyInputSchema.partial().extend({ version: z.number().int().optional() });
 
+/** The client portal: on or off. */
+export const companyPortalSchema = z.object({ enabled: z.boolean() });
+
 export const contactInputSchema = z.object({
   companyId: idSchema,
   firstName: z.string().min(1),

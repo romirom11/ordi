@@ -11,12 +11,12 @@ const STATUS_COLORS: Record<string, string> = {
 function color(s?: string | null): string { return (s && STATUS_COLORS[s]) || '#6b7280'; }
 
 interface PortalDoc {
-  id: string;
-  number?: string | null;
+  number: string;
+  /** The document's public page, as a path. */
+  link: string;
   status?: string | null;
   total?: number | string | null;
   currency?: string | null;
-  publicToken?: string | null;
   dueDate?: string | null;
   validUntil?: string | null;
 }
@@ -47,14 +47,14 @@ export function PortalPage({ token }: { token: string }) {
         {p.workspaceName && <p className="mt-1 text-sm text-muted-foreground">{p.workspaceName}</p>}
       </div>
 
-      <DocList title={t('finance.invoices')} docs={invoices} base="i" dateKey="dueDate" empty={t('public.noInvoices')} />
+      <DocList title={t('finance.invoices')} docs={invoices} dateKey="dueDate" empty={t('public.noInvoices')} />
       <div className="h-6" />
-      <DocList title={t('finance.quotes')} docs={quotes} base="q" dateKey="validUntil" empty={t('public.noQuotes')} />
+      <DocList title={t('finance.quotes')} docs={quotes} dateKey="validUntil" empty={t('public.noQuotes')} />
     </Frame>
   );
 }
 
-function DocList({ title, docs, base, dateKey, empty }: { title: string; docs: PortalDoc[]; base: 'i' | 'q'; dateKey: 'dueDate' | 'validUntil'; empty: string }) {
+function DocList({ title, docs, dateKey, empty }: { title: string; docs: PortalDoc[]; dateKey: 'dueDate' | 'validUntil'; empty: string }) {
   const t = useT();
   return (
     <Card className="overflow-hidden">
@@ -63,21 +63,14 @@ function DocList({ title, docs, base, dateKey, empty }: { title: string; docs: P
         <p className="px-4 py-6 text-center text-sm text-muted-foreground">{empty}</p>
       ) : (
         <div className="divide-y divide-border">
-          {docs.map((d) => {
-            const inner = (
-              <>
-                <span className="font-medium">{d.number ?? d.id}</span>
-                <Badge color={color(d.status)}>{t(`public.status.${d.status ?? 'draft'}`, t('common.unknown', 'Unknown'))}</Badge>
-                <span className="ml-auto text-muted-foreground">{fmtDate(d[dateKey])}</span>
-                <span className="w-24 text-right tabular-nums">{fmtMoney(d.total ?? 0, d.currency ?? 'USD')}</span>
-              </>
-            );
-            return d.publicToken ? (
-              <a key={d.id} href={`/${base}/${d.publicToken}`} className="flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-muted/60">{inner}</a>
-            ) : (
-              <div key={d.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">{inner}</div>
-            );
-          })}
+          {docs.map((d) => (
+            <a key={d.link} href={d.link} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm hover:bg-muted/60">
+              <span className="font-medium">{d.number}</span>
+              <Badge color={color(d.status)}>{t(`public.status.${d.status ?? 'sent'}`, t('common.unknown', 'Unknown'))}</Badge>
+              <span className="ml-auto whitespace-nowrap text-muted-foreground">{fmtDate(d[dateKey])}</span>
+              <span className="min-w-24 whitespace-nowrap text-right tabular-nums">{fmtMoney(d.total ?? 0, d.currency ?? 'USD')}</span>
+            </a>
+          ))}
         </div>
       )}
     </Card>

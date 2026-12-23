@@ -215,6 +215,14 @@ const RESOLVERS: Record<string, Resolver> = {
   attach_asset_to_content: async (actor, args) => contentTarget(actor, str(args.id)),
   detach_asset_from_content: async (actor, args) => contentTarget(actor, str(args.id)),
 
+  renew_client_portal_link: async (actor, args) => {
+    if (!actor.access.permissions.has('crm.read')) return hidden;
+    const { db } = getDb();
+    const [c] = await db.select({ id: companies.id, name: companies.name })
+      .from(companies).where(and(eq(companies.id, str(args.companyId)), isNull(companies.deletedAt)));
+    return c ? { label: c.name, context: null, link: `/companies/${c.id}` } : hidden;
+  },
+
   send_invoice: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
   mark_invoice_sent: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
 };

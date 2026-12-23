@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { getDb, schema, eq, and, isNull, asc, desc, inArray, sql } from '@ordi/db';
+import { getDb, schema, eq, and, or, ne, isNull, isNotNull, asc, desc, inArray, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
   publicQuoteDecisionSchema, careersApplySchema,
@@ -38,6 +38,18 @@ import { completeConnectorOAuth } from '../agents/connector-oauth';
 import { storeGithubAppConfig, runtimeConfig } from '../../lib/runtime-config';
 import { renderInvoicePdf, renderQuotePdf } from '../finance/pdf';
 import { taxRateLabel, invoiceCredited } from '../finance/service';
+
+/**
+ * The invoices and quotes a client may open by link. A draft has a token from
+ * its first minute but is not theirs to see yet: to the client it does not
+ * exist, and neither does an invoice canceled before it was ever sent.
+ */
+const invoiceForClient = and(
+  isNull(schema.invoices.deletedAt),
+  ne(schema.invoices.status, 'draft'),
+  or(ne(schema.invoices.status, 'canceled'), isNotNull(schema.invoices.sentAt)),
+)!;
+const quoteForClient = and(isNull(schema.quotes.deletedAt), ne(schema.quotes.status, 'draft'))!;
 
 /**
  * What a public invoice/quote page (and its PDF) may know about the parties:
@@ -172,7 +184,7 @@ export function publicRoutes() {
     const { db } = getDb();
     const token = c.req.param('token');
     const [inv] = await db.select().from(schema.invoices)
-      .where(and(eq(schema.invoices.publicToken, token), isNull(schema.invoices.deletedAt)));
+      .where(and(eq(schema.invoices.publicToken, token), invoiceForClient));
     if (!inv) throw err.notFound();
 
     let status = inv.status;
@@ -236,7 +248,7 @@ export function publicRoutes() {
   app.get('/i/:token/pdf', async (c) => {
     const { db } = getDb();
     const [inv] = await db.select().from(schema.invoices)
-      .where(and(eq(schema.invoices.publicToken, c.req.param('token')), isNull(schema.invoices.deletedAt)));
+      .where(and(eq(schema.invoices.publicToken, c.req.param('token')), invoiceForClient));
     if (!inv) throw err.notFound();
     const items = await db.select().from(schema.invoiceItems)
       .where(eq(schema.invoiceItems.invoiceId, inv.id)).orderBy(asc(schema.invoiceItems.position));
@@ -253,13 +265,16 @@ export function publicRoutes() {
     const { db } = getDb();
     const token = c.req.param('token');
     const [q] = await db.select().from(schema.quotes)
-      .where(and(eq(schema.quotes.publicToken, token), isNull(schema.quotes.deletedAt)));
+      .where(and(eq(schema.quotes.publicToken, token), quoteForClient));
     if (!q) throw err.notFound();
 
     let status = q.status;
     if (q.status === 'sent') {
-      status = 'viewed';
-      await db.update(schema.quotes).set({ status: 'viewed' }).where(eq(schema.quotes.id, q.id));
+      // Only while it is still "sent": a decision made a moment ago stands.
+      const [seen] = await db.update(schema.quotes).set({ status: 'viewed' })
+        .where(and(eq(schema.quotes.id, q.id), eq(schema.quotes.status, 'sent')))
+        .returning({ status: schema.quotes.status });
+      if (seen) status = seen.status;
     }
 
     const items = await db.select({
@@ -295,7 +310,7 @@ export function publicRoutes() {
   app.get('/q/:token/pdf', async (c) => {
     const { db } = getDb();
     const [q] = await db.select().from(schema.quotes)
-      .where(and(eq(schema.quotes.publicToken, c.req.param('token')), isNull(schema.quotes.deletedAt)));
+      .where(and(eq(schema.quotes.publicToken, c.req.param('token')), quoteForClient));
     if (!q) throw err.notFound();
     const items = await db.select().from(schema.quoteItems)
       .where(eq(schema.quoteItems.quoteId, q.id)).orderBy(asc(schema.quoteItems.position));
@@ -313,24 +328,23 @@ export function publicRoutes() {
     const token = c.req.param('token');
     const body = publicQuoteDecisionSchema.parse(await c.req.json());
     const [q] = await db.select().from(schema.quotes)
-      .where(and(eq(schema.quotes.publicToken, token), isNull(schema.quotes.deletedAt)));
+      .where(and(eq(schema.quotes.publicToken, token), quoteForClient));
     if (!q) throw err.notFound();
-    if (q.status !== 'sent' && q.status !== 'viewed') {
-      throw err.domain('Quote is not open for a decision');
-    }
+    // The first answer counts: of two sent at once, the second finds the quote decided.
+    const [decided] = await db.update(schema.quotes)
+      .set(body.decision === 'accept'
+        ? { status: 'accepted', acceptedAt: new Date() }
+        : { status: 'declined', declineComment: body.comment })
+      .where(and(eq(schema.quotes.id, q.id), inArray(schema.quotes.status, ['sent', 'viewed'])))
+      .returning({ id: schema.quotes.id });
+    if (!decided) throw err.domain('Quote is not open for a decision');
 
     if (body.decision === 'accept') {
-      await db.update(schema.quotes)
-        .set({ status: 'accepted', acceptedAt: new Date() })
-        .where(eq(schema.quotes.id, q.id));
       await emit({
         type: 'quote.accepted', aggregateType: 'quote', aggregateId: q.id,
         payload: { ownerId: null, ref: q.number }, actorId: null, actorType: 'system',
       });
     } else {
-      await db.update(schema.quotes)
-        .set({ status: 'declined', declineComment: body.comment })
-        .where(eq(schema.quotes.id, q.id));
       await emit({
         type: 'quote.declined', aggregateType: 'quote', aggregateId: q.id,
         payload: { ownerId: null, ref: q.number }, actorId: null, actorType: 'system',
@@ -348,10 +362,10 @@ export function publicRoutes() {
     if (!company || !company.portalEnabled) throw err.notFound();
 
     const invoices = await db.select().from(schema.invoices)
-      .where(and(eq(schema.invoices.companyId, company.id), isNull(schema.invoices.deletedAt)))
+      .where(and(eq(schema.invoices.companyId, company.id), invoiceForClient))
       .orderBy(desc(schema.invoices.issueDate));
     const quotes = await db.select().from(schema.quotes)
-      .where(and(eq(schema.quotes.companyId, company.id), isNull(schema.quotes.deletedAt)))
+      .where(and(eq(schema.quotes.companyId, company.id), quoteForClient))
       .orderBy(desc(schema.quotes.issueDate));
 
     return c.json({

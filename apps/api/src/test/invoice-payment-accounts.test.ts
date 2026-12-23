@@ -32,6 +32,7 @@ async function newInvoice(body: Record<string, unknown> = {}) {
 }
 
 async function publicOf(id: string) {
+  await owner.post(`/invoices/${id}/mark-sent`); // The page of a draft opens for nobody.
   const inv = await json(owner.get(`/invoices/${id}`));
   return json(owner.get(`/i/${inv.publicToken}`));
 }
@@ -131,7 +132,7 @@ describe('a sent invoice', () => {
     });
     expect((await publicOf(id)).invoiceSettings.paymentDetails).toBe(USD.details);
 
-    // A draft still reads the account live.
+    // An invoice that goes out after the edit takes the new details.
     const draft = await json(await newInvoice());
     expect((await publicOf(draft.id)).invoiceSettings.paymentDetails).toBe('IBAN UA99 NEW');
   });

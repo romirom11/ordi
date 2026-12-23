@@ -453,7 +453,8 @@ export function InvoiceDetailPage({ id }: { id: string }) {
         </div>
       )}
 
-      {iv.publicToken && (
+      {/* A draft has a token too, but its page opens for nobody until it is sent. */}
+      {iv.publicToken && iv.status !== 'draft' && !(iv.status === 'canceled' && !iv.sentAt) && (
         <Card className="mb-6 flex items-center justify-between gap-3 px-4 py-2.5 text-[13px]">
           <span className="text-muted-foreground">{t('finance.publicLink')}</span>
           {/* Absolute: inside the desktop shell a relative link points at tauri://localhost. */}
