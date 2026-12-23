@@ -14,7 +14,7 @@ import { assertVersion } from '../../core/locking';
 import { assertProject, assertLiveProject, accessibleProjectIds, notInDeletedProject, userCanOpenProject } from '../../core/access';
 import { hasPerm } from '../../core/rbac';
 import { resolveTaskId } from '../projects/task-ref';
-import { entryCurrency, isUnbilled } from './billing';
+import { entryCurrency, hasNoRate, isUnbilled } from './billing';
 
 /** Inclusive upper bound for a plain date (`YYYY-MM-DD` → end of that day). */
 function upperBound(to?: string): string | undefined {
@@ -481,7 +481,13 @@ export async function getTimer(actor: Actor) {
 export async function listRates(projectId: string) {
   await assertLiveProject(projectId);
   const { db } = getDb();
-  return db.select().from(schema.projectRates)
+  return db.select({
+    id: schema.projectRates.id, projectId: schema.projectRates.projectId, userId: schema.projectRates.userId,
+    hourlyRate: schema.projectRates.hourlyRate, currency: schema.projectRates.currency,
+    createdAt: schema.projectRates.createdAt, updatedAt: schema.projectRates.updatedAt,
+    userName: schema.users.name, userAvatar: schema.users.avatar,
+  }).from(schema.projectRates)
+    .leftJoin(schema.users, eq(schema.users.id, schema.projectRates.userId))
     .where(eq(schema.projectRates.projectId, projectId))
     .orderBy(desc(schema.projectRates.createdAt));
 }
@@ -499,6 +505,10 @@ export async function upsertRate(actor: Actor, input: any): Promise<string> {
   await assertLiveProject(input.projectId);
   const { db } = getDb();
   const userId = input.userId ?? null;
+  if (userId) {
+    const [person] = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.id, userId));
+    if (!person) throw err.validation('No such person', { field: 'userId' });
+  }
   const existing = await db.select().from(schema.projectRates)
     .where(eq(schema.projectRates.projectId, input.projectId));
   const match = existing.find((r: any) => r.userId === userId);
@@ -658,9 +668,12 @@ function reportAmounts(amounts: { currency: string; amount: number; billableAmou
   return { amount: first?.amount ?? 0, billableAmount: first?.billableAmount ?? 0, currency: first?.currency ?? fallback, amounts };
 }
 
-export async function unbilled(params: { companyId?: string; from?: string; to?: string }) {
+/** `projectIds` keeps it to the projects the caller can open; null reads the whole workspace's, as time.read_all does. */
+export async function unbilled(params: { companyId?: string; from?: string; to?: string; projectIds: string[] | null }) {
   const { db } = getDb();
+  if (params.projectIds && !params.projectIds.length) return [];
   const conds: SQL[] = [isUnbilled];
+  if (params.projectIds) conds.push(sql`te.project_id in (${sql.join(params.projectIds.map((id) => sql`${id}`), sql`, `)})`);
   if (params.companyId) conds.push(sql`c.id = ${params.companyId}`);
   if (params.from) conds.push(sql`te.started_at >= ${params.from}`);
   const to = upperBound(params.to);
@@ -672,7 +685,7 @@ export async function unbilled(params: { companyId?: string; from?: string; to?:
       ${entryCurrency} as currency,
       t.id as task_id, t.number as task_number, t.title as task_title,
       coalesce(sum(te.duration_seconds),0) as secs,
-      coalesce(sum(te.duration_seconds) filter (where te.hourly_rate = 0),0) as unrated_secs,
+      coalesce(sum(te.duration_seconds) filter (where ${hasNoRate}),0) as unrated_secs,
       coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate),0) as amount
     from time_entries te
     join projects p on p.id = te.project_id

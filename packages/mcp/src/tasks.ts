@@ -73,7 +73,7 @@ async function resolveProject(client: OrdiClient, ref: string): Promise<Project>
 }
 
 /** The same, for callers that only need the id – an id passed as an id costs no request. */
-async function resolveProjectId(client: OrdiClient, ref: string): Promise<string> {
+export async function resolveProjectId(client: OrdiClient, ref: string): Promise<string> {
   const wanted = ref.trim();
   return isId(wanted) ? wanted : (await resolveProject(client, wanted)).id;
 }
@@ -676,13 +676,14 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     project: z.string().describe('Project key (e.g. CONTENT) or id'),
   }, ({ project }) => wrap(async () => {
     const projectId = await resolveProjectId(client, project);
-    const { data } = await client.get<{ data: Row[] }>(apiPath`/time/rates?projectId=${projectId}`);
+    const { data, unrated } = await client.get<{ data: Row[]; unrated?: { hours: number } }>(apiPath`/time/rates?projectId=${projectId}`);
     const view = (r: Row) => ({ hourlyRate: Number(r.hourlyRate), currency: r.currency });
     const base = data.find((r) => !r.userId);
     return {
       projectId,
       default: base ? view(base) : null,
-      people: data.filter((r) => r.userId).map((r) => ({ userId: r.userId, ...view(r) })),
+      people: data.filter((r) => r.userId).map((r) => ({ userId: r.userId, ...(r.userName ? { name: r.userName } : {}), ...view(r) })),
+      ...(unrated ? { unbilledHoursWithoutRate: unrated.hours } : {}),
     };
   }));
 

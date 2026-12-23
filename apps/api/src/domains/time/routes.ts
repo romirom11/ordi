@@ -2,15 +2,16 @@ import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import {
   timeEntryInputSchema, timeEntryUpdateSchema, timerStartSchema,
-  projectRateInputSchema, timeReportQuerySchema, type Permission,
+  projectRateInputSchema, applyRatesSchema, timeReportQuerySchema, type Permission,
 } from '@ordi/shared';
 import type { AppEnv, Actor } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { guard, hasPerm, isMutatingMethod, isWritePermission } from '../../core/rbac';
-import { assertProject } from '../../core/access';
+import { accessibleProjectIds, assertProject } from '../../core/access';
 import { err } from '../../lib/errors';
 import { page } from '../../lib/http';
 import * as svc from './service';
+import * as rates from './rates';
 
 /** Passes when the actor holds ANY of the given permissions (PRD §4.5). */
 function guardAny(...perms: Permission[]): MiddlewareHandler<AppEnv> {
@@ -97,7 +98,19 @@ export function timeRoutes() {
   app.get('/time/rates', guardProjectAdminOr('time.read_all'), async (c) => {
     const projectId = c.req.query('projectId');
     if (!projectId) throw err.validation('projectId required');
-    return c.json({ data: await svc.listRates(projectId) });
+    const [data, unrated] = await Promise.all([svc.listRates(projectId), rates.unratedHours(projectId)]);
+    return c.json({ data, unrated });
+  });
+
+  // Client projects nobody has priced yet, among those the caller can open.
+  app.get('/time/rates/missing', guardAny('time.read_all', 'time.manage', 'finance.settings'), async (c) =>
+    c.json({ data: await rates.projectsWithoutRate(currentActor(c)) }));
+
+  // An explicit step of its own: a new rate never reaches logged hours by itself.
+  app.post('/time/rates/apply', guardAny('time.manage', 'finance.settings'), async (c) => {
+    const { projectId } = applyRatesSchema.parse(await c.req.json());
+    await assertProject(currentActor(c), projectId, 'admin');
+    return c.json(await rates.applyRates(currentActor(c), projectId));
   });
 
   app.post('/time/rates', guardAny('time.manage', 'finance.settings'), async (c) => {
@@ -127,8 +140,12 @@ export function timeRoutes() {
     return c.json({ data: await svc.report(q) });
   });
 
-  app.get('/time/unbilled', guardAny('time.read_all', 'finance.read'), async (c) =>
-    c.json({ data: await svc.unbilled({ companyId: c.req.query('companyId'), from: c.req.query('from'), to: c.req.query('to') }) }));
+  app.get('/time/unbilled', guardAny('time.read_all', 'finance.read'), async (c) => {
+    const actor = currentActor(c);
+    // finance.read alone does not open a private project, so it does not name one either.
+    const projectIds = hasPerm(actor, 'time.read_all') ? null : await accessibleProjectIds(actor);
+    return c.json({ data: await svc.unbilled({ companyId: c.req.query('companyId'), from: c.req.query('from'), to: c.req.query('to'), projectIds }) });
+  });
 
   app.get('/time/my-week', guard('time.track'), async (c) => {
     const weekStart = c.req.query('weekStart');

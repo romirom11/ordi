@@ -751,6 +751,14 @@ describe('summaries', () => {
     expect((await json(owner.get('/expenses'))).data.map((e: any) => e.id)).toContain(id);
   });
 
+  it('pricing hours waits too, and names its project only to someone who can open it', async () => {
+    const { res } = await agentCalls('apply_rate_to_unbilled_time', { project: 'PRIV' });
+    const { proposalId } = JSON.parse(textOf(res));
+    const read = async (who: string) => json(reqAs(ws.users[who]!.cookie).get(`/agent-proposals/${proposalId}`));
+    expect((await read('member')).summary).toBe('Price unbilled hours that have no rate: a record you cannot open');
+    expect((await read('owner')).target).toMatchObject({ link: `/projects/${privateProjectId}?section=settings` });
+  });
+
   it('a proposal on a task the reader cannot open does not exist for them', async () => {
     const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Hidden' });
     const { proposalId } = JSON.parse(textOf(res));

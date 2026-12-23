@@ -91,14 +91,35 @@ export const creditNoteInputSchema = z.object({
   date: z.string(),
 });
 
-export const invoiceFromTimeSchema = z.object({
+/** Which unbilled hours to bill, and how. Without `from` or `to` the period is open at that end. */
+const timeInvoiceSelectionSchema = z.object({
   companyId: idSchema,
-  from: z.string(),
-  to: z.string(),
+  from: dateOnlySchema.optional(),
+  to: dateOnlySchema.optional(),
   projectIds: z.array(idSchema).min(1),
   grouping: z.enum(['task', 'user', 'single']).default('task'),
   /** Needed when the hours' rates are in several currencies: only those in this one are billed. */
   currency: z.string().length(3).optional(),
+  /** Hours with no rate stay unbilled; true puts them on the invoice at a price of 0. */
+  includeUnrated: z.boolean().optional(),
+});
+export type TimeInvoiceSelection = z.infer<typeof timeInvoiceSelectionSchema>;
+
+export const invoiceFromTimeSchema = timeInvoiceSelectionSchema.extend({
+  /**
+   * The total and the hours the preview showed: what changed since then is
+   * refused rather than billed unseen. The hours catch what a total cannot,
+   * time billed at 0.
+   */
+  expectedTotal: z.number().optional(),
+  expectedHours: z.number().optional(),
+});
+export type InvoiceFromTimeInput = z.infer<typeof invoiceFromTimeSchema>;
+
+/** The same selection read from a query string: ids separated by commas, none for every project of the client. */
+export const invoiceFromTimePreviewSchema = timeInvoiceSelectionSchema.extend({
+  projectIds: z.string().transform((ids) => ids.split(',').filter(Boolean)).optional(),
+  includeUnrated: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
 });
 
 /** A date a schedule steps on from: a real day, and not so far back that a slip of the pen means hundreds of missed periods. */

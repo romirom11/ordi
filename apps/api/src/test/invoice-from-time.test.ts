@@ -113,10 +113,13 @@ describe('the currency of a rate', () => {
     }
   });
 
-  it('hours logged with no rate are named as such and go with the invoice’s currency', async () => {
+  it('hours logged with no rate are named as such, and billed at 0 only when asked to', async () => {
     await log(taskId, 3);
     expect((await unbilled())[0]).toMatchObject({ hours: 3, unratedHours: 3, amount: 0, currency: 'USD' });
-    const inv = await billed();
+    const res = await bill();
+    expect(res.status).toBe(422);
+    expect((await json(res)).error.details).toMatchObject({ code: 'no_rate', hours: 3 });
+    const inv = await billed({ includeUnrated: true });
     expect([inv.currency, Number(inv.total), Number(inv.items[0].quantity)]).toEqual(['USD', 0, 3]);
   });
 });

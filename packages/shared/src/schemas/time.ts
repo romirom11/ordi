@@ -30,6 +30,9 @@ export const projectRateInputSchema = z.object({
   currency: z.string().length(3).optional(),
 });
 
+/** Price the project's unbilled hours that have no rate with the rates it has now. */
+export const applyRatesSchema = z.object({ projectId: idSchema });
+
 export const timeReportQuerySchema = z.object({
   from: z.string().optional(),
   to: z.string().optional(),

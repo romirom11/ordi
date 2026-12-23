@@ -9,6 +9,7 @@ import {
 } from '../components/ui';
 import { Dialog, DialogBody, DialogFooter, SidePanel, toast } from '../components/overlays';
 import { SortHeader, sortRows, useTableSort, type SortState } from '../components/tableSort';
+import { BillHoursButton } from '../components/finance/BillHours';
 import { Money, sumByCurrency } from '../components/finance/money';
 import { ChevronLeft, ChevronRight, Plus, Play, Square, Clock, Timer, BarChart3 } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
@@ -512,9 +513,12 @@ function ReportsView() {
             onChange={setGroupBy}
           />
         </div>
-        <Select value={period} onChange={(e) => setPeriod(e.target.value as Period)} className="ml-auto w-44" aria-label="Period">
-          {PERIODS.map((p) => <option key={p} value={p}>{t(`time.period.${p}`)}</option>)}
-        </Select>
+        <div className="ml-auto flex min-w-0 max-w-full items-center gap-2">
+          <BillHoursButton className="shrink-0" />
+          <Select value={period} onChange={(e) => setPeriod(e.target.value as Period)} className="w-44 min-w-0" aria-label="Period">
+            {PERIODS.map((p) => <option key={p} value={p}>{t(`time.period.${p}`)}</option>)}
+          </Select>
+        </div>
       </div>
       <Card className="overflow-hidden">
         <table className="w-full text-[13px]">
