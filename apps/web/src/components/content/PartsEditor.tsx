@@ -11,20 +11,25 @@ import { useT } from '../../lib/i18n';
 import { Button, IconButton, Textarea, cn } from '../ui';
 import { fill } from './i18n';
 import { partLabel } from './itemBits';
+import { NetworkIcon } from './shared';
 import './planI18n';
 
 export function warningText(w: ContentTextWarning, networkName: string, t: (k: string) => string): string {
   return fill(t(`content.warn.${w.kind}`), { text: w.text, length: w.length ?? '', limit: w.limit ?? '', network: networkName });
 }
 
-export function PartsEditor({ parts, onChange, editable, multi, network, warnings }: {
+export function PartsEditor({ parts, onChange, editable, multi, network, warnings, autoFocus, minRows = 3, placeholder }: {
   parts: { body: string }[];
   onChange: (next: { body: string }[]) => void;
   editable: boolean;
-  /** A thread or a reply batch: parts can be added. */
+  /** Parts can be added: a thread, a reply batch, or a post that becomes a thread with its second part. */
   multi: boolean;
-  network: { name: string; charLimit: number | null };
+  network: { kind: string; name: string; charLimit: number | null };
   warnings: ContentTextWarning[];
+  /** Start with the cursor in the first part: writing a new publication. */
+  autoFocus?: boolean;
+  minRows?: number;
+  placeholder?: string;
 }) {
   const t = useT();
   const set = (i: number, body: string) => onChange(parts.map((p, j) => (j === i ? { body } : p)));
@@ -44,9 +49,11 @@ export function PartsEditor({ parts, onChange, editable, multi, network, warning
         const mine = warnings.filter((w) => w.part === i && w.kind !== 'too_long');
         const n = i + 1;
         return (
-          <div key={i} className={cn('rounded-lg border bg-card', over || mine.length ? 'border-warning/50' : 'border-border')}>
+          <div key={i} className={cn('overflow-hidden rounded-lg border bg-card transition-colors duration-150 focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/25', over || mine.length ? 'border-warning/50' : 'border-border')}>
             <div className="flex items-center gap-2 border-b border-border px-3 py-1.5">
-              <span className="font-mono text-xs text-muted-foreground">{partLabel(i, parts.length, t)}</span>
+              {/* One part is the post: it needs no number. */}
+              {parts.length > 1 && <span className="font-mono text-xs text-muted-foreground">{partLabel(i, parts.length, t)}</span>}
+              {parts.length === 1 && <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><NetworkIcon kind={network.kind} size={12} /> {network.name}</span>}
               <span
                 className={cn('ml-auto font-mono text-[11px] tabular-nums', over ? 'font-semibold text-destructive' : 'text-faint')}
                 aria-live="polite"
@@ -66,10 +73,11 @@ export function PartsEditor({ parts, onChange, editable, multi, network, warning
               value={p.body}
               onChange={(e) => set(i, e.target.value)}
               readOnly={!editable}
-              rows={Math.min(14, Math.max(3, p.body.split('\n').length + 1))}
-              placeholder={t('content.item.partPlaceholder')}
+              rows={Math.min(14, Math.max(i === 0 ? minRows : 3, p.body.split('\n').length + 1))}
+              autoFocus={autoFocus && i === 0}
+              placeholder={(i === 0 && placeholder) || t('content.item.partPlaceholder')}
               aria-label={fill(t('content.item.part'), { n })}
-              className="rounded-none border-0 font-[inherit] leading-relaxed focus:ring-0"
+              className="rounded-none border-0 font-[inherit] leading-relaxed focus:ring-0 focus-visible:outline-none"
               maxLength={20000}
             />
             {(over || mine.length > 0) && (

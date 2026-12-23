@@ -157,30 +157,18 @@ export function registerContentBrandTools(server: McpServer, client: OrdiClient,
     const project = await resolveProject(client, args.project);
     const nets = args.accounts?.length ? await networks(client) : [];
     const accounts = (args.accounts ?? []).map((a) => ({ ...a, networkId: String(pickNetwork(nets, a.network).id) }));
-    const { project: _p, accounts: _a, rubrics: _r, ...card } = args;
-    const created = await client.post<Row>('/content/brands', { ...card, projectId: project.id });
-    const problems: string[] = [];
-    for (const a of accounts) {
-      try {
-        await client.post(apiPath`/content/brands/${created.id}/accounts`, {
-          networkId: a.networkId, handle: a.handle, ...(a.profileUrl ? { url: a.profileUrl } : {}), ...(a.kind ? { kind: a.kind } : {}),
-        });
-      } catch (e) {
-        problems.push(`account ${a.handle} (${a.network}) was not added: ${(e as Error).message}`);
-      }
-    }
-    for (const r of args.rubrics ?? []) {
-      try {
-        await client.post(apiPath`/content/brands/${created.id}/rubrics`, r);
-      } catch (e) {
-        problems.push(`rubric ${r.name} was not added: ${(e as Error).message}`);
-      }
-    }
-    const brand = await client.get<Row>(apiPath`/content/brands/${created.id}`);
+    const { project: _p, accounts: _a, rubrics, ...card } = args;
+    // One write: the brand is there with all of its accounts and rubrics, or not at all.
+    const brand = await client.post<Row>('/content/brands', {
+      ...card, projectId: project.id,
+      ...(accounts.length ? {
+        accounts: accounts.map((a) => ({ networkId: a.networkId, handle: a.handle, ...(a.profileUrl ? { url: a.profileUrl } : {}), ...(a.kind ? { kind: a.kind } : {}) })),
+      } : {}),
+      ...(rubrics?.length ? { rubrics } : {}),
+    });
     const { warning } = rubricsOut(brand);
     return {
       action: 'created' as const, ...brandOut(brand),
-      ...(problems.length ? { problems, next: 'The brand exists: add what is missing with add_brand_account and set_rubrics, not with create_brand again.' } : {}),
       ...(warning ? { warning } : {}),
     };
   }, VERSIONED));

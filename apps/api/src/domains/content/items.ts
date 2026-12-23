@@ -125,7 +125,7 @@ export interface ContentItemView {
   access: { edit: boolean; review: boolean; delete: boolean; admin: boolean; comment: boolean };
 }
 
-/** The statuses a publication cannot be in without a rubric: from review on (R7). */
+/** The statuses a publication keeps its rubric in: from review on (R7). */
 const RUBRIC_REQUIRED: readonly ContentItemStatus[] = ['in_review', 'approved', 'published'];
 
 /** The fields whose change on an approved publication sends it back to draft: what the snapshot holds. */
@@ -627,8 +627,8 @@ export async function updateItem(
   // leaves the publication, a paused one by the status it resumes to.
   const status = patch.status ?? before.status;
   const standing = status === 'paused' ? (patch.pausedFrom !== undefined ? patch.pausedFrom : before.pausedFrom) : status;
-  const rubricAfter = patch.rubricId !== undefined ? patch.rubricId : before.rubricId;
-  if (!rubricAfter && standing && RUBRIC_REQUIRED.includes(standing as ContentItemStatus)) {
+  // One sent to review without a rubric (its brand had none) is not held to it.
+  if (before.rubricId && patch.rubricId === null && standing && RUBRIC_REQUIRED.includes(standing as ContentItemStatus)) {
     throw err.domain(`A publication that is ${standing.replace('_', ' ')} keeps its rubric; move it back to draft to clear it`, { field: 'rubricId' });
   }
   if (!changed.size) return cardView(actor, before);
@@ -832,7 +832,10 @@ async function readinessProblems(item: ItemRow): Promise<string[]> {
   const [account] = await db.select().from(contentAccounts).where(eq(contentAccounts.id, item.accountId));
   if (!account || account.archivedAt) problems.push('its account is archived: pick an active one');
   if (!item.rubricId) {
-    problems.push('it has no rubric');
+    // A brand that keeps no rubrics is not made to have one (plan 2026-12-24-004, KD2).
+    const [any] = await db.select({ id: contentRubrics.id }).from(contentRubrics)
+      .where(and(eq(contentRubrics.brandId, item.brandId), isNull(contentRubrics.archivedAt))).limit(1);
+    if (any) problems.push('it has no rubric');
   } else {
     const [r] = await db.select().from(contentRubrics).where(eq(contentRubrics.id, item.rubricId));
     if (!r || r.brandId !== item.brandId) problems.push('its rubric is not one of the brand\'s');

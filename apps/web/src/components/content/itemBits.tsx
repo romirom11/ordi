@@ -44,7 +44,8 @@ export function AccountLabel({ account, className }: { account: ContentItem['acc
 export function itemTitle(item: Pick<ContentItem, 'topic' | 'parts'>, untitled: string): string {
   if (item.topic.trim()) return item.topic.trim();
   const first = (item.parts[0]?.body ?? '').split('\n')[0]!.trim();
-  return first ? first.slice(0, 80) : untitled;
+  if (!first) return untitled;
+  return first.length > 80 ? `${first.slice(0, 79).trimEnd()}…` : first;
 }
 
 /** Hours and minutes in the reader's zone. */

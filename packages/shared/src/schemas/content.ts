@@ -71,12 +71,30 @@ const brandCardFields = {
   facts: z.array(contentBrandFactSchema).max(300),
 };
 
+export const contentAccountInputSchema = z.object({
+  networkId: idSchema,
+  /** The handle or page name as people know it: "@ordi_one", "Solovei". */
+  handle: z.string().trim().min(1).max(200),
+  url: urlSchema.nullable().optional(),
+  kind: z.enum(CONTENT_ACCOUNT_KINDS).default('page'),
+});
+export const contentRubricInputSchema = z.object({
+  name: nameSchema,
+  /** The share of the brand's publications this rubric aims for, in percent. */
+  targetShare: z.number().int().min(0).max(100).nullable().optional(),
+  color: colorSchema.optional(),
+});
+
 export const contentBrandInputSchema = z.object({
   projectId: idSchema,
   ...brandCardFields,
   color: colorSchema.default('#6b7280'),
   language: brandCardFields.language.default('uk'),
+  /** Its first accounts and rubrics, created with it or not at all (plan 2026-12-24-004, R4). */
+  accounts: z.array(contentAccountInputSchema).max(20),
+  rubrics: z.array(contentRubricInputSchema).max(50),
 }).partial({
+  accounts: true, rubrics: true,
   positioning: true, audience: true, tone: true, bannedTopics: true, bannedWords: true,
   bannedSymbols: true, neverMention: true, numberRules: true, facts: true,
 });
@@ -91,25 +109,12 @@ export const contentBrandPatchSchema = z.object({
   version: z.number().int().min(1),
 });
 
-export const contentAccountInputSchema = z.object({
-  networkId: idSchema,
-  /** The handle or page name as people know it: "@ordi_one", "Solovei". */
-  handle: z.string().trim().min(1).max(200),
-  url: urlSchema.nullable().optional(),
-  kind: z.enum(CONTENT_ACCOUNT_KINDS).default('page'),
-});
 export const contentAccountPatchSchema = contentAccountInputSchema.partial().extend({
   position: z.number().int().min(0).optional(),
   /** Archived accounts stay on the publications that used them but take no new ones. */
   archived: z.boolean().optional(),
 });
 
-export const contentRubricInputSchema = z.object({
-  name: nameSchema,
-  /** The share of the brand's publications this rubric aims for, in percent. */
-  targetShare: z.number().int().min(0).max(100).nullable().optional(),
-  color: colorSchema.optional(),
-});
 export const contentRubricPatchSchema = contentRubricInputSchema.partial().extend({
   position: z.number().int().min(0).optional(),
   archived: z.boolean().optional(),

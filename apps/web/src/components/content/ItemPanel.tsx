@@ -13,19 +13,17 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Copy, ExternalLink, Megaphone, MoreHorizontal } from 'lucide-react';
-import { CONTENT_ITEM_TYPES, CONTENT_ITEM_TYPES_WITH_TARGET, checkContentText } from '@ordi/shared';
+import { CONTENT_ITEM_TYPES_WITH_TARGET, checkContentText } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
-import {
-  activeUsers, byName, useContentBrands, useContentItem, useUsersLookup, useWorkspaceTimeZone,
-  type ContentBrand, type ContentItem,
-} from '../../lib/queries';
-import { Avatar, Button, Input, Skeleton, Textarea, cn } from '../ui';
+import { useContentBrands, useContentItem, type ContentBrand, type ContentItem } from '../../lib/queries';
+import { Button, Input, Skeleton, Textarea } from '../ui';
 import { DateTimeField } from '../DatePicker';
 import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuSeparator, SidePanel, toast } from '../overlays';
-import { BrandDot, ChipInput, NetworkIcon, accountOptions } from './shared';
+import { BrandDot, NetworkIcon, accountOptions } from './shared';
+import { Field, ItemDetails, ReviewGaps } from './ItemDetails';
 import { fill } from './i18n';
 import { AccountLabel, StatusBadge, fmtWhen, itemTitle, partLabel } from './itemBits';
 import { PartsEditor } from './PartsEditor';
@@ -34,9 +32,9 @@ import { CrmLinkSection } from './CrmLinkSection';
 import { ItemMedia } from './ItemMedia';
 import { AskAssistantButton } from '../assistant/AskAssistantButton';
 import { MediaPreviewDialog, MediaThumb, OpenableThumb } from './MediaThumb';
-import { clocksDiffer, fromZonedInput, timeZones, toZonedInput } from './schedule';
+import { clocksDiffer, fromZonedInput, toZonedInput } from './schedule';
 import {
-  MULTI_PART_TYPES, followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, withdrawsApproval,
+  MULTI_PART_TYPES, followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, typeForParts, withdrawsApproval,
   type ItemActionResult, type ItemDraft, type ItemDraftState,
 } from './itemDraft';
 import './planI18n';
@@ -84,33 +82,11 @@ export function ItemPanel({ itemId, onClose }: { itemId: string | null; onClose:
   );
 }
 
-/** Only a complete http(s) address gets an open button: a half-typed one would open nothing useful. */
-function isWebUrl(value: string): boolean {
-  try {
-    const { protocol } = new URL(value.trim());
-    return protocol === 'https:' || protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
-function Field({ label, hint, children, className }: { label: string; hint?: string; children: ReactNode; className?: string }) {
-  return (
-    <label className={cn('block min-w-0', className)}>
-      <span className="mb-1 block text-xs font-medium text-muted-foreground">{label}</span>
-      {children}
-      {hint && <span className="mt-1 block text-[11px] text-faint">{hint}</span>}
-    </label>
-  );
-}
-
 function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
   const t = useT();
   const qc = useQueryClient();
   const brands = useContentBrands();
-  const users = useUsersLookup();
   const can = useCan();
-  const workspaceTz = useWorkspaceTimeZone();
   const [state, setState] = useState<ItemDraftState>(() => startItemDraft(item));
   const [conflict, setConflict] = useState(false);
   const [dialog, setDialog] = useState<null | 'return' | 'published' | 'duplicate' | 'delete'>(null);
@@ -137,10 +113,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
     () => (brand?.card ? checkContentText(draft.parts, network, brand.card) : (item.warnings ?? [])),
     [brand?.card, draft.parts, network, item.warnings],
   );
-  const rubrics = (brand?.rubrics ?? []).filter((r) => !r.archived || r.id === draft.rubricId);
-  const people = byName(activeUsers(users.data));
   const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const zones = useMemo(() => timeZones(draft.timezone, workspaceTz, browserTz), [draft.timezone, workspaceTz, browserTz]);
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['content-item', item.id] });
@@ -231,8 +204,6 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
   const busy = action.isPending || save.isPending;
   // Read-only while a save is in flight: its answer replaces the draft, so a keystroke then would be lost.
   const editable = edit && !save.isPending;
-  const multi = MULTI_PART_TYPES.includes(draft.type);
-  const needsTarget = CONTENT_ITEM_TYPES_WITH_TARGET.includes(draft.type);
   const status = item.status;
 
   return (
@@ -261,6 +232,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         </div>
       </div>
       {dirty && <p className="-mt-3 text-right text-[11px] text-faint">{t('content.item.saveFirst')}</p>}
+      {!dirty && status === 'draft' && edit && <ReviewGaps draft={draft} brand={brand} className="-mt-3 text-right" />}
 
       {item.blocker && (
         <div role="alert" className="flex gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
@@ -284,8 +256,26 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         </a>
       )}
 
-      {/* Where and when */}
-      <div className="grid grid-cols-2 gap-3">
+      {/* What goes out, when it is approved: read and copied before anything is edited. */}
+      {item.snapshot && <Snapshot item={item} />}
+
+      {/* The text first, then where and when, then the rest folded (plan 2026-12-24-004, R3). */}
+      <section aria-label={t('content.item.text')}>
+        <PartsEditor
+          parts={draft.parts}
+          onChange={(p) => setState((s) => ({ ...s, draft: { ...s.draft, parts: p, type: typeForParts(s.draft.type, p.length) } }))}
+          editable={editable}
+          multi={draft.type === 'post' || MULTI_PART_TYPES.includes(draft.type)}
+          network={network}
+          warnings={warnings}
+          minRows={item.snapshot ? 3 : 5}
+        />
+        {warnings.length > 0 && (
+          <p className="mt-2 text-xs text-warning">{fill(t('content.item.checks'), { n: warnings.length })}</p>
+        )}
+      </section>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label={t('content.filter.account')}>
           <SearchSelect
             className="w-full"
@@ -301,16 +291,6 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
             ]}
           />
         </Field>
-        <Field label={t('content.filter.type')}>
-          <SearchSelect
-            className="w-full"
-            value={draft.type}
-            onChange={(v) => set('type', v as ItemDraft['type'])}
-            disabled={!editable}
-            ariaLabel={t('content.filter.type')}
-            options={CONTENT_ITEM_TYPES.map((ty) => ({ value: ty, label: t(`content.type.${ty}`) }))}
-          />
-        </Field>
         <Field
           label={t('content.item.publishAt')}
           hint={draft.publishAt && clocksDiffer(draft.publishAt, draft.timezone, browserTz) ? fill(t('content.item.yourTime'), { when: fmtWhen(draft.publishAt) }) : undefined}
@@ -323,113 +303,16 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
             disabled={!editable}
           />
         </Field>
-        <Field label={t('content.item.timezone')}>
-          <SearchSelect
-            className="w-full"
-            value={draft.timezone}
-            // The time stays as written: a new zone means "09:30 there".
-            onChange={(tz) => {
-              setState((s) => ({
-                ...s,
-                draft: { ...s.draft, timezone: tz, publishAt: s.draft.publishAt ? fromZonedInput(toZonedInput(s.draft.publishAt, s.draft.timezone), tz) : null },
-              }));
-            }}
-            disabled={!editable}
-            ariaLabel={t('content.item.timezone')}
-            options={zones.map((z) => ({ value: z, label: z }))}
-          />
-        </Field>
-        <Field label={t('content.item.topic')} className="col-span-2">
-          <Input value={draft.topic} onChange={(e) => set('topic', e.target.value)} disabled={!editable} maxLength={500} placeholder={t('content.item.topicPlaceholder')} />
-        </Field>
-        {!guest && (
-          <Field label={t('content.item.rubric')}>
-            <SearchSelect
-              className="w-full"
-              value={draft.rubricId}
-              onChange={(v) => set('rubricId', v)}
-              disabled={!editable}
-              ariaLabel={t('content.item.rubric')}
-              options={[
-                { value: '', label: t('content.item.noRubric') },
-                ...(!rubrics.some((r) => r.id === draft.rubricId) && item.rubric ? [{ value: item.rubric.id, label: item.rubric.name }] : []),
-                ...rubrics.map((r) => ({ value: r.id, label: r.name, icon: <BrandDot color={r.color} size={8} /> })),
-              ]}
-            />
-          </Field>
-        )}
-        <Field label={t('content.item.assignee')} className={guest ? 'col-span-2' : undefined}>
-          <SearchSelect
-            className="w-full"
-            value={draft.assigneeId}
-            onChange={(v) => set('assigneeId', v)}
-            disabled={!editable}
-            ariaLabel={t('content.item.assignee')}
-            options={[
-              { value: '', label: t('content.item.unassigned') },
-              ...(item.assignee && !people.some((u) => u.id === item.assignee!.id) ? [{ value: item.assignee.id, label: item.assignee.name }] : []),
-              ...people.map((u) => ({
-                value: u.id,
-                label: u.name,
-                hint: u.actorType === 'agent' ? t('content.item.agent') : undefined,
-                icon: <Avatar name={u.name} src={u.avatar} size={16} agent={u.actorType === 'agent'} />,
-              })),
-            ]}
-          />
-        </Field>
-        {(needsTarget || draft.targetUrl) && (
-          <Field label={t('content.item.targetUrl')} hint={t('content.item.targetUrlHint')} className="col-span-2">
-            <div className="flex items-center gap-1.5">
-              <Input type="url" value={draft.targetUrl} onChange={(e) => set('targetUrl', e.target.value)} disabled={!editable} placeholder="https://" />
-              {isWebUrl(draft.targetUrl) && (
-                <a
-                  href={draft.targetUrl.trim()}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={t('content.item.openTarget')}
-                  aria-label={t('content.item.openTarget')}
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-input text-muted-foreground transition-colors duration-150 hover:border-border-strong hover:bg-muted hover:text-foreground"
-                >
-                  <ExternalLink size={14} aria-hidden />
-                </a>
-              )}
-            </div>
-          </Field>
-        )}
       </div>
 
-      {/* The text */}
-      <section>
-        <div className="mb-2 flex items-center gap-2">
-          <h3 className="text-[13px] font-semibold">{t('content.item.text')}</h3>
-          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><NetworkIcon kind={network.kind} size={12} /> {network.name}</span>
-        </div>
-        <PartsEditor parts={draft.parts} onChange={(p) => set('parts', p)} editable={editable} multi={multi} network={network} warnings={warnings} />
-        {warnings.length > 0 && (
-          <p className="mt-2 text-xs text-warning">{fill(t('content.item.checks'), { n: warnings.length })}</p>
-        )}
-      </section>
-
-      <div className="grid grid-cols-2 gap-3">
-        <Field label={t('content.item.mediaNote')} hint={t('content.item.mediaNoteHint')}>
-          <Textarea rows={2} value={draft.mediaNote} onChange={(e) => set('mediaNote', e.target.value)} disabled={!editable} maxLength={2000} />
-        </Field>
-        <Field label={t('content.item.blocker')} hint={t('content.item.blockerHint')}>
-          <Textarea
-            rows={2}
-            value={draft.blocker}
-            onChange={(e) => set('blocker', e.target.value)}
-            disabled={!editable}
-            maxLength={2000}
-            className={cn(draft.blocker.trim() && 'border-destructive/50 bg-destructive/5')}
-          />
-        </Field>
-        <div className="col-span-2">
-          <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.item.sources')}</span>
-          <ChipInput value={draft.sources} onChange={(v) => set('sources', v)} disabled={!editable} ariaLabel={t('content.item.sources')} placeholder="https://" />
-          <span className="mt-1 block text-[11px] text-faint">{t('content.item.sourcesHint')}</span>
-        </div>
-      </div>
+      <ItemDetails
+        draft={draft}
+        onChange={(patch) => setState((s) => ({ ...s, draft: { ...s.draft, ...patch } }))}
+        brand={brand}
+        editable={editable}
+        guest={guest}
+        item={item}
+      />
 
       <ItemMedia
         item={item}
@@ -455,8 +338,6 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
           </span>
         </div>
       )}
-
-      {item.snapshot && <Snapshot item={item} />}
 
       {/* A comment or reply under someone's post is a touch on their lead (U7); never a guest's to see. */}
       {!guest && can('crm.read') && (CONTENT_ITEM_TYPES_WITH_TARGET as readonly string[]).includes(item.type) && (

@@ -21,16 +21,16 @@ export const FILTER_PILL = 'max-w-[14rem]';
 /**
  * The projects where the user may create a brand (`member`) or move one to
  * (`admin`), by their effective role (brandProjects.ts). `loading` while the
- * project list is on its way.
+ * project list is on its way; `all` is every project the user sees.
  */
-export function useBrandProjects(minRole: 'member' | 'admin'): { projects: ProjectOption[]; loading: boolean } {
+export function useBrandProjects(minRole: 'member' | 'admin'): { projects: ProjectOption[]; all: ProjectOption[]; loading: boolean } {
   const me = useMe();
   const q = useQuery<ProjectOption[]>({
     queryKey: ['projects'],
     queryFn: () => api.get<{ data: ProjectOption[] }>('/projects').then((r) => r.data),
   });
   const projects = useMemo(() => brandProjects(me, q.data ?? [], minRole), [me, q.data, minRole]);
-  return { projects, loading: q.isLoading };
+  return { projects, all: q.data ?? [], loading: q.isLoading };
 }
 
 /** The icon of a network kind (CONTENT_NETWORK_KINDS); anything else reads as a handle. */

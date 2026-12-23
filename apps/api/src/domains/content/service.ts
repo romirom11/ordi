@@ -265,28 +265,35 @@ function nameTaken(e: unknown): boolean {
 export async function createBrand(actor: Actor, input: z.infer<typeof contentBrandInputSchema>): Promise<BrandView> {
   await assertProject(actor, input.projectId, 'member');
   assertBrandWriter(actor);
+  for (const a of input.accounts ?? []) await liveNetwork(a.networkId);
   const { db } = getDb();
   const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentBrands.position})` })
     .from(contentBrands).where(isNull(contentBrands.deletedAt));
-  let row: BrandRow | undefined;
+  let row: BrandRow;
   try {
-    [row] = await db.insert(contentBrands).values({
-      id: ulid(), projectId: input.projectId, name: input.name, color: input.color, language: input.language,
-      positioning: input.positioning ?? '', audience: input.audience ?? '', tone: input.tone ?? '',
-      bannedTopics: input.bannedTopics ?? [], bannedWords: input.bannedWords ?? [],
-      bannedSymbols: input.bannedSymbols ?? [], neverMention: input.neverMention ?? [],
-      numberRules: input.numberRules ?? '', facts: withFactIds(input.facts ?? []),
-      position: (max ?? -1) + 1, createdBy: actor.userId,
-    }).returning();
+    // One transaction: a brand never appears without the accounts and rubrics it was asked for with.
+    row = await db.transaction(async (tx) => {
+      const [created] = await tx.insert(contentBrands).values({
+        id: ulid(), projectId: input.projectId, name: input.name, color: input.color, language: input.language,
+        positioning: input.positioning ?? '', audience: input.audience ?? '', tone: input.tone ?? '',
+        bannedTopics: input.bannedTopics ?? [], bannedWords: input.bannedWords ?? [],
+        bannedSymbols: input.bannedSymbols ?? [], neverMention: input.neverMention ?? [],
+        numberRules: input.numberRules ?? '', facts: withFactIds(input.facts ?? []),
+        position: (max ?? -1) + 1, createdBy: actor.userId,
+      }).returning();
+      await writeActivity(tx, {
+        entityType: 'content_brand', entityId: created!.id, action: 'created',
+        after: { name: created!.name, projectId: created!.projectId }, actorId: actor.userId, actorType: actor.actorType,
+      });
+      for (const [position, a] of (input.accounts ?? []).entries()) await insertAccount(tx, actor, created!.id, a, position);
+      for (const [position, r] of (input.rubrics ?? []).entries()) await insertRubric(tx, actor, created!, r, position);
+      return created!;
+    });
   } catch (e) {
     if (nameTaken(e)) throw err.domain(`This project already has a brand named "${input.name}"`);
     throw e;
   }
-  await writeActivity(db, {
-    entityType: 'content_brand', entityId: row!.id, action: 'created',
-    after: { name: row!.name, projectId: row!.projectId }, actorId: actor.userId, actorType: actor.actorType,
-  });
-  return (await brandViews(actor, [row!]))[0]!;
+  return (await brandViews(actor, [row]))[0]!;
 }
 
 /** The card fields as stored, for the activity diff. */
@@ -382,15 +389,22 @@ export async function createAccount(actor: Actor, brandId: string, input: z.infe
   const { db } = getDb();
   const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentAccounts.position})` })
     .from(contentAccounts).where(eq(contentAccounts.brandId, brandId));
-  const [row] = await db.insert(contentAccounts).values({
+  return accountView(await insertAccount(db, actor, brandId, input, (max ?? -1) + 1));
+}
+
+/** The account's row and its line in the brand's trail; the caller has checked the brand and the network. */
+async function insertAccount(
+  tx: Pick<Tx, 'insert'>, actor: Actor, brandId: string, input: z.infer<typeof contentAccountInputSchema>, position: number,
+): Promise<AccountRow> {
+  const [row] = await tx.insert(contentAccounts).values({
     id: ulid(), brandId, networkId: input.networkId, handle: input.handle, url: input.url ?? null,
-    kind: input.kind, position: (max ?? -1) + 1, createdBy: actor.userId,
+    kind: input.kind, position, createdBy: actor.userId,
   }).returning();
-  await writeActivity(db, {
+  await writeActivity(tx, {
     entityType: 'content_brand', entityId: brandId, action: 'account_added',
     after: { handle: row!.handle, networkId: row!.networkId, kind: row!.kind }, actorId: actor.userId, actorType: actor.actorType,
   });
-  return accountView(row!);
+  return row!;
 }
 
 export async function updateAccount(actor: Actor, id: string, input: z.infer<typeof contentAccountPatchSchema>): Promise<AccountView> {
@@ -475,15 +489,21 @@ export async function createRubric(actor: Actor, brandId: string, input: z.infer
   const { db } = getDb();
   const [{ max } = { max: null }] = await db.select({ max: sql<number | null>`max(${contentRubrics.position})` })
     .from(contentRubrics).where(eq(contentRubrics.brandId, brandId));
-  const [row] = await db.insert(contentRubrics).values({
-    id: ulid(), brandId, name: input.name, targetShare: input.targetShare ?? null,
-    color: input.color ?? brand.color, position: (max ?? -1) + 1, createdBy: actor.userId,
+  return rubricView(await insertRubric(db, actor, brand, input, (max ?? -1) + 1));
+}
+
+async function insertRubric(
+  tx: Pick<Tx, 'insert'>, actor: Actor, brand: Pick<BrandRow, 'id' | 'color'>, input: z.infer<typeof contentRubricInputSchema>, position: number,
+): Promise<RubricRow> {
+  const [row] = await tx.insert(contentRubrics).values({
+    id: ulid(), brandId: brand.id, name: input.name, targetShare: input.targetShare ?? null,
+    color: input.color ?? brand.color, position, createdBy: actor.userId,
   }).returning();
-  await writeActivity(db, {
-    entityType: 'content_brand', entityId: brandId, action: 'rubric_added',
+  await writeActivity(tx, {
+    entityType: 'content_brand', entityId: brand.id, action: 'rubric_added',
     after: { name: row!.name, targetShare: row!.targetShare }, actorId: actor.userId, actorType: actor.actorType,
   });
-  return rubricView(row!);
+  return row!;
 }
 
 export async function updateRubric(actor: Actor, id: string, input: z.infer<typeof contentRubricPatchSchema>): Promise<RubricView> {

@@ -51,7 +51,13 @@ function fake() {
     calls.push({ method: 'POST', path, body });
     const b = body as Row;
     if (path === '/content/brands') {
-      const row = { id: brands.length ? `01JBRAND00000000000000000${brands.length + 1}` : BRAND, version: 1, color: '#6b7280', ...b, card: { language: b.language ?? 'uk', facts: [] }, accounts: [], rubrics: [] };
+      if ((b.accounts ?? []).some((a: Row) => a.handle === '@broken')) throw new OrdiApiError(422, 'domain_rule', 'The network is archived');
+      const id = brands.length ? `01JBRAND00000000000000000${brands.length + 1}` : BRAND;
+      const row = {
+        id, version: 1, color: '#6b7280', ...b, card: { language: b.language ?? 'uk', facts: [] },
+        accounts: (b.accounts ?? []).map((a: Row) => ({ id: `acc-${++n}`, brandId: id, url: null, kind: 'page', archived: false, ...a })),
+        rubrics: (b.rubrics ?? []).map((r: Row) => ({ id: `rub-${++n}`, brandId: id, color: '#6b7280', archived: false, ...r })),
+      };
       brands.push(row);
       return view(row) as T;
     }
@@ -140,11 +146,14 @@ describe('create_brand', () => {
     expect(out).not.toHaveProperty('warning');
     expect(calls.find((c) => c.method === 'POST' && c.path === '/content/brands')?.body).toEqual({
       projectId: PROJECT, name: 'Solovei', color: '#1f6feb', language: 'en', tone: 'Calm', bannedSymbols: ['—'],
+      accounts: [
+        { networkId: 'cnet_x', handle: '@solovei', url: 'https://x.com/solovei' },
+        { networkId: 'cnet_linkedin', handle: 'Solovei', kind: 'page' },
+      ],
+      rubrics: [{ name: 'Cases', targetShare: 60 }, { name: 'Analytics', targetShare: 40 }],
     });
-    expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/accounts')).map((c) => c.body)).toEqual([
-      { networkId: 'cnet_x', handle: '@solovei', url: 'https://x.com/solovei' },
-      { networkId: 'cnet_linkedin', handle: 'Solovei', kind: 'page' },
-    ]);
+    // One write: the brand never stands without the accounts it was asked for with.
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
   });
 
   it('checks the project and every network before it creates anything', async () => {
@@ -159,14 +168,14 @@ describe('create_brand', () => {
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
   });
 
-  it('says what did not land and how to finish, and warns when the targets do not add up to 100', async () => {
-    const { api } = fake();
+  it('creates nothing when an account is refused, and warns when the targets do not add up to 100', async () => {
+    const { api, brands } = fake();
     const client = await connect(api);
-    const out = body(await call(client, 'create_brand', {
-      project: 'Solovei', name: 'Solovei', accounts: [{ network: 'x', handle: '@broken' }], rubrics: [{ name: 'Cases', targetShare: 70 }],
-    }));
-    expect(out.problems).toEqual([expect.stringMatching(/account @broken \(x\) was not added: The network is archived/)]);
-    expect(out.next).toMatch(/add_brand_account and set_rubrics, not with create_brand again/);
+    const refused = await call(client, 'create_brand', { project: 'Solovei', name: 'Solovei', accounts: [{ network: 'x', handle: '@broken' }] });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toMatch(/The network is archived/);
+    expect(brands).toEqual([]);
+    const out = body(await call(client, 'create_brand', { project: 'Solovei', name: 'Solovei', rubrics: [{ name: 'Cases', targetShare: 70 }] }));
     expect(out.warning).toMatch(/add up to 70%/);
   });
 });

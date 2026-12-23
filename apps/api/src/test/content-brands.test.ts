@@ -88,6 +88,25 @@ describe('a brand and its card', () => {
     expect(b.rubrics).toEqual([expect.objectContaining({ name: 'Analytics', targetShare: 40, color: '#1f6feb' })]);
   });
 
+  it('is created with its first accounts and rubrics together, or not at all', async () => {
+    const res = await owner.post('/content/brands', {
+      projectId: acme, name: 'Starter', color: '#0a7d4f',
+      accounts: [{ networkId: 'cnet_telegram', handle: '@starter' }], rubrics: [{ name: 'General' }],
+    });
+    expect(res.status).toBe(201);
+    const brand = await json(res);
+    expect(brand.accounts).toEqual([expect.objectContaining({ handle: '@starter', kind: 'page', network: expect.objectContaining({ kind: 'telegram' }) })]);
+    expect(brand.rubrics).toEqual([expect.objectContaining({ name: 'General', targetShare: null, color: '#0a7d4f' })]);
+    const trail = (await json(owner.get(`/content/brands/${brand.id}/activity`))).data.map((a: { action: string }) => a.action);
+    expect(trail.sort()).toEqual(['account_added', 'created', 'rubric_added']);
+
+    const before = (await json(owner.get('/content/brands'))).data.length;
+    const bad = await owner.post('/content/brands', { projectId: acme, name: 'Half made', accounts: [{ networkId: 'cnet_nope', handle: '@x' }] });
+    expect(bad.status).toBe(404);
+    expect((await json(owner.get('/content/brands'))).data).toHaveLength(before);
+    await owner.del(`/content/brands/${brand.id}`);
+  });
+
   it('refuses a second brand of the same name in one project, whatever its case', async () => {
     const res = await owner.post('/content/brands', { projectId: acme, name: 'solovei' });
     expect(res.status).toBe(422);
