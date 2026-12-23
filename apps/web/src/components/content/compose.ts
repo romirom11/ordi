@@ -8,26 +8,31 @@
 import { slugifyTitle } from '@ordi/shared';
 import { zonedParts, zonedToInstant } from './schedule';
 
-/** What the last publication written here used. */
-export interface LastUsed { accountId?: string; hour?: number; minute?: number }
+/** The clock a publication went out at. */
+export interface Clock { hour?: number; minute?: number }
 
-const KEY = 'ordi:content:last-used';
+/** What this person's last publications here used: the account, and each brand's own hour. */
+export interface LastUsed { accountId?: string; clocks?: Record<string, Clock> }
 
-export function readLastUsed(): LastUsed {
+const keyOf = (userId: string) => `ordi:content:last-used:${userId}`;
+
+export function readLastUsed(userId: string): LastUsed {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as LastUsed;
+    const v = JSON.parse(localStorage.getItem(keyOf(userId)) ?? '{}') as LastUsed;
     return v && typeof v === 'object' ? v : {};
   } catch {
     return {};
   }
 }
 
-export function rememberLastUsed(v: LastUsed): void {
-  try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* storage unavailable: the defaults stay */ }
+export function rememberLastUsed(userId: string, accountId: string, brandId: string, clock: Clock): void {
+  const { clocks } = readLastUsed(userId);
+  const next: LastUsed = { accountId, clocks: { ...clocks, ...(clock.hour !== undefined ? { [brandId]: clock } : {}) } };
+  try { localStorage.setItem(keyOf(userId), JSON.stringify(next)); } catch { /* storage unavailable: the defaults stay */ }
 }
 
 /** Tomorrow in `tz`, at the hour last used there or at 10:00. */
-export function defaultPublishAt(tz: string, last: LastUsed = {}, now = new Date()): string {
+export function defaultPublishAt(tz: string, last: Clock = {}, now = new Date()): string {
   const p = zonedParts(now, tz);
   const day = new Date(Date.UTC(p.y, p.m - 1, p.d + 1));
   const hour = Number.isInteger(last.hour) && last.hour! >= 0 && last.hour! < 24 ? last.hour! : 10;
@@ -36,7 +41,7 @@ export function defaultPublishAt(tz: string, last: LastUsed = {}, now = new Date
 }
 
 /** The clock a publication was planned at, to offer the same next time. */
-export function clockOf(iso: string | null, tz: string): Pick<LastUsed, 'hour' | 'minute'> {
+export function clockOf(iso: string | null, tz: string): Clock {
   if (!iso) return {};
   const p = zonedParts(new Date(iso), tz);
   return { hour: p.h, minute: p.mi };

@@ -51,7 +51,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
   // A brand is created in a project where the user is a member or admin; a
   // guest of a project reads its brands but never creates one. Someone who may
   // create projects can start with none (BrandStart).
-  const { projects: targets, all: allProjects } = useBrandProjects('member');
+  const { projects: targets, all: allProjects, loading: projectsLoading } = useBrandProjects('member');
   const mayCreate = targets.length > 0 || (library && can('projects.create'));
   const list = brands.data ?? [];
   // The idea bank is working material: a guest's brands carry no rubrics, and no ideas.
@@ -120,6 +120,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
         onClose={() => setStarting(null)}
         projects={targets}
         allProjects={allProjects}
+        loadingProjects={projectsLoading}
         onCreated={(brand) => {
           const write = starting === 'write';
           setStarting(null);

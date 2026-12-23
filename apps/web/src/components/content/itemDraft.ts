@@ -127,20 +127,22 @@ export function isItemLost(error: unknown): boolean {
 }
 
 /** What still stands between a draft and review, as the API's submit checks it (R7). */
-export type ReviewGap = 'text' | 'publishAt' | 'rubric' | 'target' | 'blocker';
+export type ReviewGap = 'text' | 'publishAt' | 'rubric' | 'rubricArchived' | 'target' | 'blocker';
 
-export function reviewGaps(d: ItemDraft, brandHasRubrics: boolean): ReviewGap[] {
+/** `rubrics`: the brand's, archived ones included; left out where the reader cannot see them. */
+export function reviewGaps(d: ItemDraft, rubrics: ReadonlyArray<{ id: string; archived: boolean }> | undefined): ReviewGap[] {
   const out: ReviewGap[] = [];
   if (!d.parts.some((p) => p.body.trim())) out.push('text');
   if (!d.publishAt) out.push('publishAt');
-  if (!d.rubricId && brandHasRubrics) out.push('rubric');
+  if (!d.rubricId && rubrics?.some((r) => !r.archived)) out.push('rubric');
+  if (d.rubricId && rubrics?.some((r) => r.id === d.rubricId && r.archived)) out.push('rubricArchived');
   if (CONTENT_ITEM_TYPES_WITH_TARGET.includes(d.type) && !d.targetUrl.trim()) out.push('target');
   if (d.blocker.trim()) out.push('blocker');
   return out;
 }
 
 /** The gaps that sit in the folded details: one of them opens the fold. */
-export const FOLDED_GAPS: readonly ReviewGap[] = ['rubric', 'target', 'blocker'];
+export const FOLDED_GAPS: readonly ReviewGap[] = ['rubric', 'rubricArchived', 'target', 'blocker'];
 
 /**
  * The type once its parts changed: a post that got a second part is a

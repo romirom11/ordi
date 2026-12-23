@@ -10,7 +10,7 @@
  * holds the card, so it stays out of every general feed.
  */
 import { describe, it, expect, beforeAll, vi } from 'vitest';
-import { getDb, schema, eq } from '@ordi/db';
+import { getDb, schema, eq, sql } from '@ordi/db';
 import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 
 /**
@@ -103,7 +103,21 @@ describe('a brand and its card', () => {
     const before = (await json(owner.get('/content/brands'))).data.length;
     const bad = await owner.post('/content/brands', { projectId: acme, name: 'Half made', accounts: [{ networkId: 'cnet_nope', handle: '@x' }] });
     expect(bad.status).toBe(404);
+    // A write that fails after the brand and its account are in takes them back out.
+    const { db } = getDb();
+    await db.execute(sql`create function refuse_rubric() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`);
+    await db.execute(sql`create trigger refuse_rubric before insert on content_rubrics for each row when (new.name = 'Refused') execute function refuse_rubric()`);
+    try {
+      const failed = await owner.post('/content/brands', {
+        projectId: acme, name: 'Half made', accounts: [{ networkId: 'cnet_x', handle: '@half' }], rubrics: [{ name: 'Refused' }],
+      });
+      expect(failed.status).toBe(500);
+    } finally {
+      await db.execute(sql`drop trigger refuse_rubric on content_rubrics`);
+      await db.execute(sql`drop function refuse_rubric()`);
+    }
     expect((await json(owner.get('/content/brands'))).data).toHaveLength(before);
+    expect(await db.select().from(schema.contentAccounts).where(eq(schema.contentAccounts.handle, '@half'))).toEqual([]);
     await owner.del(`/content/brands/${brand.id}`);
   });
 

@@ -78,7 +78,7 @@ The owner: "It isn't self-sufficient, it only works paired with an external agen
 **U5. Telegram**
 - R14. A brand editor connects a bot token and a channel to an account. ordi checks that the bot can post there, stores the token encrypted and never shows it again.
 - R15. An approved publication of a connected account is sent at its time and marked published with the message's link. Its state (scheduled, sending, published, failed, unknown) and the error show on the card and in the queue.
-- R16. ordi retries only what certainly was not sent.
+- R16. ordi retries only what certainly was not sent. An approval is sent only to the channel that was connected when it was given: connecting the account to another one withdraws the approvals on it.
 
 **U6. Client approval by link**
 - R17. A member makes a link for a batch of publications in review, with an expiry, and can revoke it.

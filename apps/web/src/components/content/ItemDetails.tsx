@@ -46,7 +46,7 @@ export function hasLiveRubrics(brand: Pick<ContentBrand, 'rubrics'> | undefined)
 /** "Before review: set the time, pick a rubric." Nothing when it is ready. */
 export function ReviewGaps({ draft, brand, className }: { draft: ItemDraft; brand: ContentBrand | undefined; className?: string }) {
   const t = useT();
-  const gaps = reviewGaps(draft, hasLiveRubrics(brand));
+  const gaps = reviewGaps(draft, brand?.rubrics);
   if (!gaps.length) return null;
   return (
     <p className={cn('text-xs text-muted-foreground', className)} data-testid="review-gaps">
@@ -55,7 +55,7 @@ export function ReviewGaps({ draft, brand, className }: { draft: ItemDraft; bran
   );
 }
 
-export function ItemDetails({ draft, onChange, brand, editable, guest = false, item, autoOpen = true, className }: {
+export function ItemDetails({ draft, onChange, brand, editable, guest = false, item, autoOpen = true, startAs, className }: {
   draft: ItemDraft;
   onChange: (patch: Partial<ItemDraft>) => void;
   brand: ContentBrand | undefined;
@@ -67,6 +67,8 @@ export function ItemDetails({ draft, onChange, brand, editable, guest = false, i
   /** Open the fold when something in it keeps the publication from review. */
   autoOpen?: boolean;
   className?: string;
+  /** A new publication: whether it starts as a draft or an idea. */
+  startAs?: { value: 'idea' | 'draft'; onChange: (v: 'idea' | 'draft') => void };
 }) {
   const t = useT();
   const users = useUsersLookup();
@@ -78,7 +80,7 @@ export function ItemDetails({ draft, onChange, brand, editable, guest = false, i
 
   // Only while it can still be sent to review: a gap in an approved one is nobody's next step.
   const gated = autoOpen && editable && (!item || item.status === 'draft' || item.status === 'idea');
-  const gap = gated && !!brand && reviewGaps(draft, hasLiveRubrics(brand)).some((g) => FOLDED_GAPS.includes(g));
+  const gap = gated && !!brand && reviewGaps(draft, brand?.rubrics).some((g) => FOLDED_GAPS.includes(g));
   const [open, setOpen] = useState(gap);
   // Opens when a gap appears; closing it again is the person's call.
   useEffect(() => { if (gap) setOpen(true); }, [gap]);
@@ -134,6 +136,18 @@ export function ItemDetails({ draft, onChange, brand, editable, guest = false, i
               options={CONTENT_ITEM_TYPES.map((ty) => ({ value: ty, label: t(`content.type.${ty}`) }))}
             />
           </Field>
+          {startAs && (
+            <Field label={t('content.new.startAs')}>
+              <SearchSelect
+                className="w-full"
+                value={startAs.value}
+                onChange={(v) => startAs.onChange(v as 'idea' | 'draft')}
+                disabled={!editable}
+                ariaLabel={t('content.new.startAs')}
+                options={[{ value: 'draft', label: t('content.status.draft') }, { value: 'idea', label: t('content.status.idea') }]}
+              />
+            </Field>
+          )}
           {(needsTarget || draft.targetUrl) && (
             <Field label={t('content.item.targetUrl')} hint={t('content.item.targetUrlHint')} className="sm:col-span-2">
               <div className="flex items-center gap-1.5">

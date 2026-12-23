@@ -47,13 +47,15 @@ async function createProjectFor(name: string, taken: string[], noKey: string): P
   throw new Error(noKey);
 }
 
-export function BrandStart({ open, onClose, projects, allProjects, writing, onCreated }: {
+export function BrandStart({ open, onClose, projects, allProjects, loadingProjects, writing, onCreated }: {
   open: boolean;
   onClose: () => void;
   /** Projects this person may create a brand in. */
   projects: ProjectOption[];
   /** Every project they see: their keys are taken. */
   allProjects: ProjectOption[];
+  /** They are still being read: nothing is chosen for the person yet. */
+  loadingProjects: boolean;
   /** Opened to write a post: creating goes on to the composer. */
   writing: boolean;
   onCreated: (brand: ContentBrand) => void;
@@ -72,11 +74,11 @@ export function BrandStart({ open, onClose, projects, allProjects, writing, onCr
   const [language, setLanguage] = useState<string>(() => ((CONTENT_LANGUAGES as readonly string[]).includes(locale) ? locale : 'uk'));
 
   useEffect(() => {
-    if (!open || projectId) return;
+    if (!open || projectId || loadingProjects) return;
     // One project to choose is no choice; none, and a new one is the way in.
     if (projects.length === 1) setProjectId(projects[0]!.id);
     else if (!projects.length && mayCreateProject) setProjectId(NEW_PROJECT);
-  }, [open, projectId, projects, mayCreateProject]);
+  }, [open, projectId, projects, loadingProjects, mayCreateProject]);
 
   const list = networks.data ?? [];
   const network = list.find((n) => n.id === networkId);

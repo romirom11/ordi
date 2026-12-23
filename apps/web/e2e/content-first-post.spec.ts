@@ -47,8 +47,16 @@ test('a new brand writes its first post and gets it approved', async ({ page }) 
   await page.reload();
   await page.getByRole('button', { name: 'New publication' }).click();
   await expect(composer.getByLabel('Part 1', { exact: true })).toHaveValue(`Our first post, ${stamp}.`);
-  await composer.getByRole('button', { name: 'Account', exact: true }).click();
-  await page.getByRole('menuitemradio', { name: new RegExp(brand) }).click();
+  // With the account it was written for, not the one used last.
+  await expect(composer.getByRole('button', { name: 'Account', exact: true })).toContainText(`@first_${stamp.toLowerCase()}`);
+
+  // A date the field refuses stops both buttons.
+  const date = composer.getByLabel('Publish at').first();
+  await date.fill('31.02.2027');
+  await composer.getByRole('button', { name: 'Submit for review' }).click();
+  await expect(composer).toBeVisible();
+  await date.fill('2027-02-26');
+  await date.press('Enter');
   await composer.getByRole('button', { name: 'Submit for review' }).click();
 
   const card = page.getByRole('dialog', { name: `Our first post, ${stamp}.` });

@@ -57,9 +57,15 @@ describe('what stands before review', () => {
   };
 
   it('asks for a rubric only where the brand has rubrics', () => {
-    expect(reviewGaps(draft, false)).toEqual([]);
-    expect(reviewGaps(draft, true)).toEqual(['rubric']);
-    expect(reviewGaps({ ...draft, type: 'comment', parts: [{ body: ' ' }], publishAt: null, blocker: 'x' }, false)).toEqual(['text', 'publishAt', 'target', 'blocker']);
+    const live = { id: 'r', archived: false };
+    const old = { id: 'old', archived: true };
+    expect(reviewGaps(draft, [])).toEqual([]);
+    expect(reviewGaps(draft, [old])).toEqual([]);
+    expect(reviewGaps(draft, [live])).toEqual(['rubric']);
+    expect(reviewGaps({ ...draft, rubricId: 'r' }, [live])).toEqual([]);
+    // One archived since it was picked: the API refuses it, so the card says so.
+    expect(reviewGaps({ ...draft, rubricId: 'old' }, [live, old])).toEqual(['rubricArchived']);
+    expect(reviewGaps({ ...draft, type: 'comment', parts: [{ body: ' ' }], publishAt: null, blocker: 'x' }, [])).toEqual(['text', 'publishAt', 'target', 'blocker']);
   });
 
   it('makes a thread of a post with a second part, and nothing of the other types', () => {

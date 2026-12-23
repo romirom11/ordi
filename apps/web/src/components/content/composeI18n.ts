@@ -12,6 +12,7 @@ extendDict({
     'content.compose.goesOut': 'Goes out',
     'content.compose.kept': 'Your unsent text is back.',
     'content.compose.clear': 'Start over',
+    'content.compose.pickAccount': 'Where should it go out?',
     'content.compose.submitFailed': 'Saved as a draft, but not sent to review: {why}',
     'content.details': 'Details',
     'content.details.noRubric': 'no rubric',
@@ -19,6 +20,7 @@ extendDict({
     'content.gap.text': 'write the text',
     'content.gap.publishAt': 'set the time',
     'content.gap.rubric': 'pick a rubric',
+    'content.gap.rubricArchived': 'change the rubric, it is archived',
     'content.gap.target': 'add the link it replies to',
     'content.gap.blocker': 'clear the blocker',
 
@@ -49,6 +51,7 @@ extendDict({
     'content.compose.goesOut': 'Вийде',
     'content.compose.kept': 'Ваш незбережений текст на місці.',
     'content.compose.clear': 'Почати спочатку',
+    'content.compose.pickAccount': 'Куди опублікувати?',
     'content.compose.submitFailed': 'Збережено як чернетку, але на перевірку не подано: {why}',
     'content.details': 'Деталі',
     'content.details.noRubric': 'без рубрики',
@@ -56,6 +59,7 @@ extendDict({
     'content.gap.text': 'напишіть текст',
     'content.gap.publishAt': 'поставте час',
     'content.gap.rubric': 'виберіть рубрику',
+    'content.gap.rubricArchived': 'змінити рубрику, вона в архіві',
     'content.gap.target': 'додайте посилання, на яке відповідаєте',
     'content.gap.blocker': 'приберіть блокер',
 
