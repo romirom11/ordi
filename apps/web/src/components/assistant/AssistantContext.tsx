@@ -1,72 +1,158 @@
 /**
- * Where the assistant panel is opened from (plan 2026-11-28-001, R22, R26):
- * the shortcut, the command palette, or the button on a record page. A record
- * page names itself with `useAssistantPage`, so a message sent while it is
- * open carries it, and "here" means that record. A panel over a page (a
- * publication, a brand card, an idea) names itself the same way; while it is
- * open it is "here", and closing it hands "here" back to the page (pageStack.ts).
+ * The assistant's state in the shell (plan 2026-11-28-001, R22, R26): open or
+ * closed, how it sits beside the page, which conversation it shows and what
+ * waits in the others. The launcher, the shortcut and the command palette
+ * open it; nothing else does.
+ *
+ * What is on screen names itself: a record page and a panel over it with
+ * `AssistantHere`, a list or calendar with `useAssistantList`. A message sent
+ * meanwhile carries it, so "here" means that record or list (pageStack.ts).
  */
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import type { AssistantPageRef } from '../../lib/queries';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import type { AssistantPage } from '@ordi/shared';
+import { useCan, useMe } from '../../lib/auth';
+import { oneOfPref, usePersistedState } from '../../lib/prefs';
+import { useAssistantConversations, useAssistantStatus } from '../../lib/queries';
+import { addToDraft } from './drafts';
+import { ASSISTANT_DEFAULT_WIDTH, assistantLayout, type AssistantMode } from './layout';
+import { NO_NEWS, assistantNews, type AssistantNews } from './news';
 import { currentPage, registerPage, unregisterPage, type AssistantPageLayer, type PageEntry } from './pageStack';
 
 interface AssistantState {
   isOpen: boolean;
-  /** Text to start the composer with (from the command palette). */
-  draft: string;
-  /** The record "here" means: the topmost one named by a mounted page or panel. */
-  page: AssistantPageRef | null;
-  open: (draft?: string) => void;
+  /** How it sits beside the page at this window width, and how wide. */
+  mode: AssistantMode;
+  width: number;
+  setWidth: (px: number) => void;
+  /** What "here" means: the topmost thing a mounted page or panel named. */
+  page: AssistantPage | null;
+  /** The conversation the panel shows; null is a new one. */
+  conversationId: string | null;
+  selectConversation: (id: string | null) => void;
+  /** Goes up when text was added to the draft from outside the composer. */
+  draftRevision: number;
+  news: AssistantNews;
+  /** Off, or nothing to run it on: only someone who can set it up is offered it. */
+  needsSetup: boolean;
+  /** The round button is on screen: allowed, wanted, and the assistant is closed. */
+  launcherShown: boolean;
+  launcherPref: LauncherPref;
+  setLauncherPref: (v: LauncherPref) => void;
+  /** Open, on the conversation that has news if there is one; `text` joins the draft. */
+  open: (text?: string) => void;
   close: () => void;
   toggle: () => void;
-  registerPage: (entry: PageEntry) => void;
-  unregisterPage: (id: string) => void;
 }
+
+type LauncherPref = 'show' | 'hide';
 
 const AssistantContext = createContext<AssistantState | null>(null);
 
+/** Apart from the state above, so naming a page does not re-render with it. */
+const PagesContext = createContext<{ register: (entry: PageEntry) => void; unregister: (id: string) => void } | null>(null);
+
+const CONVERSATION_KEY = 'ordi:assistant:conversation';
+
+function rememberedConversation(): string | null {
+  try { return localStorage.getItem(CONVERSATION_KEY); } catch { return null; }
+}
+
+function rememberConversation(id: string | null): void {
+  try {
+    if (id) localStorage.setItem(CONVERSATION_KEY, id);
+    else localStorage.removeItem(CONVERSATION_KEY);
+  } catch { /* private mode */ }
+}
+
+const onResize = (cb: () => void) => { window.addEventListener('resize', cb); return () => window.removeEventListener('resize', cb); };
+
 export function AssistantProvider({ children }: { children: ReactNode }) {
-  const [isOpen, setOpen] = useState(false);
-  const [draft, setDraft] = useState('');
+  const can = useCan();
+  const allowed = can('assistant.use');
+  const userId = useMe().user.id;
+  const [opened, setOpen] = useState(false);
+  const isOpen = opened && allowed;
+  // Access taken away while it is open closes it for good: getting it back opens nothing.
+  useEffect(() => { if (!allowed) setOpen(false); }, [allowed]);
+  const [conversationId, setConversationId] = useState<string | null>(rememberedConversation);
+  const [draftRevision, setDraftRevision] = useState(0);
   const [pages, setPages] = useState<PageEntry[]>([]);
-  const open = useCallback((text?: string) => { setDraft(text ?? ''); setOpen(true); }, []);
-  const close = useCallback(() => setOpen(false), []);
-  const toggle = useCallback(() => setOpen((o) => !o), []);
-  const register = useCallback((entry: PageEntry) => setPages((list) => registerPage(list, entry)), []);
-  const unregister = useCallback((id: string) => setPages((list) => unregisterPage(list, id)), []);
-  const page = useMemo(() => currentPage(pages), [pages]);
-  const value = useMemo(
-    () => ({ isOpen, draft, page, open, close, toggle, registerPage: register, unregisterPage: unregister }),
-    [isOpen, draft, page, open, close, toggle, register, unregister],
+  const [preferred, setWidth] = usePersistedState<number>(
+    'ordi:assistant:width', ASSISTANT_DEFAULT_WIDTH, (raw) => (typeof raw === 'number' && Number.isFinite(raw) ? raw : ASSISTANT_DEFAULT_WIDTH),
   );
-  return <AssistantContext.Provider value={value}>{children}</AssistantContext.Provider>;
+  const [launcherPref, setLauncherPref] = usePersistedState<LauncherPref>('ordi:assistant:launcher', 'show', oneOfPref(['show', 'hide'], 'show'));
+  // A string, so a resize that changes neither the mode nor the width renders nothing.
+  const layout = useSyncExternalStore(onResize, () => {
+    const l = assistantLayout(window.innerWidth, preferred);
+    return `${l.mode}:${l.width}`;
+  });
+  const [mode, width] = layout.split(':') as [AssistantMode, string];
+
+  const status = useAssistantStatus(allowed).data;
+  const reason = status?.refusal?.reason;
+  const needsSetup = reason === 'assistant_off' || reason === 'no_credential';
+  const list = useAssistantConversations(false, allowed && !!status && !needsSetup).data;
+  const news = useMemo(() => (list ? assistantNews(list) : NO_NEWS), [list]);
+  const launcherShown = allowed && !!status && !isOpen && launcherPref === 'show' && (!needsSetup || can('agents.manage'));
+
+  const selectConversation = useCallback((id: string | null) => { setConversationId(id); rememberConversation(id); }, []);
+  const open = useCallback((text?: string) => {
+    if (text) {
+      addToDraft(userId, conversationId, text);
+      setDraftRevision((n) => n + 1);
+    } else if (news.conversationId) {
+      selectConversation(news.conversationId);
+    }
+    setOpen(true);
+  }, [userId, conversationId, news.conversationId, selectConversation]);
+  const close = useCallback(() => setOpen(false), []);
+  const toggle = useCallback(() => { if (isOpen) setOpen(false); else open(); }, [isOpen, open]);
+
+  const registry = useMemo(() => ({
+    register: (entry: PageEntry) => setPages((l) => registerPage(l, entry)),
+    unregister: (id: string) => setPages((l) => unregisterPage(l, id)),
+  }), []);
+  const page = useMemo(() => currentPage(pages), [pages]);
+
+  const value = useMemo(() => ({
+    isOpen, mode, width: Number(width), setWidth, page, conversationId, selectConversation, draftRevision,
+    news, needsSetup, launcherShown, launcherPref, setLauncherPref, open, close, toggle,
+  }), [isOpen, mode, width, setWidth, page, conversationId, selectConversation, draftRevision, news, needsSetup, launcherShown, launcherPref, setLauncherPref, open, close, toggle]);
+  return (
+    <PagesContext.Provider value={registry}>
+      <AssistantContext.Provider value={value}>{children}</AssistantContext.Provider>
+    </PagesContext.Provider>
+  );
 }
 
 export function useAssistant(): AssistantState | null {
   return useContext(AssistantContext);
 }
 
-/**
- * A record page or panel tells the assistant it is open, for as long as it is
- * mounted and `page` is set. A panel passes `layer: 'panel'`, so it is "here"
- * over the page beneath it until it closes.
- */
-export function useAssistantPage(page: AssistantPageRef | null, layer: AssistantPageLayer = 'page'): void {
-  const ctx = useContext(AssistantContext);
-  const register = ctx?.registerPage;
-  const unregister = ctx?.unregisterPage;
+/** Tells the assistant `page` is open, for as long as the caller is mounted and `page` is set. */
+function useAssistantPage(page: AssistantPage | null, layer: AssistantPageLayer): void {
+  const registry = useContext(PagesContext);
   const id = useId();
-  const key = page ? `${page.entityType}:${page.entityId}:${page.label ?? ''}` : '';
+  const key = page ? JSON.stringify(page) : '';
   // Updated in place while mounted, so a renamed record keeps its place under a panel opened after it.
   useEffect(() => {
-    if (!register || !page) return;
-    register({ id, layer, page: { entityType: page.entityType, entityId: page.entityId, label: page.label ?? null } });
-    // The key covers the page's fields; the object itself is new each render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [register, id, layer, key]);
-  // Gone when it unmounts or stops naming a record.
+    if (registry && key) registry.register({ id, layer, page: JSON.parse(key) as AssistantPage });
+  }, [registry, id, layer, key]);
+  // Gone when it unmounts or stops naming anything.
+  const named = !!page;
   useEffect(() => {
-    if (!unregister || !page) return;
-    return () => unregister(id);
-  }, [unregister, id, !!page]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!registry || !named) return;
+    return () => registry.unregister(id);
+  }, [registry, id, named]);
+}
+
+/** The record a page shows ("here"), or a side panel over it with `layer="panel"`. Draws nothing. */
+export function AssistantHere({ page, layer = 'page' }: { page: AssistantPage; layer?: 'page' | 'panel' }) {
+  useAssistantPage(page, layer);
+  return null;
+}
+
+/** The list or calendar on screen and what narrows it; null while there is none. */
+export function useAssistantList(page: Extract<AssistantPage, { view: unknown }> | null): void {
+  useAssistantPage(page, 'list');
 }

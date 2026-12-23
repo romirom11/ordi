@@ -15,6 +15,8 @@ import { usePersistedState, stringPref } from '../../lib/prefs';
 import { Avatar, Button, Checkbox, EmptyState, Skeleton, Tooltip, cn, fmtMoney } from '../ui';
 import { ContextMenu, ConfirmDialog, DropdownMenu, MenuItem, MenuLabel, toast, type ContextMenuEntry } from '../overlays';
 import { BulkBar, RowCheckbox, bulkMessage, runBulk, useSelection } from '../bulk';
+import { useAssistantList } from '../assistant/AssistantContext';
+import { pickedFilters } from '../assistant/listFilters';
 import {
   FilterChipsRow, FilterMenu, ToolbarPortal, ToolbarSearch, ViewFab, type ChipSpec, type FilterDim,
 } from '../views/ViewControls';
@@ -165,6 +167,7 @@ export function ClientsTab({ onNewClient, toolbarSlot }: {
       toggle: () => setStatus(status === s ? '' : s),
     })),
   }];
+  useAssistantList({ view: 'companies', filters: pickedFilters(statusDims, q) });
   const statusChips: ChipSpec[] = status
     ? [{ key: 'status', icon: <StatusDot status={status} />, label: t(`crm.status.${status}`, status), onRemove: () => setStatus('') }]
     : [];

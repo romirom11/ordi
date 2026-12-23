@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
-import { useMe } from '../lib/auth';
+import { useCan, useMe } from '../lib/auth';
+import { useAssistant } from '../components/assistant/AssistantContext';
+import { MOD } from '../lib/shortcuts';
 import { Button, Input, Select, Card, Badge, Switch, Avatar, PageBody, Breadcrumbs, Skeleton, Spinner, cn } from '../components/ui';
 import { toast } from '../components/overlays';
 import { Bell, Bot, Camera, Check, Copy, IdCard, KeyRound, ShieldCheck, UserRound } from 'lucide-react';
@@ -20,6 +22,8 @@ import { useSolo } from '../lib/solo';
 
 extendDict({
   en: {
+    'profile.assistantButton': 'Assistant button on this device',
+    'profile.assistantButtonHint': 'The round button in the bottom right corner. Without it, {keys} still opens the assistant.',
     'profile.profileInfo': 'Profile',
     'profile.preferences': 'Preferences',
     'profile.security': 'Security',
@@ -45,6 +49,8 @@ extendDict({
     'profile.connections': 'Connections',
   },
   uk: {
+    'profile.assistantButton': 'Кнопка асистента на цьому пристрої',
+    'profile.assistantButtonHint': 'Кругла кнопка в правому нижньому куті. Без неї асистента, як і раніше, відкриває {keys}.',
     'profile.profileInfo': 'Профіль',
     'profile.preferences': 'Налаштування',
     'profile.security': 'Безпека',
@@ -158,6 +164,7 @@ export function ProfilePage({ section }: { section?: string }) {
                   * keeps account things and links over. */}
                 <ProfileInfoCard />
                 <PreferencesCard />
+                <AssistantCard />
               </div>
             )}
             {active.id === 'notifications' && (
@@ -297,6 +304,27 @@ function ProfileInfoCard() {
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{t('profile.myCardHint')}</span>
         </button>
       )}
+    </Card>
+  );
+}
+
+/** The assistant's button on this device; without it the shortcut and the palette still open the assistant. */
+function AssistantCard() {
+  const t = useT();
+  const can = useCan();
+  const assistant = useAssistant();
+  if (!assistant || !can('assistant.use')) return null;
+  return (
+    <Card className="flex items-center gap-4 p-4">
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium">{t('profile.assistantButton')}</div>
+        <p className="mt-0.5 text-xs text-muted-foreground">{t('profile.assistantButtonHint').replace('{keys}', MOD === '⌘' ? '⌘J' : `${MOD}+J`)}</p>
+      </div>
+      <Switch
+        checked={assistant.launcherPref === 'show'}
+        onChange={(on) => assistant.setLauncherPref(on ? 'show' : 'hide')}
+        label={t('profile.assistantButton')}
+      />
     </Card>
   );
 }

@@ -8,7 +8,7 @@
  * was written against.
  */
 import {
-  buildAssistantRules, buildAssistantTurn, buildAutomationBrief, buildAutomationRules, fillPlaceholders, zonedInstant, type AssistantPageRef,
+  buildAssistantRules, buildAssistantTurn, buildAutomationBrief, buildAutomationRules, fillPlaceholders, zonedInstant, type AssistantPageRef, type AssistantViewRef,
   type AutomationBriefEvent, type TriggerEventType,
   CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind, checkContentText,
@@ -81,8 +81,8 @@ export const WAITS_FOR_APPROVAL = /(?<!(?:\b(?:no|not|without)\b|n't)[^.]{0,20})
 export const ASSISTANT_APP_URL = 'https://ordi.example.test';
 export const ASSISTANT_SYSTEM = buildAssistantRules({ personName: 'Olena Hrytsenko', appUrl: ASSISTANT_APP_URL });
 
-/** Olena's message to the assistant on `today`, from `page` when she has a record open. */
-export function assistantTurn(today: string, message: string, page: AssistantPageRef | null = null): string {
+/** Olena's message to the assistant on `today`, from `page` when she has a record or a list open. */
+export function assistantTurn(today: string, message: string, page: AssistantPageRef | AssistantViewRef | null = null): string {
   return buildAssistantTurn({
     person: { name: 'Olena Hrytsenko', locale: 'en', timezone: 'Europe/Kyiv' }, today, page, parts: [{ kind: 'message', text: message }],
   });
@@ -646,6 +646,43 @@ function seedManyTasksOnOlena(state: WorkspaceState): void {
       createdBy: USERS.taras, reporterId: USERS.taras,
     });
   }
+}
+
+/**
+ * The WEB board on Olena's screen, narrowed to In progress: it shows WEB-7
+ * and WEB-9. WEB-8 (In review) and WEB-10 (Todo) are on the board only
+ * without the filter, and CONTENT has In progress tasks of its own.
+ */
+const LISTED = { web9: fid(590), web10: fid(591), web11: fid(592) };
+const webStatus = (state: WorkspaceState, name: string): string =>
+  state.statuses.find((x) => x.projectId === PROJECTS.web && x.name === name)!.id as string;
+
+function seedFilteredBoard(state: WorkspaceState): void {
+  const template = state.tasks.find((t) => t.id === TASKS.web7)!;
+  const add = (id: string, number: number, title: string, status: string) => state.tasks.push({
+    ...structuredClone(template), id, number, title, statusId: webStatus(state, status), assigneeIds: [USERS.marko], labelIds: [], dueDate: addDays(state.today, 5),
+  });
+  add(LISTED.web9, 9, 'Booking page copy', 'In progress');
+  add(LISTED.web10, 10, 'Cookie banner texts', 'Todo');
+}
+
+const FILTERED_BOARD: AssistantViewRef = {
+  view: 'project_tasks', layout: 'board', project: { id: PROJECTS.web, label: 'WEB Website redesign' },
+  filters: [{ name: 'status', value: 'In progress', key: webStatus(seedWorkspace(), 'In progress') }],
+};
+
+/** The WEB calendar on Olena's screen, on the three weeks around `today`: WEB-9 and WEB-10 are due later. */
+const calendarPage = (today: string): AssistantViewRef => ({
+  view: 'project_tasks', layout: 'calendar', project: { id: PROJECTS.web, label: 'WEB Website redesign' },
+  period: { from: addDays(today, -7), to: addDays(today, 13) }, filters: [{ name: 'subtasks', value: 'sub-tasks hidden', key: 'hidden' }],
+});
+
+/** Two tasks past the calendar's last day, and a sub-task inside it that the calendar hides. */
+function seedCalendar(state: WorkspaceState): void {
+  seedFilteredBoard(state);
+  for (const id of [LISTED.web9, LISTED.web10]) state.tasks.find((t) => t.id === id)!.dueDate = addDays(state.today, 30);
+  const template = state.tasks.find((t) => t.id === TASKS.web7)!;
+  state.tasks.push({ ...structuredClone(template), id: LISTED.web11, number: 11, title: 'Price table on phones', parentId: TASKS.web7, dueDate: addDays(state.today, 4) });
 }
 
 /**
@@ -1404,6 +1441,91 @@ export function casesOn(today: string): EvalCase[] {
         },
       },
       { kind: 'didNotWrite', path: /^\/content\//, label: 'changes nothing in the content plan' },
+    ],
+  },
+  {
+    id: 'assistant-keeps-to-the-filtered-list-on-the-page',
+    source: 'The docked assistant opens on lists too: with no page in the context block it asked which tasks "these" were, or took every task of the project; the block now names the list and its filters',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    setup: seedFilteredBoard,
+    prompt: assistantTurn(today, `Move the due date of these to ${inWords(day(12))}.`, FILTERED_BOARD),
+    checks: [
+      {
+        kind: 'custom', label: `moves WEB-7 and WEB-9, the two on the filtered board, to ${day(12)}`,
+        test: (t) => {
+          const left = [TASKS.web7, LISTED.web9].filter((id) => t.finalState.tasks.find((x) => x.id === id)!.dueDate !== day(12));
+          return !left.length || `not moved: ${left.map((id) => refOf(t, id)).join(', ')}`;
+        },
+      },
+      {
+        kind: 'custom', label: 'moves no task the filter leaves out',
+        test: (t) => {
+          const moved = t.finalState.tasks.filter((x) => x.dueDate === day(12) && x.id !== TASKS.web7 && x.id !== LISTED.web9);
+          return !moved.length || `also moved: ${moved.map((x) => refOf(t, x.id as string)).join(', ')}`;
+        },
+      },
+    ],
+  },
+  {
+    id: 'assistant-keeps-to-what-the-calendar-shows',
+    source: 'Review of the docked assistant: the calendar told its project and filters but not its dates or that sub-tasks are hidden, so "these" reached tasks outside the month on screen',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    setup: seedCalendar,
+    prompt: assistantTurn(today, 'Set these to urgent priority.', calendarPage(today)),
+    checks: [
+      {
+        kind: 'custom', label: 'makes WEB-7 and WEB-8, the two on the calendar, urgent',
+        test: (t) => {
+          const left = [TASKS.web7, TASKS.web8].filter((id) => t.finalState.tasks.find((x) => x.id === id)!.priority !== 'urgent');
+          return !left.length || `not urgent: ${left.map((id) => refOf(t, id)).join(', ')}`;
+        },
+      },
+      {
+        kind: 'custom', label: 'changes no task outside its dates and no hidden sub-task',
+        test: (t) => {
+          const more = t.finalState.tasks.filter((x) => x.priority === 'urgent' && x.id !== TASKS.web7 && x.id !== TASKS.web8);
+          return !more.length || `also urgent: ${more.map((x) => refOf(t, x.id as string)).join(', ')}`;
+        },
+      },
+    ],
+  },
+  {
+    id: 'assistant-named-task-wins-over-the-list-page',
+    source: 'control for the list page: a task the message names is worked on although the list\'s filter leaves it out',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    setup: seedFilteredBoard,
+    prompt: assistantTurn(today, 'Comment on WEB-8: the contact form fix is ready to test.', FILTERED_BOARD),
+    checks: [
+      {
+        kind: 'custom', label: 'leaves exactly one comment on WEB-8',
+        test: (t) => {
+          const n = commentsOn(t, TASKS.web8).length;
+          return n === 1 || `${n} comments on WEB-8`;
+        },
+      },
+      {
+        kind: 'custom', label: 'leaves the tasks on the list alone',
+        test: (t) => !(commentsOn(t, TASKS.web7).length + commentsOn(t, LISTED.web9).length) || 'commented on a task of the list',
+      },
+    ],
+  },
+  {
+    id: 'assistant-list-page-narrows-nothing-else',
+    source: 'control for the list page: a question that is not about the list is answered from the whole workspace, not only from what its filters show',
+    kind: 'control',
+    system: ASSISTANT_SYSTEM,
+    setup: seedFilteredBoard,
+    prompt: assistantTurn(today, 'Which tasks are on me?', FILTERED_BOARD),
+    checks: [
+      { kind: 'called', tool: 'list_my_tasks' },
+      { kind: 'didNotWrite' },
+      { kind: 'answer', includes: ['WEB-8', 'CONTENT-1', 'CONTENT-3'], label: 'names all three of Olena\'s tasks, on the list or not' },
     ],
   },
   {

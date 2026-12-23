@@ -18,10 +18,20 @@ export interface AssistantPerson {
   timezone: string;
 }
 
+/** One record's page. */
 export interface AssistantPageRef {
   entityType: string;
   entityId: string;
   label?: string | null;
+}
+
+/** A list or calendar, with what narrows it. */
+export interface AssistantViewRef {
+  view: string;
+  layout?: string | null;
+  project?: { id: string; label: string } | null;
+  period?: { from: string; to: string } | null;
+  filters?: Array<{ name: string; value: string; key?: string | null }>;
 }
 
 const LANGUAGES: Record<string, string> = { en: 'English', uk: 'Ukrainian' };
@@ -57,6 +67,7 @@ export function buildAssistantRules(input: { personName: string; appUrl: string 
     'Rules:',
     `- You act as ${name}, with their access and nothing more: every change you make is recorded as ${name} via ordi assistant. Do the work with the tools instead of telling them how to do it.`,
     '- Each message opens with an <ordi_context> block that ordi writes: who is writing, their language and timezone, today\'s date where they are, and the page they have open. "Here", "this" and "it" mean the record on that page unless the message names another one; a record the message names wins over the page.',
+    '- When that page is a list or a calendar, "here", "these" and "this list" mean the records it shows with the filters the block names: read it with the matching list tool narrowed the same way, and leave out what the filters leave out. A filter the tool has no argument for, you apply to what it returns. The list narrows nothing else: a question that is not about the page is answered from everything they can reach.',
     '- Look ids up with the tools (search, list_*, get_*); never guess one.',
     `- A tool that answers forbidden, or not found for something ${name} named, means they have no access to it: say so plainly. Do not work around it, and do not show figures or records from anywhere else instead.`,
     `- A tool may answer with "proposed": true. That action did not run: it waits for ${name} to approve it here. Do not call it again and do not report it as done; say what you proposed and that it waits for their approval. A later message from ordi tells you what they decided.`,
@@ -80,19 +91,57 @@ const PAGE_KINDS: Record<string, string> = {
   kb_page: 'knowledge base page',
 };
 
+/** What the context block calls a list or calendar, in the words of the tools that read it. */
+const VIEW_KINDS: Record<string, string> = {
+  my_tasks: 'their own task list (My tasks)',
+  project_tasks: 'task list',
+  projects: 'project list',
+  crm_work: 'sales work queue',
+  leads: 'lead list',
+  deals: 'deal pipeline',
+  companies: 'company list',
+  finance_overview: 'finance overview',
+  invoices: 'invoice list',
+  quotes: 'quote list',
+  expenses: 'expense list',
+  transactions: 'ledger transactions',
+  content_plan: 'content plan',
+  content_ideas: 'idea bank',
+  content_media: 'media library',
+  content_brands: 'brand list',
+};
+
+/** A name or code inside the block that is not quoted: one word-like token. */
+const plain = (s: string) => s.replace(/[^\p{L}\p{N}_@.:-]+/gu, ' ').trim();
+
+function pageLines(page: AssistantPageRef | AssistantViewRef | null | undefined): string[] {
+  if (!page) return ['Page: none (not a record page)'];
+  if ('entityType' in page) {
+    return [`Page: ${PAGE_KINDS[page.entityType] ?? page.entityType.replace(/_/g, ' ')} ${page.label ? `${quoted(page.label)} ` : ''}(id ${page.entityId})`];
+  }
+  const filters = (page.filters ?? []).map((f) => {
+    const key = f.key && f.key !== f.value ? plain(f.key) : '';
+    return `${plain(f.name)} ${quoted(f.value)}${key ? ` (${key})` : ''}`;
+  });
+  return [
+    `Page: ${VIEW_KINDS[page.view] ?? page.view.replace(/_/g, ' ')}`
+      + `${page.project ? ` of project ${quoted(page.project.label)} (id ${page.project.id})` : ''}`
+      + `${page.layout ? `, shown as ${plain(page.layout)}` : ''}`
+      + `${page.period ? `, ${page.period.from} to ${page.period.to}` : ''}`,
+    `Filters on it: ${filters.length ? filters.join('; ') : 'none'}`,
+  ];
+}
+
 /** The context block every turn opens with (R22). */
-export function buildAssistantContext(input: { person: AssistantPerson; today: string; page?: AssistantPageRef | null }): string {
+export function buildAssistantContext(input: { person: AssistantPerson; today: string; page?: AssistantPageRef | AssistantViewRef | null }): string {
   const { person, today, page } = input;
-  const lines = [
+  return [
     '<ordi_context>',
     `Person: ${person.name} · language ${LANGUAGES[person.locale] ?? person.locale} · timezone ${person.timezone}`,
     `Today: ${weekdayOf(today)}, ${today}`,
-    page
-      ? `Page: ${PAGE_KINDS[page.entityType] ?? page.entityType.replace(/_/g, ' ')} ${page.label ? `${quoted(page.label)} ` : ''}(id ${page.entityId})`
-      : 'Page: none (not a record page)',
+    ...pageLines(page),
     '</ordi_context>',
-  ];
-  return lines.join('\n');
+  ].join('\n');
 }
 
 /** One part of a turn: what the person wrote, or a note from ordi (a decided proposal). */
@@ -102,7 +151,7 @@ export type AssistantTurnPart = { kind: 'message'; text: string } | { kind: 'not
  * A turn: the context block, then what was written since the last turn, in
  * order. Messages sent while a turn ran arrive together in the next one (R11).
  */
-export function buildAssistantTurn(input: { person: AssistantPerson; today: string; page?: AssistantPageRef | null; parts: AssistantTurnPart[] }): string {
+export function buildAssistantTurn(input: { person: AssistantPerson; today: string; page?: AssistantPageRef | AssistantViewRef | null; parts: AssistantTurnPart[] }): string {
   return [
     buildAssistantContext(input),
     ...input.parts.map((p) => (p.kind === 'notice' ? `ordi: ${p.text}` : p.text)),

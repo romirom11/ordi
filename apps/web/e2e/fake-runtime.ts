@@ -15,6 +15,8 @@ export function fakeAssistantRuntime(): RuntimeAdapter {
     run: async (input) => {
       // The person's message is the turn's last paragraph, after ordi's context block.
       const said = input.prompt.split('\n\n').at(-1) ?? '';
+      // "Take your time" keeps the turn running, so a test can look at it from outside the panel.
+      if (/take your time/i.test(said)) await new Promise((resolve) => { setTimeout(resolve, 4000); });
       const message = `I heard: ${said}`;
       await input.onEvent?.({ type: 'assistant', text: message, toolUses: [] });
       return {

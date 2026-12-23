@@ -33,8 +33,8 @@ import { FilesSection } from '../components/FilesSection';
 import { LostReasonDialog } from '../components/crm/dialogs';
 import { SalesActivityPanel } from '../components/crm/SalesActivityPanel';
 import { DateRailPicker } from '../components/project/pickers';
-import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 import { useHasTeammates } from '../lib/solo';
+import { AssistantHere } from '../components/assistant/AssistantContext';
 
 interface DealFull extends Deal { customFields?: Record<string, unknown>; createdAt?: string | null }
 interface ActivityRow { id: string; action?: string; actorId?: string | null; createdAt?: string; sensitivity?: string }
@@ -120,7 +120,7 @@ export function DealDetailPage({ id }: { id: string }) {
           <>
             <Handshake size={16} className="shrink-0 text-muted-foreground" />
             <EditableName value={d.title} editable={canWrite} size="sm" onSave={(title) => patch.mutate({ title })} />
-            <AskAssistantButton page={{ entityType: 'deal', entityId: d.id, label: d.title }} />
+            <AssistantHere page={{ entityType: 'deal', entityId: d.id, label: d.title }} />
           </>
         ) : (
           <span className="flex items-center gap-2 text-[13px] text-muted-foreground"><Handshake size={15} /> {t('common.error')}</span>
@@ -129,7 +129,7 @@ export function DealDetailPage({ id }: { id: string }) {
 
       {/* Body: content at full width, rail pinned to the edge. */}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1100px]:flex-row min-[1100px]:overflow-visible">
-        <div className="order-2 min-w-0 flex-1 min-[1100px]:order-1 min-[1100px]:overflow-auto">
+        <div className="launcher-gap order-2 min-w-0 flex-1 min-[1100px]:order-1 min-[1100px]:overflow-auto">
           <div className="space-y-7 px-6 py-6">
             {sourceLeadQ.data && (
               <Card className="flex items-start gap-3 border-primary/20 p-4">
@@ -173,7 +173,7 @@ export function DealDetailPage({ id }: { id: string }) {
           </div>
         </div>
         {/* Same rail as the lead page: width is user-draggable and persisted. */}
-        <aside style={rail.railStyle} className="relative order-1 shrink-0 space-y-6 border-b border-border p-4 min-[1100px]:order-2 min-[1100px]:w-[var(--rail-w)] min-[1100px]:overflow-auto min-[1100px]:border-b-0 min-[1100px]:border-l">
+        <aside style={rail.railStyle} className="launcher-gap-rail relative order-1 shrink-0 space-y-6 border-b border-border p-4 min-[1100px]:order-2 min-[1100px]:w-[var(--rail-w)] min-[1100px]:overflow-auto min-[1100px]:border-b-0 min-[1100px]:border-l">
           <DealRail
             deal={d}
             stage={stage}

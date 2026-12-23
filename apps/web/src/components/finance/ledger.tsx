@@ -17,6 +17,8 @@ import {
 import { api, qs, ApiError } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
+import { useAssistantList } from '../assistant/AssistantContext';
+import { namedFilters, oneFilter } from '../assistant/listFilters';
 import { usePersistedState, stringPref } from '../../lib/prefs';
 import { currencyOptions } from '../../lib/currency';
 import { useDefaultCurrency } from './workspace';
@@ -197,6 +199,10 @@ export function TransactionsTab() {
 
   const rows = txQ.data?.data ?? [];
   const accounts = accountsQ.data ?? [];
+  useAssistantList({
+    view: 'transactions',
+    filters: [...namedFilters('account', accountId ? [accountId] : [], (id) => accounts.find((a) => a.id === id)?.name), ...oneFilter('from', from), ...oneFilter('to', to)],
+  });
   const failedQueries = [txQ, incomeQ, accountsQ, projectsQ].filter((query) => query.isError);
 
   // Green income stat: net recorded income in the filtered period.
@@ -214,7 +220,7 @@ export function TransactionsTab() {
   });
 
   return (
-    <div className="space-y-4 p-6">
+    <div className="launcher-gap space-y-4 p-6">
       {failedQueries.length > 0 && <QueryFeedback stale={failedQueries.every((query) => query.data !== undefined)} pending={failedQueries.some((query) => query.isFetching)} onRetry={() => { for (const query of failedQueries) void query.refetch(); }} />}
       {/* Income stat + filters */}
       <div className="flex flex-wrap items-end gap-3">

@@ -48,7 +48,7 @@ export function AnalyticsTab() {
   const delta = leads.new30d - leads.prev30d;
 
   return (
-    <div className="flex-1 overflow-auto p-6">
+    <div className="launcher-gap flex-1 overflow-auto p-6">
       <div className="mx-auto max-w-5xl space-y-8">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <StatTile label={t('crm.analytics.totalLeads')} value={String(leads.total)} />

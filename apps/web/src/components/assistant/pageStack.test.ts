@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { currentPage, registerPage, unregisterPage, type PageEntry } from './pageStack';
+import { currentPage, pageIdentity, registerPage, unregisterPage, type PageEntry } from './pageStack';
 
 const project: PageEntry = { id: 'project', layer: 'page', page: { entityType: 'project', entityId: 'p1', label: 'WEB Website' } };
 const item: PageEntry = { id: 'item', layer: 'panel', page: { entityType: 'content_item', entityId: 'c1', label: 'Spring sale teaser' } };
@@ -40,6 +40,22 @@ describe('the record the assistant is told about', () => {
     expect(currentPage(list)).toEqual(item.page);
     list = unregisterPage(list, item.id);
     expect(currentPage(list)).toEqual(renamed.page);
+  });
+
+  it('is the list a page shows, over the page itself and under a panel', () => {
+    const tasks: PageEntry = { id: 'tasks', layer: 'list', page: { view: 'project_tasks', project: { id: 'p1', label: 'WEB Website' }, filters: [] } };
+    // A child's effects run before its parent's: the list registers first.
+    let list = registerPage(registerPage([], tasks), project);
+    expect(currentPage(list)).toEqual(tasks.page);
+    list = registerPage(list, item);
+    expect(currentPage(list)).toEqual(item.page);
+    list = unregisterPage(unregisterPage(list, item.id), tasks.id);
+    expect(currentPage(list)).toEqual(project.page);
+    // Another filter is the same list; another project's tasks are not.
+    const narrowed = { ...tasks.page, filters: [{ name: 'due', value: 'overdue' }] };
+    expect(pageIdentity(narrowed)).toBe(pageIdentity(tasks.page));
+    expect(pageIdentity(project.page)).not.toBe(pageIdentity(tasks.page));
+    expect(pageIdentity(null)).toBe('');
   });
 
   it('ignores an entry that is not there', () => {

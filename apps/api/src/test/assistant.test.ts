@@ -310,6 +310,20 @@ describe('a turn', () => {
     expect((await loadRun(body.runId)).status).toBe('succeeded');
   });
 
+  it('carries a list with its filters, so "these" are the records it shows', async () => {
+    await clearQueue();
+    const seen = playing(async () => 'Two of them.');
+    const page = {
+      view: 'project_tasks', layout: 'board', project: { id: ws.projectId, label: 'AST Assistant' },
+      filters: [{ name: 'priority', value: 'High', key: 'high' }],
+    };
+    const body = await json(as('member').post('/assistant/conversations', { text: 'How many of these are there?', page }));
+    await runNextTurn();
+    expect(seen[0]!.prompt).toContain(`Page: task list of project "AST Assistant" (id ${ws.projectId}), shown as board\nFilters on it: priority "High" (high)\n`);
+    const detail = await json(as('member').get(`/assistant/conversations/${body.conversation.id}`));
+    expect(detail.messages[0].page).toEqual(page);
+  });
+
   it('reads what the person reads: the redaction of pasted secrets is for agent runs only (ORD-74)', async () => {
     await clearQueue();
     const password = ['Fake', '-Pass-', '7781xq'].join('');
@@ -440,6 +454,35 @@ describe('the conversation', () => {
     await startRun(claimed!.id);
     await as('member').post(`/assistant/conversations/${first.conversation.id}/stop`, {});
     expect(await cancelRequested(again.runId)).toBe(true);
+  });
+
+  it('says what its owner has not seen: a new answer until they open it, and an approval until it is decided', async () => {
+    await clearQueue();
+    const listed = async (id: string) => (await json(as('owner').get('/assistant/conversations'))).data.find((c: any) => c.id === id);
+    let proposalId = '';
+    playing(async (_input, mcp) => {
+      proposalId = JSON.parse(textOf(await mcp.callTool({ name: 'update_task', arguments: { taskId: ws.taskId, title: 'A new name' } }))).proposalId;
+      return 'It waits for your approval.';
+    });
+    const { conversation: { id } } = await json(as('owner').post('/assistant/conversations', { text: 'Rename AST-1' }));
+    // Their own message is no news to them.
+    expect(await listed(id)).toMatchObject({ unread: false, pendingApprovals: 0, activeRun: { status: 'queued' } });
+    await runNextTurn();
+    expect(await listed(id)).toMatchObject({ unread: true, pendingApprovals: 1, activeRun: null });
+
+    const lastAnswer = async () => (await json(as('owner').get(`/assistant/conversations/${id}`))).messages.filter((m: any) => m.role === 'assistant').at(-1).id as string;
+    const first = await lastAnswer();
+    expect((await as('admin').post(`/assistant/conversations/${id}/read`, { upTo: first })).status).toBe(404);
+    expect(await json(as('owner').post(`/assistant/conversations/${id}/read`, { upTo: first }))).toMatchObject({ unread: false, pendingApprovals: 1 });
+    playing(async () => 'Fine, it keeps its name.');
+    await as('owner').post(`/agent-proposals/${proposalId}/decline`, {});
+    expect(await listed(id)).toMatchObject({ unread: false, pendingApprovals: 0 });
+    await runNextTurn();
+    expect(await listed(id)).toMatchObject({ unread: true });
+    // The answer on screen a moment ago is not this one: read up to there, the new one is still news.
+    expect(await json(as('owner').post(`/assistant/conversations/${id}/read`, { upTo: first }))).toMatchObject({ unread: true });
+    expect(await json(as('owner').post(`/assistant/conversations/${id}/read`, { upTo: await lastAnswer() }))).toMatchObject({ unread: false });
+    expect(await json(as('owner').post(`/assistant/conversations/${id}/read`, { upTo: first }))).toMatchObject({ unread: false });
   });
 
   it('is its owner\'s alone: nobody else reads, writes or streams it, whatever their role', async () => {

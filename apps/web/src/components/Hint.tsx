@@ -44,15 +44,15 @@ export function resetAllHints(): void {
 /**
  * Shared portal target: one fixed flex column at the bottom-left. All mounted
  * hints portal into it, so stacking is just DOM order – no measuring needed.
- * Left offset clears the w-56 (14rem) sidebar; the Toaster owns bottom-right.
+ * It clears the sidebar and, on a narrow window, the bottom-right controls
+ * (index.css `.hint-stack`); the Toaster owns bottom-right.
  */
 let hintRoot: HTMLElement | null = null;
 function getHintRoot(): HTMLElement {
   if (!hintRoot || !document.body.contains(hintRoot)) {
     hintRoot = document.createElement('div');
     hintRoot.setAttribute('data-ordi-hints', '');
-    hintRoot.className = 'pointer-events-none fixed bottom-4 z-[45] flex w-[340px] flex-col gap-2';
-    hintRoot.style.left = 'calc(14rem + 16px)';
+    hintRoot.className = 'hint-stack pointer-events-none fixed z-[45] flex flex-col gap-2';
     document.body.appendChild(hintRoot);
   }
   return hintRoot;

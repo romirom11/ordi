@@ -16,6 +16,8 @@ import { CalendarDays, Image as ImageIcon, Lightbulb, Megaphone, Plus, Search, T
 import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
 import { useContentBrands, type ContentBrand } from '../lib/queries';
+import { useAssistantList } from '../components/assistant/AssistantContext';
+import { oneFilter } from '../components/assistant/listFilters';
 import { Breadcrumbs, Button, EmptyState, PageHeader, Skeleton, Tabs } from '../components/ui';
 import { BrandPanel } from '../components/content/BrandPanel';
 import { BrandStart } from '../components/content/BrandStart';
@@ -141,6 +143,7 @@ function BrandList({ brands, loading, failed, query, onQuery, toolbarSlot, mayCr
   mayCreate: boolean; onCreate: () => void; onOpen: (id: string) => void;
 }) {
   const t = useT();
+  useAssistantList({ view: 'content_brands', filters: oneFilter('search', query.trim()) });
   const needle = query.trim().toLowerCase();
   // The name, the project and the handles: what a person remembers a brand by.
   const shown = needle

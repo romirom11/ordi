@@ -19,6 +19,8 @@ export const assistantConversations = pgTable('assistant_conversations', {
   /** The runtime session each turn resumes (R21). */
   sessionId: text('session_id'),
   lastMessageAt: timestamp('last_message_at', { withTimezone: true }).notNull().defaultNow(),
+  /** When the owner last had it open: an answer written since is news. */
+  readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
   archivedAt: timestamp('archived_at', { withTimezone: true }),
   ...timestamps,
   version: version(),

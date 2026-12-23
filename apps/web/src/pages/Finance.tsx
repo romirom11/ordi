@@ -4,6 +4,8 @@ import { appOrigin, api, qs, ApiError } from '../lib/api';
 import { useNavigate, useOpen, type OpenIntent } from '../lib/router';
 import { useCan } from '../lib/auth';
 import { useTabs } from '../lib/tabs';
+import { useAssistantList } from '../components/assistant/AssistantContext';
+import { oneFilter } from '../components/assistant/listFilters';
 import { Button, Input, Select, Card, PageHeader, EmptyState, Reveal, Skeleton, SegmentedControl, fmtMoney, fmtDate, cn } from '../components/ui';
 import { Dialog, DialogBody, DialogFooter, ContextMenu, toast, type ContextMenuEntry } from '../components/overlays';
 import { Plus, Wallet, AlertTriangle, CheckCircle2, Receipt, FileStack, Copy, ExternalLink, Link2, RotateCw } from 'lucide-react';
@@ -155,6 +157,8 @@ export function FinancePage() {
     oneOfPref(['dashboard', 'invoices', 'quotes', 'expenses', 'transactions'], 'dashboard'),
   );
   const [incomeOpen, setIncomeOpen] = useState(false);
+  // The other tabs name themselves, with their filters.
+  useAssistantList(tab === 'dashboard' ? { view: 'finance_overview' } : tab === 'expenses' ? { view: 'expenses', filters: [] } : null);
   const tabs: { key: Tab; label: string }[] = [
     { key: 'dashboard', label: t('nav.dashboard') },
     { key: 'invoices', label: t('finance.invoices') },
@@ -249,7 +253,7 @@ function DashboardView() {
 
   if (view === 'loading') {
     return (
-      <div className="space-y-6 p-6">
+      <div className="launcher-gap space-y-6 p-6">
         <div className="grid grid-cols-[repeat(auto-fit,minmax(13rem,1fr))] gap-4">
           {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-20 w-full rounded-xl" />)}
         </div>
@@ -259,7 +263,7 @@ function DashboardView() {
   }
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="launcher-gap space-y-6 p-6">
       {view === 'error' ? <LoadFailed onRetry={retry} retrying={dash.isFetching} /> : <>
       {stale && <StaleNotice onRetry={retry} retrying={dash.isFetching} />}
       <div className="grid grid-cols-[repeat(auto-fit,minmax(13rem,1fr))] gap-4">
@@ -405,6 +409,7 @@ function InvoicesView() {
   const open = useOpen();
   const can = useCan();
   const [status, setStatus] = usePersistedState('ordi:view:finance.invoices.status', '', stringPref());
+  useAssistantList({ view: 'invoices', filters: status ? oneFilter('status', t(`finance.status.${status}`, status), status) : [] });
   const [showForm, setShowForm] = useState(false);
   const companies = useCompanies();
   const invoices = useQuery({ queryKey: ['invoices', status], queryFn: () => api.get<{ data: DocRow[] }>('/invoices' + qs({ status })) });
@@ -436,7 +441,7 @@ function InvoicesView() {
   const { view, stale } = queryView(invoices, docsEmpty);
 
   return (
-    <div className="p-6">
+    <div className="launcher-gap p-6">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Select aria-label={t('common.status')} value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">{t('common.allStatuses')}</option>
@@ -463,6 +468,7 @@ function QuotesView() {
   const qc = useQueryClient();
   const can = useCan();
   const [status, setStatus] = usePersistedState('ordi:view:finance.quotes.status', '', stringPref());
+  useAssistantList({ view: 'quotes', filters: status ? oneFilter('status', t(`finance.status.${status}`, status), status) : [] });
   const [showForm, setShowForm] = useState(false);
   const companies = useCompanies();
   const quotes = useQuery({ queryKey: ['quotes', status], queryFn: () => api.get<{ data: DocRow[] }>('/quotes' + qs({ status })) });
@@ -490,7 +496,7 @@ function QuotesView() {
   const { view, stale } = queryView(quotes, docsEmpty);
 
   return (
-    <div className="p-6">
+    <div className="launcher-gap p-6">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Select aria-label={t('common.status')} value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">{t('common.allStatuses')}</option>

@@ -17,7 +17,7 @@
  * A conversation is its owner's alone: every read and write here answers
  * "not found" to anyone else, whatever their role.
  */
-import { getDb, schema, eq, and, desc, asc, inArray, sql, isNull, isNotNull } from '@ordi/db';
+import { getDb, schema, eq, and, desc, asc, gt, inArray, sql, isNull, isNotNull } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
   AGENT_RUN_ACTIVE_STATUSES, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
@@ -58,6 +58,10 @@ export interface ConversationView {
   createdAt: string;
   /** The turn running now, or queued. */
   activeRun: { id: string; status: string } | null;
+  /** An answer written since the owner last had the conversation open. */
+  unread: boolean;
+  /** Actions it proposed that wait for the owner's approval. */
+  pendingApprovals: number;
   version: number;
 }
 
@@ -104,19 +108,29 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
   if (!rows.length) return [];
   const { db } = getDb();
   const ids = rows.map((r) => r.id);
-  const [active, firsts] = await Promise.all([
+  const [active, firsts, answers, pending] = await Promise.all([
     db.select({ id: agentRuns.id, status: agentRuns.status, conversationId: agentRuns.conversationId }).from(agentRuns)
       .where(and(inArray(agentRuns.conversationId, ids), inArray(agentRuns.status, [...ACTIVE]))),
     db.selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, text: messages.text }).from(messages)
       .where(and(inArray(messages.conversationId, ids), eq(messages.role, 'user')))
       .orderBy(messages.conversationId, asc(messages.createdAt)),
+    // Stopped by the person: their own doing, so no news.
+    db.selectDistinct({ conversationId: messages.conversationId }).from(messages)
+      .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+      .where(and(inArray(messages.conversationId, ids), eq(messages.role, 'assistant'), inArray(messages.status, ['sent', 'failed']), gt(messages.createdAt, conversations.readAt))),
+    db.select({ conversationId: agentProposals.conversationId, count: sql<number>`count(*)::int` }).from(agentProposals)
+      .where(and(inArray(agentProposals.conversationId, ids), eq(agentProposals.status, 'pending'), gt(agentProposals.expiresAt, new Date())))
+      .groupBy(agentProposals.conversationId),
   ]);
   return rows.map((r) => {
     const run = active.find((a) => a.conversationId === r.id);
     return {
       id: r.id, title: r.title, preview: (firsts.find((f) => f.conversationId === r.id)?.text ?? '').slice(0, 140),
       archived: Boolean(r.archivedAt), lastMessageAt: r.lastMessageAt.toISOString(), createdAt: r.createdAt.toISOString(),
-      activeRun: run ? { id: run.id, status: run.status } : null, version: r.version,
+      activeRun: run ? { id: run.id, status: run.status } : null,
+      unread: answers.some((a) => a.conversationId === r.id),
+      pendingApprovals: pending.find((p) => p.conversationId === r.id)?.count ?? 0,
+      version: r.version,
     };
   });
 }
@@ -284,6 +298,21 @@ export async function updateConversation(actor: Actor, id: string, input: { titl
   await db.update(conversations).set({
     ...(input.title !== undefined ? { title: input.title, titleSource: 'person' } : {}),
     ...(input.archived !== undefined ? { archivedAt: input.archived ? new Date() : null } : {}),
+  }).where(eq(conversations.id, id));
+  notify(actor.userId, id);
+  return (await views([await loadOwn(actor, id)]))[0]!;
+}
+
+/**
+ * The owner has the conversation open: what it answered up to the message
+ * `upTo` is no longer news, on any of their devices. An answer written since
+ * they saw that one still is.
+ */
+export async function markConversationRead(actor: Actor, id: string, upTo: string): Promise<ConversationView> {
+  await loadOwn(actor, id);
+  // In SQL: a JS date would drop the microseconds and leave the answer itself unread.
+  await getDb().db.update(conversations).set({
+    readAt: sql`greatest(${conversations.readAt}, (select ${messages.createdAt} from ${messages} where ${messages.id} = ${upTo} and ${messages.conversationId} = ${id}))`,
   }).where(eq(conversations.id, id));
   notify(actor.userId, id);
   return (await views([await loadOwn(actor, id)]))[0]!;

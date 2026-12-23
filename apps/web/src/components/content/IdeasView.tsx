@@ -31,7 +31,8 @@ import { StatusBadge } from './itemBits';
 import { fromZonedInput } from './schedule';
 import { RubricBalancePanel } from './RubricBalancePanel';
 import { followIdea, ideaDraftChanges, isIdeaStale, startIdeaDraft, type IdeaDraft, type IdeaDraftState } from './ideaDraft';
-import { AskAssistantButton } from '../assistant/AskAssistantButton';
+import { AssistantHere, useAssistantList } from '../assistant/AssistantContext';
+import { pickedFilters } from '../assistant/listFilters';
 import './ideasI18n';
 import './planI18n';
 
@@ -169,6 +170,7 @@ export function IdeasView({ brands, brandsLoading, toolbarSlot }: {
       })),
     },
   ];
+  useAssistantList({ view: 'content_ideas', filters: pickedFilters(dims, text, { brand: brandId, rubric: rubricId, by: proposedBy }) });
   const chips: ChipSpec[] = [];
   if (brandId) chips.push({ key: 'brand', icon: brand ? <BrandDot color={brand.color} size={8} /> : <Tag size={12} />, label: brand?.name ?? t('content.filter.brand'), onRemove: () => setParam('brand', null) });
   if (rubricId) {
@@ -378,8 +380,8 @@ function IdeaPanel({ ideaId, brands, onClose, onMake }: {
       icon={idea ? <BrandDot color={idea.brand.color} size={14} /> : <Lightbulb size={16} />}
       title={idea ? idea.topic : t('idea.title')}
       subtitle={idea ? `${idea.brand.name} · ${t('idea.title')}` : undefined}
-      actions={idea && <AskAssistantButton layer="panel" page={{ entityType: 'content_idea', entityId: idea.id, label: idea.topic }} />}
     >
+      {idea && <AssistantHere layer="panel" page={{ entityType: 'content_idea', entityId: idea.id, label: idea.topic }} />}
       {q.isLoading ? (
         <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
       ) : !idea ? (

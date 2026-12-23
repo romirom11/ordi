@@ -662,7 +662,7 @@ export function DashboardPage() {
     return (
       <div>
         <PageHeader title={`${t('dashboard.greeting')}, ${firstName}`} subtitle={subtitle} />
-        <div className="space-y-4 p-6">
+        <div className="launcher-gap space-y-4 p-6">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             {[0, 1, 2].map((i) => <Skeleton key={i} className="h-[72px]" />)}
           </div>
@@ -709,7 +709,7 @@ export function DashboardPage() {
     <div>
       <PageHeader title={`${t('dashboard.greeting')}, ${firstName}`} subtitle={subtitle} />
 
-      <div className="space-y-4 p-6">
+      <div className="launcher-gap space-y-4 p-6">
         {(dash.isError || meTasks.isError) && <QueryFeedback stale pending={dash.isFetching || meTasks.isFetching} onRetry={() => { void dash.refetch(); void meTasks.refetch(); }} />}
         <OnboardingChecklist hasTasks={totalOpen > 0} />
 

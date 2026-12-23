@@ -1,7 +1,8 @@
 /**
- * The ordi assistant's panel (plan 2026-11-28-001, R21, R26-R28). A side
- * panel beside the page, not a dialog: the person keeps the record open that
- * "here" means. It lists their conversations, streams the turn that is
+ * The ordi assistant's panel (plan 2026-11-28-001, R21, R26-R28). A sidebar,
+ * not a dialog: the person keeps working on the page that "here" means. The
+ * shell gives it a column beside the page; on a narrow window it lies over
+ * the page, and on a phone it is the whole screen (layout.ts). It lists their conversations, streams the turn that is
  * running as readable lines of tool activity and the text so far, shows the
  * cards of actions waiting for their approval, and has Stop.
  *
@@ -9,15 +10,16 @@
  * from the model reaches the page (KD9). Everything the assistant does, it
  * does with the person's own access – the API holds it to that.
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Archive, ArchiveRestore, ArrowUp, Eye, History, MessageSquarePlus, Pencil, ShieldAlert, Sparkles, Square, Wrench, X,
 } from 'lucide-react';
 import { api, ApiError, appOrigin } from '../../lib/api';
-import { useCan } from '../../lib/auth';
+import { useCan, useMe } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
+import { Link } from '../../lib/router';
 import {
   useAssistantConversation, useAssistantConversations, useAssistantStatus, useAssistantTurnEvents,
   type AssistantConversation, type AssistantConversationDetail, type AssistantMessage, type AssistantRefusal,
@@ -27,9 +29,14 @@ import { toast } from '../overlays';
 import { RichText } from '../richtext/RichText';
 import { ProposalCard } from '../task/ProposalCard';
 import { MOD } from '../../lib/shortcuts';
-import { KEEP_ATTR } from '../../lib/overlayA11y';
+import { KEEP_ATTR, focusIsLost, restoreFocus } from '../../lib/overlayA11y';
 import { activityLines, answerDoc, streamingText, type ActivityLine } from './answer';
 import { useAssistant } from './AssistantContext';
+import { LAUNCHER_ATTR } from './AssistantLauncher';
+import { loadDraft, saveDraft } from './drafts';
+import { UNNAMED } from './listFilters';
+import { ASSISTANT_DEFAULT_WIDTH, ASSISTANT_MAX_WIDTH, ASSISTANT_MIN_WIDTH } from './layout';
+import { pageIdentity } from './pageStack';
 
 extendDict({
   en: {
@@ -57,6 +64,7 @@ extendDict({
     'assistant.archive': 'Archive',
     'assistant.unarchive': 'Restore',
     'assistant.rename': 'Rename',
+    'assistant.unnamedFilter': 'unnamed',
     'assistant.failedToSend': 'Could not send the message',
     'assistant.notice.approved': 'You approved the proposal; the assistant goes on from it.',
     'assistant.notice.declined': 'You declined the proposal; the assistant goes on from it.',
@@ -68,7 +76,27 @@ extendDict({
     'assistant.refusal.no_credential': 'No Claude access is connected. Someone who manages agents connects Claude in Settings → Agents.',
     'assistant.refusal.turn_limit': 'You have used your {limit} assistant turns for this month.',
     'assistant.refusal.cost_limit': 'You have used your ${limit} of assistant spend for this month.',
-    'assistant.ask': 'Ask the assistant',
+    'assistant.resize': 'Resize the assistant',
+    'assistant.setup.title': 'Set up the assistant',
+    'assistant.setup.off': 'The assistant answers questions and does work in ordi with each person’s own access. It is off in this workspace: turn it on in Settings → Agents.',
+    'assistant.setup.credential': 'The assistant is on, but there is no Claude access for it to run on. Connect a Claude subscription or an API key in Settings → Agents.',
+    'assistant.setup.open': 'Open Settings → Agents',
+    'assistant.view.my_tasks': 'My tasks',
+    'assistant.view.project_tasks': 'Tasks',
+    'assistant.view.projects': 'Projects',
+    'assistant.view.crm_work': 'Sales work',
+    'assistant.view.leads': 'Leads',
+    'assistant.view.deals': 'Pipeline',
+    'assistant.view.companies': 'Companies',
+    'assistant.view.finance_overview': 'Finance',
+    'assistant.view.invoices': 'Invoices',
+    'assistant.view.quotes': 'Quotes',
+    'assistant.view.expenses': 'Expenses',
+    'assistant.view.transactions': 'Transactions',
+    'assistant.view.content_plan': 'Content plan',
+    'assistant.view.content_ideas': 'Ideas',
+    'assistant.view.content_media': 'Media library',
+    'assistant.view.content_brands': 'Brands',
   },
   uk: {
     'assistant.title': 'Асистент',
@@ -95,6 +123,7 @@ extendDict({
     'assistant.archive': 'В архів',
     'assistant.unarchive': 'Відновити',
     'assistant.rename': 'Перейменувати',
+    'assistant.unnamedFilter': 'без назви',
     'assistant.failedToSend': 'Не вдалося надіслати повідомлення',
     'assistant.notice.approved': 'Ви погодили пропозицію; асистент продовжує з неї.',
     'assistant.notice.declined': 'Ви відхилили пропозицію; асистент продовжує з цього.',
@@ -106,7 +135,27 @@ extendDict({
     'assistant.refusal.no_credential': 'Доступ до Claude не підключено. Його підключає той, хто керує агентами, у Налаштування → Агенти.',
     'assistant.refusal.turn_limit': 'Ви використали свої {limit} звернень до асистента цього місяця.',
     'assistant.refusal.cost_limit': 'Ви використали свої ${limit} витрат на асистента цього місяця.',
-    'assistant.ask': 'Запитати асистента',
+    'assistant.resize': 'Змінити ширину асистента',
+    'assistant.setup.title': 'Налаштуйте асистента',
+    'assistant.setup.off': 'Асистент відповідає на запитання й виконує роботу в ordi з доступом того, хто просить. У цьому воркспейсі його вимкнено: увімкніть його в Налаштування → Агенти.',
+    'assistant.setup.credential': 'Асистента увімкнено, але йому немає на чому працювати. Підключіть підписку Claude або API-ключ у Налаштування → Агенти.',
+    'assistant.setup.open': 'Відкрити Налаштування → Агенти',
+    'assistant.view.my_tasks': 'Мої задачі',
+    'assistant.view.project_tasks': 'Задачі',
+    'assistant.view.projects': 'Проєкти',
+    'assistant.view.crm_work': 'Робота з продажами',
+    'assistant.view.leads': 'Ліди',
+    'assistant.view.deals': 'Воронка',
+    'assistant.view.companies': 'Компанії',
+    'assistant.view.finance_overview': 'Фінанси',
+    'assistant.view.invoices': 'Рахунки',
+    'assistant.view.quotes': 'Пропозиції',
+    'assistant.view.expenses': 'Витрати',
+    'assistant.view.transactions': 'Транзакції',
+    'assistant.view.content_plan': 'Контент-план',
+    'assistant.view.content_ideas': 'Ідеї',
+    'assistant.view.content_media': 'Медіатека',
+    'assistant.view.content_brands': 'Бренди',
     // The tools the assistant uses most, as its activity lines read; the rest keep the catalog's title.
     'assistant.tool.search': 'Пошук',
     'assistant.tool.list_projects': 'Список проєктів',
@@ -133,47 +182,54 @@ extendDict({
   },
 });
 
-const CONVERSATION_KEY = 'ordi:assistant:conversation';
-
-function rememberedConversation(): string | null {
-  try { return localStorage.getItem(CONVERSATION_KEY); } catch { return null; }
-}
-
-function rememberConversation(id: string | null): void {
-  try {
-    if (id) localStorage.setItem(CONVERSATION_KEY, id);
-    else localStorage.removeItem(CONVERSATION_KEY);
-  } catch { /* private mode */ }
-}
+/** How long the panel takes to slide out: --duration-fast (index.css, `.assistant-panel`). */
+const PANEL_OUT_MS = 250;
 
 /**
  * The panel, mounted by the shell; nothing for someone without `assistant.use`.
- * It is drawn on <body>, above side panels and dialogs and never made inert
- * by them: its button sits in side panels too (a publication, a brand card,
- * an idea), and the person talks to it with that panel still open.
+ * It is drawn on <body> over the column the shell keeps for it, above side
+ * panels and dialogs and never made inert by them: the person talks to it
+ * with a publication's or a brand's panel still open.
  */
 export function AssistantPanel() {
-  const ctx = useAssistant();
   const can = useCan();
-  if (!ctx?.isOpen || !can('assistant.use')) return null;
-  return <Panel />;
+  const ctx = useAssistant();
+  const isOpen = !!ctx?.isOpen && can('assistant.use');
+  const [visible, setVisible] = useState(isOpen);
+  if (isOpen && !visible) setVisible(true);
+  useEffect(() => {
+    if (isOpen) return;
+    const id = setTimeout(() => setVisible(false), PANEL_OUT_MS);
+    return () => clearTimeout(id);
+  }, [isOpen]);
+  // Closed with focus inside it: the launcher took its place on the page.
+  const wasOpen = useRef(isOpen);
+  useEffect(() => {
+    if (wasOpen.current && !isOpen && focusIsLost(document.querySelector('.assistant-panel'))) {
+      restoreFocus(document.querySelector<HTMLElement>(`[${LAUNCHER_ATTR}]`));
+    }
+    wasOpen.current = isOpen;
+  }, [isOpen]);
+  return visible ? <Panel closing={!isOpen} /> : null;
 }
 
 function refusalText(t: (k: string, f?: string) => string, refusal: AssistantRefusal): string {
   return t(`assistant.refusal.${refusal.reason}`, refusal.message).replace('{limit}', String(refusal.limit ?? ''));
 }
 
-function Panel() {
+function Panel({ closing }: { closing: boolean }) {
   const t = useT();
   const ctx = useAssistant()!;
+  const canSetUp = useCan()('agents.manage');
+  const userId = useMe().user.id;
   const qc = useQueryClient();
+  const { conversationId, selectConversation, mode, page } = ctx;
   const [view, setView] = useState<'thread' | 'list'>('thread');
-  const [conversationId, setConversationId] = useState<string | null>(rememberedConversation);
-  const [text, setText] = useState(ctx.draft);
+  const [text, setTextState] = useState(() => loadDraft(userId, conversationId));
+  const setText = (value: string) => { setTextState(value); saveDraft(userId, conversationId, value); };
   const [withPage, setWithPage] = useState(true);
   const statusQ = useAssistantStatus();
   const detailQ = useAssistantConversation(view === 'thread' ? conversationId : null);
-  const panelRef = useRef<HTMLElement>(null);
   // The composer's wrapper: the shared Textarea takes no ref.
   const composerRef = useRef<HTMLDivElement>(null);
   const focusComposer = () => composerRef.current?.querySelector('textarea')?.focus();
@@ -181,23 +237,40 @@ function Panel() {
   // A conversation that is gone (another browser archived nothing; a reset
   // database did) starts a fresh one instead of an error.
   useEffect(() => {
-    if (detailQ.error instanceof ApiError && detailQ.error.status === 404) { setConversationId(null); rememberConversation(null); }
-  }, [detailQ.error]);
-  useEffect(() => { setText(ctx.draft); focusComposer(); }, [ctx.draft]);
-  useEffect(() => { setWithPage(true); }, [ctx.page?.entityId]);
+    if (detailQ.error instanceof ApiError && detailQ.error.status === 404) selectConversation(null);
+  }, [detailQ.error, selectConversation]);
+  // Each conversation keeps its own unsent text; the palette may add to it.
+  useLayoutEffect(() => { setTextState(loadDraft(userId, conversationId)); }, [userId, conversationId, ctx.draftRevision]);
+  // On a phone the keyboard would cover the answer the person came to read.
+  useEffect(() => { if (mode !== 'full') focusComposer(); }, [ctx.draftRevision]); // eslint-disable-line react-hooks/exhaustive-deps
+  const identity = pageIdentity(page);
+  useEffect(() => { setWithPage(true); }, [identity]);
 
-  const open = (id: string | null) => { setConversationId(id); rememberConversation(id); setView('thread'); };
+  const open = (id: string | null) => { selectConversation(id); setView('thread'); };
   const refresh = () => qc.invalidateQueries({ queryKey: ['assistant'] });
 
+  // The conversation on screen, for an answer that comes back after a switch to another one.
+  const shown = useRef(conversationId);
+  shown.current = conversationId;
   const send = useMutation({
-    mutationFn: async (message: string) => {
-      const body = { text: message, page: withPage ? ctx.page : null };
-      if (conversationId) return api.post<{ runId: string | null }>(`/assistant/conversations/${conversationId}/messages`, body);
+    mutationFn: async ({ message, from }: { message: string; from: string | null }) => {
+      const body = { text: message, page: withPage ? page : null };
+      if (from) return { id: from, ...await api.post<{ runId: string | null }>(`/assistant/conversations/${from}/messages`, body) };
       const created = await api.post<{ conversation: AssistantConversation; runId: string | null }>('/assistant/conversations', body);
-      open(created.conversation.id);
-      return created;
+      return { id: created.conversation.id, runId: created.runId };
     },
-    onSuccess: () => { setText(''); void refresh(); },
+    onSuccess: ({ id }, { message, from }) => {
+      // What was typed while it was on its way stays, in the conversation it went to.
+      const rest = loadDraft(userId, from);
+      const kept = rest.trim() === message ? '' : rest;
+      saveDraft(userId, from, '');
+      saveDraft(userId, id, kept);
+      if (shown.current === from) {
+        setTextState(kept);
+        if (id !== from) open(id);
+      }
+      void refresh();
+    },
     onError: (e) => {
       void refresh();
       toast.error(e instanceof ApiError ? e.message : t('assistant.failedToSend'));
@@ -208,35 +281,60 @@ function Panel() {
     onSettled: () => { void refresh(); },
   });
 
+  // On screen, an answer is read: the launcher stops announcing it, here and on the person's other devices.
+  // It says how far it was read, so an answer that lands meanwhile stays news.
+  const onScreen = view === 'thread' && !closing && detailQ.data?.conversation.id === conversationId ? detailQ.data : null;
+  const unreadUpTo = onScreen?.conversation.unread ? onScreen.messages.filter((m) => m.role === 'assistant').at(-1)?.id : undefined;
+  useEffect(() => {
+    if (!unreadUpTo) return;
+    const read = () => {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', read);
+      api.post(`/assistant/conversations/${conversationId}/read`, { upTo: unreadUpTo }).then(() => qc.invalidateQueries({ queryKey: ['assistant'] })).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', read);
+    read();
+    return () => document.removeEventListener('visibilitychange', read);
+  }, [unreadUpTo, conversationId, qc]);
+
   const detail = detailQ.data;
   const active = detail?.conversation.activeRun ?? null;
   const refusal = statusQ.data?.refusal ?? null;
+  // Someone who can turn it on is shown where, instead of being told to ask.
+  const setUp = ctx.needsSetup && canSetUp && !conversationId;
   const submit = () => {
     const message = text.trim();
     if (!message || send.isPending || refusal) return;
-    send.mutate(message);
+    send.mutate({ message, from: conversationId });
   };
   const onComposerKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
   };
 
-  // A side panel or dialog opened meanwhile keeps clear of this one on a wide
-  // screen (index.css), so there the assistant sits above modals (z-55, under
-  // menus and toasts). On a narrow screen nothing makes room, so it goes under
-  // them (z-40) and never covers a panel's header or a dialog's buttons.
-  useEffect(() => {
-    document.documentElement.setAttribute('data-assistant-open', '');
-    return () => document.documentElement.removeAttribute('data-assistant-open');
-  }, []);
+  const pageLabel = !page ? '' : 'view' in page
+    ? [t(`assistant.view.${page.view}`), page.project?.label, page.filters?.map((f) => (f.value === UNNAMED ? t('assistant.unnamedFilter') : f.value)).join(', ')].filter(Boolean).join(' · ')
+    : page.label || page.entityType;
 
+  // Docked, side panels and dialogs keep clear of it, so it stays above them
+  // (z-55, under menus and toasts). Over the page nothing makes room, so it
+  // goes under them (z-40) and never covers a panel's header or a dialog's buttons.
   return createPortal(
     <aside
-      ref={panelRef}
       aria-label={t('assistant.title')}
+      inert={closing || undefined}
+      data-mode={mode}
+      data-motion={closing ? 'out' : 'in'}
+      style={{ ['--assistant-width' as string]: `${ctx.width}px` }}
       {...{ [KEEP_ATTR]: '' }}
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); ctx.close(); } }}
-      className="fixed bottom-2 right-2 top-2 z-40 flex lg:z-[55] w-[min(420px,calc(100vw-1rem))] flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-lg"
+      className={cn(
+        'assistant-panel fixed flex flex-col overflow-hidden bg-surface',
+        mode === 'full' ? 'inset-0 z-40' : 'bottom-2 right-2 top-2 rounded-lg border border-border',
+        mode === 'docked' && 'z-[55] shadow-sm',
+        mode === 'overlay' && 'z-40 shadow-lg',
+      )}
     >
+      {mode === 'docked' && <ResizeHandle width={ctx.width} onWidth={ctx.setWidth} />}
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-3">
         <Sparkles size={15} className="shrink-0 text-primary" aria-hidden />
         <ConversationTitle detail={view === 'thread' ? detail ?? null : null} fallback={view === 'list' ? t('assistant.history') : t('assistant.title')} />
@@ -254,15 +352,24 @@ function Panel() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         {view === 'list'
           ? <ConversationList onOpen={open} currentId={conversationId} />
-          : <Thread conversationId={conversationId} detail={detail ?? null} loading={!!conversationId && detailQ.isLoading} />}
+          : setUp ? (
+            <div className="px-4">
+            <EmptyState
+              icon={<Sparkles size={18} />}
+              title={t('assistant.setup.title')}
+              hint={t(refusal?.reason === 'no_credential' ? 'assistant.setup.credential' : 'assistant.setup.off')}
+              action={<Link to="/settings/agents" onClick={() => { if (mode !== 'docked') ctx.close(); }} className="text-[13px] font-medium text-primary hover:underline">{t('assistant.setup.open')}</Link>}
+            />
+            </div>
+          ) : <Thread conversationId={conversationId} detail={detail ?? null} loading={!!conversationId && detailQ.isLoading} />}
       </div>
 
       {view === 'thread' && (
         <div className="shrink-0 border-t border-border p-2.5">
-          {refusal && <p role="status" className="mb-2 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-2 text-xs">{refusalText(t, refusal)}</p>}
-          {ctx.page && withPage && (
+          {refusal && !setUp && <p role="status" className="mb-2 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-2 text-xs">{refusalText(t, refusal)}</p>}
+          {page && withPage && !setUp && (
             <div className="mb-1.5 flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
-              <span className="min-w-0 truncate">{t('assistant.on').replace('{label}', ctx.page.label || ctx.page.entityType)}</span>
+              <span className="min-w-0 truncate">{t('assistant.on').replace('{label}', pageLabel)}</span>
               <button type="button" aria-label={t('assistant.dropPage')} onClick={() => setWithPage(false)} className="rounded p-0.5 hover:bg-muted hover:text-foreground">
                 <X size={11} />
               </button>
@@ -300,6 +407,50 @@ function Panel() {
       )}
     </aside>,
     document.body,
+  );
+}
+
+/** The panel's left edge: dragged, or moved with the arrow keys; a double click goes back to the default width. */
+function ResizeHandle({ width, onWidth }: { width: number; onWidth: (px: number) => void }) {
+  const t = useT();
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    const startX = e.clientX;
+    let frame = 0;
+    // Captured, so a PDF or a preview frame on the page cannot swallow the moves.
+    handle.setPointerCapture(e.pointerId);
+    document.documentElement.setAttribute('data-assistant-resizing', '');
+    const move = (ev: PointerEvent) => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => onWidth(width + startX - ev.clientX));
+    };
+    const stop = () => {
+      handle.removeEventListener('pointermove', move);
+      document.documentElement.removeAttribute('data-assistant-resizing');
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('lostpointercapture', stop, { once: true });
+  };
+  return (
+    <div
+      role="separator"
+      tabIndex={0}
+      aria-orientation="vertical"
+      aria-label={t('assistant.resize')}
+      aria-valuenow={width}
+      aria-valuemin={ASSISTANT_MIN_WIDTH}
+      aria-valuemax={ASSISTANT_MAX_WIDTH}
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => onWidth(ASSISTANT_DEFAULT_WIDTH)}
+      onKeyDown={(e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        onWidth(width + (e.key === 'ArrowLeft' ? 24 : -24));
+      }}
+      className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize touch-none transition-colors hover:bg-primary/40 focus-visible:bg-primary/50 active:bg-primary/50"
+    />
   );
 }
 
@@ -377,7 +528,11 @@ function Thread({ conversationId, detail, loading }: { conversationId: string | 
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'end' }); }, [messages.length, active?.id]);
 
   if (!conversationId) {
-    return <EmptyState icon={<Sparkles size={18} />} title={t('assistant.emptyTitle')} hint={t('assistant.emptyHint')} action={<span className="text-[11px] text-faint"><Kbd>{MOD}</Kbd> <Kbd>J</Kbd></span>} />;
+    return (
+      <div className="px-4">
+        <EmptyState icon={<Sparkles size={18} />} title={t('assistant.emptyTitle')} hint={t('assistant.emptyHint')} action={<span className="hidden text-[11px] text-faint sm:inline"><Kbd>{MOD}</Kbd> <Kbd>J</Kbd></span>} />
+      </div>
+    );
   }
   if (loading || !detail) return <div className="space-y-2 p-3">{[0, 1].map((i) => <Skeleton key={i} className="h-12" />)}</div>;
 

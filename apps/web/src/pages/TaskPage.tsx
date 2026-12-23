@@ -31,7 +31,7 @@ import { WaitingOnBanner } from '../components/task/WaitingOn';
 import type { TaskDetail, TaskPatch, UserLite } from '../components/task/types';
 import { useT, extendDict } from '../lib/i18n';
 import '../components/task/task.css';
-import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
+import { AssistantHere } from '../components/assistant/AssistantContext';
 
 extendDict({
   en: {
@@ -265,7 +265,7 @@ function TaskPageView({ projectId, taskId }: { projectId: string; taskId: string
             onSave={() => { void text.save(); }}
             onDiscard={text.discard}
           />
-          {task && <AskAssistantButton page={{ entityType: 'task', entityId: taskId, label: `${refLabel} ${task.title}` }} />}
+          {task && <AssistantHere page={{ entityType: 'task', entityId: taskId, label: `${refLabel} ${task.title}` }} />}
           <Tooltip label={t('task.copyRef')}>
             <IconButton size="sm" aria-label={t('task.copyRef')} onClick={copyRef}><Copy size={13} /></IconButton>
           </Tooltip>
@@ -345,7 +345,7 @@ function TaskPageView({ projectId, taskId }: { projectId: string; taskId: string
         </div>
 
         {/* Properties sidebar – width is user-draggable, see RailResize */}
-        <aside style={rail.railStyle} className="anim-fade-in relative shrink-0 border-t border-border bg-surface min-[1100px]:w-[var(--rail-w)] min-[1100px]:overflow-y-auto min-[1100px]:border-l min-[1100px]:border-t-0">
+        <aside style={rail.railStyle} className="launcher-gap anim-fade-in relative shrink-0 border-t border-border bg-surface min-[1100px]:w-[var(--rail-w)] min-[1100px]:overflow-y-auto min-[1100px]:border-l min-[1100px]:border-t-0">
           <RailResizeHandle width={rail.width} base={rail.base} onWidth={rail.onWidth} className="min-[1100px]:block" />
           <PropertySidebar
             task={task}

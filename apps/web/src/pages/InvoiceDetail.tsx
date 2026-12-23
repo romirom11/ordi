@@ -17,7 +17,7 @@ import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { DateField } from '../components/DatePicker';
 import { DocumentForm } from '../components/finance/DocumentForm';
 import { QueryFeedback } from '../components/QueryFeedback';
-import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
+import { AssistantHere } from '../components/assistant/AssistantContext';
 
 extendDict({
   en: {
@@ -375,7 +375,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
   const timeline = buildTimeline(iv, payments, t);
 
   return (
-    <div className="mx-auto w-full max-w-4xl p-4 sm:p-8">
+    <div className="launcher-gap mx-auto w-full max-w-4xl p-4 sm:p-8">
       {invoice.isError && <QueryFeedback stale pending={invoice.isFetching} onRetry={() => void invoice.refetch()} />}
       <Breadcrumbs
         className="mb-4"
@@ -397,7 +397,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
               className={cn('inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium', !accent && statusClass)}
               style={accent && iv.status !== 'canceled' ? { backgroundColor: accent + '22', color: accent } : undefined}
             >{t(`finance.status.${iv.status ?? 'draft'}`, (iv.status ?? 'draft').replace('_', ' '))}</span>
-            {iv.id && <AskAssistantButton page={{ entityType: 'invoice', entityId: iv.id, label: iv.number ?? null }} />}
+            {iv.id && <AssistantHere page={{ entityType: 'invoice', entityId: iv.id, label: iv.number ?? null }} />}
           </div>
           <p className="mt-1.5 text-[13px] text-muted-foreground">
             {iv.companyId ? <Link to={`/companies/${iv.companyId}`} className="hover:text-foreground hover:underline">{iv.companyName ?? t('public.client')}</Link> : iv.companyName ?? t('public.client')}

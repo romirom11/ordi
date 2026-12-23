@@ -12,7 +12,7 @@ import { api, qs } from './api';
 import { compareVersions, isVersion } from './version';
 import type { AgentProposal } from './inbox';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, type AutomationEvent, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
+  AGENT_RUN_ACTIVE_STATUSES, type AssistantPage, type AutomationEvent, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
   type ContentAssetStatus, type ContentAssetType,
 } from '@ordi/shared';
 
@@ -318,8 +318,6 @@ export function useMcpConnectors(enabled = true): UseQueryResult<McpConnectorLoo
 
 /* ── The ordi assistant (plan 2026-11-28-001, U5) ── */
 
-export interface AssistantPageRef { entityType: string; entityId: string; label?: string | null }
-
 /** Why a turn cannot start now, as the API names it (R23, R43). */
 export interface AssistantRefusal { reason: 'assistant_off' | 'no_credential' | 'turn_limit' | 'cost_limit' | 'no_permission'; message: string; limit?: number; used?: number }
 
@@ -338,6 +336,10 @@ export interface AssistantConversation {
   lastMessageAt: string;
   createdAt: string;
   activeRun: { id: string; status: string } | null;
+  /** An answer the person has not seen, on any of their devices. */
+  unread: boolean;
+  /** Actions that wait for their approval. */
+  pendingApprovals: number;
   version: number;
 }
 
@@ -347,7 +349,7 @@ export interface AssistantMessage {
   text: string;
   status: string;
   runId: string | null;
-  page: AssistantPageRef | null;
+  page: AssistantPage | null;
   /** A decided proposal's { proposalId, status }; or kind 'not_started': the next turn was refused, with the reason. */
   meta: { proposalId?: string; status?: string; kind?: 'not_started'; reason?: AssistantRefusal['reason']; limit?: number };
   error: string | null;
@@ -372,11 +374,13 @@ export function useAssistantStatus(enabled = true): UseQueryResult<AssistantStat
   });
 }
 
+/** While a turn is running anywhere it also polls, the fallback for a dropped stream. */
 export function useAssistantConversations(archived: boolean, enabled = true): UseQueryResult<AssistantConversation[]> {
   return useQuery({
     queryKey: ['assistant', 'conversations', archived ? 'archived' : 'active'],
     queryFn: () => api.get<{ data: AssistantConversation[] }>(`/assistant/conversations${archived ? '?archived=1' : ''}`).then((r) => r.data),
     enabled,
+    refetchInterval: (query) => (query.state.data?.some((c) => c.activeRun) ? 5000 : false),
   });
 }
 

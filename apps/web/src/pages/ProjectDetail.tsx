@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle, Ban, CalendarDays, Diamond, Inbox, Plus,
@@ -38,18 +38,20 @@ import { useLabels, useTaskStatuses } from '../lib/queries';
 import { TaskStatusPicker } from '../components/task/StatusPicker';
 import { WaitingOnMark } from '../components/task/WaitingOn';
 import {
-  EMPTY_FILTERS, PRIORITIES, PRIORITY_LABEL_KEY, applyFilters, loadPrefs, orderTasks, sanitizeFilters, savePrefs,
+  DUE_LABEL_KEY, EMPTY_FILTERS, PRIORITIES, PRIORITY_LABEL_KEY, applyFilters, loadPrefs, orderTasks, sanitizeFilters, savePrefs,
   type Grouping, type TaskFilters, type TaskViewPrefs,
 } from '../components/project/taskViewPrefs';
 import { usePersistedState } from '../lib/prefs';
 import { RailResizeHandle, useRailWidth } from '../components/RailResize';
 import { useT, extendDict } from '../lib/i18n';
 import { DateField } from '../components/DatePicker';
-import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 import { useHasTeammates } from '../lib/solo';
+import { AssistantHere, useAssistantList } from '../components/assistant/AssistantContext';
+import { namedFilters, oneFilter } from '../components/assistant/listFilters';
 
 extendDict({
   en: {
+    'assistant.subtasksHidden': 'sub-tasks hidden',
     'bulkTasks.status': 'Status',
     'bulkTasks.priority': 'Priority',
     'bulkTasks.deleteTitle': 'Delete tasks',
@@ -88,6 +90,7 @@ extendDict({
     'projects.blocked': 'Blocked by another task',
   },
   uk: {
+    'assistant.subtasksHidden': 'підзадачі приховано',
     'bulkTasks.status': 'Статус',
     'bulkTasks.priority': 'Пріоритет',
     'bulkTasks.deleteTitle': 'Видалити задачі',
@@ -373,7 +376,7 @@ function ProjectHeader({ project, loading, canWrite, canDelete, tab, onTab, onDe
             </button>
           ))}
           <span className="mx-1 h-4 w-px bg-border" aria-hidden />
-          <AskAssistantButton page={{ entityType: 'project', entityId: project.id, label: `${project.key} ${project.name}` }} />
+          <AssistantHere page={{ entityType: 'project', entityId: project.id, label: `${project.key} ${project.name}` }} />
           <IconButton
             size="sm"
             aria-label={t('nav.settings')}
@@ -550,7 +553,7 @@ function TasksTab({ id, statuses, statusesLoading, projectKey, users, canWrite, 
   const milestones = useMemo(() => milestonesQ.data ?? [], [milestonesQ.data]);
   const allTasks = useMemo(() => tasksQ.data ?? [], [tasksQ.data]);
   // Cycles exist for this list only where the project uses them.
-  const projectRow = useQuery<{ cyclesEnabled?: boolean }>({ queryKey: ['project', id], queryFn: () => api.get(`/projects/${id}`) }).data;
+  const projectRow = useQuery<{ key?: string; name?: string; cyclesEnabled?: boolean }>({ queryKey: ['project', id], queryFn: () => api.get(`/projects/${id}`) }).data;
   const cyclesQ = useCycles(id, !!projectRow?.cyclesEnabled);
   const cycles = useMemo<CycleLite[] | undefined>(() => {
     if (!projectRow?.cyclesEnabled) return undefined;
@@ -571,6 +574,25 @@ function TasksTab({ id, statuses, statusesLoading, projectKey, users, canWrite, 
   const taskById = useMemo(() => new Map(allTasks.map((x) => [x.id, x])), [allTasks]);
   const userById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
   const resolveUsers = (ids?: string[]) => (ids ?? []).map((uid) => userById.get(uid) ?? { id: uid, name: '?' });
+
+  const [calendar, setCalendar] = useState<{ from: string; to: string } | null>(null);
+  const onPeriod = useCallback((from: string, to: string) => setCalendar({ from, to }), []);
+  const orNone = (none: string, name: (x: string) => string | undefined) => (x: string) => (x === 'none' ? t(none) : name(x));
+  useAssistantList(projectRow?.key ? {
+    view: 'project_tasks', layout: prefs.view, project: { id, label: `${projectRow.key} ${projectRow.name ?? ''}` },
+    period: prefs.view === 'calendar' ? calendar : null,
+    filters: [
+      ...namedFilters('status', filters.statusIds, (x) => statusById.get(x)?.name),
+      ...namedFilters('priority', filters.priorities, (x) => t(PRIORITY_LABEL_KEY[x] ?? x)),
+      ...namedFilters('assignee', filters.assigneeIds, orNone('tasksview.noAssignee', (x) => userById.get(x)?.name)),
+      ...namedFilters('label', filters.labelIds, orNone('tasksview.noLabel', (x) => labelById.get(x)?.name)),
+      ...namedFilters('milestone', filters.milestoneIds, orNone('tasksview.noMilestone', (x) => milestones.find((m) => m.id === x)?.name)),
+      ...namedFilters('cycle', filters.cycleIds, orNone('tasksview.noCycle', (x) => cycles?.find((c) => c.id === x)?.name)),
+      ...(filters.due ? oneFilter('due', t(DUE_LABEL_KEY[filters.due]), filters.due) : []),
+      ...(filters.waitingOnMe ? oneFilter('waiting', t('tasksview.waitingOnMe'), 'waiting_on_me') : []),
+      ...(prefs.showSubtasks ? [] : oneFilter('subtasks', t('assistant.subtasksHidden'), 'hidden')),
+    ],
+  } : null);
 
   /** Sub-task counters per parent, from the unfiltered list. */
   const childStats = useMemo(() => {
@@ -686,7 +708,7 @@ function TasksTab({ id, statuses, statusesLoading, projectKey, users, canWrite, 
       ) : (
         <PageBody width="full">
           {view === 'calendar' ? (
-            <CalendarView tasks={visibleTasks} projectKey={projectKey} onOpenTask={onOpen} />
+            <CalendarView tasks={visibleTasks} projectKey={projectKey} onOpenTask={onOpen} onPeriod={onPeriod} />
           ) : view === 'timeline' ? (
             <TimelineView tasks={visibleTasks} statuses={statuses} onOpenTask={onOpen} />
           ) : (

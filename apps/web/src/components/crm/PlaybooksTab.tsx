@@ -92,7 +92,7 @@ export function PlaybooksTab() {
   const [sequence, setSequence] = useState<SalesSequence | 'new' | null>(null);
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto p-4">
+    <div className="launcher-gap min-h-0 flex-1 overflow-auto p-4">
       <div className="grid gap-4 xl:grid-cols-2">
         <Card className="overflow-hidden">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">

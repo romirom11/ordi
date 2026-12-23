@@ -15,6 +15,8 @@ import { usePersistedState, stringPref } from '../../lib/prefs';
 import { Avatar, EmptyState, Skeleton, Tooltip, cn, fmtMoney, fmtDate } from '../ui';
 import { ContextMenu, ConfirmDialog, toast, type ContextMenuEntry } from '../overlays';
 import { LostReasonDialog } from './dialogs';
+import { useAssistantList } from '../assistant/AssistantContext';
+import { pickedFilters } from '../assistant/listFilters';
 import { FilterChipsRow, FilterMenu, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
 import {
   useAllDeals, useCompanies, useDealStages, useProjectsLookup,
@@ -70,6 +72,7 @@ export function PipelineTab() {
       toggle: () => setProjectFilter(projectFilter === key ? '' : key),
     })),
   }];
+  useAssistantList({ view: 'deals', layout: 'board', filters: pickedFilters(projectDims) });
   const projectChips: ChipSpec[] = projectFilter
     ? [{ key: 'project', icon: <FolderKanban size={12} className="text-muted-foreground" />, label: projectLabel(projectFilter), onRemove: () => setProjectFilter('') }]
     : [];
@@ -163,7 +166,7 @@ export function PipelineTab() {
       )}
       <div className="min-h-0 flex-1 overflow-x-auto">
       {/* pb-16 with the Filter button: room for it under the columns. */}
-      <div className={cn('flex h-full gap-3 p-4', linkedProjectIds.length > 0 && 'pb-16')}>
+      <div className={cn('launcher-gap flex h-full gap-3 p-4', linkedProjectIds.length > 0 && 'pb-16')}>
         {stages.map((stage) => {
           const list = deals.filter((d) => d.stageId === stage.id).sort((a, b) => {
             const aDue = nextByDeal.get(a.id)?.dueAt;

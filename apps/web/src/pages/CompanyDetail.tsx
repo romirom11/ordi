@@ -39,7 +39,7 @@ import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { ContactDialog, NewDealDialog, NewLeadDialog } from '../components/crm/dialogs';
 import { NewProjectModal } from './Projects';
 import { useWorkspaceSettings, financeEnabled } from '../components/finance/workspace';
-import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
+import { AssistantHere } from '../components/assistant/AssistantContext';
 import { SocialTouchesSection } from '../components/crm/SocialTouches';
 import { useHasTeammates } from '../lib/solo';
 
@@ -122,7 +122,7 @@ export function CompanyDetailPage({ id }: { id: string }) {
           <>
             <Avatar name={c.name} size={20} className="shrink-0 text-[9px]" />
             <EditableName value={c.name} editable={canWrite} size="sm" onSave={(name) => patch.mutate({ name })} />
-            <AskAssistantButton page={{ entityType: 'company', entityId: c.id, label: c.name }} />
+            <AssistantHere page={{ entityType: 'company', entityId: c.id, label: c.name }} />
           </>
         ) : (
           <span className="flex items-center gap-2 text-[13px] text-muted-foreground"><Building2 size={15} /> {t('common.error')}</span>
@@ -133,7 +133,7 @@ export function CompanyDetailPage({ id }: { id: string }) {
         * rail moves above the content instead of disappearing – status and
         * owner live only there now, so hiding them would strand them. */}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1100px]:flex-row min-[1100px]:overflow-visible">
-        <div className="order-2 min-w-0 flex-1 min-[1100px]:order-1 min-[1100px]:overflow-auto">
+        <div className="launcher-gap order-2 min-w-0 flex-1 min-[1100px]:order-1 min-[1100px]:overflow-auto">
           <div className="space-y-7 px-6 py-6">
             {c && (
               <CustomFieldsSection
@@ -152,7 +152,7 @@ export function CompanyDetailPage({ id }: { id: string }) {
             <CompanyActivity companyId={id} users={usersQ.data ?? []} />
           </div>
         </div>
-        <aside style={rail.railStyle} className="relative order-1 shrink-0 space-y-6 border-b border-border p-4 min-[1100px]:order-2 min-[1100px]:w-[var(--rail-w)] min-[1100px]:overflow-auto min-[1100px]:border-b-0 min-[1100px]:border-l">
+        <aside style={rail.railStyle} className="launcher-gap-rail relative order-1 shrink-0 space-y-6 border-b border-border p-4 min-[1100px]:order-2 min-[1100px]:w-[var(--rail-w)] min-[1100px]:overflow-auto min-[1100px]:border-b-0 min-[1100px]:border-l">
           <CompanyRail
             company={c}
             loading={companyQ.isLoading}

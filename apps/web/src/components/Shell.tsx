@@ -1,4 +1,4 @@
-import { type ReactNode, type KeyboardEvent as ReactKeyboardEvent, useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { type ReactNode, type KeyboardEvent as ReactKeyboardEvent, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   LayoutDashboard, CheckSquare, Handshake, FolderKanban, BookText,
@@ -17,10 +17,12 @@ import { useTheme, type StylePref, type ThemePref } from '../lib/theme';
 import { initDesktop, isTauri, isMacDesktop } from '../lib/desktop';
 import { TabsProvider, useTabs } from '../lib/tabs';
 import { Avatar, cn, Kbd, Tooltip, IconButton } from './ui';
-import { ContextMenu, DropdownMenu, MenuItem, MenuSeparator, MenuLabel, Toaster, toast, type ContextMenuEntry } from './overlays';
+import { ContextMenu, DropdownMenu, MenuItem, MenuSeparator, MenuLabel, SidePanelCorner, Toaster, toast, type ContextMenuEntry } from './overlays';
 import { CommandPalette } from './CommandPalette';
 import { AssistantProvider, useAssistant } from './assistant/AssistantContext';
+import { AssistantLauncher } from './assistant/AssistantLauncher';
 import { AssistantPanel } from './assistant/AssistantPanel';
+import { APP_WITH_MENU_MIN } from './assistant/layout';
 import { TimerIndicator } from './TimerIndicator';
 import { NotificationsBell } from './NotificationsBell';
 import { QuickCreateTask } from './QuickCreateTask';
@@ -111,25 +113,29 @@ const NAV_COLLAPSED_KEY = 'ordi:navCollapsed';
 const SIDEBAR_HIDDEN_KEY = 'ordi:sidebarHidden';
 
 /**
- * Below this width the 224px sidebar would leave the page too little room
- * (a 390px phone kept 166px for content), so it becomes a drawer opened from
- * the tab strip. The desktop app's minimum window width is 900, so it never
- * reaches compact mode – there the sidebar can only be hidden by choice.
+ * Below APP_WITH_MENU_MIN the 224px sidebar would leave the page too little
+ * room (a 390px phone kept 166px for content), so it becomes a drawer opened
+ * from the tab strip. The desktop app's minimum window width is that, so
+ * there it takes the assistant docked beside the app to get here.
+ *
+ * `beside` is the width the docked assistant takes: the app is as good as on
+ * a window that much narrower.
  */
-const COMPACT_QUERY = '(max-width: 899px)';
+const narrowerThan = (px: number, beside: number) => `(max-width: ${px + beside - 1}px)`;
+/** Beside a side panel, which covers the page's own launcher. */
+const sidePanelCorner = <AssistantLauncher beside="panel" />;
+
 /** Sidebar slide length: --duration-fast, which the index.css keyframes use. */
 const SIDEBAR_SLIDE_MS = 250;
 
+/** Read while rendering, so a query that changes with the assistant's width is right in the same frame. */
 function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches);
-  useEffect(() => {
+  const subscribe = useCallback((onChange: () => void) => {
     const mql = window.matchMedia(query);
-    const onChange = () => setMatches(mql.matches);
-    onChange();
     mql.addEventListener('change', onChange);
     return () => mql.removeEventListener('change', onChange);
   }, [query]);
-  return matches;
+  return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches);
 }
 
 function loadSidebarHidden(): boolean {
@@ -208,7 +214,9 @@ function ShellInner({ children }: { children: ReactNode }) {
    * Desktop: shown unless the user hid it (⌘\ or the strip's toggle); the
    * choice persists. Compact: a modal drawer, closed by default, that closes
    * again on navigation. */
-  const compact = useMediaQuery(COMPACT_QUERY);
+  const dockedWidth = assistant?.isOpen && assistant.mode === 'docked' ? assistant.width : 0;
+  const compact = useMediaQuery(narrowerThan(APP_WITH_MENU_MIN, dockedWidth));
+  const narrow = useMediaQuery(narrowerThan(1024, dockedWidth));
   const [sidebarHidden, setSidebarHidden] = useState(loadSidebarHidden);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const sidebarInline = !compact && !sidebarHidden;
@@ -232,6 +240,23 @@ function ShellInner({ children }: { children: ReactNode }) {
     const id = setTimeout(() => setSidebarParked(true), SIDEBAR_SLIDE_MS);
     return () => clearTimeout(id);
   }, [sidebarShown]);
+  // What is drawn over the whole window (side panels, dialogs, toasts, the
+  // floating view controls) reads where the assistant is from here (index.css).
+  const launcherShown = !!assistant?.launcherShown;
+  const assistantOver = !!assistant?.isOpen && assistant.mode !== 'docked';
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.toggleAttribute('data-assistant-docked', dockedWidth > 0);
+    root.toggleAttribute('data-assistant-over', assistantOver);
+    root.toggleAttribute('data-launcher', launcherShown);
+    root.toggleAttribute('data-app-narrow', narrow);
+    if (dockedWidth) root.style.setProperty('--assistant-inset', `${dockedWidth}px`);
+    else root.style.removeProperty('--assistant-inset');
+  }, [dockedWidth, assistantOver, launcherShown, narrow]);
+  useEffect(() => () => {
+    for (const name of ['data-assistant-docked', 'data-assistant-over', 'data-launcher', 'data-app-narrow']) document.documentElement.removeAttribute(name);
+    document.documentElement.style.removeProperty('--assistant-inset');
+  }, []);
   const toggleRef = useRef<HTMLButtonElement>(null);
   /** Where focus was when the drawer opened – it goes back there on close. */
   const drawerOpener = useRef<HTMLElement | null>(null);
@@ -542,7 +567,13 @@ function ShellInner({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <SidePanelCorner.Provider value={sidePanelCorner}>
+    <div className="flex h-screen overflow-hidden bg-background supports-[height:100dvh]:h-dvh">
+      {/* The app itself, in what the docked assistant leaves of the window. A
+        * phone's assistant covers it whole, so then nothing in it takes focus.
+        * With the drawer out it stands above the controls and hints that float
+        * over a page. */}
+      <div className={cn('app-frame relative flex min-w-0 flex-1', compact && drawerOpen && 'z-50')} inert={(assistant?.isOpen && assistant.mode === 'full') || undefined}>
       {/* First stop for keyboard users: past ~15 sidebar and tab-strip stops. */}
       <a
         href="#main-content"
@@ -818,6 +849,9 @@ function ShellInner({ children }: { children: ReactNode }) {
           </div>
         </div>
       </main>
+      <AssistantLauncher />
+      </div>
+      <div className="assistant-slot" style={{ width: dockedWidth }} />
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onAsk={canAsk && assistantOn && assistant ? assistant.open : undefined} />
       <AssistantPanel />
@@ -826,5 +860,6 @@ function ShellInner({ children }: { children: ReactNode }) {
       <DesktopTray />
       <Toaster />
     </div>
+    </SidePanelCorner.Provider>
   );
 }

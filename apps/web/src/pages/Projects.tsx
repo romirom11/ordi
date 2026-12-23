@@ -11,6 +11,7 @@ import {
   Button, IconButton, Input, Badge, PageHeader, Breadcrumbs, Skeleton, EmptyState, Spinner,
   Avatar, AvatarGroup, PriorityIcon, ProgressRing, Tooltip, fmtDate, cn,
 } from '../components/ui';
+import { useAssistantList } from '../components/assistant/AssistantContext';
 import { Calendar } from '../components/DatePicker';
 import { activeUsers, byName, useLabels, useUsersLookup } from '../lib/queries';
 import { Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, useMenuClose } from '../components/overlays';
@@ -151,6 +152,7 @@ export function ProjectsPage() {
   const [trashOpen, setTrashOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = usePersistedState<Filter>('ordi:view:projects.filter', 'all', oneOfPref(FILTERS, 'all'));
+  useAssistantList({ view: 'projects', filters: filter === 'all' ? [] : [{ name: 'status', value: t(STATUS_META[filter]!.key), key: filter }] });
 
 
   const { data, isLoading, isError, isFetching, refetch } = useQuery<Project[]>({
@@ -213,7 +215,7 @@ export function ProjectsPage() {
         )}
       />
 
-      <div className="p-6">
+      <div className="launcher-gap p-6">
         {isError && <QueryFeedback stale={data !== undefined} pending={isFetching} onRetry={() => void refetch()} />}
         {!isLoading && projects.length > 0 && (
           <div className="mb-4 flex flex-wrap items-center gap-1.5">

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button, PriorityIcon, appLocale, cn } from '../ui';
 import { monthGrid, weekdayLabels } from '../../lib/dates';
@@ -22,13 +22,18 @@ function refLabel(t: CalTask, projectKey?: string): string {
   return projectKey ? `${projectKey}-${t.number}` : `#${t.number}`;
 }
 
-export function CalendarView({ tasks, projectKey, onOpenTask }: {
+export function CalendarView({ tasks, projectKey, onOpenTask, onPeriod }: {
   tasks: CalTask[]; projectKey?: string; onOpenTask: (taskId: string) => void;
+  /** The first and last day on screen, whenever they change. */
+  onPeriod?: (from: string, to: string) => void;
 }) {
   const now = new Date();
   const [cursor, setCursor] = useState(() => new Date(now.getFullYear(), now.getMonth(), 1));
 
   const cells = monthGrid(cursor);
+  const from = ymd(cells[0]!);
+  const to = ymd(cells[cells.length - 1]!);
+  useEffect(() => { onPeriod?.(from, to); }, [onPeriod, from, to]);
 
   const byDay = new Map<string, CalTask[]>();
   for (const t of tasks) {
