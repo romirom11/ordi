@@ -5,9 +5,9 @@
  * applied to every line, a discount, and the line items. An invoice also
  * names the account it is paid to and, when the client pays the equivalent in
  * another currency (a USD invoice paid in UAH), that currency and the rate
- * typed in for it. Items lock once an
- * invoice has been sent (the API refuses them); everything else stays
- * editable, because dates, wording and tax are what a client asks to change.
+ * typed in for it. What an invoice asks for (items, currency, tax, discount)
+ * locks once it has been sent (the API refuses changes): its receivable is
+ * booked. Dates, wording and where it is paid stay editable.
  * It renders as the DialogBody of the dialog it opens in.
  */
 import { useEffect, useId, useState } from 'react';
@@ -36,7 +36,7 @@ extendDict({
     'finance.discountNone': 'None',
     'finance.discountPercent': 'Percent',
     'finance.discountFixed': 'Fixed amount',
-    'finance.itemsLocked': 'Line items are fixed once an invoice has been sent. Cancel and duplicate it to change them.',
+    'finance.itemsLocked': 'Line items, currency and discount are fixed once an invoice has been sent. Cancel and duplicate it to change them.',
     'finance.editInvoice': 'Edit invoice',
     'finance.subtotal': 'Subtotal',
     'finance.taxAmount': 'Tax',
@@ -61,7 +61,7 @@ extendDict({
     'finance.discountNone': 'Немає',
     'finance.discountPercent': 'Відсоток',
     'finance.discountFixed': 'Фіксована сума',
-    'finance.itemsLocked': 'Позиції надісланого рахунку не змінюються. Скасуйте його і продублюйте, щоб змінити.',
+    'finance.itemsLocked': 'Позиції, валюта і знижка надісланого рахунку не змінюються. Скасуйте його і продублюйте, щоб змінити.',
     'finance.editInvoice': 'Редагувати рахунок',
     'finance.subtotal': 'Проміжна сума',
     'finance.taxAmount': 'Податок',
@@ -258,7 +258,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
         </div>
         <div className="min-w-0 space-y-1">
           <label htmlFor={fid('currency')} className="text-xs font-medium text-muted-foreground">{t('common.currency')}</label>
-          <Select id={fid('currency')} name="currency" value={currency} onChange={(e) => setCurrency(e.target.value)} className="block w-full">
+          <Select id={fid('currency')} name="currency" value={currency} onChange={(e) => setCurrency(e.target.value)} className="block w-full" disabled={!itemsEditable}>
             {currencyOptions(currency).map((cur) => <option key={cur} value={cur}>{cur}</option>)}
           </Select>
         </div>
@@ -282,7 +282,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
             * and the amount takes what is left; when the column cannot hold
             * both they wrap instead of squeezing the select to its arrow. */}
           <div className="flex flex-wrap gap-2">
-            <Select id={fid('discountType')} name="discountType" value={discountType} onChange={(e) => setDiscountType(e.target.value as 'none' | 'percent' | 'fixed')} className="block min-w-[8.5rem] flex-[1_1_8.5rem]">
+            <Select id={fid('discountType')} name="discountType" value={discountType} onChange={(e) => setDiscountType(e.target.value as 'none' | 'percent' | 'fixed')} className="block min-w-[8.5rem] flex-[1_1_8.5rem]" disabled={!itemsEditable}>
               <option value="none">{t('finance.discountNone')}</option>
               <option value="percent">{t('finance.discountPercent')}</option>
               <option value="fixed">{t('finance.discountFixed')}</option>
@@ -296,6 +296,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
                 onChange={(e) => setDiscountValue(e.target.value)}
                 aria-label={`${t('finance.discount')}, ${discountType === 'percent' ? '%' : currency}`}
                 className="min-w-[5rem] flex-[1_1_5rem]"
+                disabled={!itemsEditable}
                 placeholder={discountType === 'percent' ? '%' : currency}
               />
             )}

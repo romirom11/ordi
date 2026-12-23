@@ -63,6 +63,10 @@ export function financeRoutes() {
     return c.json(await svc.sendInvoice(currentActor(c), c.req.param('id'), body));
   });
 
+  // Sent some other way (a messenger, paper, no mail server): issued without an email.
+  app.post('/invoices/:id/mark-sent', guard('finance.send'), async (c) =>
+    c.json(await svc.markInvoiceSent(currentActor(c), c.req.param('id'))));
+
   app.post('/invoices/:id/cancel', guard('finance.write'), async (c) =>
     c.json(await svc.cancelInvoice(currentActor(c), c.req.param('id'))));
 
@@ -106,6 +110,11 @@ export function financeRoutes() {
     const body = creditNoteInputSchema.parse(await c.req.json());
     const id = await svc.createCreditNote(currentActor(c), c.req.param('id'), body);
     return c.json({ id }, 201);
+  });
+
+  app.delete('/credit-notes/:id', guard('finance.payments'), async (c) => {
+    await svc.deleteCreditNote(currentActor(c), c.req.param('id'));
+    return c.json({ ok: true });
   });
 
   // ── Quotes ──

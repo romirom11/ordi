@@ -506,15 +506,16 @@ Operational finance: quotes, invoices, payments, receivables, reminders, expense
 - Creation: from scratch / from a project (pre-filled) / from a quote / from time (10.3) / by duplication / from a recurring template.
 - Numbering: a configurable pattern `INV-{YYYY}-{seq:4}` (separate sequences for invoices/quotes, atomic, reset period none/year).
 - Line items: description, quantity, price, tax rate from the reference list; totals are calculated only by the server. Invoice discount: a percentage or a fixed amount, before or after tax (a setting). Document language uk/en (the PDF template is localised).
-- **Lifecycle:** draft → sent → viewed → partially_paid → paid; canceled from any unpaid state; is_overdue: a computed flag (due_date < today and not paid/canceled). All transitions go through a service that validates the transition matrix; after sent, line items are immutable: corrections via cancel + duplicate (the link is recorded).
+- **Lifecycle:** draft → sent → viewed → partially_paid → paid; canceled from any unpaid state; is_overdue: a computed flag (due_date < today and not paid/canceled). All transitions go through a service that validates the transition matrix; a draft leaves draft by being emailed or marked as sent (it reached the client another way), which books the receivable; after sent, line items, currency and discount are immutable: corrections via cancel + duplicate (the link is recorded).
 - **PDF:** a Typst template, one minimalist design: logo, agency details (from settings), client details, line items, totals, terms/notes, a QR code linking to the public page. The artefact of every send is stored immutably in S3.
 - **Sending:** email (a template from email_templates) to billing_email/the chosen contact, the PDF attached + a public link. Re-sending is possible.
 - **Public page** `/i/{public_token}`: view, PDF download; the first open → viewed + an event. Space for an online payment button is reserved (payment provider: a separate future module).
 
 ### 11.4. Payments and credit notes
 
-- Recording a payment: amount, date, method (bank/card/cash/other), reference. Partial payments: a list of payments; amount_paid and the status are recalculated. Overpayment is forbidden (Σ payments + Σ credit_notes ≤ total).
-- Credit note: reduces the amount owed on an invoice (amount, reason); counted in the invoice balance and receivables.
+- Recording a payment: amount, date, method (bank/card/cash/other), reference. Partial payments: a list of payments; amount_paid and the status are recalculated. Overpayment is forbidden (Σ payments + Σ credit_notes ≤ total), also for two payments recorded at the same moment. Only a sent invoice takes payments and credit notes: not a draft, not a canceled one.
+- Currency: a payment settles the invoice in the invoice's currency. When the client pays the equivalent in another one (payment_currency at exchange_rate), a payment in that currency is converted at the invoice's rate and keeps what was received (received_amount, received_currency); the ledger books the bank in the currency that arrived. Any other currency is refused.
+- Credit note: reduces the amount owed on an invoice (amount, reason); counted in the invoice balance, receivables and revenue, and mirrored in the ledger. It can be deleted.
 - Deleting a payment (finance.payments + confirmation): status rollback, activity with a diff.
 
 ### 11.5. Recurring invoices

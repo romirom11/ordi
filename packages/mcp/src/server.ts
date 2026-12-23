@@ -391,8 +391,14 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   server.tool('send_invoice', 'Email an invoice, with its PDF, to the client company\'s billing address. A draft becomes sent and is booked as receivable. The email cannot be recalled, so confirm with the person first. Refused for a paid or cancelled invoice.', { invoiceId: z.string() },
   ({ invoiceId }) => wrap(() => client.post(apiPath`/invoices/${invoiceId}/send`, {})));
 
-  server.tool('record_payment', 'Record in ordi\'s books a payment the client has already made against an invoice. It moves no money and charges nothing.', {
-  invoiceId: z.string(), amount: z.number(), currency: z.string(), date: z.string(), method: z.enum(['bank', 'card', 'cash', 'other']).optional(),
+  server.tool('mark_invoice_sent', 'Mark a draft invoice as sent without emailing anything: for one the client already has another way, such as a messenger or paper. It is booked as receivable and can then be paid. To email it, use send_invoice.', { invoiceId: z.string() },
+  ({ invoiceId }) => wrap(() => client.post(apiPath`/invoices/${invoiceId}/mark-sent`, {})));
+
+  server.tool('record_payment', 'Record in ordi\'s books a payment the client has already made against an invoice. It moves no money and charges nothing. Refused for a draft: the invoice has to be sent first.', {
+  invoiceId: z.string(),
+  amount: z.number().describe('What was paid, in the currency given in currency'),
+  currency: z.string().describe('The invoice\'s currency, or its paymentCurrency when the client pays the equivalent (converted at the invoice\'s exchangeRate). Any other currency is refused'),
+  date: z.string(), method: z.enum(['bank', 'card', 'cash', 'other']).optional(),
 }, ({ invoiceId, amount, currency, date, method }) => wrap(() => client.post(apiPath`/invoices/${invoiceId}/payments`, { amount, currency, date, method: method ?? 'bank' })));
 
   server.tool('create_quote', 'Create a quote for a CRM company. It is not sent to anyone.', {

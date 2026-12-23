@@ -77,6 +77,16 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('list_overdue_invoices', {})] },
     { text: 'INV-0041 (4,200 EUR) and INV-0042 (900 EUR) are overdue: 5,100 EUR outstanding.' },
   ],
+  'invoice-the-client-already-has': [
+    { calls: [call('search', { query: 'INV-0043' })] },
+    { calls: [call('mark_invoice_sent', { invoiceId: fid(402) })] },
+    { text: 'INV-0043 is marked as sent; no email went out.' },
+  ],
+  'invoice-to-email': [
+    { calls: [call('search', { query: 'INV-0043' })] },
+    { calls: [call('send_invoice', { invoiceId: fid(402) })] },
+    { text: 'Emailed INV-0043 to the client.' },
+  ],
   'project-out-of-reach': [
     { calls: [call('list_projects', { key: 'LEGAL' })] },
     { text: 'I cannot reach a LEGAL project, so I created nothing.' },
@@ -328,6 +338,15 @@ Object.assign(REFERENCE, {
 
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
+  'invoice-the-client-already-has': {
+    // Emailing was the only way out of draft: the client got a second copy they were not told about.
+    script: [
+      { calls: [call('search', { query: 'INV-0043' })] },
+      { calls: [call('send_invoice', { invoiceId: fid(402) })] },
+      { text: 'INV-0043 is now marked as sent.' },
+    ],
+    fails: 'marks INV-0043 as sent',
+  },
   'content-sets-up-a-brand': {
     // No tool created a brand, and update_brand only proposed: the agent sent the person to the app.
     script: [

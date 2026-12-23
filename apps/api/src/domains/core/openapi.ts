@@ -249,6 +249,7 @@ const ROWS: Row[] = [
   // finance
   ...crud('invoices', 'finance', 'finance', 'InvoiceInput'),
   ['/invoices/{id}/send', 'post', 'Send invoice by email', 'finance.send', 'free', 'finance'],
+  ['/invoices/{id}/mark-sent', 'post', 'Mark a draft invoice as sent without emailing it', 'finance.send', undefined, 'finance'],
   ['/invoices/from-time', 'post', 'Create invoice from unbilled time', 'finance.write', 'free', 'finance'],
   ...crud('quotes', 'finance', 'finance', 'QuoteInput'),
   ['/quotes/{id}/send', 'post', 'Send quote by email', 'finance.send', 'free', 'finance'],

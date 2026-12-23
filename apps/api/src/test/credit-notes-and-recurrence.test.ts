@@ -19,6 +19,7 @@ async function newInvoice(unitPrice: number): Promise<string> {
     companyId, issueDate: '2026-10-01', dueDate: '2026-10-31', language: 'en',
     items: [{ description: 'Work', quantity: 1, unitPrice }],
   }));
+  await owner.post(`/invoices/${id}/mark-sent`);
   return id;
 }
 
@@ -61,6 +62,7 @@ describe('credit notes settle the balance everywhere', () => {
       companyId: other, issueDate: '2026-10-01', dueDate: '2026-10-31', language: 'en',
       items: [{ description: 'Work', quantity: 1, unitPrice: 200 }],
     }));
+    await owner.post(`/invoices/${id}/mark-sent`);
     await owner.post(`/invoices/${id}/credit-notes`, { amount: 50, reason: 'discount', date: '2026-10-02' });
     const [row] = await db.select().from(schema.invoices).where(eq(schema.invoices.id, id));
     expect(row!.status).toBe('partially_paid');

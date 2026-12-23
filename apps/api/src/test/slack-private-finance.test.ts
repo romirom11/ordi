@@ -70,7 +70,25 @@ async function invoice(projectId: string | null): Promise<string> {
     items: [{ description: 'Work', quantity: 1, unitPrice: 100 }],
   });
   expect(res.status).toBe(201);
-  return (await json(res)).id;
+  const id = (await json(res)).id;
+  expect((await owner().post(`/invoices/${id}/mark-sent`)).status).toBe(200);
+  return id;
+}
+
+/** Only an issued invoice can be settled; one already out stays as it is. */
+async function issue(invoiceId: string): Promise<void> {
+  expect([200, 422]).toContain((await owner().post(`/invoices/${invoiceId}/mark-sent`)).status);
+}
+
+/**
+ * Its time entries let go of the invoice while it is still owed, as an
+ * invoice whose lines were edited before hours stayed linked has none.
+ */
+async function unlinkTime(invoiceId: string): Promise<void> {
+  await issue(invoiceId);
+  const { db } = getDb();
+  const items = await db.select({ id: schema.invoiceItems.id }).from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, invoiceId));
+  await db.update(schema.timeEntries).set({ invoiceItemId: null }).where(inArray(schema.timeEntries.invoiceItemId, items.map((i) => i.id)));
 }
 
 /** An invoice from an hour of billable time on a task in each of the projects. */
@@ -96,6 +114,7 @@ async function invoiceFromTime(projectIds: string[]): Promise<{ id: string; task
 }
 
 async function pay(invoiceId: string) {
+  await issue(invoiceId);
   const inv = await json(owner().get(`/invoices/${invoiceId}`));
   const res = await owner().post(`/invoices/${invoiceId}/payments`, { amount: Number(inv.total), currency: 'USD', date: '2026-10-10' });
   expect(res.status).toBe(201);
@@ -438,9 +457,9 @@ describe('invoice.paid for an invoice from a quote', () => {
 });
 
 describe('an invoice from time whose time entries are no longer linked', () => {
-  it('cancelled, then settled by a credit note, still knows its private project: nothing', async () => {
+  it('unlinked, then settled by a credit note, still knows its private project: nothing', async () => {
     const { id } = await invoiceFromTime([await project('workspace'), await project('private')]);
-    expect((await owner().post(`/invoices/${id}/cancel`)).status).toBe(200);
+    await unlinkTime(id);
     await settle();
     const res = await owner().post(`/invoices/${id}/credit-notes`, { amount: 100, reason: 'write-off', date: '2026-10-02' });
     expect(res.status).toBe(201);
@@ -448,9 +467,9 @@ describe('an invoice from time whose time entries are no longer linked', () => {
     expect(posts).toEqual([]);
   });
 
-  it('cancelled, then settled by a credit note, across public projects: the workspace webhook', async () => {
+  it('unlinked, then settled by a credit note, across public projects: the workspace webhook', async () => {
     const { id } = await invoiceFromTime([await project('workspace'), await project('workspace')]);
-    expect((await owner().post(`/invoices/${id}/cancel`)).status).toBe(200);
+    await unlinkTime(id);
     await settle();
     expect((await owner().post(`/invoices/${id}/credit-notes`, { amount: 100, reason: 'write-off', date: '2026-10-02' })).status).toBe(201);
     await deliver();
@@ -500,7 +519,7 @@ describe('an invoice from time whose time entries are no longer linked', () => {
     const { id } = await invoiceFromTime([publicId]);
     const { db } = getDb();
     await db.delete(schema.invoiceSourceProjects).where(eq(schema.invoiceSourceProjects.invoiceId, id));
-    expect((await owner().post(`/invoices/${id}/cancel`)).status).toBe(200);
+    await unlinkTime(id);
     await settle();
     expect((await owner().post(`/invoices/${id}/credit-notes`, { amount: 50, reason: 'write-off', date: '2026-10-02' })).status).toBe(201);
     await deliver();

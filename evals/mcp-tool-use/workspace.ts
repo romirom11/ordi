@@ -824,6 +824,8 @@ export class FakeWorkspace {
         break;
       case 'POST /invoices/:/send':
         return this.sendInvoice(seg[1]!, body);
+      case 'POST /invoices/:/mark-sent':
+        return this.markInvoiceSent(seg[1]!);
     }
     // A read the fixture cannot answer leaves the model misinformed: a fixture
     // gap. A write it cannot take is still a write the model chose to make;
@@ -1185,6 +1187,15 @@ export class FakeWorkspace {
       company: { name: company.name, billingEmail: company.billingEmail, legalName: null, taxId: null, address: company.address },
       items: [], payments: [], creditNotes: [], sends: [{ at: this.now, to, from: delivery.from, actorId: s.me }], delivery,
     };
+  }
+
+  /** `markInvoiceSent`: only a draft, and no email: the answer is the invoice, with no send listed. */
+  private markInvoiceSent(id: string): Row {
+    const inv = this.state.invoices.find((x) => x.id === id && !x.deletedAt);
+    if (!inv) throw notFound('Invoice');
+    if (inv.status !== 'draft') throw domainRule(`Only a draft can be marked as sent; this invoice is ${inv.status}`);
+    const { delivery: _delivery, ...sent } = this.sendInvoice(id, undefined);
+    return { ...sent, sends: [] };
   }
 
   // ── Time (time/service.ts) ──

@@ -9,7 +9,7 @@ import {
 } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  computeDocumentTotals, computePaidState, wouldOverpay, computeAging, computeProfitability, utilization,
+  computeDocumentTotals, computePaidState, equivalentAmount, wouldOverpay, computeAging, computeProfitability, utilization,
   lineAmount, addMonthsIso, INVOICE_TRANSITIONS, QUOTE_TRANSITIONS,
   paymentAccountsOf, invoicePayCurrency, invoicePaymentDetails,
   type InvoiceStatus, type QuoteStatus, type PaymentAccountSettings,
@@ -19,7 +19,7 @@ import { err } from '../../lib/errors';
 import { assertLiveProject, notInDeletedProject } from '../../core/access';
 import { assertAttachable } from '../../core/file-access';
 import { writeActivity } from '../../core/activity';
-import { emit } from '../../core/events';
+import { emit, publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { sendEmailNow } from '../../lib/email';
 import { pickSender, runtimeConfig, type MailSender } from '../../lib/runtime-config';
@@ -28,6 +28,7 @@ import { nextNumber } from '../../workers/scheduled';
 import { env } from '../../env';
 import { renderInvoicePdf, renderQuotePdf } from './pdf';
 import * as ledger from './ledger.service';
+import type { DbOrTx } from './ledger.service';
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 function today(): string {
@@ -49,8 +50,7 @@ function assertTransition(map: Record<string, string[]>, from: string, to: strin
 
 interface ItemInput { description: string; quantity: number; unitPrice: number; taxRateId?: string | null; position?: number; source?: string }
 
-async function resolveTaxRates(items: ItemInput[]): Promise<Map<string, number>> {
-  const { db } = getDb();
+export async function resolveTaxRates(items: { taxRateId?: string | null }[], db: DbOrTx = getDb().db): Promise<Map<string, number>> {
   const ids = [...new Set(items.map((i) => i.taxRateId).filter((x): x is string => !!x))];
   if (!ids.length) return new Map();
   const rows = await db.select().from(schema.taxRates).where(inArray(schema.taxRates.id, ids));
@@ -87,8 +87,7 @@ function docTotals(items: ItemInput[], rateMap: Map<string, number>, discountTyp
   });
 }
 
-async function insertInvoiceItems(invoiceId: string, items: ItemInput[]): Promise<string[]> {
-  const { db } = getDb();
+async function insertInvoiceItems(invoiceId: string, items: ItemInput[], db: DbOrTx = getDb().db): Promise<string[]> {
   const ids: string[] = [];
   for (const [i, it] of items.entries()) {
     const id = ulid();
@@ -103,8 +102,7 @@ async function insertInvoiceItems(invoiceId: string, items: ItemInput[]): Promis
   return ids;
 }
 
-async function insertQuoteItems(quoteId: string, items: ItemInput[]): Promise<string[]> {
-  const { db } = getDb();
+async function insertQuoteItems(quoteId: string, items: ItemInput[], db: DbOrTx = getDb().db): Promise<string[]> {
   const ids: string[] = [];
   for (const [i, it] of items.entries()) {
     const id = ulid();
@@ -132,8 +130,7 @@ async function assertClientProject(projectId: string): Promise<void> {
   }
 }
 
-async function getWorkspace() {
-  const { db } = getDb();
+async function getWorkspace(db: DbOrTx = getDb().db) {
   const [ws] = await db.select().from(schema.workspaceSettings).limit(1);
   return ws ?? null;
 }
@@ -196,8 +193,8 @@ async function resolvePaymentTerms(terms: PaymentTerms, explicit: { account: boo
 }
 
 /** The payment details an invoice prints right now, read from the live settings. */
-async function livePaymentDetails(terms: PaymentTerms): Promise<string | null> {
-  const ws = await getWorkspace();
+async function livePaymentDetails(terms: PaymentTerms, db: DbOrTx = getDb().db): Promise<string | null> {
+  const ws = await getWorkspace(db);
   return invoicePaymentDetails({ ...terms, paymentDetails: null }, ws?.invoiceSettings as PaymentAccountSettings);
 }
 
@@ -248,6 +245,19 @@ export async function getInvoiceRow(id: string) {
   const { db } = getDb();
   const [inv] = await db.select().from(schema.invoices)
     .where(and(eq(schema.invoices.id, id), isNull(schema.invoices.deletedAt)));
+  if (!inv) throw err.notFound('Invoice not found');
+  return inv;
+}
+
+/**
+ * The invoice, locked until the transaction ends. Everything that moves its
+ * balance or status reads it through here first, so two requests at once run
+ * one after the other and the second sees what the first settled.
+ */
+async function lockInvoice(tx: DbOrTx, id: string) {
+  const [inv] = await tx.select().from(schema.invoices)
+    .where(and(eq(schema.invoices.id, id), isNull(schema.invoices.deletedAt)))
+    .for('update');
   if (!inv) throw err.notFound('Invoice not found');
   return inv;
 }
@@ -306,20 +316,22 @@ export async function createInvoice(actor: Actor, input: any) {
     exchangeRate: input.exchangeRate != null ? String(input.exchangeRate) : null,
   }, { account: input.paymentAccountId != null, payment: input.paymentCurrency != null });
   const id = ulid();
-  const number = await nextNumber('invoice');
   const text = await documentText(input);
-  await db.insert(schema.invoices).values({
-    id, companyId: input.companyId, projectId: input.projectId ?? null, quoteId: input.quoteId ?? null,
-    number, status: 'draft', currency: input.currency, issueDate: input.issueDate, dueDate: input.dueDate ?? null,
-    paymentAccountId: pay.paymentAccountId, paymentCurrency: pay.paymentCurrency, exchangeRate: pay.exchangeRate,
-    language: input.language, discountType: input.discountType, discountValue: String(input.discountValue ?? 0),
-    discountBeforeTax: input.discountBeforeTax ?? true, subtotal: String(totals.subtotal),
-    taxTotal: String(totals.taxTotal), total: String(totals.total), notes: text.notes, terms: text.terms,
-    publicToken: ulid(), source: 'manual', customFields: input.customFields ?? {}, createdBy: actor.userId,
+  await db.transaction(async (tx) => {
+    const number = await nextNumber('invoice', tx);
+    await tx.insert(schema.invoices).values({
+      id, companyId: input.companyId, projectId: input.projectId ?? null, quoteId: input.quoteId ?? null,
+      number, status: 'draft', currency: input.currency, issueDate: input.issueDate, dueDate: input.dueDate ?? null,
+      paymentAccountId: pay.paymentAccountId, paymentCurrency: pay.paymentCurrency, exchangeRate: pay.exchangeRate,
+      language: input.language, discountType: input.discountType, discountValue: String(input.discountValue ?? 0),
+      discountBeforeTax: input.discountBeforeTax ?? true, subtotal: String(totals.subtotal),
+      taxTotal: String(totals.taxTotal), total: String(totals.total), notes: text.notes, terms: text.terms,
+      publicToken: ulid(), source: 'manual', customFields: input.customFields ?? {}, createdBy: actor.userId,
+    });
+    await insertInvoiceItems(id, items, tx);
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'created', after: { number, total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'invoice.created', aggregateType: 'invoice', aggregateId: id, payload: { number, companyId: input.companyId }, actorId: actor.userId, actorType: actor.actorType });
   });
-  await insertInvoiceItems(id, items);
-  await writeActivity(db, { entityType: 'invoice', entityId: id, action: 'created', after: { number, total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
-  await emit({ type: 'invoice.created', aggregateType: 'invoice', aggregateId: id, payload: { number, companyId: input.companyId }, actorId: actor.userId, actorType: actor.actorType });
   return id;
 }
 
@@ -331,6 +343,7 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
   if (itemsChanged && before.status !== 'draft') {
     throw err.domain('Items are immutable after an invoice is sent; cancel and duplicate instead', { status: before.status });
   }
+  if (before.status !== 'draft') assertAmountsUntouched(before, input);
   if (input.projectId) await assertClientProject(input.projectId);
 
   const patch: Record<string, unknown> = {};
@@ -353,8 +366,8 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
     if (before.status !== 'draft') patch.paymentDetails = await livePaymentDetails(pay);
   }
 
-  // Recompute totals when items or any discount field changed (draft only for items).
-  const discountChanged = ['discountType', 'discountValue', 'discountBeforeTax'].some((k) => input[k] !== undefined);
+  // Recompute totals when items or any discount field changed: only a draft's amounts move.
+  const discountChanged = before.status === 'draft' && ['discountType', 'discountValue', 'discountBeforeTax'].some((k) => input[k] !== undefined);
   if (itemsChanged || discountChanged) {
     const items: ItemInput[] = itemsChanged
       ? input.items
@@ -372,17 +385,40 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
     patch.subtotal = String(totals.subtotal);
     patch.taxTotal = String(totals.taxTotal);
     patch.total = String(totals.total);
-    if (itemsChanged) {
-      await db.delete(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id));
-      await insertInvoiceItems(id, items);
-    }
   }
 
   // A new due date ends the overdue spell announced for the old one (scheduled.ts runOverdueInvoices).
   const overdueReset = 'dueDate' in patch && patch.dueDate !== before.dueDate ? { overdueAnnouncedAt: null } : {};
-  await db.update(schema.invoices).set({ ...patch, ...overdueReset }).where(and(eq(schema.invoices.id, id), eq(schema.invoices.version, before.version)));
-  await writeActivity(db, { entityType: 'invoice', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
+  await db.transaction(async (tx) => {
+    // Everything above was read before the lock: an invoice sent, paid or
+    // edited in between is refused rather than written over.
+    const locked = await lockInvoice(tx, id);
+    if (locked.version !== before.version) throw err.conflict('The record was modified by someone else', withOverdue(locked));
+    if (itemsChanged) {
+      await tx.delete(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id));
+      await insertInvoiceItems(id, input.items, tx);
+    }
+    await tx.update(schema.invoices).set({ ...patch, ...overdueReset }).where(eq(schema.invoices.id, id));
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
+  });
   return getInvoice(id);
+}
+
+/**
+ * What an issued invoice asks for is fixed: its receivable is booked and the
+ * client has the document. The edit form sends every field back, so only a
+ * value that really differs is refused.
+ */
+function assertAmountsUntouched(before: typeof schema.invoices.$inferSelect, input: any): void {
+  const changed = [
+    input.currency !== undefined && input.currency !== before.currency && 'currency',
+    input.discountType !== undefined && input.discountType !== before.discountType && 'discountType',
+    input.discountValue !== undefined && Number(input.discountValue) !== Number(before.discountValue) && 'discountValue',
+    input.discountBeforeTax !== undefined && input.discountBeforeTax !== before.discountBeforeTax && 'discountBeforeTax',
+  ].filter((f): f is string => !!f);
+  if (changed.length) {
+    throw err.domain('The currency and discount are fixed once an invoice is sent; add a credit note, or cancel and duplicate it', { status: before.status, field: changed[0] });
+  }
 }
 
 /**
@@ -481,9 +517,6 @@ export async function sendInvoice(actor: Actor, id: string, opts: { to?: string;
   const items = await db.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id)).orderBy(schema.invoiceItems.position);
   const pdf = await renderInvoicePdf({ ...inv, amountCredited: await invoiceCredited(inv.id), taxRateName: await taxRateLabel(items) }, items, company, workspace);
 
-  const isFirstSend = inv.status === 'draft';
-  if (isFirstSend) assertTransition(INVOICE_TRANSITIONS, inv.status, 'sent');
-
   // Send first: marking the invoice "sent" before delivery succeeds would leave
   // the status lying about reality whenever SMTP fails.
   try {
@@ -500,37 +533,70 @@ export async function sendInvoice(actor: Actor, id: string, opts: { to?: string;
   }
   const sentAt = new Date();
 
-  if (isFirstSend) {
-    // The details the client was sent are frozen with it: a later edit of the
-    // account in Settings does not rewrite an invoice already out.
-    const paymentDetails = inv.paymentDetails ?? await livePaymentDetails(inv);
-    await db.update(schema.invoices).set({ status: 'sent', sentAt, paymentDetails })
-      .where(and(eq(schema.invoices.id, id), eq(schema.invoices.version, inv.version)));
-    // Ledger mirror (accrual-light): first send books AR against Client billing.
-    await ledger.postInvoiceSent(actor, inv);
-  }
-  // The sender is recorded with the send: the invoice page shows it, and
-  // payment reminders follow up from the same address.
-  await writeActivity(db, { entityType: 'invoice', entityId: id, action: 'sent', before: { status: inv.status }, after: { status: 'sent', to: mail.to, from: sender.smtp.from, senderId: sender.id }, actorId: actor.userId, actorType: actor.actorType });
-  await emit({ type: 'invoice.sent', aggregateType: 'invoice', aggregateId: id, payload: { number: inv.number, companyId: inv.companyId, to: mail.to }, actorId: actor.userId, actorType: actor.actorType });
+  await db.transaction(async (tx) => {
+    const locked = await lockInvoice(tx, id);
+    if (locked.status === 'draft') await issueInvoice(tx, actor, locked, sentAt);
+    // The sender is recorded with the send: the invoice page shows it, and
+    // payment reminders follow up from the same address.
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'sent', before: { status: inv.status }, after: { status: 'sent', to: mail.to, from: sender.smtp.from, senderId: sender.id }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'invoice.sent', aggregateType: 'invoice', aggregateId: id, payload: { number: inv.number, companyId: inv.companyId, to: mail.to }, actorId: actor.userId, actorType: actor.actorType });
+  });
   return { ...(await getInvoice(id)), delivery: { to: mail.to, from: sender.smtp.from, subject: mail.subject, sentAt } };
+}
+
+/**
+ * A draft becomes a claim on the client: status, date, the payment details it
+ * was issued with (a later edit of the account in Settings does not rewrite an
+ * invoice already out) and the receivable in the ledger, all or nothing.
+ */
+export async function issueInvoice(tx: DbOrTx, actor: Actor | null, inv: typeof schema.invoices.$inferSelect, sentAt: Date): Promise<void> {
+  assertTransition(INVOICE_TRANSITIONS, inv.status, 'sent');
+  const paymentDetails = inv.paymentDetails ?? await livePaymentDetails(inv, tx);
+  await tx.update(schema.invoices).set({ status: 'sent', sentAt, paymentDetails }).where(eq(schema.invoices.id, inv.id));
+  await ledger.postInvoiceSent(actor, inv, tx);
+}
+
+/**
+ * The invoice reached the client some other way – a messenger, a portal,
+ * paper – or the workspace has no mail server. Same effect as a send, with no
+ * email: it is due, counts as revenue and can be paid.
+ */
+export async function markInvoiceSent(actor: Actor, id: string) {
+  const { db } = getDb();
+  await db.transaction(async (tx) => {
+    const inv = await lockInvoice(tx, id);
+    if (inv.status !== 'draft') throw err.domain(`Only a draft can be marked as sent; this invoice is ${inv.status}`, { status: inv.status });
+    await issueInvoice(tx, actor, inv, new Date());
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'marked_sent', before: { status: 'draft' }, after: { status: 'sent' }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'invoice.sent', aggregateType: 'invoice', aggregateId: id, payload: { number: inv.number, companyId: inv.companyId }, actorId: actor.userId, actorType: actor.actorType });
+  });
+  return getInvoice(id);
+}
+
+/** Time billed on the invoice becomes billable again (PRD §10.3). */
+async function releaseInvoiceTime(tx: DbOrTx, invoiceId: string): Promise<void> {
+  const itemRows = await tx.select({ id: schema.invoiceItems.id }).from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, invoiceId));
+  const itemIds = itemRows.map((r) => r.id);
+  if (itemIds.length) await tx.update(schema.timeEntries).set({ invoiceItemId: null }).where(inArray(schema.timeEntries.invoiceItemId, itemIds));
+}
+
+/** Take an invoice that is off the books, with its credit notes, back out of the ledger. No-op for a draft. */
+async function reverseInvoicePostings(tx: DbOrTx, actor: Actor, inv: { id: string; number: string }, reason: 'canceled' | 'deleted'): Promise<void> {
+  await ledger.reverseInvoice(actor, inv, reason, tx);
+  const notes = await tx.select({ id: schema.creditNotes.id }).from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, inv.id));
+  for (const n of notes) await ledger.reverseCreditNote(actor, n.id, inv.number, tx);
 }
 
 export async function cancelInvoice(actor: Actor, id: string) {
   const { db } = getDb();
-  const inv = await getInvoiceRow(id);
-  assertTransition(INVOICE_TRANSITIONS, inv.status, 'canceled');
-  await db.update(schema.invoices).set({ status: 'canceled' })
-    .where(and(eq(schema.invoices.id, id), eq(schema.invoices.version, inv.version)));
-  // Unlink billed time entries so they become billable again (PRD §10.3).
-  const itemRows = await db.select({ id: schema.invoiceItems.id }).from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id));
-  const itemIds = itemRows.map((r) => r.id);
-  if (itemIds.length) {
-    await db.update(schema.timeEntries).set({ invoiceItemId: null }).where(inArray(schema.timeEntries.invoiceItemId, itemIds));
-  }
-  // Ledger mirror: canceling a sent invoice reverses its AR/revenue posting (no-op for drafts).
-  await ledger.reverseInvoice(actor, inv);
-  await writeActivity(db, { entityType: 'invoice', entityId: id, action: 'canceled', before: { status: inv.status }, after: { status: 'canceled' }, actorId: actor.userId, actorType: actor.actorType });
+  await db.transaction(async (tx) => {
+    const inv = await lockInvoice(tx, id);
+    assertTransition(INVOICE_TRANSITIONS, inv.status, 'canceled');
+    await tx.update(schema.invoices).set({ status: 'canceled' }).where(eq(schema.invoices.id, id));
+    await releaseInvoiceTime(tx, id);
+    await reverseInvoicePostings(tx, actor, inv, 'canceled');
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'canceled', before: { status: inv.status }, after: { status: 'canceled' }, actorId: actor.userId, actorType: actor.actorType });
+  });
   return getInvoice(id);
 }
 
@@ -572,13 +638,16 @@ export async function getInvoicePdfBuffer(id: string): Promise<{ buffer: Buffer;
 
 export async function softDeleteInvoice(actor: Actor, id: string) {
   const { db } = getDb();
-  const inv = await getInvoiceRow(id);
-  await db.update(schema.invoices).set({ deletedAt: new Date() }).where(eq(schema.invoices.id, id));
-  // free any time entries tied to this invoice
-  const itemRows = await db.select({ id: schema.invoiceItems.id }).from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id));
-  const itemIds = itemRows.map((r) => r.id);
-  if (itemIds.length) await db.update(schema.timeEntries).set({ invoiceItemId: null }).where(inArray(schema.timeEntries.invoiceItemId, itemIds));
-  await writeActivity(db, { entityType: 'invoice', entityId: id, action: 'deleted', before: { number: inv.number }, actorId: actor.userId, actorType: actor.actorType });
+  await db.transaction(async (tx) => {
+    const inv = await lockInvoice(tx, id);
+    const [paid] = await tx.select({ id: schema.payments.id }).from(schema.payments).where(eq(schema.payments.invoiceId, id)).limit(1);
+    // The money came in: deleting the invoice would leave it in the bank with nothing to explain it.
+    if (paid) throw err.domain('This invoice has payments. Delete them first, or cancel the invoice instead', { code: 'has_payments' });
+    await tx.update(schema.invoices).set({ deletedAt: new Date() }).where(eq(schema.invoices.id, id));
+    await releaseInvoiceTime(tx, id);
+    await reverseInvoicePostings(tx, actor, inv, 'deleted');
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'deleted', before: { number: inv.number }, actorId: actor.userId, actorType: actor.actorType });
+  });
 }
 
 // ─── Invoice from time (PRD §10.3) ───────────────────────────────────────────
@@ -654,28 +723,37 @@ export async function invoiceFromTime(actor: Actor, input: any) {
 }
 
 // ─── Payments ────────────────────────────────────────────────────────────────
-async function settlement(invoiceId: string): Promise<{ payments: number[]; creditNotes: number[] }> {
-  const { db } = getDb();
-  const [pays, credits] = await Promise.all([
-    db.select({ amount: schema.payments.amount }).from(schema.payments).where(eq(schema.payments.invoiceId, invoiceId)),
-    db.select({ amount: schema.creditNotes.amount }).from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, invoiceId)),
-  ]);
+async function settlement(db: DbOrTx, invoiceId: string): Promise<{ payments: number[]; creditNotes: number[] }> {
+  const pays = await db.select({ amount: schema.payments.amount }).from(schema.payments).where(eq(schema.payments.invoiceId, invoiceId));
+  const credits = await db.select({ amount: schema.creditNotes.amount }).from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, invoiceId));
   return { payments: pays.map((p) => Number(p.amount)), creditNotes: credits.map((c) => Number(c.amount)) };
 }
 
-/** Recompute amount_paid + status from current payments & credit notes. */
-async function reconcileInvoice(invoiceId: string): Promise<{ status: string; amountPaid: number; isFullyPaid: boolean }> {
-  const { db } = getDb();
-  const inv = await getInvoiceRow(invoiceId);
-  const { payments, creditNotes } = await settlement(invoiceId);
+/** Recompute amount_paid + status from current payments & credit notes. `inv` is the locked row. */
+async function reconcileInvoice(tx: DbOrTx, inv: typeof schema.invoices.$inferSelect): Promise<{ status: string; amountPaid: number; isFullyPaid: boolean }> {
+  const { payments, creditNotes } = await settlement(tx, inv.id);
   const state = computePaidState({ total: Number(inv.total), payments, creditNotes });
   let status: string;
-  if (state.isFullyPaid) status = 'paid';
+  if (inv.status === 'canceled') status = 'canceled';
+  else if (state.isFullyPaid) status = 'paid';
   else if (state.isPartiallyPaid) status = 'partially_paid';
-  else status = inv.viewedAt ? 'viewed' : (inv.sentAt ? 'sent' : inv.status);
-  await db.update(schema.invoices).set({ amountPaid: String(state.amountPaid), status })
-    .where(eq(schema.invoices.id, invoiceId));
+  // Nothing settles it any more: back to what it was before the money. An
+  // invoice that never went out (paid as a draft, before drafts refused
+  // payments) is a draft again, not "paid" with nothing paid.
+  else if (!inv.sentAt) status = 'draft';
+  else status = inv.viewedAt ? 'viewed' : 'sent';
+  await tx.update(schema.invoices).set({ amountPaid: String(state.amountPaid), status }).where(eq(schema.invoices.id, inv.id));
   return { status, amountPaid: state.amountPaid, isFullyPaid: state.isFullyPaid };
+}
+
+/** Only an issued invoice has a balance to settle. */
+function assertSettleable(inv: { status: string }, what: 'payment' | 'credit note'): void {
+  if (inv.status === 'draft') {
+    throw err.domain(what === 'payment'
+      ? 'This invoice is still a draft. Send it or mark it as sent before recording a payment'
+      : 'This invoice is still a draft. Edit it instead of adding a credit note', { status: inv.status });
+  }
+  if (inv.status === 'canceled') throw err.domain(`Cannot record a ${what} on a canceled invoice`, { status: inv.status });
 }
 
 export async function listPayments(invoiceId: string) {
@@ -684,42 +762,80 @@ export async function listPayments(invoiceId: string) {
   return db.select().from(schema.payments).where(eq(schema.payments.invoiceId, invoiceId)).orderBy(desc(schema.payments.date));
 }
 
-export async function recordPayment(actor: Actor, invoiceId: string, input: any) {
+interface PaymentInput {
+  amount: number; currency: string; date: string; method: string; reference?: string; notes?: string;
+  received?: { amount: number; currency: string } | null;
+}
+
+/**
+ * How much of the invoice a payment settles, in the invoice's currency, and
+ * what arrived when that was another currency. A payment is never taken at
+ * face value across currencies: 100 UAH is not 100 USD.
+ */
+function settledBy(inv: typeof schema.invoices.$inferSelect, input: PaymentInput, outstanding: number): { amount: number; received: { amount: number; currency: string } | null } {
+  if (input.currency === inv.currency) {
+    const received = input.received && input.received.currency !== inv.currency ? input.received : null;
+    return { amount: input.amount, received };
+  }
+  const rate = Number(inv.exchangeRate);
+  if (input.currency !== inv.paymentCurrency || !(rate > 0)) {
+    throw err.validation(
+      inv.paymentCurrency
+        ? `This invoice is in ${inv.currency} and paid in ${inv.paymentCurrency}. Record the payment in one of those`
+        : `This invoice is in ${inv.currency}. Record the amount it settles in ${inv.currency}, or set the currency the client pays in and its rate on the invoice`,
+      { field: 'currency' },
+    );
+  }
+  // The full equivalent settles the full balance: converting it back can miss by a cent.
+  const amount = input.amount === equivalentAmount(outstanding, rate) ? outstanding : round2(input.amount / rate);
+  if (!(amount > 0)) throw err.validation('That amount is worth less than a cent of the invoice', { field: 'amount' });
+  return { amount, received: { amount: input.amount, currency: input.currency } };
+}
+
+export async function recordPayment(actor: Actor, invoiceId: string, input: PaymentInput) {
   const { db } = getDb();
-  const inv = await getInvoiceRow(invoiceId);
-  if (inv.status === 'canceled') throw err.domain('Cannot record a payment on a canceled invoice');
-  const { payments, creditNotes } = await settlement(invoiceId);
-  if (wouldOverpay({ total: Number(inv.total), existingPayments: payments, existingCreditNotes: creditNotes, newAmount: input.amount })) {
-    throw err.domain('Payment would overpay the invoice', { total: Number(inv.total) });
-  }
   const id = ulid();
-  await db.insert(schema.payments).values({
-    id, invoiceId, amount: String(input.amount), currency: input.currency, date: input.date,
-    method: input.method, reference: input.reference ?? '', notes: input.notes ?? '', createdBy: actor.userId,
+  await db.transaction(async (tx) => {
+    const inv = await lockInvoice(tx, invoiceId);
+    assertSettleable(inv, 'payment');
+    const { payments, creditNotes } = await settlement(tx, invoiceId);
+    const { outstanding } = computePaidState({ total: Number(inv.total), payments, creditNotes });
+    const { amount, received } = settledBy(inv, input, outstanding);
+    if (wouldOverpay({ total: Number(inv.total), existingPayments: payments, existingCreditNotes: creditNotes, newAmount: amount })) {
+      throw err.domain('Payment would overpay the invoice', { total: Number(inv.total), outstanding });
+    }
+    await tx.insert(schema.payments).values({
+      id, invoiceId, amount: String(amount), currency: inv.currency, date: input.date,
+      receivedAmount: received ? String(received.amount) : null, receivedCurrency: received?.currency ?? null,
+      method: input.method, reference: input.reference ?? '', notes: input.notes ?? '', createdBy: actor.userId,
+    });
+    const rec = await reconcileInvoice(tx, inv);
+    // A payment ends the overdue spell: one still owed past its due date is overdue anew.
+    await tx.update(schema.invoices).set({ overdueAnnouncedAt: null }).where(eq(schema.invoices.id, invoiceId));
+    // Ledger mirror: cash in → debit Bank / credit Accounts receivable.
+    await ledger.postPayment(actor, { id, amount, currency: inv.currency, date: input.date, received }, inv, tx);
+    await writeActivity(tx, { entityType: 'invoice', entityId: invoiceId, action: 'payment_recorded', after: { paymentId: id, amount, status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'payment.recorded', aggregateType: 'payment', aggregateId: id, payload: { invoiceId, amount, number: inv.number }, actorId: actor.userId, actorType: actor.actorType });
+    if (rec.isFullyPaid) {
+      await publishEvent(tx, { type: 'invoice.paid', aggregateType: 'invoice', aggregateId: invoiceId, payload: { number: inv.number, companyId: inv.companyId }, actorId: actor.userId, actorType: actor.actorType });
+    }
   });
-  const rec = await reconcileInvoice(invoiceId);
-  // A payment ends the overdue spell: one still owed past its due date is overdue anew.
-  await db.update(schema.invoices).set({ overdueAnnouncedAt: null }).where(eq(schema.invoices.id, invoiceId));
-  // Ledger mirror: cash in → debit Bank / credit Accounts receivable.
-  await ledger.postPayment(actor, { id, amount: input.amount, currency: input.currency, date: input.date }, inv);
-  await writeActivity(db, { entityType: 'invoice', entityId: invoiceId, action: 'payment_recorded', after: { paymentId: id, amount: input.amount, status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
-  await emit({ type: 'payment.recorded', aggregateType: 'payment', aggregateId: id, payload: { invoiceId, amount: input.amount, number: inv.number }, actorId: actor.userId, actorType: actor.actorType });
-  if (rec.isFullyPaid) {
-    await emit({ type: 'invoice.paid', aggregateType: 'invoice', aggregateId: invoiceId, payload: { number: inv.number, companyId: inv.companyId }, actorId: actor.userId, actorType: actor.actorType });
-  }
   return id;
 }
 
 export async function deletePayment(actor: Actor, paymentId: string) {
   const { db } = getDb();
-  const [pay] = await db.select().from(schema.payments).where(eq(schema.payments.id, paymentId));
-  if (!pay) throw err.notFound('Payment not found');
-  await db.delete(schema.payments).where(eq(schema.payments.id, paymentId));
-  const rec = await reconcileInvoice(pay.invoiceId);
-  // Ledger mirror: deleting a payment reverses its Bank/AR posting.
-  const inv = await getInvoiceRow(pay.invoiceId);
-  await ledger.reversePayment(actor, paymentId, inv.number);
-  await writeActivity(db, { entityType: 'invoice', entityId: pay.invoiceId, action: 'payment_deleted', before: { paymentId, amount: pay.amount }, after: { status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
+  await db.transaction(async (tx) => {
+    const [found] = await tx.select({ invoiceId: schema.payments.invoiceId }).from(schema.payments).where(eq(schema.payments.id, paymentId));
+    if (!found) throw err.notFound('Payment not found');
+    const inv = await lockInvoice(tx, found.invoiceId);
+    const [pay] = await tx.delete(schema.payments).where(eq(schema.payments.id, paymentId)).returning();
+    if (!pay) throw err.notFound('Payment not found');
+    const rec = await reconcileInvoice(tx, inv);
+    // Ledger mirror: deleting a payment reverses its Bank/AR posting.
+    await ledger.reversePayment(actor, paymentId, inv.number, tx);
+    await writeActivity(tx, { entityType: 'invoice', entityId: pay.invoiceId, action: 'payment_deleted', before: { paymentId, amount: pay.amount }, after: { status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
+  });
 }
 
 // ─── Credit notes ─────────────────────────────────────────────────────────────
@@ -729,23 +845,43 @@ export async function listCreditNotes(invoiceId: string) {
   return db.select().from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, invoiceId)).orderBy(desc(schema.creditNotes.date));
 }
 
-export async function createCreditNote(actor: Actor, invoiceId: string, input: any) {
+export async function createCreditNote(actor: Actor, invoiceId: string, input: { amount: number; reason: string; date: string }) {
   const { db } = getDb();
-  const inv = await getInvoiceRow(invoiceId);
-  const { payments, creditNotes } = await settlement(invoiceId);
-  if (wouldOverpay({ total: Number(inv.total), existingPayments: payments, existingCreditNotes: creditNotes, newAmount: input.amount })) {
-    throw err.domain('Credit note would exceed the invoice balance', { total: Number(inv.total) });
-  }
   const id = ulid();
-  await db.insert(schema.creditNotes).values({
-    id, invoiceId, amount: String(input.amount), reason: input.reason, date: input.date, createdBy: actor.userId,
+  await db.transaction(async (tx) => {
+    const inv = await lockInvoice(tx, invoiceId);
+    assertSettleable(inv, 'credit note');
+    const { payments, creditNotes } = await settlement(tx, invoiceId);
+    if (wouldOverpay({ total: Number(inv.total), existingPayments: payments, existingCreditNotes: creditNotes, newAmount: input.amount })) {
+      throw err.domain('Credit note would exceed the invoice balance', { total: Number(inv.total) });
+    }
+    await tx.insert(schema.creditNotes).values({
+      id, invoiceId, amount: String(input.amount), reason: input.reason, date: input.date, createdBy: actor.userId,
+    });
+    const rec = await reconcileInvoice(tx, inv);
+    // Ledger mirror: the client owes less and we earned less.
+    await ledger.postCreditNote(actor, { id, amount: input.amount, date: input.date }, inv, tx);
+    await writeActivity(tx, { entityType: 'invoice', entityId: invoiceId, action: 'credit_note_created', after: { creditNoteId: id, amount: input.amount, status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
+    if (rec.isFullyPaid) {
+      await publishEvent(tx, { type: 'invoice.paid', aggregateType: 'invoice', aggregateId: invoiceId, payload: { number: inv.number, companyId: inv.companyId, viaCreditNote: true }, actorId: actor.userId, actorType: actor.actorType });
+    }
   });
-  const rec = await reconcileInvoice(invoiceId);
-  await writeActivity(db, { entityType: 'invoice', entityId: invoiceId, action: 'credit_note_created', after: { creditNoteId: id, amount: input.amount, status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
-  if (rec.isFullyPaid) {
-    await emit({ type: 'invoice.paid', aggregateType: 'invoice', aggregateId: invoiceId, payload: { number: inv.number, companyId: inv.companyId, viaCreditNote: true }, actorId: actor.userId, actorType: actor.actorType });
-  }
   return id;
+}
+
+/** Take back a credit note issued by mistake: the balance and the ledger return to what they were. */
+export async function deleteCreditNote(actor: Actor, creditNoteId: string) {
+  const { db } = getDb();
+  await db.transaction(async (tx) => {
+    const [found] = await tx.select({ invoiceId: schema.creditNotes.invoiceId }).from(schema.creditNotes).where(eq(schema.creditNotes.id, creditNoteId));
+    if (!found) throw err.notFound('Credit note not found');
+    const inv = await lockInvoice(tx, found.invoiceId);
+    const [note] = await tx.delete(schema.creditNotes).where(eq(schema.creditNotes.id, creditNoteId)).returning();
+    if (!note) throw err.notFound('Credit note not found');
+    const rec = await reconcileInvoice(tx, inv);
+    await ledger.reverseCreditNote(actor, creditNoteId, inv.number, tx);
+    await writeActivity(tx, { entityType: 'invoice', entityId: note.invoiceId, action: 'credit_note_deleted', before: { creditNoteId, amount: note.amount }, after: { status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
+  });
 }
 
 // ─── Quotes ────────────────────────────────────────────────────────────────

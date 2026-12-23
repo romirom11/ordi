@@ -166,6 +166,7 @@ export const MCP_TOOLS = {
   create_invoice_from_time: { title: 'Draft an invoice from unbilled time', kind: 'write' },
   create_invoice_from_project: { title: 'Draft an invoice from a project', kind: 'write' },
   send_invoice: { title: 'Email an invoice to the client', kind: 'destructive', openWorld: true },
+  mark_invoice_sent: { title: 'Mark an invoice as sent', kind: 'write' },
   record_payment: { title: 'Record a received payment', kind: 'write' },
   create_quote: { title: 'Create a quote', kind: 'write' },
 
