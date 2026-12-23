@@ -249,6 +249,7 @@ export function importExportRoutes() {
       key: schema.projects.key, taskNumber: schema.tasks.number, taskTitle: schema.tasks.title,
       startedAt: schema.timeEntries.startedAt, durationSeconds: schema.timeEntries.durationSeconds,
       note: schema.timeEntries.note, billable: schema.timeEntries.billable, rate: schema.timeEntries.hourlyRate,
+      rateCurrency: schema.timeEntries.rateCurrency,
     }).from(schema.timeEntries)
       .innerJoin(schema.users, eq(schema.timeEntries.userId, schema.users.id))
       .innerJoin(schema.projects, eq(schema.timeEntries.projectId, schema.projects.id))
@@ -260,12 +261,12 @@ export function importExportRoutes() {
       ))
       .orderBy(desc(schema.timeEntries.startedAt));
     const csv = toCsv(
-      ['user', 'project', 'task', 'taskTitle', 'startedAt', 'hours', 'note', 'billable', 'rate'],
+      ['user', 'project', 'task', 'taskTitle', 'startedAt', 'hours', 'note', 'billable', 'rate', 'rateCurrency'],
       rows.map((r) => [
         r.user, r.project, `${r.key}-${r.taskNumber}`, r.taskTitle, r.startedAt,
         Math.round((r.durationSeconds / 3600) * 100) / 100, r.note, r.billable,
         // No snapshotted rate is an empty cell, not a rate of 0.
-        r.rate == null ? null : Number(r.rate),
+        r.rate == null ? null : Number(r.rate), r.rateCurrency,
       ]),
     );
     const period = from || to ? `-${from ?? 'start'}_${to ?? 'now'}` : '';

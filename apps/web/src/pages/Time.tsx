@@ -5,10 +5,11 @@ import { useCan } from '../lib/auth';
 import { useOpen } from '../lib/router';
 import {
   Avatar, Button, IconButton, Textarea, Card, PageHeader, PageBody, Breadcrumbs, EmptyState, Skeleton,
-  SegmentedControl, Select, Reveal, AvatarGroup, StatusIcon, fmtMoney, fmtRelative, formatDateTime, appLocale, cn,
+  SegmentedControl, Select, Reveal, AvatarGroup, StatusIcon, fmtRelative, formatDateTime, appLocale, cn,
 } from '../components/ui';
 import { Dialog, DialogBody, DialogFooter, SidePanel, toast } from '../components/overlays';
 import { SortHeader, sortRows, useTableSort, type SortState } from '../components/tableSort';
+import { Money, sumByCurrency } from '../components/finance/money';
 import { ChevronLeft, ChevronRight, Plus, Play, Square, Clock, Timer, BarChart3 } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref } from '../lib/prefs';
@@ -106,7 +107,7 @@ interface DayGroup { date: string; entries: TimeEntry[] }
 interface MyWeek { weekStart?: string; days?: DayGroup[] }
 interface ReportRow {
   key: string; label?: string | null; ref?: string; projectId?: string;
-  hours?: number; billableHours?: number; amount?: number; billableAmount?: number; currency?: string;
+  hours?: number; billableHours?: number; amounts?: { currency: string; amount: number; billableAmount: number }[];
   /** When time was last logged in the row, in every grouping. */
   lastAt?: string | null;
   /** Task grouping only: enough to read the list without opening each task. */
@@ -412,6 +413,9 @@ function MyWeekView() {
 type GroupBy = 'project' | 'user' | 'company' | 'task';
 type Period = 'week' | 'lastWeek' | 'month' | 'lastMonth' | 'year' | 'all';
 const PERIODS: Period[] = ['week', 'lastWeek', 'month', 'lastMonth', 'year', 'all'];
+/** What a row's billable hours are worth, per currency of their rates. */
+const billableAmounts = (r: ReportRow) => (r.amounts ?? []).map((a) => ({ currency: a.currency, amount: a.billableAmount }));
+
 type ReportSortKey = 'name' | 'status' | 'last' | 'hours' | 'billable' | 'amount';
 const REPORT_SORT_KEYS: ReportSortKey[] = ['name', 'status', 'last', 'hours', 'billable', 'amount'];
 /** Statuses sort in lifecycle order, not alphabetically. */
@@ -478,14 +482,13 @@ function ReportsView() {
       case 'last': return r.lastAt ?? null;
       case 'hours': return r.hours ?? 0;
       case 'billable': return r.billableHours ?? 0;
-      case 'amount': return r.billableAmount ?? 0;
+      // Mixed currencies have no order by value; the biggest single amount stands in.
+      case 'amount': return Math.max(0, ...(r.amounts ?? []).map((a) => a.billableAmount));
     }
   });
   const totalHours = rows.reduce((a, r) => a + (r.hours ?? 0), 0);
   const totalBillable = rows.reduce((a, r) => a + (r.billableHours ?? 0), 0);
-  // Amounts add up only within one currency.
-  const currencies = new Set(rows.map((r) => r.currency ?? 'USD'));
-  const totalAmount = currencies.size === 1 ? rows.reduce((a, r) => a + (r.billableAmount ?? 0), 0) : null;
+  const totalAmounts = sumByCurrency(rows.flatMap(billableAmounts));
   // Spans every column the widest layout shows; extra span is harmless when some hide.
   const columns = isTask ? 6 : 5;
   const groupLabel = t(groupBy === 'project' ? 'time.groupProject' : groupBy === 'user' ? 'time.groupUser' : groupBy === 'company' ? 'time.groupCompany' : 'time.groupTask');
@@ -570,7 +573,7 @@ function ReportsView() {
                   {r.estimateHours ? <EstimateLine hours={r.hours ?? 0} estimate={r.estimateHours} /> : null}
                 </td>
                 <td className="hidden whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-muted-foreground lg:table-cell">{fmtHours(r.billableHours)}</td>
-                <td className="hidden whitespace-nowrap py-2.5 pl-3 pr-4 text-right tabular-nums md:table-cell">{r.billableAmount ? fmtMoney(r.billableAmount, r.currency ?? 'USD') : '–'}</td>
+                <td className="hidden whitespace-nowrap py-2.5 pl-3 pr-4 text-right tabular-nums md:table-cell"><Money amounts={sumByCurrency(billableAmounts(r))} /></td>
               </tr>
             ))}
           </tbody>
@@ -582,7 +585,7 @@ function ReportsView() {
                 <td className="hidden sm:table-cell" />
                 <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{fmtHours(totalHours)}</td>
                 <td className="hidden whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted-foreground lg:table-cell">{fmtHours(totalBillable)}</td>
-                <td className="hidden whitespace-nowrap py-2 pl-3 pr-4 text-right tabular-nums md:table-cell">{totalAmount ? fmtMoney(totalAmount, [...currencies][0]!) : '–'}</td>
+                <td className="hidden whitespace-nowrap py-2 pl-3 pr-4 text-right tabular-nums md:table-cell"><Money amounts={totalAmounts} /></td>
               </tr>
             </tfoot>
           )}
@@ -709,10 +712,10 @@ function ReportDetailPanel({ groupBy, row, range, periodLabel, onClose }: {
 
   if (!shown) return null;
   const name = rowName(shown, groupBy);
-  const stats: [string, string][] = [
+  const stats: [string, ReactNode][] = [
     [t('time.hours'), fmtHours(shown.hours)],
     [t('time.billableHours'), fmtHours(shown.billableHours)],
-    [t('time.amount'), shown.billableAmount ? fmtMoney(shown.billableAmount, shown.currency ?? 'USD') : '–'],
+    [t('time.amount'), <Money key="amount" amounts={sumByCurrency(billableAmounts(shown))} />],
   ];
   const openTask = (r: ReportRow, e: MouseEvent) => {
     if (!r.projectId) return;

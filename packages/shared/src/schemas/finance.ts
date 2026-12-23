@@ -3,11 +3,14 @@ import { idSchema, customFieldsSchema } from './common';
 import { PAYMENT_METHODS, RECURRING_FREQUENCIES, DISCOUNT_TYPES, DOC_LANGUAGES } from '../constants';
 
 export const lineItemInputSchema = z.object({
+  /** On an edit: the line this replaces, so the hours billed on it stay with it. */
+  id: idSchema.optional(),
   description: z.string().min(1),
   quantity: z.number().min(0).default(1),
   unitPrice: z.number().default(0),
   taxRateId: idSchema.nullable().optional(),
-  position: z.number().default(0),
+  /** Left out: the line's place in the list. */
+  position: z.number().optional(),
 });
 
 export const quoteInputSchema = z.object({
@@ -92,6 +95,8 @@ export const invoiceFromTimeSchema = z.object({
   to: z.string(),
   projectIds: z.array(idSchema).min(1),
   grouping: z.enum(['task', 'user', 'single']).default('task'),
+  /** Needed when the hours' rates are in several currencies: only those in this one are billed. */
+  currency: z.string().length(3).optional(),
 });
 
 export const recurringInvoiceInputSchema = z.object({

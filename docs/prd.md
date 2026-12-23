@@ -477,14 +477,14 @@ Tracking time against tasks for two goals: an internal picture of workload, and 
 
 - **Timer:** start/stop on a task (one active timer per user; starting a new one stops the previous one); an active timer indicator in the top bar everywhere; a note on the entry.
 - **Manual entries:** date, duration, task, note; editing your own entries; time.manage: editing other people's.
-- **Billable:** a flag (default from the project settings); hourly_rate is snapshotted into the entry at creation time from project_rates (personal rate → project default → 0).
+- **Billable:** a flag (default from the project settings); hourly_rate is snapshotted into the entry at creation time from project_rates (personal rate → project default → 0), together with the currency that rate is in (`rate_currency`).
 - **Rates:** project_rates in the project settings (currency = the client's currency): the project's default rate + per-user overrides. Edited by a project admin with finance.settings or time.manage. The default rate is the "Hourly rate" row in the project settings and the MCP tools `get_project_rates` / `set_project_rate`; a change applies to time logged from then on.
-- **Reports (time.read_all):** a summary for a period: by project / person / client; billable vs non-billable; unbilled billable time (invoice_item_id IS NULL) as a separate slice. CSV export.
+- **Reports (time.read_all):** a summary for a period: by project / person / client; billable vs non-billable; amounts per currency, never added across currencies; unbilled billable time (invoice_item_id IS NULL) as a separate slice. CSV export.
 - **My time:** a weekly grid of your own entries, with inline editing.
 
 ### 10.3. Link to finance
 
-Generating an invoice from time (finance.write): the "Bill time" wizard: client → period → choice of projects → review of unbilled entries (grouping: by task / by user / as a single line) → a draft invoice is created, invoice_items with source=time, and the entries get invoice_item_id. Cancelling the invoice or deleting a line item unlinks the entries (they become unbilled again). Entries linked to a line item are locked against duration edits.
+Generating an invoice from time (finance.write): the "Bill time" wizard: client → period → choice of projects → review of unbilled entries (grouping: by task / by user / as a single line) → a draft invoice is created, invoice_items with source=time, and the entries get invoice_item_id. Cancelling the invoice or deleting a line item unlinks the entries (they become unbilled again). An edit of the draft that keeps a line keeps its entries. The invoice is in the currency of the entries' rates; entries in several currencies need one invoice per currency, and the API asks which one to bill (`several_currencies`). Entries with no rate go with the chosen currency at a price of 0 and are counted as `unratedHours`. Only projects of a client whose type bills one count as unbilled work. Entries linked to a line item are locked against duration edits.
 
 ---
 

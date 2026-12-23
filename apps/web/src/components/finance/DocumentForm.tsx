@@ -79,7 +79,7 @@ extendDict({
 
 export interface TaxRate { id: string; name: string; ratePercent: number | string }
 export interface FormCompany { id: string; name: string; defaultCurrency?: string | null }
-export interface FormLine { description: string; quantity: string; unitPrice: string }
+export interface FormLine { id?: string; description: string; quantity: string; unitPrice: string }
 
 export interface DocumentFormValues {
   companyId: string;
@@ -95,7 +95,7 @@ export interface DocumentFormValues {
   paymentAccountId: string | null;
   paymentCurrency: string | null;
   exchangeRate: number | null;
-  items: { description: string; quantity: number; unitPrice: number; taxRateId: string | null; position: number }[];
+  items: { id?: string; description: string; quantity: number; unitPrice: number; taxRateId: string | null; position: number }[];
 }
 
 export interface DocumentFormInitial {
@@ -110,7 +110,7 @@ export interface DocumentFormInitial {
   paymentAccountId?: string | null;
   paymentCurrency?: string | null;
   exchangeRate?: number | string | null;
-  items?: { description?: string | null; quantity?: number | string | null; unitPrice?: number | string | null; taxRateId?: string | null }[];
+  items?: { id?: string; description?: string | null; quantity?: number | string | null; unitPrice?: number | string | null; taxRateId?: string | null }[];
 }
 
 const emptyLine: FormLine = { description: '', quantity: '1', unitPrice: '' };
@@ -155,7 +155,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
   const [discountValue, setDiscountValue] = useState(initial?.discountValue != null && Number(initial.discountValue) > 0 ? String(Number(initial.discountValue)) : '');
   const [items, setItems] = useState<FormLine[]>(
     initial?.items?.length
-      ? initial.items.map((it) => ({ description: it.description ?? '', quantity: String(Number(it.quantity ?? 1)), unitPrice: String(Number(it.unitPrice ?? 0)) }))
+      ? initial.items.map((it) => ({ id: it.id, description: it.description ?? '', quantity: String(Number(it.quantity ?? 1)), unitPrice: String(Number(it.unitPrice ?? 0)) }))
       : [{ ...emptyLine }],
   );
 
@@ -230,6 +230,8 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
           paymentCurrency: equivalentOn ? paymentCurrency : null,
           exchangeRate: equivalentOn ? rateValue : null,
           items: items.map((it, i) => ({
+            // The line an edit keeps, so the hours billed on it stay with it.
+            ...(it.id ? { id: it.id } : {}),
             description: it.description.trim(), quantity: Number(it.quantity || 0), unitPrice: Number(it.unitPrice || 0),
             taxRateId: taxRateId || null, position: (i + 1) * 1000,
           })),

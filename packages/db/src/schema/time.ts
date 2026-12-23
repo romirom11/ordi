@@ -13,6 +13,12 @@ export const timeEntries = pgTable('time_entries', {
   note: text('note').notNull().default(''),
   billable: boolean('billable').notNull().default(true),
   hourlyRate: money('hourly_rate').notNull().default('0'),
+  /**
+   * The currency hourly_rate was agreed in, copied from the project's rate
+   * when the entry is made. Null with no rate, or on an older entry whose
+   * rate is gone: then it reads as the client's currency (time/billing.ts).
+   */
+  rateCurrency: text('rate_currency'),
   costRate: money('cost_rate').notNull().default('0'),
   invoiceItemId: text('invoice_item_id'),
   ...timestamps,

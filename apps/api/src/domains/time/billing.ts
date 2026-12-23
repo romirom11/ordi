@@ -1,0 +1,23 @@
+/** SQL about billing hours, for a query that calls time_entries `te`. */
+import { sql } from '@ordi/db';
+
+/**
+ * The currency of a time entry's hourly rate: the one its rate was
+ * agreed in, else (an entry with no rate, or from before the currency was
+ * kept) its client's, else the workspace's. Rates in different currencies are
+ * never added together: group by this.
+ */
+export const entryCurrency = sql`coalesce(
+  te.rate_currency,
+  (select co.default_currency from projects pc join companies co on co.id = pc.company_id where pc.id = te.project_id),
+  (select ws.default_currency from workspace_settings ws limit 1),
+  'USD')`;
+
+/**
+ * Hours an invoice could still take: billable, on no invoice, in a live
+ * project of a client whose type bills one. Hours on an internal project are
+ * nobody's unbilled work.
+ */
+export const isUnbilled = sql`(te.billable = true and te.invoice_item_id is null and exists (
+  select 1 from projects pb join project_types ptb on ptb.id = pb.project_type_id
+  where pb.id = te.project_id and pb.deleted_at is null and pb.company_id is not null and ptb.revenue_source = 'client_billing'))`;

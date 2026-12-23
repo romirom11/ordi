@@ -1243,8 +1243,8 @@ export class FakeWorkspace {
 
   /**
    * `unbilled` (time/service.ts): billable entries not on an invoice, of
-   * projects not deleted, per project and task, ordered by project name and
-   * task number. No entry has an hourly rate here, so every amount is 0.
+   * client projects not deleted, per project and task, ordered by project name
+   * and task number. No entry has an hourly rate here, so every amount is 0.
    * Only companyId is applied: list_unbilled_time sends nothing else (from
    * and to are the web app's).
    */
@@ -1256,16 +1256,16 @@ export class FakeWorkspace {
       const p = s.projects.find((x) => x.id === te.projectId);
       const t = s.tasks.find((x) => x.id === te.taskId);
       if (!p || !t || p.deletedAt || !te.billable || te.invoiceItemId !== null) continue;
-      if (companyId && p.companyId !== companyId) continue;
       const company = s.companies.find((c) => c.id === p.companyId);
+      if (!company || (companyId && company.id !== companyId)) continue;
       const key = `${p.id}/${t.id}`;
-      const g = groups.get(key) ?? { projectId: p.id, projectName: p.name, taskId: t.id, taskNumber: t.number, taskTitle: t.title, secs: 0, currency: company?.defaultCurrency ?? 'USD' };
+      const g = groups.get(key) ?? { projectId: p.id, projectName: p.name, companyId: company.id, companyName: company.name, taskId: t.id, taskNumber: t.number, taskTitle: t.title, secs: 0, currency: company.defaultCurrency };
       g.secs += te.durationSeconds;
       groups.set(key, g);
     }
     return [...groups.values()]
       .sort((a, b) => a.projectName.localeCompare(b.projectName) || a.taskNumber - b.taskNumber)
-      .map(({ secs, currency, ...g }) => ({ ...g, hours: round2(secs / 3600), amount: 0, currency }));
+      .map(({ secs, currency, ...g }) => ({ ...g, hours: round2(secs / 3600), unratedHours: round2(secs / 3600), amount: 0, currency }));
   }
 
   /** `createEntry`: log_time may name the task by its ref; the entry stores the id. */

@@ -352,9 +352,9 @@ describe('the empty sales, people and knowledge-base side, as the API answers ov
       s.timeEntries.push({ id: fid(700), taskId: fid(500), userId: USERS.olena, projectId: PROJECTS.content, startedAt: '2026-11-27T09:00:00.000Z', durationSeconds: 5400, note: '', billable: true, hourlyRate: null, costRate: null, invoiceItemId: null, createdAt: '2026-11-27T09:00:00.000Z', updatedAt: '2026-11-27T09:00:00.000Z', version: 1 });
     });
     const res = await api.get<{ data: Record<string, unknown>[] }>(`/time/unbilled?companyId=${fid(300)}`);
-    expect(res.data).toEqual([{ projectId: PROJECTS.content, projectName: 'Content calendar', taskId: fid(500), taskNumber: 1, taskTitle: 'Write the November newsletter', hours: 1.5, amount: 0, currency: 'EUR' }]);
+    expect(res.data).toEqual([{ projectId: PROJECTS.content, projectName: 'Content calendar', companyId: fid(300), companyName: 'Lakeside Hotels', taskId: fid(500), taskNumber: 1, taskTitle: 'Write the November newsletter', hours: 1.5, unratedHours: 1.5, amount: 0, currency: 'EUR' }]);
     expect((await api.get<{ data: unknown[] }>(`/time/unbilled?companyId=${fid(301)}`)).data).toEqual([]);
-    expectTypeOf<keyof Out<typeof unbilled>[number]>().toEqualTypeOf<'projectId' | 'projectName' | 'taskId' | 'taskNumber' | 'taskTitle' | 'hours' | 'amount' | 'currency'>();
+    expectTypeOf<keyof Out<typeof unbilled>[number]>().toEqualTypeOf<'projectId' | 'projectName' | 'companyId' | 'companyName' | 'taskId' | 'taskNumber' | 'taskTitle' | 'hours' | 'unratedHours' | 'amount' | 'currency'>();
   });
 });
 
