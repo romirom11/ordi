@@ -19,6 +19,11 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 /// asks right away when it sees the server move ahead, so this is the backstop.
 const UPDATE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
+/// How long to wait for the answer about a new build, and for the build itself.
+/// Without a limit a stalled connection would hold up every later check.
+const UPDATE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const UPDATE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 /// A desktop build that is downloaded and verified but not installed yet.
 /// Installing is deferred to the person's click (or quitting on macOS): on
 /// Windows the installer exits the app and a .deb asks for a password, neither
@@ -42,26 +47,26 @@ async fn check_and_download(app: tauri::AppHandle) -> String {
     if let Some(version) = pending_version(&app) {
         return format!("ready:{version}");
     }
-    let updater = match app.updater() {
+    let updater = match app.updater_builder().timeout(UPDATE_CHECK_TIMEOUT).build() {
         Ok(updater) => updater,
         Err(_) => return "error".into(),
     };
-    match updater.check().await {
-        Ok(Some(update)) => match update.download(|_, _| {}, || {}).await {
-            Ok(bytes) => {
-                let version = update.version.clone();
-                if let Ok(mut slot) = app.state::<PendingUpdate>().0.lock() {
-                    *slot = Some((update, bytes));
-                }
-                let _ = app.emit("ordi://update-ready", version.clone());
-                tray::refresh(&app);
-                format!("ready:{version}")
-            }
-            Err(_) => "error".into(),
-        },
-        Ok(None) => "none".into(),
-        Err(_) => "error".into(),
+    let mut update = match updater.check().await {
+        Ok(Some(update)) => update,
+        Ok(None) => return "none".into(),
+        Err(_) => return "error".into(),
+    };
+    update.timeout = Some(UPDATE_DOWNLOAD_TIMEOUT);
+    let Ok(bytes) = update.download(|_, _| {}, || {}).await else {
+        return "error".into();
+    };
+    let version = update.version.clone();
+    if let Ok(mut slot) = app.state::<PendingUpdate>().0.lock() {
+        *slot = Some((update, bytes));
     }
+    let _ = app.emit("ordi://update-ready", version.clone());
+    tray::refresh(&app);
+    format!("ready:{version}")
 }
 
 fn pending_version(app: &tauri::AppHandle) -> Option<String> {

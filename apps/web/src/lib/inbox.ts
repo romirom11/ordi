@@ -135,12 +135,13 @@ export function useInbox() {
 }
 
 /** The nav badge. Refreshed by the live stream (lib/sse.ts) and once a minute. */
-export function useInboxCount(enabled = true) {
+export function useInboxCount(enabled = true, inBackground = false) {
   return useQuery({
     queryKey: ['inbox', 'count'],
     queryFn: () => api.get<InboxCount>('/inbox/count'),
     enabled,
     refetchInterval: 60_000,
+    refetchIntervalInBackground: inBackground,
     staleTime: 15_000,
   });
 }

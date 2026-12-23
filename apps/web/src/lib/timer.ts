@@ -64,6 +64,9 @@ export function useStopTimer() {
   };
   return useMutation({
     mutationKey: ['stop-timer'],
+    // Fail offline instead of waiting for the network: the server stops
+    // whichever timer runs when the request arrives, by then maybe another.
+    networkMode: 'always',
     mutationFn: (_timer: ActiveTimer) => api.post('/time/timer/stop'),
     onSuccess: (_result, stopped) => {
       refresh();

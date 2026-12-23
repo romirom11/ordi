@@ -26,11 +26,12 @@ function TrayBridge() {
   const assistant = useAssistant();
   const canAsk = can('assistant.use');
   const assistantOn = useAssistantStatus(canAsk).data?.enabled === true;
-  const inbox = useInboxCount().data?.total ?? 0;
-  // The menu is read while the window is hidden, so the timer keeps polling
-  // there: one started in a browser sends no live event.
-  const timerQ = useActiveTimer(can('time.track'), true);
-  const timer = timerQ.data ?? null;
+  // The menu is read while the window is hidden, so both keep polling there:
+  // not every change, a timer started in a browser for one, sends a live event.
+  const inbox = useInboxCount(true, true).data?.total ?? 0;
+  const canTrack = can('time.track');
+  const timerQ = useActiveTimer(canTrack, true);
+  const timer = canTrack ? timerQ.data ?? null : null;
   const stopTimer = useStopTimer();
 
   const timerStartedAt = timer
