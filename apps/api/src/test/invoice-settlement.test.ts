@@ -193,6 +193,27 @@ describe('two requests at once', () => {
     expect(await ledgerOf(id, '1100')).toEqual({});
   });
 
+  it('a draft edited and issued by someone else, or canceled, while its mail goes out is reported too', async () => {
+    await setTestSmtp(true);
+    const reissued = await draft(100);
+    const version = (await get(reissued)).version;
+    duringSend = async () => {
+      await owner.patch(`/invoices/${reissued}`, { version, items: [{ description: 'Work', quantity: 1, unitPrice: 150 }] });
+      expect((await owner.post(`/invoices/${reissued}/mark-sent`, {})).status).toBe(200);
+    };
+    const first = await owner.post(`/invoices/${reissued}/send`, {});
+    const canceled = await issued(100);
+    duringSend = async () => { expect((await owner.post(`/invoices/${canceled}/cancel`, {})).status).toBe(200); };
+    const second = await owner.post(`/invoices/${canceled}/send`, {});
+    duringSend = async () => {};
+    for (const res of [first, second]) {
+      expect(res.status).toBe(422);
+      expect((await json(res)).error.details.code).toBe('changed_while_sending');
+    }
+    expect((await get(reissued)).status).toBe('sent');
+    expect((await get(canceled)).status).toBe('canceled');
+  });
+
   it('the client opening the invoice does not undo a payment landing meanwhile', async () => {
     const id = await issued(100);
     const { publicToken } = await get(id);

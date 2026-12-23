@@ -500,6 +500,9 @@ function deliveryError(e: unknown): never {
   throw err.domain(`Email delivery failed: ${code ? `${code} – ` : ''}${error.message}`, { code: code ?? null });
 }
 
+/** The amounts the emailed PDF states; an invoice that differs in one is not the one the client got. */
+const MAILED_AMOUNTS = ['currency', 'subtotal', 'taxTotal', 'total', 'paymentCurrency', 'exchangeRate'] as const;
+
 export async function sendInvoice(actor: Actor, id: string, opts: { to?: string; subject?: string; body?: string; senderId?: string }) {
   const { db } = getDb();
   const inv = await getInvoiceRow(id);
@@ -536,18 +539,21 @@ export async function sendInvoice(actor: Actor, id: string, opts: { to?: string;
 
   const outcome = await db.transaction(async (tx) => {
     const locked = await lockInvoice(tx, id);
-    // A draft edited or canceled while the mail was on its way is not what the
-    // client got, so it is not issued: the receivable would differ from the PDF.
-    const changed = inv.status === 'draft' && locked.version !== inv.version && ['draft', 'canceled'].includes(locked.status);
+    // Edited or canceled while the mail was on its way: the client got something
+    // else, so a draft is not issued (the receivable would differ from the PDF)
+    // and nobody is told the invoice was sent. A view or a payment meanwhile
+    // changes neither the amounts nor what the client has.
+    const changed = locked.status === 'canceled'
+      || (locked.status === 'draft' ? locked.version !== inv.version : MAILED_AMOUNTS.some((k) => locked[k] !== inv[k]));
     if (locked.status === 'draft' && !changed) await issueInvoice(tx, actor, locked, sentAt);
     // The mail went out either way, and the page says so. The sender is
     // recorded with it: payment reminders follow up from the same address.
-    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'sent', before: { status: inv.status }, after: { status: changed ? locked.status : 'sent', to: mail.to, from: sender.smtp.from, senderId: sender.id }, actorId: actor.userId, actorType: actor.actorType });
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'sent', before: { status: inv.status }, after: { status: locked.status === 'draft' && !changed ? 'sent' : locked.status, to: mail.to, from: sender.smtp.from, senderId: sender.id }, actorId: actor.userId, actorType: actor.actorType });
     if (!changed) await publishEvent(tx, { type: 'invoice.sent', aggregateType: 'invoice', aggregateId: id, payload: { number: inv.number, companyId: inv.companyId, to: mail.to }, actorId: actor.userId, actorType: actor.actorType });
     return { changed, status: locked.status };
   });
   if (outcome.changed) {
-    throw err.domain(`The invoice was changed while it was being emailed: ${mail.to} received the version from before the change, and it is still ${outcome.status === 'draft' ? 'a draft' : outcome.status}. Check it and send it again`, { code: 'changed_while_sending', to: mail.to });
+    throw err.domain(`The invoice was changed while it was being emailed: ${mail.to} received the version from before the change, and it is ${outcome.status === 'draft' ? 'still a draft' : `now ${outcome.status}`}. Check it${outcome.status === 'canceled' ? '' : ' and send it again'}`, { code: 'changed_while_sending', to: mail.to });
   }
   return { ...(await getInvoice(id)), delivery: { to: mail.to, from: sender.smtp.from, subject: mail.subject, sentAt } };
 }
