@@ -253,13 +253,15 @@ export async function prunableAgentDirs(dirs: { taskId: string; agentUserId: str
 /**
  * Facts learned while the run is in flight – the session id from the
  * runtime's init message and the branch after checkout – so a worker that
- * dies mid-run leaves a row the re-queued run can resume from.
+ * dies mid-run leaves a row the re-queued run can resume from; and the commit
+ * about to be pushed, so the forge's delivery for it finds the run.
  */
-export async function recordRunProgress(runId: string, input: { sessionId?: string | null; branch?: string | null }): Promise<void> {
+export async function recordRunProgress(runId: string, input: { sessionId?: string | null; branch?: string | null; headSha?: string | null }): Promise<void> {
   const { db } = getDb();
   const set: Partial<typeof agentRuns.$inferInsert> = {};
   if (input.sessionId) set.sessionId = input.sessionId;
   if (input.branch) set.branch = input.branch;
+  if (input.headSha) set.headSha = input.headSha;
   if (!Object.keys(set).length) return;
   await db.update(agentRuns).set(set).where(eq(agentRuns.id, runId));
 }

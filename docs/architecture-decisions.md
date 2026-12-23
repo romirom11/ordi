@@ -601,7 +601,7 @@ Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
   paths, so a private project stays private to automations without a second
   set of checks to keep in step.
 - **Fields are declared, not discovered (KTD7).** `EVENT_TRIGGERS` in
-  `packages/shared/src/events.ts` declares the 17 event types that can start
+  `packages/shared/src/events.ts` declares the event types that can start
   an automation, the payload fields each one offers and which of them can be
   filtered on. The form, the validator and the dispatcher read the same
   table. Only ids, refs and numbers are declared, so no text a member wrote
@@ -610,7 +610,10 @@ Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
 - **One run per event, deduplicated in the run's transaction.** The consumer
   inherits the outbox's retries. It records (automation, event) in
   `processed_events` in the same transaction as the run or the skip, so a
-  redelivered event starts nothing twice. Event runs are left out of the
+  redelivered event starts nothing twice. When one thing that happened is
+  several events, one per project of a shared repository (§16), they carry
+  the same `occurrence` and that is the key instead of the event id: an
+  automation without a project filter starts once. Event runs are left out of the
   index that allows one active run per automation, because two events are
   two jobs, and each event run gets its own directory
   (`automations/<runId>/`). The hourly cap bounds a burst instead, and Run
@@ -625,3 +628,52 @@ Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
   migration marks invoices already overdue, because their spell began
   before the sweep existed and announcing them all at upgrade would start a
   burst of runs and webhooks.
+
+## 16. Pull requests as records
+
+Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
+(KD1, KD7, KTD1-KTD4, U1).
+
+- **A pull request is a row of its own, beside the links on tasks (KD1).** A
+  `git_links` row exists only when the text names a task, and it is keyed by
+  the task and the number alone, so #42 of two repositories is one row.
+  `git_pull_requests` holds one row per repository and number, and
+  `git_pull_request_tasks` the tasks it names, resolved only among the
+  projects bound to that repository. `git_links`, the `git.*` events and the
+  status rules on them are untouched.
+- **Transitions are read off the row, not off the delivery's name (KTD1).**
+  `syncPullRequest` holds the repository's row, compares the delivery with
+  the pull request as it was, writes and publishes in one transaction.
+  A redelivery therefore finds nothing to announce, whatever its id, and a
+  delivery older than `forge_updated_at` changes nothing. GitHub's times are
+  whole seconds, so two deliveries can tie: then only a delivery named for it
+  moves the head or reopens. `opened_announced_at` covers the one thing the
+  state cannot tell: a row made by a later delivery whose opening is still on
+  its way.
+- **One lock per repository.** A failed check suite and the pull request it
+  is about can arrive at the same moment, and each looks for the other. Both
+  take the repository's row first (`FOR NO KEY UPDATE`), so one of them sees
+  the other. Failures go to `git_failed_commits` whether or not a pull
+  request has the commit yet; the daily jobs drop them after 30 days.
+- **A push is matched to its agent run by the commit (KTD2).** The worker
+  reports the commit right before `git push` (`agent_runs.head_sha`), and the
+  delivery is matched by it on both forges, however late it comes. Rejected:
+  matching by branch within some minutes of a run, which takes a person's
+  push on that branch for the agent's. Only when no run reported the commit
+  (an older worker) is a push by ordi's own GitHub App on the branch of a run
+  still going taken for that run's. A run that added nothing to origin's
+  branch reports nothing, because the tip may be a teammate's. `opened_run_id`
+  says who opened the pull request and stays; with a GitHub App only an opening
+  by the app counts, so a person opening one from an agent's branch does not
+  make it the agent's; `head_run_id` says who pushed the head and is cleared by
+  the next person's push. Opened, updated and ci_failed carry it as their
+  origin. Merged and closed never do: they are a decision about the pull
+  request, usually a person's, and automations on them should run for agents'
+  work too.
+- **Nothing a stranger wrote is an event field.** Anyone can open a pull
+  request on a public repository. Its title, branch and author stay out of
+  the payload, and the address is built from the connection's host, the
+  repository and the number instead of being copied.
+- **Only signed deliveries write here.** They start runs, which cost money.
+  The older fallback that accepts an unsigned delivery for a single
+  connection keeps linking tasks and stops there.

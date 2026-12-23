@@ -131,3 +131,11 @@ export function decrypt(payload: string): string {
 export function hmacSha256(secret: string, body: string): string {
   return createHmac('sha256', secret).update(body).digest('hex');
 }
+
+/** Whether `signature` (hex) is the HMAC-SHA256 of the body, compared in constant time. An empty secret signs nothing. */
+export function hmacSha256Matches(secret: string, body: string, signature: string): boolean {
+  if (!secret) return false;
+  const expected = Buffer.from(hmacSha256(secret, body));
+  const given = Buffer.from(signature);
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}

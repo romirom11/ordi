@@ -40,9 +40,22 @@ export function githubAppWebhookUrl(): string {
 }
 
 /**
- * The app manifest GitHub turns into a real app. Read-only permissions, only
- * the two event families the webhook route understands.
+ * What ordi uses of the app (R8 of plan 2026-12-24-001). The manifest asks
+ * for it, and Settings → Integrations compares existing apps with it
+ * (github-app-access.ts): GitHub changes neither an app nor an installation
+ * on its own.
+ *
+ * Contents and pull requests are write (plan 2026-09-05-001, R37): agent
+ * employees clone with the installation token, push their branch and open the
+ * pull request a human then reviews. Checks and actions are read: the result
+ * of a pull request's checks, and their logs.
  */
+export const GITHUB_APP_PERMISSIONS = {
+  contents: 'write', metadata: 'read', pull_requests: 'write', checks: 'read', actions: 'read',
+} as const;
+export const GITHUB_APP_EVENTS = ['push', 'pull_request', 'check_suite'] as const;
+
+/** The app manifest GitHub turns into a real app. */
 export function buildAppManifest(workspaceName: string): Record<string, unknown> {
   return {
     name: `ordi (${workspaceName})`.slice(0, 34),
@@ -52,12 +65,8 @@ export function buildAppManifest(workspaceName: string): Record<string, unknown>
     setup_url: githubAppSetupUrl(),
     setup_on_update: false,
     public: false,
-    // Write, not read (plan R37): agent employees clone with the installation
-    // token, push their branch and open the pull request a human then reviews.
-    // GitHub does not widen an existing installation on its own – an owner has
-    // to accept the new permissions before those pushes stop failing.
-    default_permissions: { contents: 'write', metadata: 'read', pull_requests: 'write' },
-    default_events: ['push', 'pull_request'],
+    default_permissions: { ...GITHUB_APP_PERMISSIONS },
+    default_events: [...GITHUB_APP_EVENTS],
   };
 }
 
@@ -214,6 +223,17 @@ export async function listInstallationRepos(app: GithubAppConfig, installationId
     if (repos.length < 100) break;
   }
   return out;
+}
+
+/** One pull request as GitHub has it now. */
+export async function getPullRequest(app: GithubAppConfig, installationId: string, fullName: string, number: number): Promise<unknown> {
+  const token = await installationToken(app, installationId);
+  const res = await fetch(`${githubApiBase(app.htmlUrl)}/repos/${fullName.split('/').map(encodeURIComponent).join('/')}/pulls/${number}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'ordi' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`github pull request lookup failed: ${res.status}`);
+  return res.json();
 }
 
 export async function githubAppConfigured(): Promise<GithubAppConfig | null> {

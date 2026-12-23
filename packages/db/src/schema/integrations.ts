@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, jsonb, index, uniqueIndex } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, jsonb, index, uniqueIndex, integer, boolean, primaryKey } from 'drizzle-orm/pg-core';
 import { pk, timestamps, createdBy } from './_shared';
 import { tasks } from './projects';
 
@@ -44,6 +44,80 @@ export const gitLinks = pgTable('git_links', {
   /** One row per ref on a task: two deliveries naming the same ref can land at the same moment. */
   taskRefIdx: uniqueIndex('git_links_task_ref_idx').on(t.taskId, t.type, t.externalRef),
   refIdx: index('git_links_ref_idx').on(t.type, t.externalRef),
+}));
+
+/**
+ * A pull request as a record of its own (plan 2026-12-24-001, KD1): one row
+ * per repository and number, whether or not it names a task. Written only
+ * from deliveries with a valid signature (integrations/pull-requests.ts);
+ * git_links above stays what a task is known by.
+ */
+export const gitPullRequests = pgTable('git_pull_requests', {
+  id: pk(),
+  repositoryId: text('repository_id').notNull().references(() => gitRepositories.id, { onDelete: 'cascade' }),
+  number: integer('number').notNull(),
+  title: text('title').notNull().default(''),
+  /** Built from the connection's host, the repository and the number, never copied from a payload. */
+  url: text('url').notNull().default(''),
+  state: text('state').notNull().default('open'), // open | merged | closed
+  draft: boolean('draft').notNull().default(false),
+  headRef: text('head_ref').notNull(),
+  /** Bitbucket names commits by a short hash, so commits are compared by prefix (sameCommit). */
+  headSha: text('head_sha').notNull(),
+  /** Where the head branch lives; null when the fork is gone. */
+  headRepo: text('head_repo'),
+  isFork: boolean('is_fork').notNull().default(false),
+  /** Null when the forge did not say: treated as public wherever it matters. */
+  repoPublic: boolean('repo_public'),
+  baseRef: text('base_ref'),
+  authorLogin: text('author_login'),
+  authorId: text('author_id'),
+  /** The agent run that pushed the head commit (agent_runs.id, a plain id); null for a person's push. */
+  headRunId: text('head_run_id'),
+  /** The agent run that opened the pull request, whoever pushed since. */
+  openedRunId: text('opened_run_id'),
+  /**
+   * When pull_request.opened was first published. A row can exist before the
+   * opening arrives (its failed checks, or an edit, came first): the opening
+   * is then still news, and a redelivered one is not.
+   */
+  openedAnnouncedAt: timestamp('opened_announced_at', { withTimezone: true }),
+  /** The head commit pull_request.ci_failed was published for: once per commit. */
+  ciFailedSha: text('ci_failed_sha'),
+  /** The forge's own time of the last change: an older delivery never overwrites a newer one. */
+  forgeUpdatedAt: timestamp('forge_updated_at', { withTimezone: true }),
+  ...timestamps,
+}, (t) => ({
+  repoNumberIdx: uniqueIndex('git_pull_requests_repo_number_idx').on(t.repositoryId, t.number),
+  repoHeadIdx: index('git_pull_requests_repo_head_idx').on(t.repositoryId, t.headSha),
+}));
+
+/**
+ * The tasks a pull request's title, description or head branch names, of the
+ * projects its repository is bound to. Not git_links: that one is keyed by
+ * the number alone, so #42 of two repositories is one row there, and an
+ * unsigned delivery can write it.
+ */
+export const gitPullRequestTasks = pgTable('git_pull_request_tasks', {
+  pullRequestId: text('pull_request_id').notNull().references(() => gitPullRequests.id, { onDelete: 'cascade' }),
+  taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.pullRequestId, t.taskId] }),
+  taskIdx: index('git_pull_request_tasks_task_idx').on(t.taskId),
+}));
+
+/**
+ * Commits whose checks failed. A failure can arrive before ordi knows any
+ * pull request with that head; it is announced when one opens or moves to
+ * the commit. Rows older than 30 days are pruned by the daily jobs.
+ */
+export const gitFailedCommits = pgTable('git_failed_commits', {
+  repositoryId: text('repository_id').notNull().references(() => gitRepositories.id, { onDelete: 'cascade' }),
+  sha: text('sha').notNull(),
+  failedAt: timestamp('failed_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.repositoryId, t.sha] }),
+  failedAtIdx: index('git_failed_commits_failed_at_idx').on(t.failedAt),
 }));
 
 /** Idempotency for incoming git webhooks (dedup by delivery id). */

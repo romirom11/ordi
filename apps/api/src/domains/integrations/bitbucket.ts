@@ -26,6 +26,7 @@
 import type { EventType } from '@ordi/shared';
 import { env } from '../../env';
 import type { GitCandidate } from './git-links';
+import type { PullRequestDelivery } from './pull-requests';
 
 export const BITBUCKET_API = 'https://api.bitbucket.org/2.0';
 export const BITBUCKET_WEB = 'https://bitbucket.org';
@@ -45,6 +46,10 @@ export const BITBUCKET_WEBHOOK_EVENTS = [
   'pullrequest:updated',
   'pullrequest:fulfilled',
   'pullrequest:rejected',
+  // Failed checks. A webhook registered before these takes them with the
+  // connection's next Sync or reconnect.
+  'repo:commit_status_created',
+  'repo:commit_status_updated',
 ] as const;
 
 const WEBHOOK_DESCRIPTION = 'ordi';
@@ -278,4 +283,44 @@ export function bitbucketCandidates(eventKey: string | null, payload: any): GitC
     });
   }
   return out;
+}
+
+const PR_ACTION: Record<string, PullRequestDelivery['action']> = {
+  'pullrequest:created': 'opened',
+  // New commits and an edited title are one event: the row's commit tells them apart.
+  'pullrequest:updated': 'other',
+  'pullrequest:fulfilled': 'closed',
+  'pullrequest:rejected': 'closed',
+};
+
+const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+
+/** What a `pullrequest:*` delivery says about the pull request itself. Null for any other event, or one that lacks what a row needs. */
+export function bitbucketPullRequest(eventKey: string | null, payload: any): PullRequestDelivery | null {
+  const action = PR_ACTION[eventKey ?? ''];
+  const pr = payload?.pullrequest;
+  const headRef = text(pr?.source?.branch?.name);
+  if (!action || !Number.isInteger(pr?.id) || !headRef) return null;
+  const hash = text(pr.source.commit?.hash);
+  const updated = typeof pr.updated_on === 'string' ? new Date(pr.updated_on) : null;
+  const from = text(pr.source.repository?.full_name);
+  const into = text(pr.destination?.repository?.full_name) ?? text(payload.repository?.full_name);
+  return {
+    action, number: pr.id, title: text(pr.title) ?? '', body: text(pr.description) ?? '',
+    state: (PR_STATE[String(pr.state ?? '').toUpperCase()] ?? 'open') as PullRequestDelivery['state'], draft: pr.draft === true,
+    headRef, headSha: hash && /^[0-9a-f]{7,64}$/.test(hash) ? hash : null, headRepo: from,
+    // The source repository is null once a fork is deleted.
+    isFork: from !== into,
+    repoPublic: typeof payload.repository?.is_private === 'boolean' ? !payload.repository.is_private : null,
+    baseRef: text(pr.destination?.branch?.name),
+    authorLogin: text(pr.author?.nickname) ?? personName(pr.author), authorId: text(pr.author?.account_id) ?? text(pr.author?.uuid),
+    updatedAt: updated && !Number.isNaN(updated.getTime()) ? updated : null,
+  };
+}
+
+/** The commit a failed build status is about: the payload names it only in a link. Null for any other delivery. */
+export function bitbucketFailedCommit(eventKey: string | null, payload: any): string | null {
+  if (eventKey !== 'repo:commit_status_created' && eventKey !== 'repo:commit_status_updated') return null;
+  if (payload?.commit_status?.state !== 'FAILED') return null;
+  return /\/commit\/([0-9a-f]{7,64})(?:[/?#]|$)/.exec(String(payload.commit_status.links?.commit?.href ?? ''))?.[1] ?? null;
 }

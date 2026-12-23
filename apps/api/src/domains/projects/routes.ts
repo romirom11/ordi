@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { getDb, schema, eq, ne, and, isNull, isNotNull, asc, sql } from '@ordi/db';
+import { getDb, schema, eq, ne, and, inArray, isNull, isNotNull, asc, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
   projectInputSchema, projectUpdateSchema, projectMemberInputSchema,
@@ -10,7 +10,7 @@ import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
 import { err } from '../../lib/errors';
-import { assertProject } from '../../core/access';
+import { accessibleProjectIds, assertProject } from '../../core/access';
 import * as svc from './service';
 import { projectOverviewRoutes } from './overview.routes';
 import { projectResourcesRoutes } from './resources.routes';
@@ -92,6 +92,27 @@ export function projectsRoutes() {
   // Static path first, or /projects/:id would swallow it as an id.
   app.get('/projects/task-counts', async (c) =>
     c.json({ data: await svc.projectTaskCounts(currentActor(c)) }));
+
+  // The repositories of the projects the caller can open, each once, with
+  // those projects: what an automation's repository filter picks from.
+  app.get('/projects/repositories', async (c) => {
+    const ids = await accessibleProjectIds(currentActor(c));
+    if (!ids.length) return c.json({ data: [] });
+    const { db } = getDb();
+    const rows = await db.select({
+      id: schema.gitRepositories.id, fullName: schema.gitRepositories.fullName, projectId: schema.projectRepositories.projectId,
+    }).from(schema.projectRepositories)
+      .innerJoin(schema.gitRepositories, eq(schema.gitRepositories.id, schema.projectRepositories.repositoryId))
+      .where(inArray(schema.projectRepositories.projectId, ids))
+      .orderBy(asc(schema.gitRepositories.fullName), asc(schema.gitRepositories.id));
+    const data = new Map<string, { id: string; fullName: string; projectIds: string[] }>();
+    for (const r of rows) {
+      const entry = data.get(r.id) ?? { id: r.id, fullName: r.fullName, projectIds: [] };
+      entry.projectIds.push(r.projectId);
+      data.set(r.id, entry);
+    }
+    return c.json({ data: [...data.values()] });
+  });
 
   // The trash: deleted projects this person may bring back.
   app.get('/projects/deleted', guard('projects.delete'), async (c) =>

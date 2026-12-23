@@ -48,6 +48,9 @@ const done = (report: Partial<NonNullable<RuntimeOutcome['report']>> = {}): Runt
   report: { status: 'done', summary: 'Fixed the retry logic and added a test.', verification: null, risks: null, prUrl: null, branch: null, question: null, ...report },
 });
 
+/** What the fake branch points at when it is pushed. */
+const HEAD_SHA = 'f'.repeat(40);
+
 /** A git runner that records calls and pretends there is one commit ahead. */
 function fakeGit(log: string[][] = []): GitRunner {
   return async (args, opts) => {
@@ -56,6 +59,7 @@ function fakeGit(log: string[][] = []): GitRunner {
     if (args[0] === 'ls-remote') return { stdout: '', stderr: '' };
     if (args[0] === 'status') return { stdout: '', stderr: '' };
     if (args[0] === 'rev-list') return { stdout: '1\n', stderr: '' };
+    if (args[0] === 'rev-parse' && args.length === 2) return { stdout: `${HEAD_SHA}\n`, stderr: '' };
     if (args[0] === 'push') { expect(opts.repo?.token).toBeTruthy(); return { stdout: '', stderr: '' }; }
     return { stdout: '', stderr: '' };
   };
@@ -240,6 +244,8 @@ describe('the worker end to end', () => {
     const run = await runToEnd(task.id);
     expect(run.status).toBe('succeeded');
     expect(run.branch).toMatch(/dsp-\d+-fix-the-retry-logic$/);
+    // The commit it pushed, for the forge's delivery to be matched by.
+    expect(run.headSha).toBe(HEAD_SHA);
     expect(run.usage).toMatchObject({ costUsd: 0.01, turns: 2, credentialId: primaryId });
     expect(run.sessionId).toBe('sess-42');
 
@@ -315,6 +321,7 @@ describe('the worker end to end', () => {
     // The checkout is deleted when the run ends; the commits made before the
     // question have to be on origin for the follow-up to find them.
     expect(gitLog.some((a) => a[0] === 'push')).toBe(true);
+    expect(run.headSha).toBe(HEAD_SHA);
     expect(run.branch).toBeTruthy();
     expect(run.prUrl).toBeNull();
 

@@ -182,7 +182,10 @@ describe('binding and deliveries', () => {
     const created = calls.find((c) => c.method === 'POST' && c.url.endsWith('/repositories/acme/site/hooks'));
     expect(created?.body).toMatchObject({
       url: bitbucketWebhookUrl(), active: true, secret: conn.webhookSecret,
-      events: ['repo:push', 'pullrequest:created', 'pullrequest:updated', 'pullrequest:fulfilled', 'pullrequest:rejected'],
+      events: [
+        'repo:push', 'pullrequest:created', 'pullrequest:updated', 'pullrequest:fulfilled', 'pullrequest:rejected',
+        'repo:commit_status_created', 'repo:commit_status_updated',
+      ],
     });
   });
 

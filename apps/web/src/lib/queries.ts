@@ -481,6 +481,16 @@ export function useWorkspaceTimeZone(): string | undefined {
   return q.data?.timezone;
 }
 
+/** A repository bound to projects the reader can open, with those projects. */
+export interface BoundRepository { id: string; fullName: string; projectIds: string[] }
+
+export function useBoundRepositories(): UseQueryResult<BoundRepository[]> {
+  return useQuery({
+    queryKey: ['bound-repositories'],
+    queryFn: () => api.get<{ data: BoundRepository[] }>('/projects/repositories').then((r) => r.data),
+  });
+}
+
 /** One run's log, in the cache every run log uses (['agent-run-events', runId]). */
 export function useAutomationRunEvents(automationId: string, runId: string, active: boolean): UseQueryResult<RunEventRow[]> {
   return useQuery({

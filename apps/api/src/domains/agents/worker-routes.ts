@@ -41,7 +41,11 @@ const claimWait = z.coerce.number().int().min(0).transform((s) => Math.min(s, se
 const startInput = z.object({
   branch: z.string().nullable(), reused: z.boolean(), repoFullName: z.string().nullable(), pullRequestTemplate: z.string().nullable(),
 });
-const progressInput = z.object({ sessionId: z.string().nullable().optional(), branch: z.string().nullable().optional() });
+const progressInput = z.object({
+  sessionId: z.string().nullable().optional(), branch: z.string().nullable().optional(),
+  // Optional: a worker image from before pull request events does not send it.
+  headSha: z.string().regex(/^[0-9a-f]{40,64}$/).nullable().optional(),
+});
 const eventInput = z.object({ type: z.string().min(1), payload: z.record(z.unknown()) });
 const parkInput = z.object({ retryAt: z.string().datetime(), reason: z.string(), sessionId: z.string().nullable(), branch: z.string().nullable() });
 const failInput = z.object({ error: z.string() });
