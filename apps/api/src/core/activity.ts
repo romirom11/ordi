@@ -4,7 +4,7 @@
  * values recorded as fact-only, secrets excluded entirely.
  */
 import { getDb, schema, eq, and, desc, inArray, isNull } from '@ordi/db';
-import { buildRedactedDiff, canSeePage, type Permission } from '@ordi/shared';
+import { buildRedactedDiff, canSeePage, ENTRY_COST_FIELDS, type Permission } from '@ordi/shared';
 import { ulid } from 'ulid';
 import type { Actor } from '../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds, effectiveProjectRole } from './access';
@@ -343,7 +343,7 @@ export async function scopeActivityToResources<T extends { entityType: string; e
   actor: Actor,
   all: T[],
 ): Promise<T[]> {
-  const rows = all.filter((r) => !PRIVATE_ACTIVITY.has(r.entityType));
+  const rows = all.filter((r) => !PRIVATE_ACTIVITY.has(r.entityType)).map((r) => redactEntryCost(r, actor));
   if (actor.access.permissions.has('audit.read')) return rows;
   const scoped = rows.filter((r) => PROJECT_SCOPED.has(r.entityType) || SPACE_SCOPED.has(r.entityType)
     || r.entityType === 'attachment' || r.entityType === 'custom_field');
@@ -427,6 +427,13 @@ function redactMoveDestination<T extends { entityType: string }>(row: T, project
   const to = (targetProjectId as { to?: unknown } | undefined)?.to;
   if (typeof to === 'string' && projects.has(to)) return row;
   return { ...row, diff: rest };
+}
+
+/** Time entries changed or deleted before costs were kept out of diffs still carry one in their record. */
+function redactEntryCost<T extends { entityType: string }>(row: T, actor: Actor): T {
+  const { diff } = row as T & { diff?: unknown };
+  if (row.entityType !== 'time_entry' || !diff || typeof diff !== 'object' || actor.access.permissions.has('finance.read_costs')) return row;
+  return { ...row, diff: Object.fromEntries(Object.entries(diff).filter(([k]) => !(ENTRY_COST_FIELDS as readonly string[]).includes(k))) };
 }
 
 export interface ActivityInput {

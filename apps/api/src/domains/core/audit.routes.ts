@@ -31,7 +31,7 @@ export function auditRoutes() {
       actorId ? eq(schema.activityLog.actorId, actorId) : undefined,
       before ? lt(schema.activityLog.createdAt, new Date(before)) : undefined,
     )).orderBy(desc(schema.activityLog.createdAt)).limit(100);
-    return c.json({ data: rows });
+    return c.json({ data: await scopeActivityToResources(actor, rows) });
   });
 
   // Per-entity activity tab. An entity's trail is as readable as the entity:

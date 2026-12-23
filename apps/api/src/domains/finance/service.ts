@@ -9,7 +9,7 @@ import {
 } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  computeDocumentTotals, computePaidState, settledAmount, wouldOverpay, computeAging, computeProfitability, utilization,
+  computeDocumentTotals, computePaidState, settledAmount, wouldOverpay, computeAging,
   lineAmount, addMonthsIso, INVOICE_TRANSITIONS, QUOTE_TRANSITIONS,
   paymentAccountsOf, invoicePayCurrency, invoicePaymentDetails,
   type InvoiceStatus, type QuoteStatus, type PaymentAccountSettings,
@@ -28,6 +28,7 @@ import { nextNumber } from '../../workers/scheduled';
 import { env } from '../../env';
 import { renderInvoicePdf, renderQuotePdf } from './pdf';
 import { entryCurrency, isUnbilled } from '../time/billing';
+import { revenueInvoices } from './revenue';
 import * as ledger from './ledger.service';
 import type { DbOrTx } from './ledger.service';
 
@@ -38,7 +39,7 @@ function today(): string {
 
 interface InvoiceRow { dueDate: string | null; status: string }
 export function isOverdue(inv: InvoiceRow): boolean {
-  return !!inv.dueDate && inv.dueDate < today() && inv.status !== 'paid' && inv.status !== 'canceled';
+  return !!inv.dueDate && inv.dueDate < today() && !['draft', 'paid', 'canceled'].includes(inv.status);
 }
 function withOverdue<T extends InvoiceRow>(inv: T): T & { is_overdue: boolean } {
   return { ...inv, is_overdue: isOverdue(inv) };
@@ -1512,11 +1513,16 @@ export async function financeDashboard(params: { from?: string; to?: string }) {
   const dated = open.filter((r): r is typeof r & { dueDate: string } => !!r.dueDate);
   const aging = computeAging(open.map((r) => ({ currency: r.currency, outstanding: r.outstanding, dueDate: r.dueDate ?? asOf })), asOf);
 
-  // Invoiced / paid within the period (by issue date).
+  // Invoiced in the period, net of credit notes, by issue date; paid by the
+  // day the money came, whenever the invoice was issued, in the currency that
+  // came: a USD invoice paid in UAH brought UAH.
   const period = await db.execute(sql`
-    select currency, coalesce(sum(total),0) as invoiced, coalesce(sum(amount_paid),0) as paid
-    from invoices where deleted_at is null and status <> 'canceled' and issue_date >= ${from} and issue_date <= ${to}
-    group by currency`) as any[];
+    select currency, sum(invoiced) as invoiced, sum(credited) as credited, sum(paid) as paid from (
+      select currency, amount as invoiced, credited, 0::numeric as paid from (${revenueInvoices({ from, to })}) r
+      union all
+      select coalesce(p.received_currency, i.currency), 0, 0, coalesce(p.received_amount, p.amount) from payments p join invoices i on i.id = p.invoice_id
+      where i.deleted_at is null and p.date >= ${from} and p.date <= ${to}
+    ) money group by currency order by currency`) as any[];
 
   const overdue = dated.filter((r) => r.dueDate < asOf).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
@@ -1537,9 +1543,10 @@ export async function financeDashboard(params: { from?: string; to?: string }) {
     d.byCurrency[r.currency] = round2((d.byCurrency[r.currency] ?? 0) + r.outstanding);
     debtorMap.set(r.companyId, d);
   }
-  const topDebtors = [...debtorMap.values()]
-    .sort((a, b) => Object.values(b.byCurrency).reduce((s, v) => s + v, 0) - Object.values(a.byCurrency).reduce((s, v) => s + v, 0))
-    .slice(0, 10);
+  // Ranked by the share of a currency's receivables they owe: 5000 UAH is not
+  // more than 1000 USD.
+  const share = (d: { byCurrency: Record<string, number> }) => Math.max(...Object.entries(d.byCurrency).map(([c, v]) => v / receivablesTotal[c]!));
+  const topDebtors = [...debtorMap.values()].sort((a, b) => share(b) - share(a)).slice(0, 10);
 
   const [unbilled] = await db.execute(sql`
     select coalesce(sum(duration_seconds),0)/3600.0 as hours
@@ -1549,139 +1556,11 @@ export async function financeDashboard(params: { from?: string; to?: string }) {
     asOf,
     period: { from, to },
     receivables: { total: receivablesTotal, aging },
-    invoicedPaid: period.map((r: any) => ({ currency: r.currency, invoiced: Number(r.invoiced), paid: Number(r.paid) })),
+    invoicedPaid: period.map((r: any) => ({ currency: r.currency, invoiced: Number(r.invoiced), credited: Number(r.credited), paid: Number(r.paid) })),
     overdue,
     expectedPayments,
     topDebtors,
     unbilledBillableHours: round2(Number(unbilled?.hours ?? 0)),
-  };
-}
-
-// ─── Profitability (PRD §11.10) ────────────────────────────────────────────────
-export async function profitability(params: { scope: 'project' | 'client' | 'labor'; from?: string; to?: string; projectId?: string; companyId?: string }) {
-  const { db } = getDb();
-  const from = params.from ?? '0001-01-01';
-  const to = params.to ?? '9999-12-31';
-  const toEnd = to + 'T23:59:59.999Z';
-
-  if (params.scope === 'project') {
-    const projects = await db.select({
-      id: schema.projects.id, name: schema.projects.name,
-      typeId: schema.projectTypes.id, typeName: schema.projectTypes.name, revenueSource: schema.projectTypes.revenueSource,
-    }).from(schema.projects)
-      .innerJoin(schema.projectTypes, eq(schema.projects.projectTypeId, schema.projectTypes.id))
-      .where(and(
-        isNull(schema.projects.deletedAt),
-        params.projectId ? eq(schema.projects.id, params.projectId) : undefined,
-        params.companyId ? eq(schema.projects.companyId, params.companyId) : undefined,
-      ));
-    const out = [];
-    for (const p of projects) {
-      out.push(await projectProfit(p, from, to, toEnd));
-    }
-    return { scope: 'project', from: params.from ?? null, to: params.to ?? null, rows: out };
-  }
-
-  if (params.scope === 'client') {
-    const companies = await db.select().from(schema.companies).where(and(
-      isNull(schema.companies.deletedAt),
-      params.companyId ? eq(schema.companies.id, params.companyId) : undefined,
-    ));
-    const rows = [];
-    for (const c of companies) {
-      const projs = await db.select({
-        id: schema.projects.id, name: schema.projects.name,
-        typeId: schema.projectTypes.id, typeName: schema.projectTypes.name, revenueSource: schema.projectTypes.revenueSource,
-      }).from(schema.projects)
-        .innerJoin(schema.projectTypes, eq(schema.projects.projectTypeId, schema.projectTypes.id))
-        .where(and(eq(schema.projects.companyId, c.id), isNull(schema.projects.deletedAt)));
-      if (!projs.length) continue;
-      let revenue = 0, laborCost = 0, expenseCost = 0;
-      for (const p of projs) {
-        const pr = await projectProfit(p, from, to, toEnd);
-        revenue += pr.revenue; laborCost += pr.laborCost; expenseCost += pr.expenseCost;
-      }
-      rows.push({ companyId: c.id, companyName: c.name, ...computeProfitability({ revenue, laborCost, expenseCost }) });
-    }
-    rows.sort((a, b) => b.margin - a.margin);
-    return { scope: 'client', from: params.from ?? null, to: params.to ?? null, rows };
-  }
-
-  // labor scope: cost by employee + billable/non-billable money + utilization.
-  const [ohs] = await db.select().from(schema.overheadSettings).orderBy(desc(schema.overheadSettings.effectiveFrom)).limit(1);
-  const hoursPerWeek = ohs ? Number(ohs.workingHoursPerWeek) : 40;
-  const weeks = params.from && params.to ? Math.max(1, (Date.parse(toEnd) - Date.parse(from)) / (7 * 86400000)) : 0;
-  const availableHours = round2(hoursPerWeek * weeks);
-
-  const rows = await db.execute(sql`
-    select te.user_id, u.name as user_name,
-      coalesce(sum(te.duration_seconds),0)/3600.0 as total_hours,
-      coalesce(sum(te.duration_seconds) filter (where te.billable),0)/3600.0 as billable_hours,
-      coalesce(sum(te.duration_seconds) filter (where not te.billable),0)/3600.0 as nonbillable_hours,
-      coalesce(sum(te.duration_seconds/3600.0 * te.cost_rate),0) as labor_cost,
-      coalesce(sum(te.duration_seconds/3600.0 * te.cost_rate) filter (where te.billable),0) as billable_cost,
-      coalesce(sum(te.duration_seconds/3600.0 * te.cost_rate) filter (where not te.billable),0) as nonbillable_cost
-    from time_entries te join users u on u.id = te.user_id
-    where te.started_at >= ${from} and te.started_at < ${toEnd}
-    group by te.user_id, u.name
-    order by labor_cost desc`) as any[];
-
-  return {
-    scope: 'labor',
-    from: params.from ?? null,
-    to: params.to ?? null,
-    availableHoursPerPerson: availableHours,
-    rows: rows.map((r: any) => ({
-      userId: r.user_id,
-      userName: r.user_name,
-      totalHours: round2(Number(r.total_hours)),
-      billableHours: round2(Number(r.billable_hours)),
-      nonBillableHours: round2(Number(r.nonbillable_hours)),
-      laborCost: round2(Number(r.labor_cost)),
-      billableCost: round2(Number(r.billable_cost)),
-      nonBillableCost: round2(Number(r.nonbillable_cost)),
-      utilization: utilization(Number(r.billable_hours), availableHours),
-    })),
-  };
-}
-
-async function projectProfit(
-  p: { id: string; name: string; typeId: string; typeName: string; revenueSource: string },
-  from: string, to: string, toEnd: string,
-) {
-  const { db } = getDb();
-  const projectId = p.id;
-  // Labor cost & billable value from time entries in the period.
-  const [t] = await db.execute(sql`
-    select coalesce(sum(duration_seconds/3600.0 * cost_rate),0) as labor_cost,
-           coalesce(sum(duration_seconds/3600.0 * hourly_rate) filter (where billable),0) as billable_value
-    from time_entries where project_id = ${projectId} and started_at >= ${from} and started_at < ${toEnd}`) as any[];
-  // Invoiced revenue (issued within period, not canceled).
-  const [inv] = await db.execute(sql`
-    select coalesce(sum(total),0) as invoiced
-    from invoices where project_id = ${projectId} and deleted_at is null and status <> 'canceled' and issue_date >= ${from} and issue_date <= ${to}`) as any[];
-  // Expense cost (base amount of all project expenses in period).
-  const [ex] = await db.execute(sql`
-    select coalesce(sum(amount),0) as expense_cost
-    from expenses where project_id = ${projectId} and deleted_at is null and date >= ${from} and date <= ${to}`) as any[];
-
-  const laborCost = Number(t?.labor_cost ?? 0);
-  const expenseCost = Number(ex?.expense_cost ?? 0);
-  const invoiced = Number(inv?.invoiced ?? 0);
-  const billableValue = Number(t?.billable_value ?? 0);
-  // Revenue depends on the project type's revenueSource (PRD §5.4):
-  //   none           → pure cost, zero revenue
-  //   client_billing → invoiced (or billable value while nothing is invoiced yet)
-  //   direct         → net credits on revenue accounts in the ledger (manual
-  //                    income and other direct postings attributed to the project)
-  let revenue: number;
-  if (p.revenueSource === 'none') revenue = 0;
-  else if (p.revenueSource === 'direct') revenue = await ledger.projectDirectRevenue(projectId, from, to);
-  else revenue = invoiced > 0 ? invoiced : billableValue;
-  const profit = computeProfitability({ revenue, laborCost, expenseCost });
-  return {
-    projectId, name: p.name, typeId: p.typeId, typeName: p.typeName,
-    ...profit, laborCost: round2(laborCost), expenseCost: round2(expenseCost),
   };
 }
 

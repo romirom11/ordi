@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
 import { useNavigate, useOpen } from '../lib/router';
 import {
-  Button, Input, Select, Card, Badge, IconButton, PageHeader, EmptyState, Skeleton, Spinner, ProgressBar, cn,
+  Button, Input, Select, Card, Badge, IconButton, PageHeader, EmptyState, Skeleton, Spinner, ProgressBar, cn, fmtMoney,
 } from '../components/ui';
 import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../components/overlays';
 import { ChevronLeft, LayoutGrid, Lock, MoreHorizontal, Plus, Trash2, Users } from 'lucide-react';
@@ -54,7 +54,8 @@ interface DashboardDetail extends DashboardSummary {
   /** Only the owner changes a dashboard's widgets; a shared one is read-only to everyone else. */
   canEdit?: boolean;
 }
-interface DataPoint { key?: string | null; value?: number | string | null }
+/** `currency` on sums of money: one point per key and currency. */
+interface DataPoint { key?: string | null; value?: number | string | null; currency?: string | null }
 
 const CHART_COLORS = ['#6366f1', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#a855f7', '#84cc16', '#f43f5e'];
 
@@ -383,10 +384,12 @@ function WidgetCard({ dashboardId, widget, index, deleting, onDelete }: {
     ? `${sourceLabel} · ${widget.config.groupBy}`
     : sourceLabel;
 
-  const points: { key: string; value: number }[] = (data.data?.data ?? []).map((p) => ({
+  const points: { key: string; value: number; currency?: string }[] = (data.data?.data ?? []).map((p) => ({
+    currency: p.currency ?? undefined,
     key: p.key != null && p.key !== '' ? pointLabel(t, widget.source, String(p.key)) : '–',
     value: Number(p.value ?? 0),
   }));
+  const currencies = [...new Set(points.map((p) => p.currency))];
   const forbidden = (data.data as { forbidden?: boolean } | undefined)?.forbidden === true;
 
   return (
@@ -413,7 +416,15 @@ function WidgetCard({ dashboardId, widget, index, deleting, onDelete }: {
           ) : points.length === 0 ? (
             <p className="py-4 text-center text-xs text-muted-foreground">{t('dashboards.noData')}</p>
           ) : (
-            <WidgetBody type={widget.widgetType} points={points} />
+            // Amounts in two currencies do not compare, let alone add up: each gets a chart of its own.
+            <div className={cn(currencies.length > 1 ? 'space-y-3' : 'h-full')}>
+              {currencies.map((currency) => (
+                <div key={currency ?? 'all'} className={cn(currencies.length === 1 && 'h-full')}>
+                  {currencies.length > 1 && widget.widgetType !== 'number' && <div className="mb-1 text-[11px] font-medium text-muted-foreground">{currency}</div>}
+                  <WidgetBody type={widget.widgetType} points={points.filter((p) => p.currency === currency)} currency={currency} small={currencies.length > 1} />
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </Card>
@@ -431,12 +442,12 @@ function WidgetCard({ dashboardId, widget, index, deleting, onDelete }: {
   );
 }
 
-function WidgetBody({ type, points }: { type: string; points: { key: string; value: number }[] }) {
+function WidgetBody({ type, points, currency, small }: { type: string; points: { key: string; value: number }[]; currency?: string; small?: boolean }) {
   if (type === 'number') {
     const total = points.reduce((a, p) => a + p.value, 0);
     return (
       <div className="flex h-full items-center justify-center">
-        <span className="text-4xl font-bold tabular-nums">{Number.isInteger(total) ? total : total.toFixed(2)}</span>
+        <span className={cn('font-bold tabular-nums', small ? 'text-2xl' : currency ? 'text-3xl' : 'text-4xl')}>{currency ? fmtMoney(total, currency) : Number.isInteger(total) ? total : total.toFixed(2)}</span>
       </div>
     );
   }

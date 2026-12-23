@@ -6,6 +6,7 @@ import type { Actor, AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { rejectReadOnlyWrites } from '../../core/rbac';
 import { scopeActivityToResources, visibleActivityTypes } from '../../core/activity';
+import { isIssued } from '../finance/revenue';
 import { accessibleProjectIds } from '../../core/access';
 import { err } from '../../lib/errors';
 
@@ -203,6 +204,7 @@ async function loadDashboard(actor: Actor, id: string, mode: 'view' | 'edit') {
   return dash;
 }
 
+/** The widget's points. A sum of money names its `currency`, one point per key and currency: they never add up to one. */
 async function computeWidget(source: string, cfg: any, actor: any): Promise<any[]> {
   const { db } = getDb();
   const metric = cfg.metric ?? 'count';
@@ -223,16 +225,24 @@ async function computeWidget(source: string, cfg: any, actor: any): Promise<any[
     return rows as any[];
   }
   if (source === 'invoices') {
-    const rows = await db.execute(sql`
-      select status as key, ${metric === 'sum_amount' ? sql`coalesce(sum(total),0)` : sql`count(*)::int`} as value
-      from invoices where deleted_at is null group by status`);
-    return rows as any[];
+    if (metric === 'sum_amount') {
+      // Money counts once an invoice is issued, less its credit notes (finance/revenue.ts).
+      return await db.execute(sql`
+        select i.status as key, i.currency,
+          sum(i.total - coalesce((select sum(cn.amount) from credit_notes cn where cn.invoice_id = i.id),0)) as value
+        from invoices i where ${isIssued} group by i.status, i.currency order by i.status, i.currency`) as any[];
+    }
+    return await db.execute(sql`select status as key, count(*)::int as value from invoices where deleted_at is null group by status`) as any[];
   }
   if (source === 'deals') {
-    const rows = await db.execute(sql`
-      select s.name as key, ${metric === 'sum_amount' ? sql`coalesce(sum(d.amount),0)` : sql`count(*)::int`} as value
-      from deals d join deal_stages s on s.id = d.stage_id where d.deleted_at is null group by s.name`);
-    return rows as any[];
+    if (metric === 'sum_amount') {
+      return await db.execute(sql`
+        select s.name as key, d.currency, coalesce(sum(d.amount),0) as value
+        from deals d join deal_stages s on s.id = d.stage_id where d.deleted_at is null group by s.name, d.currency order by s.name, d.currency`) as any[];
+    }
+    return await db.execute(sql`
+      select s.name as key, count(*)::int as value
+      from deals d join deal_stages s on s.id = d.stage_id where d.deleted_at is null group by s.name`) as any[];
   }
   return [];
 }

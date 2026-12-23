@@ -38,6 +38,7 @@ import { DealRows } from '../components/crm/DealRows';
 import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { ContactDialog, NewDealDialog, NewLeadDialog } from '../components/crm/dialogs';
 import { NewProjectModal } from './Projects';
+import { Money, sumByCurrency } from '../components/finance/money';
 import { useWorkspaceSettings, financeEnabled } from '../components/finance/workspace';
 import { AssistantHere } from '../components/assistant/AssistantContext';
 import { SocialTouchesSection } from '../components/crm/SocialTouches';
@@ -54,7 +55,7 @@ interface InvoiceRow {
   amountPaid?: number | string | null;
   amountCredited?: number | string | null;
   currency?: string | null;
-  isOverdue?: boolean;
+  is_overdue?: boolean;
 }
 
 function domainHref(domain?: string | null): string | null {
@@ -246,14 +247,10 @@ function DealsSection({ companyId, canWrite, onAdd }: { companyId: string; canWr
 
   // Open pipeline sits next to the count rather than in a banner of its own –
   // the number belongs to this list, not to the whole page.
-  let open = 0;
-  let openCurrency = 'USD';
-  for (const d of deals) {
+  const open = sumByCurrency(deals.filter((d) => {
     const stage = d.stageId ? stageMap.get(d.stageId) : undefined;
-    if (stage?.isWon || stage?.isLost) continue;
-    open += Number(d.amount ?? 0);
-    openCurrency = d.currency ?? openCurrency;
-  }
+    return !stage?.isWon && !stage?.isLost;
+  }));
 
   return (
     <section>
@@ -263,9 +260,9 @@ function DealsSection({ companyId, canWrite, onAdd }: { companyId: string; canWr
         count={deals.length}
         action={
           <div className="flex items-center gap-3">
-            {open > 0 && (
+            {open.length > 0 && (
               <span className="text-[13px] text-muted-foreground tabular-nums">
-                {fmtMoney(open, openCurrency)} <span className="text-faint">{t('crm.openDealsValue')}</span>
+                {open.map((a) => fmtMoney(a.amount, a.currency)).join(' + ')} <span className="text-faint">{t('crm.openDealsValue')}</span>
               </span>
             )}
             {canWrite && <Button variant="outline" size="xs" onClick={onAdd}><Plus size={13} /> {t('crm.addDealForClient')}</Button>}
@@ -328,11 +325,9 @@ function InvoicesSection({ companyId }: { companyId: string }) {
   if (wsQ.isLoading || !enabled) return null;
 
   const invoices = invoicesQ.data ?? [];
-  const currency = invoices[0]?.currency ?? 'USD';
-  const outstanding = invoices.reduce((sum, iv) => {
-    if (iv.status === 'canceled') return sum;
-    return sum + (Number(iv.total ?? 0) - Number(iv.amountPaid ?? 0) - Number(iv.amountCredited ?? 0));
-  }, 0);
+  // Owed is what has been issued: a draft is nobody's debt yet.
+  const outstanding = sumByCurrency(invoices.filter((iv) => iv.status !== 'draft' && iv.status !== 'canceled')
+    .map((iv) => ({ currency: iv.currency, amount: Number(iv.total ?? 0) - Number(iv.amountPaid ?? 0) - Number(iv.amountCredited ?? 0) })));
 
   return (
     <section>
@@ -353,7 +348,7 @@ function InvoicesSection({ companyId }: { companyId: string }) {
       ) : (
         <div className="overflow-hidden rounded-lg border border-border">
           {invoices.map((iv, i) => {
-            const overdue = iv.isOverdue || iv.status === 'overdue';
+            const overdue = !!iv.is_overdue;
             return (
               <div
                 key={iv.id}
@@ -368,9 +363,9 @@ function InvoicesSection({ companyId }: { companyId: string }) {
               </div>
             );
           })}
-          <div className="flex items-center justify-between border-t border-border bg-muted/20 px-3 py-2 text-[13px]">
+          <div className="flex items-start justify-between border-t border-border bg-muted/20 px-3 py-2 text-[13px]">
             <span className="text-muted-foreground">{t('crm.totalOutstanding')}</span>
-            <span className={cn('font-semibold tabular-nums', outstanding > 0 && 'text-destructive')}>{fmtMoney(outstanding, currency)}</span>
+            <Money amounts={outstanding} empty="0" className={cn('items-end font-semibold', outstanding.length > 0 && 'text-destructive')} />
           </div>
         </div>
       )}

@@ -17,6 +17,7 @@ import { assertUpdated, assertVersion } from '../../core/locking';
 import { buildCustomFieldFilter, mergeCustomFields } from '../../core/customfields';
 import { accessibleProjectIds } from '../../core/access';
 import { isUnbilled } from '../time/billing';
+import { isIssued } from '../finance/revenue';
 
 type CompanyInput = z.infer<typeof companyInputSchema>;
 type CompanyUpdate = z.infer<typeof companyUpdateSchema>;
@@ -233,12 +234,13 @@ export async function companyOverview(actor: Actor, id: string) {
 
   if (canFinance) {
     const billing = await db.execute(sql`
-      select currency,
-        coalesce(sum(total),0) as invoiced,
-        coalesce(sum(amount_paid),0) as paid,
-        coalesce(sum(total - amount_paid - coalesce((select sum(cn.amount) from credit_notes cn where cn.invoice_id = invoices.id),0))
-          filter (where status not in ('paid','canceled','draft')),0) as receivables
-      from invoices where company_id = ${id} and deleted_at is null group by currency`);
+      select i.currency,
+        coalesce(sum(i.total - credit.amount),0) as invoiced,
+        coalesce(sum(i.amount_paid),0) as paid,
+        coalesce(sum(i.total - i.amount_paid - credit.amount) filter (where i.status <> 'paid'),0) as receivables
+      from invoices i
+      cross join lateral (select coalesce(sum(cn.amount),0) as amount from credit_notes cn where cn.invoice_id = i.id) credit
+      where i.company_id = ${id} and ${isIssued} group by i.currency order by i.currency`);
     const [unbilled] = await db.execute(sql`
       select coalesce(sum(duration_seconds),0)/3600.0 as unbilled_hours from time_entries te
       join projects p on p.id = te.project_id

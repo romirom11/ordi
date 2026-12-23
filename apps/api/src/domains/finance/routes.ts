@@ -11,6 +11,7 @@ import { requireAuth, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
 import { page } from '../../lib/http';
 import * as svc from './service';
+import { profitability } from './profitability';
 import { ledgerRoutes } from './ledger.routes';
 
 /** Node Buffer → ArrayBuffer (a BodyInit Hono accepts) for PDF responses. */
@@ -322,7 +323,7 @@ export function financeRoutes() {
       scope: c.req.query('scope'), from: c.req.query('from'), to: c.req.query('to'),
       projectId: c.req.query('projectId'), companyId: c.req.query('companyId'),
     });
-    return c.json(await svc.profitability(q));
+    return c.json(await profitability(q));
   });
 
   return app;
