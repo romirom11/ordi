@@ -4,7 +4,8 @@
  * Documents (invoices, payments, expenses, manual income) remain the user-facing
  * records; every economic event they produce is mirrored here as a balanced
  * ledger transaction. Invariant enforced on every write: a transaction has at
- * least two postings and Σ debit(amount_base) == Σ credit(amount_base) (2dp).
+ * least two postings and, in every currency it touches, Σ debit == Σ credit
+ * (2dp). There is no conversion: amounts in different currencies never meet.
  *
  * Correction model: money is never edited in place – a mirrored `reversal`
  * transaction negates the original, and the original is flagged status='void'.
@@ -18,11 +19,18 @@ import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
 
+/** The default connection or a transaction: a document and its mirror commit together. */
+type Db = ReturnType<typeof getDb>['db'];
+export type DbOrTx = Db | Parameters<Parameters<Db['transaction']>[0]>[0];
+
 // ─── system chart of accounts (ids match migration 0004 + seed-baseline) ─────
 export const SYSTEM_ACCOUNTS = [
   { id: 'ACC000000000BANK0000000000', code: '1000', name: 'Bank', type: 'asset', position: 0 },
   { id: 'ACC000000000RECEIVABLE0000', code: '1100', name: 'Accounts receivable', type: 'asset', position: 1 },
   { id: 'ACC000000000OPENING0000000', code: '3000', name: 'Opening balance', type: 'equity', position: 0 },
+  // The clearing account between two currencies: created the first time a
+  // client pays an invoice in a currency other than its own (postPayment).
+  { id: 'ACC000000000EXCHANGE000000', code: '3900', name: 'Currency exchange', type: 'equity', position: 9 },
   { id: 'ACC000000000CLIENTBILLING0', code: '4000', name: 'Client billing', type: 'revenue', position: 0 },
   { id: 'ACC000000000PRODUCTREV0000', code: '4100', name: 'Product revenue', type: 'revenue', position: 1 },
   { id: 'ACC000000000OTHERINCOME000', code: '4900', name: 'Other income', type: 'revenue', position: 2 },
@@ -34,6 +42,7 @@ export const SYSTEM_ACCOUNTS = [
 
 export const SYS = {
   bank: '1000',
+  exchange: '3900',
   receivable: '1100',
   clientBilling: '4000',
   productRevenue: '4100',
@@ -41,8 +50,7 @@ export const SYS = {
 } as const;
 
 /** Resolve a system account by code, creating it if missing (idempotent by code). */
-export async function systemAccount(code: string) {
-  const { db } = getDb();
+export async function systemAccount(code: string, db: DbOrTx = getDb().db) {
   const [existing] = await db.select().from(schema.accounts).where(eq(schema.accounts.code, code));
   if (existing) return existing;
   const seed = SYSTEM_ACCOUNTS.find((a) => a.code === code);
@@ -78,8 +86,7 @@ interface TransactionInput {
   postings: PostingInput[];
 }
 
-async function defaultCurrency(): Promise<string> {
-  const { db } = getDb();
+async function defaultCurrency(db: DbOrTx): Promise<string> {
   const [ws] = await db.select({ cur: schema.workspaceSettings.defaultCurrency }).from(schema.workspaceSettings).limit(1);
   return ws?.cur ?? 'USD';
 }
@@ -88,15 +95,15 @@ async function defaultCurrency(): Promise<string> {
  * Insert a balanced ledger transaction. Violations of the double-entry
  * invariant are a 422 (`domain_rule`), never silently corrected.
  */
-export async function createTransaction(actor: Actor | null, input: TransactionInput): Promise<string> {
-  const { db } = getDb();
+export async function createTransaction(actor: Actor | null, input: TransactionInput, db: DbOrTx = getDb().db): Promise<string> {
   const postings = input.postings ?? [];
   if (postings.length < 2) throw err.domain('A ledger transaction needs at least two postings');
   if (postings.some((p) => !(p.amount > 0))) throw err.domain('Posting amounts must be positive');
 
-  const baseCur = await defaultCurrency();
+  const baseCur = await defaultCurrency(db);
   // FX would plug in here: look up the rate document-currency → base currency
-  // for input.date. Until then every posting converts 1:1 (amountBase = amount).
+  // for input.date. Until then exchange_rate is a placeholder 1 and amount_base
+  // repeats amount in the posting's own currency: read `amount`, per currency.
   const rows = postings.map((p) => ({
     id: ulid(),
     accountId: p.accountId,
@@ -107,12 +114,17 @@ export async function createTransaction(actor: Actor | null, input: TransactionI
     amountBase: round2(p.amount),
   }));
 
-  const debitCents = rows.filter((r) => r.direction === 'debit').reduce((s, r) => s + Math.round(r.amountBase * 100), 0);
-  const creditCents = rows.filter((r) => r.direction === 'credit').reduce((s, r) => s + Math.round(r.amountBase * 100), 0);
-  if (debitCents !== creditCents) {
-    throw err.domain('Transaction is not balanced: debits and credits must be equal', {
-      debitTotal: debitCents / 100, creditTotal: creditCents / 100,
-    });
+  // Each currency balances on its own: 100 UAH against 100 USD is not a balanced entry.
+  for (const currency of new Set(rows.map((r) => r.currency))) {
+    const cents = (direction: 'debit' | 'credit') => rows
+      .filter((r) => r.currency === currency && r.direction === direction)
+      .reduce((sum, r) => sum + Math.round(r.amount * 100), 0);
+    const [debit, credit] = [cents('debit'), cents('credit')];
+    if (debit !== credit) {
+      throw err.domain(`Transaction is not balanced: debits and credits in ${currency} must be equal`, {
+        currency, debitTotal: debit / 100, creditTotal: credit / 100,
+      });
+    }
   }
 
   const accountIds = [...new Set(rows.map((r) => r.accountId))];
@@ -139,8 +151,7 @@ export async function createTransaction(actor: Actor | null, input: TransactionI
 }
 
 /** The still-posted transaction mirroring a document, if any. */
-async function postedSourceTx(sourceType: string, sourceId: string) {
-  const { db } = getDb();
+async function postedSourceTx(sourceType: string, sourceId: string, db: DbOrTx) {
   const [tx] = await db.select().from(schema.ledgerTransactions).where(and(
     eq(schema.ledgerTransactions.sourceType, sourceType),
     eq(schema.ledgerTransactions.sourceId, sourceId),
@@ -153,8 +164,7 @@ async function postedSourceTx(sourceType: string, sourceId: string) {
  * Negate a posted transaction: create a mirrored `reversal` and flag the
  * original `void`. Sums over all transactions therefore net to zero.
  */
-async function reverseTransaction(actor: Actor | null, tx: typeof schema.ledgerTransactions.$inferSelect, description: string): Promise<string> {
-  const { db } = getDb();
+async function reverseTransaction(actor: Actor | null, tx: typeof schema.ledgerTransactions.$inferSelect, description: string, db: DbOrTx = getDb().db): Promise<string> {
   const postings = await db.select().from(schema.ledgerPostings).where(eq(schema.ledgerPostings.transactionId, tx.id));
   const id = ulid();
   await db.insert(schema.ledgerTransactions).values({
@@ -171,21 +181,22 @@ async function reverseTransaction(actor: Actor | null, tx: typeof schema.ledgerT
 }
 
 /** Reverse whatever posted transaction mirrors (sourceType, sourceId). No-op when none. */
-export async function reverseSource(actor: Actor | null, sourceType: string, sourceId: string, description: string): Promise<string | null> {
-  const tx = await postedSourceTx(sourceType, sourceId);
+export async function reverseSource(actor: Actor | null, sourceType: string, sourceId: string, description: string, db: DbOrTx = getDb().db): Promise<string | null> {
+  const tx = await postedSourceTx(sourceType, sourceId, db);
   if (!tx) return null;
-  return reverseTransaction(actor, tx, description);
+  return reverseTransaction(actor, tx, description, db);
 }
 
 // ─── document hooks (accrual-light) ───────────────────────────────────────────
 interface InvoiceLike { id: string; number: string; total: string; currency: string; issueDate: string; projectId: string | null; companyId: string | null }
 
-/** Invoice first marked sent → debit Accounts receivable / credit Client billing. */
-export async function postInvoiceSent(actor: Actor | null, inv: InvoiceLike): Promise<void> {
+/** Invoice first issued (sent, or marked as sent) → debit Accounts receivable / credit Client billing. */
+export async function postInvoiceSent(actor: Actor | null, inv: InvoiceLike, db: DbOrTx = getDb().db): Promise<void> {
   const total = Number(inv.total);
   if (!(total > 0)) return;
-  if (await postedSourceTx('invoice', inv.id)) return; // idempotent
-  const [ar, revenue] = await Promise.all([systemAccount(SYS.receivable), systemAccount(SYS.clientBilling)]);
+  if (await postedSourceTx('invoice', inv.id, db)) return; // idempotent
+  const ar = await systemAccount(SYS.receivable, db);
+  const revenue = await systemAccount(SYS.clientBilling, db);
   await createTransaction(actor, {
     date: today(),
     description: `Invoice ${inv.number}`,
@@ -194,58 +205,102 @@ export async function postInvoiceSent(actor: Actor | null, inv: InvoiceLike): Pr
       { accountId: ar.id, direction: 'debit', amount: total, currency: inv.currency },
       { accountId: revenue.id, direction: 'credit', amount: total, currency: inv.currency },
     ],
-  });
+  }, db);
 }
 
-/** Invoice canceled after having been sent → mirrored reversal frees the receivable. */
-export async function reverseInvoice(actor: Actor | null, inv: { id: string; number: string }): Promise<void> {
-  await reverseSource(actor, 'invoice', inv.id, `Reversal – invoice ${inv.number} canceled`);
+/** Issued invoice canceled or deleted → mirrored reversal frees the receivable. */
+export async function reverseInvoice(actor: Actor | null, inv: { id: string; number: string }, reason: 'canceled' | 'deleted', db: DbOrTx = getDb().db): Promise<void> {
+  await reverseSource(actor, 'invoice', inv.id, `Reversal – invoice ${inv.number} ${reason}`, db);
 }
 
-/** Payment recorded → debit Bank / credit Accounts receivable. */
+/**
+ * Payment recorded → debit Bank / credit Accounts receivable. A client paying
+ * the equivalent in another currency settles the receivable in the invoice's
+ * currency while the bank gets another one: the two legs meet on the Currency
+ * exchange account, so each currency balances on its own and nothing is
+ * booked at 1:1.
+ */
 export async function postPayment(
   actor: Actor | null,
-  payment: { id: string; amount: number; currency: string; date: string },
+  payment: { id: string; amount: number; currency: string; date: string; received?: { amount: number; currency: string } | null },
   inv: { number: string; projectId: string | null; companyId: string | null },
+  db: DbOrTx = getDb().db,
 ): Promise<void> {
   if (!(payment.amount > 0)) return;
-  if (await postedSourceTx('payment', payment.id)) return;
-  const [bank, ar] = await Promise.all([systemAccount(SYS.bank), systemAccount(SYS.receivable)]);
+  if (await postedSourceTx('payment', payment.id, db)) return;
+  const bank = await systemAccount(SYS.bank, db);
+  const ar = await systemAccount(SYS.receivable, db);
+  const got = payment.received && payment.received.currency !== payment.currency ? payment.received : null;
+  const postings: PostingInput[] = [
+    { accountId: bank.id, direction: 'debit', amount: got?.amount ?? payment.amount, currency: got?.currency ?? payment.currency },
+    { accountId: ar.id, direction: 'credit', amount: payment.amount, currency: payment.currency },
+  ];
+  if (got) {
+    const exchange = await systemAccount(SYS.exchange, db);
+    postings.push(
+      { accountId: exchange.id, direction: 'credit', amount: got.amount, currency: got.currency },
+      { accountId: exchange.id, direction: 'debit', amount: payment.amount, currency: payment.currency },
+    );
+  }
   await createTransaction(actor, {
     date: payment.date,
     description: `Payment – invoice ${inv.number}`,
     sourceType: 'payment', sourceId: payment.id, projectId: inv.projectId, companyId: inv.companyId,
-    postings: [
-      { accountId: bank.id, direction: 'debit', amount: payment.amount, currency: payment.currency },
-      { accountId: ar.id, direction: 'credit', amount: payment.amount, currency: payment.currency },
-    ],
-  });
+    postings,
+  }, db);
 }
 
 /** Payment deleted → mirrored reversal restores the receivable. */
-export async function reversePayment(actor: Actor | null, paymentId: string, invoiceNumber: string): Promise<void> {
-  await reverseSource(actor, 'payment', paymentId, `Reversal – payment on invoice ${invoiceNumber} deleted`);
+export async function reversePayment(actor: Actor | null, paymentId: string, invoiceNumber: string, db: DbOrTx = getDb().db): Promise<void> {
+  await reverseSource(actor, 'payment', paymentId, `Reversal – payment on invoice ${invoiceNumber} deleted`, db);
+}
+
+/** Credit note → debit Client billing / credit Accounts receivable: less is owed, less was earned. */
+export async function postCreditNote(
+  actor: Actor | null,
+  note: { id: string; amount: number; date: string },
+  inv: { number: string; currency: string; projectId: string | null; companyId: string | null },
+  db: DbOrTx = getDb().db,
+): Promise<void> {
+  if (!(note.amount > 0)) return;
+  if (await postedSourceTx('credit_note', note.id, db)) return;
+  const revenue = await systemAccount(SYS.clientBilling, db);
+  const ar = await systemAccount(SYS.receivable, db);
+  await createTransaction(actor, {
+    date: note.date,
+    description: `Credit note – invoice ${inv.number}`,
+    sourceType: 'credit_note', sourceId: note.id, projectId: inv.projectId, companyId: inv.companyId,
+    postings: [
+      { accountId: revenue.id, direction: 'debit', amount: note.amount, currency: inv.currency },
+      { accountId: ar.id, direction: 'credit', amount: note.amount, currency: inv.currency },
+    ],
+  }, db);
+}
+
+/** Credit note deleted, or its whole invoice canceled → mirrored reversal. */
+export async function reverseCreditNote(actor: Actor | null, creditNoteId: string, invoiceNumber: string, db: DbOrTx = getDb().db): Promise<void> {
+  await reverseSource(actor, 'credit_note', creditNoteId, `Reversal – credit note on invoice ${invoiceNumber}`, db);
 }
 
 interface ExpenseLike { id: string; amount: string; currency: string; date: string; description: string; categoryId: string | null; projectId: string | null; companyId: string | null }
 
 /** Resolve the expense account mapped to a category (fallback: "Other expenses"). */
-async function expenseAccountFor(categoryId: string | null): Promise<string> {
-  const { db } = getDb();
+async function expenseAccountFor(categoryId: string | null, db: DbOrTx): Promise<string> {
   if (categoryId) {
     const [cat] = await db.select({ accountId: schema.expenseCategories.accountId })
       .from(schema.expenseCategories).where(eq(schema.expenseCategories.id, categoryId));
     if (cat?.accountId) return cat.accountId;
   }
-  return (await systemAccount(SYS.otherExpenses)).id;
+  return (await systemAccount(SYS.otherExpenses, db)).id;
 }
 
 /** Expense created → debit its mapped expense account / credit Bank. */
-export async function postExpense(actor: Actor | null, exp: ExpenseLike): Promise<void> {
+export async function postExpense(actor: Actor | null, exp: ExpenseLike, db: DbOrTx = getDb().db): Promise<void> {
   const amount = Number(exp.amount);
   if (!(amount > 0)) return;
-  if (await postedSourceTx('expense', exp.id)) return;
-  const [accountId, bank] = await Promise.all([expenseAccountFor(exp.categoryId), systemAccount(SYS.bank)]);
+  if (await postedSourceTx('expense', exp.id, db)) return;
+  const accountId = await expenseAccountFor(exp.categoryId, db);
+  const bank = await systemAccount(SYS.bank, db);
   await createTransaction(actor, {
     date: exp.date,
     description: exp.description || 'Expense',
@@ -254,18 +309,18 @@ export async function postExpense(actor: Actor | null, exp: ExpenseLike): Promis
       { accountId, direction: 'debit', amount, currency: exp.currency },
       { accountId: bank.id, direction: 'credit', amount, currency: exp.currency },
     ],
-  });
+  }, db);
 }
 
 /** Expense (soft-)deleted → mirrored reversal. */
-export async function reverseExpense(actor: Actor | null, expenseId: string): Promise<void> {
-  await reverseSource(actor, 'expense', expenseId, 'Reversal – expense deleted');
+export async function reverseExpense(actor: Actor | null, expenseId: string, db: DbOrTx = getDb().db): Promise<void> {
+  await reverseSource(actor, 'expense', expenseId, 'Reversal – expense deleted', db);
 }
 
 /** Money-relevant expense edit → reverse the old posting, post the new state. */
-export async function repostExpense(actor: Actor | null, exp: ExpenseLike): Promise<void> {
-  await reverseSource(actor, 'expense', exp.id, 'Reversal – expense updated');
-  await postExpense(actor, exp);
+export async function repostExpense(actor: Actor | null, exp: ExpenseLike, db: DbOrTx = getDb().db): Promise<void> {
+  await reverseSource(actor, 'expense', exp.id, 'Reversal – expense updated', db);
+  await postExpense(actor, exp, db);
 }
 
 /** Manual income document → debit Bank / credit a revenue account. */
@@ -410,22 +465,28 @@ export async function deleteAccount(actor: Actor, id: string): Promise<void> {
   await writeActivity(db, { entityType: 'account', entityId: id, action: 'deleted', before: { name: acc.name }, actorId: actor.userId, actorType: actor.actorType });
 }
 
-/** Sign-adjusted balance: assets/expenses grow with debits, the rest with credits. */
-export async function accountBalance(id: string, params: { from?: string; to?: string }): Promise<{ accountId: string; balance: number }> {
+/**
+ * Sign-adjusted balance per currency: assets/expenses grow with debits, the
+ * rest with credits. `balance` is the one number older clients read; it is
+ * null when the account holds more than one currency.
+ */
+export async function accountBalance(id: string, params: { from?: string; to?: string }): Promise<{ accountId: string; balance: number | null; balances: { currency: string; balance: number }[] }> {
   const { db } = getDb();
   const [acc] = await db.select().from(schema.accounts).where(eq(schema.accounts.id, id));
   if (!acc) throw err.notFound('Account not found');
   const debitPositive = acc.type === 'asset' || acc.type === 'expense';
-  const [row] = await db.execute(sql`
-    select coalesce(sum(case when p.direction = 'debit' then p.amount_base else -p.amount_base end), 0) as net
+  const rows = await db.execute(sql`
+    select p.currency, sum(case when p.direction = 'debit' then p.amount else -p.amount end) as net
     from ledger_postings p
     join ledger_transactions t on t.id = p.transaction_id
     where p.account_id = ${id}
       ${params.from ? sql`and t.date >= ${params.from}` : sql``}
       ${params.to ? sql`and t.date <= ${params.to}` : sql``}
+    group by p.currency order by p.currency
   `) as any[];
-  const net = Number(row?.net ?? 0);
-  return { accountId: id, balance: round2(debitPositive ? net : -net) };
+  const balances = rows.map((r) => ({ currency: r.currency as string, balance: round2(debitPositive ? Number(r.net) : -Number(r.net)) }))
+    .filter((b) => b.balance !== 0);
+  return { accountId: id, balance: balances.length > 1 ? null : balances[0]?.balance ?? 0, balances };
 }
 
 // ─── journal ──────────────────────────────────────────────────────────────────

@@ -64,8 +64,15 @@ export const sendDocumentSchema = z.object({
   senderId: z.string().min(1).optional(),
 });
 
+/**
+ * A payment settles an invoice in the invoice's own currency. When the client
+ * pays the equivalent in another one, either name that currency here and the
+ * invoice's rate converts it, or give the amount settled plus what `received`
+ * holds (the bank's rate that day differed). Any other currency is refused.
+ */
 export const paymentInputSchema = z.object({
   amount: z.number().positive(),
+  received: z.object({ amount: z.number().positive(), currency: z.string().length(3) }).nullable().optional(),
   currency: z.string().length(3),
   date: z.string(),
   method: z.enum(PAYMENT_METHODS).default('bank'),
@@ -175,7 +182,7 @@ export const profitabilityQuerySchema = z.object({
 // ─── Ledger (double-entry core) ────────────────────────────────────────────────
 export const ACCOUNT_TYPES = ['asset', 'liability', 'equity', 'revenue', 'expense'] as const;
 export type AccountType = (typeof ACCOUNT_TYPES)[number];
-export const LEDGER_SOURCE_TYPES = ['invoice', 'payment', 'expense', 'income', 'manual', 'reversal'] as const;
+export const LEDGER_SOURCE_TYPES = ['invoice', 'payment', 'credit_note', 'expense', 'income', 'manual', 'reversal'] as const;
 
 const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
 

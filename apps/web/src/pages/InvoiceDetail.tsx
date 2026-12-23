@@ -6,8 +6,8 @@ import { usePageTitle } from '../lib/tabs';
 import { api, appOrigin, ApiError } from '../lib/api';
 import { Button, Input, Select, Textarea, Card, Breadcrumbs, Skeleton, Tooltip, Spinner, fmtMoney, fmtDate, cn } from '../components/ui';
 import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../components/overlays';
-import { Send, Download, Ban, Plus, ExternalLink, FilePlus2, Eye, Banknote, Landmark, Mail, Paperclip, AlertTriangle, Pencil } from 'lucide-react';
-import { invoicePaymentDetails, equivalentAmount } from '@ordi/shared';
+import { Send, Download, Ban, CheckCheck, Plus, ExternalLink, FilePlus2, Eye, Banknote, Landmark, Mail, Paperclip, AlertTriangle, Pencil } from 'lucide-react';
+import { invoicePaymentDetails, equivalentAmount, settledAmount } from '@ordi/shared';
 import { useT, extendDict } from '../lib/i18n';
 import { openExternal } from '../lib/desktop';
 import { InlineEdit } from '../components/crm/detail';
@@ -47,6 +47,11 @@ extendDict({
     'finance.resend': 'Send again',
     'finance.sending': 'Sending…',
     'finance.paymentRecorded': 'Payment recorded',
+    'finance.markSent': 'Mark as sent',
+    'finance.markSentTitle': 'Mark {number} as sent?',
+    'finance.markSentBody': 'No email goes out. Use it when the client already has the invoice another way. It then counts as owed, and its lines, currency and discount are fixed.',
+    'finance.markedSent': 'Invoice marked as sent',
+    'finance.markSentFailed': 'Could not mark the invoice as sent',
     'finance.status.draft': 'Draft',
     'finance.status.sent': 'Sent',
     'finance.status.viewed': 'Viewed',
@@ -102,6 +107,11 @@ extendDict({
     'finance.resend': 'Надіслати ще раз',
     'finance.sending': 'Надсилаємо…',
     'finance.paymentRecorded': 'Оплату зафіксовано',
+    'finance.markSent': 'Позначити надісланим',
+    'finance.markSentTitle': 'Позначити {number} надісланим?',
+    'finance.markSentBody': 'Лист не надсилається. Це для випадку, коли клієнт уже отримав рахунок інакше. Після цього рахунок вважається виставленим, а його позиції, валюту і знижку змінити не можна.',
+    'finance.markedSent': 'Рахунок позначено надісланим',
+    'finance.markSentFailed': 'Не вдалося позначити рахунок надісланим',
     'finance.status.draft': 'Чернетка',
     'finance.status.sent': 'Надіслано',
     'finance.status.viewed': 'Переглянуто',
@@ -213,6 +223,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
   const [showPayment, setShowPayment] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [showSend, setShowSend] = useState(false);
+  const [showMarkSent, setShowMarkSent] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [mail, setMail] = useState({ to: '', subject: '', body: '', senderId: '' });
   const invoice = useQuery({ queryKey: ['invoice', id], queryFn: () => api.get<Invoice>(`/invoices/${id}`) });
@@ -245,8 +256,8 @@ export function InvoiceDetailPage({ id }: { id: string }) {
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.pdfFailed')),
   });
 
-  // Dates, currency, language, tax and discount stay editable at any status;
-  // the API refuses item changes once the invoice has been sent.
+  // Dates, language and where it is paid stay editable at any status; the API
+  // refuses new items, currency or discount once the invoice has been sent.
   const edit = useMutation({
     mutationFn: (body: Record<string, unknown>) => api.patch(`/invoices/${id}`, { ...body, version: invoice.data?.version }),
     onSuccess: () => { setShowEdit(false); toast(t('finance.invoiceUpdated')); invalidate(); },
@@ -274,7 +285,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
     },
     // The API's message names the real cause (no SMTP, a rejected address,
     // a connection refused) – show it rather than a generic failure.
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.sendFailed')),
+    onError: (e) => { invalidate(); toast.error(e instanceof ApiError ? e.message : t('finance.sendFailed')); },
   });
   const openSend = () => {
     send.reset();
@@ -286,6 +297,11 @@ export function InvoiceDetailPage({ id }: { id: string }) {
     mutationFn: () => api.post(`/invoices/${id}/cancel`),
     onSuccess: () => { setShowCancel(false); toast(t('finance.invoiceCanceled')); invalidate(); },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.cancelFailed')),
+  });
+  const markSent = useMutation({
+    mutationFn: () => api.post(`/invoices/${id}/mark-sent`),
+    onSuccess: () => { setShowMarkSent(false); toast(t('finance.markedSent')); invalidate(); },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.markSentFailed')),
   });
   // `received` is what arrived in the currency the client pays the
   // equivalent in; `amount` is what it settles, in the invoice's currency.
@@ -299,6 +315,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
       date: pay.date || todayIso(),
       method: pay.method,
       ...(payIn && Number(pay.received) > 0 ? {
+        received: { amount: Number(pay.received), currency: payIn },
         notes: t('finance.receivedNote')
           .replace('{amount}', fmtMoney(Number(pay.received), payIn))
           .replace('{rate}', String(payRate)).replace('{currency}', payIn).replace('{base}', invoice.data?.currency ?? 'USD'),
@@ -406,7 +423,11 @@ export function InvoiceDetailPage({ id }: { id: string }) {
             )
           )}
           <Button size="sm" variant="outline" onClick={() => pdf.mutate()} disabled={pdf.isPending}>{pdf.isPending ? <Spinner className="h-3.5 w-3.5" /> : <Download size={14} />} PDF</Button>
-          {can('finance.payments') && outstanding > 0 && (
+          {can('finance.send') && iv.status === 'draft' && (
+            <Button size="sm" variant="outline" onClick={() => setShowMarkSent(true)} disabled={markSent.isPending}><CheckCheck size={14} /> {t('finance.markSent')}</Button>
+          )}
+          {/* A draft asks for nothing yet: it is sent, or marked as sent, before it is paid. */}
+          {can('finance.payments') && outstanding > 0 && iv.status !== 'draft' && iv.status !== 'canceled' && (
             <Button
               size="sm"
               onClick={() => {
@@ -694,7 +715,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
                   id="pay-received" autoFocus type="number" min={0} step="0.01" value={pay.received}
                   onChange={(e) => {
                     const received = e.target.value;
-                    setPay((p) => ({ ...p, received, amount: Number(received) > 0 ? String(Math.round(Number(received) / payRate * 100) / 100) : '' }));
+                    setPay((p) => ({ ...p, received, amount: Number(received) > 0 ? String(settledAmount(Number(received), payRate, outstanding)) : '' }));
                   }}
                 />
               </div>
@@ -726,6 +747,16 @@ export function InvoiceDetailPage({ id }: { id: string }) {
           </DialogFooter>
         </DialogBody>
       </Dialog>
+
+      <ConfirmDialog
+        open={showMarkSent}
+        onClose={() => setShowMarkSent(false)}
+        onConfirm={() => markSent.mutate()}
+        title={t('finance.markSentTitle').replace('{number}', iv.number ?? '')}
+        body={t('finance.markSentBody')}
+        confirmLabel={t('finance.markSent')}
+        pending={markSent.isPending}
+      />
 
       <ConfirmDialog
         open={showCancel}

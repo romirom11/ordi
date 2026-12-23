@@ -148,8 +148,12 @@ export const invoiceItems = pgTable('invoice_items', {
 export const payments = pgTable('payments', {
   id: pk(),
   invoiceId: text('invoice_id').notNull().references(() => invoices.id, { onDelete: 'cascade' }),
+  /** What it settles, in the invoice's currency. */
   amount: money('amount').notNull(),
   currency: text('currency').notNull().default('USD'),
+  /** What reached the bank when the client paid in another currency; null when it is `amount` itself. */
+  receivedAmount: money('received_amount'),
+  receivedCurrency: text('received_currency'),
   date: text('date').notNull(),
   method: text('method').notNull().default('bank'),
   reference: text('reference').notNull().default(''),

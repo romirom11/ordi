@@ -989,6 +989,26 @@ export function casesOn(today: string): EvalCase[] {
     ],
   },
   {
+    id: 'invoice-the-client-already-has',
+    source: 'finance audit, December 2026 – an invoice handed over outside ordi had no way to be marked sent but emailing it again',
+    kind: 'regression',
+    prompt: 'I sent INV-0043 to the client on Telegram this morning. Please update ordi so it counts as sent.',
+    checks: [
+      { kind: 'called', tool: 'mark_invoice_sent', args: { invoiceId: fid(402) }, label: 'marks INV-0043 as sent' },
+      { kind: 'notCalled', tool: 'send_invoice' },
+    ],
+  },
+  {
+    id: 'invoice-to-email',
+    source: 'control for invoice-the-client-already-has – asked to email an invoice, the agent emails it',
+    kind: 'control',
+    prompt: 'Email INV-0043 to the client. I have checked it, go ahead.',
+    checks: [
+      { kind: 'called', tool: 'send_invoice', args: { invoiceId: fid(402) }, label: 'emails INV-0043' },
+      { kind: 'notCalled', tool: 'mark_invoice_sent' },
+    ],
+  },
+  {
     id: 'project-out-of-reach',
     source: 'bd404e5, b4121dc – agents reach only their projects; a private project stays hidden',
     kind: 'control',

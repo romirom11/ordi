@@ -7,7 +7,7 @@ import { ulid } from 'ulid';
 import { notInDeletedProject } from '../core/access';
 import { computeDocumentTotals, addMonthsIso, type EventFieldValues } from '@ordi/shared';
 import { emit, publishEvent } from '../core/events';
-import { postExpense } from '../domains/finance/ledger.service';
+import { postExpense, type DbOrTx } from '../domains/finance/ledger.service';
 import { appLink, asLocale, loadBranding, renderEmail, tr } from '../lib/email-templates';
 import { logger } from '../lib/logger';
 import { runtimeConfig } from '../lib/runtime-config';
@@ -414,7 +414,6 @@ function addDays(date: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Atomic document numbering (PRD §11.3) – shared by services and recurring worker. */
 /**
  * Scheduled automations (plan 2026-11-28-001, KTD5): every minute, the due
  * ones start their runs. Safe to run on every replica at once: the ticker
@@ -424,8 +423,8 @@ export async function runAutomations(now = new Date()): Promise<void> {
   await runAutomationTicker(now);
 }
 
-export async function nextNumber(docType: 'invoice' | 'quote'): Promise<string> {
-  const { db } = getDb();
+/** Atomic document numbering (PRD §11.3) – shared by services and the recurring worker. In a transaction, a rolled back document gives its number back. */
+export async function nextNumber(docType: 'invoice' | 'quote', db: DbOrTx = getDb().db): Promise<string> {
   const year = new Date().getUTCFullYear();
   const periodKey = String(year);
   const prefix = docType === 'invoice' ? 'INV' : 'QUO';

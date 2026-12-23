@@ -10,8 +10,9 @@
  * kind:
  * - read – changes nothing.
  * - write – creates records or edits fields; the next call can set them back.
- * - destructive – deletes something, replaces a whole text body, or sends
- *   something out of ordi that cannot be called back.
+ * - destructive – deletes something, replaces a whole text body, sends
+ *   something out of ordi that cannot be called back, or issues a document
+ *   that cannot go back to draft.
  *
  * A destructive tool is also what waits for a person's approval when the
  * token carries the confirm policy `irreversible` (an agent run with "Ask
@@ -166,6 +167,8 @@ export const MCP_TOOLS = {
   create_invoice_from_time: { title: 'Draft an invoice from unbilled time', kind: 'write' },
   create_invoice_from_project: { title: 'Draft an invoice from a project', kind: 'write' },
   send_invoice: { title: 'Email an invoice to the client', kind: 'destructive', openWorld: true },
+  // Emails nothing itself, but nothing takes it back: revenue is booked, the amounts lock and payment reminders may follow.
+  mark_invoice_sent: { title: 'Mark an invoice as sent', kind: 'destructive' },
   record_payment: { title: 'Record a received payment', kind: 'write' },
   create_quote: { title: 'Create a quote', kind: 'write' },
 

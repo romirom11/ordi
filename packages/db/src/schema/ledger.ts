@@ -4,7 +4,7 @@
  * Users keep working with documents (invoices, payments, expenses, income);
  * every economic event those documents produce is mirrored here as a balanced
  * ledger transaction with >= 2 postings. The service layer enforces the
- * invariant sum(debit amount_base) == sum(credit amount_base) per transaction.
+ * invariant sum(debit amount) == sum(credit amount) per currency in a transaction.
  */
 import { pgTable, text, boolean, integer, numeric, index, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { pk, timestamps, createdBy, money } from './_shared';
@@ -33,7 +33,7 @@ export const ledgerTransactions = pgTable('ledger_transactions', {
   date: text('date').notNull(), // YYYY-MM-DD
   description: text('description').notNull().default(''),
   status: text('status').notNull().default('posted'), // posted | void
-  sourceType: text('source_type'), // invoice | payment | expense | income | manual | reversal
+  sourceType: text('source_type'), // invoice | payment | credit_note | expense | income | manual | reversal
   sourceId: text('source_id'),
   projectId: text('project_id').references(() => projects.id),
   companyId: text('company_id').references(() => companies.id),
@@ -52,8 +52,9 @@ export const ledgerPostings = pgTable('ledger_postings', {
   direction: text('direction').notNull(), // debit | credit
   amount: money('amount').notNull(),
   currency: text('currency').notNull().default('USD'),
-  // FX plumbing: exchange_rate converts `amount` (document currency) into
-  // `amount_base` (workspace default currency). Rate is 1 until FX lands.
+  // FX plumbing for later. Until real rates land the rate is a placeholder 1
+  // and amount_base repeats `amount` in the posting's own currency: totals read
+  // `amount`, grouped by currency.
   exchangeRate: numeric('exchange_rate').notNull().default('1'),
   amountBase: money('amount_base').notNull(),
 }, (t) => ({

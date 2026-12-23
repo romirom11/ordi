@@ -81,6 +81,16 @@ export function invoicePaymentDetails(
   return invoicePaymentAccount(inv, settings)?.details.trim() || null;
 }
 
+/**
+ * What `received` in the currency the client pays in settles, in the invoice's
+ * own. The full equivalent of `outstanding` settles all of it: a rate below 1
+ * would otherwise leave cents owed after converting there and back.
+ */
+export function settledAmount(received: number, exchangeRate: number, outstanding: number): number {
+  const got = Math.round(received * 100) / 100;
+  return got === equivalentAmount(outstanding, exchangeRate) ? outstanding : Math.round(got / exchangeRate * 100) / 100;
+}
+
 /** `amount` in the currency the client pays in, rounded to cents; null when no conversion applies. */
 export function equivalentAmount(amount: number, exchangeRate: string | number | null | undefined): number | null {
   const rate = Number(exchangeRate);

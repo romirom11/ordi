@@ -734,6 +734,14 @@ describe('summaries', () => {
     expect(forMember).not.toContain('INV-0042');
   });
 
+  it('marking an invoice as sent waits too: it cannot go back to draft', async () => {
+    const { res } = await agentCalls('mark_invoice_sent', { invoiceId });
+    const { proposalId } = JSON.parse(textOf(res));
+    const [inv] = await getDb().db.select({ status: schema.invoices.status }).from(schema.invoices).where(eq(schema.invoices.id, invoiceId));
+    expect(inv!.status).toBe('draft');
+    expect((await json(reqAs(ws.users.owner!.cookie).get(`/agent-proposals/${proposalId}`))).summary).toBe('Mark an invoice as sent: INV-0042 – Acme Confidential');
+  });
+
   it('a proposal on a task the reader cannot open does not exist for them', async () => {
     const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Hidden' });
     const { proposalId } = JSON.parse(textOf(res));
