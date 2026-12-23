@@ -99,3 +99,42 @@ describe('update_project', () => {
     expect(res.content[0].text).toContain('Nothing to update');
   });
 });
+
+describe('project rates', () => {
+  function withRates(rows: Row[]) {
+    const fake = fakeOrdi(null);
+    const calls: Row[] = [];
+    const get = fake.client.get.bind(fake.client);
+    fake.client.get = async <T>(path: string): Promise<T> => (
+      path === `/time/rates?projectId=${PROJECT_ID}` ? { data: rows } as T : get<T>(path));
+    fake.client.post = async <T>(path: string, input?: unknown): Promise<T> => { calls.push({ path, input }); return { id: 'r1' } as T; };
+    fake.client.del = async <T>(path: string): Promise<T> => { calls.push({ path }); return { ok: true } as T; };
+    return { ...fake, calls };
+  }
+
+  it('reads the default rate apart from the rates set for one person', async () => {
+    const client = await connect(withRates([
+      { id: 'r1', userId: null, hourlyRate: '40.00', currency: 'USD' },
+      { id: 'r2', userId: 'u1', hourlyRate: '55.50', currency: 'EUR' },
+    ]).client);
+    const res = body(await client.callTool({ name: 'get_project_rates', arguments: { project: 'content' } }));
+    expect(res.default).toEqual({ hourlyRate: 40, currency: 'USD' });
+    expect(res.people).toEqual([{ userId: 'u1', hourlyRate: 55.5, currency: 'EUR' }]);
+  });
+
+  it('sets the default rate, never a person\'s, and asks for a currency', async () => {
+    const fake = withRates([]);
+    const client = await connect(fake.client);
+    const missing: any = await client.callTool({ name: 'set_project_rate', arguments: { project: 'CONTENT', hourlyRate: 40 } });
+    expect(missing.isError).toBe(true);
+    await client.callTool({ name: 'set_project_rate', arguments: { project: 'CONTENT', hourlyRate: 40, currency: 'eur' } });
+    expect(fake.calls).toEqual([{ path: '/time/rates', input: { projectId: PROJECT_ID, hourlyRate: 40, currency: 'EUR' } }]);
+  });
+
+  it('clears only the default rate', async () => {
+    const fake = withRates([{ id: 'r2', userId: 'u1', hourlyRate: '55', currency: 'EUR' }, { id: 'r1', userId: null, hourlyRate: '40', currency: 'USD' }]);
+    const client = await connect(fake.client);
+    await client.callTool({ name: 'set_project_rate', arguments: { project: 'CONTENT', hourlyRate: null } });
+    expect(fake.calls).toEqual([{ path: '/time/rates/r1' }]);
+  });
+});

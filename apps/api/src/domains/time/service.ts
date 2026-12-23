@@ -501,6 +501,7 @@ export async function deleteRate(actor: Actor, id: string): Promise<void> {
   const { db } = getDb();
   const [rate] = await db.select().from(schema.projectRates).where(eq(schema.projectRates.id, id));
   if (!rate) throw err.notFound('Rate not found');
+  await assertProject(actor, rate.projectId, 'admin');
   await db.delete(schema.projectRates).where(eq(schema.projectRates.id, id));
   await writeActivity(db, { entityType: 'project_rate', entityId: id, action: 'deleted', before: rate as any, actorId: actor.userId, actorType: actor.actorType });
 }

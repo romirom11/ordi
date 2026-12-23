@@ -478,7 +478,7 @@ Tracking time against tasks for two goals: an internal picture of workload, and 
 - **Timer:** start/stop on a task (one active timer per user; starting a new one stops the previous one); an active timer indicator in the top bar everywhere; a note on the entry.
 - **Manual entries:** date, duration, task, note; editing your own entries; time.manage: editing other people's.
 - **Billable:** a flag (default from the project settings); hourly_rate is snapshotted into the entry at creation time from project_rates (personal rate → project default → 0).
-- **Rates:** project_rates in the project settings (currency = the client's currency): the project's default rate + per-user overrides. Edited by a project admin with finance.settings or time.manage.
+- **Rates:** project_rates in the project settings (currency = the client's currency): the project's default rate + per-user overrides. Edited by a project admin with finance.settings or time.manage. The default rate is the "Hourly rate" row in the project settings and the MCP tools `get_project_rates` / `set_project_rate`; a change applies to time logged from then on.
 - **Reports (time.read_all):** a summary for a period: by project / person / client; billable vs non-billable; unbilled billable time (invoice_item_id IS NULL) as a separate slice. CSV export.
 - **My time:** a weekly grid of your own entries, with inline editing.
 
