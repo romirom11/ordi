@@ -365,6 +365,12 @@ function cardOut(client: OrdiClient, item: Row, thread: CommentThread) {
     media,
     mediaNote: item.mediaNote ?? null, blocker: item.blocker ?? null, sources: item.sources ?? [], targetUrl: item.targetUrl ?? null,
     externalKey: item.externalKey ?? null, siblingOf: item.siblingOf ?? null,
+    // The same publication on other accounts: each is read, written, reviewed and published by its own id.
+    otherAccounts: ((item.siblings ?? []) as Row[]).map((s) => ({
+      id: s.id, url: contentItemPath(String(s.id)), version: s.version, status: s.status, brand: s.brand?.name,
+      account: s.account?.handle, network: s.account?.network?.name, type: s.type, publishAt: s.publishAt, sameText: !!s.sameText,
+      ...(s.publishedUrl ? { publishedUrl: s.publishedUrl } : {}),
+    })),
     textBy: item.textBy ? { name: item.textBy.name, you: !!item.textBy.you } : null,
     canEdit: !!item.access?.edit,
     ...(item.returned && thread.returnReason ? { returnReason: thread.returnReason } : {}),
@@ -662,19 +668,40 @@ export function registerContentTools(
     return { brand: b.brand, network: b.network, rules: b.rules, task: b.task };
   }));
 
-  server.tool('create_content', 'Add a publication to the content plan, for one account of a brand, as an idea or a draft. Read the brand\'s card with get_brand first and write by it. '
+  server.tool('create_content', 'Add a publication to the content plan, for one account of a brand, as an idea or a draft; for several accounts at once, name the others in also. Each is then its own publication, with its own text, review and approval. Read the brand\'s card with get_brand first and write by it. '
     + 'Returns the text-check warnings (each part against the network\'s length limit; words and symbols the brand card bans, the em dash included). The publication is saved anyway: fix every warning with update_content before you submit_for_review. '
     + 'For a plan you will write again (a migration, a monthly generation run), use upsert_content with your own key instead, so a re-run updates instead of filing twins. ' + APPROVAL_RULE, {
     brand: z.string().optional().describe('Brand name or id; needed when the account handle is not unique'),
     account: z.string().describe('The account it goes out from: handle (@ordi_one) or id, from get_brand'),
     ...writeFields,
     status: z.enum(['idea', 'draft']).optional().describe('idea or draft (the default)'),
+    also: z.array(z.object({
+      account: z.string().describe('Another account of the same brand: handle or id'),
+      type: z.enum(CONTENT_ITEM_TYPES).optional().describe('Left out: the type above'),
+      parts: writeFields.parts.describe('Its text, written for that network. Left out: the text above'),
+    })).max(20).optional().describe('The same publication for more accounts of the brand: a linked version for each, created together or not at all'),
   }, (args) => wrap(async () => {
-    const { brand, account } = await resolveAccount(client, args.account, args.brand);
+    const brands = (await client.get<{ data: Row[] }>('/content/brands')).data;
+    const { brand, account } = await resolveAccount(client, args.account, args.brand, brands);
+    const also = [];
+    for (const v of args.also ?? []) {
+      const target = await resolveAccount(client, v.account, String(brand.id), brands);
+      also.push({ accountId: target.account.id, ...(v.type ? { type: v.type } : {}), ...(v.parts ? { parts: partsBody(v.parts) } : {}) });
+    }
     const item = await client.post<Row>('/content/items', {
-      accountId: account.id, ...writeBody(args, brand), ...(args.status ? { status: args.status } : {}),
+      accountId: account.id, ...writeBody(args, brand), ...(args.status ? { status: args.status } : {}), ...(also.length ? { also } : {}),
     });
-    return writeReceipt(item);
+    if (!also.length) return writeReceipt(item);
+    // Each version has its own limit, so its own warnings to fix.
+    // They are written already: one that cannot be read now is still named, so nobody files them again.
+    const siblings = (item.siblings ?? []) as Row[];
+    const read = await Promise.allSettled(siblings.map((s) => client.get<Row>(apiPath`/content/items/${String(s.id)}`)));
+    return writeReceipt(item, {
+      otherAccounts: read.map((r, i) => (r.status === 'fulfilled' ? writeReceipt(r.value) : {
+        id: siblings[i]!.id, url: contentItemPath(String(siblings[i]!.id)), version: siblings[i]!.version, account: siblings[i]!.account?.handle,
+        next: 'Created, but its warnings could not be read: read it with get_content before submit_for_review.',
+      })),
+    });
   }, VERSIONED));
 
   server.tool('update_content', 'Change a publication: its text, type, account (of the same brand), time, topic, rubric, media note, blocker, sources, target link or assignee. Read it with get_content first and send the version it gave: if someone changed it meanwhile the call is refused, so read it again and re-apply your change. '
@@ -790,7 +817,7 @@ export function registerContentTools(
     }
   }));
 
-  server.tool('duplicate_content', 'Copy a publication to another account, as a linked draft: one publication goes out from one account, so cross-posting is a copy per account. On another brand the rubric and assignee are left behind. '
+  server.tool('duplicate_content', 'Copy a publication to another account, as a linked draft: one publication goes out from one account, so cross-posting is a copy per account (get_content lists them under otherAccounts). On another brand the rubric and assignee are left behind. '
     + 'The copy needs its own text check (another network has another length limit), its own submit_for_review and its own approval by a person.', {
     id: z.string().describe('The publication to copy'),
     account: z.string().describe('The account the copy goes out from: handle or id'),

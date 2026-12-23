@@ -245,7 +245,18 @@ export const contentItemInputSchema = z.object({
   type: contentItemFields.type.default('post'),
   /** A new publication starts as an idea or a draft; review and approval have their own routes. */
   status: z.enum(['idea', 'draft']).default('draft'),
+  /**
+   * The same publication for more accounts of the brand (plan 2026-12-24-004,
+   * R11): one linked publication each, created together or not at all. A
+   * version left without parts takes the text of the first.
+   */
+  also: z.array(z.object({
+    accountId: idSchema,
+    type: contentItemFields.type.optional(),
+    parts: contentItemFields.parts.optional(),
+  })).max(20),
 }).partial({
+  also: true,
   publishAt: true, timezone: true, topic: true, mediaNote: true, blocker: true, sources: true, targetUrl: true,
   assigneeId: true, rubricId: true, ideaId: true, externalKey: true, customFields: true, parts: true,
 });

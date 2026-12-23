@@ -4,21 +4,26 @@
  * change – the account used last, tomorrow at the usual hour, the rubric
  * furthest under its target. The rest is folded (ItemDetails.tsx).
  *
+ * It can go out on several accounts of the brand at once (U4): the text
+ * written first is everyone's until a version is changed for its own network,
+ * and saving creates one linked publication for each.
+ *
  * Nothing is saved until the person says so. Text typed and not saved is
  * kept in this browser for a week, with the account it is for, so closing the composer by mistake loses nothing.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Plus, X } from 'lucide-react';
 import { checkContentText } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useMe } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import { useRubricBalance, useWorkspaceTimeZone, type ContentBrand, type ContentItem } from '../../lib/queries';
-import { Button } from '../ui';
+import { Button, SegmentedControl, cn } from '../ui';
 import { DateTimeField } from '../DatePicker';
 import { SearchSelect } from '../SearchSelect';
-import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
-import { accountOptions } from './shared';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, toast } from '../overlays';
+import { NetworkIcon, accountOptions } from './shared';
 import { fill } from './i18n';
 import { PartsEditor } from './PartsEditor';
 import { WritingHelp } from './WritingHelp';
@@ -27,7 +32,10 @@ import { MULTI_PART_TYPES, reviewGaps, typeForParts, type ItemDraft } from './it
 import { fromZonedInput, toZonedInput } from './schedule';
 import { clockOf, defaultPublishAt, defaultRubricId, readLastUsed, rememberLastUsed } from './compose';
 import { periodRange } from './balance';
+import { NetworkPreview } from './NetworkPreview';
+import { alsoBody, hasText, promote, trimParts, typeOfParts, versionParts, type Parts, type Version } from './versions';
 import './planI18n';
+import './versionsI18n';
 import './composeI18n';
 
 /** How long text that was never saved is kept in this browser. */
@@ -36,27 +44,35 @@ const UNSENT_MS = 7 * 86_400_000;
 const unsentKey = (userId: string) => `ordi:content:unsent:${userId}`;
 
 /** The text with the account it was written for: it never moves to another one by itself. */
-interface Unsent { parts: { body: string }[]; accountId: string }
+interface Unsent { parts: Parts; accountId: string; versions: Version[] }
+
+const readParts = (v: unknown): Parts | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').map((body) => ({ body })) : null);
 
 function readUnsent(userId: string): Unsent | null {
   try {
-    const v = JSON.parse(localStorage.getItem(unsentKey(userId)) ?? 'null') as { parts?: unknown; accountId?: unknown; at?: unknown } | null;
-    if (!v || !Array.isArray(v.parts) || typeof v.at !== 'number' || Date.now() - v.at > UNSENT_MS) return null;
-    const parts = v.parts.filter((x): x is string => typeof x === 'string').map((body) => ({ body }));
-    return hasText(parts) ? { parts, accountId: typeof v.accountId === 'string' ? v.accountId : '' } : null;
+    const v = JSON.parse(localStorage.getItem(unsentKey(userId)) ?? 'null') as { parts?: unknown; accountId?: unknown; versions?: unknown; at?: unknown } | null;
+    const parts = readParts(v?.parts);
+    if (!v || !parts || typeof v.at !== 'number' || Date.now() - v.at > UNSENT_MS) return null;
+    const versions = (Array.isArray(v.versions) ? v.versions as { accountId?: unknown; parts?: unknown }[] : [])
+      .flatMap((x) => (typeof x?.accountId === 'string' ? [{ accountId: x.accountId, parts: readParts(x.parts) }] : []));
+    return anyText(parts, versions) ? { parts, accountId: typeof v.accountId === 'string' ? v.accountId : '', versions } : null;
   } catch {
     return null;
   }
 }
 
-function writeUnsent(userId: string, { parts, accountId }: Unsent): void {
+function writeUnsent(userId: string, { parts, accountId, versions }: Unsent): void {
   try {
-    if (hasText(parts)) localStorage.setItem(unsentKey(userId), JSON.stringify({ parts: parts.map((p) => p.body), accountId, at: Date.now() }));
+    if (anyText(parts, versions)) {
+      localStorage.setItem(unsentKey(userId), JSON.stringify({
+        parts: parts.map((p) => p.body), accountId, versions: versions.map((v) => ({ accountId: v.accountId, parts: v.parts?.map((p) => p.body) ?? null })), at: Date.now(),
+      }));
+    }
     else localStorage.removeItem(unsentKey(userId));
   } catch { /* storage unavailable: the text lives as long as the page */ }
 }
 
-const hasText = (parts: { body: string }[]): boolean => parts.some((p) => p.body.trim());
+const anyText = (parts: Parts, versions: readonly Version[]): boolean => hasText(parts) || versions.some((v) => v.parts && hasText(v.parts));
 
 /** Before an account is chosen the text is only text: no limit, no name. */
 const NO_NETWORK = { kind: 'other', name: '', charLimit: null };
@@ -66,11 +82,10 @@ const EMPTY: Omit<ItemDraft, 'accountId' | 'timezone' | 'publishAt' | 'rubricId'
 };
 
 /** What POST /content/items takes of a draft. */
-function createBody(d: ItemDraft, status: 'idea' | 'draft'): Record<string, unknown> {
-  const parts = [...d.parts];
-  while (parts.length && !parts[parts.length - 1]!.body.trim()) parts.pop();
+function createBody(d: ItemDraft, versions: readonly Version[], status: 'idea' | 'draft'): Record<string, unknown> {
   return {
-    accountId: d.accountId, type: d.type, status, publishAt: d.publishAt, timezone: d.timezone, topic: d.topic.trim(), parts,
+    accountId: d.accountId, type: d.type, status, publishAt: d.publishAt, timezone: d.timezone, topic: d.topic.trim(), parts: trimParts(d.parts),
+    ...(versions.length ? { also: alsoBody(versions, d.type) } : {}),
     ...(d.rubricId ? { rubricId: d.rubricId } : {}),
     ...(d.assigneeId ? { assigneeId: d.assigneeId } : {}),
     ...(d.targetUrl.trim() ? { targetUrl: d.targetUrl.trim() } : {}),
@@ -101,6 +116,11 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
       parts: unsent?.parts ?? [{ body: '' }], type: typeForParts('post', unsent?.parts.length ?? 1),
     };
   });
+  const [versions, setVersions] = useState<Version[]>(() => readUnsent(me)?.versions ?? []);
+  // The account whose text is on the screen: the first one's unless a version is picked.
+  const [tab, setTab] = useState('');
+  const [view, setView] = useState<'write' | 'preview'>('write');
+  const [removing, setRemoving] = useState<string | null>(null);
   const [restored, setRestored] = useState(() => readUnsent(me) !== null);
   // The person chose the rubric (or no rubric) themselves: the default no longer follows the brand.
   const [rubricPicked, setRubricPicked] = useState(false);
@@ -120,7 +140,7 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
       const has = (id: string | null | undefined): id is string => !!id && accounts.some((a) => a.account.id === id);
       setDraft((d) => {
         // Text already written stays with its account; when that one is gone, the person says where it goes.
-        const accountId = hasText(d.parts) ? (has(d.accountId) ? d.accountId : '')
+        const accountId = anyText(d.parts, versions) ? (has(d.accountId) ? d.accountId : '')
           : has(preferred) ? preferred : has(d.accountId) ? d.accountId : has(last.accountId) ? last.accountId : accounts[0]!.account.id;
         return { ...d, accountId, timezone: d.timezone || workspaceTz! };
       });
@@ -132,7 +152,15 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
 
   const chosen = accounts.find((a) => a.account.id === draft.accountId);
   const brand = chosen?.brand;
-  const network = chosen?.account.network;
+  // Versions stay within the brand; one whose account is gone since is left out.
+  const others = versions.flatMap((v) => {
+    const a = brand?.accounts.find((x) => x.id === v.accountId && !x.archived && x.id !== draft.accountId);
+    return a ? [{ ...v, account: a }] : [];
+  });
+  const shown = others.find((v) => v.accountId === tab);
+  const account = shown?.account ?? chosen?.account;
+  const network = account?.network;
+  const parts = shown ? versionParts(shown, draft.parts) : draft.parts;
 
   // Tomorrow at the brand's usual hour, until the person sets a time.
   useEffect(() => {
@@ -141,8 +169,8 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
   }, [open, timePicked, brand?.id, draft.timezone]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (open && draft.accountId) writeUnsent(me, draft);
-  }, [open, me, draft.parts, draft.accountId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (open && draft.accountId) writeUnsent(me, { ...draft, versions });
+  }, [open, me, draft.parts, draft.accountId, versions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const month = useMemo(() => periodRange('month', new Date(), { from: '', to: '' })!, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const balance = useRubricBalance(open && brand && hasLiveRubrics(brand) ? brand.id : null, month.from, month.to);
@@ -155,14 +183,34 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
   }, [brand, balance.data, rubricPicked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const warnings = useMemo(
-    () => (brand?.card && network ? checkContentText(draft.parts, network, brand.card) : []),
-    [brand?.card, draft.parts, network],
+    () => (brand?.card && network ? checkContentText(parts, network, brand.card) : []),
+    [brand?.card, parts, network],
   );
-  const setParts = (parts: { body: string }[], type?: ItemDraft['type']) => {
-    setDraft((d) => ({ ...d, parts, type: type ?? typeForParts(d.type, parts.length) }));
+  const needsWork = (p: Parts, n: { name: string; charLimit: number | null }) => !!brand?.card && checkContentText(p, n, brand.card).length > 0;
+  const setParts = (next: Parts, type?: ItemDraft['type']) => {
+    if (shown) setVersions((vs) => vs.map((v) => (v.accountId === shown.accountId ? { ...v, parts: next } : v)));
+    else setDraft((d) => ({ ...d, parts: next, type: type ?? typeForParts(d.type, next.length) }));
+  };
+  // Undoing a suggestion on a version that followed the first text makes it follow again.
+  const followed = useRef(new Set<string>());
+  const applySuggestion = (next: Parts, undoneTo?: ItemDraft['type']) => {
+    const id = shown?.accountId;
+    if (id && undoneTo !== undefined && followed.current.delete(id)) {
+      setVersions((vs) => vs.map((v) => (v.accountId === id ? { ...v, parts: null } : v)));
+      return;
+    }
+    if (id && undoneTo === undefined) { if (shown.parts) followed.current.delete(id); else followed.current.add(id); }
+    setParts(next, undoneTo);
+  };
+  const removeVersion = (accountId: string) => {
+    setVersions((vs) => vs.filter((v) => v.accountId !== accountId));
+    setRemoving(null);
   };
   const reset = () => {
-    writeUnsent(me, { parts: [], accountId: '' });
+    writeUnsent(me, { parts: [], accountId: '', versions: [] });
+    setVersions([]);
+    setTab('');
+    setView('write');
     setRestored(false);
     setRubricPicked(false);
     setTimePicked(false);
@@ -173,34 +221,50 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
 
   const create = useMutation({
     mutationFn: async (review: boolean) => {
-      const made = await api.post<ContentItem>('/content/items', createBody(draft, review ? 'draft' : startAs));
-      if (!review) return { item: made, review, refused: null as string | null };
-      try {
-        const sent = await api.post<ContentItem>(`/content/items/${made.id}/submit`, { version: made.version });
-        return { item: sent, review, refused: null };
-      } catch (e) {
-        // The text is saved either way: the card opens on it and says what is missing.
-        return { item: made, review, refused: e instanceof ApiError ? e.message : t('content.action.failed') };
+      const made = await api.post<ContentItem>('/content/items', createBody(draft, others, review ? 'draft' : startAs));
+      const all = [made, ...(made.siblings ?? [])];
+      const refused: { handle: string; why: string }[] = [];
+      let first = made;
+      if (review) {
+        // Each is reviewed on its own. The text is saved either way: the card opens and says what is missing.
+        for (const one of all) {
+          try {
+            const sent = await api.post<ContentItem>(`/content/items/${one.id}/submit`, { version: one.version });
+            if (one.id === made.id) first = sent;
+          } catch (e) {
+            refused.push({ handle: one.account.handle, why: e instanceof ApiError ? e.message : t('content.action.failed') });
+          }
+        }
       }
+      return { item: first, review, refused, count: all.length };
     },
-    onSuccess: ({ item, review, refused }) => {
+    onSuccess: ({ item, review, refused, count }) => {
       rememberLastUsed(me, item.account.id, item.brand.id, clockOf(item.publishAt, item.timezone));
-      qc.setQueryData(['content-item', item.id], item);
+      // With versions the card is read again: it lists them as they stand after the submit.
+      if (count === 1) qc.setQueryData(['content-item', item.id], item);
       qc.invalidateQueries({ queryKey: ['content-items'] });
       qc.invalidateQueries({ queryKey: ['content-rubric-balance'] });
-      if (refused) toast.error(fill(t('content.compose.submitFailed'), { why: refused }));
-      else toast(t(review ? 'content.done.submitted' : 'content.new.created'));
+      if (count === 1 && refused.length) toast.error(fill(t('content.compose.submitFailed'), { why: refused[0]!.why }));
+      else if (count === 1) toast(t(review ? 'content.done.submitted' : 'content.new.created'));
+      else {
+        const done = count - refused.length;
+        if (done) toast(fill(t(review ? 'content.versions.submitted' : 'content.versions.created'), { n: done }));
+        for (const r of refused) toast.error(fill(t('content.versions.refused'), r));
+      }
       reset();
       onCreated(item.id);
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.action.failed')),
   });
 
-  const written = hasText(draft.parts);
+  const written = anyText(draft.parts, others);
+  // Each version needs a text of its own to review; the first one's gaps are listed with the rest.
+  const missing = others.find((v) => v.parts && !hasText(v.parts));
   // A slot in the plan can be saved with its topic alone and written later.
   const savable = !!brand && (written || !!draft.topic.trim());
-  const ready = !!brand && reviewGaps(draft, brand.rubrics).length === 0;
+  const ready = !!brand && !missing && reviewGaps(draft, brand.rubrics).length === 0;
   const busy = create.isPending;
+  const addable = (brand?.accounts ?? []).filter((a) => !a.archived && a.id !== draft.accountId && !others.some((v) => v.accountId === a.id));
 
   return (
     <Dialog open={open} onClose={onClose} title={t('content.new.title')} width={640}>
@@ -221,27 +285,102 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
               <Button type="button" size="xs" variant="ghost" onClick={reset}>{t('content.compose.clear')}</Button>
             </p>
           )}
-          <SearchSelect
-            className="w-full sm:w-80"
-            value={draft.accountId}
-            onChange={(accountId) => set({ accountId })}
-            ariaLabel={t('content.filter.account')}
-            placeholder={t('content.compose.pickAccount')}
-            options={accountOptions(accounts)}
-          />
-          <PartsEditor
-            parts={draft.parts}
-            onChange={setParts}
-            editable={!busy}
-            multi={draft.type === 'post' || MULTI_PART_TYPES.includes(draft.type)}
-            network={network ?? NO_NETWORK}
-            warnings={warnings}
-            autoFocus
-            minRows={6}
-            placeholder={t('content.compose.write')}
-          />
-          {network && (
-            <WritingHelp key={`${round}:${draft.accountId}`} disabled={busy} parts={draft.parts} type={draft.type} accountId={draft.accountId} network={network} card={brand?.card} onUse={setParts} />
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchSelect
+              className="w-full sm:w-80"
+              value={draft.accountId}
+              onChange={(accountId) => {
+                const next = promote(accountId, draft.parts, versions);
+                setVersions(next.versions);
+                set({ accountId, parts: next.parts, type: typeOfParts(draft.type, next.parts.length) });
+                setTab('');
+              }}
+              ariaLabel={t('content.filter.account')}
+              placeholder={t('content.compose.pickAccount')}
+              // With versions the brand is settled: another one would leave them, and their text, behind.
+              options={accountOptions(others.length ? accounts.filter((a) => a.brand.id === brand?.id && !others.some((v) => v.accountId === a.account.id)) : accounts)}
+            />
+            {brand && addable.length > 0 && (
+              <DropdownMenu
+                trigger={<Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={t('content.versions.addAria')}><Plus size={13} /> {t('content.versions.add')}</Button>}
+              >
+                {addable.map((a) => (
+                  <MenuItem key={a.id} icon={<NetworkIcon kind={a.network.kind} size={14} />} onSelect={() => { setVersions((vs) => [...vs.filter((v) => v.accountId !== a.id), { accountId: a.id, parts: null }]); setTab(a.id); }}>
+                    {a.handle} <span className="text-muted-foreground">{a.network.name}</span>
+                  </MenuItem>
+                ))}
+              </DropdownMenu>
+            )}
+          </div>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {others.length > 0 && chosen ? (
+                <div role="tablist" aria-label={t('content.versions.label')} className="flex min-w-0 flex-wrap gap-1">
+                  {[{ account: chosen.account, parts: draft.parts, first: true }, ...others.map((v) => ({ account: v.account, parts: versionParts(v, draft.parts), first: false }))].map(({ account: a, parts: p, first }) => {
+                    const active = first ? !shown : shown?.accountId === a.id;
+                    const flagged = needsWork(p, a.network);
+                    return (
+                      <span key={a.id} className={cn('inline-flex items-center rounded-md border text-xs transition-colors duration-150', active ? 'border-primary/60 bg-muted text-foreground' : 'border-border text-muted-foreground hover:text-foreground')}>
+                        <button type="button" role="tab" aria-selected={active} onClick={() => setTab(first ? '' : a.id)} className="inline-flex max-w-[11rem] items-center gap-1.5 px-2 py-1">
+                          <NetworkIcon kind={a.network.kind} size={12} />
+                          <span className="truncate">{a.handle}</span>
+                          {flagged && <span className="size-1.5 shrink-0 rounded-full bg-warning"><span className="sr-only">{t('content.versions.needsWork')}</span></span>}
+                        </button>
+                        {!first && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={fill(t('content.versions.remove'), { handle: a.handle })}
+                            onClick={() => { const own = versions.find((v) => v.accountId === a.id)?.parts; if (own && hasText(own)) setRemoving(a.id); else removeVersion(a.id); }}
+                            className="px-1.5 py-1 text-faint hover:text-foreground"
+                          >
+                            <X size={11} />
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : <span />}
+              {network && (
+                <SegmentedControl
+                  fit
+                  className="ml-auto"
+                  value={view}
+                  onChange={setView}
+                  options={[{ key: 'write', label: t('content.preview.write') }, { key: 'preview', label: t('content.preview.show') }]}
+                />
+              )}
+            </div>
+            {view === 'preview' && network && account && brand ? (
+              <NetworkPreview parts={parts} network={network} handle={account.handle} color={brand.color} />
+            ) : (
+              <PartsEditor
+                key={shown?.accountId ?? 'first'}
+                parts={parts}
+                onChange={setParts}
+                editable={!busy}
+                multi={draft.type === 'post' || MULTI_PART_TYPES.includes(draft.type)}
+                network={network ?? NO_NETWORK}
+                warnings={warnings}
+                autoFocus
+                minRows={6}
+                placeholder={t('content.compose.write')}
+              />
+            )}
+            {shown && chosen && (
+              <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                {shown.parts ? t('content.versions.own') : fill(t('content.versions.follows'), { handle: chosen.account.handle })}
+                {shown.parts && (
+                  <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => setVersions((vs) => vs.map((v) => (v.accountId === shown.accountId ? { ...v, parts: null } : v)))}>
+                    {fill(t('content.versions.useMain'), { handle: chosen.account.handle })}
+                  </Button>
+                )}
+              </p>
+            )}
+          </div>
+          {network && account && view === 'write' && (
+            <WritingHelp key={`${round}:${account.id}`} disabled={busy} parts={parts} type={draft.type} accountId={account.id} network={network} card={brand?.card} onUse={applySuggestion} />
           )}
           <Field label={t('content.compose.goesOut')} className="sm:max-w-xs">
             <DateTimeField
@@ -262,6 +401,7 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
             startAs={{ value: startAs, onChange: setStartAs }}
           />
           {written && brand && !ready && <ReviewGaps draft={draft} brand={brand} />}
+          {missing && <p className="text-xs text-muted-foreground">{fill(t('content.versions.missing'), { handle: missing.account.handle })}</p>}
           <DialogFooter>
             <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" variant="outline" disabled={!savable || busy}>{t('content.compose.saveDraft')}</Button>
@@ -269,6 +409,15 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
           </DialogFooter>
         </DialogBody>
       )}
+      <ConfirmDialog
+        open={removing !== null}
+        onClose={() => setRemoving(null)}
+        onConfirm={() => removing && removeVersion(removing)}
+        title={t('content.versions.removeTitle')}
+        body={fill(t('content.versions.removeBody'), { handle: others.find((v) => v.accountId === removing)?.account.handle ?? '' })}
+        confirmLabel={t('content.versions.removeConfirm')}
+        danger
+      />
     </Dialog>
   );
 }

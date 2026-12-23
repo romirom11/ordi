@@ -18,6 +18,7 @@ const BRAND = '01JBRAND000000000000000001';
 const OTHER_BRAND = '01JBRAND000000000000000002';
 const ITEM = '01JITEM0000000000000000001';
 const HASH = 'a'.repeat(64);
+const OTHER = '01K00000000000000000000L1N';
 type Call = { method: string; path: string; body?: any };
 
 const xNet = { id: 'cnet_x', kind: 'x', name: 'X', charLimit: 280 };
@@ -302,6 +303,32 @@ describe('create_content', () => {
     } }]);
     expect(res).toMatchObject({ id: ITEM, version: 3, status: 'draft', warnings: ['Part 2 contains the banned symbol "—".'] });
     expect(res.next).toMatch(/Fix every warning with update_content/);
+  });
+
+  it('writes a version for each account in also, and returns the warnings of every one', async () => {
+    const other = item({ id: OTHER, siblingOf: ITEM, version: 1, account: { id: 'acc-li', handle: 'Ordi', network: { name: 'LinkedIn' } }, warnings: [] });
+    const { api, calls } = fake({
+      'POST /content/items': () => item({ siblings: [{ id: OTHER }] }),
+      [`GET /content/items/${OTHER}`]: () => other,
+    });
+    const client = await connect(api);
+    const res = body(await client.callTool({ name: 'create_content', arguments: {
+      account: '@ordi_one', type: 'thread', parts: ['One', 'Two'], also: [{ account: 'Ordi', type: 'post', parts: ['One and two'] }],
+    } }));
+    expect(writes(calls)).toEqual([{ method: 'POST', path: '/content/items', body: {
+      accountId: 'acc-x', type: 'thread', parts: [{ body: 'One' }, { body: 'Two' }],
+      also: [{ accountId: 'acc-li', type: 'post', parts: [{ body: 'One and two' }] }],
+    } }]);
+    expect(res.otherAccounts).toMatchObject([{ id: OTHER, version: 1, account: 'Ordi', warnings: [] }]);
+    // Created, then one could not be read: still a success that names it, or a retry would file twins.
+    const broken = await connect(fake({
+      'POST /content/items': () => item({ siblings: [{ id: OTHER, version: 1, account: { handle: 'Ordi' } }] }),
+      [`GET /content/items/${OTHER}`]: () => { throw new Error('timeout'); },
+    }).api);
+    const partial = body(await broken.callTool({ name: 'create_content', arguments: { account: '@ordi_one', parts: ['x'], also: [{ account: 'Ordi' }] } }));
+    expect(partial.otherAccounts).toEqual([expect.objectContaining({ id: OTHER, account: 'Ordi', next: expect.stringMatching(/^Created, but/) })]);
+    const gone: any = await client.callTool({ name: 'create_content', arguments: { account: '@ordi_one', parts: ['x'], also: [{ account: '@nobody' }] } });
+    expect(gone.content[0].text).toMatch(/No active account "@nobody" on Ordi/);
   });
 
   it('refuses an archived rubric and a handle two brands share, naming what there is', async () => {

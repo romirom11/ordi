@@ -18,7 +18,7 @@ import { api, ApiError } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import { useContentBrands, useContentItem, type ContentBrand, type ContentItem } from '../../lib/queries';
-import { Button, Input, Skeleton, Textarea } from '../ui';
+import { Button, Input, SegmentedControl, Skeleton, Textarea } from '../ui';
 import { DateTimeField } from '../DatePicker';
 import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuSeparator, SidePanel, toast } from '../overlays';
@@ -31,6 +31,8 @@ import { WritingHelp } from './WritingHelp';
 import { ItemThread } from './ItemThread';
 import { CrmLinkSection } from './CrmLinkSection';
 import { ItemMedia } from './ItemMedia';
+import { ItemSiblings } from './ItemSiblings';
+import { NetworkPreview } from './NetworkPreview';
 import { SnapshotMedia, SnapshotParts } from './Snapshot';
 import { AssistantHere } from '../assistant/AssistantContext';
 import { MediaPreviewDialog, MediaThumb, OpenableThumb } from './MediaThumb';
@@ -41,6 +43,7 @@ import {
 } from './itemDraft';
 import './planI18n';
 import './mediaI18n';
+import './versionsI18n';
 
 export function ItemPanel({ itemId, onClose }: { itemId: string | null; onClose: () => void }) {
   const t = useT();
@@ -66,8 +69,8 @@ export function ItemPanel({ itemId, onClose }: { itemId: string | null; onClose:
       icon={item ? <BrandDot color={item.brand.color} size={14} /> : <Megaphone size={16} />}
       title={item ? itemTitle(item, t('content.untitled')) : t('content.item.title')}
       subtitle={item ? (
-        <span className="inline-flex items-center gap-1.5">
-          {item.brand.name} · <AccountLabel account={item.account} /> · {t(`content.type.${item.type}`)}
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+          <span>{item.brand.name}</span><span aria-hidden>·</span><AccountLabel account={item.account} /><span aria-hidden>·</span><span>{t(`content.type.${item.type}`)}</span>
         </span>
       ) : undefined}
     >
@@ -91,7 +94,8 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
   const can = useCan();
   const [state, setState] = useState<ItemDraftState>(() => startItemDraft(item));
   const [conflict, setConflict] = useState(false);
-  const [dialog, setDialog] = useState<null | 'return' | 'published' | 'duplicate' | 'delete'>(null);
+  const [view, setView] = useState<'write' | 'preview'>('write');
+  const [dialog, setDialog] = useState<null | 'return' | 'published' | 'duplicate' | 'add' | 'delete'>(null);
   // What the confirmation was opened on: the version (and, to mark published, the
   // snapshot hash) is sent as read then, so a change meanwhile answers 409.
   const [opened, setOpened] = useState<{ version: number; snapshotHash: string | null }>({ version: item.version, snapshotHash: null });
@@ -184,6 +188,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
     onSuccess: () => {
       setDialog(null);
       qc.invalidateQueries({ queryKey: ['content-items'] });
+      qc.invalidateQueries({ queryKey: ['content-item'] }); // every version lists the new one
       toast(t('content.done.duplicated'));
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.action.failed')),
@@ -261,24 +266,38 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         </a>
       )}
 
+      <ItemSiblings item={item} dirty={dirty} canAdd={!guest && !!brand?.access.edit} onAdd={() => setDialog('add')} />
+
       {/* What goes out, when it is approved: read and copied before anything is edited. */}
       {item.snapshot && <Snapshot item={item} />}
 
       {/* The text first, then where and when, then the rest folded (plan 2026-12-24-004, R3). */}
       <section aria-label={t('content.item.text')}>
-        <PartsEditor
-          parts={draft.parts}
-          onChange={setParts}
-          editable={editable}
-          multi={draft.type === 'post' || MULTI_PART_TYPES.includes(draft.type)}
-          network={network}
-          warnings={warnings}
-          minRows={item.snapshot ? 3 : 5}
-        />
+        <div className="mb-2 flex justify-end">
+          <SegmentedControl
+            fit
+            value={view}
+            onChange={setView}
+            options={[{ key: 'write', label: t('content.preview.write') }, { key: 'preview', label: t('content.preview.show') }]}
+          />
+        </div>
+        {view === 'preview' ? (
+          <NetworkPreview parts={draft.parts} network={network} handle={account?.handle ?? item.account.handle} color={item.brand.color} media={item.assets} />
+        ) : (
+          <PartsEditor
+            parts={draft.parts}
+            onChange={setParts}
+            editable={editable}
+            multi={draft.type === 'post' || MULTI_PART_TYPES.includes(draft.type)}
+            network={network}
+            warnings={warnings}
+            minRows={item.snapshot ? 3 : 5}
+          />
+        )}
         {warnings.length > 0 && (
           <p className="mt-2 text-xs text-warning">{fill(t('content.item.checks'), { n: warnings.length })}</p>
         )}
-        {edit && !guest && (
+        {edit && !guest && view === 'write' && (
           <WritingHelp
             key={draft.accountId}
             disabled={!editable}
@@ -374,7 +393,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
           path: 'published', done: 'content.done.published', version: opened.version, body: { url, snapshotHash: opened.snapshotHash },
         })}
       />
-      <DuplicateDialog open={dialog === 'duplicate'} item={item} brands={brands.data ?? []} pending={duplicate.isPending} onClose={() => setDialog(null)} onConfirm={(id) => duplicate.mutate(id)} />
+      <DuplicateDialog open={dialog === 'duplicate' || dialog === 'add'} add={dialog === 'add'} item={item} brands={brands.data ?? []} pending={duplicate.isPending} onClose={() => setDialog(null)} onConfirm={(id) => duplicate.mutate(id)} />
       <ConfirmDialog
         open={dialog === 'delete'}
         onClose={() => setDialog(null)}
@@ -505,17 +524,18 @@ function PublishedDialog({ open, pending, onClose, onConfirm }: { open: boolean;
   );
 }
 
-function DuplicateDialog({ open, item, brands, pending, onClose, onConfirm }: {
-  open: boolean; item: ContentItem; brands: ContentBrand[]; pending: boolean; onClose: () => void; onConfirm: (accountId: string) => void;
+/** `add`: one more account for the group, so the accounts already in it are left out. */
+function DuplicateDialog({ open, add, item, brands, pending, onClose, onConfirm }: {
+  open: boolean; add: boolean; item: ContentItem; brands: ContentBrand[]; pending: boolean; onClose: () => void; onConfirm: (accountId: string) => void;
 }) {
   const t = useT();
   // Any live account of a brand this person writes for, other than the one it is on.
   const targets = brands.filter((b) => b.access.edit).flatMap((b) =>
-    b.accounts.filter((a) => !a.archived && a.id !== item.account.id).map((a) => ({ brand: b, account: a })));
+    b.accounts.filter((a) => !a.archived && a.id !== item.account.id && !(add && item.siblings?.some((s) => s.account.id === a.id))).map((a) => ({ brand: b, account: a })));
   const [accountId, setAccountId] = useState('');
   useEffect(() => { if (open) setAccountId(targets[0]?.account.id ?? ''); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <Dialog open={open} onClose={onClose} title={t('content.action.duplicate')} width={460}>
+    <Dialog open={open} onClose={onClose} title={t(add ? 'content.siblings.add' : 'content.action.duplicate')} width={460}>
       <DialogBody onSubmit={(e) => { e.preventDefault(); if (accountId) onConfirm(accountId); }}>
         <p className="text-xs text-muted-foreground">{t('content.duplicate.hint')}</p>
         {targets.length === 0 ? (
