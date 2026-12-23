@@ -91,14 +91,15 @@ function tabIcon(url: string): ReactNode {
   }
 }
 
-export function TabStrip({ leading, trafficLightInset = false }: {
+export function TabStrip({ leading, trafficLightInset }: {
   /** Rendered before back/forward – the shell's sidebar toggle. */
   leading?: ReactNode;
   /**
-   * macOS overlay title bar with the sidebar hidden: the window buttons now
-   * sit over the strip's left end, so the strip starts after them.
+   * macOS overlay title bar with the sidebar hidden, or narrowed to a rail
+   * they are wider than: the window buttons now sit over the strip's left
+   * end, so the strip starts after them.
    */
-  trafficLightInset?: boolean;
+  trafficLightInset?: 'hidden' | 'rail';
 } = {}) {
   const tabs = useTabs();
   const t = useT();
@@ -246,7 +247,7 @@ export function TabStrip({ leading, trafficLightInset = false }: {
   return (
     <div className="shrink-0" data-tauri-drag-region={isMacDesktop || undefined}>
       <div
-        className={cn('tab-strip-row flex items-center gap-1 pb-1 pr-1 pt-1.5', trafficLightInset ? 'pl-[78px]' : 'pl-2.5')}
+        className={cn('tab-strip-row flex items-center gap-1 pb-1 pr-1 pt-1.5', trafficLightInset === 'hidden' ? 'pl-[78px]' : trafficLightInset === 'rail' ? 'pl-[30px]' : 'pl-2.5')}
         data-tauri-drag-region={isMacDesktop || undefined}
       >
         {leading}

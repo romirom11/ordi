@@ -49,6 +49,8 @@ test('phone width: sidebar is a drawer that keeps its links out of the Tab order
     expect(await page.evaluate(() => !!document.activeElement?.closest('#app-sidebar'))).toBe(false);
   }
 
+  // While the list still loads, the sixth Tab ends on "Skip to content", which is drawn over the toggle.
+  await toggle.focus();
   await toggle.click();
   await expect(page.getByRole('dialog', { name: 'Sidebar' })).toBeVisible();
   expect(await page.evaluate(() => !!document.activeElement?.closest('#app-sidebar'))).toBe(true);
@@ -80,6 +82,58 @@ test('desktop: Cmd/Ctrl+\\ hides the sidebar, the choice survives a reload', asy
   await expect(sidebar).toBeHidden();
   await page.getByRole('button', { name: 'Show sidebar' }).click();
   await expect(sidebar).toBeVisible();
+});
+
+test('desktop: the sidebar collapses to icons that keep their names, counts and tooltips, and stays so after a reload', async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  await login(page);
+  const sidebar = page.locator('#app-sidebar');
+  const width = async () => (await sidebar.boundingBox())?.width;
+  const toggle = sidebar.getByRole('button', { name: 'Collapse menu' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
+  await expect.poll(width).toBe(48);
+  // The same button, focus and all, now offers the way back.
+  await expect(sidebar.getByRole('button', { name: 'Expand menu' })).toBeFocused();
+  await page.reload();
+  await expect.poll(width).toBe(48);
+
+  const finance = sidebar.getByRole('link', { name: 'Finance', exact: true });
+  await finance.hover();
+  await expect(page.getByRole('tooltip')).toHaveText('FinanceGF');
+  await finance.click();
+  await expect(page).toHaveURL(/\/finance$/);
+  await expect(finance).toHaveAttribute('aria-current', 'page');
+  await sidebar.getByRole('button', { name: /^Notifications/ }).click();
+  const panel = page.getByRole('dialog', { name: 'Notifications' });
+  await expect(panel).toBeVisible();
+  expect((await panel.boundingBox())!.x).toBeGreaterThanOrEqual(48);
+  await page.keyboard.press('Escape');
+
+  // Hidden and shown again, it is still the rail; the shortcut brings the names back.
+  await page.keyboard.press('ControlOrMeta+Backslash');
+  await expect(sidebar).toBeHidden();
+  await page.keyboard.press('ControlOrMeta+Backslash');
+  await expect.poll(width).toBe(48);
+  // Its panel still opens whole, out of the rail that has just slid back in.
+  await sidebar.getByRole('button', { name: /^Notifications/ }).click();
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await expect(panel).toHaveCount(0);
+  await sidebar.getByRole('button', { name: 'Search', exact: true }).focus();
+  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
+  await expect.poll(width).toBe(224);
+  await expect(sidebar.getByRole('button', { name: 'Search', exact: true })).toBeFocused();
+});
+
+test('a phone keeps the whole drawer although the desktop sidebar is a rail', async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  await login(page);
+  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Show sidebar' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Sidebar' });
+  await expect(drawer.getByText('Operations')).toBeVisible();
+  await expect(drawer.getByRole('button', { name: /menu$/ })).toHaveCount(0);
 });
 
 test('Cmd/Ctrl+, opens personal preferences', async ({ page }) => {

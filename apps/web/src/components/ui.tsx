@@ -613,7 +613,8 @@ export function ProgressRing({ value, size = 16, stroke = 2.5, color, className 
  * version was clipped by any overflow ancestor and by the viewport edge
  * (e.g. a phone-number tooltip on the rightmost column of a table).
  */
-export function Tooltip({ label, children, side = 'top' }: { label: ReactNode; children: ReactNode; side?: 'top' | 'bottom' | 'right' }) {
+/** `label` null shows nothing: the child stays the same element while its tip comes and goes. */
+export function Tooltip({ label, children, side = 'top', className = 'inline-flex' }: { label: ReactNode; children: ReactNode; side?: 'top' | 'bottom' | 'right'; className?: string }) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const tipRef = useRef<HTMLSpanElement>(null);
   const [pos, setPos] = useState<CSSProperties>({ visibility: 'hidden' });
@@ -640,21 +641,21 @@ export function Tooltip({ label, children, side = 'top' }: { label: ReactNode; c
     left = Math.min(Math.max(left, PAD), window.innerWidth - tw - PAD);
     top = Math.min(Math.max(top, PAD), window.innerHeight - th - PAD);
     setPos({ top, left });
-  }, [anchor, side]);
+  }, [anchor, side, label]);
 
-  const show = (e: { currentTarget: Element }) => setAnchor(e.currentTarget.getBoundingClientRect());
+  const show = (e: { currentTarget: Element }) => { if (label) setAnchor(e.currentTarget.getBoundingClientRect()); };
   const hide = () => { setAnchor(null); setPos({ visibility: 'hidden' }); };
 
   return (
     <span
-      className="inline-flex"
+      className={className}
       onMouseEnter={show}
       onMouseLeave={hide}
       onFocus={show}
       onBlur={hide}
     >
       {children}
-      {anchor && createPortal(
+      {anchor && label && createPortal(
         <span
           ref={tipRef}
           role="tooltip"

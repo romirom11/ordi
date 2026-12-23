@@ -218,6 +218,8 @@ body {
 /* ─── App sidebar ───
    Desktop: the slot's width eases between 14rem and 0 while the sidebar keeps
    its own 14rem and slides with it, so its contents never reflow mid-way.
+   As a rail (data-rail) both narrow to 3rem, which puts the icons, where they
+   already are, in its middle: only the names fade.
    Compact: a drawer sliding in from the left edge over a fading scrim.
    Keyframes, not transitions: they also run on the frame the sidebar comes
    back from display:none. Once the slide-out has played it is parked as
@@ -233,10 +235,20 @@ body {
 }
 .app-sidebar-slot[data-hidden],
 .app-sidebar-slot[data-compact] { width: 0; }
-#app-sidebar { width: 14rem; height: 100%; }
+#app-sidebar { width: 14rem; height: 100%; transition: width var(--duration-fast) var(--ease-smooth-out); }
+.app-sidebar-slot[data-rail]:not([data-hidden]),
+.app-sidebar-slot[data-rail] #app-sidebar { width: 3rem; }
+.nav-label { white-space: nowrap; transition: opacity var(--duration-fast) var(--ease-smooth-out); }
+.app-sidebar-slot[data-rail] .nav-label { opacity: 0; }
+.app-sidebar-slot[data-rail] .nav-row { overflow: hidden; }
+.app-sidebar-slot[data-rail] .nav-extra { display: none; }
+.app-sidebar-slot[data-rail] .nav-scroll { scrollbar-width: none; }
+.app-sidebar-slot[data-rail] .nav-scroll::-webkit-scrollbar { display: none; }
 .app-sidebar-slot[data-compact] #app-sidebar { height: auto; }
 #app-sidebar[data-parked] { display: none; }
-#app-sidebar[data-motion='in'] { animation: sidebar-in var(--duration-fast) var(--ease-smooth-out) both; }
+/* Backwards only: an entrance kept applied would make the sidebar the frame of
+   the notifications panel that opens out of it, and cut it off (WebKit). */
+#app-sidebar[data-motion='in'] { animation: sidebar-in var(--duration-fast) var(--ease-smooth-out) backwards; }
 #app-sidebar[data-motion='out'] { animation: sidebar-out var(--duration-fast) var(--ease-smooth-out) both; }
 .app-sidebar-slot[data-compact] #app-sidebar[data-motion='in'] { animation-name: drawer-in; }
 .app-sidebar-slot[data-compact] #app-sidebar[data-motion='out'] { animation-name: drawer-out; }
