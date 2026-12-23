@@ -520,7 +520,7 @@ Operational finance: quotes, invoices, payments, receivables, reminders, expense
 
 ### 11.5. Recurring invoices
 
-Template: client, project, line items, frequency (weekly/monthly/quarterly/yearly), next_issue_date, auto_send, end (date/count/indefinite). A daily worker: creates a draft or sends it right away, advances next_issue_date, emits `invoice.created(source=recurring)`. Pause/resume.
+Template: client, project, line items with their tax rates, currency, language, frequency (weekly/monthly/quarterly/yearly), next_issue_date, auto_send, end (date/indefinite). A daily worker: creates an invoice due by the client's payment terms, with the workspace's default notes and terms, advances next_issue_date and emits `invoice.created(source=recurring)`; the invoice and the new date commit together. With auto_send it is then emailed like any other invoice (PDF, ledger entry, sent status). If the email cannot go out, the invoice stays a draft and everyone who may send invoices is notified with the reason. Pause/resume: a resumed template goes on from today, what fell into the pause is not billed unless a date is given. Setting auto_send going, or changing a running template that has it, needs finance.send besides finance.write.
 
 ### 11.6. Reminders
 

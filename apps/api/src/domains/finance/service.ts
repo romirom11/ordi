@@ -24,13 +24,15 @@ import { assertVersion } from '../../core/locking';
 import { sendEmailNow } from '../../lib/email';
 import { pickSender, runtimeConfig, type MailSender } from '../../lib/runtime-config';
 import { asLocale, loadBranding, renderEmail, tr, type EmailLocale } from '../../lib/email-templates';
-import { nextNumber } from '../../workers/scheduled';
+import { nextNumber } from './numbering';
+import { resumeDate } from './schedule';
 import { env } from '../../env';
 import { renderInvoicePdf, renderQuotePdf } from './pdf';
 import { entryCurrency, isUnbilled } from '../time/billing';
 import { revenueInvoices } from './revenue';
+import { hasPerm } from '../../core/rbac';
 import * as ledger from './ledger.service';
-import type { DbOrTx } from './ledger.service';
+import type { By, DbOrTx } from './ledger.service';
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 function today(): string {
@@ -120,8 +122,7 @@ async function insertQuoteItems(quoteId: string, items: ItemInput[], db: DbOrTx 
 }
 
 /** Invoices/quotes may only attach to projects whose type bills a client (PRD §5.4). */
-async function assertClientProject(projectId: string): Promise<void> {
-  const { db } = getDb();
+async function assertClientProject(projectId: string, db: DbOrTx = getDb().db): Promise<void> {
   const [p] = await db.select({ revenueSource: schema.projectTypes.revenueSource, typeName: schema.projectTypes.name })
     .from(schema.projects)
     .innerJoin(schema.projectTypes, eq(schema.projects.projectTypeId, schema.projectTypes.id))
@@ -142,9 +143,9 @@ async function getWorkspace(db: DbOrTx = getDb().db) {
  * (Settings → Invoices → defaults). An explicit empty string still wins: it
  * is the caller saying "this one has no terms".
  */
-async function documentText(input: { notes?: string; terms?: string }): Promise<{ notes: string; terms: string }> {
+async function documentText(input: { notes?: string; terms?: string }, db?: DbOrTx): Promise<{ notes: string; terms: string }> {
   if (input.notes !== undefined && input.terms !== undefined) return { notes: input.notes, terms: input.terms };
-  const ws = await getWorkspace();
+  const ws = await getWorkspace(db);
   const settings = (ws?.invoiceSettings ?? {}) as { defaultNotes?: string | null; defaultTerms?: string | null };
   return {
     notes: input.notes ?? settings.defaultNotes ?? '',
@@ -167,7 +168,7 @@ interface PaymentTerms {
  * a stored account or payment currency the caller did not touch is dropped,
  * not refused, when a currency change leaves it pointing the wrong way.
  */
-async function resolvePaymentTerms(terms: PaymentTerms, explicit: { account: boolean; payment: boolean }): Promise<PaymentTerms> {
+async function resolvePaymentTerms(terms: PaymentTerms, explicit: { account: boolean; payment: boolean }, db?: DbOrTx): Promise<PaymentTerms> {
   const out = { ...terms };
   if (out.paymentCurrency === out.currency) {
     if (explicit.payment) throw err.validation('The client already pays in the invoice currency – choose another currency or turn off the equivalent', { field: 'paymentCurrency' });
@@ -178,7 +179,7 @@ async function resolvePaymentTerms(terms: PaymentTerms, explicit: { account: boo
     throw err.validation('Enter the exchange rate the client pays the equivalent at', { field: 'exchangeRate' });
   }
   if (out.paymentAccountId) {
-    const ws = await getWorkspace();
+    const ws = await getWorkspace(db);
     const account = paymentAccountsOf(ws?.invoiceSettings as PaymentAccountSettings).find((a) => a.id === out.paymentAccountId);
     const payCurrency = invoicePayCurrency(out);
     if (!account || account.currency !== payCurrency) {
@@ -200,8 +201,7 @@ async function livePaymentDetails(terms: PaymentTerms, db: DbOrTx = getDb().db):
   return invoicePaymentDetails({ ...terms, paymentDetails: null }, ws?.invoiceSettings as PaymentAccountSettings);
 }
 
-async function getCompanyRow(id: string) {
-  const { db } = getDb();
+async function getCompanyRow(id: string, db: DbOrTx = getDb().db) {
   const [company] = await db.select().from(schema.companies).where(eq(schema.companies.id, id));
   if (!company) throw err.notFound('Company not found');
   return company;
@@ -304,22 +304,26 @@ export async function getInvoice(id: string) {
   };
 }
 
-export async function createInvoice(actor: Actor, input: any) {
-  const { db } = getDb();
-  if (input.projectId) await assertClientProject(input.projectId);
-  await getCompanyRow(input.companyId);
+/**
+ * A new draft. The recurring worker makes its invoices here too, so theirs
+ * have the same taxes, terms and history: `source` says so, and `tx` commits
+ * the invoice together with the rule that made it.
+ */
+export async function createInvoice(actor: By, input: any, opts: { source?: 'recurring'; tx?: DbOrTx } = {}) {
+  if (input.projectId) await assertClientProject(input.projectId, opts.tx);
+  await getCompanyRow(input.companyId, opts.tx);
   const items: ItemInput[] = input.items ?? [];
-  const rateMap = await resolveTaxRates(items);
+  const rateMap = await resolveTaxRates(items, opts.tx);
   const totals = docTotals(items, rateMap, input.discountType, input.discountValue, input.discountBeforeTax);
   const pay = await resolvePaymentTerms({
     currency: input.currency,
     paymentAccountId: input.paymentAccountId ?? null,
     paymentCurrency: input.paymentCurrency ?? null,
     exchangeRate: input.exchangeRate != null ? String(input.exchangeRate) : null,
-  }, { account: input.paymentAccountId != null, payment: input.paymentCurrency != null });
+  }, { account: input.paymentAccountId != null, payment: input.paymentCurrency != null }, opts.tx);
   const id = ulid();
-  const text = await documentText(input);
-  await db.transaction(async (tx) => {
+  const text = await documentText(input, opts.tx);
+  const write = async (tx: DbOrTx) => {
     const number = await nextNumber('invoice', tx);
     await tx.insert(schema.invoices).values({
       id, companyId: input.companyId, projectId: input.projectId ?? null, quoteId: input.quoteId ?? null,
@@ -328,12 +332,13 @@ export async function createInvoice(actor: Actor, input: any) {
       language: input.language, discountType: input.discountType, discountValue: String(input.discountValue ?? 0),
       discountBeforeTax: input.discountBeforeTax ?? true, subtotal: String(totals.subtotal),
       taxTotal: String(totals.taxTotal), total: String(totals.total), notes: text.notes, terms: text.terms,
-      publicToken: ulid(), source: 'manual', customFields: input.customFields ?? {}, createdBy: actor.userId,
+      publicToken: ulid(), source: opts.source ?? 'manual', customFields: input.customFields ?? {}, createdBy: actor.userId,
     });
     await insertInvoiceItems(id, items, tx);
     await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'created', after: { number, total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
-    await publishEvent(tx, { type: 'invoice.created', aggregateType: 'invoice', aggregateId: id, payload: { number, companyId: input.companyId }, actorId: actor.userId, actorType: actor.actorType });
-  });
+    await publishEvent(tx, { type: 'invoice.created', aggregateType: 'invoice', aggregateId: id, payload: { number, companyId: input.companyId, ...(opts.source ? { source: opts.source } : {}) }, actorId: actor.userId, actorType: actor.actorType });
+  };
+  await (opts.tx ? write(opts.tx) : getDb().db.transaction(write));
   return id;
 }
 
@@ -564,7 +569,7 @@ function deliveryError(e: unknown): never {
 /** The amounts the emailed PDF states; an invoice that differs in one is not the one the client got. */
 const MAILED_AMOUNTS = ['currency', 'subtotal', 'taxTotal', 'total', 'paymentCurrency', 'exchangeRate'] as const;
 
-export async function sendInvoice(actor: Actor, id: string, opts: { to?: string; subject?: string; body?: string; senderId?: string }) {
+export async function sendInvoice(actor: By, id: string, opts: { to?: string; subject?: string; body?: string; senderId?: string }) {
   const { db } = getDb();
   const inv = await getInvoiceRow(id);
   if (inv.status === 'paid' || inv.status === 'canceled') throw err.domain(`Cannot send a ${inv.status} invoice`);
@@ -624,7 +629,7 @@ export async function sendInvoice(actor: Actor, id: string, opts: { to?: string;
  * was issued with (a later edit of the account in Settings does not rewrite an
  * invoice already out) and the receivable in the ledger, all or nothing.
  */
-export async function issueInvoice(tx: DbOrTx, actor: Actor | null, inv: typeof schema.invoices.$inferSelect, sentAt: Date): Promise<void> {
+async function issueInvoice(tx: DbOrTx, actor: By, inv: typeof schema.invoices.$inferSelect, sentAt: Date): Promise<void> {
   assertTransition(INVOICE_TRANSITIONS, inv.status, 'sent');
   const paymentDetails = inv.paymentDetails ?? await livePaymentDetails(inv, tx);
   await tx.update(schema.invoices).set({ status: 'sent', sentAt, paymentDetails }).where(eq(schema.invoices.id, inv.id));
@@ -1176,15 +1181,23 @@ export async function listRecurring() {
   return db.select().from(schema.recurringInvoices).orderBy(desc(schema.recurringInvoices.createdAt));
 }
 
+/** A running template with auto-send emails clients by itself, so setting it going or changing it takes the right to send. */
+function assertMaySend(actor: Actor, rule: { autoSend: boolean; status: string }): void {
+  if (rule.autoSend && rule.status === 'active' && !hasPerm(actor, 'finance.send')) {
+    throw err.forbidden('Sending invoices automatically needs the permission to send invoices', 'finance.send');
+  }
+}
+
 export async function createRecurring(actor: Actor, input: any) {
   const { db } = getDb();
+  assertMaySend(actor, { autoSend: input.autoSend ?? false, status: 'active' });
   if (input.projectId) await assertClientProject(input.projectId);
   await getCompanyRow(input.companyId);
   const id = ulid();
   await db.insert(schema.recurringInvoices).values({
     id, companyId: input.companyId, projectId: input.projectId ?? null, frequency: input.frequency,
     nextIssueDate: input.nextIssueDate, itemsTemplate: input.itemsTemplate ?? [], autoSend: input.autoSend ?? false,
-    currency: input.currency, endDate: input.endDate ?? null, status: 'active',
+    currency: input.currency, language: input.language, endDate: input.endDate ?? null, status: 'active',
   });
   await writeActivity(db, { entityType: 'recurring_invoice', entityId: id, action: 'created', after: input, actorId: actor.userId, actorType: actor.actorType });
   return id;
@@ -1192,15 +1205,24 @@ export async function createRecurring(actor: Actor, input: any) {
 
 export async function updateRecurring(actor: Actor, id: string, input: any) {
   const { db } = getDb();
-  const [before] = await db.select().from(schema.recurringInvoices).where(eq(schema.recurringInvoices.id, id));
-  if (!before) throw err.notFound('Recurring invoice not found');
-  const patch: Record<string, unknown> = {};
-  for (const k of ['frequency', 'nextIssueDate', 'autoSend', 'itemsTemplate', 'currency', 'endDate', 'status']) {
-    if (input[k] !== undefined) patch[k] = input[k];
-  }
-  await db.update(schema.recurringInvoices).set(patch).where(eq(schema.recurringInvoices.id, id));
-  await writeActivity(db, { entityType: 'recurring_invoice', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
-  return { ...before, ...patch };
+  return db.transaction(async (tx) => {
+    // Locked: two edits at once, each harmless alone, must not add up to a rule that sends.
+    const [before] = await tx.select().from(schema.recurringInvoices).where(eq(schema.recurringInvoices.id, id)).for('update');
+    if (!before) throw err.notFound('Recurring invoice not found');
+    const patch: Record<string, unknown> = {};
+    for (const k of ['frequency', 'nextIssueDate', 'autoSend', 'itemsTemplate', 'currency', 'language', 'endDate', 'status']) {
+      if (input[k] !== undefined) patch[k] = input[k];
+    }
+    // Resumed without naming a date: the client is not billed for the pause.
+    if (input.status === 'active' && before.status !== 'active' && (input.nextIssueDate ?? before.nextIssueDate) === before.nextIssueDate) {
+      patch.nextIssueDate = resumeDate(before.nextIssueDate, input.frequency ?? before.frequency);
+    }
+    if (!Object.keys(patch).length) return before;
+    assertMaySend(actor, { ...before, ...patch });
+    await tx.update(schema.recurringInvoices).set(patch).where(eq(schema.recurringInvoices.id, id));
+    await writeActivity(tx, { entityType: 'recurring_invoice', entityId: id, action: 'updated', before: Object.fromEntries(Object.keys(patch).map((k) => [k, before[k as keyof typeof before]])), after: patch, actorId: actor.userId, actorType: actor.actorType });
+    return { ...before, ...patch };
+  });
 }
 
 export async function deleteRecurring(actor: Actor, id: string) {
@@ -1210,16 +1232,6 @@ export async function deleteRecurring(actor: Actor, id: string) {
 }
 
 // ─── Recurring payments / subscriptions ─────────────────────────────────────
-/** Advance a YYYY-MM-DD date by one recurring-payment interval (UTC). */
-export function advanceRecurringDate(date: string, interval: string): string {
-  if (interval === 'monthly') return addMonthsIso(date, 1);
-  if (interval === 'quarterly') return addMonthsIso(date, 3);
-  if (interval === 'yearly') return addMonthsIso(date, 12);
-  const d = new Date(date + 'T00:00:00Z');
-  if (interval === 'weekly') d.setUTCDate(d.getUTCDate() + 7);
-  return d.toISOString().slice(0, 10);
-}
-
 /** Per-interval monthly-equivalent factor for summary normalization. */
 function monthlyFactor(interval: string): number {
   switch (interval) {

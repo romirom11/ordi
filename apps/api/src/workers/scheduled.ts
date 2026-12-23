@@ -6,9 +6,10 @@ import { getDb, schema, eq, and, or, gt, lt, lte, isNull, isNotNull, sql, inArra
 import { ulid } from 'ulid';
 import { notInDeletedProject } from '../core/access';
 import { giveToSoloPerson } from '../core/solo';
-import { computeDocumentTotals, addMonthsIso, type EventFieldValues } from '@ordi/shared';
+import { addMonthsIso, type EventFieldValues } from '@ordi/shared';
 import { emit, publishEvent } from '../core/events';
 import { postExpense, type DbOrTx } from '../domains/finance/ledger.service';
+import { runRecurringInvoices } from '../domains/finance/recurring';
 import { appLink, asLocale, loadBranding, renderEmail, tr } from '../lib/email-templates';
 import { logger } from '../lib/logger';
 import { runtimeConfig } from '../lib/runtime-config';
@@ -18,6 +19,8 @@ import { runSecretExpiry } from '../domains/secrets/service';
 import { writeActivity } from '../core/activity';
 import { runAutomationTicker } from '../domains/automations/service';
 import { pruneFailedCommits } from '../domains/integrations/pull-requests';
+
+export { runRecurringInvoices };
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -62,44 +65,6 @@ export async function runRecurringTasks(): Promise<void> {
     });
   }
   if (rules.length) logger.info({ count: rules.length }, 'recurring tasks created');
-}
-
-/** Recurring invoices: create draft (or send), shift next_issue_date. */
-export async function runRecurringInvoices(): Promise<void> {
-  const { db } = getDb();
-  const rules = await db.select().from(schema.recurringInvoices)
-    .where(and(eq(schema.recurringInvoices.status, 'active'), lte(schema.recurringInvoices.nextIssueDate, today()),
-      notInDeletedProject(schema.recurringInvoices.projectId)));
-  for (const rule of rules) {
-    if (rule.endDate && rule.endDate < today()) {
-      await db.update(schema.recurringInvoices).set({ status: 'ended' }).where(eq(schema.recurringInvoices.id, rule.id));
-      continue;
-    }
-    const items = (rule.itemsTemplate as any[]) ?? [];
-    const totals = computeDocumentTotals({ items: items.map((i) => ({ quantity: i.quantity, unitPrice: i.unitPrice, taxRatePercent: 0 })) });
-    const invoiceId = ulid();
-    const number = await nextNumber('invoice');
-    const dueDate = addFrequency(today(), 'monthly');
-    await db.insert(schema.invoices).values({
-      id: invoiceId, companyId: rule.companyId, projectId: rule.projectId, number,
-      status: rule.autoSend ? 'sent' : 'draft', currency: rule.currency, issueDate: today(), dueDate,
-      subtotal: String(totals.subtotal), taxTotal: String(totals.taxTotal), total: String(totals.total),
-      source: 'recurring', publicToken: ulid(), sentAt: rule.autoSend ? new Date() : null,
-    });
-    for (const [i, it] of items.entries()) {
-      await db.insert(schema.invoiceItems).values({
-        id: ulid(), invoiceId, description: it.description, quantity: String(it.quantity),
-        unitPrice: String(it.unitPrice), amount: String(it.quantity * it.unitPrice), position: String((i + 1) * 1000), source: 'manual',
-      });
-    }
-    await db.update(schema.recurringInvoices)
-      .set({ nextIssueDate: addFrequency(rule.nextIssueDate, rule.frequency) })
-      .where(eq(schema.recurringInvoices.id, rule.id));
-    await emit({
-      type: 'invoice.created', aggregateType: 'invoice', aggregateId: invoiceId,
-      payload: { ...({ number, companyId: rule.companyId } satisfies EventFieldValues<'invoice.created'>), source: 'recurring' },
-    });
-  }
 }
 
 /** Advance a YYYY-MM-DD date by one recurring-payment interval (UTC). */
@@ -448,18 +413,4 @@ function addDays(date: string, days: number): string {
  */
 export async function runAutomations(now = new Date()): Promise<void> {
   await runAutomationTicker(now);
-}
-
-/** Atomic document numbering (PRD §11.3) – shared by services and the recurring worker. In a transaction, a rolled back document gives its number back. */
-export async function nextNumber(docType: 'invoice' | 'quote', db: DbOrTx = getDb().db): Promise<string> {
-  const year = new Date().getUTCFullYear();
-  const periodKey = String(year);
-  const prefix = docType === 'invoice' ? 'INV' : 'QUO';
-  const [seq] = await db.execute(sql`
-    insert into number_sequences (id, doc_type, period_key, last_value, pattern, reset_period)
-    values (${ulid()}, ${docType}, ${periodKey}, 1, ${prefix + '-{YYYY}-{seq:4}'}, 'year')
-    on conflict (doc_type, period_key) do update set last_value = number_sequences.last_value + 1
-    returning last_value`) as any[];
-  const n = Number(seq.last_value);
-  return `${prefix}-${year}-${String(n).padStart(4, '0')}`;
 }

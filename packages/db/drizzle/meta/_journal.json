@@ -575,6 +575,13 @@
       "when": 1798069934081,
       "tag": "0081_pale_wonder_man",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1798072321892,
+      "tag": "0082_recurring_invoice_sending",
+      "breakpoints": true
     }
   ]
 }

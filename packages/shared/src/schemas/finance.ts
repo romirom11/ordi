@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { idSchema, customFieldsSchema } from './common';
+import { dateOnlySchema } from './crm';
 import { PAYMENT_METHODS, RECURRING_FREQUENCIES, DISCOUNT_TYPES, DOC_LANGUAGES } from '../constants';
 
 export const lineItemInputSchema = z.object({
@@ -99,15 +100,24 @@ export const invoiceFromTimeSchema = z.object({
   currency: z.string().length(3).optional(),
 });
 
+/** A date a schedule steps on from: a real day, and not so far back that a slip of the pen means hundreds of missed periods. */
+const scheduleDate = dateOnlySchema.refine((d) => d >= '2000-01-01', 'Date is too far in the past');
+
 export const recurringInvoiceInputSchema = z.object({
   companyId: idSchema,
   projectId: idSchema.nullable().optional(),
   frequency: z.enum(RECURRING_FREQUENCIES),
-  nextIssueDate: z.string(),
+  nextIssueDate: scheduleDate,
   autoSend: z.boolean().default(false),
-  itemsTemplate: z.array(lineItemInputSchema).default([]),
-  endDate: z.string().nullable().optional(),
+  itemsTemplate: z.array(lineItemInputSchema).min(1),
+  endDate: scheduleDate.nullable().optional(),
   currency: z.string().length(3).default('USD'),
+  language: z.enum(DOC_LANGUAGES).default('en'),
+});
+
+export const recurringInvoiceUpdateSchema = recurringInvoiceInputSchema.omit({ companyId: true, projectId: true }).partial().extend({
+  /** Pause and resume; the worker ends a template past its end date. */
+  status: z.enum(['active', 'paused']).optional(),
 });
 
 export const expenseInputSchema = z.object({
@@ -138,7 +148,7 @@ export const recurringPaymentInputSchema = z.object({
   amount: z.number().positive(),
   currency: z.string().length(3).default('USD'),
   interval: z.enum(RECURRING_PAYMENT_INTERVALS),
-  nextDate: z.string(),
+  nextDate: scheduleDate,
   category: z.string().nullable().optional(),
   notes: z.string().nullable().optional(),
   isActive: z.boolean().default(true),

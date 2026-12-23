@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import {
   invoiceInputSchema, invoiceUpdateSchema, sendDocumentSchema, paymentInputSchema, creditNoteInputSchema,
-  invoiceFromTimeSchema, quoteInputSchema, quoteUpdateSchema, recurringInvoiceInputSchema,
+  invoiceFromTimeSchema, quoteInputSchema, quoteUpdateSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
   recurringPaymentInputSchema, recurringPaymentUpdateSchema,
   expenseInputSchema, expenseCategoryInputSchema, expenseCategoryUpdateSchema, taxRateInputSchema, reminderRuleInputSchema,
   emailTemplateInputSchema, numberSequenceInputSchema, profitabilityQuerySchema,
@@ -173,7 +173,7 @@ export function financeRoutes() {
   });
 
   app.patch('/recurring-invoices/:id', guard('finance.write'), async (c) => {
-    const body = recurringInvoiceInputSchema.partial().parse(await c.req.json());
+    const body = recurringInvoiceUpdateSchema.parse(await c.req.json());
     return c.json(await svc.updateRecurring(currentActor(c), c.req.param('id'), body));
   });
 
