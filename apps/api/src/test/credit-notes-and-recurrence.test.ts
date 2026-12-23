@@ -96,4 +96,28 @@ describe('monthly schedules from the end of a month', () => {
     expect(rp!.nextDate > new Date().toISOString().slice(0, 10)).toBe(true);
     expect(rp!.nextDate.slice(8)).toBe('28');
   });
+
+  it('a subscription behind by several periods records each of them, once', async () => {
+    const { db } = getDb();
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const id = ulid();
+    await db.insert(schema.recurringPayments).values({
+      id, name: 'Weekly tool', vendor: 'Vendor', amount: '15', currency: 'EUR', interval: 'weekly', nextDate: day(-15), isActive: true, autoCreateExpense: true,
+    } as any);
+    await Promise.all([runRecurringPayments(), runRecurringPayments()]);
+    await runRecurringPayments();
+    const made = await db.select().from(schema.expenses).where(eq(schema.expenses.description, 'Weekly tool – Vendor')).orderBy(schema.expenses.date);
+    expect(made.map((e) => [e.date, e.amount, e.currency])).toEqual([-15, -8, -1].map((d) => [day(d), '15.00', 'EUR']));
+    for (const e of made) {
+      expect(await db.select().from(schema.ledgerTransactions).where(eq(schema.ledgerTransactions.sourceId, e.id))).toHaveLength(1);
+    }
+    const [rp] = await db.select().from(schema.recurringPayments).where(eq(schema.recurringPayments.id, id));
+    expect(rp!.nextDate).toBe(day(6));
+
+    // Off for a while, then on again: nothing was charged in between.
+    await db.update(schema.recurringPayments).set({ isActive: false, nextDate: day(-20) }).where(eq(schema.recurringPayments.id, id));
+    expect((await owner.patch(`/recurring-payments/${id}`, { isActive: true, nextDate: day(-20) })).status).toBe(200);
+    await runRecurringPayments();
+    expect(await db.select().from(schema.expenses).where(eq(schema.expenses.description, 'Weekly tool – Vendor'))).toHaveLength(3);
+  });
 });

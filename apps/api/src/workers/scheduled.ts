@@ -10,6 +10,7 @@ import { addMonthsIso, type EventFieldValues } from '@ordi/shared';
 import { emit, publishEvent } from '../core/events';
 import { postExpense, type DbOrTx } from '../domains/finance/ledger.service';
 import { runRecurringInvoices } from '../domains/finance/recurring';
+import { advanceRecurringDate } from '../domains/finance/schedule';
 import { appLink, asLocale, loadBranding, renderEmail, tr } from '../lib/email-templates';
 import { logger } from '../lib/logger';
 import { runtimeConfig } from '../lib/runtime-config';
@@ -67,62 +68,39 @@ export async function runRecurringTasks(): Promise<void> {
   if (rules.length) logger.info({ count: rules.length }, 'recurring tasks created');
 }
 
-/** Advance a YYYY-MM-DD date by one recurring-payment interval (UTC). */
-function advanceInterval(date: string, interval: string): string {
-  if (interval === 'weekly') {
-    const d = new Date(date + 'T00:00:00Z');
-    d.setUTCDate(d.getUTCDate() + 7);
-    return d.toISOString().slice(0, 10);
-  }
-  if (interval === 'quarterly') return addMonthsIso(date, 3);
-  if (interval === 'yearly') return addMonthsIso(date, 12);
-  return addMonthsIso(date, 1);
-}
+const MISSED_PER_RUN = 100;
 
 /**
- * Recurring payments (subscriptions): for active rows due today or earlier,
- * advance next_date past today, stamp last_created_at, and – when
- * auto_create_expense is set – materialise a matching expense row. Idempotent:
- * next_date is advanced beyond today so a re-run in the same day is a no-op.
+ * Recurring payments (subscriptions): every charge date that has come by today
+ * is recorded once – as an expense dated that day when auto_create_expense is
+ * set – and next_date moves past today. A worker that was down for months
+ * makes up for each of them, up to a hundred per run, the rest in the next
+ * ones. Idempotent: the expenses and the new date commit
+ * together, under a lock another worker skips.
  */
 export async function runRecurringPayments(): Promise<void> {
   const { db } = getDb();
   const t = today();
-  const due = await db.select().from(schema.recurringPayments).where(and(
-    eq(schema.recurringPayments.isActive, true),
-    isNull(schema.recurringPayments.deletedAt),
-    lte(schema.recurringPayments.nextDate, t),
-  ));
-  for (const rp of due) {
-    if (rp.autoCreateExpense) {
-      const expenseId = ulid();
+  const isDue = and(
+    eq(schema.recurringPayments.isActive, true), isNull(schema.recurringPayments.deletedAt), lte(schema.recurringPayments.nextDate, t),
+  );
+  const due = await db.select({ id: schema.recurringPayments.id }).from(schema.recurringPayments).where(isDue);
+  for (const { id } of due) {
+    // One subscription that cannot be recorded does not hold up the other jobs.
+    await db.transaction(async (tx) => {
+      const [rp] = await tx.select().from(schema.recurringPayments).where(and(eq(schema.recurringPayments.id, id), isDue)).for('update', { skipLocked: true });
+      if (!rp) return;
       const description = rp.vendor ? `${rp.name} – ${rp.vendor}` : rp.name;
-      await db.insert(schema.expenses).values({
-        id: expenseId,
-        companyId: rp.companyId ?? null,
-        projectId: null,
-        categoryId: null,
-        amount: rp.amount,
-        currency: rp.currency,
-        date: rp.nextDate,
-        description,
-        billable: false,
-        markup: '0',
-        createdBy: rp.createdBy,
-      });
-      // Ledger mirror: same hook as user-created expenses (debit expense account / credit Bank).
-      await postExpense(null, {
-        id: expenseId, amount: rp.amount, currency: rp.currency, date: rp.nextDate,
-        description, categoryId: null, projectId: null, companyId: rp.companyId ?? null,
-      });
-    }
-    // Advance next_date until it is strictly in the future (catch up missed cycles).
-    let next = advanceInterval(rp.nextDate, rp.interval);
-    let guardCount = 0;
-    while (next <= t && guardCount < 520) { next = advanceInterval(next, rp.interval); guardCount++; }
-    await db.update(schema.recurringPayments)
-      .set({ nextDate: next, lastCreatedAt: new Date() })
-      .where(eq(schema.recurringPayments.id, rp.id));
+      let date = rp.nextDate;
+      for (let n = 0; date <= t && n < MISSED_PER_RUN; n++, date = advanceRecurringDate(date, rp.interval)) {
+        if (!rp.autoCreateExpense) continue;
+        const expense = { id: ulid(), companyId: rp.companyId, projectId: null, categoryId: null, amount: rp.amount, currency: rp.currency, date, description };
+        await tx.insert(schema.expenses).values({ ...expense, billable: false, markup: '0', createdBy: rp.createdBy });
+        // Ledger mirror: same hook as user-created expenses (debit expense account / credit Bank).
+        await postExpense(null, expense, tx);
+      }
+      await tx.update(schema.recurringPayments).set({ nextDate: date, lastCreatedAt: new Date() }).where(eq(schema.recurringPayments.id, id));
+    }).catch((e) => { logger.error({ err: e, recurringPaymentId: id }, 'recurring payment failed'); });
   }
   if (due.length) logger.info({ count: due.length }, 'recurring payments processed');
 }
