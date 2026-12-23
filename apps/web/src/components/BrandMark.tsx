@@ -2,36 +2,29 @@
  * The ordi product mark – distinct from a customer's workspace logo (which is
  * uploaded in Settings and shown in the sidebar).
  *
- * This is the artwork the desktop app already ships as its application icon
- * (apps/desktop/src-tauri/icons): a navy squircle with a white ring. It is
- * redrawn as SVG rather than loaded from that PNG so it stays crisp at 22px in
- * the desktop gate and 40px on login, and costs no request on the pre-auth
- * pages. Colour and geometry were measured off the icon – keep them in step if
- * the icon is ever redrawn.
+ * The drawing is assets/ordi-mark.svg, the one source of the mark: the favicon
+ * (index.html) uses the same file and scripts/gen-icons.mjs draws the desktop
+ * icons and the README logo from it. Shown as an image, so its gradient id
+ * cannot clash with another copy on the page.
  *
  * Every product-branded surface renders this component: login, the setup
- * wizard, the invite screen and the desktop instance gate.
+ * wizard, the invite screen, OAuth consent and the desktop instance gate.
  */
+import mark from '../assets/ordi-mark.svg';
 import { cn } from './ui';
-
-/** Icon background, sampled from the shipped app icon. */
-const BRAND_NAVY = '#283b6b';
 
 export function BrandMark({ size = 40, className }: { size?: number; className?: string }) {
   return (
-    <svg
+    <img
+      src={mark}
+      alt="ordi"
       width={size}
       height={size}
-      viewBox="0 0 32 32"
-      role="img"
+      draggable={false}
       className={cn('shrink-0 shadow-sm', className)}
-      // The rect's own rx scales with the viewBox; this rounds the shadow too.
-      style={{ borderRadius: size * 0.22 }}
-    >
-      <title>ordi</title>
-      <rect width="32" height="32" rx="7" fill={BRAND_NAVY} />
-      <circle cx="16" cy="16" r="7.5" fill="none" stroke="#fff" strokeWidth="4.2" />
-    </svg>
+      // The tile's own corner, so the shadow follows it.
+      style={{ borderRadius: size * 0.235 }}
+    />
   );
 }
 
