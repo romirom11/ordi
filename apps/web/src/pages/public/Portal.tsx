@@ -64,11 +64,12 @@ function DocList({ title, docs, dateKey, empty }: { title: string; docs: PortalD
       ) : (
         <div className="divide-y divide-border">
           {docs.map((d) => (
-            <a key={d.link} href={d.link} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm hover:bg-muted/60">
-              <span className="font-medium">{d.number}</span>
-              <Badge color={color(d.status)}>{t(`public.status.${d.status ?? 'sent'}`, t('common.unknown', 'Unknown'))}</Badge>
-              <span className="ml-auto whitespace-nowrap text-muted-foreground">{fmtDate(d[dateKey])}</span>
-              <span className="min-w-24 whitespace-nowrap text-right tabular-nums">{fmtMoney(d.total ?? 0, d.currency ?? 'USD')}</span>
+            // Below sm a row is two lines: number and amount, then status and date.
+            <a key={d.link} href={d.link} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm hover:bg-muted/60 sm:flex">
+              <span className="truncate font-medium">{d.number}</span>
+              <span className="whitespace-nowrap text-right tabular-nums sm:order-4 sm:min-w-24">{fmtMoney(d.total ?? 0, d.currency ?? 'USD')}</span>
+              <span className="flex sm:order-2"><Badge color={color(d.status)}>{t(`public.status.${d.status ?? 'sent'}`, t('common.unknown', 'Unknown'))}</Badge></span>
+              <span className="whitespace-nowrap text-right text-muted-foreground sm:order-3 sm:ml-auto">{fmtDate(d[dateKey])}</span>
             </a>
           ))}
         </div>

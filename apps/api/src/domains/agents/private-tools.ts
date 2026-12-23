@@ -25,6 +25,9 @@
  * log_lead_reply carries a prospect's own words, a DM included. Their lines
  * are neutral: no id and no text, not even the publication's or the lead's.
  *
+ * The client portal tools are kept out for their result: the portal's url
+ * opens the client's invoices to whoever has it.
+ *
  * Pure, so the worker and the API share it: the worker keeps the result of
  * such a call out of what it sends, and the API (run-events.ts) rewrites the
  * events again before they are stored or streamed, whoever sent them.
@@ -80,6 +83,8 @@ const LINES: Record<string, (input: unknown) => string> = {
   reject_asset_version: () => 'rejected a version of a media asset',
   delete_asset: () => 'deleted a media asset',
   attach_asset_to_content: (input) => byId(input, 'attached media to publication', 'attached media to a publication'),
+  set_client_portal: () => 'switched a client portal',
+  renew_client_portal_link: () => 'replaced a client portal link',
   detach_asset_from_content: (input) => byId(input, 'detached media from publication', 'detached media from a publication'),
 };
 
@@ -115,7 +120,7 @@ const WRITTEN = new RegExp(`^(${[
   'linked a publication to the CRM', 'unlinked a publication from the CRM', 'listed social touches', "logged a lead's reply",
   'uploaded a media asset', 'listed media assets', 'changed a media asset', 'rejected a version of a media asset', 'deleted a media asset',
   '(?:attached media to|detached media from) publication [0-9a-hjkmnp-tv-z]{26}',
-  'attached media to a publication', 'detached media from a publication',
+  'attached media to a publication', 'detached media from a publication', 'switched a client portal', 'replaced a client portal link',
 ].join('|')})$`, 'i');
 
 /** The line that stands for such a call's arguments, or null for any other tool. */
@@ -127,4 +132,4 @@ export function privateToolLine(name: unknown, input: unknown): string | null {
 }
 
 /** What stands for such a call's result. */
-export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words or the media library.';
+export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, the media library or a client portal\'s link.';

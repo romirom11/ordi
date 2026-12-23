@@ -7,6 +7,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { getDb, schema, eq } from '@ordi/db';
 import { json, reqAs, resetDb, seedRolesAndUsers, userWith } from './helpers';
 import { seedChartOfAccounts } from '../seed-baseline';
+import { runQuoteExpiry } from '../workers/scheduled';
+import { isPrivateTool } from '../domains/agents/private-tools';
 
 let owner: ReturnType<typeof reqAs>;
 let anyone: ReturnType<typeof reqAs>;
@@ -64,6 +66,17 @@ describe('the public page of a document', () => {
     expect((await anyone.post(`/q/${q.publicToken}/decision`, { decision: 'accept' })).status).toBe(404);
   });
 
+  it('a quote can be accepted through its last day and expires the day after', async () => {
+    const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const [last, past, answered] = [await newQuote('viewed'), await newQuote('sent'), await newQuote('accepted')];
+    const { db } = getDb();
+    await db.update(schema.quotes).set({ validUntil: day(0) }).where(eq(schema.quotes.id, last.id));
+    for (const { id } of [past, answered]) await db.update(schema.quotes).set({ validUntil: day(-1) }).where(eq(schema.quotes.id, id));
+    await runQuoteExpiry();
+    const status = async (id: string) => (await json(owner.get(`/quotes/${id}`))).status;
+    expect([await status(last.id), await status(past.id), await status(answered.id)]).toEqual(['viewed', 'expired', 'accepted']);
+  });
+
   it('two answers to a quote at once: the first one counts', async () => {
     const q = await newQuote('sent');
     const answers = await Promise.all([
@@ -107,6 +120,10 @@ describe('the client portal', () => {
     expect(numbers).not.toContain(draft.number);
     expect(numbers).not.toContain(draftQuote.number);
     for (const d of [...portal.invoices, ...portal.quotes]) expect(await statusOf(d.link), d.number).toBe(200);
+  });
+
+  it('keeps its address out of the run log of an agent that switched it', () => {
+    for (const tool of ['set_client_portal', 'renew_client_portal_link']) expect(isPrivateTool(`mcp__ordi__${tool}`), tool).toBe(true);
   });
 
   it('is switched, and its address shown, only to someone who may see invoices', async () => {

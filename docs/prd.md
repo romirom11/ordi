@@ -536,7 +536,7 @@ Subscriptions (recurring_payments): name, vendor, amount, currency, interval, ne
 
 The page `/portal/{company.portal_token}` without authentication (unguessable token, regenerable): a list of the documents sent to the client: invoices (statuses, amounts, links to the public pages) and quotes. Gives the client one permanent address instead of a scatter of links. Off by default; the company page switches it per client, copies the link and replaces it (the old one stops working). Switching it off and on keeps the link. Both the switch and the link need `finance.read` next to `crm.write` / `crm.read`: whoever holds the link sees the client's invoices.
 
-A document has a public page only once it was sent: for a draft, and an invoice canceled before it went out, `/i/:token`, `/q/:token` and their PDFs answer 404 and the portal does not list them. The first answer to a quote stands.
+A document has a public page only once it was sent: for a draft, and an invoice canceled before it went out, `/i/:token`, `/q/:token` and their PDFs answer 404 and the portal does not list them. The first answer to a quote stands, and a quote can be answered through its last valid day.
 
 A full portal with login is not implemented (trade-off, 22).
 

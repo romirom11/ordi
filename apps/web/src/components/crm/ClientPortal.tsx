@@ -24,6 +24,7 @@ export function ClientPortalSection({ company, editable }: { company: Company; e
     // The row's version moved with it, so the page reads the company again before anything else is saved.
     onSuccess: async (_portal, change) => {
       await qc.invalidateQueries({ queryKey: ['company', company.id] });
+      qc.invalidateQueries({ queryKey: ['companies'] });
       qc.invalidateQueries({ queryKey: ['audit', 'company', company.id] });
       setRenewing(false);
       toast(change === 'newLink' ? t('crm.portalRenewed') : change.enabled ? t('crm.portalOn') : t('crm.portalOff'));
