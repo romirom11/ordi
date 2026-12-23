@@ -175,20 +175,22 @@ describe('the currency of a payment', () => {
 });
 
 describe('two requests at once', () => {
-  it('an edit while the mail goes out is refused: the client has what is booked', async () => {
+  it('a draft edited while its mail goes out is not issued: the client got another total', async () => {
     await setTestSmtp(true);
     const id = await draft(100);
     const version = (await get(id)).version;
-    let edit: Promise<Response> | undefined;
     duringSend = async () => {
-      edit = Promise.resolve(owner.patch(`/invoices/${id}`, { version, items: [{ description: 'Work', quantity: 1, unitPrice: 150 }] }));
-      await new Promise((r) => setTimeout(r, 200));
+      expect((await owner.patch(`/invoices/${id}`, { version, items: [{ description: 'Work', quantity: 1, unitPrice: 150 }] })).status).toBe(200);
     };
-    expect((await owner.post(`/invoices/${id}/send`, {})).status).toBe(200);
+    const res = await owner.post(`/invoices/${id}/send`, {});
     duringSend = async () => {};
-    expect((await edit!).status).toBe(409);
-    expect(Number((await get(id)).total)).toBe(100);
-    expect(await ledgerOf(id, '1100')).toEqual({ USD: 100 });
+    expect(res.status).toBe(422);
+    expect((await json(res)).error.details.code).toBe('changed_while_sending');
+    const inv = await get(id);
+    expect([inv.status, Number(inv.total)]).toEqual(['draft', 150]);
+    // The page still tells that a mail went out, and to whom.
+    expect(inv.sends).toMatchObject([{ to: 'ap@settle.test' }]);
+    expect(await ledgerOf(id, '1100')).toEqual({});
   });
 
   it('the client opening the invoice does not undo a payment landing meanwhile', async () => {

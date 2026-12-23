@@ -285,7 +285,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
     },
     // The API's message names the real cause (no SMTP, a rejected address,
     // a connection refused) – show it rather than a generic failure.
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.sendFailed')),
+    onError: (e) => { invalidate(); toast.error(e instanceof ApiError ? e.message : t('finance.sendFailed')); },
   });
   const openSend = () => {
     send.reset();

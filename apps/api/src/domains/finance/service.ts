@@ -518,33 +518,37 @@ export async function sendInvoice(actor: Actor, id: string, opts: { to?: string;
   const pdf = await renderInvoicePdf({ ...inv, amountCredited: await invoiceCredited(inv.id), taxRateName: await taxRateLabel(items) }, items, company, workspace);
 
   // Send first: marking the invoice "sent" before delivery succeeds would leave
-  // the status lying about reality whenever SMTP fails. The invoice stays
-  // locked while the mail goes out, so what the client gets is what is booked:
-  // an edit or a cancellation at the same moment waits, then meets a newer
-  // version. Everything the mail needs was read above, on other connections.
-  let sentAt = new Date();
-  await db.transaction(async (tx) => {
+  // the status lying about reality whenever SMTP fails. No lock is held while
+  // the mail server answers: it can take many seconds.
+  try {
+    await sendEmailNow({
+      to: mail.to,
+      senderId: sender.id,
+      subject: mail.subject,
+      body: mail.rendered.text,
+      html: mail.rendered.html,
+      attachments: [{ filename: mail.attachment, content: pdf, contentType: 'application/pdf' }],
+    });
+  } catch (e) {
+    deliveryError(e);
+  }
+  const sentAt = new Date();
+
+  const outcome = await db.transaction(async (tx) => {
     const locked = await lockInvoice(tx, id);
-    if (locked.version !== inv.version) throw err.conflict('The invoice changed while it was being sent. Check it and send it again', withOverdue(locked));
-    try {
-      await sendEmailNow({
-        to: mail.to,
-        senderId: sender.id,
-        subject: mail.subject,
-        body: mail.rendered.text,
-        html: mail.rendered.html,
-        attachments: [{ filename: mail.attachment, content: pdf, contentType: 'application/pdf' }],
-      });
-    } catch (e) {
-      deliveryError(e);
-    }
-    sentAt = new Date();
-    if (locked.status === 'draft') await issueInvoice(tx, actor, locked, sentAt);
-    // The sender is recorded with the send: the invoice page shows it, and
-    // payment reminders follow up from the same address.
-    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'sent', before: { status: inv.status }, after: { status: 'sent', to: mail.to, from: sender.smtp.from, senderId: sender.id }, actorId: actor.userId, actorType: actor.actorType });
-    await publishEvent(tx, { type: 'invoice.sent', aggregateType: 'invoice', aggregateId: id, payload: { number: inv.number, companyId: inv.companyId, to: mail.to }, actorId: actor.userId, actorType: actor.actorType });
+    // A draft edited or canceled while the mail was on its way is not what the
+    // client got, so it is not issued: the receivable would differ from the PDF.
+    const changed = inv.status === 'draft' && locked.version !== inv.version && ['draft', 'canceled'].includes(locked.status);
+    if (locked.status === 'draft' && !changed) await issueInvoice(tx, actor, locked, sentAt);
+    // The mail went out either way, and the page says so. The sender is
+    // recorded with it: payment reminders follow up from the same address.
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'sent', before: { status: inv.status }, after: { status: changed ? locked.status : 'sent', to: mail.to, from: sender.smtp.from, senderId: sender.id }, actorId: actor.userId, actorType: actor.actorType });
+    if (!changed) await publishEvent(tx, { type: 'invoice.sent', aggregateType: 'invoice', aggregateId: id, payload: { number: inv.number, companyId: inv.companyId, to: mail.to }, actorId: actor.userId, actorType: actor.actorType });
+    return { changed, status: locked.status };
   });
+  if (outcome.changed) {
+    throw err.domain(`The invoice was changed while it was being emailed: ${mail.to} received the version from before the change, and it is still ${outcome.status === 'draft' ? 'a draft' : outcome.status}. Check it and send it again`, { code: 'changed_while_sending', to: mail.to });
+  }
   return { ...(await getInvoice(id)), delivery: { to: mail.to, from: sender.smtp.from, subject: mail.subject, sentAt } };
 }
 
