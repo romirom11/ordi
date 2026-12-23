@@ -155,6 +155,8 @@ describe('payment reminders', () => {
     expect((await owner.post('/reminder-rules', { offsetDays: 0, active: true })).status).toBe(201);
     const id = await newInvoice('2026-01-15');
     await json(owner.post(`/invoices/${id}/send`, { senderId: 'smtp' }));
+    // As if they had gone out before they fell due.
+    await db.update(schema.invoices).set({ sentAt: new Date('2026-01-02T09:00:00Z') }).where(eq(schema.invoices.status, 'sent'));
 
     await runReminders();
     // Every open invoice past its due date gets one; this one went out via "smtp".

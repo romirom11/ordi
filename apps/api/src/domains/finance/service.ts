@@ -389,8 +389,9 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
     patch.total = String(totals.total);
   }
 
-  // A new due date ends the overdue spell announced for the old one (scheduled.ts runOverdueInvoices).
-  const overdueReset = 'dueDate' in patch && patch.dueDate !== before.dueDate ? { overdueAnnouncedAt: null } : {};
+  // A new due date ends the overdue spell announced for the old one, and is
+  // reminded about anew (scheduled.ts runOverdueInvoices, runReminders).
+  const newDueDate = 'dueDate' in patch && patch.dueDate !== before.dueDate;
   await db.transaction(async (tx) => {
     // Everything above was read before the lock: an invoice sent, paid or
     // edited in between is refused rather than written over.
@@ -399,7 +400,8 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
     if (itemsChanged) {
       await replaceInvoiceItems(tx, id, input.items);
     }
-    await tx.update(schema.invoices).set({ ...patch, ...overdueReset }).where(eq(schema.invoices.id, id));
+    await tx.update(schema.invoices).set({ ...patch, ...(newDueDate ? { overdueAnnouncedAt: null } : {}) }).where(eq(schema.invoices.id, id));
+    if (newDueDate) await tx.delete(schema.reminderLog).where(eq(schema.reminderLog.invoiceId, id));
     await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
   });
   return getInvoice(id);
