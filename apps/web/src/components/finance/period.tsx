@@ -15,6 +15,7 @@ extendDict({
     'finance.period.lastMonth': 'Last month',
     'finance.period.quarter': 'This quarter',
     'finance.period.lastQuarter': 'Last quarter',
+    'finance.period.last12': 'Last 12 months',
     'finance.period.year': 'This year',
     'finance.period.lastYear': 'Last year',
     'finance.period.all': 'All time',
@@ -28,6 +29,7 @@ extendDict({
     'finance.period.lastMonth': 'Минулий місяць',
     'finance.period.quarter': 'Цей квартал',
     'finance.period.lastQuarter': 'Минулий квартал',
+    'finance.period.last12': 'Останні 12 місяців',
     'finance.period.year': 'Цей рік',
     'finance.period.lastYear': 'Минулий рік',
     'finance.period.all': 'Весь час',
@@ -37,7 +39,7 @@ extendDict({
   },
 });
 
-const PRESETS = ['month', 'lastMonth', 'quarter', 'lastQuarter', 'year', 'lastYear', 'all', 'custom'] as const;
+const PRESETS = ['month', 'lastMonth', 'quarter', 'lastQuarter', 'last12', 'year', 'lastYear', 'all', 'custom'] as const;
 export type PeriodPreset = (typeof PRESETS)[number];
 export interface PeriodRange { from: string; to: string }
 export interface FinancePeriod extends PeriodRange { preset: PeriodPreset }
@@ -52,6 +54,7 @@ export function presetRange(preset: Exclude<PeriodPreset, 'custom'>, now = new D
     case 'lastMonth': return months(m - 1, 1);
     case 'quarter': return months(quarter, 3);
     case 'lastQuarter': return months(quarter - 3, 3);
+    case 'last12': return months(m - 11, 12);
     case 'year': return months(0, 12);
     case 'lastYear': return months(-12, 12);
     case 'all': return { from: '1970-01-01', to: '9999-12-31' };

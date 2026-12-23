@@ -27,7 +27,7 @@ import { resumeDate } from './schedule';
 import { env } from '../../env';
 import { renderInvoicePdf, renderQuotePdf } from './pdf';
 import { entryCurrency, isUnbilled } from '../time/billing';
-import { revenueInvoices } from './revenue';
+import { receivedPayments, revenueInvoices } from './revenue';
 import { hasPerm } from '../../core/rbac';
 import * as ledger from './ledger.service';
 import type { By, DbOrTx } from './ledger.service';
@@ -1426,15 +1426,12 @@ export async function financeDashboard(params: { from?: string; to?: string }) {
   const dated = open.filter((r): r is typeof r & { dueDate: string } => !!r.dueDate);
   const aging = computeAging(open.map((r) => ({ currency: r.currency, outstanding: r.outstanding, dueDate: r.dueDate ?? asOf })), asOf);
 
-  // Invoiced in the period, net of credit notes, by issue date; paid by the
-  // day the money came, whenever the invoice was issued, in the currency that
-  // came: a USD invoice paid in UAH brought UAH.
+  // Invoiced in the period, net of credit notes, by issue date; paid by the day the money came.
   const period = await db.execute(sql`
     select currency, sum(invoiced) as invoiced, sum(credited) as credited, sum(paid) as paid from (
       select currency, amount as invoiced, credited, 0::numeric as paid from (${revenueInvoices({ from, to })}) r
       union all
-      select coalesce(p.received_currency, i.currency), 0, 0, coalesce(p.received_amount, p.amount) from payments p join invoices i on i.id = p.invoice_id
-      where i.deleted_at is null and p.date >= ${from} and p.date <= ${to}
+      select currency, 0, 0, amount from (${receivedPayments({ from, to })}) r
     ) money group by currency order by currency`) as any[];
 
   const overdue = dated.filter((r) => r.dueDate < asOf).sort((a, b) => a.dueDate.localeCompare(b.dueDate));

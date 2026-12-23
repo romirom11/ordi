@@ -95,7 +95,7 @@ export function ExpensesView() {
   const del = useMutation({
     mutationFn: (id: string) => api.del(`/expenses/${id}`),
     onSuccess: () => {
-      for (const key of ['expenses', 'ledger-transactions', 'profitability']) void qc.invalidateQueries({ queryKey: [key] });
+      for (const key of ['expenses', 'finance', 'ledger-transactions', 'profitability']) void qc.invalidateQueries({ queryKey: [key] });
       setToDelete(null);
       toast(t('expenses.deleted'));
     },

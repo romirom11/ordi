@@ -4,7 +4,7 @@ import {
   invoiceFromTimeSchema, quoteInputSchema, quoteUpdateSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
   recurringPaymentInputSchema, recurringPaymentUpdateSchema,
   expenseInputSchema, expenseCategoryInputSchema, expenseCategoryUpdateSchema, taxRateInputSchema, reminderRuleInputSchema,
-  emailTemplateInputSchema, numberSequenceInputSchema, profitabilityQuerySchema,
+  emailTemplateInputSchema, numberSequenceInputSchema, profitabilityQuerySchema, moneyByMonthQuerySchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
@@ -12,6 +12,7 @@ import { guard } from '../../core/rbac';
 import { contentDisposition, idPage, pageById } from '../../lib/http';
 import * as svc from './service';
 import * as expenses from './expenses';
+import { moneyByMonth } from './months';
 import { profitability } from './profitability';
 import { listNumberSequences, updateNumberSequence } from './numbering';
 import { ledgerRoutes } from './ledger.routes';
@@ -321,6 +322,9 @@ export function financeRoutes() {
   // ── Finance dashboard ──
   app.get('/finance/dashboard', guard('finance.read'), async (c) =>
     c.json(await svc.financeDashboard({ from: c.req.query('from'), to: c.req.query('to') })));
+
+  app.get('/finance/months', guard('finance.read'), async (c) =>
+    c.json(await moneyByMonth(currentActor(c), moneyByMonthQuerySchema.parse({ from: c.req.query('from'), to: c.req.query('to') }))));
 
   // ── Profitability (cost visibility) ──
   app.get('/finance/profitability', guard('finance.read_costs'), async (c) => {

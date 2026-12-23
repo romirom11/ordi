@@ -177,6 +177,8 @@ extendDict({
     'assistant.tool.create_quote': 'Створення пропозиції',
     'assistant.tool.list_overdue_invoices': 'Прострочені рахунки',
     'assistant.tool.get_receivables_aging': 'Старіння дебіторки',
+    'assistant.tool.get_finance_summary': 'Зведення фінансів',
+    'assistant.tool.get_money_by_month': 'Гроші за місяцями',
     'assistant.tool.send_invoice': 'Надсилання рахунку',
     'assistant.tool.find_kb_page': 'Пошук у базі знань',
     'assistant.tool.get_kb_page': 'Читання сторінки бази знань',

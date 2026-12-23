@@ -192,7 +192,7 @@ export function ExpenseDialog({ expense, onClose }: { expense?: Expense; onClose
       return Object.keys(changed).length ? api.patch(`/expenses/${expense.id}`, changed) : Promise.resolve();
     },
     onSuccess: () => {
-      for (const key of ['expenses', 'ledger-transactions', 'profitability']) void qc.invalidateQueries({ queryKey: [key] });
+      for (const key of ['expenses', 'finance', 'ledger-transactions', 'profitability']) void qc.invalidateQueries({ queryKey: [key] });
       toast(t('common.saved'));
       onClose();
     },

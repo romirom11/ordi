@@ -19,3 +19,15 @@ export function revenueInvoices(p: { from: string; to: string }): SQL {
     from credit_notes cn join invoices i on i.id = cn.invoice_id
     where ${isIssued} and cn.date >= ${p.from} and cn.date <= ${p.to}`;
 }
+
+/**
+ * What clients paid in the period, by the day the money came, whenever the
+ * invoice was issued, and in the currency that came: a USD invoice paid in UAH
+ * brought UAH. A canceled invoice's payment did come in. Columns: date, currency, amount.
+ */
+export function receivedPayments(p: { from: string; to: string }): SQL {
+  return sql`
+    select p.date, coalesce(p.received_currency, i.currency) as currency, coalesce(p.received_amount, p.amount) as amount
+    from payments p join invoices i on i.id = p.invoice_id
+    where i.deleted_at is null and p.date >= ${p.from} and p.date <= ${p.to}`;
+}

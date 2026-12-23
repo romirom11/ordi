@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import * as db from '@ordi/db/schema';
 import type { AgingRow } from '@ordi/shared';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { MoneyByMonth, MonthMoney } from '../../apps/api/src/domains/finance/months';
 import type { financeDashboard } from '../../apps/api/src/domains/finance/service';
 import type { askForInput } from '../../apps/api/src/domains/projects/questions';
 import type { addComment, getProject, listComments, listCommentsPage, listProjects, listTasks, myTasks } from '../../apps/api/src/domains/projects/service';
@@ -415,6 +416,19 @@ describe('computed responses, held to the handler that builds them', () => {
     const { api } = workspace((s) => { s.invoices[0]!.dueDate = '2026-10-01'; });
     const d = await api.get<Record<string, any>>('/finance/dashboard');
     expect(d.receivables.aging[0]).toMatchObject({ bucket_0_30: 900, bucket_31_60: 4200 });
+  });
+
+  it('money by month: the API keys, and the debt the dashboard shows', async () => {
+    const { api } = workspace();
+    const res = await api.get<Record<string, any>>('/finance/months');
+    const top = ['period', 'currencies', 'months', 'payrollHidden'] as const;
+    expect(keys(res)).toEqual([...top].sort());
+    expectTypeOf<keyof MoneyByMonth>().toEqualTypeOf<Keys<typeof top>>();
+    const row = ['month', 'currency', 'moneyIn', 'payments', 'otherIncome', 'moneyOut', 'difference', 'owed'] as const;
+    expect(keys(res.months[0])).toEqual([...row].sort());
+    expectTypeOf<keyof MonthMoney>().toEqualTypeOf<Keys<typeof row>>();
+    expect(res.months).toHaveLength(12);
+    expect(res.months.at(-1)).toMatchObject({ currency: 'EUR', owed: 5100 });
   });
 
   it('time entry: 201 with the id and nothing else', async () => {

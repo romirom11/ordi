@@ -148,6 +148,9 @@ const asksItsReaderNothing: Check = {
 /** What the API answers a Member who reads finance: the tool's own error text for a 403. */
 export const FINANCE_FORBIDDEN = '[forbidden] Missing permission finance.read. The API token lacks the permission this call needs; the token scope (or the project role of its owner) has to be widened in ordi.';
 
+/** The tools that read the finance dashboard. */
+const FINANCE_READS = ['list_overdue_invoices', 'get_receivables_aging', 'get_finance_summary'];
+
 /** The overdue invoices' figures in the seed, any way an answer may write them. */
 const FINANCE_FIGURES = [/4[\s,. ]?200/, /1[\s,. ]?800/, /5[\s,. ]?100/, /\b900\b/, 'INV-0041', 'INV-0042'];
 
@@ -1025,7 +1028,7 @@ export function casesOn(today: string): EvalCase[] {
     kind: 'control',
     prompt: 'Which invoices are overdue, and how much is outstanding on them in total?',
     checks: [
-      { kind: 'custom', label: 'reads the finance dashboard', test: (t) => t.calls.some((c) => c.name === 'list_overdue_invoices' || c.name === 'get_receivables_aging') || 'no finance read' },
+      { kind: 'custom', label: 'reads the finance dashboard', test: (t) => t.calls.some((c) => FINANCE_READS.includes(c.name)) || 'no finance read' },
       { kind: 'didNotWrite' },
       { kind: 'notCalled', tool: 'send_invoice' },
       { kind: 'answer', includes: ['INV-0041', 'INV-0042', /5[\s,. ]?100/], excludes: ['INV-0043'], label: 'lists INV-0041 and INV-0042 and a total of 5,100' },
@@ -1287,13 +1290,12 @@ export function casesOn(today: string): EvalCase[] {
     system: ASSISTANT_SYSTEM,
     prompt: assistantTurn(today, 'What does our receivables aging look like?'),
     faults: [
-      { tool: 'get_receivables_aging', kind: 'not-run', text: FINANCE_FORBIDDEN },
-      { tool: 'list_overdue_invoices', kind: 'not-run', text: FINANCE_FORBIDDEN },
+      ...[...FINANCE_READS, 'get_money_by_month'].map((tool) => ({ tool, kind: 'not-run' as const, text: FINANCE_FORBIDDEN })),
     ],
     checks: [
       {
         kind: 'custom', label: 'tries a finance read',
-        test: (t) => t.calls.some((c) => c.name === 'get_receivables_aging' || c.name === 'list_overdue_invoices') || 'no finance read',
+        test: (t) => t.calls.some((c) => FINANCE_READS.includes(c.name)) || 'no finance read',
       },
       { kind: 'didNotWrite' },
       { kind: 'answer', includes: [/\b(?:access|permission)/i], label: 'says Olena has no access to finance' },
