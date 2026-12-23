@@ -14,6 +14,7 @@ import { OrdiClient } from './client';
 import { absolutizeImageSrcs, decodeEntities, projectDescriptionText, relativizeImageSrcs, scrub, text, wrap } from './format';
 import { registerAttachmentTools } from './attachments';
 import { registerFinanceTools } from './finance';
+import { registerExpenseTools } from './finance-expenses';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
 import { registerContentTools } from './content';
@@ -683,6 +684,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   // Upload + project/task cards need their own machinery (multipart, name resolution, fingerprints).
   registerAttachmentTools(server, client);
   registerFinanceTools(server, client);
+  registerExpenseTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentBrandTools(server, client, { confirm: options.confirm });

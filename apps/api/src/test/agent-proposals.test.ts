@@ -742,6 +742,15 @@ describe('summaries', () => {
     expect((await json(reqAs(ws.users.owner!.cookie).get(`/agent-proposals/${proposalId}`))).summary).toBe('Mark an invoice as sent: INV-0042 – Acme Confidential');
   });
 
+  it('deleting an expense waits, and reads by what it was for finance readers only', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const { id } = await json(owner.post('/expenses', { amount: 49.9, currency: 'USD', date: '2026-05-02', description: 'Brand font' }));
+    const { proposalId } = JSON.parse(textOf((await agentCalls('delete_expense', { expenseId: id })).res));
+    expect((await json(owner.get(`/agent-proposals/${proposalId}`))).summary).toBe('Delete an expense: Brand font – 49.90 USD, 2026-05-02');
+    expect(JSON.stringify(await json(reqAs(ws.users.member!.cookie).get(`/agent-proposals/${proposalId}`)))).not.toContain('Brand font');
+    expect((await json(owner.get('/expenses'))).data.map((e: any) => e.id)).toContain(id);
+  });
+
   it('a proposal on a task the reader cannot open does not exist for them', async () => {
     const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Hidden' });
     const { proposalId } = JSON.parse(textOf(res));

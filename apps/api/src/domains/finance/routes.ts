@@ -11,6 +11,7 @@ import { requireAuth, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
 import { contentDisposition, idPage, pageById } from '../../lib/http';
 import * as svc from './service';
+import * as expenses from './expenses';
 import { profitability } from './profitability';
 import { listNumberSequences, updateNumberSequence } from './numbering';
 import { ledgerRoutes } from './ledger.routes';
@@ -208,41 +209,44 @@ export function financeRoutes() {
 
   // ── Expenses ──
   app.get('/expenses', guard('finance.read'), async (c) =>
-    c.json({ data: await svc.listExpenses({ projectId: c.req.query('projectId'), companyId: c.req.query('companyId') }) }));
+    c.json({ data: await expenses.listExpenses(currentActor(c), {
+      projectId: c.req.query('projectId'), companyId: c.req.query('companyId'), categoryId: c.req.query('categoryId'),
+      from: c.req.query('from'), to: c.req.query('to'),
+    }) }));
 
   app.post('/expenses', guard('finance.write'), async (c) => {
     const body = expenseInputSchema.parse(await c.req.json());
-    const id = await svc.createExpense(currentActor(c), body);
+    const id = await expenses.createExpense(currentActor(c), body);
     return c.json({ id }, 201);
   });
 
   app.patch('/expenses/:id', guard('finance.write'), async (c) => {
     const body = expenseInputSchema.partial().parse(await c.req.json());
-    return c.json(await svc.updateExpense(currentActor(c), c.req.param('id'), body));
+    return c.json(await expenses.updateExpense(currentActor(c), c.req.param('id'), body));
   });
 
   app.delete('/expenses/:id', guard('finance.write'), async (c) => {
-    await svc.deleteExpense(currentActor(c), c.req.param('id'));
+    await expenses.deleteExpense(currentActor(c), c.req.param('id'));
     return c.json({ ok: true });
   });
 
   // ── Expense categories ──
   app.get('/expense-categories', guard('finance.read'), async (c) =>
-    c.json({ data: await svc.listExpenseCategories() }));
+    c.json({ data: await expenses.listExpenseCategories() }));
 
   app.post('/expense-categories', guard('finance.settings'), async (c) => {
     const body = expenseCategoryInputSchema.parse(await c.req.json());
-    const id = await svc.createExpenseCategory(body);
+    const id = await expenses.createExpenseCategory(body);
     return c.json({ id }, 201);
   });
 
   app.patch('/expense-categories/:id', guard('finance.settings'), async (c) => {
     const body = expenseCategoryUpdateSchema.parse(await c.req.json());
-    return c.json(await svc.updateExpenseCategory(c.req.param('id'), body));
+    return c.json(await expenses.updateExpenseCategory(c.req.param('id'), body));
   });
 
   app.delete('/expense-categories/:id', guard('finance.settings'), async (c) => {
-    await svc.deleteExpenseCategory(c.req.param('id'));
+    await expenses.deleteExpenseCategory(c.req.param('id'));
     return c.json({ ok: true });
   });
 

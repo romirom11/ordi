@@ -7,13 +7,14 @@
  *   GET/POST /expense-categories, PATCH/DELETE /expense-categories/:id
  */
 import { useState, type FormEvent } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Landmark, Lock, MoreHorizontal, Plus, Tags, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useT, extendDict } from '../../lib/i18n';
 import { Badge, Button, Input, Select, Skeleton, Spinner, Switch, cn } from '../ui';
 import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, toast } from '../overlays';
 import { useLedgerAccounts, type LedgerAccount } from './ledger';
+import { useExpenseCategories, type ExpenseCategory } from './expenseCategories';
 
 extendDict({
   en: {
@@ -43,7 +44,7 @@ extendDict({
     'coa.categoryCreated': 'Category created',
     'coa.categoryDeleted': 'Category deleted',
     'coa.deleteCategoryTitle': 'Delete category',
-    'coa.deleteCategoryBody': 'Delete “{name}”? Existing expenses keep their history.',
+    'coa.deleteCategoryBody': 'Delete “{name}”? A category that has expenses stays until they are moved to another one.',
     'coa.noCategories': 'No categories yet',
   },
   uk: {
@@ -73,7 +74,7 @@ extendDict({
     'coa.categoryCreated': 'Категорію створено',
     'coa.categoryDeleted': 'Категорію видалено',
     'coa.deleteCategoryTitle': 'Видалити категорію',
-    'coa.deleteCategoryBody': 'Видалити «{name}»? Наявні витрати збережуть свою історію.',
+    'coa.deleteCategoryBody': 'Видалити «{name}»? Категорію, у якій є витрати, не видалити, доки їх не перенесено в іншу.',
     'coa.noCategories': 'Ще немає категорій',
   },
 });
@@ -251,16 +252,11 @@ function AddAccountDialog({ accounts, onClose, onSaved }: { accounts: LedgerAcco
 
 /* ────────────────────────────── Expense categories ────────────────────────────── */
 
-interface ExpenseCategory { id: string; name: string; accountId?: string | null }
-
 export function ExpenseCategoriesBlock() {
   const t = useT();
   const qc = useQueryClient();
   const accountsQ = useLedgerAccounts();
-  const catsQ = useQuery({
-    queryKey: ['expense-categories'],
-    queryFn: () => api.get<{ data: ExpenseCategory[] }>('/expense-categories'),
-  });
+  const catsQ = useExpenseCategories();
   const [newName, setNewName] = useState('');
   const [toDelete, setToDelete] = useState<ExpenseCategory | null>(null);
 
