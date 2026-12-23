@@ -208,8 +208,9 @@ async function getCompanyRow(id: string, db: DbOrTx = getDb().db) {
 }
 
 // ─── Invoices ──────────────────────────────────────────────────────────────
+/** Cursor-paged on `id desc`; see `idPage` in lib/http for why the key is the id. */
 export async function listInvoices(params: {
-  status?: string; companyId?: string; projectId?: string; from?: string; to?: string; q?: string; limit: number;
+  status?: string; companyId?: string; projectId?: string; from?: string; to?: string; q?: string; cursor?: { id?: string } | null; limit: number;
 }) {
   const { db } = getDb();
   const rows = await db.select().from(schema.invoices).where(and(
@@ -220,7 +221,8 @@ export async function listInvoices(params: {
     params.from ? gte(schema.invoices.issueDate, params.from) : undefined,
     params.to ? lte(schema.invoices.issueDate, params.to) : undefined,
     params.q ? sql`${schema.invoices.number} ilike ${'%' + params.q + '%'}` : undefined,
-  )).orderBy(desc(schema.invoices.createdAt)).limit(params.limit + 1);
+    params.cursor?.id ? lte(schema.invoices.id, params.cursor.id) : undefined,
+  )).orderBy(desc(schema.invoices.id)).limit(params.limit + 1);
   const credited = await creditedByInvoice(rows.map((r) => r.id));
   return rows.map((r) => ({ ...withOverdue(r), amountCredited: credited.get(r.id) ?? 0 }));
 }
@@ -1003,14 +1005,15 @@ export async function deleteCreditNote(actor: Actor, creditNoteId: string) {
 }
 
 // ─── Quotes ────────────────────────────────────────────────────────────────
-export async function listQuotes(params: { status?: string; companyId?: string; projectId?: string; limit: number }) {
+export async function listQuotes(params: { status?: string; companyId?: string; projectId?: string; cursor?: { id?: string } | null; limit: number }) {
   const { db } = getDb();
   return db.select().from(schema.quotes).where(and(
     isNull(schema.quotes.deletedAt),
     params.status ? eq(schema.quotes.status, params.status) : undefined,
     params.companyId ? eq(schema.quotes.companyId, params.companyId) : undefined,
     params.projectId ? eq(schema.quotes.projectId, params.projectId) : undefined,
-  )).orderBy(desc(schema.quotes.createdAt)).limit(params.limit + 1);
+    params.cursor?.id ? lte(schema.quotes.id, params.cursor.id) : undefined,
+  )).orderBy(desc(schema.quotes.id)).limit(params.limit + 1);
 }
 
 export async function getQuoteRow(id: string) {

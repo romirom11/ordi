@@ -12,7 +12,7 @@ import {
   Building2, ChevronRight, Plus, Mail, Phone, Star,
   FolderKanban, Handshake, Pencil, Receipt, Target, Trash2, ExternalLink,
 } from 'lucide-react';
-import { api, qs, ApiError } from '../lib/api';
+import { api, getAllPages, qs, ApiError } from '../lib/api';
 import { Link, useNavigate, useOpen } from '../lib/router';
 import { useCan } from '../lib/auth';
 import { usePageTitle } from '../lib/tabs';
@@ -320,7 +320,7 @@ function InvoicesSection({ companyId }: { companyId: string }) {
 
   const invoicesQ = useQuery<InvoiceRow[]>({
     queryKey: invoicesKey(companyId),
-    queryFn: () => api.get<{ data: InvoiceRow[] }>(`/invoices${qs({ companyId })}`).then((r) => r.data),
+    queryFn: () => getAllPages<InvoiceRow>('/invoices', { companyId }),
     enabled,
   });
 

@@ -1,6 +1,6 @@
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { appOrigin, api, qs, ApiError } from '../lib/api';
+import { appOrigin, api, getAllPages, qs, ApiError } from '../lib/api';
 import { useNavigate, useOpen, type OpenIntent } from '../lib/router';
 import { useCan } from '../lib/auth';
 import { useTabs } from '../lib/tabs';
@@ -412,7 +412,7 @@ function InvoicesView() {
   useAssistantList({ view: 'invoices', filters: status ? oneFilter('status', t(`finance.status.${status}`, status), status) : [] });
   const [showForm, setShowForm] = useState(false);
   const companies = useCompanies();
-  const invoices = useQuery({ queryKey: ['invoices', status], queryFn: () => api.get<{ data: DocRow[] }>('/invoices' + qs({ status })) });
+  const invoices = useQuery({ queryKey: ['invoices', status], queryFn: () => getAllPages<DocRow>('/invoices', { status }) });
   const defaultCurrency = useDefaultCurrency();
   const create = useMutation({
     mutationFn: (v: DocumentFormValues) =>
@@ -437,7 +437,7 @@ function InvoicesView() {
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('common.saveFailed')),
   });
-  const rows = invoices.data?.data ?? [];
+  const rows = invoices.data ?? [];
   const { view, stale } = queryView(invoices, docsEmpty);
 
   return (
@@ -471,7 +471,7 @@ function QuotesView() {
   useAssistantList({ view: 'quotes', filters: status ? oneFilter('status', t(`finance.status.${status}`, status), status) : [] });
   const [showForm, setShowForm] = useState(false);
   const companies = useCompanies();
-  const quotes = useQuery({ queryKey: ['quotes', status], queryFn: () => api.get<{ data: DocRow[] }>('/quotes' + qs({ status })) });
+  const quotes = useQuery({ queryKey: ['quotes', status], queryFn: () => getAllPages<DocRow>('/quotes', { status }) });
   const defaultCurrency = useDefaultCurrency();
   const create = useMutation({
     mutationFn: (v: DocumentFormValues) =>
@@ -492,7 +492,7 @@ function QuotesView() {
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('common.saveFailed')),
   });
-  const rows = quotes.data?.data ?? [];
+  const rows = quotes.data ?? [];
   const { view, stale } = queryView(quotes, docsEmpty);
 
   return (
@@ -524,7 +524,7 @@ const QUOTE_STATUS_ORDER = ['draft', 'sent', 'viewed', 'accepted', 'declined', '
 
 type DocSortKey = 'number' | 'company' | 'status' | 'date' | 'total';
 
-const docsEmpty = (d: unknown): boolean => ((d as { data?: DocRow[] }).data ?? []).length === 0;
+const docsEmpty = (d: unknown): boolean => (d as DocRow[]).length === 0;
 
 function DocTable({ rows, view, onRetry, retrying, kind, onRow, companies }: {
   rows: DocRow[]; view: QueryView; onRetry: () => void; retrying: boolean;

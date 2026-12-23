@@ -260,3 +260,21 @@ describe('profitability', () => {
     }
   });
 });
+
+describe('invoice and quote lists', () => {
+  it('hand out every document page by page, none twice', async () => {
+    const company = (await json(owner.post('/companies', { name: 'Paged', status: 'active' }))).id;
+    for (const kind of ['invoices', 'quotes']) {
+      const made: string[] = [];
+      for (let n = 0; n < 5; n++) made.push((await json(owner.post(`/${kind}`, { companyId: company, issueDate: '2026-12-01', items: [{ description: 'Work', quantity: 1, unitPrice: 10 }] }))).id);
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const res: any = await json(owner.get(`/${kind}?companyId=${company}&limit=2${cursor ? `&cursor=${cursor}` : ''}`));
+        seen.push(...res.data.map((r: any) => r.id));
+        cursor = res.nextCursor;
+      } while (cursor);
+      expect(seen, kind).toEqual(made.reverse());
+    }
+  });
+});
