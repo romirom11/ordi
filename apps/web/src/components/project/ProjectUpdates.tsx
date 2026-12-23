@@ -17,7 +17,7 @@ extendDict({
   en: {
     'projects.updates': 'Project updates',
     'projects.firstUpdate': 'Write first project update',
-    'projects.firstUpdateHint': 'Keep the team and stakeholders posted on health and progress.',
+    'projects.firstUpdateHint': 'Note how the project is doing and what has moved.',
     'projects.newUpdate': 'New update',
     'projects.updatePh': 'What changed since the last update?',
     'projects.postUpdate': 'Post update',
@@ -33,7 +33,7 @@ extendDict({
   uk: {
     'projects.updates': 'Оновлення проєкту',
     'projects.firstUpdate': 'Напишіть перше оновлення проєкту',
-    'projects.firstUpdateHint': 'Тримайте команду та стейкхолдерів у курсі стану і прогресу.',
+    'projects.firstUpdateHint': 'Занотуйте, як іде проєкт і що змінилося.',
     'projects.newUpdate': 'Нове оновлення',
     'projects.updatePh': 'Що змінилося від минулого оновлення?',
     'projects.postUpdate': 'Опублікувати',

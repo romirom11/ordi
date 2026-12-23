@@ -5,14 +5,16 @@ import {
   FolderKanban, CheckSquare, MessageSquare, Users, Building2, BookText, Clock,
   CalendarRange, User as UserIcon, Rocket, ChevronRight, X, Cake, Sun, CalendarDays,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, qs } from '../lib/api';
 import { useNavigate, useOpen } from '../lib/router';
 import { useMe, useCan } from '../lib/auth';
 import { usePageTitle } from '../lib/tabs';
 import { Avatar, Card, Kbd, PageHeader, Skeleton, EmptyState, PriorityIcon, ProgressBar, appLocale, fmtDate, fmtRelative, cn } from '../components/ui';
 import { QueryFeedback } from '../components/QueryFeedback';
 import { QuickCreateTask } from '../components/QuickCreateTask';
-import { useUsersLookup } from '../lib/queries';
+import { useUsersLookup, type AssistantStatus } from '../lib/queries';
+import { useSolo } from '../lib/solo';
+import { buildConnections, type AgentToken, type OwnToken } from '../components/settings/connections';
 import { extendDict, useT } from '../lib/i18n';
 
 extendDict({
@@ -40,6 +42,13 @@ extendDict({
     'onboarding.taskHint': 'Press',
     'onboarding.team': 'Invite your team',
     'onboarding.client': 'Add your first client',
+    'onboarding.connect': 'Connect Claude or another MCP client',
+    'onboarding.rate': 'Set an hourly rate',
+    'dashboard.subtitleSolo': 'Your work at a glance',
+    'dashboard.openTasks': 'Open tasks',
+    'dashboard.noTasksSolo': 'No open tasks. Press C to add one.',
+    'activity.phrase.solo_mode_on': 'switched the workspace to solo mode',
+    'activity.phrase.solo_mode_off': 'switched the workspace back to a team',
     'onboarding.progress': '{done} of {total} done',
     'activity.verb.created': 'created',
     'activity.verb.updated': 'updated',
@@ -123,6 +132,15 @@ extendDict({
     'onboarding.taskHint': 'Натисніть',
     'onboarding.team': 'Запросіть команду',
     'onboarding.client': 'Додайте першого клієнта',
+    'onboarding.connect': 'Підключіть Claude чи інший MCP-клієнт',
+    'onboarding.rate': 'Вкажіть погодинну ставку',
+    'dashboard.subtitleSolo': 'Ваша робота на одному екрані',
+    'dashboard.openTasks': 'Відкриті задачі',
+    'dashboard.noTasksSolo': 'Немає відкритих задач. Натисніть C, щоб додати.',
+    'activity.phrase.solo_mode_on': 'перемкнув(ла) простір на соло-режим',
+    'activity.phrase.solo_mode_off': 'повернув(ла) простір до командного',
+    'activity.phrase.solo_mode_on.you': 'перемкнули простір на соло-режим',
+    'activity.phrase.solo_mode_off.you': 'повернули простір до командного',
     'onboarding.progress': 'Виконано {done} з {total}',
     'activity.verb.created': 'створено',
     'activity.verb.updated': 'оновлено',
@@ -245,6 +263,7 @@ function OnboardingChecklist({ hasTasks }: { hasTasks: boolean }) {
   const t = useT();
   const navigate = useNavigate();
   const can = useCan();
+  const solo = useSolo();
   const canCrm = can('crm.read');
   // Setup steps are the admin's homework – a member can complete none of them.
   const isAdmin = can('settings.manage');
@@ -256,7 +275,7 @@ function OnboardingChecklist({ hasTasks }: { hasTasks: boolean }) {
 
   const projectsQ = useQuery({
     queryKey: ['onboarding', 'projects'],
-    queryFn: () => api.get<{ data: unknown[] }>('/projects').then((r) => r.data),
+    queryFn: () => api.get<{ data: { id: string }[] }>('/projects').then((r) => r.data),
     enabled: !dismissed,
     staleTime: 60_000,
   });
@@ -273,7 +292,28 @@ function OnboardingChecklist({ hasTasks }: { hasTasks: boolean }) {
     staleTime: 60_000,
   });
 
-  const settled = projectsQ.isSuccess && usersQ.isSuccess && (!canCrm || companiesQ.isSuccess);
+  // A person alone gets their own two steps in place of the team and client ones.
+  const projectIds = (projectsQ.data ?? []).slice(0, 10).map((p) => p.id);
+  const soloQ = useQuery({
+    queryKey: ['onboarding', 'solo', projectIds],
+    queryFn: async () => {
+      const [own, mine, assistant, ...rates] = await Promise.all([
+        api.get<{ data: OwnToken[] }>('/auth/tokens'),
+        api.get<{ agent: { tokens?: AgentToken[] } | null }>('/my-agent').catch(() => null),
+        api.get<AssistantStatus>('/assistant').catch(() => null),
+        ...projectIds.map((projectId) => api.get<{ data: unknown[] }>(`/time/rates${qs({ projectId })}`)),
+      ]);
+      return {
+        // A client of the person or of their own agent, or Claude through the assistant.
+        connected: buildConnections(own.data, mine?.agent?.tokens ?? []).length > 0 || (!!assistant && assistant.refusal?.reason !== 'no_credential' && assistant.enabled),
+        hasRate: rates.some((r) => r.data.length > 0),
+      };
+    },
+    enabled: !dismissed && isAdmin && solo && projectsQ.isSuccess,
+    retry: false,
+  });
+
+  const settled = projectsQ.isSuccess && usersQ.isSuccess && (!canCrm || companiesQ.isSuccess) && (!solo || !soloQ.isLoading);
   if (!isAdmin || dismissed || !settled) return null;
 
   const items: OnboardingItem[] = [
@@ -290,14 +330,31 @@ function OnboardingChecklist({ hasTasks }: { hasTasks: boolean }) {
       onClick: () => (projectsQ.data?.length ?? 0) > 0 ? setQuickOpen(true) : navigate('/projects'),
       hint: <span className="flex items-center gap-1 text-xs text-faint">{t('onboarding.taskHint')} <Kbd>C</Kbd></span>,
     },
-    {
+  ];
+  if (solo) {
+    items.push(
+      {
+        key: 'connect',
+        label: t('onboarding.connect'),
+        done: soloQ.data?.connected ?? false,
+        onClick: () => navigate('/profile/connections'),
+      },
+      {
+        key: 'rate',
+        label: t('onboarding.rate'),
+        done: soloQ.data?.hasRate ?? false,
+        onClick: () => navigate(projectIds[0] ? `/projects/${projectIds[0]}?section=settings` : '/projects'),
+      },
+    );
+  } else {
+    items.push({
       key: 'team',
       label: t('onboarding.team'),
       done: (usersQ.data?.length ?? 0) > 1,
       onClick: () => navigate('/settings/users'),
-    },
-  ];
-  if (canCrm) {
+    });
+  }
+  if (canCrm && !solo) {
     items.push({
       key: 'client',
       label: t('onboarding.client'),
@@ -595,6 +652,8 @@ export function DashboardPage() {
     queryFn: () => api.get<MeTasksResponse>('/me/tasks'),
   });
   const usersQ = useUsersLookup();
+  const solo = useSolo();
+  const subtitle = t(solo ? 'dashboard.subtitleSolo' : 'dashboard.subtitle');
 
   const isLoading = dash.isLoading || meTasks.isLoading;
   const firstName = me.user.name.split(' ')[0] ?? me.user.name;
@@ -602,12 +661,12 @@ export function DashboardPage() {
   if (isLoading) {
     return (
       <div>
-        <PageHeader title={`${t('dashboard.greeting')}, ${firstName}`} subtitle={t('dashboard.subtitle')} />
+        <PageHeader title={`${t('dashboard.greeting')}, ${firstName}`} subtitle={subtitle} />
         <div className="space-y-4 p-6">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             {[0, 1, 2].map((i) => <Skeleton key={i} className="h-[72px]" />)}
           </div>
-          <div className="grid gap-4 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <Skeleton className="h-64" />
             <Skeleton className="h-40" />
             <Skeleton className="h-56 xl:col-span-2" />
@@ -620,7 +679,7 @@ export function DashboardPage() {
   if ((dash.isError && dash.data === undefined) || (meTasks.isError && meTasks.data === undefined)) {
     return (
       <div>
-        <PageHeader title={`${t('dashboard.greeting')}, ${firstName}`} subtitle={t('dashboard.subtitle')} />
+        <PageHeader title={`${t('dashboard.greeting')}, ${firstName}`} subtitle={subtitle} />
         <div className="p-6"><QueryFeedback pending={dash.isFetching || meTasks.isFetching} onRetry={() => { void dash.refetch(); void meTasks.refetch(); }} /></div>
       </div>
     );
@@ -641,14 +700,14 @@ export function DashboardPage() {
   // One dashboard for everyone: personal work + the team, no role-dependent
   // money tiles. Finance lives in Finance and in custom dashboards.
   const stats: { key: string; icon: ReactNode; label: string; value: string; accent?: boolean; onClick: () => void }[] = [
-    { key: 'myTasks', icon: <ListTodo size={14} />, label: t('dashboard.myOpenTasks'), value: String(totalOpen), onClick: () => navigate('/my-tasks') },
+    { key: 'myTasks', icon: <ListTodo size={14} />, label: t(solo ? 'dashboard.openTasks' : 'dashboard.myOpenTasks'), value: String(totalOpen), onClick: () => navigate('/my-tasks') },
     { key: 'overdue', icon: <AlertTriangle size={14} className={overdueCount > 0 ? 'text-destructive' : undefined} />, label: t('common.overdue'), value: String(overdueCount), accent: overdueCount > 0, onClick: () => navigate('/my-tasks') },
     { key: 'projects', icon: <FolderKanban size={14} />, label: t('nav.projects'), value: String(dash.data?.projectCount ?? 0), onClick: () => navigate('/projects') },
   ];
 
   return (
     <div>
-      <PageHeader title={`${t('dashboard.greeting')}, ${firstName}`} subtitle={t('dashboard.subtitle')} />
+      <PageHeader title={`${t('dashboard.greeting')}, ${firstName}`} subtitle={subtitle} />
 
       <div className="space-y-4 p-6">
         {(dash.isError || meTasks.isError) && <QueryFeedback stale pending={dash.isFetching || meTasks.isFetching} onRetry={() => { void dash.refetch(); void meTasks.refetch(); }} />}
@@ -669,16 +728,16 @@ export function DashboardPage() {
           ))}
         </div>
 
-        <div className="grid gap-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           {/* My tasks */}
-          <Card className="p-4">
+          <Card className={cn('p-4', solo && 'xl:col-span-2')}>
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-sm font-semibold">{t('nav.myTasks')}</h2>
               <button onClick={() => navigate('/my-tasks')} className="text-xs text-muted-foreground transition-colors hover:text-foreground">{t('common.viewAll')}</button>
             </div>
             {totalOpen === 0 ? (
               <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-                <CheckCircle2 size={16} className="text-primary" /> {t('dashboard.allCaughtUp')}
+                <CheckCircle2 size={16} className="text-primary" /> {t(solo ? 'dashboard.noTasksSolo' : 'dashboard.allCaughtUp')}
               </div>
             ) : (
               <div>
@@ -706,7 +765,7 @@ export function DashboardPage() {
           </Card>
 
           {/* Team calendar: who is away, birthdays, holidays */}
-          <TeamUpcomingCard events={dash.data?.teamEvents ?? []} />
+          {!solo && <TeamUpcomingCard events={dash.data?.teamEvents ?? []} />}
 
           {/* Recent activity */}
           <Card className="p-4 xl:col-span-2">

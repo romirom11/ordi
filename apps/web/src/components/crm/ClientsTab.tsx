@@ -23,6 +23,7 @@ import {
   useDealStages, useStatusRank, useTableSort, useUserMap,
   type Company, type Deal, type Stage,
 } from './shared';
+import { useHasTeammates } from '../../lib/solo';
 
 type CompanySortKey = 'name' | 'status' | 'deals' | 'owner';
 
@@ -56,6 +57,8 @@ export function ClientsTab({ onNewClient, toolbarSlot }: {
   toolbarSlot?: HTMLElement | null;
 }) {
   const t = useT();
+  const teammates = useHasTeammates();
+  const columns = teammates ? 'grid-cols-[20px_minmax(0,1fr)_130px_170px_40px]' : 'grid-cols-[20px_minmax(0,1fr)_130px_170px]';
   const navigate = useNavigate();
   const open = useOpen();
   const tabs = useTabs();
@@ -201,14 +204,14 @@ export function ClientsTab({ onNewClient, toolbarSlot }: {
           // pb-16: room under the last row for the floating filter button.
           <div className="px-3 pb-16 pt-2">
             {/* Header row */}
-            <div className="grid grid-cols-[20px_minmax(0,1fr)_130px_170px_40px] items-center gap-3 px-3 pb-1.5 text-[11px] font-medium uppercase tracking-wide text-faint">
+            <div className={cn('grid items-center gap-3 px-3 pb-1.5 text-[11px] font-medium uppercase tracking-wide text-faint', columns)}>
               <span className="flex items-center" title={t('bulk.selectAll')}>
                 <Checkbox checked={sel.allSelected} onChange={sel.toggleAll} />
               </span>
               <SortHeader label={t('common.name')} sortKey="name" sort={sort} onToggle={toggleSort} />
               <SortHeader label={t('common.status')} sortKey="status" sort={sort} onToggle={toggleSort} />
               <SortHeader label={t('crm.colDeals')} sortKey="deals" sort={sort} onToggle={toggleSort} className="justify-end" />
-              <SortHeader label={t('crm.owner')} sortKey="owner" sort={sort} onToggle={toggleSort} className="justify-end" />
+              {teammates && <SortHeader label={t('crm.owner')} sortKey="owner" sort={sort} onToggle={toggleSort} className="justify-end" />}
             </div>
             <div className="flex flex-col gap-px">
               {sortedCompanies.map((c, i) => {
@@ -221,7 +224,8 @@ export function ClientsTab({ onNewClient, toolbarSlot }: {
                     onAuxClick={(e) => open(`/companies/${c.id}`, e)}
                     style={{ ['--i' as string]: Math.min(i, 10) }}
                     className={cn(
-                      'row-enter group grid cursor-pointer grid-cols-[20px_minmax(0,1fr)_130px_170px_40px] items-center gap-3 rounded-md px-3 py-2 transition-colors duration-150 hover:bg-muted',
+                      columns,
+                      'row-enter group grid cursor-pointer items-center gap-3 rounded-md px-3 py-2 transition-colors duration-150 hover:bg-muted',
                       sel.has(c.id) && 'bg-primary/[0.06] hover:bg-primary/10',
                     )}
                   >
@@ -250,7 +254,7 @@ export function ClientsTab({ onNewClient, toolbarSlot }: {
                         <span className="text-xs text-faint">–</span>
                       )}
                     </div>
-                    <div className="flex justify-end">
+                    {teammates && <div className="flex justify-end">
                       {owner ? (
                         <Tooltip label={owner.name} side="top">
                           <Avatar name={owner.name} src={owner.avatar} size={22} />
@@ -258,7 +262,7 @@ export function ClientsTab({ onNewClient, toolbarSlot }: {
                       ) : (
                         <span className="grid h-[22px] w-[22px] place-items-center rounded-full border border-dashed border-border-strong text-[10px] text-faint">?</span>
                       )}
-                    </div>
+                    </div>}
                   </div>
                   </ContextMenu>
                 );

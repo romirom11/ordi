@@ -7,6 +7,7 @@
 import { Link } from '../../lib/router';
 import { Avatar, Badge, Tooltip, cn, fmtDate, fmtMoney } from '../ui';
 import type { Deal, Stage, UserLite } from './shared';
+import { useHasTeammates } from '../../lib/solo';
 
 export function DealRows({ deals, stages, users, companyNames }: {
   deals: Deal[];
@@ -20,6 +21,7 @@ export function DealRows({ deals, stages, users, companyNames }: {
    */
   companyNames?: Map<string, string>;
 }) {
+  const teammates = useHasTeammates();
   const stageMap = new Map(stages.map((s) => [s.id, s]));
   const userMap = new Map(users.map((u) => [u.id, u]));
 
@@ -51,11 +53,11 @@ export function DealRows({ deals, stages, users, companyNames }: {
             <span className="w-24 shrink-0 text-right text-[13px] font-semibold tabular-nums">
               {d.amount != null ? fmtMoney(d.amount, d.currency ?? 'USD') : '–'}
             </span>
-            <span className="w-5 shrink-0">
+            {teammates && <span className="w-5 shrink-0">
               {owner
                 ? <Tooltip label={owner.name}><Avatar name={owner.name} src={owner.avatar} size={20} /></Tooltip>
                 : <span className="grid h-5 w-5 place-items-center rounded-full border border-dashed border-border-strong text-[9px] text-faint">?</span>}
-            </span>
+            </span>}
           </Link>
         );
       })}

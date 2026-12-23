@@ -15,6 +15,7 @@ import { ProjectRateField, useProjectRates } from './ProjectRate';
 import { TaskStatusesSection } from './ProjectStatuses';
 import { PROJECT_STATUSES, STATUS_META } from './pickers';
 import { useT, extendDict } from '../../lib/i18n';
+import { useHasTeammates } from '../../lib/solo';
 
 extendDict({
   en: {
@@ -125,6 +126,7 @@ function ProjectSettings({ projectId, project, onDeleted }: {
   const qc = useQueryClient();
   const role = useProjectRole(projectId, project?.visibility);
   const isAdmin = role === 'admin';
+  const teammates = useHasTeammates();
   // The API wants both: project admin rights and the workspace delete permission.
   const canDelete = isAdmin && can('projects.delete');
   const canManageIntegrations = can('integrations.manage');
@@ -210,10 +212,10 @@ function ProjectSettings({ projectId, project, onDeleted }: {
       </section>
 
       {/* Access */}
-      <section>
+      {teammates && <section>
         <h2 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('projects.access')}</h2>
         <ProjectAccessPanel projectId={project.id} canManage={isAdmin} />
-      </section>
+      </section>}
 
       {/* Task statuses, intake form, project task fields + task automation – the endpoints demand project admin. */}
       {isAdmin && (

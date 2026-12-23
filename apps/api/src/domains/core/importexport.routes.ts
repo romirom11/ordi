@@ -17,6 +17,7 @@ import { getDb, schema, eq, and, isNull, inArray, asc, desc, gte, lt, sql } from
 import { COMPANY_STATUSES, TASK_PRIORITIES, appendPosition } from '@ordi/shared';
 import type { Actor, AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
+import { giveToSoloPerson } from '../../core/solo';
 import { guard } from '../../core/rbac';
 import { accessibleProjectIds, effectiveProjectRole } from '../../core/access';
 import { writeActivity } from '../../core/activity';
@@ -696,6 +697,7 @@ export function importExportRoutes() {
         created.push({ id, ref, projectId: v.projectId });
         await writeActivity(tx, { entityType: 'task', entityId: id, action: 'created', after: { ...v, source: 'csv' }, actorId: actor.userId, actorType: actor.actorType });
       }
+      await giveToSoloPerson(tx, created.map((t) => t.id));
       for (const u of updates) {
         await tx.update(schema.tasks).set(u.patch).where(eq(schema.tasks.id, u.id));
         await writeActivity(tx, { entityType: 'task', entityId: u.id, action: 'updated', after: { ...u.patch, source: 'csv' }, actorId: actor.userId, actorType: actor.actorType });

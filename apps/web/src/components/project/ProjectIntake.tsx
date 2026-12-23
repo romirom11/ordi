@@ -16,6 +16,7 @@ import { Button, Card, EmptyState, Input, Select, Skeleton, Spinner, Switch, fmt
 import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { IntakeEmbedDialog, IntakeFormEditor } from './IntakeFormEditor';
 import { useT, extendDict } from '../../lib/i18n';
+import { useHasTeammates } from '../../lib/solo';
 
 /** Fetch the signed URL for a request's file and open it in a new tab. */
 async function openIntakeAttachment(attachmentId: string): Promise<void> {
@@ -271,6 +272,7 @@ function AcceptDialog({ item, statuses, users, onClose, onAccepted }: {
   const t = useT();
   const defaultStatus = statuses.find((s) => s.isDefault) ?? statuses[0];
   const [statusId, setStatusId] = useState(defaultStatus?.id ?? '');
+  const teammates = useHasTeammates();
   const [assigneeId, setAssigneeId] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -295,13 +297,13 @@ function AcceptDialog({ item, statuses, users, onClose, onAccepted }: {
             {statuses.map((status) => <option key={status.id} value={status.id}>{status.name}</option>)}
           </Select>
         </div>
-        <div className="space-y-1">
+        {teammates && (<div className="space-y-1">
           <label className="text-xs font-medium text-muted-foreground">{t('intake.assignee')}</label>
           <Select className="w-full" value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
             <option value="">{t('intake.noAssignee')}</option>
             {users.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
           </Select>
-        </div>
+        </div>)}
         {error && <p className="text-[13px] text-destructive">{error}</p>}
         <DialogFooter>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>

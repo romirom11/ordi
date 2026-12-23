@@ -14,6 +14,7 @@ import { createPasswordReset, sendPasswordResetEmail } from '../../core/password
 import { env } from '../../env';
 import { handOffOpenTasks, openTasksPreview } from '../projects/service';
 import { withdrawQuestionsWaitingOn } from '../projects/questions';
+import { leaveSoloMode, withSoloMode } from '../../core/solo';
 import { assertCanGrantRole, assertNotPersonalAgent, assertSignedInPerson, externalAgentsOwnedBy, handOverOwnedAgents } from '../agents/external';
 
 export function usersRoutes() {
@@ -126,7 +127,10 @@ export function usersRoutes() {
     if (!invite || invite.acceptedAt) throw err.notFound('Invite not found');
 
     const expiresAt = new Date(Date.now() + 7 * 24 * 3600_000);
-    await db.update(schema.invites).set({ expiresAt }).where(eq(schema.invites.id, invite.id));
+    await withSoloMode(async (tx) => {
+      await tx.update(schema.invites).set({ expiresAt }).where(eq(schema.invites.id, invite.id));
+      await leaveSoloMode(tx, actor);
+    });
 
     const inviteUrl = `${env.appUrl}/accept-invite?token=${invite.token}`;
     const branding = await loadBranding();
@@ -154,9 +158,13 @@ export function usersRoutes() {
     if (!role) throw err.validation('Unknown role');
     const token = generateToken();
     const id = ulid();
-    await db.insert(schema.invites).values({
-      id, email: body.email.toLowerCase(), name: body.name, roleId: body.roleId, token,
-      expiresAt: new Date(Date.now() + 7 * 24 * 3600_000), createdBy: actor.userId,
+    await withSoloMode(async (tx) => {
+      await tx.insert(schema.invites).values({
+        id, email: body.email.toLowerCase(), name: body.name, roleId: body.roleId, token,
+        expiresAt: new Date(Date.now() + 7 * 24 * 3600_000), createdBy: actor.userId,
+      });
+      // A second person makes it a team: what solo mode hid comes back.
+      await leaveSoloMode(tx, actor);
     });
     const inviteUrl = `${env.appUrl}/accept-invite?token=${token}`;
     const branding = await loadBranding();
@@ -332,7 +340,11 @@ export function usersRoutes() {
     const [ext] = await db.select({ userId: schema.externalAgents.userId }).from(schema.externalAgents)
       .where(eq(schema.externalAgents.userId, c.req.param('id')));
     if (ext) throw err.domain('Switch an external agent on in Settings → Agents');
-    await db.update(schema.users).set({ isActive: true }).where(eq(schema.users.id, c.req.param('id')));
+    await withSoloMode(async (tx) => {
+      const [back] = await tx.update(schema.users).set({ isActive: true }).where(eq(schema.users.id, c.req.param('id')))
+        .returning({ actorType: schema.users.actorType });
+      if (back?.actorType === 'user') await leaveSoloMode(tx, currentActor(c));
+    });
     return c.json({ ok: true });
   });
 

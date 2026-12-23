@@ -34,6 +34,7 @@ import { LostReasonDialog } from '../components/crm/dialogs';
 import { SalesActivityPanel } from '../components/crm/SalesActivityPanel';
 import { DateRailPicker } from '../components/project/pickers';
 import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
+import { useHasTeammates } from '../lib/solo';
 
 interface DealFull extends Deal { customFields?: Record<string, unknown>; createdAt?: string | null }
 interface ActivityRow { id: string; action?: string; actorId?: string | null; createdAt?: string; sensitivity?: string }
@@ -229,6 +230,7 @@ function DealRail({
   onPatch: (body: Record<string, unknown>) => void;
 }) {
   const t = useT();
+  const teammates = useHasTeammates();
 
   if (loading || !deal) {
     return <div className="space-y-3">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-7" />)}</div>;
@@ -315,7 +317,7 @@ function DealRail({
           </div>
         </RailField>
 
-        <RailField label={t('crm.owner')}>
+        {teammates && <RailField label={t('crm.owner')}>
           {editable ? (
             <DropdownMenu
               align="start"
@@ -344,7 +346,7 @@ function DealRail({
               {owner ? <><Avatar name={owner.name} src={owner.avatar} size={18} /><span className="min-w-0 flex-1 break-words">{owner.name}</span></> : t('crm.noOwner')}
             </RailChip>
           )}
-        </RailField>
+        </RailField>}
 
         <RailField label={t('public.amount')}>
           <EditableAmount amount={deal.amount} currency={deal.currency ?? 'USD'} editable={editable} onSave={(v) => onPatch({ amount: v })} />

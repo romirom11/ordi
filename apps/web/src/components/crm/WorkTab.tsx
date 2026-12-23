@@ -11,6 +11,7 @@ import {
   salesActivityTypeLabel, useSalesWork,
   type SalesActivity, type SalesWorkBucket, type SalesWorkItem,
 } from './shared';
+import { useSolo } from '../../lib/solo';
 
 export function WorkTab({ toolbarSlot }: {
   /** The CRM page's tab strip slot, where the Mine / Team switch goes (see TabToolbar). */
@@ -18,8 +19,11 @@ export function WorkTab({ toolbarSlot }: {
 }) {
   const t = useT();
   const [scope, setScope] = usePersistedState<'mine' | 'all'>('ordi:view:crm.work.scope', 'mine', oneOfPref(['mine', 'all'], 'mine'));
+  const solo = useSolo();
   // Whose queue this is trails the tab strip. It sits apart from the queue, so
   // switching it (which reloads the queue) never remounts it under the focus.
+  // One person's work is all the work there is.
+  if (solo) return <WorkQueue scope="all" />;
   return (
     <>
       <ToolbarPortal slot={toolbarSlot}>

@@ -14,6 +14,7 @@ import {
   DEFAULT_PREFS, DISPLAY_PROPS, GROUPINGS, ORDERINGS,
   type DisplayProp, type Grouping, type Ordering, type TaskView, type TaskViewPrefs,
 } from './taskViewPrefs';
+import { useHasTeammates } from '../../lib/solo';
 
 const VIEW_ICONS: { key: TaskView; icon: ReactNode; labelKey: string }[] = [
   { key: 'list', icon: <List size={14} />, labelKey: 'tasks.list' },
@@ -31,6 +32,7 @@ export function DisplayPopover({ prefs, onChange, side = 'bottom', cyclesEnabled
   side?: 'top' | 'bottom';
 }) {
   const t = useT();
+  const teammates = useHasTeammates();
 
   const groupingLabel: Record<Grouping, string> = {
     status: t('common.status'), assignee: t('tasksview.assignee'), priority: t('tasks.priority'),
@@ -68,7 +70,7 @@ export function DisplayPopover({ prefs, onChange, side = 'bottom', cyclesEnabled
             onChange={(e) => onChange({ grouping: e.target.value as Grouping })}
             className="h-7 w-[130px] text-xs"
           >
-            {GROUPINGS.filter((g) => g !== 'cycle' || cyclesEnabled).map((g) => <option key={g} value={g}>{groupingLabel[g]}</option>)}
+            {GROUPINGS.filter((g) => (g !== 'cycle' || cyclesEnabled) && (g !== 'assignee' || teammates)).map((g) => <option key={g} value={g}>{groupingLabel[g]}</option>)}
           </Select>
         </DisplayRow>
         <DisplayRow label={t('tasksview.ordering')}>
@@ -102,7 +104,7 @@ export function DisplayPopover({ prefs, onChange, side = 'bottom', cyclesEnabled
       <div className="border-t border-border px-1 pb-1.5 pt-1.5">
         <p className="px-1 pb-1.5 text-[11px] font-medium uppercase tracking-wide text-faint">{t('tasksview.displayProps')}</p>
         <div className="flex flex-wrap gap-1 px-1">
-          {DISPLAY_PROPS.map((p) => {
+          {DISPLAY_PROPS.filter((p) => p !== 'assignee' || teammates).map((p) => {
             const on = prefs.props[p];
             return (
               <button

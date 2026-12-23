@@ -18,6 +18,7 @@ import { logger } from '../../lib/logger';
 import { writeActivity } from '../../core/activity';
 import { emit, publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
+import { soloPerson } from '../../core/solo';
 import {
   assertProject, accessibleProjectIds, effectiveProjectRole, effectiveProjectRolesIncludingDeleted, userCanOpenProject,
 } from '../../core/access';
@@ -812,6 +813,10 @@ async function prepareTask(actor: Actor, input: any): Promise<(tx: any) => Promi
   if (input.parentId) await assertParent(input.parentId, input.projectId);
   if (input.cycleId) await assertCycleInProject(input.cycleId, input.projectId);
   const assigneeIds: string[] = input.assigneeIds ?? [];
+  // In solo mode a task nobody was named for is the person's own: the web
+  // app does not ask who it is for. Nobody assigned it, so nothing is announced.
+  const solo = assigneeIds.length ? null : await soloPerson();
+  const holders = solo ? [solo] : assigneeIds;
   // Someone switched off is refused as such, before any agent rule is asked.
   await assertActiveAssignees(assigneeIds);
   if (assigneeIds.length) await assertCanAssignAgents(actor, project.id, assigneeIds, effectiveProjectRole(actor, project));
@@ -832,7 +837,7 @@ async function prepareTask(actor: Actor, input: any): Promise<(tx: any) => Promi
   return async (tx) => {
     // Again under lock, before the insert takes the task-number counter: a
     // deactivation may have committed since the check above.
-    await assertActiveAssignees(assigneeIds, tx);
+    await assertActiveAssignees(holders, tx);
     const id = ulid();
     const position = await nextTaskPosition(input.projectId, tx);
     const [row] = await tx.insert(tasks).values({
@@ -845,7 +850,7 @@ async function prepareTask(actor: Actor, input: any): Promise<(tx: any) => Promi
       cycleId: input.cycleId ?? null, position, customFields: input.customFields ?? {},
       createdBy: actor.userId, reporterId,
     }).returning({ number: tasks.number });
-    if (assigneeIds.length) await tx.insert(taskAssignees).values(assigneeIds.map((userId) => ({ taskId: id, userId })));
+    if (holders.length) await tx.insert(taskAssignees).values(holders.map((userId) => ({ taskId: id, userId })));
     if (labelIds.length) await tx.insert(taskLabels).values(labelIds.map((labelId) => ({ taskId: id, labelId })));
 
     const ref = refOf(key, row!.number);
@@ -2028,6 +2033,10 @@ export async function myTasks(actor: Actor) {
   const weekEnd = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
 
   // A person's own agent works its owner's tasks: "my tasks" are theirs.
+  // In solo mode so is every task with nobody on it, or only a switched-off
+  // agent: there is no one else.
+  const person = actor.ownerUserId ?? actor.userId;
+  const unassignedToo = person !== null && await soloPerson() === person;
   // `status_id`, `version` and the project's `visibility` are what the list
   // needs to change a status in place: the current pick, the optimistic-lock
   // token for the PATCH, and the input to the caller's project-role check.
@@ -2035,15 +2044,15 @@ export async function myTasks(actor: Actor) {
     select t.id, t.title, t.due_date, t.priority, t.number, t.project_id, t.status_id, t.version,
       p.key, p.visibility, ts.category, ts.name as status_name, ts.color as status_color
     from tasks t
-    join task_assignees ta on ta.task_id = t.id and ta.user_id = ${actor.ownerUserId ?? actor.userId}
     join projects p on p.id = t.project_id
     join task_statuses ts on ts.id = t.status_id
     where t.deleted_at is null and ts.category not in ('done','canceled') and t.project_id in ${inList}
+      and (exists (select 1 from task_assignees ta where ta.task_id = t.id and ta.user_id = ${person})
+        ${unassignedToo ? sql`or not exists (select 1 from task_assignees ta join users u on u.id = ta.user_id where ta.task_id = t.id and u.is_active)` : sql``})
     order by t.due_date nulls last`) as any[];
 
   // A person and their own agent share one list: what either filed (the agent
   // files for its owner, who is the task's reporter).
-  const person = actor.ownerUserId ?? actor.userId;
   const filers = [person, ...(await personalAgentIdsOf([person]))];
   const createdBy = sql`(${sql.join(filers.map((id) => sql`${id}`), sql`, `)})`;
   const created = await db.execute(sql`

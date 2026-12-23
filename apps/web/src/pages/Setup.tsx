@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, Building2, Eye, EyeOff, UserCog } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Building2, Eye, EyeOff, UserCog, UserRound, Users } from 'lucide-react';
 import { api, ApiError, setSessionToken } from '../lib/api';
 import { isTauri } from '../lib/desktop';
 import { Button, Card, Input, Spinner, cn } from '../components/ui';
@@ -11,7 +11,15 @@ extendDict({
   en: {
     'setup.tagline': 'CRM, projects, knowledge base, time and finance – all in one place.',
     'setup.step1Title': 'Create your workspace',
-    'setup.step1Sub': 'This is the home for your whole team.',
+    'setup.howTitle': 'Do you work alone or with a team?',
+    'setup.solo': 'Alone',
+    'setup.soloHint': 'Projects, time, invoices, clients, notes and AI agents. No HR, roles or assignees.',
+    'setup.team': 'With a team',
+    'setup.teamHint': 'Everything above, plus HR, resourcing, roles and members.',
+    'setup.howLater': 'You can change this later. Inviting someone turns it into a team.',
+    'setup.errHow': 'Choose whether you work alone or with a team.',
+    'setup.step2TitleSolo': 'Your account',
+    'setup.step2SubSolo': 'You will sign in with it.',
     'setup.workspaceName': 'Workspace name',
     'setup.step2Title': 'Owner account',
     'setup.step2Sub': "You'll be the first admin. Invite others later.",
@@ -35,7 +43,15 @@ extendDict({
   uk: {
     'setup.tagline': 'CRM, проєкти, база знань, час і фінанси – в одному місці.',
     'setup.step1Title': 'Створіть робочий простір',
-    'setup.step1Sub': 'Це домівка для всієї вашої команди.',
+    'setup.howTitle': 'Ви працюєте самостійно чи з командою?',
+    'setup.solo': 'Самостійно',
+    'setup.soloHint': 'Проєкти, час, рахунки, клієнти, нотатки й AI-агенти. Без HR, ролей і виконавців.',
+    'setup.team': 'З командою',
+    'setup.teamHint': 'Усе те саме, а також HR, ресурси, ролі й учасники.',
+    'setup.howLater': 'Це можна змінити пізніше. Запросите когось, і простір стане командним.',
+    'setup.errHow': 'Оберіть, чи працюєте ви самостійно, чи з командою.',
+    'setup.step2TitleSolo': 'Ваш обліковий запис',
+    'setup.step2SubSolo': 'З ним ви входитимете в ordi.',
     'setup.workspaceName': 'Назва робочого простору',
     'setup.step2Title': 'Обліковий запис власника',
     'setup.step2Sub': 'Ви станете першим адміністратором. Інших запросите пізніше.',
@@ -125,6 +141,7 @@ export function SetupPage() {
   const t = useT();
   const [step, setStep] = useState(0); // 0 = workspace, 1 = owner, 2 = submitting/success
   const [workspaceName, setWorkspaceName] = useState('');
+  const [workStyle, setWorkStyle] = useState<'solo' | 'team' | null>(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -164,6 +181,7 @@ export function SetupPage() {
 
   function goToOwner() {
     if (!workspaceName.trim()) { fail(t('setup.errWorkspace')); return; }
+    if (!workStyle) { fail(t('setup.errHow')); return; }
     setError(null);
     setStep(1);
   }
@@ -178,6 +196,7 @@ export function SetupPage() {
     try {
       const res = await api.post<SetupResult>('/setup', {
         workspaceName: workspaceName.trim(),
+        workStyle,
         name: name.trim(),
         email: email.trim().toLowerCase(),
         password,
@@ -232,7 +251,7 @@ export function SetupPage() {
         </div>
 
         <form onSubmit={onSubmit}>
-          <div className="relative" style={{ minHeight: 302 }}>
+          <div className="relative" style={{ minHeight: 380 }}>
             {/* Step 1 – workspace */}
             <StepPanel index={0} current={step}>
               <div className="space-y-4">
@@ -250,9 +269,37 @@ export function SetupPage() {
                     value={workspaceName}
                     onChange={(e) => setWorkspaceName(e.target.value)}
                     onKeyDown={onKeyDown}
-                    placeholder="Acme Agency"
+                    placeholder={workStyle === 'solo' ? 'Jane Doe' : 'Acme Agency'}
                   />
                 </div>
+                <fieldset className="space-y-1.5" disabled={step !== 0 || submitting}>
+                  <legend className="mb-1.5 text-xs font-medium text-muted-foreground">{t('setup.howTitle')}</legend>
+                  {([['solo', UserRound], ['team', Users]] as const).map(([key, Icon]) => (
+                    <label
+                      key={key}
+                      className={cn(
+                        'flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition-colors duration-150',
+                        'focus-within:ring-2 focus-within:ring-ring',
+                        workStyle === key ? 'border-primary bg-primary/5' : 'border-border hover:border-border-strong',
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="workStyle"
+                        value={key}
+                        checked={workStyle === key}
+                        onChange={() => { setWorkStyle(key); setError(null); }}
+                        className="sr-only"
+                      />
+                      <Icon size={15} className={cn('mt-0.5 shrink-0', workStyle === key ? 'text-primary' : 'text-faint')} aria-hidden />
+                      <span className="min-w-0">
+                        <span className="block text-[13px] font-medium">{t(`setup.${key}`)}</span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">{t(`setup.${key}Hint`)}</span>
+                      </span>
+                    </label>
+                  ))}
+                  <p className="text-xs text-faint">{t('setup.howLater')}</p>
+                </fieldset>
               </div>
             </StepPanel>
 
@@ -260,8 +307,8 @@ export function SetupPage() {
             <StepPanel index={1} current={step}>
               <div className="space-y-3.5">
                 <div className="text-center">
-                  <h1 className="text-base font-semibold">{t('setup.step2Title')}</h1>
-                  <p className="mt-1 text-[13px] text-muted-foreground">{t('setup.step2Sub')}</p>
+                  <h1 className="text-base font-semibold">{t(workStyle === 'solo' ? 'setup.step2TitleSolo' : 'setup.step2Title')}</h1>
+                  <p className="mt-1 text-[13px] text-muted-foreground">{t(workStyle === 'solo' ? 'setup.step2SubSolo' : 'setup.step2Sub')}</p>
                 </div>
                 <div className="space-y-1.5">
                   <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -319,7 +366,7 @@ export function SetupPage() {
 
             {/* Step 3 – submitting / success */}
             <StepPanel index={2} current={step}>
-              <div className="flex h-full min-h-[302px] flex-col items-center justify-center gap-4 text-center">
+              <div className="flex h-full min-h-[380px] flex-col items-center justify-center gap-4 text-center">
                 {success ? (
                   <>
                     <SuccessCheck />

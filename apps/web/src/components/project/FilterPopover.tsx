@@ -14,6 +14,7 @@ import {
   countFilters, type TaskFilters,
 } from './taskViewPrefs';
 import type { UserLite } from './pickers';
+import { useHasTeammates } from '../../lib/solo';
 
 export interface LabelLite { id: string; name: string; color?: string | null }
 export interface StatusLite { id: string; name: string; category?: string; color?: string }
@@ -31,6 +32,7 @@ export function FilterPopover({ statuses, labels, users, milestones, cycles, fil
   side?: 'top' | 'bottom';
 }) {
   const t = useT();
+  const teammates = useHasTeammates();
   const set = (patch: Partial<TaskFilters>) => onChange({ ...filters, ...patch });
   const dot = (color?: string | null): ReactNode => (
     <span className="mx-0.5 block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color ?? '#8a8f98' }} />
@@ -51,13 +53,13 @@ export function FilterPopover({ statuses, labels, users, milestones, cycles, fil
         selected: filters.priorities.includes(p), toggle: () => set({ priorities: toggleIn(filters.priorities, p) }),
       })),
     },
-    {
+    ...(teammates ? [{
       key: 'assignee', label: t('tasksview.assignee'), icon: <UserCircle2 size={14} />, count: filters.assigneeIds.length,
       options: users.map((u) => ({
         key: u.id, icon: <Avatar name={u.name} src={u.avatar} size={16} />, label: u.name,
         selected: filters.assigneeIds.includes(u.id), toggle: () => set({ assigneeIds: toggleIn(filters.assigneeIds, u.id) }),
       })),
-    },
+    }] : []),
     {
       key: 'label', label: t('tasksview.labels'), icon: <Tag size={14} />, count: filters.labelIds.length,
       options: labels.map((l) => ({
@@ -92,10 +94,10 @@ export function FilterPopover({ statuses, labels, users, milestones, cycles, fil
   return (
     <FilterMenu
       dims={dims}
-      switches={[{
+      switches={teammates ? [{
         key: 'waiting', icon: <MessageCircleQuestion size={14} />, label: t('tasksview.waitingOnMe'),
         selected: filters.waitingOnMe, toggle: () => set({ waitingOnMe: !filters.waitingOnMe }),
-      }]}
+      }] : []}
       active={countFilters(filters) > 0}
       side={side}
     />

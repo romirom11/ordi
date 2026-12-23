@@ -19,7 +19,7 @@ extendDict({
     'settings.mod.crm': 'CRM',
     'settings.mod.crmDesc': 'Clients, contacts and the deal pipeline.',
     'settings.mod.kb': 'Knowledge base',
-    'settings.mod.kbDesc': 'Shared documents and team wiki.',
+    'settings.mod.kbDesc': 'Documents and a wiki.',
     'settings.mod.time': 'Time',
     'settings.mod.timeDesc': 'Track time spent on tasks and projects.',
     'settings.mod.finance': 'Finance',
@@ -41,7 +41,7 @@ extendDict({
     'settings.mod.crm': 'CRM',
     'settings.mod.crmDesc': 'Клієнти, контакти і воронка угод.',
     'settings.mod.kb': 'База знань',
-    'settings.mod.kbDesc': 'Спільні документи та вікі команди.',
+    'settings.mod.kbDesc': 'Документи та вікі.',
     'settings.mod.time': 'Час',
     'settings.mod.timeDesc': 'Облік робочого часу за задачами та проєктами.',
     'settings.mod.finance': 'Фінанси',
@@ -77,7 +77,7 @@ export function ModulesPanel() {
   const modules = ws.data?.modules ?? {};
 
   const patch = useMutation({
-    mutationFn: (next: Record<ModuleKey, boolean>) => api.patch('/settings/workspace', { modules: next }),
+    mutationFn: (next: Partial<Record<ModuleKey, boolean>>) => api.patch('/settings/workspace', { modules: next }),
     onSuccess: () => {
       // Sidebar reads ['workspace-settings'] – invalidate so nav hides/shows live.
       qc.invalidateQueries({ queryKey: ['workspace-settings'] });
@@ -86,13 +86,8 @@ export function ModulesPanel() {
     onError: () => toast.error(t('settings.saveFailed')),
   });
 
-  const toggle = (key: ModuleKey, enabled: boolean) => {
-    // Send the full merged object so the intent is explicit and unambiguous.
-    const next = Object.fromEntries(
-      MODULE_KEYS.map((k) => [k, k === key ? enabled : modules[k] !== false]),
-    ) as Record<ModuleKey, boolean>;
-    patch.mutate(next);
-  };
+  // Only the switch that moved: the API merges it, so a stale page cannot undo another change.
+  const toggle = (key: ModuleKey, enabled: boolean) => patch.mutate({ [key]: enabled });
 
   return (
     <div>

@@ -28,6 +28,7 @@ import { freshFileHref } from '../lib/fileLinks';
 import { openExternal } from '../lib/desktop';
 import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 import { useT, extendDict } from '../lib/i18n';
+import { useHasTeammates } from '../lib/solo';
 
 extendDict({
   en: {
@@ -316,6 +317,7 @@ function SpaceSection({ space, active, activePageId, expanded, onToggle, onSelec
     if (toOpen.size) setExpandedPages((prev) => new Set([...prev, ...toOpen]));
   }, [activePageId, pagesQ.data]);
 
+  const teammates = useHasTeammates();
   const togglePage = (id: string) => setExpandedPages((prev) => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -326,7 +328,7 @@ function SpaceSection({ space, active, activePageId, expanded, onToggle, onSelec
   // no publish toggle (n/a) – only page rows do.
   const spaceCtxItems: ContextMenuEntry[] = [
     { key: 'newPage', label: t('kb.newPage'), icon: <Plus size={13} />, onSelect: () => onNewPage(space.id) },
-    { key: 'access', label: t('kb.access'), icon: <Lock size={13} />, onSelect: () => onAccess(space) },
+    ...(teammates ? [{ key: 'access', label: t('kb.access'), icon: <Lock size={13} />, onSelect: () => onAccess(space) }] : []),
     { key: 'rename', label: t('kb.rename'), icon: <Pencil size={13} />, onSelect: () => onRenameSpace(space) },
     { type: 'separator' },
     { key: 'delete', label: t('kb.deleteSpace'), icon: <Trash2 size={13} />, danger: true, onSelect: () => onDeleteSpace(space) },
@@ -350,7 +352,7 @@ function SpaceSection({ space, active, activePageId, expanded, onToggle, onSelec
         </span>
         {expanded ? <FolderOpen size={14} className="shrink-0 text-faint" /> : <Folder size={14} className="shrink-0 text-faint" />}
         <span className="min-w-0 flex-1 truncate">{space.name}</span>
-        {space.visibility === 'private' && (
+        {teammates && space.visibility === 'private' && (
           <span className="shrink-0 text-faint" title={t('kb.visPrivate')}><Lock size={11} /></span>
         )}
         {canWrite && (
@@ -363,7 +365,7 @@ function SpaceSection({ space, active, activePageId, expanded, onToggle, onSelec
               trigger={<IconButton size="sm" title={t('common.actions')}><MoreHorizontal size={13} /></IconButton>}
             >
               <MenuItem icon={<Plus size={13} />} onSelect={() => onNewPage(space.id)}>{t('kb.newPage')}</MenuItem>
-              <MenuItem icon={<Lock size={13} />} onSelect={() => onAccess(space)}>{t('kb.access')}</MenuItem>
+              {teammates && <MenuItem icon={<Lock size={13} />} onSelect={() => onAccess(space)}>{t('kb.access')}</MenuItem>}
               <MenuItem icon={<Pencil size={13} />} onSelect={() => onRenameSpace(space)}>{t('kb.rename')}</MenuItem>
               <MenuSeparator />
               <MenuItem danger icon={<Trash2 size={13} />} onSelect={() => onDeleteSpace(space)}>{t('kb.deleteSpace')}</MenuItem>

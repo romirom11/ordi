@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   AGENT_ASSIGN_POLICIES, AGENT_RUNTIMES, EXECUTABLE_AGENT_RUNTIMES,
-  PERMISSIONS, PERMISSION_META, type Permission,
+  PERMISSIONS, PERMISSION_META, type ModuleKey, type Permission,
 } from '@ordi/shared';
 import {
   Building2, ArrowLeftRight, Users as UsersIcon, Shield, SlidersHorizontal, Wallet, Plug,
@@ -29,6 +29,9 @@ import { ContentNetworksPanel } from '../components/settings/ContentNetworksPane
 import { ContentBalanceSetting } from '../components/settings/ContentBalanceSetting';
 import { ContentDigestSetting } from '../components/settings/ContentDigestSetting';
 import { TelemetrySection } from '../components/settings/TelemetrySection';
+import { SoloSection } from '../components/settings/SoloSection';
+import { useModules } from '../components/ModuleGate';
+import { useSolo } from '../lib/solo';
 import { ChartOfAccountsBlock, ExpenseCategoriesBlock } from '../components/finance/accounts';
 import { ProjectTypesPanel } from '../components/settings/ProjectTypesPanel';
 import { LeaveTypesPanel } from '../components/settings/LeaveTypesPanel';
@@ -79,6 +82,9 @@ extendDict({
     'settings.defaultBillableHint': 'New tasks are billable by default.',
     'settings.estimateUnit': 'Estimate unit',
     'settings.usersDesc': 'People with access to this workspace.',
+    'settings.usersDescSolo': 'Just you. Invite someone to work as a team.',
+    'settings.inviteGrows': 'This makes the workspace a team',
+    'settings.inviteGrowsHint': 'Assignees, members, roles, HR and Resourcing come back once you send the invitation. Your data stays as it is. The person sees what their role allows, including every project and knowledge space that is not private. To keep one to yourself, make it private before they join.',
     'settings.rolesDesc': 'Define what each role can do.',
     'settings.financeDesc': 'Tax rates and finance defaults.',
     'settings.integrationsDesc': 'Connect GitHub, Bitbucket, Slack and Doppler, and send outgoing webhooks.',
@@ -173,6 +179,9 @@ extendDict({
     'settings.defaultBillableHint': 'Нові задачі є оплачуваними за замовчуванням.',
     'settings.estimateUnit': 'Одиниця оцінки',
     'settings.usersDesc': 'Люди з доступом до цього робочого простору.',
+    'settings.usersDescSolo': 'Лише ви. Запросіть когось, щоб працювати командою.',
+    'settings.inviteGrows': 'Простір стане командним',
+    'settings.inviteGrowsHint': 'Виконавці, учасники, ролі, HR і ресурси повернуться, щойно ви надішлете запрошення. Ваші дані не зміняться. Людина бачитиме те, що дозволяє її роль, зокрема всі проєкти й простори знань, які не є приватними. Щоб залишити щось лише собі, зробіть це приватним, перш ніж людина приєднається.',
     'settings.rolesDesc': 'Визначте, що може робити кожна роль.',
     'settings.financeDesc': 'Податкові ставки та фінансові налаштування.',
     'settings.integrationsDesc': 'Підключіть GitHub, Bitbucket, Slack і Doppler та надсилайте вихідні вебхуки.',
@@ -301,6 +310,11 @@ const GROUPS: NavGroup[] = [
   },
 ];
 
+/** Sections that configure one module: in solo mode they go with it. */
+const SOLO_SECTION_MODULE: Record<string, ModuleKey | undefined> = {
+  'leave-types': 'people', holidays: 'people', content: 'content',
+};
+
 /**
  * "ordi vX.Y.Z" under the settings nav, and – for people who can update the
  * server – a newer release, with its notes and how to install it. It stays
@@ -329,7 +343,11 @@ function VersionFooter() {
 export function SettingsPage({ section }: { section?: string }) {
   const t = useT();
   const can = useCan();
-  const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((n) => !n.perm || can(n.perm)) })).filter((g) => g.items.length > 0);
+  const solo = useSolo();
+  const modules = useModules();
+  // Solo mode leaves out roles and the settings of modules it switched off.
+  const shown = (id: string) => !solo || (id !== 'roles' && (!SOLO_SECTION_MODULE[id] || modules.enabled(SOLO_SECTION_MODULE[id])));
+  const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((n) => (!n.perm || can(n.perm)) && shown(n.id)) })).filter((g) => g.items.length > 0);
   const flat = groups.flatMap((g) => g.items);
   const requested = section ?? 'workspace';
   // Old links to /settings/mcp are sent to /profile/connections by the router (REDIRECTS).
@@ -579,6 +597,7 @@ function WorkspacePanel() {
         {dirty && <Button size="sm" onClick={saveForm} disabled={patch.isPending}>{patch.isPending ? <Spinner /> : null} {t('common.save')}</Button>}
       </div>
 
+      <SoloSection />
       <TelemetrySection />
     </div>
   );
@@ -712,6 +731,7 @@ function DeactivateUserDialog({ user, candidates, pending, error, onClose, onCon
 
 function UsersPanel() {
   const t = useT();
+  const solo = useSolo();
   const qc = useQueryClient();
   const users = useQuery({ queryKey: ['users'], queryFn: () => api.get<{ data: UserRow[] }>('/users') });
   // Someone you invited exists, but is not a user yet – show them so the list
@@ -742,6 +762,9 @@ function UsersPanel() {
       qc.invalidateQueries({ queryKey: ['external-agents'] });
       setDeactivating(null);
       setDeactivateError(null);
+      // Who is active decides whether solo mode is offered; letting a person back in ends it.
+      qc.invalidateQueries({ queryKey: ['users-lookup'] });
+      qc.invalidateQueries({ queryKey: ['workspace-settings'] });
       if (v.active) toast(t('settings.userReactivated'));
       else toast(r?.handedOffTasks ? `${t('settings.userDeactivated')} · ${t('settings.handedOff')}: ${r.handedOffTasks}` : t('settings.userDeactivated'));
     },
@@ -778,6 +801,7 @@ function UsersPanel() {
     mutationFn: (id: string) => api.post<{ emailSent?: boolean }>(`/users/invites/${id}/resend`, {}),
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['invites'] });
+      qc.invalidateQueries({ queryKey: ['workspace-settings'] });
       toast(r?.emailSent === false ? t('settings.inviteNoEmail') : t('settings.inviteResent'));
     },
     onError: () => toast.error(t('settings.saveFailed')),
@@ -790,7 +814,7 @@ function UsersPanel() {
 
   return (
     <div>
-      <SectionHead title={t('settings.users')} desc={t('settings.usersDesc')}
+      <SectionHead title={t('settings.users')} desc={t(solo ? 'settings.usersDescSolo' : 'settings.usersDesc')}
         actions={<Button size="sm" onClick={() => setInviteOpen(true)}><Plus size={14} /> {t('settings.invite')}</Button>} />
 
       {users.isLoading ? (
@@ -830,7 +854,7 @@ function UsersPanel() {
                 </div>
                 <div className="truncate text-xs text-faint">{u.email}</div>
               </div>
-              <Select
+              {(!solo || u.actorType === 'agent') && <Select
                 value={u.roleId ?? ''}
                 onChange={(e) => changeRole.mutate({ id: u.id, roleId: e.target.value })}
                 className="h-7 w-36 text-xs"
@@ -838,7 +862,7 @@ function UsersPanel() {
               >
                 {!u.roleId && <option value="">–</option>}
                 {roleList.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-              </Select>
+              </Select>}
               <DropdownMenu align="end" trigger={<Button variant="ghost" size="sm" className="h-7 w-7 px-0"><MoreHorizontal size={15} /></Button>}>
                 {u.isActive === false ? (
                   <MenuItem icon={<RotateCcw size={14} />} onSelect={() => setActive.mutate({ id: u.id, active: true })}>{t('settings.reactivate')}</MenuItem>
@@ -892,6 +916,7 @@ function UsersPanel() {
 
 function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => void; roles: Role[] }) {
   const t = useT();
+  const solo = useSolo();
   const can = useCan();
   const qc = useQueryClient();
   const [email, setEmail] = useState('');
@@ -909,7 +934,8 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
   const [connectorIds, setConnectorIds] = useState<string[]>([]);
   const connectorsQ = useMcpConnectors(open && isAgent && can('integrations.manage'));
   const connectors = connectorsQ.data ?? [];
-  const humanRoleId = roles.find((r) => !r.isSystem)?.id ?? roles[0]?.id ?? '';
+  // Member, not the first by name: the list starts with Agent.
+  const humanRoleId = (roles.find((r) => r.key === 'member') ?? roles.find((r) => !r.isSystem && r.key !== 'agent') ?? roles[0])?.id ?? '';
   const agentRoleId = roles.find((r) => r.key === 'agent')?.id ?? humanRoleId;
 
   useEffect(() => {
@@ -954,6 +980,8 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
       setEmailSent(r?.emailSent !== false);
       qc.invalidateQueries({ queryKey: ['users'] });
       qc.invalidateQueries({ queryKey: ['invites'] });
+      // The first invitation ends solo mode: the team parts come back now.
+      qc.invalidateQueries({ queryKey: ['workspace-settings'] });
       // The invite is valid either way; only the delivery may have failed.
       if (r?.emailSent === false) toast.info(t('settings.inviteNoEmail'));
       else toast(t('settings.inviteSent'));
@@ -1026,6 +1054,13 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
                 : connectors.length === 0 ? <p className="mt-1 text-[11px] text-faint">{t('agents.connectorsEmpty')}</p> : null}
             </div>
           </>
+        )}
+
+        {solo && !isAgent && !inviteUrl && (
+          <div className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2">
+            <div className="flex items-center gap-1.5 text-[13px] font-medium"><UsersIcon size={14} /> {t('settings.inviteGrows')}</div>
+            <p className="mt-0.5 text-xs text-muted-foreground">{t('settings.inviteGrowsHint')}</p>
+          </div>
         )}
 
         {inviteUrl ? (

@@ -8,10 +8,12 @@ export const setupSchema = z.object({
   name: z.string().min(1),
   email: z.string().email(),
   password: z.string().min(8),
+  /** "Do you work alone or with a team?" Left out by older clients: a team. */
+  workStyle: z.enum(['solo', 'team']).default('team'),
   /** Which client is setting up, as in loginSchema. */
   client: sessionClientSchema.optional(),
 });
-export type SetupInput = z.infer<typeof setupSchema>;
+export type SetupInput = z.input<typeof setupSchema>;
 
 /** Enabled modules map: { moduleKey: boolean }. Missing key or true = enabled. */
 export const modulesSchema = z.record(z.enum(MODULE_KEYS), z.boolean());
@@ -87,6 +89,8 @@ export const workspaceSettingsUpdateSchema = z.object({
   /** The local hour (workspace time zone) each person's digest of tomorrow's publications goes out. */
   contentDigestHour: z.number().int().min(0).max(23).optional(),
   modules: modulesSchema.optional(),
+  /** Present the workspace for one person. Refused while more than one person is in it or invited. */
+  soloMode: z.boolean().optional(),
   integrations: integrationsSchema.optional(),
   invoiceSettings: invoiceSettingsSchema.optional(),
   /** Send the daily anonymous usage statistics (docs/telemetry.md). */

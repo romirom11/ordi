@@ -19,6 +19,7 @@ import { byName } from '../../lib/queries';
 import {
   FilterChipsRow, FilterMenu, ToolbarPortal, ToolbarSearch, ViewFab, type ChipSpec, type FilterDim,
 } from '../views/ViewControls';
+import { useHasTeammates } from '../../lib/solo';
 
 type LeadSortKey = 'title' | 'company' | 'status' | 'score' | 'next' | 'owner';
 
@@ -30,6 +31,9 @@ type LeadSortKey = 'title' | 'company' | 'status' | 'score' | 'next' | 'owner';
  */
 const LEAD_COLUMNS = 'grid-cols-[minmax(200px,2fr)_minmax(150px,1.2fr)_120px_70px_minmax(160px,1.1fr)_110px]';
 const LEAD_COLUMNS_SELECTABLE = 'grid-cols-[28px_minmax(200px,2fr)_minmax(150px,1.2fr)_120px_70px_minmax(160px,1.1fr)_110px]';
+// Without the owner column (spelled out: Tailwind reads class names from the source).
+const LEAD_COLUMNS_SOLO = 'grid-cols-[minmax(200px,2fr)_minmax(150px,1.2fr)_120px_70px_minmax(160px,1.1fr)]';
+const LEAD_COLUMNS_SELECTABLE_SOLO = 'grid-cols-[28px_minmax(200px,2fr)_minmax(150px,1.2fr)_120px_70px_minmax(160px,1.1fr)]';
 
 /** Bulk moves skip nurture: it needs a return date chosen per lead. */
 const BULK_STATUSES = WRITABLE_LEAD_STATUSES.filter((status) => status !== 'nurture');
@@ -46,7 +50,9 @@ export function LeadsTab({ toolbarSlot }: {
   const qc = useQueryClient();
   const [q, setQ] = usePersistedState('ordi:view:crm.leads.q', '', stringPref());
   const [status, setStatus] = usePersistedState('ordi:view:crm.leads.status', '', stringPref());
-  const [ownerId, setOwnerId] = usePersistedState('ordi:view:crm.leads.owner', '', stringPref());
+  const teammates = useHasTeammates();
+  const [storedOwnerId, setOwnerId] = usePersistedState('ordi:view:crm.leads.owner', '', stringPref());
+  const ownerId = teammates ? storedOwnerId : '';
   const [companyId, setCompanyId] = usePersistedState('ordi:view:crm.leads.company', '', stringPref());
   const leadsQ = useLeads({ q, status, ownerId, companyId });
   const companiesQ = useCompanies();
@@ -118,7 +124,7 @@ export function LeadsTab({ toolbarSlot }: {
           onSelect: () => { if (s !== lead.status) patchLead.mutate({ lead, body: { status: s } }); },
         })),
       });
-      items.push({
+      if (teammates) items.push({
         key: 'owner', label: t('crm.changeOwner'), icon: <UserCircle2 size={14} />,
         children: (usersQ.data ?? []).map((user) => ({
           key: user.id, label: user.name, disabled: user.id === lead.ownerId,
@@ -182,13 +188,13 @@ export function LeadsTab({ toolbarSlot }: {
         toggle: () => setCompanyId(companyId === company.id ? '' : company.id),
       })),
     },
-    {
+    ...(teammates ? [{
       key: 'owner', label: t('crm.owner'), icon: <UserCircle2 size={14} />, count: ownerId ? 1 : 0,
       options: users.map((user) => ({
         key: user.id, icon: <Avatar name={user.name} src={user.avatar} size={16} />, label: user.name, selected: ownerId === user.id,
         toggle: () => setOwnerId(ownerId === user.id ? '' : user.id),
       })),
-    },
+    }] : []),
   ];
   // A filter whose company or owner is gone keeps a chip under a generic name, so it can still be cleared.
   const chipCompany = companies.find((company) => company.id === companyId);
@@ -204,7 +210,7 @@ export function LeadsTab({ toolbarSlot }: {
     }] : []),
   ];
 
-  const columns = canWrite ? LEAD_COLUMNS_SELECTABLE : LEAD_COLUMNS;
+  const columns = teammates ? (canWrite ? LEAD_COLUMNS_SELECTABLE : LEAD_COLUMNS) : (canWrite ? LEAD_COLUMNS_SELECTABLE_SOLO : LEAD_COLUMNS_SOLO);
 
   const { sort, toggle: toggleSort } = useTableSort<LeadSortKey>({
     key: 'ordi:view:crm.leads.sort',
@@ -253,7 +259,7 @@ export function LeadsTab({ toolbarSlot }: {
           <span className="text-[13px] font-medium tabular-nums">
             {t('crm.selectedCount').replace('{n}', String(visibleSelected.size))}
           </span>
-          <span className="flex items-center gap-1.5">
+          {teammates && <span className="flex items-center gap-1.5">
             <UserCircle2 size={14} className="text-muted-foreground" />
             <SearchSelect
               width={220}
@@ -265,7 +271,7 @@ export function LeadsTab({ toolbarSlot }: {
                 value: user.id, label: user.name, icon: <Avatar name={user.name} src={user.avatar} size={16} />,
               }))}
             />
-          </span>
+          </span>}
           <SearchSelect
             width={200}
             value=""
@@ -311,7 +317,7 @@ export function LeadsTab({ toolbarSlot }: {
               <SortHeader label={t('common.status')} sortKey="status" sort={sort} onToggle={toggleSort} />
               <SortHeader label={t('crm.score')} sortKey="score" sort={sort} onToggle={toggleSort} />
               <SortHeader label={t('crm.nextAction')} sortKey="next" sort={sort} onToggle={toggleSort} />
-              <SortHeader label={t('crm.owner')} sortKey="owner" sort={sort} onToggle={toggleSort} />
+              {teammates && <SortHeader label={t('crm.owner')} sortKey="owner" sort={sort} onToggle={toggleSort} />}
             </div>
             {sortedLeads.map((lead, i) => {
               const next = lead.nextActivity;
@@ -354,14 +360,14 @@ export function LeadsTab({ toolbarSlot }: {
                     </span>
                     {next?.dueAt && <span className="block text-xs text-muted-foreground">{fmtRelative(next.dueAt)}</span>}
                   </span>
-                  <span className="flex min-w-0 items-center gap-1.5">
+                  {teammates && <span className="flex min-w-0 items-center gap-1.5">
                     {lead.ownerId && userById.get(lead.ownerId) ? (
                       <>
                         <Avatar name={userById.get(lead.ownerId)!.name} src={userById.get(lead.ownerId)!.avatar} size={18} />
                         <span className="truncate text-xs text-muted-foreground">{userById.get(lead.ownerId)!.name}</span>
                       </>
                     ) : <span className="text-xs text-faint">{t('crm.noOwner')}</span>}
-                  </span>
+                  </span>}
                 </div>
                 </ContextMenu>
               );

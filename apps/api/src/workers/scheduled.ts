@@ -5,6 +5,7 @@
 import { getDb, schema, eq, and, or, gt, lt, lte, isNull, isNotNull, sql, inArray, notInArray, desc } from '@ordi/db';
 import { ulid } from 'ulid';
 import { notInDeletedProject } from '../core/access';
+import { giveToSoloPerson } from '../core/solo';
 import { computeDocumentTotals, addMonthsIso, type EventFieldValues } from '@ordi/shared';
 import { emit, publishEvent } from '../core/events';
 import { postExpense, type DbOrTx } from '../domains/finance/ledger.service';
@@ -50,6 +51,7 @@ export async function runRecurringTasks(): Promise<void> {
       id: taskId, projectId: rule.projectId, number: 0, title: def.titlePattern || tmpl.name,
       description: def.description ?? {}, statusId: status.id, priority: def.priority ?? 'none',
     }).returning({ number: schema.tasks.number });
+    await giveToSoloPerson(db, [taskId]);
     const [project] = await db.select({ key: schema.projects.key }).from(schema.projects).where(eq(schema.projects.id, rule.projectId));
     await db.update(schema.recurringTasks)
       .set({ nextRun: addFrequency(rule.nextRun, rule.frequency === 'custom' ? 'weekly' : rule.frequency) })

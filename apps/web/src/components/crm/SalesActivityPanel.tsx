@@ -26,6 +26,7 @@ import {
 import { SectionHeader } from './detail';
 import { NetworkIcon } from '../content/shared';
 import { Link } from '../../lib/router';
+import { useHasTeammates } from '../../lib/solo';
 import './touchesI18n';
 
 /** A publication's comment or reply linked to the record (content plan U7): it moves with the publication, not here. */
@@ -386,6 +387,7 @@ export function ScheduleActivityDialog({ open, onClose, leadId, dealId, defaultT
   const usersQ = useUsersLookup();
   const [templateId, setTemplateId] = useState('');
   const [type, setType] = useState(defaultType);
+  const teammates = useHasTeammates();
   const [ownerId, setOwnerId] = useState('');
   const [dueAt, setDueAt] = useState(() => toLocalInput(new Date(Date.now() + 86_400_000)));
   const [channel, setChannel] = useState('');
@@ -468,7 +470,7 @@ export function ScheduleActivityDialog({ open, onClose, leadId, dealId, defaultT
           <Field label={t('crm.dueAt')}>
             <DateTimeField value={dueAt} onChange={setDueAt} />
           </Field>
-          <Field label={t('crm.owner')}>
+          {teammates && <Field label={t('crm.owner')}>
             <SearchSelect
               className="w-full"
               value={ownerId}
@@ -480,7 +482,7 @@ export function ScheduleActivityDialog({ open, onClose, leadId, dealId, defaultT
                 })),
               ]}
             />
-          </Field>
+          </Field>}
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Field label={t('crm.channel')}>

@@ -15,6 +15,7 @@ import {
 } from './pickers';
 import { ProjectProgressPanel } from './ProjectProgress';
 import { useT, extendDict } from '../../lib/i18n';
+import { useHasTeammates, useSolo } from '../../lib/solo';
 
 extendDict({
   en: {
@@ -78,6 +79,8 @@ export function PropertiesRail({ project, users, canWrite, canManageMembers, onP
 }) {
   const t = useT();
   const can = useCan();
+  const solo = useSolo();
+  const teammates = useHasTeammates();
 
   const companiesQ = useQuery<CompanyLite[]>({
     queryKey: ['companies', 'lookup'],
@@ -104,12 +107,12 @@ export function PropertiesRail({ project, users, canWrite, canManageMembers, onP
         <RailField label={t('projects.priority')}>
           <PriorityRailPicker value={project.priority ?? 'none'} disabled={!canWrite} onSelect={(p) => onPatch({ priority: p })} />
         </RailField>
-        <RailField label={t('projects.lead')}>
+        {teammates && <RailField label={t('projects.lead')}>
           <LeadPicker value={project.leadId} users={users} disabled={!canWrite} onSelect={(uid) => onPatch({ leadId: uid })} />
-        </RailField>
-        <RailField label={t('projects.members')}>
+        </RailField>}
+        {teammates && <RailField label={t('projects.members')}>
           <MembersRailPicker projectId={project.id} canManage={canManageMembers} onManageAll={onManageMembers} />
-        </RailField>
+        </RailField>}
         <RailField label={t('projects.startDate')}>
           <DateRailPicker value={project.startDate} disabled={!canWrite} placeholder={t('projects.setStart')}
             icon={<Rocket size={14} className="text-faint" />} onChange={(v) => onPatch({ startDate: v })} />
@@ -133,10 +136,10 @@ export function PropertiesRail({ project, users, canWrite, canManageMembers, onP
           <CompanyPicker value={project.companyId} companyName={project.companyName} companies={companies}
             disabled={!canWrite} onSelect={(cid) => onPatch({ companyId: cid })} />
         </RailField>
-        <RailField label={t('projects.visibility')}>
+        {!solo && <RailField label={t('projects.visibility')}>
           <VisibilityPicker value={project.visibility} disabled={!can('projects.write')}
             onSelect={(v) => onPatch({ visibility: v })} />
-        </RailField>
+        </RailField>}
         <RailField label={t('projects.labels')}>
           <LabelsRailPicker
             value={project.labelIds ?? []}

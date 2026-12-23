@@ -26,6 +26,7 @@ import { useUsersLookup, useLabels, useTaskStatuses, activeUsers } from '../lib/
 import { useT, extendDict } from '../lib/i18n';
 import { Calendar } from './DatePicker';
 import { LabelsMenu } from './LabelsMenu';
+import { useHasTeammates } from '../lib/solo';
 
 extendDict({
   en: {
@@ -192,6 +193,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
   const status = statuses.find((s) => s.id === statusId);
 
   const usersQ = useUsersLookup();
+  const teammates = useHasTeammates();
   const users = (usersQ.data ?? []) as UserLite[];
   const labels = useLabels('task').data ?? [];
 
@@ -442,6 +444,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
             </DropdownMenu>
 
             {/* Assignees (multi) */}
+            {teammates && (
             <DropdownMenu
               width={230}
               trigger={
@@ -486,6 +489,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
                 </>
               )}
             </DropdownMenu>
+            )}
 
             {/* Project */}
             <DropdownMenu

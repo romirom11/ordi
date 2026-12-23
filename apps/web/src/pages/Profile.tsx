@@ -16,6 +16,7 @@ import {
 } from '../lib/dates';
 import { downscaleImage } from '../components/settings/image';
 import { usePersistedState, oneOfPref } from '../lib/prefs';
+import { useSolo } from '../lib/solo';
 
 extendDict({
   en: {
@@ -384,6 +385,7 @@ function PreferencesCard() {
 
 function NotificationsSection() {
   const t = useT();
+  const solo = useSolo();
   const me = useMe();
   const qc = useQueryClient();
   const stored = me.user.emailNotificationPrefs;
@@ -414,7 +416,7 @@ function NotificationsSection() {
       </div>
       <p className="-mt-2 mb-3 text-xs text-muted-foreground">{t('profile.emailNotificationsHint')}</p>
       <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-2">
-        {NOTIFICATION_TYPES.map(({ type, label }) => (
+        {NOTIFICATION_TYPES.filter(({ type }) => !solo || !type.startsWith('leave.')).map(({ type, label }) => (
           <label key={type} className="flex cursor-pointer items-center justify-between gap-2 text-[13px]">
             <span>{t(label)}</span>
             <Switch checked={prefs[type] ?? true} onChange={(v) => toggle(type, v)} label={t(label)} />
