@@ -3,8 +3,11 @@ name: PR title
 # PRs are squash-merged, so the PR title becomes the commit on master and
 # release-please turns it into the CHANGELOG line. This keeps every title in
 # the conventional form it can read: `feat: …`, `fix: …`, `feat!: …`.
+#
+# `pull_request`, not `pull_request_target`: GitHub blocks the latter on public
+# repositories by default, and reading a title needs no write token or secret.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
