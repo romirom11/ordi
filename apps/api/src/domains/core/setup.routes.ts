@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { setCookie } from 'hono/cookie';
 import { getDb, schema, eq } from '@ordi/db';
 import { ulid } from 'ulid';
-import { setupSchema } from '@ordi/shared';
+import { SOLO_START_WITHOUT, setupSchema } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { env } from '../../env';
 import { err } from '../../lib/errors';
@@ -10,6 +10,7 @@ import { SESSION_COOKIE } from '../../core/auth';
 import { hashPassword, generateToken } from '../../lib/crypto';
 import { seedBaseline } from '../../seed-baseline';
 import { needsSetup } from '../../core/setup-state';
+import { enterSoloMode, withSoloMode } from '../../core/solo';
 
 /**
  * First-run setup (PRD §20). Public – mounted like /auth. Available only while
@@ -46,6 +47,9 @@ export function setupRoutes() {
       passwordHash: hashPassword(body.password),
       roleId: ownerRoleId,
     });
+    if (body.workStyle === 'solo') {
+      await withSoloMode((tx) => enterSoloMode(tx, { userId, actorType: 'user' }, SOLO_START_WITHOUT));
+    }
 
     // Log the client in immediately: same success shape as POST /auth/login.
     const ip = c.req.header('x-forwarded-for') ?? 'local';

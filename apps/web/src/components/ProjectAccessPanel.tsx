@@ -12,6 +12,7 @@ import { useT, extendDict } from '../lib/i18n';
 import { Avatar, Badge, Button, IconButton, SegmentedControl, Select, Skeleton, Spinner, Switch, cn } from './ui';
 import { ConfirmDialog, DropdownMenu, MenuItem, MenuLabel, toast } from './overlays';
 import { AnimatedRow } from './settings/primitives';
+import { useSolo } from '../lib/solo';
 
 extendDict({
   en: {
@@ -67,6 +68,7 @@ interface LookupUser { id: string; name?: string | null; avatar?: string | null 
 export function ProjectAccessPanel({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
   const qc = useQueryClient();
+  const solo = useSolo();
 
   const project = useQuery({ queryKey: ['project', projectId], queryFn: () => api.get<ProjectDetail>(`/projects/${projectId}`) });
   const members = useProjectMembers(projectId);
@@ -118,7 +120,7 @@ export function ProjectAccessPanel({ projectId, canManage }: { projectId: string
   return (
     <div className="space-y-6">
       {/* Visibility: one settings row in a card, like the rest of the settings. */}
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
+      {!solo && <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
         <div className="min-w-0">
           <h3 className="text-[13px] font-medium">{t('access.visibility')}</h3>
           <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -139,7 +141,7 @@ export function ProjectAccessPanel({ projectId, canManage }: { projectId: string
             ]}
           />
         )}
-      </section>
+      </section>}
 
       {/* Members */}
       <section>

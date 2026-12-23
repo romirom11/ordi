@@ -25,7 +25,7 @@ extendDict({
     'plan.title': 'Plan',
     'plan.milestonesHint': 'Stages of the project – what is delivered, and by when.',
     'plan.cycles': 'Cycles',
-    'plan.cyclesHint': 'Time boxes – what the team takes on this week or two.',
+    'plan.cyclesHint': 'Time boxes – what gets done this week or two.',
     'plan.current': 'Current cycle',
     'plan.daysLeft': '{n} days left',
     'plan.lastDay': 'Last day',
@@ -38,13 +38,13 @@ extendDict({
     'plan.completed': 'Completed ({n})',
     'plan.open': 'Open',
     'plan.pulled': '{n} tasks moved into {cycle}',
-    'plan.cyclesOff': 'Cycles are off for this project. Turn them on in the project settings if the team works in sprints.',
+    'plan.cyclesOff': 'Cycles are off for this project. Turn them on in the project settings if you work in sprints.',
   },
   uk: {
     'plan.title': 'План',
     'plan.milestonesHint': 'Етапи проєкту – що здається і до коли.',
     'plan.cycles': 'Цикли',
-    'plan.cyclesHint': 'Відрізки часу – що команда бере на цей тиждень чи два.',
+    'plan.cyclesHint': 'Відрізки часу – що беремо на цей тиждень чи два.',
     'plan.current': 'Поточний цикл',
     'plan.daysLeft': 'Залишилось днів: {n}',
     'plan.lastDay': 'Останній день',
@@ -57,7 +57,7 @@ extendDict({
     'plan.completed': 'Завершені ({n})',
     'plan.open': 'Відкрити',
     'plan.pulled': 'Перенесено задач у {cycle}: {n}',
-    'plan.cyclesOff': 'Цикли для цього проєкту вимкнені. Увімкніть їх у налаштуваннях проєкту, якщо команда працює спринтами.',
+    'plan.cyclesOff': 'Цикли для цього проєкту вимкнені. Увімкніть їх у налаштуваннях проєкту, якщо працюєте спринтами.',
   },
 });
 

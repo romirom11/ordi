@@ -21,6 +21,8 @@ import { TaskTimeRow } from './TaskTime';
 import type { MilestoneLite, TaskDetail, TaskPatch, TaskStatus, UserLite } from './types';
 import { activeUsers, useProjectMembers } from '../../lib/queries';
 import { Calendar } from '../DatePicker';
+import { useMe } from '../../lib/auth';
+import { useHasTeammates } from '../../lib/solo';
 
 extendDict({
   en: {
@@ -220,6 +222,10 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
   hasRepos?: boolean;
 }) {
   const t = useT();
+  const hasTeammates = useHasTeammates();
+  const meId = useMe().user.id;
+  // Work left on a switched-off agent has to stay reachable to be taken back.
+  const teammates = hasTeammates || task.assignees.some((a) => a.userId !== meId);
 
   // The project's milestones, so a task can say which one it delivers.
   const { data: milestoneRows } = useQuery<MilestoneLite[]>({
@@ -334,6 +340,8 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
         </DropdownMenu>
       </Row>
 
+      {/* Who does it and who asked: nothing to say while there is one person. */}
+      {teammates && (<>
       {/* Assignees */}
       <Row label={t('tasks.assignees')}>
         <DropdownMenu
@@ -421,6 +429,7 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
           )}
         </DropdownMenu>
       </Row>
+      </>)}
 
       {/* Labels */}
       <Row label={t('task.labels')}>

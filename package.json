@@ -2,7 +2,7 @@
   "name": "ordi",
   "version": "1.57.0",
   "private": true,
-  "description": "The operations system for small agencies and product teams: projects, CRM, knowledge base, time, finance and people in one self-hosted app.",
+  "description": "The operations system for people who work alone, small agencies and product teams: projects, CRM, knowledge base, time, finance and people in one self-hosted app.",
   "license": "AGPL-3.0-only",
   "homepage": "https://github.com/romirom11/ordi",
   "repository": {

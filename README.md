@@ -4,7 +4,7 @@
 
 # ordi
 
-**The operations system for small agencies and product teams.**
+**The operations system for people who work alone, small agencies and product teams.**
 Projects, CRM, knowledge base, time, finance and people – one app, one database, one API.
 
 [![CI](https://github.com/romirom11/ordi/actions/workflows/ci.yml/badge.svg)](https://github.com/romirom11/ordi/actions/workflows/ci.yml)
@@ -34,6 +34,11 @@ ordi is the other approach: one system where a deal becomes a project, the proje
 tracked hours become an invoice, and the invoice posts to a real ledger – so the
 margin on every project is a query, not an afternoon.
 
+It suits one person as well as a team. Choose "Alone" in the setup wizard and ordi
+shows projects, time, invoices, a CRM, a knowledge base and AI agents, without HR,
+roles or assignees. Invite someone later and the team parts come back, with your data
+as you left it.
+
 It is self-hosted, AGPL-licensed, and runs on one Postgres database.
 
 ## Why ordi
@@ -59,15 +64,15 @@ system. ordi ships the system: real invoices with tax and payment terms, a real 
 pipeline, real leave balances. Less freedom, far less setup.
 
 **Against Odoo** – Odoo can do all of this and much more, after an implementation
-project. ordi targets the ten-person agency that wants to be running today, not the
+project. ordi targets the freelancer or ten-person agency that wants to be running today, not the
 enterprise that needs manufacturing and payroll.
 
 **Against Twenty** – Twenty is a beautiful open-source CRM. ordi is a CRM *and* the
 delivery and finance system that follows the sale.
 
 > Not for you if: you need manufacturing, inventory, payroll runs, or a hundred-seat
-> deployment with SSO and custom workflow engines. ordi is built for teams of roughly
-> 3 to 50 people.
+> deployment with SSO and custom workflow engines. ordi is built for one
+> person to roughly 50.
 
 ## Features
 
@@ -201,8 +206,8 @@ curl -fsSLO https://raw.githubusercontent.com/romirom11/ordi/master/docker-compo
 docker compose up
 ```
 
-Open <http://localhost:8080> and the setup wizard will create your workspace and
-owner account.
+Open <http://localhost:8080> and the setup wizard will ask whether you work alone or
+with a team, then create your workspace and owner account.
 
 `docker compose pull` moves you to the newest release; `ORDI_VERSION=1.41.0`
 in a `.env` next to the compose file pins one (and is how you roll back). The

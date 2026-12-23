@@ -25,6 +25,7 @@ import { textToDoc, type MeResponse } from '@ordi/shared';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref } from '../lib/prefs';
 import { QueryFeedback } from '../components/QueryFeedback';
+import { useHasTeammates, useSolo } from '../lib/solo';
 
 extendDict({
   en: {
@@ -143,6 +144,8 @@ export function ProjectsPage() {
   const canCreate = can('projects.create');
   const canWrite = can('projects.write') || can('projects.create');
   const canDelete = can('projects.delete');
+  const solo = useSolo();
+  const teammates = useHasTeammates();
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
@@ -286,7 +289,7 @@ export function ProjectsPage() {
                   <ProjectIcon seed={p.key || p.id} size={26} />
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="truncate text-[13px] font-medium text-foreground">{p.name}</span>
-                    {p.visibility === 'private' && <Lock size={12} className="shrink-0 text-faint" />}
+                    {!solo && p.visibility === 'private' && <Lock size={12} className="shrink-0 text-faint" />}
                     {p.companyName && <span className="hidden truncate text-xs text-muted-foreground sm:inline">· {p.companyName}</span>}
                     {/* Only trouble earns a mark: an on-track project needs no badge. */}
                     {(p.health === 'at_risk' || p.health === 'off_track') && (
@@ -312,11 +315,11 @@ export function ProjectsPage() {
                   <div className="hidden min-w-20 shrink-0 items-center justify-end gap-1 text-xs text-muted-foreground lg:flex">
                     {p.targetDate ? (<><Target size={12} className="text-faint" /><span className="tabular-nums">{fmtDate(p.targetDate)}</span></>) : null}
                   </div>
-                  <div className="flex w-6 shrink-0 justify-end">
+                  {teammates && <div className="flex w-6 shrink-0 justify-end">
                     {lead
                       ? <Tooltip label={lead.name} side="top"><span><Avatar name={lead.name} src={lead.avatar} size={22} /></span></Tooltip>
                       : <span className="h-[22px] w-[22px] rounded-full border border-dashed border-border" title={t('projects.noLead')} />}
-                  </div>
+                  </div>}
                 </button>
                 </ProjectContextMenu>
               );
@@ -379,6 +382,8 @@ export function NewProjectModal({ open, onClose, onCreated, defaultCompanyId }: 
   const qc = useQueryClient();
   const canCrm = useCan()('crm.read');
   const meId = useMe().user.id;
+  const solo = useSolo();
+  const teammates = useHasTeammates();
   const [name, setName] = useState('');
   const [summary, setSummary] = useState('');
   const [description, setDescription] = useState('');
@@ -614,6 +619,7 @@ export function NewProjectModal({ open, onClose, onCreated, defaultCompanyId }: 
             />
           )}
 
+          {!solo && (
           <DropdownMenu
             align="start"
             width={260}
@@ -638,6 +644,7 @@ export function NewProjectModal({ open, onClose, onCreated, defaultCompanyId }: 
               </span>
             </MenuItem>
           </DropdownMenu>
+          )}
 
           <DropdownMenu
             align="start"
@@ -657,6 +664,7 @@ export function NewProjectModal({ open, onClose, onCreated, defaultCompanyId }: 
             ))}
           </DropdownMenu>
 
+          {teammates && (<>
           <SearchSelect
             align="start"
             width={240}
@@ -691,6 +699,7 @@ export function NewProjectModal({ open, onClose, onCreated, defaultCompanyId }: 
             )}
             options={byName(pickable).map((u) => ({ value: u.id, label: u.name, icon: <Avatar name={u.name} src={u.avatar} size={18} /> }))}
           />
+          </>)}
 
           <DateChip value={startDate} onChange={setStartDate} label={t('projects.startDate')} />
           <DateChip value={targetDate} onChange={setTargetDate} label={t('projects.targetDate')} min={startDate} />
@@ -737,7 +746,7 @@ export function NewProjectModal({ open, onClose, onCreated, defaultCompanyId }: 
 
       <DialogFooter
         divided
-        start={(
+        start={!solo && (
           <span className="truncate text-xs text-muted-foreground">
             {visibility === 'private' ? t('projects.visPrivateHint') : t('projects.visWorkspaceHint')}
           </span>

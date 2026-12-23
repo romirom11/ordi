@@ -46,6 +46,7 @@ import { RailResizeHandle, useRailWidth } from '../components/RailResize';
 import { useT, extendDict } from '../lib/i18n';
 import { DateField } from '../components/DatePicker';
 import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
+import { useHasTeammates } from '../lib/solo';
 
 extendDict({
   en: {
@@ -503,13 +504,32 @@ function TasksTab({ id, statuses, statusesLoading, projectKey, users, canWrite, 
   const qc = useQueryClient();
   const meId = useMe().user.id;
 
-  const [prefs, setPrefsState] = useState<TaskViewPrefs>(() => loadPrefs(id));
+  const teammates = useHasTeammates();
+  const [storedPrefs, setPrefsState] = useState<TaskViewPrefs>(() => loadPrefs(id));
+  // With nobody to assign to, assignees are left out of the view and out of its
+  // filters. What was chosen stays stored and applies again with a team.
+  const prefs = useMemo<TaskViewPrefs>(() => (teammates ? storedPrefs : {
+    ...storedPrefs,
+    grouping: storedPrefs.grouping === 'assignee' ? 'status' : storedPrefs.grouping,
+    props: { ...storedPrefs.props, assignee: false },
+  }), [storedPrefs, teammates]);
   // Filters persist per project, like the display prefs above them – leaving
   // and coming back should not silently unfilter the list.
-  const [filters, setFilters] = usePersistedState<TaskFilters>(`ordi:tasksfilters:${id}`, EMPTY_FILTERS, sanitizeFilters);
+  const [storedFilters, setStoredFilters] = usePersistedState<TaskFilters>(`ordi:tasksfilters:${id}`, EMPTY_FILTERS, sanitizeFilters);
+  const filters = useMemo<TaskFilters>(() => (teammates ? storedFilters : { ...storedFilters, assigneeIds: [], waitingOnMe: false }), [storedFilters, teammates]);
+  // The hidden fields come back masked from the controls: keep what is stored.
+  const setFilters = (next: TaskFilters | ((f: TaskFilters) => TaskFilters)) => setStoredFilters((f) => {
+    const value = typeof next === 'function' ? next(f) : next;
+    return teammates ? value : { ...value, assigneeIds: f.assigneeIds, waitingOnMe: f.waitingOnMe };
+  });
   useEffect(() => { setPrefsState(loadPrefs(id)); }, [id]);
   const updatePrefs = (patch: Partial<TaskViewPrefs>) =>
-    setPrefsState((p) => { const next = { ...p, ...patch }; savePrefs(id, next); return next; });
+    setPrefsState((p) => {
+      const next = { ...p, ...patch };
+      if (patch.props && !teammates) next.props = { ...patch.props, assignee: p.props.assignee };
+      savePrefs(id, next);
+      return next;
+    });
 
   // `?milestone=` arrives from the overview: show that milestone's work, and
   // group by milestone so the answer to "what is in it" is on screen.

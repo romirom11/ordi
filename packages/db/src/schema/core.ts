@@ -431,6 +431,12 @@ export const workspaceSettings = pgTable('workspace_settings', {
   sensitiveAuditRetentionMonths: integer('sensitive_audit_retention_months').notNull().default(24),
   /** Enabled workspace modules: { moduleKey: boolean }. Missing/true = enabled. */
   modules: jsonb('modules').notNull().default({}),
+  /**
+   * Set while the workspace is presented for one person (core/solo.ts); null
+   * for a team. `modulesOff` names the modules this switched off, so inviting
+   * a second person brings back exactly those.
+   */
+  soloMode: jsonb('solo_mode').$type<{ modulesOff: string[] }>(),
   /** Third-party integration config, e.g. { slackWebhookUrl }. Secrets masked in GET. */
   integrations: jsonb('integrations').notNull().default({}),
   /** Invoice branding: { accentColor?, footerNote?, paymentDetails?, showLogo? }. */

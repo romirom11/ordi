@@ -41,6 +41,7 @@ import { NewProjectModal } from './Projects';
 import { useWorkspaceSettings, financeEnabled } from '../components/finance/workspace';
 import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 import { SocialTouchesSection } from '../components/crm/SocialTouches';
+import { useHasTeammates } from '../lib/solo';
 
 interface Project { id: string; name: string; key?: string | null; status?: string | null }
 
@@ -531,6 +532,7 @@ function CompanyRail({ company, loading, editable, users, onPatch }: {
   onPatch: (body: Record<string, unknown>) => void;
 }) {
   const t = useT();
+  const teammates = useHasTeammates();
 
   if (loading || !company) {
     return <div className="space-y-3">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-7" />)}</div>;
@@ -562,14 +564,14 @@ function CompanyRail({ company, loading, editable, users, onPatch }: {
             <RailChip disabled><StatusPill status={company.status} /></RailChip>
           )}
         </RailField>
-        <RailField label={t('crm.owner')}>
+        {teammates && <RailField label={t('crm.owner')}>
           <OwnerRailValue
             ownerId={company.ownerId}
             users={users}
             editable={editable}
             onPick={(ownerId) => onPatch({ ownerId })}
           />
-        </RailField>
+        </RailField>}
         <RailField label={t('crm.colDomain')}>
           {/* Editing is the primary act; opening the site is a hover affordance,
             * which is why the header no longer carries a separate link. */}

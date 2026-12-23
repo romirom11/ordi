@@ -19,6 +19,7 @@ import {
   EntryListSkeleton, LogTimeDialog, TaskSelect, TimeEntryPanel, TimeEntryRow, entryDay, fmtDur, invalidateTime, isoDay,
   type TimeEntry,
 } from '../components/time/TimeEntries';
+import { useHasTeammates } from '../lib/solo';
 
 extendDict({
   en: {
@@ -455,9 +456,11 @@ function rowName(r: ReportRow, groupBy: GroupBy): string {
 
 function ReportsView() {
   const t = useT();
-  const [groupBy, setGroupBy] = usePersistedState<GroupBy>(
+  const teammates = useHasTeammates();
+  const [storedGroupBy, setGroupBy] = usePersistedState<GroupBy>(
     'ordi:view:time.reports.groupBy', 'project', oneOfPref(['project', 'user', 'company', 'task'], 'project'),
   );
+  const groupBy = storedGroupBy === 'user' && !teammates ? 'project' : storedGroupBy;
   const [period, setPeriod] = usePersistedState<Period>('ordi:view:time.reports.period', 'month', oneOfPref(PERIODS, 'month'));
   const range = periodRange(period);
   const report = useQuery({
@@ -502,7 +505,7 @@ function ReportsView() {
             options={[
               { key: 'project' as const, label: t('time.groupProject') },
               { key: 'task' as const, label: t('time.groupTask') },
-              { key: 'user' as const, label: t('time.groupUser') },
+              ...(teammates ? [{ key: 'user' as const, label: t('time.groupUser') }] : []),
               { key: 'company' as const, label: t('time.groupCompany') },
             ]}
             value={groupBy}
@@ -609,6 +612,7 @@ function fmtHours(h?: number): string {
 
 /** Under a task's name: its project, its status on narrow screens, and who logged the time. */
 function TaskFacts({ row }: { row: ReportRow }) {
+  const teammates = useHasTeammates();
   return (
     <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[12px] text-muted-foreground">
       {row.status && (
@@ -618,7 +622,7 @@ function TaskFacts({ row }: { row: ReportRow }) {
         </span>
       )}
       {row.projectName && <span className="truncate">{row.projectName}</span>}
-      {row.people && row.people.length > 0 && (
+      {teammates && row.people && row.people.length > 0 && (
         <span className="ml-auto shrink-0" title={row.people.map((p) => p.name).join(', ')}>
           <AvatarGroup users={row.people} size={16} max={4} />
         </span>
@@ -682,6 +686,7 @@ function ReportDetailPanel({ groupBy, row, range, periodLabel, onClose }: {
   groupBy: GroupBy; row: ReportRow | null; range: { from?: string; to?: string }; periodLabel: string; onClose: () => void;
 }) {
   const t = useT();
+  const teammates = useHasTeammates();
   const open = useOpen();
   const [shown, setShown] = useState<ReportRow | null>(row);
   if (row && row !== shown) setShown(row);
@@ -770,7 +775,7 @@ function ReportDetailPanel({ groupBy, row, range, periodLabel, onClose }: {
               />
             )
           )}
-          {groupBy !== 'user' && (
+          {teammates && groupBy !== 'user' && (
             byUser.isLoading ? <EntryListSkeleton rows={2} /> : (
               <Breakdown
                 title={t('time.byPerson')}
@@ -788,7 +793,7 @@ function ReportDetailPanel({ groupBy, row, range, periodLabel, onClose }: {
               {entries.isLoading ? <EntryListSkeleton rows={4} /> : (
                 <div className="divide-y divide-border">
                   {entryRows.map((e) => (
-                    <TimeEntryRow key={e.id} entry={e} onOpen={setOpenEntry} showUser={groupBy !== 'user'} showDay showProject={groupBy === 'user' || groupBy === 'company'} className="px-3" />
+                    <TimeEntryRow key={e.id} entry={e} onOpen={setOpenEntry} showUser={teammates && groupBy !== 'user'} showDay showProject={groupBy === 'user' || groupBy === 'company'} className="px-3" />
                   ))}
                 </div>
               )}

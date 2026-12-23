@@ -20,9 +20,11 @@ import {
   useAllDeals, useCompanies, useDealStages, useProjectsLookup,
   useUserMap, salesActivityTypeLabel, type Deal, type Stage,
 } from './shared';
+import { useHasTeammates } from '../../lib/solo';
 
 export function PipelineTab() {
   const t = useT();
+  const teammates = useHasTeammates();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const open = useOpen();
@@ -279,7 +281,7 @@ export function PipelineTab() {
                               <CalendarClock size={11} /> {fmtDate(d.expectedCloseDate)}
                             </span>
                           )}
-                          {owner && <Avatar name={owner.name} src={owner.avatar} size={18} />}
+                          {teammates && owner && <Avatar name={owner.name} src={owner.avatar} size={18} />}
                         </div>
                       </div>
                     </a>

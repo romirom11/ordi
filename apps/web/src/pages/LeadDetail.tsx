@@ -26,9 +26,11 @@ import { CompleteActivityDialog, SalesActivityPanel, ScheduleActivityDialog } fr
 import { ContactDialog } from '../components/crm/dialogs';
 import { SocialTouchesSection } from '../components/crm/SocialTouches';
 import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
+import { useHasTeammates } from '../lib/solo';
 
 export function LeadDetailPage({ id }: { id: string }) {
   const t = useT();
+  const teammates = useHasTeammates();
   const rail = useRailWidth('crm', 320);
   const can = useCan();
   const navigate = useNavigate();
@@ -365,14 +367,14 @@ export function LeadDetailPage({ id }: { id: string }) {
                   )}
                 </div>
               </RailField>
-              <RailField label={t('crm.owner')}>
+              {teammates && <RailField label={t('crm.owner')}>
                 <OwnerRailValue
                   ownerId={lead.ownerId}
                   users={usersQ.data ?? []}
                   editable={editable}
                   onPick={(ownerId) => patch.mutate({ ownerId })}
                 />
-              </RailField>
+              </RailField>}
               <RailField label={t('crm.labels')}>
                 <LeadLabelsRailPicker
                   value={lead.labelIds ?? []}

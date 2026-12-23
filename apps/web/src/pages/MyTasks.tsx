@@ -25,6 +25,7 @@ import { WaitingOnMark } from '../components/task/WaitingOn';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref } from '../lib/prefs';
 import type { TaskStatusLookup } from '../lib/queries';
+import { useHasTeammates } from '../lib/solo';
 
 extendDict({
   en: {
@@ -35,6 +36,8 @@ extendDict({
     'tasks.assignedGroup': 'With an assignee',
     'tasks.noneCreated': 'Nothing you filed is open',
     'tasks.noneCreatedHint': 'Tasks you create show up here until they are done.',
+    'tasks.noneSolo': 'No open tasks',
+    'tasks.noneSoloHint': 'Press C anywhere to add one.',
     'tasks.countOne': 'task',
     'tasks.countMany': 'tasks',
   },
@@ -46,6 +49,8 @@ extendDict({
     'tasks.assignedGroup': 'З виконавцем',
     'tasks.noneCreated': 'Немає відкритих задач, які ви створили',
     'tasks.noneCreatedHint': 'Задачі, які ви створюєте, показуються тут, поки не завершені.',
+    'tasks.noneSolo': 'Немає відкритих задач',
+    'tasks.noneSoloHint': 'Натисніть C будь-де, щоб додати задачу.',
     'tasks.countOne': 'задача',
     'tasks.countMany': 'задач',
   },
@@ -164,7 +169,10 @@ function TaskRow({ task, index, overdue, onPickStatus }: {
 export function MyTasksPage() {
   const t = useT();
   const qc = useQueryClient();
-  const [tab, setTab] = usePersistedState<Tab>('ordi:view:myTasks.tab', 'assigned', oneOfPref(['assigned', 'created'], 'assigned'));
+  // With nobody else to give work to, every task is one list.
+  const teammates = useHasTeammates();
+  const [storedTab, setTab] = usePersistedState<Tab>('ordi:view:myTasks.tab', 'assigned', oneOfPref(['assigned', 'created'], 'assigned'));
+  const tab = teammates ? storedTab : 'assigned';
 
   const { data, isLoading } = useQuery<MeTasksResponse>({
     queryKey: ['me-tasks'],
@@ -234,7 +242,7 @@ export function MyTasksPage() {
       <PageHeader
         title={t('nav.myTasks')}
         subtitle={isLoading ? t('common.loading') : `${total} ${t(total === 1 ? 'tasks.countOne' : 'tasks.countMany')} · ${t('tasks.myTasksSubtitle')}`}
-        actions={(
+        actions={teammates && (
           <SegmentedControl
             value={tab}
             onChange={(v) => setTab(v as Tab)}
@@ -251,8 +259,8 @@ export function MyTasksPage() {
       ) : total === 0 ? (
         <EmptyState
           icon={<CheckSquare size={20} />}
-          title={t(tab === 'assigned' ? 'tasks.noneAssigned' : 'tasks.noneCreated')}
-          hint={t(tab === 'assigned' ? 'tasks.noneAssignedHint' : 'tasks.noneCreatedHint')}
+          title={t(!teammates ? 'tasks.noneSolo' : tab === 'assigned' ? 'tasks.noneAssigned' : 'tasks.noneCreated')}
+          hint={t(!teammates ? 'tasks.noneSoloHint' : tab === 'assigned' ? 'tasks.noneAssignedHint' : 'tasks.noneCreatedHint')}
         />
       ) : (
         <div className="pb-8">

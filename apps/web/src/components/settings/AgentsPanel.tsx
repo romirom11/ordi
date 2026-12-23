@@ -31,6 +31,7 @@ import { AssistantCard } from './AssistantCard';
 import { agentStatus, listView, mergeAgents, noWorkerOnline, type AgentKind } from './agentList';
 import { Link } from '../../lib/router';
 import { useT, extendDict } from '../../lib/i18n';
+import { useSolo } from '../../lib/solo';
 
 extendDict({
   en: {
@@ -677,6 +678,7 @@ function AgentDialog({ open, onClose, agent, roles, credentials }: {
   roles: RoleRow[]; credentials: CredentialView[];
 }) {
   const t = useT();
+  const solo = useSolo();
   const can = useCan();
   const qc = useQueryClient();
   const connectorsQ = useMcpConnectors(can('integrations.manage'));
@@ -797,12 +799,13 @@ function AgentDialog({ open, onClose, agent, roles, credentials }: {
           />
         </Field>
 
-        <Field label={t('agents.assignPolicy')}>
+        {/* With one person there is one answer. */}
+        {!solo && <><Field label={t('agents.assignPolicy')}>
           <Select value={draft.assignPolicy} onChange={(e) => set('assignPolicy', e.target.value)} className="w-full">
             {AGENT_ASSIGN_POLICIES.map((p) => <option key={p} value={p}>{t(`agents.policy.${p}`)}</option>)}
           </Select>
         </Field>
-        <p className="-mt-1 text-[11px] text-faint">{t(`agents.policyHint.${draft.assignPolicy}`)}</p>
+        <p className="-mt-1 text-[11px] text-faint">{t(`agents.policyHint.${draft.assignPolicy}`)}</p></>}
 
         <div className="grid grid-cols-2 gap-3">
           <Field label={t('agents.maxRunMinutes')}>

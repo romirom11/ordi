@@ -12,6 +12,7 @@ import {
 import { ulid } from 'ulid';
 import { createSlackApp, SlackManifestError } from '../integrations/slack-app';
 import { invalidateModuleCache } from '../../core/modules';
+import { enterSoloMode, leaveSoloMode, withSoloMode } from '../../core/solo';
 import { integrationsConfigSchema, mailRolesSchema, mailSenderInputSchema, mailSenderUpdateSchema } from '@ordi/shared';
 import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
@@ -41,7 +42,7 @@ export function settingsRoutes() {
   app.get('/workspace', async (c) => {
     const { db } = getDb();
     const [ws] = await db.select().from(schema.workspaceSettings).where(eq(schema.workspaceSettings.id, 'workspace'));
-    if (!ws) return c.json({ id: 'workspace', name: 'ordi', modules: {}, integrations: { slackWebhookUrl: null }, invoiceSettings: {} });
+    if (!ws) return c.json({ id: 'workspace', name: 'ordi', modules: {}, soloMode: false, integrations: { slackWebhookUrl: null }, invoiceSettings: {} });
 
     // GET is open to any authed user (Shell reads name/logo). Only settings.manage
     // holders may fetch the real webhook secret, and only when explicitly asked
@@ -53,38 +54,54 @@ export function settingsRoutes() {
       ? integrations
       : { ...integrations, slackWebhookUrl: maskWebhookUrl(integrations.slackWebhookUrl) };
     // The install's id is only for the usage statistics; their preview shows it to admins.
-    const { instanceId: _instanceId, ...rest } = ws;
-    return c.json({ ...rest, integrations: safeIntegrations });
+    const { instanceId: _instanceId, soloMode, ...rest } = ws;
+    return c.json({ ...rest, soloMode: soloMode != null, integrations: safeIntegrations });
   });
 
   app.patch('/workspace', guard('settings.manage'), async (c) => {
     const patch = workspaceSettingsUpdateSchema.parse(await c.req.json());
     const { db } = getDb();
-    const [existing] = await db.select().from(schema.workspaceSettings).where(eq(schema.workspaceSettings.id, 'workspace'));
+    // First, and on its own: a refusal (someone else is here) changes nothing else.
+    if (patch.soloMode !== undefined) {
+      const actor = currentActor(c);
+      await withSoloMode((tx) => (patch.soloMode ? enterSoloMode(tx, actor) : leaveSoloMode(tx, actor)));
+    }
+    // The merges below read the row and write it back: held in between, so an
+    // invitation that ends solo mode meanwhile is not overwritten.
+    const existing = await db.transaction(async (tx) => {
+      const [existing] = await tx.select().from(schema.workspaceSettings).where(eq(schema.workspaceSettings.id, 'workspace')).for('update');
 
-    const allowed: Record<string, unknown> = {};
-    for (const k of ['name', 'logo', 'legalDetails', 'workingDays', 'defaultCurrency', 'defaultBillable', 'defaultEstimateUnit', 'sensitiveAuditRetentionMonths', 'timezone', 'contentRubricDriftPp', 'contentDigestHour', 'telemetryEnabled']) {
-      if ((patch as Record<string, unknown>)[k] !== undefined) allowed[k] = (patch as Record<string, unknown>)[k];
-    }
-    // modules + integrations are merged (not replaced) so partial patches keep other keys.
-    if (patch.modules !== undefined) {
-      allowed.modules = { ...((existing?.modules as Record<string, unknown>) ?? {}), ...patch.modules };
-    }
-    if (patch.integrations !== undefined) {
-      allowed.integrations = { ...((existing?.integrations as Record<string, unknown>) ?? {}), ...patch.integrations };
-    }
-    // invoiceSettings merged (not replaced) so partial patches keep other keys.
-    if (patch.invoiceSettings !== undefined) {
-      allowed.invoiceSettings = { ...((existing?.invoiceSettings as Record<string, unknown>) ?? {}), ...patch.invoiceSettings };
-    }
-
-    if (existing) {
-      if (Object.keys(allowed).length) {
-        await db.update(schema.workspaceSettings).set(allowed).where(eq(schema.workspaceSettings.id, 'workspace'));
+      const allowed: Record<string, unknown> = {};
+      for (const k of ['name', 'logo', 'legalDetails', 'workingDays', 'defaultCurrency', 'defaultBillable', 'defaultEstimateUnit', 'sensitiveAuditRetentionMonths', 'timezone', 'contentRubricDriftPp', 'contentDigestHour', 'telemetryEnabled']) {
+        if ((patch as Record<string, unknown>)[k] !== undefined) allowed[k] = (patch as Record<string, unknown>)[k];
       }
-    } else {
-      await db.insert(schema.workspaceSettings).values({ id: 'workspace', ...(allowed as any) });
-    }
+      // modules + integrations are merged (not replaced) so partial patches keep other keys.
+      if (patch.modules !== undefined) {
+        allowed.modules = { ...((existing?.modules as Record<string, unknown>) ?? {}), ...patch.modules };
+        // A module switched by hand is theirs to decide: ending solo mode leaves it as they set it.
+        if (existing?.soloMode) {
+          const before = existing.modules as Record<string, boolean | undefined>;
+          const changed = new Set(Object.entries(patch.modules).filter(([k, on]) => (before[k] !== false) !== on).map(([k]) => k));
+          if (changed.size) allowed.soloMode = { modulesOff: existing.soloMode.modulesOff.filter((k) => !changed.has(k)) };
+        }
+      }
+      if (patch.integrations !== undefined) {
+        allowed.integrations = { ...((existing?.integrations as Record<string, unknown>) ?? {}), ...patch.integrations };
+      }
+      // invoiceSettings merged (not replaced) so partial patches keep other keys.
+      if (patch.invoiceSettings !== undefined) {
+        allowed.invoiceSettings = { ...((existing?.invoiceSettings as Record<string, unknown>) ?? {}), ...patch.invoiceSettings };
+      }
+
+      if (existing) {
+        if (Object.keys(allowed).length) {
+          await tx.update(schema.workspaceSettings).set(allowed).where(eq(schema.workspaceSettings.id, 'workspace'));
+        }
+      } else {
+        await tx.insert(schema.workspaceSettings).values({ id: 'workspace', ...(allowed as any) });
+      }
+      return existing;
+    });
     if (patch.modules !== undefined) invalidateModuleCache();
     if (patch.telemetryEnabled !== undefined && patch.telemetryEnabled !== existing?.telemetryEnabled) {
       await writeActivity(db, {

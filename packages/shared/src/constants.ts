@@ -228,6 +228,11 @@ export function isBlockedFilename(filename: string): boolean {
 export const MODULE_KEYS = ['crm', 'kb', 'time', 'finance', 'people', 'resourcing', 'dashboards', 'content'] as const;
 export type ModuleKey = (typeof MODULE_KEYS)[number];
 
+/** Solo mode switches these off: they only make sense with other people. Inviting someone brings them back. */
+export const TEAM_MODULES = ['people', 'resourcing'] as const satisfies readonly ModuleKey[];
+/** A workspace set up for one person also starts without these; they are switched on in Settings → Modules. */
+export const SOLO_START_WITHOUT = ['content', 'dashboards'] as const satisfies readonly ModuleKey[];
+
 /**
  * How a person wants dates written. 'auto' follows their language; the rest are
  * explicit patterns so a Ukrainian speaker can still read ISO, and an English

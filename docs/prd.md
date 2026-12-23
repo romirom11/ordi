@@ -38,7 +38,7 @@ Plus cross-cutting concerns: RBAC, git integrations, automations on the event bu
 
 ### 1.4. Scale
 
-Single-tenant, up to 50 users (including guest access), up to ~1,000 clients, ~500 projects, ~50,000 tasks, ~10,000 invoices in total. The architecture is deliberately not optimised for more: the priority is ease of maintenance.
+Single-tenant, from one person working alone (solo mode, 14.7a) up to 50 users (including guest access), up to ~1,000 clients, ~500 projects, ~50,000 tasks, ~10,000 invoices in total. The architecture is deliberately not optimised for more: the priority is ease of maintenance.
 
 ---
 
@@ -419,7 +419,7 @@ Rich-text notes on a company/contact/lead/deal, which can be pinned. Activity: a
 
 ### 8.5. Cross-project screens
 
-- **My tasks:** all projects, grouped into overdue/today/this week/later + tasks you created that have no assignee.
+- **My tasks:** all projects, grouped into overdue/today/this week/later + tasks you created that have no assignee. In solo mode (14.7a): one list, including tasks with no assignee.
 - **All tasks** (for projects.read): a global list with a project filter, saved views.
 
 ### 8.6. Intake (incoming requests)
@@ -847,7 +847,7 @@ CSV import: companies, contacts, tasks (column mapping, dry run with an error re
 
 | Section | Contents | Permission |
 |---|---|---|
-| Workspace | Name, logo, details for PDFs, working days | settings.manage |
+| Workspace | Name, logo, details for PDFs, working days, solo mode (14.7a) | settings.manage |
 | Users | Invites, roles, deactivation | users.manage |
 | Roles | Permissions matrix editor | roles.manage |
 | Projects | Project types, templates, default workflow, task types (workspace), labels | settings.manage |
@@ -863,6 +863,18 @@ CSV import: companies, contacts, tasks (column mapping, dry run with an error re
 | API tokens | Your own tokens | anyone (their own) |
 | Audit | Global feed | audit.read |
 | Trash | Soft-deleted items, restore/hard delete | settings.manage |
+
+### 14.7a. Solo mode
+
+The same product, presented for one person.
+
+- **First run** asks "Do you work alone or with a team?". Alone leaves on projects, CRM, knowledge base, time, finance, the assistant and agents, and switches off People, Resourcing, Dashboards and Content. Every module can be switched back on in Settings → Modules.
+- **An existing workspace never changes by itself.** While exactly one person is active and nobody is invited, Settings → Workspace offers the switch, which turns off People and Resourcing only. The API refuses it when anyone else is active or invited. A team that shrinks to one person stays a team until that person chooses otherwise.
+- **What is hidden:** People and Resourcing, role administration, the team card on the dashboard, leave notifications, visibility choices; and assignees, project leads, record owners and member lists. The second group comes back as soon as an active agent employee exists, because then there is someone to give work to.
+- **Assignment underneath:** a task created with no assignee belongs to the one person, imported and recurring ones included, and "My tasks" also lists tasks with no active assignee, in the UI and over MCP alike.
+- **Growing into a team:** inviting a person, sending an invitation again, or reactivating someone ends solo mode and switches back on exactly the modules it had switched off. The invite dialog says so beforehand, and says that the person will see every project and knowledge space that is not private (visibility was not offered in solo mode: projects made in the UI start private; those made over MCP or the API, and knowledge spaces, start open to the workspace). No data changes.
+- **Access control is untouched.** Solo mode is presentation only; the API checks every request as before.
+- Stored as `workspace_settings.solo_mode` (null for a team, otherwise the modules it switched off). Turning it on and off is recorded in the activity feed.
 
 ### 14.8. Customisation (summary of capabilities)
 
