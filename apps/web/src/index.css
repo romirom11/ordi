@@ -265,12 +265,6 @@ body {
 .project-description > div { border: none; box-shadow: none !important; border-radius: 0; background: transparent; }
 .project-description .ordi-prose { padding-left: 0; padding-right: 0; min-height: 3.5rem; }
 
-/* The task view controls float bottom-right (components/project/TasksToolbar);
-   where the bulk-selection bar spans the width, they step up above it. */
-@media (max-width: 1023px) {
-  body:has(.bulk-bar) .tasks-fab { bottom: 4.75rem; }
-}
-
 /* Urbanist Cyrillic: Urbanist with Cyrillic added (OFL, see
    assets/fonts/urbanist-cyrillic/OFL.txt), so a Ukrainian sentence with
    English names in it stays in one typeface. Only Glass uses it, and the
@@ -563,13 +557,64 @@ body {
   [data-style='glass'][data-theme='light'] { --glass: 90 16% 96% / 0.94; --glass-float: 0 0% 100% / 0.98; }
 }
 
-/* A side panel or dialog opened while the assistant is open keeps clear of it
-   on a wide screen, so both show (SidePanel and Dialog read the inset,
-   AssistantPanel sets the attribute). The assistant is 420px wide, 8px off
-   the edge. Below 1024px the assistant sits under modals instead (z-40). */
-@media (min-width: 1024px) {
-  :root[data-assistant-open] { --assistant-inset: 428px; }
+/* ─── The assistant beside the app ───
+   Docked (AssistantPanel, layout.ts), it has a column of its own: the app's
+   frame gives up the width, so nothing is covered. Shell sets
+   --assistant-inset to that width, which is what everything drawn over the
+   whole window keeps clear of: side panels, dialogs, toasts, the floating
+   view controls.
+
+   The frame is a container, and breakpoints inside it measure the frame
+   instead of the window (postcss-app-frame.js); an overlay is one while the
+   assistant is docked. `contain` keeps what is `fixed` inside a page (the
+   bulk bar, the menu drawer) to the frame, in every browser. */
+.app-frame { container: app / inline-size; contain: layout; }
+:root[data-assistant-docked] .app-overlay { container: app / inline-size; }
+
+.assistant-slot { flex-shrink: 0; transition: width var(--duration-fast) var(--ease-smooth-out); }
+.assistant-panel { width: calc(var(--assistant-width) - 0.5rem); }
+.assistant-panel[data-mode='full'] {
+  width: 100%;
+  /* The whole screen: glass would show the page's text through it. */
+  background-color: hsl(var(--surface));
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
+.assistant-panel[data-motion='in'] { animation: assistant-in var(--duration-fast) var(--ease-smooth-out) both; }
+.assistant-panel[data-motion='out'] { animation: assistant-out var(--duration-fast) var(--ease-smooth-out) both; }
+@keyframes assistant-in { from { transform: translateX(2rem); opacity: 0; } }
+@keyframes assistant-out { to { transform: translateX(2rem); opacity: 0; } }
+/* The column follows the pointer while it is dragged, not a step behind it. */
+:root[data-assistant-resizing] .assistant-slot { transition: none; }
+
+/* The launcher's corner. While it is there, the view controls stand beside
+   it, the toasts above it, and a scrolled list ends above it. */
+.assistant-launcher.absolute {
+  right: calc(1.25rem + env(safe-area-inset-right));
+  bottom: calc(1.25rem + env(safe-area-inset-bottom));
+}
+.assistant-launcher.relative { margin: 0 0.25rem 1.25rem 0; }
+.tasks-fab { right: calc(1.5rem + var(--assistant-inset, 0px)); bottom: calc(1.25rem + env(safe-area-inset-bottom)); }
+:root[data-launcher] .tasks-fab { right: calc(4.5rem + env(safe-area-inset-right)); bottom: calc(1.375rem + env(safe-area-inset-bottom)); }
+:root[data-launcher] .launcher-gap { padding-bottom: 4.75rem; }
+/* A record page's properties, once they stand at its right edge. */
+@media (min-width: 1100px) { :root[data-launcher] .launcher-gap-rail { padding-bottom: 4.75rem; } }
+.toaster {
+  right: calc(1rem + var(--assistant-inset, 0px));
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+}
+:root[data-launcher] .toaster { bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
+/* Over the page the assistant has its composer in that corner. */
+:root[data-assistant-over] .toaster { bottom: calc(8rem + env(safe-area-inset-bottom)); }
+/* First-use hints, beside the sidebar; without one, over the whole width and
+   above the controls in the corner. Under the assistant they would be read by
+   nobody, and over its composer they would be in the way. */
+.hint-stack { left: calc(14rem + 1rem); bottom: 1rem; width: 340px; }
+@media (max-width: 899px) {
+  .hint-stack { left: 1rem; bottom: calc(5rem + env(safe-area-inset-bottom)); width: min(340px, calc(100vw - 2rem)); }
+}
+:root[data-assistant-over] .hint-stack { display: none; }
+/* Where the bulk-selection bar spans the width, both step up above it. */
+:root[data-app-narrow]:has(.bulk-bar) :is(.tasks-fab, .assistant-launcher.absolute) { bottom: calc(4.75rem + env(safe-area-inset-bottom)); }
 
 /* A tab strip whose trailing side holds the active tab's own controls (the
    content plan's date navigation, CRM's search and actions). One line when

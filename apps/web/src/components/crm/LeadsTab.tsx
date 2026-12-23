@@ -16,6 +16,8 @@ import {
 } from './shared';
 import { LeadLabelChips } from './LeadLabels';
 import { byName } from '../../lib/queries';
+import { useAssistantList } from '../assistant/AssistantContext';
+import { pickedFilters } from '../assistant/listFilters';
 import {
   FilterChipsRow, FilterMenu, ToolbarPortal, ToolbarSearch, ViewFab, type ChipSpec, type FilterDim,
 } from '../views/ViewControls';
@@ -196,6 +198,7 @@ export function LeadsTab({ toolbarSlot }: {
       })),
     }] : []),
   ];
+  useAssistantList({ view: 'leads', filters: pickedFilters(filterDims, q, { company: companyId, owner: ownerId }) });
   // A filter whose company or owner is gone keeps a chip under a generic name, so it can still be cleared.
   const chipCompany = companies.find((company) => company.id === companyId);
   const chipOwner = users.find((user) => user.id === ownerId);

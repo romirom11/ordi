@@ -25,8 +25,8 @@ import { FilesSection } from '../components/FilesSection';
 import { CompleteActivityDialog, SalesActivityPanel, ScheduleActivityDialog } from '../components/crm/SalesActivityPanel';
 import { ContactDialog } from '../components/crm/dialogs';
 import { SocialTouchesSection } from '../components/crm/SocialTouches';
-import { AskAssistantButton } from '../components/assistant/AskAssistantButton';
 import { useHasTeammates } from '../lib/solo';
+import { AssistantHere } from '../components/assistant/AssistantContext';
 
 export function LeadDetailPage({ id }: { id: string }) {
   const t = useT();
@@ -104,7 +104,7 @@ export function LeadDetailPage({ id }: { id: string }) {
           <EditableName value={lead.title} editable={editable} size="sm" onSave={(title) => patch.mutate({ title })} />
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <AskAssistantButton page={{ entityType: 'lead', entityId: lead.id, label: lead.title }} />
+          <AssistantHere page={{ entityType: 'lead', entityId: lead.id, label: lead.title }} />
           {lead.opener && <Button size="sm" variant="outline" onClick={copyOpener}><Copy size={13} /> {t('crm.copyOpener')}</Button>}
           {lead.sourceUrl && (
             <a
@@ -138,7 +138,7 @@ export function LeadDetailPage({ id }: { id: string }) {
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1100px]:flex-row min-[1100px]:overflow-visible">
         {/* Content takes the full width up to the rail; the rail flexes with
           * the viewport instead of a fixed 320px. */}
-        <div className="order-2 min-w-0 flex-1 min-[1100px]:order-1 min-[1100px]:overflow-auto">
+        <div className="launcher-gap order-2 min-w-0 flex-1 min-[1100px]:order-1 min-[1100px]:overflow-auto">
           <div className="w-full space-y-7 px-6 py-6">
             <Card className={`p-4 ${next ? 'border-primary/30' : 'border-warning/40'}`}>
               <div className="flex items-start gap-3">
@@ -280,7 +280,7 @@ export function LeadDetailPage({ id }: { id: string }) {
         </div>
 
         {/* The rail width is user-draggable and persisted – see RailResize. */}
-        <aside style={rail.railStyle} className="relative order-1 shrink-0 space-y-6 border-b border-border p-4 min-[1100px]:order-2 min-[1100px]:w-[var(--rail-w)] min-[1100px]:overflow-auto min-[1100px]:border-b-0 min-[1100px]:border-l">
+        <aside style={rail.railStyle} className="launcher-gap-rail relative order-1 shrink-0 space-y-6 border-b border-border p-4 min-[1100px]:order-2 min-[1100px]:w-[var(--rail-w)] min-[1100px]:overflow-auto min-[1100px]:border-b-0 min-[1100px]:border-l">
           <div>
             <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">{t('crm.properties')}</h2>
             <div className="space-y-0.5">

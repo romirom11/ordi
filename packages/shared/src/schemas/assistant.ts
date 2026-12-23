@@ -19,7 +19,9 @@ export type AssistantPageEntityType = (typeof ASSISTANT_PAGE_ENTITY_TYPES)[numbe
 /** The most characters of a page label the assistant keeps. */
 export const ASSISTANT_PAGE_LABEL_MAX = 200;
 
-export const assistantPageSchema = z.object({
+const trimmed = (max: number) => z.string().trim().transform((s) => Array.from(s).slice(0, max).join('').trimEnd());
+
+export const assistantRecordPageSchema = z.object({
   entityType: z.enum(ASSISTANT_PAGE_ENTITY_TYPES),
   entityId: idSchema,
   /**
@@ -27,10 +29,44 @@ export const assistantPageSchema = z.object({
    * name (a 500-character topic, a KB title) is cut to the first 200
    * characters rather than refused, so it never blocks sending a message.
    */
-  label: z.string().trim()
-    .transform((s) => Array.from(s).slice(0, ASSISTANT_PAGE_LABEL_MAX).join('').trimEnd())
-    .nullable().optional(),
+  label: trimmed(ASSISTANT_PAGE_LABEL_MAX).nullable().optional(),
 });
+export type AssistantRecordPage = z.infer<typeof assistantRecordPageSchema>;
+
+/** The lists and calendars a message can be sent from: "here" is what they show. */
+export const ASSISTANT_VIEWS = [
+  'my_tasks', 'project_tasks', 'projects',
+  'crm_work', 'leads', 'deals', 'companies',
+  'finance_overview', 'invoices', 'quotes', 'expenses', 'transactions',
+  'content_plan', 'content_ideas', 'content_media', 'content_brands',
+] as const;
+export type AssistantView = (typeof ASSISTANT_VIEWS)[number];
+
+/** The most filters of a list the assistant is told about. */
+export const ASSISTANT_VIEW_FILTERS_MAX = 30;
+
+export const assistantViewPageSchema = z.object({
+  view: z.enum(ASSISTANT_VIEWS),
+  /** How it is laid out: "board", "calendar", "month". */
+  layout: trimmed(40).nullable().optional(),
+  /** The project the list belongs to. */
+  project: z.object({ id: idSchema, label: trimmed(ASSISTANT_PAGE_LABEL_MAX) }).nullable().optional(),
+  /** The days a calendar shows, first and last. */
+  period: z.object({ from: z.string().date(), to: z.string().date() }).nullable().optional(),
+  /**
+   * What narrows it, one entry per value: the filter ("status"), the value as
+   * the person reads it, and its id or code. Cut like a label, never refused.
+   */
+  filters: z.array(z.object({
+    name: trimmed(40),
+    value: trimmed(ASSISTANT_PAGE_LABEL_MAX),
+    key: trimmed(60).nullable().optional(),
+  })).transform((list) => list.slice(0, ASSISTANT_VIEW_FILTERS_MAX)).optional(),
+});
+export type AssistantViewPage = z.infer<typeof assistantViewPageSchema>;
+
+/** What the person has open: one record, or a list with its filters. */
+export const assistantPageSchema = z.union([assistantRecordPageSchema, assistantViewPageSchema]);
 export type AssistantPage = z.infer<typeof assistantPageSchema>;
 
 export const assistantMessageInputSchema = z.object({
@@ -38,6 +74,9 @@ export const assistantMessageInputSchema = z.object({
   page: assistantPageSchema.nullable().optional(),
 });
 export type AssistantMessageInput = z.infer<typeof assistantMessageInputSchema>;
+
+/** How far the owner has read: the last answer that was on their screen. */
+export const assistantReadInputSchema = z.object({ upTo: z.string().min(1).max(64) });
 
 export const assistantConversationPatchSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),

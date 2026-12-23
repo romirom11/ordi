@@ -146,7 +146,7 @@ function DashboardListView() {
         </DialogBody>
       </Dialog>
 
-      <div className="p-6">
+      <div className="launcher-gap p-6">
         {list.isLoading ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {[0, 1, 2].map((i) => <Skeleton key={i} className="h-28 w-full" />)}
@@ -320,7 +320,7 @@ function DashboardDetailView({ id }: { id: string }) {
         </DialogBody>
       </Dialog>
 
-      <div className="p-6">
+      <div className="launcher-gap p-6">
         {widgets.length === 0 ? (
           <EmptyState
             icon={<LayoutGrid size={20} />}

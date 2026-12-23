@@ -376,6 +376,8 @@ function CredentialCard({ cred, users }: { cred: CredentialView; users: { id: st
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['agent-credentials'] });
     qc.invalidateQueries({ queryKey: ['agents'] });
+    // What the assistant runs on: the launcher and the panel follow.
+    qc.invalidateQueries({ queryKey: ['assistant'] });
   };
 
   const verify = useMutation({
@@ -490,6 +492,7 @@ function RotateSecretDialog({ open, onClose, cred }: { open: boolean; onClose: (
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent-credentials'] });
       qc.invalidateQueries({ queryKey: ['agents'] });
+      qc.invalidateQueries({ queryKey: ['assistant'] });
       toast(t('agents.rotated'));
       onClose();
     },
@@ -561,6 +564,7 @@ function AddCredentialDialog({ open, onClose, credentials }: {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent-credentials'] });
       qc.invalidateQueries({ queryKey: ['agents'] });
+      qc.invalidateQueries({ queryKey: ['assistant'] });
       toast(t('agents.credentialAdded'));
       onClose();
     },

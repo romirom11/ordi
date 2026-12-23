@@ -24,7 +24,7 @@ import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, SidePanel, toast } from '../overlays';
 import { BrandDot, ChipInput, NetworkIcon, useBrandProjects } from './shared';
 import { fill } from './i18n';
-import { AskAssistantButton } from '../assistant/AskAssistantButton';
+import { AssistantHere } from '../assistant/AssistantContext';
 import { changesOf, followServer, isDirty, isStale, startDraft, type Draft, type DraftState } from './cardDraft';
 
 export const CONTENT_LANGUAGES = ['uk', 'en', 'pl', 'de', 'es'] as const;
@@ -41,8 +41,8 @@ export function BrandPanel({ brandId, onClose }: { brandId: string | null; onClo
       icon={b ? <BrandDot color={b.color} size={14} /> : <Megaphone size={16} />}
       title={b?.name ?? t('content.card')}
       subtitle={b ? `${b.project.key} · ${b.project.name}` : undefined}
-      actions={b && <AskAssistantButton layer="panel" page={{ entityType: 'content_brand', entityId: b.id, label: b.name }} />}
     >
+      {b && <AssistantHere layer="panel" page={{ entityType: 'content_brand', entityId: b.id, label: b.name }} />}
       {q.isLoading ? (
         <div className="space-y-3">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
       ) : !b ? (

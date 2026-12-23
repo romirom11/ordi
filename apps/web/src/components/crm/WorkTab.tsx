@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { AlertCircle, CalendarClock, CalendarDays, Check, Clock3, Inbox, PauseCircle } from 'lucide-react';
 import { useNavigate, useOpen } from '../../lib/router';
+import { useAssistantList } from '../assistant/AssistantContext';
 import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import { usePersistedState, oneOfPref } from '../../lib/prefs';
@@ -49,6 +50,7 @@ function WorkQueue({ scope }: { scope: 'mine' | 'all' }) {
   const can = useCan();
   const navigate = useNavigate();
   const workQ = useSalesWork(scope);
+  useAssistantList({ view: 'crm_work', filters: [{ name: 'scope', value: scope === 'mine' ? t('crm.workMine') : t('crm.workTeam'), key: scope }] });
   const [complete, setComplete] = useState<SalesActivity | null>(null);
   const [schedule, setSchedule] = useState<SalesWorkItem | null>(null);
 
@@ -87,7 +89,7 @@ function WorkQueue({ scope }: { scope: 'mine' | 'all' }) {
   ];
 
   return (
-    <div className="flex-1 overflow-auto p-6">
+    <div className="launcher-gap flex-1 overflow-auto p-6">
       <div className="space-y-6">
         <h2 className="text-base font-semibold">{t('crm.workTitle')}</h2>
         {total === 0 && (

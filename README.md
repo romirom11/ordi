@@ -168,12 +168,13 @@ and expense posts balanced entries, so the books actually balance.
   gateway – LiteLLM, OpenRouter, Ollama, Azure) or a ChatGPT plan; MCP connectors
   are granted per agent. Before an agent sends an invoice, deletes a status or
   rewrites what people wrote, the action waits for a person to approve it.
-- **An assistant inside ordi** – press ⌘J and ask for the work: "move the
-  overdue tasks in CONTENT to the next cycle", "log 2 hours here for
-  yesterday". It works through ordi's own tools with your access and no more,
-  every change is recorded as yours "via ordi assistant", and anything
-  irreversible waits for your approval. An admin turns it on and sets monthly
-  limits per person.
+- **An assistant inside ordi** – press ⌘J, or the button in the corner of
+  every page, and ask for the work: "move the overdue tasks in CONTENT to the
+  next cycle", "log 2 hours here for yesterday". It opens beside the page and
+  knows what is on it. It works through ordi's own tools with your access and
+  no more, every change is recorded as yours "via ordi assistant", and
+  anything irreversible waits for your approval. An admin turns it on and sets
+  monthly limits per person.
 - **Automations** – save an instruction and a schedule ("every Monday at 09:00:
   summarise my open deals and what is due this week") or an event ("when an
   invoice becomes overdue, draft a reminder"), and an agent runs it, as you or

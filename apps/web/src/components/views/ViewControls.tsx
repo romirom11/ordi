@@ -207,11 +207,12 @@ export function ToolbarSearch({ value, onChange, placeholder }: { value: string;
 /**
  * The view controls float at the bottom right instead of owning a row at the
  * top. Portalled so no transformed ancestor (a page entrance animation) can
- * capture the fixed position. The page leaves room under its last row (pb-16).
+ * capture the fixed position; index.css places them, beside the assistant's
+ * launcher. The page leaves room under its last row (pb-16).
  */
 export function ViewFab({ children }: { children: ReactNode }) {
   return createPortal(
-    <div className="tasks-fab pointer-events-none fixed bottom-5 right-6 z-30">
+    <div className="tasks-fab pointer-events-none fixed z-30">
       <div className="anim-pop-in pointer-events-auto flex items-center gap-0.5 rounded-full border border-border bg-elevated p-1 shadow-pop">
         {children}
       </div>

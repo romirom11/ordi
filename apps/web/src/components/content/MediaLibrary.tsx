@@ -18,6 +18,8 @@ import { useContentAssets, useContentNetworks, type ContentAsset, type ContentBr
 import { Badge, Button, EmptyState, Skeleton, Spinner, cn } from '../ui';
 import { toast } from '../overlays';
 import { SearchSelect } from '../SearchSelect';
+import { useAssistantList } from '../assistant/AssistantContext';
+import { pickedFilters } from '../assistant/listFilters';
 import { FilterChipsRow, FilterMenu, ToolbarPortal, ToolbarSearch, ViewFab, type ChipSpec, type FilterDim } from '../views/ViewControls';
 import { BrandDot, FILTER_PILL, NetworkIcon } from './shared';
 import { fill } from './i18n';
@@ -132,6 +134,7 @@ export function MediaLibrary({ brands, onOpen, toolbarSlot }: {
       options: CONTENT_ASSET_STATUSES.map((st) => ({ key: st, icon: <CircleDot size={14} />, label: t(`content.assetStatus.${st}`), selected: status === st, toggle: () => setStatus(status === st ? '' : st) })),
     },
   ];
+  useAssistantList({ view: 'content_media', filters: pickedFilters(dims, text, { brand: brandId, network: networkId, tag }) });
   const chipBrand = brands.find((b) => b.id === brandId);
   const chipNet = nets.find((n) => n.id === networkId);
   const chips: ChipSpec[] = [

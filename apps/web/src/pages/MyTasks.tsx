@@ -19,6 +19,7 @@ import { useProjectRole } from '../lib/auth';
 import {
   Badge, EmptyState, PageHeader, PriorityIcon, SegmentedControl, Skeleton, cn, fmtDate,
 } from '../components/ui';
+import { useAssistantList } from '../components/assistant/AssistantContext';
 import { toast } from '../components/overlays';
 import { TaskStatusPicker } from '../components/task/StatusPicker';
 import { WaitingOnMark } from '../components/task/WaitingOn';
@@ -174,6 +175,8 @@ export function MyTasksPage() {
   const [storedTab, setTab] = usePersistedState<Tab>('ordi:view:myTasks.tab', 'assigned', oneOfPref(['assigned', 'created'], 'assigned'));
   const tab = teammates ? storedTab : 'assigned';
 
+  useAssistantList({ view: 'my_tasks', filters: [{ name: 'scope', value: t(tab === 'assigned' ? 'tasks.assigned' : 'tasks.created'), key: tab }] });
+
   const { data, isLoading } = useQuery<MeTasksResponse>({
     queryKey: ['me-tasks'],
     queryFn: () => api.get('/me/tasks'),
@@ -263,7 +266,7 @@ export function MyTasksPage() {
           hint={t(!teammates ? 'tasks.noneSoloHint' : tab === 'assigned' ? 'tasks.noneAssignedHint' : 'tasks.noneCreatedHint')}
         />
       ) : (
-        <div className="pb-8">
+        <div className="launcher-gap pb-8">
           {sections.map((s) => (
             <section key={s.key}>
               <header

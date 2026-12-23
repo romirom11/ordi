@@ -19,6 +19,23 @@ You implement React 19 page components under `apps/web/src/pages/`. Each page is
 - Dialogs: `import { Dialog, DialogBody, DialogFooter, ConfirmDialog } from '../components/overlays'`. Content goes in `DialogBody` (pass `onSubmit` to make it the form), buttons in `DialogFooter`; never pad a dialog's content yourself.
 - Peek panels: for task/invoice detail you may use a right-side drawer (fixed right panel) or a full page – your call; keep it simple.
 
+## The assistant beside the page
+The assistant docks beside the app and narrows it, so a page has less room than
+the window. What a page has to do for that:
+
+- **Breakpoints need nothing special.** `sm:`, `lg:`, `min-[1100px]:` and width
+  `@media` rules in `index.css` measure the app's frame, not the window
+  (`postcss-app-frame.js`). In JavaScript measure the element (a
+  `ResizeObserver`), not the window.
+- **Name what is on screen.** A record page or panel renders `<AssistantHere …>`
+  (`layer="panel"` in a side panel); a list or calendar calls
+  `useAssistantList({ view, project, filters })` with the filters as people read
+  them. A new view needs an entry in `ASSISTANT_VIEWS` (`packages/shared`), its
+  words in `VIEW_KINDS` (`assistant-prompt.ts`) and a label in `AssistantPanel`.
+- **Leave the corner free.** The launcher floats at the bottom right. Put
+  `launcher-gap` on what scrolls (`PageBody` has it), so the last row can be
+  scrolled clear of the button.
+
 ## API endpoints (all under /api/v1, cookie auth)
 - me: `GET /me` -> {user, permissions[], projectMemberships[], spaceMemberships[]}
 - dashboard: `GET /dashboard` -> {myTasks:{overdue,today,upcoming}, receivables?, overdue?, dealsByStage?, recentActivity[], projectCount}

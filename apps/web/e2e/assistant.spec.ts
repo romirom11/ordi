@@ -1,29 +1,37 @@
 /**
- * The ordi assistant end to end (plan 2026-11-28-001, U5): the shortcut
- * opens the panel, a message becomes a turn the in-process worker runs on a
- * scripted runtime (fake-runtime.ts), and the answer shows in the panel.
+ * The ordi assistant end to end (plan 2026-11-28-001, U5): the shortcut or
+ * the launcher opens the sidebar, a message becomes a turn the in-process
+ * worker runs on a scripted runtime (fake-runtime.ts), and the answer shows
+ * in it; the page makes room for it instead of being covered.
  */
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { api, login } from './utils';
 
-test('the shortcut opens the assistant, and a message gets its answer', async ({ page }) => {
+/** Claude access and the assistant on, as someone who manages agents sets them up. */
+async function assistantOn(page: Page): Promise<void> {
   await login(page);
-  // Claude access and the assistant on, as someone who manages agents sets them up.
   const creds = await api<{ data: unknown[] }>(page, 'get', '/agent-credentials');
   if (!creds.data.length) {
     await api(page, 'post', '/agent-credentials', { provider: 'anthropic', kind: 'api_key', label: 'E2E key', secret: 'sk-ant-e2e-not-a-real-key-0000' });
   }
   await api(page, 'patch', '/assistant/settings', { enabled: true });
+}
+
+const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Assistant' });
+const launcher = (page: Page) => page.locator('[data-assistant-launcher]');
+const composer = (page: Page) => sidebar(page).getByRole('textbox', { name: 'Assistant' });
+
+test('the shortcut opens the assistant, and a message gets its answer', async ({ page }) => {
+  await assistantOn(page);
 
   await page.goto('/');
   // The shell's shortcuts listen once it is up.
   await expect(page.getByRole('link', { name: 'Projects', exact: true })).toBeVisible();
   await page.keyboard.press('ControlOrMeta+j');
-  const panel = page.getByRole('complementary', { name: 'Assistant' });
+  const panel = sidebar(page);
   await expect(panel).toBeVisible();
-  const composer = panel.getByRole('textbox', { name: 'Assistant' });
-  await composer.fill('Hello from the e2e suite');
-  await composer.press('Enter');
+  await composer(page).fill('Hello from the e2e suite');
+  await composer(page).press('Enter');
 
   await expect(panel.getByText('Hello from the e2e suite', { exact: true })).toBeVisible();
   await expect(panel.getByText('I heard: Hello from the e2e suite')).toBeVisible({ timeout: 30_000 });
@@ -32,6 +40,118 @@ test('the shortcut opens the assistant, and a message gets its answer', async ({
 
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
+  // The launcher is back in its corner, with focus.
+  await expect(launcher(page)).toBeFocused();
+});
+
+test('the page makes room for the sidebar, which stays through navigation with its draft and its width', async ({ page }) => {
+  await assistantOn(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/projects');
+  await launcher(page).click();
+  const panel = sidebar(page);
+  await expect(panel).toBeVisible();
+  await expect(launcher(page)).toHaveCount(0);
+  // Settled side by side: the page ends where the sidebar starts, and the left menu stays.
+  await expect.poll(async () => {
+    const main = (await page.locator('main').boundingBox())!;
+    return Math.round((await panel.boundingBox())!.x - (main.x + main.width));
+  }).toBe(0);
+  await expect(page.getByRole('link', { name: 'Projects', exact: true })).toBeVisible();
+
+  await composer(page).fill('Not sent yet');
+  const handle = panel.getByRole('separator', { name: 'Resize the assistant' });
+  const before = (await panel.boundingBox())!.width;
+  await handle.press('ArrowLeft');
+  await handle.press('ArrowLeft');
+  await expect.poll(async () => (await panel.boundingBox())!.width).toBe(before + 48);
+
+  await page.getByRole('link', { name: 'My tasks', exact: true }).click();
+  await expect(page).toHaveURL(/\/my-tasks$/);
+  await expect(composer(page)).toHaveValue('Not sent yet');
+  await page.keyboard.press('ControlOrMeta+j');
+  await expect(panel).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+j');
+  await expect(composer(page)).toHaveValue('Not sent yet');
+  // Closed again after a reload: it never opens by itself. Its width and the draft are kept.
+  await page.reload();
+  await expect(launcher(page)).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await launcher(page).click();
+  await expect(composer(page)).toHaveValue('Not sent yet');
+  await expect.poll(async () => (await panel.boundingBox())!.width).toBe(before + 48);
+  await composer(page).fill('');
+});
+
+test('the launcher says the assistant is working, then that it answered', async ({ page }) => {
+  await assistantOn(page);
+  await page.goto('/');
+  await launcher(page).click();
+  await composer(page).fill('Take your time');
+  await composer(page).press('Enter');
+  await expect(sidebar(page).getByText('Take your time', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(launcher(page)).toHaveAccessibleName('The assistant is working');
+  await expect(launcher(page)).toHaveAccessibleName('The assistant has a new answer', { timeout: 30_000 });
+  await launcher(page).click();
+  await expect(sidebar(page).getByText('I heard: Take your time')).toBeVisible();
+  // Read: closing it again leaves nothing to announce.
+  await expect.poll(async () => (await api<{ data: Array<{ unread: boolean }> }>(page, 'get', '/assistant/conversations')).data.some((c) => c.unread)).toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(launcher(page)).toHaveAccessibleName('Ask the assistant');
+});
+
+test('a list tells the assistant what it shows, with its filters', async ({ page }) => {
+  await assistantOn(page);
+  await page.goto('/crm/companies');
+  await page.getByRole('button', { name: 'Filter' }).click();
+  // The column header sorts by the same name; the filter menu floats outside the page.
+  await page.getByRole('button', { name: 'Status' }).last().click();
+  await page.getByRole('button', { name: 'Active', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+j');
+  await expect(sidebar(page).getByText('On Companies · Active')).toBeVisible();
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && /\/assistant\/conversations/.test(r.url()) && !r.url().endsWith('/read'));
+  await composer(page).fill('How many of these are there?');
+  await composer(page).press('Enter');
+  expect((await sent).postDataJSON().page).toEqual({ view: 'companies', filters: [{ name: 'status', value: 'Active', key: 'active' }] });
+  await expect(sidebar(page).getByText('I heard: How many of these are there?')).toBeVisible({ timeout: 30_000 });
+});
+
+test('on a phone the assistant is the whole screen, and the launcher can be put away in Profile', async ({ page }) => {
+  await assistantOn(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/projects');
+  await launcher(page).click();
+  await expect.poll(async () => sidebar(page).boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  await sidebar(page).getByRole('button', { name: 'Close the assistant' }).click();
+  await expect(sidebar(page)).toHaveCount(0);
+
+  await page.goto('/profile');
+  const wanted = page.getByRole('switch', { name: 'Assistant button on this device' });
+  await wanted.click();
+  await expect(launcher(page)).toHaveCount(0);
+  await page.goto('/projects');
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+  await expect(launcher(page)).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+j');
+  await expect(sidebar(page)).toBeVisible();
+});
+
+test('while it is off, someone who manages agents is shown where to set it up', async ({ page }) => {
+  await assistantOn(page);
+  await api(page, 'patch', '/assistant/settings', { enabled: false });
+  try {
+    await page.goto('/');
+    await expect(launcher(page)).toHaveAccessibleName('Set up the assistant');
+    await page.evaluate(() => localStorage.removeItem('ordi:assistant:conversation'));
+    await page.reload();
+    await launcher(page).click();
+    await sidebar(page).getByRole('link', { name: 'Open Settings → Agents' }).click();
+    await expect(page).toHaveURL(/\/settings\/agents$/);
+  } finally {
+    await api(page, 'patch', '/assistant/settings', { enabled: true });
+  }
 });
 
 test('in the command palette, Enter still opens the best match; asking the assistant is the last row', async ({ page }) => {

@@ -335,7 +335,7 @@ function DirectoryView() {
   const linkable = suggestions.data?.linkable ?? [];
 
   return (
-    <div className="p-6">
+    <div className="launcher-gap p-6">
       {canWrite && linkable.length > 0 && (
         <Card className="mb-4 border-warning/40 bg-warning/5 p-3">
           <div className="mb-1 flex items-center gap-2 text-[13px] font-medium">
@@ -662,7 +662,7 @@ function RecruitingView() {
   }
 
   return (
-    <div className="p-6">
+    <div className="launcher-gap p-6">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <span className="text-[13px] text-muted-foreground">{t('people.opening')}</span>
         <Select value={activeOpening} onChange={(e) => setOpeningId(e.target.value)}>

@@ -254,7 +254,7 @@ export function PageBody({ children, width = 'default', className, style }: {
     <div
       style={style}
       className={cn(
-        'w-full px-6 py-6',
+        'launcher-gap w-full px-6 py-6',
         width === 'default' && 'mx-auto max-w-3xl',
         width === 'wide' && 'mx-auto max-w-5xl',
         className,

@@ -127,12 +127,18 @@ function useModalLayer({ active, rootRef, panelRef, onEscape, returnTo, startAtC
 const SIDE_PANEL_OUT_MS = 220;
 
 /**
+ * What stands beside an open side panel, in the bottom corner of the page the
+ * panel covers: the shell puts the assistant's launcher there.
+ */
+export const SidePanelCorner = createContext<ReactNode>(null);
+
+/**
  * A full-height panel that slides in from the right edge – for settings that
  * want room without leaving the page (one integration at a time). Same layer
  * rules as Dialog: modal, Escape and a backdrop click close it, focus returns
  * to whatever opened it. `actions` sit in the header, left of the close
- * button. While the assistant panel is open on a wide screen the panel keeps
- * clear of it (`--assistant-inset`, set by AssistantPanel), so both show.
+ * button. While the assistant is docked the panel keeps clear of it
+ * (`--assistant-inset`, set by Shell), so both show.
  */
 export function SidePanel({ open, onClose, children, width = 560, title, subtitle, icon, actions }: {
   open: boolean; onClose: () => void; children: ReactNode; width?: number; title: ReactNode; subtitle?: ReactNode; icon?: ReactNode;
@@ -145,6 +151,7 @@ export function SidePanel({ open, onClose, children, width = 560, title, subtitl
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const returnTo = useReturnTarget(open);
+  const corner = useContext(SidePanelCorner);
 
   useEffect(() => {
     if (open) { setVisible(true); setClosing(false); return; }
@@ -173,8 +180,8 @@ export function SidePanel({ open, onClose, children, width = 560, title, subtitl
       ref={rootRef}
       inert={closing}
       aria-hidden={closing || undefined}
-      className="fixed inset-0 z-50 flex justify-end"
-      style={{ paddingRight: 'var(--assistant-inset, 0px)' }}
+      className="app-overlay fixed inset-0 z-50 flex justify-end"
+      style={{ right: 'var(--assistant-inset, 0px)' }}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div
@@ -187,6 +194,7 @@ export function SidePanel({ open, onClose, children, width = 560, title, subtitl
         }}
       />
       <style>{`@keyframes overlay-out { from { opacity: 1 } to { opacity: 0 } } @keyframes side-in { from { transform: translateX(calc(100% + 1rem)) } to { transform: none } } @keyframes side-out { from { transform: none } to { transform: translateX(calc(100% + 1rem)) } }`}</style>
+      {!closing && corner}
       <div
         ref={panelRef}
         role="dialog"
@@ -280,11 +288,11 @@ export function Dialog({ open, onClose, children, width = 480, title, hideClose,
       ref={rootRef}
       inert={closing}
       aria-hidden={closing || undefined}
-      className="modal-backdrop fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 pt-[12vh]"
+      className="app-overlay modal-backdrop fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 pt-[12vh]"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
       style={{
-        // Centre in the space the open assistant leaves (index.css), as SidePanel does.
-        paddingRight: 'calc(1rem + var(--assistant-inset, 0px))',
+        // Cover and centre in the space the docked assistant leaves (index.css), as SidePanel does.
+        right: 'var(--assistant-inset, 0px)',
         background: 'hsl(var(--overlay) / 0.55)',
         animation: `${closing ? 'overlay-out' : 'overlay-in'} ${closing ? 'var(--duration-quick)' : 'var(--duration-fast)'} var(--ease-smooth-out) both`,
       }}
@@ -977,7 +985,7 @@ export function Toaster() {
     }
   }, [list]);
   return createPortal(
-    <div data-overlay-keep className="pointer-events-none fixed bottom-4 right-4 z-[80] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2">
+    <div data-overlay-keep className="toaster pointer-events-none fixed z-[80] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2">
       {/* Keyed by toast id: the same text twice ("Saved.") is a new node, so it is announced again. */}
       <div role="status" aria-atomic="true" className="sr-only">{!announcement.error && <span key={announcement.id}>{announcement.message}</span>}</div>
       <div role="alert" aria-atomic="true" className="sr-only">{announcement.error && <span key={announcement.id}>{announcement.message}</span>}</div>

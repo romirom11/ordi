@@ -28,6 +28,8 @@ import {
   anchorFromParams, dayParam, filtersFromParams, filtersQuery, modeFromParams, paramsFromSavedView, withFilters, type PlanFilters,
 } from './planFilters';
 import { moveToDay, moveToHour, placeOnDay, stepAnchor, viewRange } from './schedule';
+import { useAssistantList } from '../assistant/AssistantContext';
+import { pickedFilters } from '../assistant/listFilters';
 import './planI18n';
 import './ideasI18n';
 import './composeI18n';
@@ -112,6 +114,12 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, accou
 
   const setFilters = (f: PlanFilters) => go(withFilters(sp, f));
   const filterKit = usePlanFilters(filters, brands, setFilters);
+  useAssistantList({
+    view: 'content_plan', layout: mode, period: { from: dayParam(days[0]!), to: dayParam(days[days.length - 1]!) },
+    filters: pickedFilters(filterKit.dims, null, {
+      brand: filters.brandId, network: filters.networkId, account: filters.accountId, rubric: filters.rubricId, assignee: filters.assigneeId,
+    }),
+  });
   const applyView = (v: SavedView) => go(paramsFromSavedView(sp, v.filters as Record<string, unknown> | null));
   const step = (dir: -1 | 1) => setParam('date', dayParam(stepAnchor(mode, anchor, dir)));
   const title = mode === 'month' ? formatMonthTitle(anchor) : `${fmtDayHeading(days[0]!)} – ${fmtDayHeading(days[days.length - 1]!)}`;

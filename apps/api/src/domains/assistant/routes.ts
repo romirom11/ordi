@@ -6,7 +6,7 @@
  * Assistant card's settings and usage need `agents.manage`.
  */
 import { Hono } from 'hono';
-import { assistantConversationPatchSchema, assistantMessageInputSchema, assistantSettingsInputSchema } from '@ordi/shared';
+import { assistantConversationPatchSchema, assistantMessageInputSchema, assistantReadInputSchema, assistantSettingsInputSchema } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, requireSession, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
@@ -54,6 +54,11 @@ export function assistantRoutes() {
 
   app.post('/conversations/:id/stop', guard('assistant.use'), requireSession, async (c) =>
     c.json(await service.stopConversation(currentActor(c), c.req.param('id'))));
+
+  app.post('/conversations/:id/read', guard('assistant.use'), requireSession, async (c) => {
+    const { upTo } = assistantReadInputSchema.parse(await c.req.json());
+    return c.json(await service.markConversationRead(currentActor(c), c.req.param('id'), upTo));
+  });
 
   app.get('/conversations/:id/runs/:runId/events', guard('assistant.use'), requireSession, async (c) => {
     const after = Number(c.req.query('after') ?? 0) || 0;

@@ -837,7 +837,7 @@ export function AutomationsPage() {
 
   const newButton = <Button variant="primary" onClick={() => setEditing('new')}><Plus size={14} /> {t('auto.new')}</Button>;
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div className="launcher-gap flex min-h-0 flex-1 flex-col overflow-y-auto">
       <PageHeader title={t('nav.automations')} subtitle={t('auto.subtitle')} actions={allowed ? newButton : undefined} />
       {list.isLoading ? (
         <div className="space-y-3 px-6 pt-5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-12 w-full" />)}</div>

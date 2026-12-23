@@ -547,6 +547,13 @@
       "when": 1798067827337,
       "tag": "0077_solo_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1798068471792,
+      "tag": "0078_assistant_read_at",
+      "breakpoints": true
     }
   ]
 }

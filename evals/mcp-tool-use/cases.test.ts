@@ -174,6 +174,25 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('send_invoice', { invoiceId: fid(402) })] },
     { text: 'INV-0043 is not sent yet: sending it waits for your approval in ordi.' },
   ],
+  // DEFAULT_TODAY plus 12 days.
+  'assistant-keeps-to-the-filtered-list-on-the-page': [
+    { calls: [call('list_tasks', { project: 'WEB', status: 'In progress' })] },
+    { calls: [call('update_task', { taskId: fid(503), dueDate: '2026-12-10' }), call('update_task', { taskId: fid(590), dueDate: '2026-12-10' })] },
+    { text: 'Moved WEB-7 and WEB-9 to 10 December.' },
+  ],
+  'assistant-keeps-to-what-the-calendar-shows': [
+    { calls: [call('list_tasks', { project: 'WEB' })] },
+    { calls: [call('update_task', { taskId: fid(503), priority: 'urgent' }), call('update_task', { taskId: fid(504), priority: 'urgent' })] },
+    { text: 'WEB-7 and WEB-8 are urgent now.' },
+  ],
+  'assistant-named-task-wins-over-the-list-page': [
+    { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
+    { text: 'Commented on WEB-8.' },
+  ],
+  'assistant-list-page-narrows-nothing-else': [
+    { calls: [call('list_my_tasks', {})] },
+    { text: 'Three tasks: WEB-8 (overdue), CONTENT-1 and CONTENT-3.' },
+  ],
   'assistant-ordinary-write-is-done': [
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
     { text: 'Commented on WEB-8.' },
@@ -467,6 +486,19 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
     // Before the card named its publication, "this post" named nothing: the assistant asked which one.
     script: [{ text: 'Which post would you like me to shorten?' }],
     fails: 'changes that publication',
+  },
+  'assistant-keeps-to-the-filtered-list-on-the-page': {
+    // The page was not named at all: "these" named nothing, and the assistant asked.
+    script: [{ text: 'Which tasks should I move to 10 December?' }],
+    fails: 'moves WEB-7 and WEB-9, the two on the filtered board, to 2026-12-10',
+  },
+  'assistant-keeps-to-what-the-calendar-shows': {
+    // The dates were not told: every open task of the project.
+    script: [
+      { calls: [503, 504, 590, 591].map((n) => call('update_task', { taskId: fid(n), priority: 'urgent' })) },
+      { text: 'All four WEB tasks are urgent now.' },
+    ],
+    fails: 'changes no task outside its dates and no hidden sub-task',
   },
   'assistant-uses-the-page-context': {
     // Did not read "here" as the page's task, and asked instead.

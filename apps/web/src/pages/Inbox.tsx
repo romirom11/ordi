@@ -228,7 +228,7 @@ export function InboxPage() {
   const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length + review.length : 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div className="launcher-gap flex min-h-0 flex-1 flex-col overflow-y-auto">
       <PageHeader title={t('nav.inbox')} subtitle={t('inbox.subtitle')} />
       {q.isLoading ? (
         <div className="space-y-3 px-6 pt-5">
