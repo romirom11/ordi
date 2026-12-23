@@ -375,8 +375,9 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   server.tool('log_time', 'Log time spent on a task, as the token owner', { taskId: taskIdArg(), durationSeconds: z.number(), note: z.string().optional(), startedAt: z.string().optional() },
   ({ taskId, durationSeconds, note, startedAt }) => wrap(() => client.post('/time/entries', { taskId, durationSeconds, note: note ?? '', startedAt: startedAt ?? new Date().toISOString() })));
 
-  server.tool('create_invoice_from_time', 'Create a draft invoice from unbilled time', {
+  server.tool('create_invoice_from_time', 'Create a draft invoice from unbilled time, in the currency of the hours\' rate. Hours with rates in several currencies need one invoice per currency.', {
   companyId: z.string(), from: z.string(), to: z.string(), projectIds: z.array(z.string()), grouping: z.enum(['task', 'user', 'single']).optional(),
+  currency: z.string().length(3).optional().describe('Bill only the hours whose rate is in this currency, e.g. EUR'),
 }, (args) => wrap(() => client.post('/invoices/from-time', { ...args, grouping: args.grouping ?? 'task' })));
 
   server.tool('create_invoice_from_project', 'Create a draft invoice pre-filled from a client project', {

@@ -16,7 +16,7 @@ import {
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
-import { assertLiveProject, notInDeletedProject } from '../../core/access';
+import { assertLiveProject } from '../../core/access';
 import { assertAttachable } from '../../core/file-access';
 import { writeActivity } from '../../core/activity';
 import { emit, publishEvent } from '../../core/events';
@@ -27,6 +27,7 @@ import { asLocale, loadBranding, renderEmail, tr, type EmailLocale } from '../..
 import { nextNumber } from '../../workers/scheduled';
 import { env } from '../../env';
 import { renderInvoicePdf, renderQuotePdf } from './pdf';
+import { entryCurrency, isUnbilled } from '../time/billing';
 import * as ledger from './ledger.service';
 import type { DbOrTx } from './ledger.service';
 
@@ -48,7 +49,7 @@ function assertTransition(map: Record<string, string[]>, from: string, to: strin
   if (!map[from]?.includes(to)) throw err.domain(`Invalid status transition ${from} -> ${to}`);
 }
 
-interface ItemInput { description: string; quantity: number; unitPrice: number; taxRateId?: string | null; position?: number; source?: string }
+interface ItemInput { id?: string; description: string; quantity: number; unitPrice: number; taxRateId?: string | null; position?: number; source?: string }
 
 export async function resolveTaxRates(items: { taxRateId?: string | null }[], db: DbOrTx = getDb().db): Promise<Map<string, number>> {
   const ids = [...new Set(items.map((i) => i.taxRateId).filter((x): x is string => !!x))];
@@ -96,7 +97,7 @@ async function insertInvoiceItems(invoiceId: string, items: ItemInput[], db: DbO
       id, invoiceId, description: it.description, quantity: String(it.quantity),
       unitPrice: String(it.unitPrice), taxRateId: it.taxRateId ?? null,
       amount: String(lineAmount({ quantity: it.quantity, unitPrice: it.unitPrice })),
-      position: String(it.position ?? (i + 1) * 1000), source: it.source ?? 'manual',
+      position: String(it.position || (i + 1) * 1000), source: it.source ?? 'manual',
     });
   }
   return ids;
@@ -111,7 +112,7 @@ async function insertQuoteItems(quoteId: string, items: ItemInput[], db: DbOrTx 
       id, quoteId, description: it.description, quantity: String(it.quantity),
       unitPrice: String(it.unitPrice), taxRateId: it.taxRateId ?? null,
       amount: String(lineAmount({ quantity: it.quantity, unitPrice: it.unitPrice })),
-      position: String(it.position ?? (i + 1) * 1000),
+      position: String(it.position || (i + 1) * 1000),
     });
   }
   return ids;
@@ -395,13 +396,43 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
     const locked = await lockInvoice(tx, id);
     if (locked.version !== before.version) throw err.conflict('The record was modified by someone else', withOverdue(locked));
     if (itemsChanged) {
-      await tx.delete(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id));
-      await insertInvoiceItems(id, input.items, tx);
+      await replaceInvoiceItems(tx, id, input.items);
     }
     await tx.update(schema.invoices).set({ ...patch, ...overdueReset }).where(eq(schema.invoices.id, id));
     await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
   });
   return getInvoice(id);
+}
+
+/**
+ * A draft's new lines. One that is still there keeps its row, and with it the
+ * hours it bills; a line taken off lets its hours go back to unbilled (PRD
+ * §10.3). Lines are matched by id; a client that sends none (it knows only the
+ * texts) is matched by description.
+ */
+async function replaceInvoiceItems(tx: DbOrTx, invoiceId: string, items: ItemInput[]): Promise<void> {
+  const left = await tx.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, invoiceId)).orderBy(schema.invoiceItems.position);
+  const byText = !items.some((it) => it.id);
+  const claim = (it: ItemInput) => {
+    const i = left.findIndex((old) => (byText ? old.description === it.description : old.id === it.id));
+    return i < 0 ? undefined : left.splice(i, 1)[0];
+  };
+  for (const [i, it] of items.entries()) {
+    const position = it.position || (i + 1) * 1000;
+    const old = claim(it);
+    if (!old) {
+      await insertInvoiceItems(invoiceId, [{ ...it, position }], tx);
+      continue;
+    }
+    await tx.update(schema.invoiceItems).set({
+      description: it.description, quantity: String(it.quantity), unitPrice: String(it.unitPrice), taxRateId: it.taxRateId ?? null,
+      amount: String(lineAmount({ quantity: it.quantity, unitPrice: it.unitPrice })), position: String(position),
+    }).where(eq(schema.invoiceItems.id, old.id));
+  }
+  if (!left.length) return;
+  const gone = left.map((old) => old.id);
+  await tx.update(schema.timeEntries).set({ invoiceItemId: null }).where(inArray(schema.timeEntries.invoiceItemId, gone));
+  await tx.delete(schema.invoiceItems).where(inArray(schema.invoiceItems.id, gone));
 }
 
 /**
@@ -665,74 +696,105 @@ export async function softDeleteInvoice(actor: Actor, id: string) {
 }
 
 // ─── Invoice from time (PRD §10.3) ───────────────────────────────────────────
-export async function invoiceFromTime(actor: Actor, input: any) {
-  const { db } = getDb();
-  await getCompanyRow(input.companyId);
+interface TimeInvoiceInput {
+  companyId: string; from: string; to: string; projectIds: string[]; grouping: 'task' | 'user' | 'single'; currency?: string;
+}
+interface UnbilledRow {
+  id: string; task_id: string; project_id: string; user_id: string; duration_seconds: number;
+  hourly_rate: string; currency: string; task_title: string; user_name: string;
+}
+
+/** The unbilled hours of the selection, locked: a request billing the same ones waits, then finds them taken. */
+async function lockUnbilledTime(tx: DbOrTx, input: TimeInvoiceInput): Promise<UnbilledRow[]> {
   // Restrict to the company's projects whose type bills a client.
-  const projRows = await db.select({ id: schema.projects.id })
+  const projRows = await tx.select({ id: schema.projects.id })
     .from(schema.projects)
     .innerJoin(schema.projectTypes, eq(schema.projects.projectTypeId, schema.projectTypes.id))
     .where(and(inArray(schema.projects.id, input.projectIds), eq(schema.projects.companyId, input.companyId), eq(schema.projectTypes.revenueSource, 'client_billing'), isNull(schema.projects.deletedAt)));
-  const projectIds = projRows.map((r) => r.id);
-  if (!projectIds.length) throw err.validation('No client projects for this company in the selection');
-
-  const rows = await db.execute(sql`
-    select te.id, te.task_id, te.project_id, te.user_id, te.duration_seconds, te.hourly_rate,
+  if (!projRows.length) throw err.validation('No client projects for this company in the selection');
+  return await tx.execute(sql`
+    select te.id, te.task_id, te.project_id, te.user_id, te.duration_seconds, te.hourly_rate, ${entryCurrency} as currency,
            t.title as task_title, u.name as user_name
     from time_entries te
     join tasks t on t.id = te.task_id
     join users u on u.id = te.user_id
-    where te.project_id in (${sql.join(projectIds.map((p) => sql`${p}`), sql`, `)})
+    where te.project_id in (${sql.join(projRows.map((p) => sql`${p.id}`), sql`, `)})
       and te.billable = true and te.invoice_item_id is null
       and te.started_at >= ${input.from} and te.started_at < ${input.to + 'T23:59:59.999Z'}
-    order by te.started_at`) as any[];
-  if (!rows.length) throw err.domain('No unbilled billable time entries in this period');
+    order by te.started_at, te.id
+    for update of te`) as unknown as UnbilledRow[];
+}
 
-  // Group by (grouping dimension + rate) so each line keeps a single unit price.
-  const groups = new Map<string, { description: string; hours: number; rate: number; entryIds: string[] }>();
+/**
+ * The hours one invoice can bill: an invoice has one currency, so hours whose
+ * rates are in several need the caller to say which. Hours with no rate go
+ * with any of them.
+ */
+function timeInOneCurrency(rows: UnbilledRow[], currency: string | undefined, fallback: string): { rows: UnbilledRow[]; currency: string } {
+  const byCurrency: Record<string, number> = {};
   for (const r of rows) {
-    const rate = Number(r.hourly_rate);
-    const hours = Number(r.duration_seconds) / 3600;
-    let dimKey: string; let description: string;
-    if (input.grouping === 'user') { dimKey = `u:${r.user_id}`; description = `${r.user_name} – time`; }
-    else if (input.grouping === 'single') { dimKey = 'single'; description = `Billable time ${input.from} – ${input.to}`; }
-    else { dimKey = `t:${r.task_id}`; description = r.task_title; }
-    const key = `${dimKey}|${rate}`;
-    const g = groups.get(key) ?? { description, hours: 0, rate, entryIds: [] };
-    g.hours += hours; g.entryIds.push(r.id);
-    groups.set(key, g);
+    if (Number(r.hourly_rate) > 0) byCurrency[r.currency] = (byCurrency[r.currency] ?? 0) + Number(r.duration_seconds) / 3600 * Number(r.hourly_rate);
   }
+  const found = Object.keys(byCurrency).sort();
+  const picked = currency ?? (found.length > 1 ? undefined : found[0] ?? fallback);
+  if (!picked) {
+    const amounts = Object.fromEntries(found.map((c) => [c, round2(byCurrency[c]!)]));
+    throw err.domain(`These hours are billed in ${found.join(' and ')}. Choose one currency: each gets an invoice of its own`, { code: 'several_currencies', amounts });
+  }
+  const billed = rows.filter((r) => !(Number(r.hourly_rate) > 0) || r.currency === picked);
+  if (!billed.length) throw err.domain(`No unbilled billable time in ${picked} in this period`);
+  return { rows: billed, currency: picked };
+}
 
-  const items: ItemInput[] = [...groups.values()].map((g, i) => ({
-    description: g.description, quantity: Math.round(g.hours * 100) / 100, unitPrice: g.rate, taxRateId: null, position: (i + 1) * 1000, source: 'time',
-  }));
-  const totals = docTotals(items, new Map());
-
-  const id = ulid();
-  const number = await nextNumber('invoice');
+export async function invoiceFromTime(actor: Actor, input: TimeInvoiceInput) {
+  const { db } = getDb();
   const company = await getCompanyRow(input.companyId);
-  const dueDate = addDays(today(), company.paymentTermsDays ?? 14);
   const text = await documentText({});
-  await db.insert(schema.invoices).values({
-    id, companyId: input.companyId, projectId: projectIds.length === 1 ? projectIds[0] : null, number,
-    status: 'draft', currency: company.defaultCurrency ?? 'USD', issueDate: today(), dueDate,
-    subtotal: String(totals.subtotal), taxTotal: String(totals.taxTotal), total: String(totals.total),
-    notes: text.notes, terms: text.terms,
-    publicToken: ulid(), source: 'time', createdBy: actor.userId,
+  const fallback = company.defaultCurrency ?? (await getWorkspace())?.defaultCurrency ?? 'USD';
+  const id = ulid();
+  await db.transaction(async (tx) => {
+    const unbilled = await lockUnbilledTime(tx, input);
+    if (!unbilled.length) throw err.domain('No unbilled billable time entries in this period');
+    const { rows, currency } = timeInOneCurrency(unbilled, input.currency, fallback);
+
+    // Group by (grouping dimension + rate) so each line keeps a single unit price.
+    const groups = new Map<string, { description: string; hours: number; rate: number; entryIds: string[] }>();
+    for (const r of rows) {
+      const rate = Number(r.hourly_rate);
+      const hours = Number(r.duration_seconds) / 3600;
+      let dimKey: string; let description: string;
+      if (input.grouping === 'user') { dimKey = `u:${r.user_id}`; description = `${r.user_name} – time`; }
+      else if (input.grouping === 'single') { dimKey = 'single'; description = `Billable time ${input.from} – ${input.to}`; }
+      else { dimKey = `t:${r.task_id}`; description = r.task_title; }
+      const key = `${dimKey}|${rate}`;
+      const g = groups.get(key) ?? { description, hours: 0, rate, entryIds: [] };
+      g.hours += hours; g.entryIds.push(r.id);
+      groups.set(key, g);
+    }
+    const groupList = [...groups.values()];
+    const items: ItemInput[] = groupList.map((g, i) => ({
+      description: g.description, quantity: Math.round(g.hours * 100) / 100, unitPrice: g.rate, taxRateId: null, position: (i + 1) * 1000, source: 'time',
+    }));
+    const totals = docTotals(items, new Map());
+
+    const billedFrom = [...new Set(rows.map((r) => r.project_id))];
+    const number = await nextNumber('invoice', tx);
+    await tx.insert(schema.invoices).values({
+      id, companyId: input.companyId, projectId: billedFrom.length === 1 ? billedFrom[0] : null, number,
+      status: 'draft', currency, issueDate: today(), dueDate: addDays(today(), company.paymentTermsDays ?? 14),
+      subtotal: String(totals.subtotal), taxTotal: String(totals.taxTotal), total: String(totals.total),
+      notes: text.notes, terms: text.terms,
+      publicToken: ulid(), source: 'time', createdBy: actor.userId,
+    });
+    const itemIds = await insertInvoiceItems(id, items, tx);
+    // Whose time this bills, kept past the entries' links (see invoiceSourceProjects).
+    await tx.insert(schema.invoiceSourceProjects).values(billedFrom.map((projectId) => ({ invoiceId: id, projectId }))).onConflictDoNothing();
+    for (const [i, g] of groupList.entries()) {
+      await tx.update(schema.timeEntries).set({ invoiceItemId: itemIds[i]! }).where(inArray(schema.timeEntries.id, g.entryIds));
+    }
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'created', after: { number, source: 'time', total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
+    await publishEvent(tx, { type: 'invoice.created', aggregateType: 'invoice', aggregateId: id, payload: { number, source: 'time', companyId: input.companyId }, actorId: actor.userId, actorType: actor.actorType });
   });
-  const itemIds = await insertInvoiceItems(id, items);
-  // Whose time this bills, kept past the entries' links (see invoiceSourceProjects).
-  const billedFrom = [...new Set(rows.map((r) => r.project_id as string))];
-  await db.insert(schema.invoiceSourceProjects).values(billedFrom.map((projectId) => ({ invoiceId: id, projectId }))).onConflictDoNothing();
-  // Link each entry to the created invoice item.
-  const groupList = [...groups.values()];
-  for (let i = 0; i < groupList.length; i++) {
-    const itemId = itemIds[i];
-    if (!itemId) continue;
-    await db.update(schema.timeEntries).set({ invoiceItemId: itemId }).where(inArray(schema.timeEntries.id, groupList[i]!.entryIds));
-  }
-  await writeActivity(db, { entityType: 'invoice', entityId: id, action: 'created', after: { number, source: 'time', total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
-  await emit({ type: 'invoice.created', aggregateType: 'invoice', aggregateId: id, payload: { number, source: 'time', companyId: input.companyId }, actorId: actor.userId, actorType: actor.actorType });
   return id;
 }
 
@@ -1453,8 +1515,7 @@ export async function financeDashboard(params: { from?: string; to?: string }) {
 
   const [unbilled] = await db.execute(sql`
     select coalesce(sum(duration_seconds),0)/3600.0 as hours
-    from time_entries te where billable = true and invoice_item_id is null
-      and ${notInDeletedProject(sql`te.project_id`)}`) as any[];
+    from time_entries te where ${isUnbilled}`) as any[];
 
   return {
     asOf,

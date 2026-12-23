@@ -26,7 +26,8 @@ export const projectRateInputSchema = z.object({
   projectId: idSchema,
   userId: idSchema.nullable().optional(),
   hourlyRate: z.number().min(0),
-  currency: z.string().length(3).default('USD'),
+  /** Omitted: an existing rate keeps its currency, a new one takes the client's. */
+  currency: z.string().length(3).optional(),
 });
 
 export const timeReportQuerySchema = z.object({

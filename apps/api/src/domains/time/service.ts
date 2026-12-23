@@ -14,6 +14,7 @@ import { assertVersion } from '../../core/locking';
 import { assertProject, assertLiveProject, accessibleProjectIds, notInDeletedProject, userCanOpenProject } from '../../core/access';
 import { hasPerm } from '../../core/rbac';
 import { resolveTaskId } from '../projects/task-ref';
+import { entryCurrency, isUnbilled } from './billing';
 
 /** Inclusive upper bound for a plain date (`YYYY-MM-DD` → end of that day). */
 function upperBound(to?: string): string | undefined {
@@ -43,14 +44,11 @@ async function resolveBillable(db: any, settings: unknown, override?: boolean): 
   return workspaceDefaultBillable(db);
 }
 
-/** hourly_rate snapshot: personal project rate → project default → 0 (PRD §10.2). */
-async function snapshotHourlyRate(db: any, projectId: string, userId: string): Promise<string> {
+/** hourly_rate snapshot with its currency: personal project rate → project default → 0 (PRD §10.2). */
+async function snapshotHourlyRate(db: any, projectId: string, userId: string): Promise<{ hourlyRate: string; rateCurrency: string | null }> {
   const rates = await db.select().from(schema.projectRates).where(eq(schema.projectRates.projectId, projectId));
-  const personal = rates.find((r: any) => r.userId === userId);
-  if (personal) return String(personal.hourlyRate);
-  const def = rates.find((r: any) => r.userId === null);
-  if (def) return String(def.hourlyRate);
-  return '0';
+  const rate = rates.find((r: any) => r.userId === userId) ?? rates.find((r: any) => r.userId === null);
+  return rate ? { hourlyRate: String(rate.hourlyRate), rateCurrency: rate.currency } : { hourlyRate: '0', rateCurrency: null };
 }
 
 /**
@@ -117,7 +115,7 @@ const te = schema.timeEntries;
 const entryColumns = {
   id: te.id, taskId: te.taskId, userId: te.userId, projectId: te.projectId,
   startedAt: te.startedAt, durationSeconds: te.durationSeconds, note: te.note,
-  billable: te.billable, hourlyRate: te.hourlyRate, costRate: te.costRate,
+  billable: te.billable, hourlyRate: te.hourlyRate, rateCurrency: te.rateCurrency, costRate: te.costRate,
   invoiceItemId: te.invoiceItemId, createdAt: te.createdAt, updatedAt: te.updatedAt, version: te.version,
   taskNumber: schema.tasks.number, taskTitle: schema.tasks.title,
   projectKey: schema.projects.key, projectName: schema.projects.name,
@@ -253,7 +251,7 @@ export async function createEntry(actor: Actor, actorInput: any): Promise<string
   const input = { ...actorInput, taskId: await resolveTaskId(actor, actorInput.taskId) };
   const { projectId, settings } = await taskProject(actor, input.taskId);
   const billable = await resolveBillable(db, settings, input.billable);
-  const hourlyRate = await snapshotHourlyRate(db, projectId, actor.userId);
+  const rate = await snapshotHourlyRate(db, projectId, actor.userId);
   const costRate = await snapshotCostRate(db, actor.userId, input.startedAt);
   const id = ulid();
   await db.insert(schema.timeEntries).values({
@@ -265,7 +263,7 @@ export async function createEntry(actor: Actor, actorInput: any): Promise<string
     durationSeconds: input.durationSeconds,
     note: input.note ?? '',
     billable,
-    hourlyRate,
+    ...rate,
     costRate,
   });
   await writeActivity(db, { entityType: 'time_entry', entityId: id, action: 'created', after: { taskId: input.taskId, projectId, durationSeconds: input.durationSeconds, billable }, actorId: actor.userId, actorType: actor.actorType });
@@ -333,7 +331,7 @@ async function timerToEntry(
   if (!proj) return null;
   const durationSeconds = Math.max(0, Math.floor((Date.now() - timer.startedAt.getTime()) / 1000));
   const billable = await resolveBillable(db, proj?.settings ?? {}, undefined);
-  const hourlyRate = await snapshotHourlyRate(db, task.projectId, timer.userId);
+  const rate = await snapshotHourlyRate(db, task.projectId, timer.userId);
   const costRate = await snapshotCostRate(db, timer.userId, timer.startedAt.toISOString());
   const id = ulid();
   await db.insert(schema.timeEntries).values({
@@ -345,7 +343,7 @@ async function timerToEntry(
     durationSeconds,
     note: timer.note,
     billable,
-    hourlyRate,
+    ...rate,
     costRate,
   });
   await writeActivity(db, { entityType: 'time_entry', entityId: id, action: 'created', after: { taskId: timer.taskId, projectId: task.projectId, durationSeconds, billable, source: 'timer' }, actorId: actor.userId, actorType: actor.actorType });
@@ -471,6 +469,15 @@ export async function listRates(projectId: string) {
     .orderBy(desc(schema.projectRates.createdAt));
 }
 
+/** What a project's client is billed in: the default for its rates (PRD §10.2). */
+async function projectCurrency(projectId: string): Promise<string> {
+  const { db } = getDb();
+  const [row] = await db.select({ currency: schema.companies.defaultCurrency }).from(schema.projects)
+    .innerJoin(schema.companies, eq(schema.companies.id, schema.projects.companyId))
+    .where(eq(schema.projects.id, projectId));
+  return row?.currency ?? workspaceDefaultCurrency(db);
+}
+
 export async function upsertRate(actor: Actor, input: any): Promise<string> {
   await assertLiveProject(input.projectId);
   const { db } = getDb();
@@ -491,7 +498,7 @@ export async function upsertRate(actor: Actor, input: any): Promise<string> {
     projectId: input.projectId,
     userId,
     hourlyRate: String(input.hourlyRate),
-    currency: input.currency ?? 'USD',
+    currency: input.currency ?? await projectCurrency(input.projectId),
   });
   await writeActivity(db, { entityType: 'project_rate', entityId: id, action: 'created', after: { projectId: input.projectId, userId, hourlyRate: input.hourlyRate }, actorId: actor.userId, actorType: actor.actorType });
   return id;
@@ -542,11 +549,8 @@ export async function report(params: ReportFilters & { groupBy: string }) {
         case when p.settings->>'estimateUnit' = 'hours' then t.estimate end as estimate_hours,
         jsonb_agg(distinct jsonb_build_object('id', u.id, 'name', u.name, 'avatar', u.avatar, 'actorType', u.actor_type)) as people,
         max(te.started_at) as last_at,
-        coalesce(c.default_currency, ${wsCurrency}) as currency,
         coalesce(sum(te.duration_seconds),0) as secs,
-        coalesce(sum(te.duration_seconds) filter (where te.billable),0) as billable_secs,
-        coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate),0) as amount,
-        coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate) filter (where te.billable),0) as billable_amount
+        coalesce(sum(te.duration_seconds) filter (where te.billable),0) as billable_secs
       from time_entries te
       join tasks t on t.id = te.task_id
       join task_statuses ts on ts.id = t.status_id
@@ -554,51 +558,61 @@ export async function report(params: ReportFilters & { groupBy: string }) {
       join projects p on p.id = te.project_id
       left join companies c on c.id = p.company_id
       ${whereSql}
-      group by t.id, p.id, ts.id, c.default_currency
+      group by t.id, p.id, ts.id
       order by secs desc`) as any[];
   } else if (params.groupBy === 'user') {
     rows = await db.execute(sql`
-      select u.id as key, u.name as label, null::text as currency,
+      select u.id as key, u.name as label,
         max(te.started_at) as last_at,
         coalesce(sum(te.duration_seconds),0) as secs,
-        coalesce(sum(te.duration_seconds) filter (where te.billable),0) as billable_secs,
-        coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate),0) as amount,
-        coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate) filter (where te.billable),0) as billable_amount
+        coalesce(sum(te.duration_seconds) filter (where te.billable),0) as billable_secs
       from time_entries te
       join users u on u.id = te.user_id
       ${whereSql}
       group by u.id, u.name
-      order by amount desc`) as any[];
+      order by secs desc`) as any[];
   } else if (params.groupBy === 'company') {
     rows = await db.execute(sql`
       select coalesce(c.id, 'internal') as key, coalesce(c.name, '(internal)') as label,
         max(te.started_at) as last_at,
-        coalesce(c.default_currency, ${wsCurrency}) as currency,
         coalesce(sum(te.duration_seconds),0) as secs,
-        coalesce(sum(te.duration_seconds) filter (where te.billable),0) as billable_secs,
-        coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate),0) as amount,
-        coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate) filter (where te.billable),0) as billable_amount
+        coalesce(sum(te.duration_seconds) filter (where te.billable),0) as billable_secs
       from time_entries te
       join projects p on p.id = te.project_id
       left join companies c on c.id = p.company_id
       ${whereSql}
-      group by c.id, c.name, c.default_currency
-      order by amount desc`) as any[];
+      group by c.id, c.name
+      order by secs desc`) as any[];
   } else {
     rows = await db.execute(sql`
       select p.id as key, p.name as label,
         max(te.started_at) as last_at,
-        coalesce(c.default_currency, ${wsCurrency}) as currency,
         coalesce(sum(te.duration_seconds),0) as secs,
-        coalesce(sum(te.duration_seconds) filter (where te.billable),0) as billable_secs,
-        coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate),0) as amount,
-        coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate) filter (where te.billable),0) as billable_amount
+        coalesce(sum(te.duration_seconds) filter (where te.billable),0) as billable_secs
       from time_entries te
       join projects p on p.id = te.project_id
       left join companies c on c.id = p.company_id
       ${whereSql}
-      group by p.id, p.name, c.default_currency
-      order by amount desc`) as any[];
+      group by p.id, p.name
+      order by secs desc`) as any[];
+  }
+
+  const key = { task: sql`te.task_id`, user: sql`te.user_id`, company: sql`coalesce(p.company_id, 'internal')`, project: sql`te.project_id` }[params.groupBy]
+    ?? sql`te.project_id`;
+  const amounts = await db.execute(sql`
+    select ${key} as key, ${entryCurrency} as currency,
+      coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate),0) as amount,
+      coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate) filter (where te.billable),0) as billable_amount
+    from time_entries te
+    join projects p on p.id = te.project_id
+    ${conds.length ? sql`${whereSql} and te.hourly_rate <> 0` : sql`where te.hourly_rate <> 0`}
+    group by 1, 2
+    order by 3 desc`) as any[];
+  const amountsOf = new Map<string, { currency: string; amount: number; billableAmount: number }[]>();
+  for (const a of amounts) {
+    const list = amountsOf.get(a.key) ?? [];
+    list.push({ currency: a.currency, amount: round2(Number(a.amount)), billableAmount: round2(Number(a.billable_amount)) });
+    amountsOf.set(a.key, list);
   }
 
   return rows.map((r) => ({
@@ -613,16 +627,23 @@ export async function report(params: ReportFilters & { groupBy: string }) {
     lastAt: r.last_at ? new Date(r.last_at).toISOString() : null,
     hours: round2(Number(r.secs) / 3600),
     billableHours: round2(Number(r.billable_secs) / 3600),
-    amount: round2(Number(r.amount)),
-    billableAmount: round2(Number(r.billable_amount)),
-    currency: r.currency ?? wsCurrency,
+    ...reportAmounts(amountsOf.get(r.key) ?? [], wsCurrency),
   }));
+}
+
+/**
+ * A report row's money: `amounts` per currency, and the plain fields older
+ * clients read, which only hold a number when there is a single currency.
+ */
+function reportAmounts(amounts: { currency: string; amount: number; billableAmount: number }[], fallback: string) {
+  const [first] = amounts;
+  if (amounts.length > 1) return { amount: null, billableAmount: null, currency: null, amounts };
+  return { amount: first?.amount ?? 0, billableAmount: first?.billableAmount ?? 0, currency: first?.currency ?? fallback, amounts };
 }
 
 export async function unbilled(params: { companyId?: string; from?: string; to?: string }) {
   const { db } = getDb();
-  // A deleted project cannot be invoiced, so its hours are not "unbilled work".
-  const conds: SQL[] = [sql`te.billable = true`, sql`te.invoice_item_id is null`, sql`p.deleted_at is null`];
+  const conds: SQL[] = [isUnbilled];
   if (params.companyId) conds.push(sql`c.id = ${params.companyId}`);
   if (params.from) conds.push(sql`te.started_at >= ${params.from}`);
   const to = upperBound(params.to);
@@ -630,26 +651,31 @@ export async function unbilled(params: { companyId?: string; from?: string; to?:
   const whereSql = sql`where ${sql.join(conds, sql` and `)}`;
 
   const rows = await db.execute(sql`
-    select p.id as project_id, p.name as project_name,
-      coalesce(c.default_currency, 'USD') as currency,
+    select p.id as project_id, p.name as project_name, c.id as company_id, c.name as company_name,
+      ${entryCurrency} as currency,
       t.id as task_id, t.number as task_number, t.title as task_title,
       coalesce(sum(te.duration_seconds),0) as secs,
+      coalesce(sum(te.duration_seconds) filter (where te.hourly_rate = 0),0) as unrated_secs,
       coalesce(sum((te.duration_seconds/3600.0) * te.hourly_rate),0) as amount
     from time_entries te
     join projects p on p.id = te.project_id
     join tasks t on t.id = te.task_id
-    left join companies c on c.id = p.company_id
+    join companies c on c.id = p.company_id
     ${whereSql}
-    group by p.id, p.name, c.default_currency, t.id, t.number, t.title
+    group by p.id, p.name, c.id, c.name, 5, t.id, t.number, t.title
     order by p.name, t.number`) as any[];
 
   return rows.map((r) => ({
+    companyId: r.company_id,
+    companyName: r.company_name,
     projectId: r.project_id,
     projectName: r.project_name,
     taskId: r.task_id,
     taskNumber: Number(r.task_number),
     taskTitle: r.task_title,
     hours: round2(Number(r.secs) / 3600),
+    /** Of those, hours logged with no rate set: they bill at 0 until someone prices them. */
+    unratedHours: round2(Number(r.unrated_secs) / 3600),
     amount: round2(Number(r.amount)),
     currency: r.currency,
   }));

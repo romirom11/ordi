@@ -16,6 +16,7 @@ import { writeActivity } from '../../core/activity';
 import { assertUpdated, assertVersion } from '../../core/locking';
 import { buildCustomFieldFilter, mergeCustomFields } from '../../core/customfields';
 import { accessibleProjectIds } from '../../core/access';
+import { isUnbilled } from '../time/billing';
 
 type CompanyInput = z.infer<typeof companyInputSchema>;
 type CompanyUpdate = z.infer<typeof companyUpdateSchema>;
@@ -241,7 +242,7 @@ export async function companyOverview(actor: Actor, id: string) {
     const [unbilled] = await db.execute(sql`
       select coalesce(sum(duration_seconds),0)/3600.0 as unbilled_hours from time_entries te
       join projects p on p.id = te.project_id
-      where p.company_id = ${id} and p.deleted_at is null and te.billable = true and te.invoice_item_id is null`) as any[];
+      where p.company_id = ${id} and ${isUnbilled}`) as any[];
     out.billing = billing;
     out.unbilledHours = Number(unbilled?.unbilled_hours ?? 0);
   }

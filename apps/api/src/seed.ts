@@ -331,7 +331,7 @@ async function main() {
         durationSeconds: Math.round(e.hours * 3600), note: e.note, billable: true,
         // Billed to the client vs what the hour costs the agency – this is what
         // drives the margin column in Finance.
-        hourlyRate: '120', costRate: '45',
+        hourlyRate: '120', rateCurrency: 'USD', costRate: '45',
       }];
     });
     if (entries.length) await db.insert(schema.timeEntries).values(entries);
