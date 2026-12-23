@@ -12,7 +12,7 @@ import { env } from '../../env';
 import { err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { emit } from '../../core/events';
-import { hmacSha256, encrypt, generateToken } from '../../lib/crypto';
+import { hmacSha256, hmacSha256Matches, encrypt, generateToken } from '../../lib/crypto';
 import { fileTokenSecondsLeft } from '../../lib/file-tokens';
 import { signFileLinksOut, vetFileLinksIn, vetFilePaths } from '../../core/file-links';
 import { assertAttachable } from '../../core/file-access';
@@ -31,6 +31,8 @@ import {
   buildAppManifest, manifestActionUrl, renderManifestLaunchPage,
 } from '../integrations/github-app';
 import { syncGitLink, type GitCandidate } from '../integrations/git-links';
+import { handlePullRequestDelivery } from '../integrations/git-webhook';
+import { forgetGithubAppAccess } from '../integrations/github-app-access';
 import { bitbucketCandidates } from '../integrations/bitbucket';
 import { completeConnectorOAuth } from '../agents/connector-oauth';
 import { storeGithubAppConfig, runtimeConfig } from '../../lib/runtime-config';
@@ -745,20 +747,13 @@ export function publicRoutes() {
       logger.info({ ...delivery, ...extra }, `git webhook ignored: ${reason}`);
       return c.json({ ok: true });
     };
+    /** The delivery's key in git_webhook_deliveries once it is ours to process, to forget if we fail. */
+    let claimed: string | null = null;
     try {
       const raw = await c.req.text();
       const { db } = getDb();
 
-      // Idempotency: dedup by provider delivery id.
-      if (deliveryId) {
-        const inserted = await db.insert(schema.gitWebhookDeliveries)
-          .values({ deliveryId, provider })
-          .onConflictDoNothing()
-          .returning({ deliveryId: schema.gitWebhookDeliveries.deliveryId });
-        if (inserted.length === 0) return ignored('already processed');
-      }
-
-      // Best-effort signature verification: find the connection whose secret matches.
+      // Signature verification: find the connection whose secret matches.
       const sigHeader = c.req.header('x-hub-signature-256')
         ?? c.req.header('x-gitea-signature')
         ?? c.req.header('x-gitlab-token')
@@ -769,7 +764,7 @@ export function publicRoutes() {
         .where(eq(schema.gitConnections.provider, provider));
       let matched: (typeof connections)[number] | undefined;
       for (const conn of connections) {
-        if (sig && hmacSha256(conn.webhookSecret, raw) === sig) { matched = conn; break; }
+        if (sig && hmacSha256Matches(conn.webhookSecret, raw, sig)) { matched = conn; break; }
       }
 
       // GitHub App deliveries sign with the app-level secret; the connection
@@ -777,8 +772,12 @@ export function publicRoutes() {
       let viaApp = false;
       if (!matched && provider === 'github' && sig) {
         const appCfg = await githubAppConfigured();
-        if (appCfg?.webhookSecret && hmacSha256(appCfg.webhookSecret, raw) === sig) viaApp = true;
+        if (appCfg && hmacSha256Matches(appCfg.webhookSecret, raw, sig)) viaApp = true;
       }
+
+      // Only a signed delivery may write a pull request or its events (R6):
+      // they start runs. The fallback below links tasks and does nothing more.
+      const verified = !!matched || viaApp;
 
       // No signature header: fall back to a single configured connection (best-effort).
       if (!matched && !viaApp && !sig && connections.length === 1) matched = connections[0];
@@ -789,6 +788,19 @@ export function publicRoutes() {
       let payload: any;
       try { payload = JSON.parse(raw); } catch { return ignored('the body is not JSON'); }
 
+      // Idempotency: dedup by provider delivery id. After the signature, and
+      // under a key of its own for an unsigned delivery, so neither a forged
+      // nor an unsigned one can use up a real one's id.
+      if (deliveryId) {
+        const key = verified ? deliveryId : `unsigned:${deliveryId}`;
+        const inserted = await db.insert(schema.gitWebhookDeliveries)
+          .values({ deliveryId: key, provider })
+          .onConflictDoNothing()
+          .returning({ deliveryId: schema.gitWebhookDeliveries.deliveryId });
+        if (inserted.length === 0) return ignored('already processed');
+        claimed = key;
+      }
+
       if (viaApp) {
         const ghEvent = event ?? '';
         const instId = payload?.installation?.id != null ? String(payload.installation.id) : null;
@@ -797,6 +809,8 @@ export function publicRoutes() {
         // sync without anyone touching ordi. Uninstall only flips the status –
         // repositories, project bindings and task links survive a reinstall.
         if (ghEvent === 'installation' && instId) {
+          // Approved permissions show in Settings at once.
+          forgetGithubAppAccess();
           const action: string = payload?.action ?? '';
           if (action === 'created' || action === 'unsuspend' || action === 'new_permissions_accepted') {
             const connectionId = await upsertInstallationConnection({
@@ -940,6 +954,8 @@ export function publicRoutes() {
       for (const cand of candidates) {
         for (const r of parseTaskRefs(cand.text, { anyCase: cand.type === 'branch' })) {
           const ref = `${r.key}-${r.number}`;
+          // No task has a number past Postgres' integer, and asking for one is an error.
+          if (r.number > 2_147_483_647) { unresolved.push(`${cand.type} ${ref}`); continue; }
           const [project] = await db.select({ id: schema.projects.id })
             .from(schema.projects)
             .where(and(
@@ -978,11 +994,23 @@ export function publicRoutes() {
         }
       }
 
-      if (linked.length === 0 && unresolved.length === 0) return ignored('no task ref in the branch name, commit messages or pull request', { repository: repoFullName });
-      logger.info({ ...delivery, repository: repoFullName, linked, unresolved }, 'git webhook processed');
+      // The pull request itself, whether or not it names a task.
+      const pullRequests = verified
+        ? await handlePullRequestDelivery({ event, payload, connection: matched, repositories: repos })
+        : [];
+
+      if (linked.length === 0 && unresolved.length === 0 && pullRequests.length === 0) {
+        return ignored('no task ref in the branch name, commit messages or pull request, and nothing new about a pull request', { repository: repoFullName });
+      }
+      logger.info({ ...delivery, repository: repoFullName, linked, unresolved, pullRequests }, 'git webhook processed');
       return c.json({ ok: true });
     } catch (e) {
       logger.error({ ...delivery, err: e }, 'git webhook failed');
+      // Forgotten, so the forge's Redeliver runs it again; what it did write is not announced twice.
+      if (claimed) {
+        await getDb().db.delete(schema.gitWebhookDeliveries).where(eq(schema.gitWebhookDeliveries.deliveryId, claimed))
+          .catch((err) => logger.error({ ...delivery, err }, 'could not forget the failed delivery'));
+      }
       return c.json({ ok: true });
     }
   });

@@ -180,7 +180,8 @@ export interface RunBackend {
   prepare(runId: string): Promise<RunBundle>;
   /** Mints the run token and builds the brief. Null when the run was cancelled meanwhile. */
   start(runId: string, input: StartInput): Promise<RunStart | null>;
-  progress(runId: string, input: { sessionId?: string | null; branch?: string | null }): Promise<void>;
+  /** `headSha`: the commit about to be pushed. An API from before it ignores the field. */
+  progress(runId: string, input: { sessionId?: string | null; branch?: string | null; headSha?: string | null }): Promise<void>;
   touch(runId: string): Promise<void>;
   event(runId: string, type: RunEventType, payload: Record<string, unknown>): Promise<void>;
   /**

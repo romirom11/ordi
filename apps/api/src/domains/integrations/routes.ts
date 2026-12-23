@@ -19,6 +19,7 @@ import {
   githubAppConfigured, buildAppManifest, manifestActionUrl, manifestLaunchUrl, listInstallationRepos, githubAppWebhookUrl,
   syncInstallationRepos,
 } from './github-app';
+import { forgetGithubAppAccess, githubAppAccess } from './github-app-access';
 import { BitbucketApiError, bitbucketWebhookUrl, listBitbucketRepos } from './bitbucket';
 import { connectBitbucketWorkspace, ensureBitbucketHooksForConnection, openBitbucketCredentials } from './bitbucket-sync';
 
@@ -98,6 +99,16 @@ export function integrationsRoutes() {
       // instance's URL and every delivery 404s; this is the value to compare.
       webhookUrl: githubAppWebhookUrl(),
     });
+  });
+
+  // What the app and each installation lack of what ordi uses, or nulls when
+  // nothing is configured or GitHub does not answer: the page then shows no
+  // notice. Beside the status, which every page of the settings waits for.
+  app.get('/integrations/github-app/access', guard('integrations.manage'), async (c) => {
+    if (c.req.query('refresh')) forgetGithubAppAccess();
+    const appCfg = await githubAppConfigured();
+    const access = appCfg ? await githubAppAccess(appCfg) : null;
+    return c.json({ app: access?.app ?? null, installations: access?.installations ?? [] });
   });
 
   // The manifest the browser form-POSTs to GitHub; GitHub creates the app and

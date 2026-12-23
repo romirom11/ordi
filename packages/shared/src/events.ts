@@ -38,6 +38,12 @@ export const EVENT_TYPES = [
   'git.pr_opened',
   'git.pr_merged',
   'git.pr_closed',
+  // A pull request itself, whether or not it names a task (plan 2026-12-24-001): one event per project of its repository.
+  'pull_request.opened',
+  'pull_request.updated',
+  'pull_request.merged',
+  'pull_request.closed',
+  'pull_request.ci_failed',
   'employee.onboarded',
   'employee.exited',
   'leave.requested',
@@ -80,6 +86,7 @@ export const AGGREGATE_TYPES = [
   'user',
   'agent_run',
   'content_item',
+  'pull_request',
 ] as const;
 
 export type AggregateType = (typeof AGGREGATE_TYPES)[number];
@@ -115,10 +122,11 @@ export const eventEnvelopeSchema = z.object({
 /* ─────────────────────── Events that start automations ─────────────────────── */
 
 /**
- * What a filter on a field picks from: a project, a company, a deal stage.
+ * What a filter on a field picks from: a project, a company, a deal stage,
+ * a brand, a repository bound to a project.
  * The form offers that list; the dispatcher compares the ids.
  */
-export type EventFilterKind = 'project' | 'company' | 'deal_stage' | 'brand';
+export type EventFilterKind = 'project' | 'company' | 'deal_stage' | 'brand' | 'repository';
 
 export interface EventFieldDeclaration {
   /** The payload key, also the placeholder `{{event.<key>}}`. */
@@ -146,6 +154,16 @@ export interface EventTriggerDeclaration {
  * to draft), so the status is a field to read, not a filter to pick.
  */
 const CONTENT_EVENT_FIELDS = [{ key: 'itemId' }, { key: 'brandId', filter: 'brand' }, { key: 'status' }] as const;
+/**
+ * A pull request's event fields (plan 2026-12-24-001, R3): ids, the number,
+ * the commit and an address ordi built itself. Its title, branch and author
+ * are written by whoever opened it, so they are never fields. `ref` and
+ * `taskId` are a task of the event's project the pull request names, or empty.
+ */
+const PULL_REQUEST_EVENT_FIELDS = [
+  { key: 'number' }, { key: 'projectId', filter: 'project' }, { key: 'repositoryId', filter: 'repository' },
+  { key: 'ref' }, { key: 'taskId' }, { key: 'url' }, { key: 'headSha' }, { key: 'pullRequestId' },
+] as const;
 const CONTENT_READ_WITH = { tool: 'get_content', idField: 'itemId' } as const;
 
 /**
@@ -178,6 +196,10 @@ export const EVENT_TRIGGERS = {
   'content.approved': { words: 'a publication is approved', fields: CONTENT_EVENT_FIELDS, readWith: CONTENT_READ_WITH },
   'content.returned': { words: 'a publication is returned with a correction', fields: CONTENT_EVENT_FIELDS, readWith: CONTENT_READ_WITH },
   'content.published': { words: 'a publication is marked published', fields: CONTENT_EVENT_FIELDS, readWith: CONTENT_READ_WITH },
+  'pull_request.opened': { words: 'a pull request is opened', fields: PULL_REQUEST_EVENT_FIELDS },
+  'pull_request.updated': { words: 'a pull request gets new commits', fields: PULL_REQUEST_EVENT_FIELDS },
+  'pull_request.merged': { words: 'a pull request is merged', fields: PULL_REQUEST_EVENT_FIELDS },
+  'pull_request.ci_failed': { words: 'checks fail on a pull request', fields: PULL_REQUEST_EVENT_FIELDS },
 } as const satisfies Partial<Record<EventType, EventTriggerDeclaration>>;
 
 export type TriggerEventType = keyof typeof EVENT_TRIGGERS;
@@ -215,11 +237,11 @@ export function unknownPlaceholders(text: string, type: TriggerEventType | null)
   return [...new Set(unknown)];
 }
 
-/** A payload value as one short line of plain text; anything that is not a string or a number is empty. */
+/** A payload value as one short line of plain text (long enough for a pull request's address); anything that is not a string or a number is empty. */
 function plainValue(v: unknown): string {
   if (typeof v === 'number') return String(v);
   if (typeof v !== 'string') return '';
-  return v.replace(/[\s<>{}]+/g, ' ').trim().slice(0, 120);
+  return v.replace(/[\s<>{}]+/g, ' ').trim().slice(0, 200);
 }
 
 /** The value of `{{event.<key>}}` for an event: its type, its aggregate's id, or a declared payload field. */

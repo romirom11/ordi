@@ -115,6 +115,11 @@ export interface AutomationBriefInput {
  */
 function readLine(ev: Pick<DomainEvent, 'type' | 'aggregateId' | 'payload'>): string[] {
   if (!isTriggerEventType(ev.type)) return [];
+  // No tool reads a pull request: said here, or the run looks for one.
+  if (ev.type.startsWith('pull_request.')) {
+    const ref = eventFields(ev).find(([k]) => k === 'ref')?.[1];
+    return [`No ordi tool reads the pull request itself. ${ref ? `The task it names is ${ref}: read that with get_task.` : 'It names no task of this project.'}`];
+  }
   const decl = EVENT_TRIGGERS[ev.type] as { readWith?: { tool: string; idField: string } };
   if (!decl.readWith) return [];
   const id = eventFields(ev).find(([k]) => k === decl.readWith!.idField)?.[1];

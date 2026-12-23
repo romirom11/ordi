@@ -14,6 +14,7 @@ import {
 import { Dialog, DialogBody, DialogFooter, ConfirmDialog, SidePanel, toast } from '../overlays';
 import { SectionHead, Field, RowList, Disclosure, StatusChip } from './primitives';
 import { OAuthCredentials } from './integrationsConfig';
+import { githubAppCosts } from './githubAppCosts';
 import { DopplerCard, useDopplerConnections } from './DopplerCard';
 import { Hint } from '../Hint';
 import { useT, extendDict } from '../../lib/i18n';
@@ -56,6 +57,19 @@ extendDict({
     'settings.ghAppBadgeApp': 'app',
     'settings.ghAppAgentPerms': 'AI agents push branches and open pull requests through this app, so it asks for “Contents: write” and “Pull requests: write”. GitHub asks the owner of each installation to accept the new permissions – until they do, agent pushes fail.',
     'settings.ghAppOpenSettings': 'Open the app on GitHub',
+    'settings.ghAccessTitle': 'The GitHub App needs an update',
+    'settings.ghAccessUntil': 'Everything else works as before. Until then:',
+    'settings.ghCostChecks': 'Automations on failed checks do not start.',
+    'settings.ghCostActions': 'ordi cannot read the logs of failed jobs. A coming feature needs them: an agent that explains why a build failed.',
+    'settings.ghCostContents': 'Agents cannot clone a repository or push their branch.',
+    'settings.ghCostPullRequests': 'Agents cannot open pull requests.',
+    'settings.ghCostPush': 'New branches and commits do not show on tasks.',
+    'settings.ghCostPullRequestEvent': 'Pull requests do not show on tasks, and automations on them do not start.',
+    'settings.ghAccessApp': 'On the app’s page, under Permissions & events, set these and save:',
+    'settings.ghAccessSubscribe': 'Subscribe to: {event}',
+    'settings.ghAccessOpenApp': 'Open Permissions & events',
+    'settings.ghAccessApprove': 'Approve the new permissions for each account. GitHub shows the request on the installation’s page and emails the owner:',
+    'settings.ghAccessCheck': 'Check again',
     'settings.ghAppWebhookUrl': 'Webhook URL',
     'settings.ghAppWebhookHint': 'What this instance expects GitHub to call. If the app’s Webhook URL on GitHub differs (an app created from another host keeps that host), every delivery answers 404 and nothing links to tasks – paste this one there and redeliver.',
     'settings.ghAppWebhookCopied': 'Webhook URL copied',
@@ -84,6 +98,7 @@ extendDict({
     'settings.bbReconnectHint': 'To rotate the token, connect the same workspace again.',
     'settings.bbWebhookUrl': 'Webhook URL',
     'settings.bbWebhookHint': 'ordi registers this URL on bound repositories (Repository settings → Webhooks, description “ordi”).',
+    'settings.bbChecksHint': 'Connected before automations on failed checks? Press Sync once: it adds the build status events to the webhooks.',
     // Slack
     'settings.slackTitle': 'Slack',
     'settings.slackDesc': 'Get notified about events (tasks, deals, invoices) in Slack.',
@@ -150,6 +165,19 @@ extendDict({
     'settings.ghAppBadgeApp': 'app',
     'settings.ghAppAgentPerms': 'AI-агенти пушать гілки та відкривають пулреквести через цей застосунок, тому він просить права «Contents: write» і «Pull requests: write». GitHub попросить власника кожної інсталяції підтвердити нові права – доки цього не зроблять, пуші агентів не проходитимуть.',
     'settings.ghAppOpenSettings': 'Відкрити застосунок на GitHub',
+    'settings.ghAccessTitle': 'GitHub App потребує оновлення',
+    'settings.ghAccessUntil': 'Решта працює як раніше. Доки цього не зроблено:',
+    'settings.ghCostChecks': 'Автоматизації на невдалі перевірки не запускаються.',
+    'settings.ghCostActions': 'ordi не може читати журнали невдалих завдань збірки. Вони потрібні для майбутньої функції: агент пояснюватиме, чому збірка впала.',
+    'settings.ghCostContents': 'Агенти не можуть клонувати репозиторій чи пушити свою гілку.',
+    'settings.ghCostPullRequests': 'Агенти не можуть відкривати пулреквести.',
+    'settings.ghCostPush': 'Нові гілки й коміти не зʼявляються в задачах.',
+    'settings.ghCostPullRequestEvent': 'Пулреквести не зʼявляються в задачах, а автоматизації на них не запускаються.',
+    'settings.ghAccessApp': 'На сторінці застосунку, у розділі Permissions & events, задайте це і збережіть:',
+    'settings.ghAccessSubscribe': 'Підписатися на: {event}',
+    'settings.ghAccessOpenApp': 'Відкрити Permissions & events',
+    'settings.ghAccessApprove': 'Підтвердьте нові права для кожного акаунта. GitHub показує запит на сторінці інсталяції та надсилає його власнику поштою:',
+    'settings.ghAccessCheck': 'Перевірити ще раз',
     'settings.ghAppWebhookUrl': 'Webhook URL',
     'settings.ghAppWebhookHint': 'Куди цей інстанс чекає доставки від GitHub. Якщо в налаштуваннях застосунку на GitHub інший Webhook URL (застосунок, створений з іншого хоста, зберігає той хост), кожна доставка отримує 404 і нічого не привʼязується до задач – вставте туди цей і зробіть redeliver.',
     'settings.ghAppWebhookCopied': 'Webhook URL скопійовано',
@@ -178,6 +206,7 @@ extendDict({
     'settings.bbReconnectHint': 'Щоб змінити токен, підключіть той самий воркспейс ще раз.',
     'settings.bbWebhookUrl': 'Webhook URL',
     'settings.bbWebhookHint': 'ordi реєструє цю адресу на привʼязаних репозиторіях (Repository settings → Webhooks, опис «ordi»).',
+    'settings.bbChecksHint': 'Підключили до появи автоматизацій на невдалі перевірки? Натисніть синхронізацію один раз: вона додасть до вебхуків події статусу збірки.',
     // Slack
     'settings.slackTitle': 'Slack',
     'settings.slackDesc': 'Отримуйте сповіщення про події (задачі, угоди, інвойси) у Slack.',
@@ -214,6 +243,70 @@ interface GitConnection {
   kind?: 'app' | 'token'; accountLogin?: string | null; createdAt?: string;
 }
 interface GithubAppStatus { configured: boolean; slug: string | null; htmlUrl: string | null; installUrl: string | null; webhookUrl: string }
+
+interface GithubAppMissing { permissions: { name: string; access: string }[]; events: string[] }
+interface GithubAppAccess {
+  app: (GithubAppMissing & { settingsUrl: string }) | null;
+  installations: (GithubAppMissing & { id: string; account: string; url: string })[];
+}
+
+/** As GitHub's own page names them: it is in English whatever the app's language. */
+const GH_NAMES: Record<string, string> = {
+  contents: 'Contents', metadata: 'Metadata', pull_requests: 'Pull requests', checks: 'Checks', actions: 'Actions',
+  push: 'Push', pull_request: 'Pull request', check_suite: 'Check suite',
+};
+const GH_ACCESS: Record<string, string> = { read: 'Read-only', write: 'Read and write' };
+
+/**
+ * An app from before ordi used the results of checks keeps its old
+ * permissions until a person changes them on GitHub and each account's owner
+ * approves. Shown only while something is missing.
+ */
+function GithubAppAccessNotice() {
+  const t = useT();
+  const qc = useQueryClient();
+  const access = useQuery({ queryKey: ['githubAppAccess'], queryFn: () => api.get<GithubAppAccess>('/integrations/github-app/access') });
+  const check = useMutation({
+    mutationFn: () => api.get<GithubAppAccess>('/integrations/github-app/access?refresh=1'),
+    onSuccess: (fresh) => qc.setQueryData(['githubAppAccess'], fresh),
+    onError: () => toast.error(t('settings.saveFailed')),
+  });
+  const app = access.data?.app ?? null;
+  const installations = access.data?.installations ?? [];
+  if (!app && !installations.length) return null;
+  const costs = githubAppCosts(app ? [app, ...installations] : installations);
+  const link = 'inline-flex items-center gap-1 text-primary hover:underline';
+  return (
+    <div className="mt-3 rounded-md border border-border bg-surface px-3 py-2.5 text-xs text-muted-foreground">
+      <div className="text-[13px] font-medium text-foreground">{t('settings.ghAccessTitle')}</div>
+      <p className="mt-1">{t('settings.ghAccessUntil')}</p>
+      <ul className="mt-1 list-disc pl-5">{costs.map((k) => <li key={k}>{t(k)}</li>)}</ul>
+      <ol className="mt-2 list-decimal space-y-2 pl-5">
+        {app && (
+          <li>
+            {t('settings.ghAccessApp')}
+            <ul className="mt-1 list-disc pl-4 text-foreground">
+              {app.permissions.map((p) => <li key={p.name}>{GH_NAMES[p.name] ?? p.name}: {GH_ACCESS[p.access] ?? p.access}</li>)}
+              {app.events.map((e) => <li key={e}>{t('settings.ghAccessSubscribe').replace('{event}', GH_NAMES[e] ?? e)}</li>)}
+            </ul>
+            <a href={app.settingsUrl} target="_blank" rel="noreferrer noopener" className={cn(link, 'mt-1')}>{t('settings.ghAccessOpenApp')} <ExternalLink size={11} /></a>
+          </li>
+        )}
+        {installations.length > 0 && (
+          <li>
+            {t('settings.ghAccessApprove')}{' '}
+            {installations.map((i, n) => (
+              <span key={i.id}>{n > 0 && ', '}<a href={i.url} target="_blank" rel="noreferrer noopener" className={link}>{i.account || i.id} <ExternalLink size={11} /></a></span>
+            ))}
+          </li>
+        )}
+      </ol>
+      <Button size="sm" variant="outline" className="mt-2" onClick={() => check.mutate()} disabled={check.isPending}>
+        {check.isPending ? <Spinner /> : <RefreshCw size={13} />} {t('settings.ghAccessCheck')}
+      </Button>
+    </div>
+  );
+}
 
 /**
  * The GitHub manifest flow requires a real form POST (not fetch): the browser
@@ -369,6 +462,7 @@ function GitHubCard() {
       {appConfigured && conns.length === 0 && (
         <p className="mt-3 border-t border-border pt-3 text-xs text-muted-foreground">{t('settings.ghAppInstallHint')}</p>
       )}
+      {appConfigured && <GithubAppAccessNotice />}
       {/* The agent slice raised the app's permissions; an existing installation
           keeps the old ones until its owner accepts (plan 2026-09-05-001 R37). */}
       {appConfigured && (
@@ -601,7 +695,7 @@ function BitbucketCard() {
               </div>
             ))}
           </RowList>
-          <p className="mt-2 text-[11px] text-faint">{t('settings.repoLinkHint')} {t('settings.bbReconnectHint')}</p>
+          <p className="mt-2 text-[11px] text-faint">{t('settings.repoLinkHint')} {t('settings.bbReconnectHint')} {t('settings.bbChecksHint')}</p>
         </>
       )}
 

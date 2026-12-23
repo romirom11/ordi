@@ -16,6 +16,7 @@ import { sweepCredentialExpiry } from '../domains/agents/credentials';
 import { runSecretExpiry } from '../domains/secrets/service';
 import { writeActivity } from '../core/activity';
 import { runAutomationTicker } from '../domains/automations/service';
+import { pruneFailedCommits } from '../domains/integrations/pull-requests';
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -321,6 +322,7 @@ export async function runAllDailyJobs(): Promise<void> {
   await runQuoteExpiry();
   await runAgentCredentialExpiry();
   await runSecretExpiry();
+  await pruneFailedCommits();
 }
 
 /** R11: expire subscription tokens and warn agents.manage holders two weeks ahead (once a day per credential). */

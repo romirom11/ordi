@@ -486,7 +486,7 @@ async function runAsActor(row: AutomationRow): Promise<Actor | null> {
   };
 }
 
-/** The dedupe key of (automation, event) (KTD5), in processed_events beside the consumers' own. */
+/** The dedupe key of (automation, event or its occurrence) (KTD5), in processed_events beside the consumers' own. */
 const dedupeConsumer = (automationId: string) => `automation:${automationId}`;
 
 export interface EventDispatch {
@@ -513,14 +513,18 @@ export async function startFromEvent(ev: DomainEvent, audience: EventAudience | 
     sql`${automations.trigger}->>'type' = 'event'`,
     sql`${automations.trigger}->'event'->>'type' = ${ev.type}`,
   )).orderBy(asc(automations.id));
+  // One occurrence told to several projects (a pull request of a repository
+  // they share) is several events with one occurrence: an automation that
+  // hears more than one of them starts once.
+  const occurrence = typeof ev.payload.occurrence === 'string' && ev.payload.occurrence ? ev.payload.occurrence : ev.id;
   for (const candidate of candidates) {
     if (!eventMatchesFilters(ev, eventOf(candidate)?.filters)) continue;
     // The identity's reach now; one gone is stopped below, by the admission.
     const actor = await runAsActor(candidate);
     if (actor && !(await actorWouldHear(actor, ev.type, audience))) continue;
     const outcome = await db.transaction(async (tx) => {
-      // Once per (automation, event), however often the outbox delivers it.
-      const fresh = await tx.insert(processedEvents).values({ consumer: dedupeConsumer(candidate.id), eventId: ev.id })
+      // Once per (automation, occurrence), however often the outbox delivers it.
+      const fresh = await tx.insert(processedEvents).values({ consumer: dedupeConsumer(candidate.id), eventId: occurrence })
         .onConflictDoNothing().returning({ eventId: processedEvents.eventId });
       if (!fresh.length) return null;
       // The ticker's lock: the hourly cap is counted by one dispatch at a time.

@@ -99,8 +99,8 @@ describe('manifest flow', () => {
     const manifest = JSON.parse(res.manifest);
     expect(manifest.hook_attributes.url).toContain('/api/v1/integrations/git/github/webhook');
     expect(manifest.redirect_url).toContain('/api/v1/integrations/github-app/setup');
-    expect(manifest.default_events).toEqual(['push', 'pull_request']);
-    expect(manifest.default_permissions).toEqual({ contents: 'write', metadata: 'read', pull_requests: 'write' });
+    expect(manifest.default_events).toEqual(['push', 'pull_request', 'check_suite']);
+    expect(manifest.default_permissions).toEqual({ contents: 'write', metadata: 'read', pull_requests: 'write', checks: 'read', actions: 'read' });
   });
 
   it('targets the organization form when one is given', async () => {

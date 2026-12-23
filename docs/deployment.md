@@ -347,6 +347,31 @@ to accept the new permissions (GitHub will send a request, and the state is
 visible in Settings → Integrations). Until they do, reads and webhooks work,
 but the agent's push fails.
 
+**GitHub App: failed checks.** Automations on "checks fail on a pull request"
+need one more permission, `checks: read`, and the `check_suite` event. The app
+also asks for `actions: read`, to read the logs of failed jobs; nothing uses it
+yet. New apps ask for all three. An app created before this release goes on
+working without them, and only that one event stays silent.
+Settings → Integrations → GitHub shows what is missing and links to both
+steps:
+
+1. On the app's page, under **Permissions & events**, set Checks and Actions
+   to read-only, tick **Check suite** under "Subscribe to events" and save.
+2. Approve the new permissions for each account the app is installed on.
+   GitHub shows the request on the installation's page.
+
+**Bitbucket: failed checks.** The webhooks ordi registers now include the
+build status events (`repo:commit_status_created`,
+`repo:commit_status_updated`). A repository bound before this release gets
+them with the connection's next **Sync** (Settings → Integrations →
+Bitbucket) or when the workspace is connected again. The token needs no new
+permission.
+
+**Agent workers and pull requests.** A worker tells the API which commit it
+is about to push, so that an agent's own push starts no automation. Update
+`agent-worker` together with `api`: with an older worker, a push to GitHub is
+still recognised while the run is going, and one to Bitbucket is not.
+
 **MCP connectors.** Connectors are connected in **Settings → Connectors**
 (the `integrations.manage` permission), and the agent's card is where you mark
 which ones it is allowed to use. The agent does not reach them directly but

@@ -199,6 +199,11 @@ export const agentRuns = pgTable('agent_runs', {
   /** The per-run api_tokens row, revoked at finish. */
   tokenId: text('token_id'),
   branch: text('branch'),
+  /**
+   * The commit the run last pushed, reported by the worker just before the
+   * push: the forge's delivery for it is matched to the run by this.
+   */
+  headSha: text('head_sha'),
   prUrl: text('pr_url'),
   summary: text('summary'),
   error: text('error'),
@@ -226,6 +231,7 @@ export const agentRuns = pgTable('agent_runs', {
    */
   automationActiveIdx: uniqueIndex('agent_runs_automation_active_idx').on(t.automationId)
     .where(sql`automation_id is not null and event_id is null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
+  headShaIdx: index('agent_runs_head_sha_idx').on(t.headSha).where(sql`head_sha is not null`),
   automationIdx: index('agent_runs_automation_idx').on(t.automationId, t.createdAt).where(sql`automation_id is not null`),
   subjectCheck: check('agent_runs_subject_check', sql`
     (${t.subject} = 'task' and ${t.taskId} is not null and ${t.projectId} is not null and ${t.conversationId} is null and ${t.automationId} is null)

@@ -3,7 +3,7 @@
  * transaction as the data change (atomic). A relay worker dispatches unpublished
  * events to idempotent consumers. Delivery is at-least-once.
  */
-import { getDb, schema } from '@ordi/db';
+import { getDb, schema, sql } from '@ordi/db';
 import type { EventType, AggregateType } from '@ordi/shared';
 import { ulid } from 'ulid';
 import { originRunId } from './request-client';
@@ -15,6 +15,11 @@ export interface PublishInput {
   payload?: Record<string, unknown>;
   actorId?: string | null;
   actorType?: 'user' | 'agent' | 'system' | 'integration';
+  /**
+   * The moment of the insert rather than of the transaction's start: for
+   * several events of one transaction, which the relay hands on in this order.
+   */
+  inOrder?: boolean;
 }
 
 /**
@@ -33,6 +38,7 @@ export async function publishEvent(dbOrTx: any, input: PublishInput): Promise<st
     actorId: input.actorId ?? null,
     actorType: input.actorType ?? 'system',
     originRunId: originRunId(),
+    ...(input.inOrder ? { occurredAt: sql`clock_timestamp()` } : {}),
   });
   return id;
 }

@@ -510,6 +510,11 @@ export async function publishWorkspace(ws: Workspace, input: {
   refreshRepo?: () => Promise<RepoBinding | null>;
   /** Project secrets the run held: a branch carrying one of their values is not pushed (plan R27). */
   forbiddenValues?: { variable: string; value: string }[];
+  /**
+   * Told the commit right before it is pushed: the forge's delivery for it
+   * can arrive while the push is still returning, and is matched by it.
+   */
+  beforePush?: (headSha: string) => Promise<void>;
 }): Promise<PublishResult> {
   if (!ws.repo || !ws.branch) return { pushed: false, prUrl: null, commits: 0 };
   const { branch, dir } = ws;
@@ -522,10 +527,20 @@ export async function publishWorkspace(ws: Workspace, input: {
     const subject = pullRequestTitle(input.ref, input.title);
     await git(['commit', '-m', openPr ? subject : `WIP ${subject} (run stopped early)`], { cwd: dir });
   }
-  await reconcileWithOrigin(dir, branch, repo);
+  const originTip = await reconcileWithOrigin(dir, branch, repo);
   const commits = await commitsAhead(dir, repo.defaultBranch, branch);
   if (commits === 0) return { pushed: false, prUrl: input.existingPrUrl, commits: 0 };
   await assertNoSecretsInBranch(dir, repo.defaultBranch, branch, input.forbiddenValues ?? []);
+  if (input.beforePush) {
+    // Nothing new since origin: its tip may be a teammate's commit, not this run's.
+    // The work matters more than knowing whose it is: a report that fails does not stop the push.
+    try {
+      const headSha = (await git(['rev-parse', branch], { cwd: dir })).stdout.trim();
+      if (/^[0-9a-f]{40,64}$/.test(headSha) && headSha !== originTip) await input.beforePush(headSha);
+    } catch (e) {
+      logger.warn({ err: e, dir, branch }, 'could not report the commit about to be pushed');
+    }
+  }
   await git(['push', '-u', 'origin', branch], { cwd: dir, repo });
   if (input.existingPrUrl || !openPr) return { pushed: true, prUrl: input.existingPrUrl, commits };
   if (repo.provider !== 'github' && repo.provider !== 'bitbucket') return { pushed: true, prUrl: null, commits };
@@ -554,18 +569,19 @@ export async function publishWorkspace(ws: Workspace, input: {
  * and a rewritten commit (same file added on both sides) does not replay
  * otherwise. What the merge strategy cannot settle (a file changed here and
  * deleted there) is undone and reported: forcing would drop what is on
- * origin.
+ * origin. Returns origin's tip, or null for a branch not there yet.
  */
-async function reconcileWithOrigin(dir: string, branch: string, repo: RepoBinding): Promise<void> {
+async function reconcileWithOrigin(dir: string, branch: string, repo: RepoBinding): Promise<string | null> {
   const remote = await git(['ls-remote', '--heads', 'origin', branch], { cwd: dir, repo }).catch(() => ({ stdout: '', stderr: '' }));
-  if (!remote.stdout.trim()) return; // nothing on origin yet: a plain push creates the branch
+  if (!remote.stdout.trim()) return null; // nothing on origin yet: a plain push creates the branch
   await git(['fetch', '--depth', '50', 'origin', branch], { cwd: dir, repo });
   const tip = (await git(['rev-parse', 'FETCH_HEAD'], { cwd: dir })).stdout.trim();
   const contained = await git(['merge-base', '--is-ancestor', tip, branch], { cwd: dir }).then(() => true, () => false);
-  if (contained) return;
+  if (contained) return tip;
   logger.info({ dir, branch, tip }, 'branch diverged from origin; replaying local commits on top');
   try {
     await git(['rebase', '-X', 'theirs', tip, branch], { cwd: dir });
+    return tip;
   } catch (e) {
     await git(['rebase', '--abort'], { cwd: dir }).catch(() => {});
     await git(['checkout', branch], { cwd: dir }).catch(() => {});

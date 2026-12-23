@@ -395,6 +395,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     }
 
     const refreshRepo = () => backend.repository(runId);
+    const beforePush = (headSha: string) => backend.progress(runId, { headSha });
     // A run that stops early (limit, timeout, cancel, error) or pauses for
     // an answer (needs_input) must not lose what the agent already did: the
     // branch is pushed without a pull request, and the retry or the
@@ -403,7 +404,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // the time the person replies.
     const preserveWork = async (): Promise<PublishOutcome> => {
       try {
-        const kept = await publishWorkspace(workspace, { ref, title, summary: '', existingPrUrl: claimed.prUrl ?? null, openPullRequest: false, refreshRepo, forbiddenValues });
+        const kept = await publishWorkspace(workspace, { ref, title, summary: '', existingPrUrl: claimed.prUrl ?? null, openPullRequest: false, refreshRepo, forbiddenValues, beforePush });
         if (kept.pushed) await log(`Pushed ${kept.commits ?? 'the'} commit(s) of unfinished work to ${workspace.branch}`);
         return { pushed: kept.pushed, prUrl: kept.prUrl, commits: kept.commits, error: null };
       } catch (e) {
@@ -428,7 +429,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         const published = await publishWorkspace(workspace, {
           ref, title, summary, existingPrUrl: outcome.report?.prUrl ?? claimed.prUrl ?? null,
           verification: outcome.report?.verification ?? null, risks: outcome.report?.risks ?? null,
-          taskUrl: bundle.taskUrl, refreshRepo, forbiddenValues,
+          taskUrl: bundle.taskUrl, refreshRepo, forbiddenValues, beforePush,
         });
         if (published.pushed) await log(`Pushed ${published.commits ?? 'the'} commit(s) to ${workspace.branch}${published.prUrl ? `; pull request ${published.prUrl}` : ''}`);
         else if (workspace.repo) await log('No commits to push');

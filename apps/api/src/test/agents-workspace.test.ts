@@ -104,7 +104,13 @@ describe('workspace with real git', () => {
     await writeFile(join(w.dir, 'build.log'), 'noise\n');
     await writeFile(join(w.dir, 'ignored.txt'), 'gitignored\n');
 
-    const published = await publishWorkspace(w, { ref: 'WSG-1', title: 'Real git', summary: 'did it', existingPrUrl: null });
+    // The commit is reported before it is on origin: the forge's webhook can beat the push's own return.
+    const reported: { headSha: string; onOrigin: string }[] = [];
+    const published = await publishWorkspace(w, {
+      ref: 'WSG-1', title: 'Real git', summary: 'did it', existingPrUrl: null,
+      beforePush: async (headSha) => { reported.push({ headSha, onOrigin: (await git(['branch', '--list', branch], bare)).trim() }); },
+    });
+    expect(reported).toEqual([{ headSha: (await git(['rev-parse', branch], bare)).trim(), onOrigin: '' }]);
     expect(published).toMatchObject({ pushed: true, commits: 1, prUrl: null }); // no PR API for a non-GitHub provider
 
     const files = (await git(['ls-tree', '-r', '--name-only', branch], bare)).trim().split('\n').sort();
@@ -118,13 +124,33 @@ describe('workspace with real git', () => {
     expect(again.branch).toBe(branch);
     expect((await git(['log', '-1', '--format=%s'], again.dir)).trim()).toBe('WSG-1: Real git');
     // Nothing new: no commit is made, the branch is still the one commit ahead of main.
-    const idle = await publishWorkspace(again, { ref: 'WSG-1', title: 'Renamed since', summary: '', existingPrUrl: null, openPullRequest: false });
+    // Origin's tip may be anyone's, so this run does not claim it.
+    const claimed: string[] = [];
+    const idle = await publishWorkspace(again, {
+      ref: 'WSG-1', title: 'Renamed since', summary: '', existingPrUrl: null, openPullRequest: false, beforePush: async (headSha) => { claimed.push(headSha); },
+    });
     expect(idle).toMatchObject({ pushed: true, commits: 1 });
+    expect(claimed).toEqual([]);
     expect((await git(['log', '--format=%s', branch], bare)).trim().split('\n')).toHaveLength(2);
+    // A teammate pushes meanwhile and the agent changes nothing: the commit is still the teammate's.
+    const colleague = join(root, 'colleague');
+    await git(['clone', '--branch', branch, bare, colleague], root);
+    await writeFile(join(colleague, 'theirs.txt'), 'theirs\n');
+    await git(['add', 'theirs.txt'], colleague);
+    await git(['commit', '-m', 'teammate: theirs'], colleague);
+    await git(['push', 'origin', branch], colleague);
+    await publishWorkspace(again, {
+      ref: 'WSG-1', title: 'Renamed since', summary: '', existingPrUrl: null, openPullRequest: false, beforePush: async (headSha) => { claimed.push(headSha); },
+    });
+    expect(claimed).toEqual([]);
     // Unfinished work goes in as a WIP commit without a pull request.
     await writeFile(join(again.dir, 'src', 'more.ts'), 'export const y = 2;\n');
-    const wip = await publishWorkspace(again, { ref: 'WSG-1', title: 'Renamed since', summary: '', existingPrUrl: null, openPullRequest: false });
-    expect(wip).toMatchObject({ pushed: true, commits: 2 });
+    // A report that fails does not hold the work back.
+    const wip = await publishWorkspace(again, {
+      ref: 'WSG-1', title: 'Renamed since', summary: '', existingPrUrl: null, openPullRequest: false,
+      beforePush: async () => { throw new Error('the API is restarting'); },
+    });
+    expect(wip).toMatchObject({ pushed: true, commits: 3 });
     expect(await git(['log', '-1', '--format=%s', branch], bare)).toContain('WIP WSG-1');
     await cleanupWorkspace(mine);
   }, 30_000);
@@ -213,8 +239,13 @@ describe('workspace with real git', () => {
     await git(['push', 'origin', branch], mate);
     const mateSha = (await git(['rev-parse', branch], bare)).trim();
 
-    const published = await publishWorkspace(w, { ref: 'WSG-3', title: 'Diverged', summary: 'done', existingPrUrl: null, openPullRequest: false });
+    const claimed: string[] = [];
+    const published = await publishWorkspace(w, {
+      ref: 'WSG-3', title: 'Diverged', summary: 'done', existingPrUrl: null, openPullRequest: false, beforePush: async (headSha) => { claimed.push(headSha); },
+    });
     expect(published.pushed).toBe(true);
+    // Its own commit on top of the teammate's.
+    expect(claimed).toEqual([(await git(['rev-parse', branch], bare)).trim()]);
     // Nothing on origin was dropped: the WIP and the teammate's commits are still in the history …
     const history = (await git(['log', '--format=%H', branch], bare)).trim().split('\n');
     expect(history).toContain(wipSha);

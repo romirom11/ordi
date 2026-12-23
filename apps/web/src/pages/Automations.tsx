@@ -27,7 +27,7 @@ import { ConfirmDialog, SidePanel, toast } from '../components/overlays';
 import { Disclosure, Field } from '../components/settings/primitives';
 import { EventLine } from '../components/task/AgentRunsBlock';
 import { useCompanies, useDealStages, useProjectsLookup } from '../components/crm/shared';
-import { useContentBrands } from '../lib/queries';
+import { useBoundRepositories, useContentBrands } from '../lib/queries';
 import { useModules } from '../components/ModuleGate';
 
 extendDict({
@@ -117,6 +117,7 @@ extendDict({
     'auto.form.filter.company': 'Company',
     'auto.form.filter.deal_stage': 'Deal stage',
     'auto.form.filter.brand': 'Brand',
+    'auto.form.filter.repository': 'Repository',
     'auto.form.placeholders': 'Placeholders, filled in from the event:',
     'auto.form.eventHint': 'It runs as whoever it runs as, so it starts only for events they can see. What an automation run does starts no other automation.',
     // the event in words, after "When"
@@ -142,6 +143,10 @@ extendDict({
     'auto.event.content.approved': 'a publication is approved',
     'auto.event.content.returned': 'a publication is returned with a correction',
     'auto.event.content.published': 'a publication is marked published',
+    'auto.event.pull_request.opened': 'a pull request is opened',
+    'auto.event.pull_request.updated': 'a pull request gets new commits',
+    'auto.event.pull_request.merged': 'a pull request is merged',
+    'auto.event.pull_request.ci_failed': 'checks fail on a pull request',
     // the schedule in words
     'auto.sched.weekly': 'Every {days} at {time}, {city} time',
     'auto.sched.daily': 'Every day at {time}, {city} time',
@@ -234,6 +239,7 @@ extendDict({
     'auto.form.filter.company': 'Компанія',
     'auto.form.filter.deal_stage': 'Етап угоди',
     'auto.form.filter.brand': 'Бренд',
+    'auto.form.filter.repository': 'Репозиторій',
     'auto.form.placeholders': 'Підстановки, які заповнюються з події:',
     'auto.form.eventHint': 'Вона працює від імені того, кого ви обрали, тож запускається лише на події, які він бачить. Те, що робить запуск автоматизації, не запускає інших автоматизацій.',
     'auto.event.words': 'Коли {event}',
@@ -258,6 +264,10 @@ extendDict({
     'auto.event.content.approved': 'публікацію погоджено',
     'auto.event.content.returned': 'публікацію повернуто на виправлення',
     'auto.event.content.published': 'публікацію позначено опублікованою',
+    'auto.event.pull_request.opened': 'відкрито пулреквест',
+    'auto.event.pull_request.updated': 'у пулреквесті нові коміти',
+    'auto.event.pull_request.merged': 'пулреквест змерджено',
+    'auto.event.pull_request.ci_failed': 'у пулреквесті впали перевірки',
     'auto.sched.weekly': '{days} о {time} (час: {city})',
     'auto.sched.daily': 'Щодня о {time} (час: {city})',
     'auto.sched.minutes': 'Кожні {n} хв',
@@ -503,15 +513,20 @@ function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; i
 }
 
 type FilterOption = { id: string; name: string };
-type FilterFieldProps = { kind: EventFilterKind; value: string; onChange: (v: string) => void };
+type FilterFieldProps = { kind: EventFilterKind; value: string; onChange: (v: string) => void; /** The project chosen beside it: a repository is one of its own. */ projectId?: string };
 
-/** The name of a filter's project, company, deal stage or brand, once the list has loaded. */
+/** The name of a filter's project, company, deal stage, brand or repository, once the list has loaded. */
 function FilterName({ kind, id }: { kind: EventFilterKind; id: string }) {
+  if (kind === 'repository') return <RepositoryName id={id} />;
   return kind === 'brand' ? <BrandName id={id} /> : <ListedName kind={kind} id={id} />;
 }
 
 function BrandName({ id }: { id: string }) {
   return <OptionName options={useBrandOptions()} id={id} />;
+}
+
+function RepositoryName({ id }: { id: string }) {
+  return <OptionName options={useRepositoryOptions()} id={id} />;
 }
 
 function ListedName({ kind, id }: { kind: EventFilterKind; id: string }) {
@@ -538,12 +553,23 @@ function useBrandOptions(): FilterOption[] {
   return (brands.data ?? []).map((b) => ({ id: b.id, name: b.name }));
 }
 
+/** The repositories of the projects the reader can open, or of the chosen one: loaded only where a repository filter shows. */
+function useRepositoryOptions(projectId?: string): FilterOption[] {
+  const repositories = useBoundRepositories();
+  return (repositories.data ?? []).filter((r) => !projectId || r.projectIds.includes(projectId)).map((r) => ({ id: r.id, name: r.fullName }));
+}
+
 function FilterField(props: FilterFieldProps) {
+  if (props.kind === 'repository') return <RepositoryFilterField {...props} />;
   return props.kind === 'brand' ? <BrandFilterField {...props} /> : <ListedFilterField {...props} />;
 }
 
 function BrandFilterField(props: FilterFieldProps) {
   return <FilterSelect {...props} options={useBrandOptions()} />;
+}
+
+function RepositoryFilterField(props: FilterFieldProps) {
+  return <FilterSelect {...props} options={useRepositoryOptions(props.projectId)} />;
 }
 
 function ListedFilterField(props: FilterFieldProps) {
@@ -556,6 +582,8 @@ function FilterSelect({ kind, value, onChange, options }: FilterFieldProps & { o
     <Field label={t(`auto.form.filter.${kind}`)}>
       <Select value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">{t('auto.form.any')}</option>
+        {/* Still loading, or no longer theirs to see: never shown as "Any", which it is not. */}
+        {value && !options.some((o) => o.id === value) && <option value={value}>…</option>}
         {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
       </Select>
     </Field>
@@ -708,7 +736,11 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
             </Select>
           </Field>
           {filterableFields(f.eventType).map((fd) => (
-            <FilterField key={fd.key} kind={fd.filter!} value={f.filters[fd.key] ?? ''} onChange={(v) => set('filters', { ...f.filters, [fd.key]: v })} />
+            <FilterField
+              key={fd.key} kind={fd.filter!} value={f.filters[fd.key] ?? ''} projectId={f.filters.projectId}
+              // Another project has other repositories: the one chosen goes with the old.
+              onChange={(v) => set('filters', { ...f.filters, [fd.key]: v, ...(fd.filter === 'project' && v ? { repositoryId: '' } : {}) })}
+            />
           ))}
           <p className="text-xs text-faint">{t('auto.form.eventHint')}</p>
         </>
