@@ -9,7 +9,8 @@ export const lineItemInputSchema = z.object({
   quantity: z.number().min(0).default(1),
   unitPrice: z.number().default(0),
   taxRateId: idSchema.nullable().optional(),
-  position: z.number().default(0),
+  /** Left out: the line's place in the list. */
+  position: z.number().optional(),
 });
 
 export const quoteInputSchema = z.object({

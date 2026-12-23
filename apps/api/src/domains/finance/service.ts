@@ -97,7 +97,7 @@ async function insertInvoiceItems(invoiceId: string, items: ItemInput[], db: DbO
       id, invoiceId, description: it.description, quantity: String(it.quantity),
       unitPrice: String(it.unitPrice), taxRateId: it.taxRateId ?? null,
       amount: String(lineAmount({ quantity: it.quantity, unitPrice: it.unitPrice })),
-      position: String(it.position || (i + 1) * 1000), source: it.source ?? 'manual',
+      position: String(it.position ?? (i + 1) * 1000), source: it.source ?? 'manual',
     });
   }
   return ids;
@@ -112,7 +112,7 @@ async function insertQuoteItems(quoteId: string, items: ItemInput[], db: DbOrTx 
       id, quoteId, description: it.description, quantity: String(it.quantity),
       unitPrice: String(it.unitPrice), taxRateId: it.taxRateId ?? null,
       amount: String(lineAmount({ quantity: it.quantity, unitPrice: it.unitPrice })),
-      position: String(it.position || (i + 1) * 1000),
+      position: String(it.position ?? (i + 1) * 1000),
     });
   }
   return ids;
@@ -404,22 +404,49 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
   return getInvoice(id);
 }
 
+type InvoiceItemRow = typeof schema.invoiceItems.$inferSelect;
+
+/**
+ * Which line of the draft each new line is, or undefined for an added one: by
+ * its id, else (a client that knows only the texts) the same text, quantity
+ * and price, else the same text. Two lines can share a text, one per rate:
+ * when that leaves it open whose hours a line bills, the caller has to say.
+ */
+function matchInvoiceItems(before: InvoiceItemRow[], items: ItemInput[]): { matched: (InvoiceItemRow | undefined)[]; left: InvoiceItemRow[] } {
+  const left = [...before];
+  const matched: (InvoiceItemRow | undefined)[] = items.map(() => undefined);
+  const claim = (same: (old: InvoiceItemRow, it: ItemInput) => boolean, only: (it: ItemInput) => boolean) => {
+    for (const [i, it] of items.entries()) {
+      if (matched[i] || !only(it)) continue;
+      const found = left.findIndex((old) => same(old, it));
+      if (found >= 0) matched[i] = left.splice(found, 1)[0];
+    }
+  };
+  claim((old, it) => old.id === it.id, (it) => !!it.id);
+  const sameText = (old: InvoiceItemRow, it: ItemInput) => old.description === it.description;
+  claim((old, it) => sameText(old, it) && Number(old.quantity) === it.quantity && Number(old.unitPrice) === it.unitPrice, (it) => !it.id);
+  for (const [i, it] of items.entries()) {
+    if (matched[i] || it.id) continue;
+    const alike = left.filter((old) => sameText(old, it));
+    if (alike.length > 1 && alike.some((old) => old.source === 'time')) {
+      throw err.validation(`Several lines are called "${it.description}" and bill different hours: send the id of each line you keep`, { field: 'items', code: 'ambiguous_line' });
+    }
+  }
+  claim(sameText, (it) => !it.id);
+  return { matched, left };
+}
+
 /**
  * A draft's new lines. One that is still there keeps its row, and with it the
  * hours it bills; a line taken off lets its hours go back to unbilled (PRD
- * §10.3). Lines are matched by id; a client that sends none (it knows only the
- * texts) is matched by description.
+ * §10.3).
  */
 async function replaceInvoiceItems(tx: DbOrTx, invoiceId: string, items: ItemInput[]): Promise<void> {
-  const left = await tx.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, invoiceId)).orderBy(schema.invoiceItems.position);
-  const byText = !items.some((it) => it.id);
-  const claim = (it: ItemInput) => {
-    const i = left.findIndex((old) => (byText ? old.description === it.description : old.id === it.id));
-    return i < 0 ? undefined : left.splice(i, 1)[0];
-  };
+  const before = await tx.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, invoiceId)).orderBy(schema.invoiceItems.position);
+  const { matched, left } = matchInvoiceItems(before, items);
   for (const [i, it] of items.entries()) {
-    const position = it.position || (i + 1) * 1000;
-    const old = claim(it);
+    const position = it.position ?? (i + 1) * 1000;
+    const old = matched[i];
     if (!old) {
       await insertInvoiceItems(invoiceId, [{ ...it, position }], tx);
       continue;
@@ -725,20 +752,37 @@ async function lockUnbilledTime(tx: DbOrTx, input: TimeInvoiceInput): Promise<Un
     for update of te`) as unknown as UnbilledRow[];
 }
 
+/** The invoice lines hours make, each with the entries it bills: grouped as asked, and by rate, so a line keeps one unit price. */
+function timeLines(rows: UnbilledRow[], input: Pick<TimeInvoiceInput, 'grouping' | 'from' | 'to'>): { item: ItemInput; entryIds: string[] }[] {
+  const groups = new Map<string, { description: string; seconds: number; rate: number; entryIds: string[] }>();
+  for (const r of rows) {
+    const rate = Number(r.hourly_rate);
+    const [dimKey, description] = input.grouping === 'user' ? [`u:${r.user_id}`, `${r.user_name} – time`]
+      : input.grouping === 'single' ? ['single', `Billable time ${input.from} – ${input.to}`]
+      : [`t:${r.task_id}`, r.task_title];
+    const key = `${dimKey}|${rate}`;
+    const g = groups.get(key) ?? { description, seconds: 0, rate, entryIds: [] };
+    g.seconds += Number(r.duration_seconds); g.entryIds.push(r.id);
+    groups.set(key, g);
+  }
+  return [...groups.values()].map((g) => ({
+    item: { description: g.description, quantity: round2(g.seconds / 3600), unitPrice: g.rate, taxRateId: null, source: 'time' },
+    entryIds: g.entryIds,
+  }));
+}
+
 /**
  * The hours one invoice can bill: an invoice has one currency, so hours whose
  * rates are in several need the caller to say which. Hours with no rate go
  * with any of them.
  */
-function timeInOneCurrency(rows: UnbilledRow[], currency: string | undefined, fallback: string): { rows: UnbilledRow[]; currency: string } {
-  const byCurrency: Record<string, number> = {};
-  for (const r of rows) {
-    if (Number(r.hourly_rate) > 0) byCurrency[r.currency] = (byCurrency[r.currency] ?? 0) + Number(r.duration_seconds) / 3600 * Number(r.hourly_rate);
-  }
-  const found = Object.keys(byCurrency).sort();
-  const picked = currency ?? (found.length > 1 ? undefined : found[0] ?? fallback);
+function timeInOneCurrency(rows: UnbilledRow[], input: TimeInvoiceInput, fallback: string): { rows: UnbilledRow[]; currency: string } {
+  const rated = (currency: string) => rows.filter((r) => Number(r.hourly_rate) > 0 && r.currency === currency);
+  const found = [...new Set(rows.filter((r) => Number(r.hourly_rate) > 0).map((r) => r.currency))].sort();
+  const picked = input.currency ?? (found.length > 1 ? undefined : found[0] ?? fallback);
   if (!picked) {
-    const amounts = Object.fromEntries(found.map((c) => [c, round2(byCurrency[c]!)]));
+    // The totals the invoices would have, so they are worked out the same way.
+    const amounts = Object.fromEntries(found.map((c) => [c, docTotals(timeLines(rated(c), input).map((l) => l.item), new Map()).total]));
     throw err.domain(`These hours are billed in ${found.join(' and ')}. Choose one currency: each gets an invoice of its own`, { code: 'several_currencies', amounts });
   }
   const billed = rows.filter((r) => !(Number(r.hourly_rate) > 0) || r.currency === picked);
@@ -755,26 +799,10 @@ export async function invoiceFromTime(actor: Actor, input: TimeInvoiceInput) {
   await db.transaction(async (tx) => {
     const unbilled = await lockUnbilledTime(tx, input);
     if (!unbilled.length) throw err.domain('No unbilled billable time entries in this period');
-    const { rows, currency } = timeInOneCurrency(unbilled, input.currency, fallback);
+    const { rows, currency } = timeInOneCurrency(unbilled, input, fallback);
 
-    // Group by (grouping dimension + rate) so each line keeps a single unit price.
-    const groups = new Map<string, { description: string; hours: number; rate: number; entryIds: string[] }>();
-    for (const r of rows) {
-      const rate = Number(r.hourly_rate);
-      const hours = Number(r.duration_seconds) / 3600;
-      let dimKey: string; let description: string;
-      if (input.grouping === 'user') { dimKey = `u:${r.user_id}`; description = `${r.user_name} – time`; }
-      else if (input.grouping === 'single') { dimKey = 'single'; description = `Billable time ${input.from} – ${input.to}`; }
-      else { dimKey = `t:${r.task_id}`; description = r.task_title; }
-      const key = `${dimKey}|${rate}`;
-      const g = groups.get(key) ?? { description, hours: 0, rate, entryIds: [] };
-      g.hours += hours; g.entryIds.push(r.id);
-      groups.set(key, g);
-    }
-    const groupList = [...groups.values()];
-    const items: ItemInput[] = groupList.map((g, i) => ({
-      description: g.description, quantity: Math.round(g.hours * 100) / 100, unitPrice: g.rate, taxRateId: null, position: (i + 1) * 1000, source: 'time',
-    }));
+    const lines = timeLines(rows, input);
+    const items = lines.map((l) => l.item);
     const totals = docTotals(items, new Map());
 
     const billedFrom = [...new Set(rows.map((r) => r.project_id))];
@@ -789,8 +817,8 @@ export async function invoiceFromTime(actor: Actor, input: TimeInvoiceInput) {
     const itemIds = await insertInvoiceItems(id, items, tx);
     // Whose time this bills, kept past the entries' links (see invoiceSourceProjects).
     await tx.insert(schema.invoiceSourceProjects).values(billedFrom.map((projectId) => ({ invoiceId: id, projectId }))).onConflictDoNothing();
-    for (const [i, g] of groupList.entries()) {
-      await tx.update(schema.timeEntries).set({ invoiceItemId: itemIds[i]! }).where(inArray(schema.timeEntries.id, g.entryIds));
+    for (const [i, l] of lines.entries()) {
+      await tx.update(schema.timeEntries).set({ invoiceItemId: itemIds[i]! }).where(inArray(schema.timeEntries.id, l.entryIds));
     }
     await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'created', after: { number, source: 'time', total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
     await publishEvent(tx, { type: 'invoice.created', aggregateType: 'invoice', aggregateId: id, payload: { number, source: 'time', companyId: input.companyId }, actorId: actor.userId, actorType: actor.actorType });

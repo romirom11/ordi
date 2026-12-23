@@ -88,6 +88,16 @@ describe('the currency of a rate', () => {
     expect((await bill()).status).toBe(422);
   });
 
+  it('the amounts offered for a choice are the totals the invoices then have', async () => {
+    await rate(120, 'USD');
+    await log(taskId, 1 / 6);
+    await rate(2000, 'UAH');
+    await log(otherTaskId);
+    const { amounts } = (await json(bill())).error.details;
+    expect(amounts).toEqual({ UAH: 2000, USD: 20.4 });
+    expect(Number((await billed({ currency: 'USD' })).total)).toBe(amounts.USD);
+  });
+
   it('the report shows both amounts and never their sum', async () => {
     await rate(100, 'USD');
     await log(taskId);
@@ -157,6 +167,33 @@ describe('hours an invoice lets go of', () => {
     const inv = await twoLines();
     expect((await edit(inv, [{ description: 'Design', quantity: 1, unitPrice: 120 }])).status).toBe(200);
     expect(await unbilled()).toMatchObject([{ taskTitle: 'Build', hours: 2 }]);
+  });
+
+  it('lines named by id and lines named by text can be mixed', async () => {
+    const inv = await twoLines();
+    const design = inv.items.find((it: any) => it.description === 'Design');
+    expect((await edit(inv, [{ id: design.id, description: 'Design work', quantity: 1, unitPrice: 100 }, { description: 'Build', quantity: 2, unitPrice: 100 }])).status).toBe(200);
+    expect(await unbilled()).toEqual([]);
+  });
+
+  it('of two lines with one text, the one kept as it was keeps its hours; a guess is refused', async () => {
+    await rate(100, 'USD');
+    await log(taskId);
+    await rate(150, 'USD');
+    await log(taskId, 2);
+    const inv = await billed();
+    expect(inv.items).toHaveLength(2);
+    const guess = await edit(inv, [{ description: 'Design', quantity: 2, unitPrice: 140 }]);
+    expect(guess.status).toBe(400);
+    expect((await json(guess)).error.details.code).toBe('ambiguous_line');
+    expect((await edit(inv, [{ description: 'Design', quantity: 2, unitPrice: 150 }])).status).toBe(200);
+    expect(await unbilled()).toMatchObject([{ hours: 1, amount: 100 }]);
+  });
+
+  it('lines keep the order their positions give, from zero', async () => {
+    const res = await owner.post('/invoices', { companyId, issueDate: '2026-10-31', currency: 'USD', items: ['a', 'b', 'c'].map((description, position) => ({ description, quantity: 1, unitPrice: 1, position })) });
+    const inv = await json(owner.get(`/invoices/${(await json(res)).id}`));
+    expect(inv.items.map((it: any) => it.description)).toEqual(['a', 'b', 'c']);
   });
 
   it('another invoice’s line id is not taken over', async () => {
