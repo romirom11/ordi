@@ -112,6 +112,9 @@ export function timeRoutes() {
 
   app.post('/time/rates', guardAny('time.manage', 'finance.settings'), async (c) => {
     const body = projectRateInputSchema.parse(await c.req.json());
+    // A project admin with the permission (PRD §10.2): the permission alone
+    // does not open a project to change.
+    await assertProject(currentActor(c), body.projectId, 'admin');
     const id = await svc.upsertRate(currentActor(c), body);
     return c.json({ id }, 201);
   });

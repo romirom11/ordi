@@ -45,7 +45,7 @@ extendDict({
 export interface SettingsProject {
   id: string; name: string; key: string; status: string;
   visibility?: 'workspace' | 'private'; version?: number; settings?: Record<string, unknown>;
-  cyclesEnabled?: boolean;
+  cyclesEnabled?: boolean; companyId?: string | null;
 }
 
 /**
@@ -194,7 +194,7 @@ function ProjectSettings({ projectId, project, onDeleted }: {
           </SettingRow>
           {showRate && ratesQ.data && (
             <SettingRow label={t('projects.hourlyRate')} hint={t('projects.hourlyRateHint')}>
-              <ProjectRateField projectId={projectId} label={t('projects.hourlyRate')} />
+              <ProjectRateField projectId={projectId} companyId={project.companyId} isAdmin={isAdmin} label={t('projects.hourlyRate')} />
             </SettingRow>
           )}
           {/* Cycles are opt-in: projects that do not work in sprints never see them. */}

@@ -333,4 +333,14 @@ describe('project hourly rate', () => {
     expect(out(await tool('get_project_rates', { project: 'CNT' })).default).toBeNull();
     expect(await logged()).toBe(0);
   });
+
+  it('takes a project admin, not only the finance permission', async () => {
+    const finance = reqAs(users.finance!.cookie);
+    await owner.post(`/projects/${projectId}/members`, { userId: users.finance!.userId, role: 'viewer', canWriteTasks: false });
+    const input = { projectId, hourlyRate: 10, currency: 'USD' };
+    expect((await finance.post('/time/rates', input)).status).toBeGreaterThanOrEqual(403);
+    const { id } = await json(owner.post('/time/rates', input));
+    expect((await finance.del(`/time/rates/${id}`)).status).toBeGreaterThanOrEqual(403);
+    expect((await json(owner.get(`/time/rates?projectId=${projectId}`))).data).toHaveLength(1);
+  });
 });

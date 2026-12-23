@@ -3,7 +3,7 @@
  * It is copied onto each entry when time is logged, so a change applies from
  * then on. A rate set for one person (over the API) wins over it.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, qs } from '../../lib/api';
 import { useCan } from '../../lib/auth';
@@ -36,24 +36,38 @@ export function useProjectRates(projectId: string | null | undefined, enabled = 
   });
 }
 
-/** Amount and currency; saved when the field loses focus or the currency changes. */
-export function ProjectRateField({ projectId, label }: { projectId: string; label: string }) {
+/**
+ * Amount and currency; saved when the field loses focus or the currency
+ * changes. A client project offers the client's currency, which is what its
+ * invoices are in.
+ */
+export function ProjectRateField({ projectId, companyId, isAdmin, label }: {
+  projectId: string; companyId?: string | null; isAdmin: boolean; label: string;
+}) {
   const t = useT();
   const can = useCan();
   const qc = useQueryClient();
-  const canEdit = can('time.manage') || can('finance.settings');
+  const canEdit = isAdmin && (can('time.manage') || can('finance.settings'));
   const ratesQ = useProjectRates(projectId);
   const wsQ = useQuery<{ defaultCurrency?: string }>({
     queryKey: ['workspace-settings'],
     queryFn: () => api.get<{ defaultCurrency?: string }>('/settings/workspace').catch(() => ({})),
     staleTime: 5 * 60_000,
   });
+  const clientQ = useQuery<{ defaultCurrency?: string }>({
+    queryKey: ['company', companyId],
+    queryFn: () => api.get<{ defaultCurrency?: string }>(`/companies/${companyId}`),
+    enabled: !!companyId && can('crm.read'),
+    retry: false,
+  });
+  const clientCurrency = companyId ? clientQ.data?.defaultCurrency : undefined;
+  const inputRef = useRef<HTMLInputElement>(null);
   const rate = ratesQ.data?.find((r) => !r.userId);
   const savedAmount = rate ? String(Number(rate.hourlyRate)) : '';
   const [amount, setAmount] = useState('');
   // Picked before a rate exists: kept here until there is a row to store it in.
   const [picked, setPicked] = useState<string | null>(null);
-  const currency = picked ?? rate?.currency ?? wsQ.data?.defaultCurrency ?? 'USD';
+  const currency = picked ?? rate?.currency ?? clientCurrency ?? wsQ.data?.defaultCurrency ?? 'USD';
   useEffect(() => { setAmount(savedAmount); }, [savedAmount]);
 
   const save = useMutation({
@@ -74,6 +88,8 @@ export function ProjectRateField({ projectId, label }: { projectId: string; labe
   });
 
   const commit = () => {
+    // A half-typed number ("1e") reads as empty: it is a slip, not a clear.
+    if (inputRef.current?.validity.badInput) { inputRef.current.value = savedAmount; setAmount(savedAmount); return; }
     const next = amount.trim();
     if (next === savedAmount) return;
     if (next !== '' && !(Number(next) >= 0)) { setAmount(savedAmount); return; }
@@ -83,9 +99,10 @@ export function ProjectRateField({ projectId, label }: { projectId: string; labe
   return (
     <div className="flex gap-2">
       <Input
+        ref={inputRef}
         type="number"
         min={0}
-        step="any"
+        step="0.01"
         inputMode="decimal"
         aria-label={label}
         value={amount}
@@ -105,7 +122,7 @@ export function ProjectRateField({ projectId, label }: { projectId: string; labe
           if (rate) save.mutate({ amount: savedAmount, currency: e.target.value });
         }}
       >
-        {currencyOptions(currency, WORKSPACE_CURRENCIES).map((c) => <option key={c} value={c}>{c}</option>)}
+        {(clientCurrency ? [...new Set([currency, clientCurrency])] : currencyOptions(currency, WORKSPACE_CURRENCIES)).map((c) => <option key={c} value={c}>{c}</option>)}
       </Select>
     </div>
   );

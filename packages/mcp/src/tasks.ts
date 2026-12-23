@@ -675,10 +675,10 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
   }));
 
   server.tool('set_project_rate', 'Set a project\'s default hourly rate, or clear it with hourlyRate null. '
-    + 'It applies to time logged from now on: time already logged keeps the rate it was logged with. Rates set for one person stay as they are.', {
+    + 'It applies to time logged from now on: time already logged keeps the rate it was logged with. Rates set for one person stay as they are. Needs project admin.', {
     project: z.string().describe('Project key (e.g. CONTENT) or id'),
     hourlyRate: z.number().min(0).nullable().describe('Amount per hour; null clears the default rate'),
-    currency: z.string().length(3).optional().describe('ISO code such as USD or EUR; required unless clearing'),
+    currency: z.string().length(3).optional().describe('ISO code such as USD; required unless clearing. For a client project use the client\'s defaultCurrency (get_company): that is what the client is invoiced in'),
   }, ({ project, hourlyRate, currency }) => wrap(async () => {
     const projectId = await resolveProjectId(client, project);
     if (hourlyRate === null) {
@@ -688,9 +688,10 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
       return { projectId, default: null };
     }
     if (!currency) throw new Error('Pass currency with hourlyRate, for example USD.');
-    const code = currency.toUpperCase();
-    await client.post('/time/rates', { projectId, hourlyRate, currency: code });
-    return { projectId, default: { hourlyRate, currency: code } };
+    // Stored to the cent, so what comes back is what was saved.
+    const rate = { hourlyRate: Math.round(hourlyRate * 100) / 100, currency: currency.toUpperCase() };
+    await client.post('/time/rates', { projectId, ...rate });
+    return { projectId, default: rate };
   }));
 
   // ── Plan: milestones (what, by when) and cycles (time boxes) ──
