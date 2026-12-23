@@ -10,6 +10,7 @@ import {
 import type { AppEnv } from '../../context';
 import { env } from '../../env';
 import { err } from '../../lib/errors';
+import { contentDisposition } from '../../lib/http';
 import { logger } from '../../lib/logger';
 import { emit } from '../../core/events';
 import { hmacSha256, hmacSha256Matches, encrypt, generateToken } from '../../lib/crypto';
@@ -151,9 +152,7 @@ export function publicRoutes() {
     if (/html|svg|xml/i.test(mime)) c.header('Content-Security-Policy', 'sandbox');
     const length = object.contentLength ?? att.size;
     if (length) c.header('Content-Length', String(length));
-    // RFC 5987 filename* carries any unicode name; the plain fallback is ASCII.
-    const asciiName = att.filename.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');
-    c.header('Content-Disposition', `inline; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(att.filename)}`);
+    c.header('Content-Disposition', contentDisposition('inline', att.filename));
     // An attachment id always names the same bytes, so the link caches for
     // as long as it lives – and not past that, or a lapsed link would keep
     // showing the file from the cache. Measured after the storage fetch, so a
@@ -255,7 +254,7 @@ export function publicRoutes() {
     const parties = await documentParties(inv.companyId);
     const pdf = await renderInvoicePdf({ ...inv, amountCredited: await invoiceCredited(inv.id), taxRateName: await taxRateLabel(items) }, items, parties.companyRow, parties.workspaceRow);
     c.header('Content-Type', 'application/pdf');
-    c.header('Content-Disposition', `inline; filename="${inv.number}.pdf"`);
+    c.header('Content-Disposition', contentDisposition('inline', `${inv.number}.pdf`));
     c.header('Cache-Control', 'private, no-store');
     return c.body(new Uint8Array(pdf));
   });
@@ -317,7 +316,7 @@ export function publicRoutes() {
     const parties = await documentParties(q.companyId);
     const pdf = await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items) }, items, parties.companyRow, parties.workspaceRow);
     c.header('Content-Type', 'application/pdf');
-    c.header('Content-Disposition', `inline; filename="${q.number}.pdf"`);
+    c.header('Content-Disposition', contentDisposition('inline', `${q.number}.pdf`));
     c.header('Cache-Control', 'private, no-store');
     return c.body(new Uint8Array(pdf));
   });

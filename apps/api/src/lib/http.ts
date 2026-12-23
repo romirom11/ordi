@@ -54,6 +54,12 @@ export function pageById<T extends { id: string }>(rows: T[], limit: number) {
   return page(rows, limit, (row) => ({ id: row.id }));
 }
 
+/** RFC 5987 `filename*` carries any unicode name; the plain fallback is ASCII. */
+export function contentDisposition(kind: 'inline' | 'attachment', filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
+  return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
 export function noStore(c: Context): void {
   c.header('Cache-Control', 'no-store');
 }

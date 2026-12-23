@@ -9,9 +9,10 @@ import {
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
-import { page } from '../../lib/http';
+import { contentDisposition, page } from '../../lib/http';
 import * as svc from './service';
 import { profitability } from './profitability';
+import { listNumberSequences, updateNumberSequence } from './numbering';
 import { ledgerRoutes } from './ledger.routes';
 
 /** Node Buffer → ArrayBuffer (a BodyInit Hono accepts) for PDF responses. */
@@ -79,7 +80,7 @@ export function financeRoutes() {
   app.get('/invoices/:id/pdf', guard('finance.read'), async (c) => {
     const { buffer, number } = await svc.getInvoicePdfBuffer(c.req.param('id'));
     c.header('Content-Type', 'application/pdf');
-    c.header('Content-Disposition', `inline; filename="${number}.pdf"`);
+    c.header('Content-Disposition', contentDisposition('inline', `${number}.pdf`));
     return c.body(toArrayBuffer(buffer));
   });
 
@@ -153,7 +154,7 @@ export function financeRoutes() {
   app.get('/quotes/:id/pdf', guard('finance.read'), async (c) => {
     const { buffer, number } = await svc.getQuotePdfBuffer(c.req.param('id'));
     c.header('Content-Type', 'application/pdf');
-    c.header('Content-Disposition', `inline; filename="${number}.pdf"`);
+    c.header('Content-Disposition', contentDisposition('inline', `${number}.pdf`));
     return c.body(toArrayBuffer(buffer));
   });
 
@@ -306,11 +307,11 @@ export function financeRoutes() {
   });
 
   // ── Settings: number sequences ──
-  app.get('/number-sequences', guard('finance.settings'), async (c) => c.json({ data: await svc.listNumberSequences() }));
+  app.get('/number-sequences', guard('finance.settings'), async (c) => c.json({ data: await listNumberSequences() }));
 
   app.patch('/number-sequences', guard('finance.settings'), async (c) => {
     const body = numberSequenceInputSchema.parse(await c.req.json());
-    return c.json({ data: await svc.updateNumberSequence(body) });
+    return c.json({ data: await updateNumberSequence(body) });
   });
 
   // ── Finance dashboard ──
