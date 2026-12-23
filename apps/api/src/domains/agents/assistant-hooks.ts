@@ -22,6 +22,8 @@ export interface AssistantTurnStart {
   systemAppend: string;
   /** The person's first message, when the conversation still needs a title (R21); null otherwise. */
   titleSource: string | null;
+  /** The turn only answers with a text: it is given no tools at all, ordi's included. */
+  noTools?: boolean;
 }
 
 export interface AssistantHooks {

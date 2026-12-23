@@ -142,6 +142,8 @@ export interface RunStart {
    * message, which the worker asks the cheap model to name (R21).
    */
   titleSource?: string | null;
+  /** The run gets no MCP server either: a text asked for in an editor (plan 2026-12-24-004, U2). */
+  noTools?: boolean;
 }
 
 export interface PublishOutcome {

@@ -23,7 +23,8 @@ import {
   contentItemActionSchema, contentItemDuplicateSchema, contentItemInputSchema, contentItemListQuerySchema,
   contentItemPatchSchema, contentItemPublishedSchema, contentItemUpsertSchema, contentAssetListQuerySchema, type ContentItemStatus,
   contentAccountInputSchema, contentAccountPatchSchema, contentBrandInputSchema, contentBrandPatchSchema, contentItemApproveSchema,
-  contentCommentInputSchema, contentItemBulkApproveSchema, contentItemReturnSchema, contentRubricInputSchema, contentRubricPatchSchema, docToText,
+  contentCommentInputSchema, contentItemBulkApproveSchema, contentItemReturnSchema, contentRubricInputSchema, contentRubricPatchSchema, contentWritingInputSchema, docToText,
+  buildContentWritingRules, buildContentWritingTask, type ContentWritingBrand, type ContentWritingNetwork,
 } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -287,6 +288,23 @@ export class ContentRoutes {
     return a;
   }
 
+  /** `writingBrief` (writing.ts): the rules and the task, built by the API's own functions. */
+  private writingBrief(body: unknown): Row {
+    const input = parse(contentWritingInputSchema, body);
+    const account = this.account(input.accountId);
+    const b = this.brand(account.brandId);
+    const network = this.network(account.networkId);
+    // The fake workspace holds no idea bank.
+    if (input.action === 'draft' && input.ideaId) throw notFound('Idea');
+    return {
+      rules: buildContentWritingRules({ brand: b as ContentWritingBrand, network: network as ContentWritingNetwork }),
+      task: buildContentWritingTask({
+        action: input.action, brand: { language: b.language }, network: network as ContentWritingNetwork, parts: input.parts, about: input.about ?? null,
+      }),
+      brand: b.name, network: { name: network.name, charLimit: network.charLimit },
+    };
+  }
+
   private item(id: string): Row {
     const i = this.s.contentItems.find((x) => x.id === id && !x.deletedAt);
     if (!i) throw notFound('Publication');
@@ -321,6 +339,7 @@ export class ContentRoutes {
       if (!id) return { data: this.listAssets(qs) };
       if (!action) return this.assetView(this.asset(id), true);
     }
+    if (kind === 'writing-brief' && method === 'POST' && !id) return this.writingBrief(body);
     const setup = this.routeSetup(method, kind, id, action, qs, body);
     if (setup !== undefined) return setup;
     if (kind !== 'items') return undefined;

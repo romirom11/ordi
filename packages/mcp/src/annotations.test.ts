@@ -87,6 +87,11 @@ describe('tool annotations', () => {
     expect(byName.get('get_rubric_balance')?.title).toBe('Get a brand\'s rubric balance');
   });
 
+  it('marks the writing brief read-only: it saves nothing (plan 2026-12-24-004, U2)', async () => {
+    const tool = (await listTools()).find((t) => t.name === 'get_writing_brief');
+    expect(tool).toMatchObject({ title: 'Get a writing brief for a publication', annotations: { readOnlyHint: true, destructiveHint: false } });
+  });
+
   it('marks the media library tools: listing reads, uploading writes, attaching and detaching may withdraw an approval', async () => {
     const byName = new Map((await listTools()).map((t) => [t.name, t]));
     expect(byName.get('list_assets')).toMatchObject({ title: 'List media assets', annotations: { readOnlyHint: true, destructiveHint: false } });

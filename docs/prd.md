@@ -675,7 +675,7 @@ The live stream sends publication events to the project's people with `projects.
 |---|---|
 | Brands | `list_brands`, `get_brand`, `create_brand`, `update_brand`, `delete_brand`, `add_brand_account`, `update_brand_account`, `set_rubrics` |
 | Networks | `list_networks`, `create_network`, `update_network` (settings.manage) |
-| Publications | `list_content`, `get_content`, `create_content`, `update_content`, `upsert_content`, `submit_for_review`, `approve_content`, `return_content`, `mark_published`, `duplicate_content`, `pause_content`, `comment_on_content`, `delete_content` |
+| Publications | `list_content`, `get_content`, `get_writing_brief`, `create_content`, `update_content`, `upsert_content`, `submit_for_review`, `approve_content`, `return_content`, `mark_published`, `duplicate_content`, `pause_content`, `comment_on_content`, `delete_content` |
 | Ideas | `list_ideas`, `create_idea`, `update_idea`, `delete_idea`, `idea_to_content`, `get_rubric_balance` |
 | Media | `upload_asset`, `list_assets`, `update_asset`, `reject_asset_version`, `delete_asset`, `attach_asset_to_content`, `detach_asset_from_content` |
 | CRM | `link_content_to_lead`, `list_lead_touches`, `log_lead_reply` |
@@ -714,6 +714,16 @@ Plan [2026-12-24-004](plans/2026-12-24-004-feature-content-self-sufficient-plan.
 - **A second part makes a post a thread.** Other types do not change on their own.
 - **The card** has the same order: what was approved, the text, the account and time, the folded details, media. The fold opens by itself when something in it keeps a draft from review, and the card names what is missing.
 - **The guided start** asks for the brand's name, the network with the handle (or a pasted profile link) and the project, and offers a new project to someone who may create projects. `POST /content/brands` creates the brand with its first `accounts` and `rubrics` in one transaction: the start sends one account and one general rubric.
+
+### 12a.8. AI in the editor
+
+Plan [2026-12-24-004](plans/2026-12-24-004-feature-content-self-sufficient-plan.md), U2. Under the text, in the composer and on the card, a person asks for a draft (from an idea or a few words, or from the notes already typed), a shorter text, one in the brand's tone, or one adapted to the account's network.
+
+- **A suggestion never replaces the text by itself.** It appears under the text with what it would change and the same text checks. "Use this text" puts it in as an unsaved change that can be undone; "Dismiss" drops it. When the text changed since the request, the suggestion says that using it replaces the newer text.
+- **It is a turn of the ordi assistant**: `assistant.use`, the workspace's Claude credential, the assistant's switch and its monthly limits per person. The turn is given no tools, ordi's included, so all it can do is answer. It is not listed among the person's conversations, and only they can read it.
+- **What it is told** is built from the brand card: language, positioning, audience, tone, bans, number rules, confirmed facts only, and the network's limit. It is told never to invent a number, a name or a fact.
+- **Without it the editor is complete.** Someone who cannot use the assistant sees nothing about it; someone with `agents.manage` sees where to turn it on.
+- **An agent writes itself**: `get_writing_brief` (`POST /content/writing-brief`) returns the same rules and task, saves nothing and spends no turn.
 
 ---
 

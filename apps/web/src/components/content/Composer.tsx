@@ -21,6 +21,7 @@ import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { accountOptions } from './shared';
 import { fill } from './i18n';
 import { PartsEditor } from './PartsEditor';
+import { WritingHelp } from './WritingHelp';
 import { Field, ItemDetails, ReviewGaps, hasLiveRubrics } from './ItemDetails';
 import { MULTI_PART_TYPES, reviewGaps, typeForParts, type ItemDraft } from './itemDraft';
 import { fromZonedInput, toZonedInput } from './schedule';
@@ -105,6 +106,8 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
   const [rubricPicked, setRubricPicked] = useState(false);
   // The same for the time, which each brand has its own usual hour for.
   const [timePicked, setTimePicked] = useState(false);
+  // A new one per publication: a suggestion asked for the last text is not offered to the next.
+  const [round, setRound] = useState(0);
   const [startAs, setStartAs] = useState<'idea' | 'draft'>('draft');
   const set = (patch: Partial<ItemDraft>) => setDraft((d) => ({ ...d, ...patch }));
 
@@ -155,8 +158,8 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
     () => (brand?.card && network ? checkContentText(draft.parts, network, brand.card) : []),
     [brand?.card, draft.parts, network],
   );
-  const setParts = (parts: { body: string }[]) => {
-    setDraft((d) => ({ ...d, parts, type: typeForParts(d.type, parts.length) }));
+  const setParts = (parts: { body: string }[], type?: ItemDraft['type']) => {
+    setDraft((d) => ({ ...d, parts, type: type ?? typeForParts(d.type, parts.length) }));
   };
   const reset = () => {
     writeUnsent(me, { parts: [], accountId: '' });
@@ -164,6 +167,7 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
     setRubricPicked(false);
     setTimePicked(false);
     setStartAs('draft');
+    setRound((n) => n + 1);
     setDraft((d) => ({ ...EMPTY, accountId: d.accountId || accounts[0]?.account.id || '', timezone: workspaceTz ?? d.timezone, publishAt: null, rubricId: '', parts: [{ body: '' }] }));
   };
 
@@ -236,6 +240,9 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
             minRows={6}
             placeholder={t('content.compose.write')}
           />
+          {network && (
+            <WritingHelp key={`${round}:${draft.accountId}`} disabled={busy} parts={draft.parts} type={draft.type} accountId={draft.accountId} network={network} card={brand?.card} onUse={setParts} />
+          )}
           <Field label={t('content.compose.goesOut')} className="sm:max-w-xs">
             <DateTimeField
               clearable

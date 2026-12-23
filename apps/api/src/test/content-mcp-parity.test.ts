@@ -29,6 +29,10 @@ const WRITE_ROUTE_TOOLS: Record<string, keyof typeof MCP_TOOLS> = {
   'PATCH /content/accounts/:id': 'update_brand_account',
   'POST /content/brands/:id/rubrics': 'set_rubrics',
   'PATCH /content/rubrics/:id': 'set_rubrics',
+  // AI in the editor: a person's request runs a text turn; an agent writes
+  // itself, and gets the same rules and task from the brief.
+  'POST /content/suggestions': 'get_writing_brief',
+  'POST /content/writing-brief': 'get_writing_brief',
   // Publications.
   'POST /content/items': 'create_content',
   'POST /content/items/upsert': 'upsert_content',
@@ -65,10 +69,12 @@ const WRITE_ROUTE_TOOLS: Record<string, keyof typeof MCP_TOOLS> = {
 
 /**
  * Write routes that deliberately have no MCP tool, each with its reason.
- * Empty: since 2026-12-01 approving and returning a publication are tools
- * too (approve_content, return_content), for an agent a person told to.
+ * Approving and returning a publication are tools (approve_content,
+ * return_content), for an agent a person told to.
  */
-const NO_TOOL: Record<string, string> = {};
+const NO_TOOL: Record<string, string> = {
+  'POST /content/suggestions/:id/stop': 'Stops a text turn the editor started; get_writing_brief starts none, so there is nothing to stop.',
+};
 
 const WRITES = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
@@ -98,7 +104,7 @@ describe('the content module over MCP', () => {
 
   it('keeps every one of those tools out of the run log, with a neutral line', () => {
     for (const tool of new Set(Object.values(WRITE_ROUTE_TOOLS))) expect(isPrivateTool(tool), tool).toBe(true);
-    for (const tool of ['list_brands', 'get_brand', 'list_networks', 'list_content', 'get_content', 'list_ideas', 'get_rubric_balance', 'list_assets']) {
+    for (const tool of ['list_brands', 'get_brand', 'list_networks', 'list_content', 'get_content', 'get_writing_brief', 'list_ideas', 'get_rubric_balance', 'list_assets']) {
       expect(isPrivateTool(tool), tool).toBe(true);
     }
   });

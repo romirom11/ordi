@@ -27,6 +27,7 @@ import { Field, ItemDetails, ReviewGaps } from './ItemDetails';
 import { fill } from './i18n';
 import { AccountLabel, StatusBadge, fmtWhen, itemTitle, partLabel } from './itemBits';
 import { PartsEditor } from './PartsEditor';
+import { WritingHelp } from './WritingHelp';
 import { ItemThread } from './ItemThread';
 import { CrmLinkSection } from './CrmLinkSection';
 import { ItemMedia } from './ItemMedia';
@@ -103,6 +104,9 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
   // The API leaves the rubric out for a guest of the brand's project.
   const guest = item.rubric === undefined;
   const set = <K extends keyof ItemDraft>(k: K, v: ItemDraft[K]) => setState((s) => ({ ...s, draft: { ...s.draft, [k]: v } }));
+
+  const setParts = (p: { body: string }[], type?: ItemDraft['type']) =>
+    setState((s) => ({ ...s, draft: { ...s.draft, parts: p, type: type ?? typeForParts(s.draft.type, p.length) } }));
 
   const brand: ContentBrand | undefined = brands.data?.find((b) => b.id === item.brand.id);
   const accounts = (brand?.accounts ?? []).filter((a) => !a.archived || a.id === draft.accountId);
@@ -263,7 +267,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
       <section aria-label={t('content.item.text')}>
         <PartsEditor
           parts={draft.parts}
-          onChange={(p) => setState((s) => ({ ...s, draft: { ...s.draft, parts: p, type: typeForParts(s.draft.type, p.length) } }))}
+          onChange={setParts}
           editable={editable}
           multi={draft.type === 'post' || MULTI_PART_TYPES.includes(draft.type)}
           network={network}
@@ -272,6 +276,20 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         />
         {warnings.length > 0 && (
           <p className="mt-2 text-xs text-warning">{fill(t('content.item.checks'), { n: warnings.length })}</p>
+        )}
+        {edit && !guest && (
+          <WritingHelp
+            key={draft.accountId}
+            disabled={!editable}
+            className="mt-2"
+            parts={draft.parts}
+            type={draft.type}
+            accountId={draft.accountId}
+            network={network}
+            card={brand?.card}
+            idea={item.ideaId ? { id: item.ideaId } : null}
+            onUse={setParts}
+          />
         )}
       </section>
 

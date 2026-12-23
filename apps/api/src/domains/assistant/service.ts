@@ -27,7 +27,7 @@ import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { env } from '../../env';
 import { broadcaster } from '../../core/events';
-import { finishRun, loadRun, queueSubjectRun, revokeRunToken, type RunRow } from '../agents/runs';
+import { announceQueuedRun, finishRun, insertSubjectRun, loadRun, queueSubjectRun, revokeRunToken, type RunRow } from '../agents/runs';
 import { listRunEvents, recordRunEvent } from '../agents/run-events';
 import { getProposal, listConversationProposals, type ProposalView } from '../agents/proposals';
 import { agentActor } from '../agents/run-service';
@@ -94,7 +94,7 @@ function assertPerson(actor: Actor): void {
 async function loadOwn(actor: Actor, id: string): Promise<ConversationRow> {
   assertPerson(actor);
   const [row] = await getDb().db.select().from(conversations).where(eq(conversations.id, id));
-  if (!row || row.ownerId !== actor.userId) throw err.notFound('Conversation not found');
+  if (!row || row.ownerId !== actor.userId || row.kind !== 'chat') throw err.notFound('Conversation not found');
   return row;
 }
 
@@ -139,7 +139,7 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
 export async function listConversations(actor: Actor, opts: { archived?: boolean } = {}): Promise<ConversationView[]> {
   assertPerson(actor);
   const rows = await getDb().db.select().from(conversations)
-    .where(and(eq(conversations.ownerId, actor.userId), opts.archived ? isNotNull(conversations.archivedAt) : isNull(conversations.archivedAt)))
+    .where(and(eq(conversations.ownerId, actor.userId), eq(conversations.kind, 'chat'), opts.archived ? isNotNull(conversations.archivedAt) : isNull(conversations.archivedAt)))
     .orderBy(desc(conversations.lastMessageAt)).limit(100);
   return views(rows);
 }
@@ -277,6 +277,12 @@ async function queueNextTurn(conversationId: string, opts: { automatic?: boolean
  */
 export async function stopConversation(actor: Actor, id: string): Promise<ConversationView> {
   const row = await loadOwn(actor, id);
+  await stopTurn(actor, id);
+  notify(actor.userId, id);
+  return (await views([row]))[0]!;
+}
+
+async function stopTurn(actor: Actor, id: string): Promise<void> {
   const { db } = getDb();
   await db.update(messages).set({ status: 'cancelled' }).where(and(eq(messages.conversationId, id), eq(messages.status, 'queued')));
   const run = await activeRunOf(id);
@@ -287,8 +293,6 @@ export async function stopConversation(actor: Actor, id: string): Promise<Conver
     await revokeRunToken(run);
     await finishRun(run.id, { status: 'cancelled', error: 'cancelled' });
   }
-  notify(actor.userId, id);
-  return (await views([row]))[0]!;
 }
 
 /** Rename or archive (R21). A name the person gives is never replaced by the model's. */
@@ -318,6 +322,76 @@ export async function markConversationRead(actor: Actor, id: string, upTo: strin
   return (await views([await loadOwn(actor, id)]))[0]!;
 }
 
+/* ─────────────────────────── A text for an editor ─────────────────────────── */
+
+/**
+ * One text, asked for in an editor (plan 2026-12-24-004, U2): a conversation
+ * of kind `text` with a single turn. It passes the checks, spends the
+ * credential and counts toward the limits as a message in the panel does,
+ * but its run is given no tools, so all it can do is answer. Whoever asked
+ * reads the answer and decides what to do with it.
+ */
+export interface TextTurnView {
+  id: string;
+  /** waiting: Claude's own limit was reached; the turn goes on when it resets, or is stopped. */
+  status: 'working' | 'waiting' | 'ready' | 'failed' | 'cancelled';
+  text: string;
+  error: string | null;
+}
+
+/** What the turn needs at its start, kept on its message. */
+interface TextTurnMeta { kind: 'text'; systemAppend: string }
+
+export async function startTextTurn(actor: Actor, input: { prompt: string; systemAppend: string; title: string }): Promise<TextTurnView> {
+  assertPerson(actor);
+  await assertCanTurn(actor);
+  const { db } = getDb();
+  const id = ulid();
+  const runId = await db.transaction(async (tx) => {
+    await tx.insert(conversations).values({ id, ownerId: actor.userId, kind: 'text', title: input.title.slice(0, 200), titleSource: 'person' });
+    const queued = await insertSubjectRun(tx, {
+      subject: 'conversation', subjectId: id, agentUserId: actor.userId, prompt: input.prompt, trigger: 'message', requestedBy: actor.userId,
+    });
+    if (!queued) throw err.domain('The text could not be asked for. Try again.');
+    await tx.insert(messages).values({
+      id: ulid(), conversationId: id, role: 'user', text: input.prompt, status: 'sent', runId: queued,
+      meta: { kind: 'text', systemAppend: input.systemAppend } satisfies TextTurnMeta,
+    });
+    return queued;
+  });
+  await announceQueuedRun(runId, 'message');
+  return textTurn(actor, id);
+}
+
+async function loadOwnText(actor: Actor, id: string): Promise<void> {
+  assertPerson(actor);
+  const [row] = await getDb().db.select({ ownerId: conversations.ownerId, kind: conversations.kind }).from(conversations).where(eq(conversations.id, id));
+  if (!row || row.ownerId !== actor.userId || row.kind !== 'text') throw err.notFound('Suggestion not found');
+}
+
+export async function textTurn(actor: Actor, id: string): Promise<TextTurnView> {
+  await loadOwnText(actor, id);
+  const { db } = getDb();
+  const [answer] = await db.select().from(messages).where(and(eq(messages.conversationId, id), eq(messages.role, 'assistant')));
+  if (!answer) {
+    // Its run says how it stands, and how it ended when the answer was not recorded.
+    const [run] = await db.select().from(agentRuns).where(eq(agentRuns.conversationId, id)).orderBy(desc(agentRuns.createdAt)).limit(1);
+    if (run && ACTIVE.includes(run.status)) return { id, status: run.status === 'waiting_quota' ? 'waiting' : 'working', text: '', error: null };
+    if (run?.status === 'cancelled') return { id, status: 'cancelled', text: '', error: null };
+    if (run?.status === 'succeeded' && run.summary?.trim()) return { id, status: 'ready', text: run.summary, error: null };
+    return { id, status: 'failed', text: '', error: run?.error ?? 'The answer was lost' };
+  }
+  const status = answer.status === 'cancelled' ? 'cancelled' : answer.status === 'failed' || !answer.text.trim() ? 'failed' : 'ready';
+  return { id, status, text: status === 'ready' ? answer.text : '', error: status === 'failed' ? answer.error ?? 'The answer was empty' : null };
+}
+
+export async function stopTextTurn(actor: Actor, id: string): Promise<TextTurnView> {
+  await loadOwnText(actor, id);
+  await stopTurn(actor, id);
+  notify(actor.userId, id);
+  return textTurn(actor, id);
+}
+
 /* ─────────────────────────── The run's side ─────────────────────────── */
 
 /** What the turn's runtime is told: the rules, the turn, and the conversation so far for a lost session. */
@@ -325,6 +399,13 @@ async function startTurn(run: RunRow) {
   const { db } = getDb();
   const [owner] = await db.select().from(users).where(eq(users.id, run.agentUserId));
   const [conv] = run.conversationId ? await db.select().from(conversations).where(eq(conversations.id, run.conversationId)) : [];
+  if (conv?.kind === 'text') {
+    const [asked] = await db.select({ meta: messages.meta }).from(messages).where(and(eq(messages.conversationId, conv.id), eq(messages.role, 'user')));
+    return {
+      prompt: run.prompt, promptIfSessionLost: run.prompt, systemAppend: (asked?.meta as TextTurnMeta | undefined)?.systemAppend ?? '',
+      titleSource: null, noTools: true,
+    };
+  }
   const name = owner?.name ?? 'the person';
   // Everything said before this turn, as ordi recorded it: the session-lost rebuild (R21).
   const earlier = conv
