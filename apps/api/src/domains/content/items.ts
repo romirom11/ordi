@@ -113,7 +113,8 @@ export interface ContentItemView {
   /** The card only: the approved snapshot, once there is one that still stands. */
   snapshot?: ContentSnapshot | null;
   snapshotHash?: string | null;
-  approvedBy?: { id: string; name: string } | null;
+  /** `via: client_link`: a client approved it on a link's page (U6); `id` is then null and `name` what they typed, if anything. */
+  approvedBy?: { id: string | null; name: string; via: 'client_link' | null } | null;
   approvedAt?: string | null;
   /** The card only: the media pinned on it, in order, with their files (U6). */
   assets?: ContentItemAssetView[];
@@ -344,7 +345,10 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
     if (opts.card) {
       view.snapshot = approval ? (approval.snapshot as ContentSnapshot) : null;
       view.snapshotHash = approval?.snapshotHash ?? null;
-      view.approvedBy = approval ? { id: approval.approverId, name: people.get(approval.approverId)?.name ?? '' } : null;
+      view.approvedBy = approval ? {
+        id: approval.approverId, via: approval.approverId ? null : 'client_link' as const,
+        name: approval.approverId ? people.get(approval.approverId)?.name ?? '' : approval.clientName ?? '',
+      } : null;
       view.approvedAt = approval ? approval.createdAt.toISOString() : null;
       view.assets = media.get(i.id) ?? [];
       view.siblings = (groups.get(groupKey(i)) ?? []).filter((v) => v.id !== i.id).map((v) => ({
@@ -994,16 +998,41 @@ export function snapshotOf(
   return { snapshot, hash: sha256(canonicalJson(snapshot)) };
 }
 
+/** A client's decision through a link (review-links.ts): what stands in for an actor. */
+export interface ClientDecision {
+  linkId: string;
+  /** Who made the link: they hear that something was returned. */
+  linkBy: string | null;
+  name: string | null;
+  /** Holds the link for the transaction, or refuses. */
+  guard: (tx: Tx) => Promise<void>;
+  /** Refuses when this snapshot, going where the account publishes now, is not what their page showed. */
+  check: (tx: Tx, hash: string) => Promise<void>;
+}
+
+/** Who did it, for an event or the trail: nobody in the workspace, when a client did. */
+const by = (actor: Actor | null) => (actor ? { actorId: actor.userId, actorType: actor.actorType } : { actorId: null, actorType: 'system' as const });
+const viaLink = (client: ClientDecision | undefined) => (client ? { clientLink: { id: client.linkId, name: client.name } } : {});
+
+/** What approving an item now would freeze: a client's page shows exactly this. */
+export async function snapshotNow(reader: Pick<Tx, 'select'>, item: ItemRow, account: Pick<AccountRow, 'id' | 'handle' | 'networkId'>) {
+  const parts = await reader.select().from(contentItemParts).where(eq(contentItemParts.itemId, item.id)).orderBy(asc(contentItemParts.position));
+  return snapshotOf(item, account, parts.map((p) => ({ body: p.body })), await pinnedMedia(reader, item.id));
+}
+
 /**
  * Approve one item the caller has already been cleared for: in review, at
  * the version the person saw, and still ready. The status move, the
- * snapshot, the event and the trail commit together.
+ * snapshot, the event and the trail commit together. A client's approval
+ * through a link has no actor, and holds to the snapshot their page showed.
  */
-async function approveLoaded(actor: Actor, item: ItemRow, brand: BrandRow): Promise<ItemRow> {
+export async function approveLoaded(actor: Actor | null, item: ItemRow, brand: BrandRow, client?: ClientDecision): Promise<ItemRow> {
   const problems = await readinessProblems(item);
-  if (problems.length) throw notReady(problems);
+  // What is missing is the team's to read, a client is only told that something is.
+  if (problems.length) throw client ? err.domain('This post is not ready to be approved yet') : notReady(problems);
   const { db } = getDb();
   return db.transaction(async (tx) => {
+    await client?.guard(tx);
     // The account first, under a share lock, in the order updateAccount
     // takes them (account, then its items): an edit to its handle or network
     // either waits for this approval and then withdraws it, or commits first
@@ -1015,17 +1044,19 @@ async function approveLoaded(actor: Actor, item: ItemRow, brand: BrandRow): Prom
     const parts = await tx.select().from(contentItemParts).where(eq(contentItemParts.itemId, item.id)).orderBy(asc(contentItemParts.position));
     const media = await pinnedMedia(tx, item.id);
     const { snapshot, hash } = snapshotOf(item, account!, parts.map((p) => ({ body: p.body })), media);
+    await client?.check(tx, hash);
     await tx.insert(contentItemApprovals).values({
-      id: ulid(), itemId: item.id, approverId: actor.userId, snapshot, snapshotHash: hash, itemVersion: item.version,
+      id: ulid(), itemId: item.id, approverId: actor?.userId ?? null, reviewLinkId: client?.linkId ?? null, clientName: client?.name ?? null,
+      snapshot, snapshotHash: hash, itemVersion: item.version,
     });
     await publishEvent(tx, {
       type: 'content.approved', aggregateType: 'content_item', aggregateId: item.id,
-      payload: eventPayload(row, brand, { snapshotHash: hash }), actorId: actor.userId, actorType: actor.actorType,
+      payload: eventPayload(row, brand, { snapshotHash: hash, ...viaLink(client) }), ...by(actor),
     });
     await writeActivity(tx, {
       entityType: 'content_item', entityId: item.id, action: 'approved',
-      before: { status: item.status }, after: { status: 'approved', snapshotHash: hash, version: item.version },
-      actorId: actor.userId, actorType: actor.actorType,
+      before: { status: item.status }, after: { status: 'approved', snapshotHash: hash, version: item.version, ...viaLink(client) },
+      ...by(actor),
     });
     return row;
   });
@@ -1081,22 +1112,29 @@ export async function returnItem(actor: Actor, id: string, input: z.infer<typeof
   }
   const body = asDoc(input.comment);
   if (!docToText(body).trim()) throw err.validation('Say what to correct: the comment is empty', { field: 'comment' });
-  const { db } = getDb();
-  const updated = await db.transaction(async (tx) => {
+  return actionResult(actor, await returnLoaded(actor, item, brand, body));
+}
+
+/** Back to draft with a review comment that says what to correct, for a caller already cleared for it. */
+export async function returnLoaded(actor: Actor | null, item: ItemRow, brand: BrandRow, body: Record<string, unknown>, client?: ClientDecision): Promise<ItemRow> {
+  return getDb().db.transaction(async (tx) => {
+    await client?.guard(tx);
+    // In the order approveLoaded takes them: the account, then its item.
+    const [account] = client ? await tx.select().from(contentAccounts).where(eq(contentAccounts.id, item.accountId)).for('share') : [];
     const row = await moveStatus(tx, item, { status: 'draft', returned: true });
-    const commentId = await insertComment(tx, actor, row, brand, body, 'review', []);
+    if (client) await client.check(tx, (await snapshotNow(tx, item, account!)).hash);
+    const commentId = await insertComment(tx, actor, row, brand, body, 'review', [], client);
     await publishEvent(tx, {
-      type: 'content.returned', aggregateType: 'content_item', aggregateId: id,
-      payload: eventPayload(row, brand, { commentId, assigneeId: row.assigneeId, createdBy: row.createdBy }),
-      actorId: actor.userId, actorType: actor.actorType,
+      type: 'content.returned', aggregateType: 'content_item', aggregateId: item.id,
+      payload: eventPayload(row, brand, { commentId, assigneeId: row.assigneeId, createdBy: row.createdBy, ...(client ? { linkBy: client.linkBy } : {}), ...viaLink(client) }),
+      ...by(actor),
     });
     await writeActivity(tx, {
-      entityType: 'content_item', entityId: id, action: 'returned',
-      before: { status: item.status }, after: { status: 'draft', commentId }, actorId: actor.userId, actorType: actor.actorType,
+      entityType: 'content_item', entityId: item.id, action: 'returned',
+      before: { status: item.status }, after: { status: 'draft', commentId, ...viaLink(client) }, ...by(actor),
     });
     return row;
   });
-  return actionResult(actor, updated);
 }
 
 export async function pauseItem(actor: Actor, id: string, version: number): Promise<ContentItemView | ContentItemReceipt> {
@@ -1259,20 +1297,22 @@ export async function listVersions(actor: Actor, id: string) {
  * decided when the notification is delivered.
  */
 async function insertComment(
-  tx: Tx, actor: Actor, item: ItemRow, brand: BrandRow, body: Record<string, unknown>, kind: 'comment' | 'review', extraMentions: string[],
+  tx: Tx, actor: Actor | null, item: ItemRow, brand: BrandRow, body: Record<string, unknown>, kind: 'comment' | 'review', extraMentions: string[], client?: ClientDecision,
 ): Promise<string> {
   const id = ulid();
-  const mentions = [...new Set<string>([...extraMentions, ...extractMentions(body).users])].filter((u) => u !== actor.userId);
-  await tx.insert(contentItemComments).values({ id, itemId: item.id, authorId: actor.userId, via: actor.clientLabel ?? null, body, kind });
+  const mentions = [...new Set<string>([...extraMentions, ...extractMentions(body).users])].filter((u) => u !== actor?.userId);
+  await tx.insert(contentItemComments).values({
+    id, itemId: item.id, authorId: actor?.userId ?? null, via: actor?.clientLabel ?? null, reviewLinkId: client?.linkId ?? null, clientName: client?.name ?? null, body, kind,
+  });
   if (mentions.length) {
     await publishEvent(tx, {
       type: 'content.mentioned', aggregateType: 'content_item', aggregateId: item.id,
-      payload: eventPayload(item, brand, { commentId: id, mentions }), actorId: actor.userId, actorType: actor.actorType,
+      payload: eventPayload(item, brand, { commentId: id, mentions }), ...by(actor),
     });
   }
   await writeActivity(tx, {
     entityType: 'content_item', entityId: item.id, action: 'commented',
-    after: { commentId: id, kind }, actorId: actor.userId, actorType: actor.actorType,
+    after: { commentId: id, kind, ...viaLink(client) }, ...by(actor),
   });
   return id;
 }
@@ -1317,6 +1357,12 @@ export async function itemActivity(actor: Actor, id: string) {
   return db.select().from(schema.activityLog)
     .where(and(eq(schema.activityLog.entityType, 'content_item'), eq(schema.activityLog.entityId, id)))
     .orderBy(desc(schema.activityLog.createdAt), desc(schema.activityLog.id)).limit(200);
+}
+
+/** Titles by id: the topic, or the text's first line. */
+export async function itemLabels(itemIds: string[]): Promise<Map<string, string>> {
+  const labels = await Promise.all(itemIds.map(async (id) => [id, (await itemLabel(id))?.title ?? ''] as const));
+  return new Map(labels);
 }
 
 /** For the notifications consumer: the brand name and a title for a publication. */

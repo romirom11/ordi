@@ -382,6 +382,9 @@ const length = (t: string) => [...t].length;
  */
 export const APPROVAL_RULE = 'A person decides whether a publication goes out: approve or return one (approve_content, return_content) only when a person who read it tells you to, never on your own judgement, your own drafts included.';
 
+/** Whoever decided on a client's page (create_review_link): the name they typed, if any, proves nobody. */
+const clientName = (name: unknown) => (name ? `${String(name)} (via client link)` : 'A client (via client link)');
+
 /** The card an agent reads: the text part by part, warnings, and the snapshot it may publish. */
 function cardOut(client: OrdiClient, item: Row, thread: CommentThread) {
   const limit = item.account?.network?.charLimit ?? null;
@@ -421,7 +424,7 @@ function cardOut(client: OrdiClient, item: Row, thread: CommentThread) {
           account: item.snapshot.accountHandle, type: item.snapshot.type, publishAt: item.snapshot.publishAt,
           targetUrl: item.snapshot.targetUrl, parts: ((item.snapshot.parts ?? []) as Row[]).map((p) => String(p.body)),
           media: ((item.snapshot.assets ?? []) as string[]).map((id) => pinned.get(id) ?? { assetVersionId: id }),
-          approvedBy: item.approvedBy?.name ?? null, approvedAt: item.approvedAt ?? null,
+          approvedBy: item.approvedBy?.via === 'client_link' ? clientName(item.approvedBy.name) : item.approvedBy?.name ?? null, approvedAt: item.approvedAt ?? null,
         },
       }
       : { snapshot: null }),
@@ -469,7 +472,7 @@ async function commentThread(client: OrdiClient, id: string, before?: string): P
   const lastReview = [...all].reverse().find((c) => c.kind === 'review');
   return {
     comments: all.slice(start, end).map((c) => ({
-      id: c.id, author: names.get(c.authorId) ?? null, kind: c.kind === 'review' ? 'review' : 'comment',
+      id: c.id, author: c.authorId ? names.get(c.authorId) ?? null : clientName(c.clientName), kind: c.kind === 'review' ? 'review' : 'comment',
       text: text(c), at: c.createdAt, ...(c.editedAt ? { editedAt: c.editedAt } : {}),
     })),
     olderCommentsCursor: start > 0 ? String(all[start]!.id) : null,

@@ -194,7 +194,11 @@ export const contentItemVersions = pgTable('content_item_versions', {
 export const contentItemApprovals = pgTable('content_item_approvals', {
   id: pk(),
   itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
-  approverId: text('approver_id').notNull().references(() => users.id),
+  /** Null when a client approved it through a link: the link proves no person (plan 2026-12-24-004, KD8). */
+  approverId: text('approver_id').references(() => users.id),
+  reviewLinkId: text('review_link_id').references(() => contentReviewLinks.id, { onDelete: 'set null' }),
+  /** The name typed on that page, if any. */
+  clientName: text('client_name'),
   snapshot: jsonb('snapshot').notNull(),
   /** SHA-256 (hex) of the snapshot's canonical JSON. */
   snapshotHash: text('snapshot_hash').notNull(),
@@ -213,7 +217,10 @@ export const contentItemApprovals = pgTable('content_item_approvals', {
 export const contentItemComments = pgTable('content_item_comments', {
   id: pk(),
   itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
-  authorId: text('author_id').notNull().references(() => users.id),
+  /** Null for a client's words left through a link. */
+  authorId: text('author_id').references(() => users.id),
+  reviewLinkId: text('review_link_id').references(() => contentReviewLinks.id, { onDelete: 'set null' }),
+  clientName: text('client_name'),
   /** The client the author wrote through ("Codex"), as task comments keep it. */
   via: text('via'),
   /** Rich text (tiptap JSON), as task comments store it. */
@@ -422,4 +429,36 @@ export const contentDigestRuns = pgTable('content_digest_runs', {
   ...timestamps,
 }, (t) => ({
   userDateIdx: uniqueIndex('content_digest_runs_user_date_idx').on(t.userId, t.localDate),
+}));
+
+/**
+ * A client's approval without an account (plan 2026-12-24-004, U6, KD8): a
+ * link to a batch of one brand's publications, of which its page shows those
+ * in review. Looked up by the token's hash; the token itself is kept
+ * encrypted, so the team can copy the link again.
+ */
+export const contentReviewLinks = pgTable('content_review_links', {
+  id: pk(),
+  brandId: text('brand_id').notNull().references(() => contentBrands.id, { onDelete: 'cascade' }),
+  tokenHash: text('token_hash').notNull().unique(),
+  /** encrypt() output */
+  token: text('token').notNull(),
+  /** Whom it is for, in the team's words; not shown to the client. */
+  label: text('label').notNull().default(''),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  lastOpenedAt: timestamp('last_opened_at', { withTimezone: true }),
+  createdBy: createdBy(),
+  ...timestamps,
+}, (t) => ({
+  brandIdx: index('content_review_links_brand_idx').on(t.brandId, t.createdAt),
+}));
+
+export const contentReviewLinkItems = pgTable('content_review_link_items', {
+  linkId: text('link_id').notNull().references(() => contentReviewLinks.id, { onDelete: 'cascade' }),
+  itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull().default(0),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.linkId, t.itemId] }),
+  itemIdx: index('content_review_link_items_item_idx').on(t.itemId),
 }));

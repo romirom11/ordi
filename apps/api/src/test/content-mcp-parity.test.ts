@@ -50,6 +50,8 @@ const WRITE_ROUTE_TOOLS: Record<string, keyof typeof MCP_TOOLS> = {
   'POST /content/items/:id/publish-now': 'publish_content_now',
   'POST /content/items/:id/delivery/settle': 'settle_content_delivery',
   'POST /content/items/:id/duplicate': 'duplicate_content',
+  'POST /content/review-links': 'create_review_link',
+  'DELETE /content/review-links/:id': 'revoke_review_link',
   'POST /content/items/:id/comments': 'comment_on_content',
   // Ideas.
   'POST /content/ideas': 'create_idea',
@@ -108,7 +110,7 @@ describe('the content module over MCP', () => {
 
   it('keeps every one of those tools out of the run log, with a neutral line', () => {
     for (const tool of new Set(Object.values(WRITE_ROUTE_TOOLS))) expect(isPrivateTool(tool), tool).toBe(true);
-    for (const tool of ['list_brands', 'get_brand', 'list_networks', 'list_content', 'get_content', 'get_writing_brief', 'list_to_publish', 'list_ideas', 'get_rubric_balance', 'list_assets']) {
+    for (const tool of ['list_brands', 'get_brand', 'list_networks', 'list_content', 'get_content', 'get_writing_brief', 'list_to_publish', 'list_ideas', 'get_rubric_balance', 'list_assets', 'list_review_links']) {
       expect(isPrivateTool(tool), tool).toBe(true);
     }
   });

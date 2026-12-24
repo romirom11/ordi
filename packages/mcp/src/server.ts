@@ -30,6 +30,7 @@ import { registerContentBrandTools } from './content-brands';
 import { registerContentCrmTools } from './content-crm';
 import { registerContentMediaTools } from './content-media';
 import { registerReviewTools } from './reviews';
+import { registerContentReviewLinkTools } from './content-review-links';
 import { annotateTools, type Preload } from './annotations';
 import { apiPath, queryOf, raw } from './paths';
 import { refuseUnknownArguments } from './arguments';
@@ -716,6 +717,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerContentCrmTools(server, client);
   registerContentMediaTools(server, client, { confirm: options.confirm });
   registerReviewTools(server, client);
+  registerContentReviewLinkTools(server, client, { confirm: options.confirm });
 
   if (options.tools === 'on-demand') enableToolsOnDemand(server, registry);
 

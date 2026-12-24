@@ -16,12 +16,13 @@ import { RichEditor, EMPTY_DOC } from '../richtext/RichEditor';
 import { RichText } from '../richtext/RichText';
 import { fill } from './i18n';
 import { PartDiff } from './PartDiff';
-import { partLabel } from './itemBits';
+import { clientLabel, partLabel } from './itemBits';
 import './planI18n';
+import './reviewI18n';
 
-interface ItemComment { id: string; authorId: string | null; via: string | null; body: unknown; kind: 'comment' | 'review'; createdAt: string }
+interface ItemComment { id: string; authorId: string | null; clientName: string | null; via: string | null; body: unknown; kind: 'comment' | 'review'; createdAt: string }
 interface ItemVersion { id: string; parts: { body: string }[]; author: { id: string; name: string } | null; createdAt: string }
-interface ItemTrail { id: string; action: string; actorId: string | null; actorType: string; via: string | null; createdAt: string }
+interface ItemTrail { id: string; action: string; actorId: string | null; actorType: string; via: string | null; createdAt: string; diff?: { clientLink?: { to?: { name: string | null } | null } } | null }
 
 type Tab = 'comments' | 'history' | 'activity';
 
@@ -91,11 +92,13 @@ function Comments({ itemId, canComment }: { itemId: string; canComment: boolean 
         <ul className="space-y-3">
           {(q.data ?? []).map((c) => {
             const author = c.authorId ? users.get(c.authorId) : undefined;
+            // No author at all: a client's words, left on a link's page.
+            const name = c.authorId ? author?.name : clientLabel(c.clientName, t);
             return (
               <li key={c.id} className={cn('rounded-lg border px-3 py-2', c.kind === 'review' ? 'border-warning/40 bg-warning/5' : 'border-border bg-card')}>
                 <div className="mb-1 flex items-center gap-2 text-xs">
-                  <Avatar name={author?.name ?? '?'} src={author?.avatar} size={16} agent={author?.actorType === 'agent'} />
-                  <span className="font-medium">{author?.name ?? t('common.someone', 'Someone')}</span>
+                  <Avatar name={author?.name ?? (c.authorId ? '?' : c.clientName || t('content.client'))} src={author?.avatar} size={16} agent={author?.actorType === 'agent'} />
+                  <span className="font-medium">{name ?? t('common.someone', 'Someone')}</span>
                   {c.kind === 'review' && <span className="rounded bg-warning/15 px-1.5 py-px text-[11px] font-medium text-warning">{t('content.comments.review')}</span>}
                   <span className="text-faint">{fmtRelative(c.createdAt)}</span>
                 </div>
@@ -177,11 +180,12 @@ function Trail({ itemId }: { itemId: string }) {
     <ul className="space-y-1.5">
       {rows.map((r) => {
         const actor = r.actorId ? users.get(r.actorId) : undefined;
+        const client = r.diff?.clientLink?.to;
         return (
           <li key={r.id} className="flex items-center gap-2 text-xs text-muted-foreground">
             {actor ? <Avatar name={actor.name} src={actor.avatar} size={16} agent={actor.actorType === 'agent'} /> : <span className="mx-1 h-1.5 w-1.5 rounded-full bg-border-strong" />}
             <span className="min-w-0 truncate">
-              <span className="font-medium text-foreground/80">{actor?.name ?? t('content.activity.system')}</span>{' '}
+              <span className="font-medium text-foreground/80">{actor?.name ?? (client ? clientLabel(client.name, t) : t('content.activity.system'))}</span>{' '}
               {t(`content.activity.${r.action}`, r.action)}
               {r.via && <span className="text-faint"> · {r.via}</span>}
             </span>

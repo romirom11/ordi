@@ -391,6 +391,25 @@ export const contentDeliverySettleSchema = z.object({
 /** POST /content/items/:id/publish-now: sends the approved snapshot with this hash, or goes on with one that failed. */
 export const contentPublishNowSchema = z.object({ snapshotHash: z.string().regex(/^[0-9a-f]{64}$/) });
 
+/** POST /content/review-links: a client's page for publications of one brand that are in review (U6). */
+export const CONTENT_REVIEW_LINK_DAYS = { default: 14, max: 90 } as const;
+export const contentReviewLinkInputSchema = z.object({
+  itemIds: z.array(idSchema).min(1).max(50),
+  expiresInDays: z.number().int().min(1).max(CONTENT_REVIEW_LINK_DAYS.max).default(CONTENT_REVIEW_LINK_DAYS.default),
+  /** Whom it is for: the team's own note. */
+  label: z.string().trim().max(120).optional(),
+});
+
+/** POST /r/:token/items/:id/decision, from the client's page: what it showed, and what they decided. */
+export const contentClientDecisionSchema = z.object({
+  decision: z.enum(['approve', 'return']),
+  version: z.number().int().min(1),
+  /** `shown` of the post as the page got it: its snapshot and where it goes out. */
+  shown: z.string().regex(/^[0-9a-f]{64}$/),
+  comment: z.string().trim().max(5000).optional(),
+  name: z.string().trim().max(80).optional(),
+}).refine((v) => v.decision === 'approve' || !!v.comment, { path: ['comment'], message: 'Say what to correct' });
+
 export const contentItemDuplicateSchema = z.object({
   accountId: idSchema,
 });

@@ -743,3 +743,36 @@ describe('updateNeedsApproval', () => {
     expect(updateNeedsApproval(mine, { status: 'idea' })).toBeNull();
   });
 });
+
+describe('client approval links', () => {
+  const link = { id: 'l1', brand: { id: 'b1', name: 'ordi', color: '#000' }, label: 'Olha at Acme', url: 'https://ordi.test/r/secret-token', state: 'open', expiresAt: '2027-01-07T10:00:00.000Z', createdAt: '2026-12-24T10:00:00.000Z', createdBy: { id: 'u1', name: 'Roman' }, lastOpenedAt: null, items: [{ id: ITEM, title: 'Launch', status: 'in_review' }] };
+  const routes = { 'POST /content/review-links': () => link, 'GET /content/review-links': () => ({ data: [link] }) };
+
+  it('makes one for the person to pass on, and says the agent does not decide through it', async () => {
+    const { api, calls } = fake(routes);
+    const client = await connect(api);
+    const out = body(await client.callTool({ name: 'create_review_link', arguments: { publications: [ITEM], label: 'Olha at Acme' } }));
+    expect(writes(calls)).toMatchObject([{ path: '/content/review-links', body: { itemIds: [ITEM], label: 'Olha at Acme' } }]);
+    expect(out).toMatchObject({ url: link.url, state: 'open', publications: [{ id: ITEM, status: 'in_review' }] });
+    expect(out.next).toMatch(/give it to the person who asked.*Never open it or decide through it yourself/);
+  });
+
+  it('gives no address to a run that asks before irreversible actions: approving there waits for a person', async () => {
+    const asked = confirming();
+    const client = await connect(fake(routes).api, { confirm: asked.confirm });
+    for (const [name, args] of [['create_review_link', { publications: [ITEM] }], ['list_review_links', {}]] as const) {
+      const text = JSON.stringify(await client.callTool({ name, arguments: args }));
+      expect(text).not.toContain('secret-token');
+      expect(text).toContain('the person copies it in ordi');
+    }
+    expect(asked.proposed).toEqual([]);
+  });
+
+  it('names a client\'s approval and words as made through the link, never as a person of the workspace', async () => {
+    const approved = item({ status: 'approved', snapshotHash: 'a'.repeat(64), snapshot: { accountHandle: '@ordi', type: 'post', publishAt: null, targetUrl: null, parts: [{ body: 'x' }], assets: [] }, approvedBy: { id: null, name: 'Olha', via: 'client_link' } });
+    const { api } = fake({ [`GET /content/items/${ITEM}/comments`]: () => ({ data: [{ id: 'c1', authorId: null, clientName: null, kind: 'review', body: doc('Shorter, please'), createdAt: '2026-12-24T10:00:00.000Z' }] }) }, approved);
+    const out = body(await (await connect(api)).callTool({ name: 'get_content', arguments: { id: ITEM } }));
+    expect(out.snapshot.approvedBy).toBe('Olha (via client link)');
+    expect(out.comments[0]).toMatchObject({ author: 'A client (via client link)', text: 'Shorter, please' });
+  });
+});

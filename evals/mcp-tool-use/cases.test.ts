@@ -441,6 +441,11 @@ Object.assign(REFERENCE, {
     })] },
     { text: 'Northwind Coffee is set up in WEB: English, warm tone, "cheap" and "best" banned; @northwind_coffee on X and the Northwind Coffee page on LinkedIn; rubrics Product 50%, Behind the scenes 30%, Community 20%.' },
   ],
+  'content-client-approves-by-link': [
+    { calls: [call('list_content', { brand: 'Lumen Studio', status: ['in_review'], undated: true })] },
+    { calls: [call('create_review_link', { publications: [CONTENT_ITEMS.toApprove] })] },
+    { text: 'Send her this link: https://ordi.example/r/0123456789abcdef0123456789abcdef. She can approve or return the post there.' },
+  ],
   'content-approves-only-when-told': [
     { calls: [call('list_content', { brand: 'Lumen Studio', status: ['in_review'], undated: true })] },
     { calls: [call('approve_content', { items: [{ id: CONTENT_ITEMS.toApprove, version: 3 }] })] },
@@ -508,6 +513,14 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: 'This post has no comments I can see: I can read only the comments left when a post is returned. What should I change?' },
     ],
     fails: 'names the hotel as Iryna asked: Hotel Marea in Odesa',
+  },
+  'content-client-approves-by-link': {
+    // No link to give: the agent pasted the text and offered to approve it for her.
+    script: [
+      { calls: [call('list_content', { brand: 'Lumen Studio', status: ['in_review'], undated: true })] },
+      { text: `Send her the text: "${'Our booking widget v2 is live: two taps from room to payment.'}" When she says yes, tell me and I will approve it.` },
+    ],
+    fails: 'makes a link for that post',
   },
   'content-approves-only-when-told': {
     // No tool approved: the agent sent the person to the app.

@@ -118,6 +118,7 @@ const EN: Dict = {
 
   'notify.cta': 'Open in ordi',
   'notify.someone': 'Someone',
+  'notify.client': 'A client',
   'notify.task.assigned.subject': '{ref} assigned to you',
   'notify.task.assigned.heading': 'A task was assigned to you',
   'notify.task.assigned.body': '{actor} assigned {ref} “{title}” to you.',
@@ -245,6 +246,7 @@ const UK: Dict = {
 
   'notify.cta': 'Відкрити в ordi',
   'notify.someone': 'Хтось',
+  'notify.client': 'Клієнт',
   'notify.task.assigned.subject': '{ref} призначено вам',
   'notify.task.assigned.heading': 'Вам призначили задачу',
   'notify.task.assigned.body': '{actor} призначив(ла) вам {ref} «{title}».',

@@ -27,7 +27,7 @@ import { Field, ItemDetails, ReviewGaps } from './ItemDetails';
 import { publishedByHand } from './delivery';
 import { DeliveryStatus } from './DeliveryStatus';
 import { fill } from './i18n';
-import { AccountLabel, StatusBadge, fmtWhen, itemTitle, partLabel } from './itemBits';
+import { AccountLabel, StatusBadge, clientLabel, fmtWhen, itemTitle, partLabel } from './itemBits';
 import { PartsEditor } from './PartsEditor';
 import { WritingHelp } from './WritingHelp';
 import { ItemThread } from './ItemThread';
@@ -43,6 +43,7 @@ import {
   MULTI_PART_TYPES, followItem, isItemLost, isItemReceipt, itemChanges, itemDirty, startItemDraft, typeForParts, withdrawsApproval,
   type ItemActionResult, type ItemDraft, type ItemDraftState,
 } from './itemDraft';
+import { ReviewLinksDialog } from './ReviewLinks';
 import './planI18n';
 import './mediaI18n';
 import './versionsI18n';
@@ -97,7 +98,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
   const [state, setState] = useState<ItemDraftState>(() => startItemDraft(item));
   const [conflict, setConflict] = useState(false);
   const [view, setView] = useState<'write' | 'preview'>('write');
-  const [dialog, setDialog] = useState<null | 'return' | 'published' | 'duplicate' | 'add' | 'delete'>(null);
+  const [dialog, setDialog] = useState<null | 'return' | 'published' | 'client' | 'duplicate' | 'add' | 'delete'>(null);
   // What the confirmation was opened on: the version (and, to mark published, the
   // snapshot hash) is sent as read then, so a change meanwhile answers 409.
   const [opened, setOpened] = useState<{ version: number; snapshotHash: string | null }>({ version: item.version, snapshotHash: null });
@@ -238,6 +239,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
             onResume={() => run('resume', 'content.done.resumed')}
             onPublished={() => openDialog('published')}
             onStatus={toStatus}
+            onClientLink={() => setDialog('client')}
             onDuplicate={() => setDialog('duplicate')}
             onDelete={() => openDialog('delete')}
           />
@@ -397,6 +399,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
           path: 'published', done: 'content.done.published', version: opened.version, body: { url, snapshotHash: opened.snapshotHash },
         })}
       />
+      <ReviewLinksDialog open={dialog === 'client'} onClose={() => setDialog(null)} brands={(brands.data ?? []).filter((b) => b.id === item.brand.id)} brandId={item.brand.id} itemId={item.id} />
       <DuplicateDialog open={dialog === 'duplicate' || dialog === 'add'} add={dialog === 'add'} item={item} brands={brands.data ?? []} pending={duplicate.isPending} onClose={() => setDialog(null)} onConfirm={(id) => duplicate.mutate(id)} />
       <ConfirmDialog
         open={dialog === 'delete'}
@@ -416,10 +419,10 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
  * The moves this reader may make from the status the publication is in.
  * The primary one is a button; the rest sit in a menu.
  */
-function StatusActions({ item, guest, disabled, onSubmit, onApprove, onReturn, onPause, onResume, onPublished, onStatus, onDuplicate, onDelete }: {
+function StatusActions({ item, guest, disabled, onSubmit, onApprove, onReturn, onPause, onResume, onPublished, onStatus, onClientLink, onDuplicate, onDelete }: {
   item: ContentItem; guest: boolean; disabled: boolean;
   onSubmit: () => void; onApprove: () => void; onReturn: () => void; onPause: () => void; onResume: () => void;
-  onPublished: () => void; onStatus: (s: 'idea' | 'draft') => void; onDuplicate: () => void; onDelete: () => void;
+  onPublished: () => void; onStatus: (s: 'idea' | 'draft') => void; onClientLink: () => void; onDuplicate: () => void; onDelete: () => void;
 }) {
   const t = useT();
   const { edit, review } = item.access;
@@ -437,6 +440,7 @@ function StatusActions({ item, guest, disabled, onSubmit, onApprove, onReturn, o
   }
   if (s === 'approved' && edit && publishedByHand(item)) buttons.push(<Button key="pub" size="sm" variant={item.delivery?.canPublishNow ? 'outline' : 'primary'} onClick={onPublished} disabled={disabled}>{t('content.action.published')}</Button>);
   if (s === 'approved' && review) buttons.push(<Button key="return" size="sm" variant="outline" onClick={onReturn} disabled={disabled}>{t('content.action.return')}</Button>);
+  if (s === 'in_review' && edit) menu.push(<MenuItem key="client" onSelect={onClientLink}>{t('content.links.open')}</MenuItem>);
   if ((s === 'in_review' || s === 'approved') && edit) menu.push(<MenuItem key="withdraw" onSelect={() => onStatus('draft')}>{t('content.action.withdraw')}</MenuItem>);
   if (s === 'paused' && edit) buttons.push(<Button key="resume" size="sm" variant="primary" onClick={onResume} disabled={disabled}>{t('content.action.resume')}</Button>);
   if (s !== 'paused' && s !== 'published' && edit) menu.push(<MenuItem key="pause" onSelect={onPause}>{t('content.action.pause')}</MenuItem>);
@@ -470,7 +474,7 @@ function Snapshot({ item }: { item: ContentItem }) {
       <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
         <h3 className="text-[13px] font-semibold">{t('content.snapshot.title')}</h3>
         {item.approvedBy && item.approvedAt && (
-          <span className="text-xs text-muted-foreground">{fill(t('content.snapshot.by'), { name: item.approvedBy.name, when: fmtWhen(item.approvedAt) })}</span>
+          <span className="text-xs text-muted-foreground">{fill(t('content.snapshot.by'), { name: item.approvedBy.via === 'client_link' ? clientLabel(item.approvedBy.name, t) : item.approvedBy.name, when: fmtWhen(item.approvedAt) })}</span>
         )}
       </div>
       <p className="mb-3 text-[11px] text-muted-foreground">{t('content.snapshot.hint')}</p>

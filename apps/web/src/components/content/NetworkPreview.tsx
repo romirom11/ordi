@@ -15,23 +15,26 @@ import { foldText } from './fold';
 import './planI18n';
 import './versionsI18n';
 
-export function NetworkPreview({ parts, network, handle, color, media = [] }: {
+export function NetworkPreview({ parts, network, handle, color, media = [], folded = true }: {
   parts: ReadonlyArray<{ body: string }>;
   network: { kind: string; name: string; charLimit: number | null };
   handle: string;
   /** The brand's colour, for the avatar. */
   color: string;
   media?: readonly ContentItemAsset[];
+  /** False for somebody who has to read all of it: the text past the cut is not greyed. */
+  folded?: boolean;
 }) {
   const t = useT();
   const shown = parts.filter((p) => p.body.trim());
-  const folds = shown.some((p) => foldText(p.body, network.kind).rest);
+  const cut = (body: string) => (folded ? foldText(body, network.kind) : { head: body, rest: '' });
+  const folds = shown.some((p) => cut(p.body).rest);
   return (
     <div className="space-y-2" data-testid="network-preview">
       <div className="mx-auto max-w-[440px] rounded-xl border border-border bg-card p-3">
         {shown.length === 0 && media.length === 0 && <p className="py-6 text-center text-xs text-muted-foreground">{t('content.preview.empty')}</p>}
         {(shown.length ? shown : media.length ? [{ body: '' }] : []).map((p, i, all) => {
-          const { head, rest } = foldText(p.body, network.kind);
+          const { head, rest } = cut(p.body);
           const over = network.charLimit === null ? 0 : contentTextLength(p.body) - network.charLimit;
           const last = i === all.length - 1;
           return (

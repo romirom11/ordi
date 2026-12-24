@@ -58,6 +58,11 @@ export function fmtDayHeading(d: Date): string {
   return d.toLocaleDateString(appLocale(), { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
+/** Whoever answered on a client's page: the name they typed, if any, which proves nobody. */
+export function clientLabel(name: string | null | undefined, t: (k: string) => string): string {
+  return `${name || t('content.client')} (${t('content.viaLink')})`;
+}
+
 /** Date and time in the reader's zone. */
 export function fmtWhen(iso: string): string {
   const d = new Date(iso);

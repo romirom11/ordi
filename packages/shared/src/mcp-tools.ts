@@ -286,6 +286,10 @@ export const MCP_TOOLS = {
   // Sends it out of ordi, and a post cannot be called back.
   publish_content_now: { title: 'Publish an approved publication now', kind: 'destructive', openWorld: true },
   settle_content_delivery: { title: 'Settle what became of an unfinished publishing', kind: 'write' },
+  // Whoever holds the link approves (U6), but it goes nowhere by itself, and can be revoked.
+  create_review_link: { title: 'Make a client approval link', kind: 'write' },
+  list_review_links: { title: 'List client approval links', kind: 'read' },
+  revoke_review_link: { title: 'Revoke a client approval link', kind: 'write', idempotent: true },
   duplicate_content: { title: 'Copy a publication to another account', kind: 'write' },
   pause_content: { title: 'Pause or resume a publication', kind: 'write' },
   comment_on_content: { title: 'Comment on a publication', kind: 'write' },
