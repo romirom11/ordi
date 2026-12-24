@@ -307,6 +307,39 @@ acts with the person's own access and asks before anything irreversible
 each conversation keeps only its session transcript under
 `AGENT_WORK_DIR/conversations/<id>`.
 
+**Dictating to the assistant.** The composer has a microphone wherever speech
+can be recognised. It needs **https**: browsers give no microphone to a page on
+plain http, except on `localhost`.
+
+- **Without any setup** the browser's own recognition is used, where there is
+  one (Chrome, Edge, Safari; not Firefox, not the desktop app). It is the
+  browser's service, not ordi's: **it may send the sound to the browser's
+  vendor**, Google, Microsoft or Apple, and ordi gets only the text. It hears
+  one language at a time. The person is told this before the first recording.
+- **With the workspace's own transcription** (Settings → Agents → **Voice**,
+  off by default, for `agents.manage`) recordings go from the browser to ordi
+  and from there to the service you connect. It takes Ukrainian and English in
+  one sentence and also works in the desktop app.
+  - *OpenAI*: an API key; the model is `gpt-transcribe`. OpenAI bills the
+    minutes to that key, $0.0045 each in December 2026.
+  - *Your own server*: any address with an OpenAI-compatible
+    `/audio/transcriptions`, given up to its `/v1`. It must be https, or http
+    on this machine or on the container network under a name without dots
+    (`http://whisper:8000/v1`). A key is optional. Redirects are not followed.
+
+"Check and save" sends one second of a quiet tone and saves only if the service
+answers. The key is encrypted with `ENCRYPTION_KEY` and never shown again;
+change the address and it is dropped, so enter it anew.
+
+What leaves ordi with a recording: the sound, and the names and keys of up to 50
+active projects the speaker can open, so that they are spelled right. The API
+holds the recording in memory while it is sent and stores neither it nor its
+text; a failure is logged with the reason and the size only. What the service
+keeps is up to its own terms. Limits: 3 minutes in the app, 10 MB at the API,
+60 recordings an hour per person and API process. Three minutes is about
+1.5 MB, so a reverse proxy with a small body limit (nginx allows 1 MB by
+default) needs `client_max_body_size 11m`.
+
 **Sizing the worker for chat.** Task runs and assistant turns share the
 worker's slots (`AGENT_WORKER_CONCURRENCY`). A queued turn is claimed before
 queued task runs, and the standalone worker long-polls the API, so with a

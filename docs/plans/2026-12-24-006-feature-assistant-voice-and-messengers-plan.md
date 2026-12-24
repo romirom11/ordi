@@ -103,15 +103,18 @@ The owner: "I would write or say by voice that a task should be created, and it 
 
 ### Key Technical Decisions
 
-- KTD1. **What browsers do** (checked 2026-12-24 in the vendors' docs; U1 tests what can be tested and corrects this table):
+- KTD1. **What browsers do** (vendors' docs, then U1's own tests on 2026-12-24, on macOS 27.2 with synthetic speech only):
 
   | Where | Browser recognition | Recording for the workspace's transcription |
   |---|---|---|
-  | Chrome, Edge | yes, prefixed, by default on the vendor's server | yes, WebM/Opus |
-  | Safari | yes, prefixed, needs Siri or Dictation on | yes, MP4/AAC |
-  | Firefox | behind a flag only | yes |
-  | macOS app (WKWebView) | not relied on | yes, with `NSMicrophoneUsageDescription` and the audio-input entitlement |
-  | Windows app (WebView2) | not relied on | yes |
+  | Chrome | yes, on Google's server. **Tested** in Chrome 159 through ordi's panel: a Ukrainian sentence came back exact; a mixed one did not ("таску в OPS перевірити staging" → "та сковопс перевірити стидзен"). It takes the microphone as a track, so its level is shown | yes, WebM/Opus. **Tested** with Chromium's fake microphone |
+  | Edge | the same API, on Microsoft's server; not tested | as Chrome; not tested |
+  | Other Chromium browsers | the API is there, often without a service behind it: it ends in a `network` error, which the panel explains | as Chrome |
+  | Safari | `webkitSpeechRecognition` exists in WebKit 26.5; needs Siri or Dictation on. Not tested with speech | yes; WebKit 26.5 supports WebM/Opus and MP4. **Tested** in Playwright's WebKit with a generated tone, not a microphone |
+  | Firefox | behind a flag only, by its docs; Playwright's Firefox did not start on this macOS. Without the API ordi shows no button (tested) | yes, by its docs; not tested |
+  | macOS app (WKWebView) | the name exists on `tauri://localhost`, whether it recognises is unknown: not offered | the page is a secure context with `getUserMedia` and `MediaRecorder` (**tested** in a bare WKWebView); wry grants the page's request, macOS asks with `NSMicrophoneUsageDescription`. A real recording in the app is not tested |
+  | Windows app (WebView2) | not offered | wry leaves the request to WebView2, which asks the person by default (Microsoft's docs). Not tested |
+  | Linux app (WebKitGTK) | not offered | wry does not turn on media streams, so expect no button. Not tested |
 
 - KTD2. **The model is `gpt-transcribe`.** It takes several expected languages (`languages[]`) and literal terms (`keywords[]`). `whisper-1` and the `gpt-4o-transcribe` family shut down on 2027-02-26. A server of one's own gets the older `prompt` field instead, which is what such servers know.
 - KTD3. **`POST /assistant/transcriptions`** takes one audio file from a signed-in session and answers with its text. `domains/assistant/transcription.ts` holds the provider call, which U4 and U5 reuse.

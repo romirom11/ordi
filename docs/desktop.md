@@ -148,6 +148,34 @@ is `src/background.rs`.
   I close the window". The shell keeps it in `desktop.json` in the app's config
   folder, because a close has to be answered before the page loads too.
 
+## 4c. The microphone
+
+Dictating to the assistant uses the page's own `getUserMedia` and
+`MediaRecorder`, and only the workspace's transcription (Settings → Agents →
+Voice, deployment.md §3b). The web view's speech recognition is not offered:
+WKWebView has `webkitSpeechRecognition` by name, but nobody has seen it
+recognise in an app.
+
+- **macOS.** wry answers the page's request with "grant", so the only question is
+  macOS's own, once. Its text is `NSMicrophoneUsageDescription` in
+  `src-tauri/Info.plist` (merged into the bundle's by the Tauri CLI) and, in
+  Ukrainian, `src-tauri/infoplist/uk.lproj/InfoPlist.strings`. Without the key
+  macOS lets no app listen. `Entitlements.plist` has
+  `com.apple.security.device.audio-input`, which the hardened runtime requires.
+  Today's releases are not signed with a certificate, so neither applies yet: it
+  is there for the day they are. Unsigned, each update is a new app to macOS,
+  so expect it to ask for the microphone again after an update.
+- **Windows.** wry handles only the clipboard permission; WebView2 asks the
+  person about the microphone itself. `http://tauri.localhost` counts as secure.
+- **Linux.** wry does not turn on media streams in WebKitGTK, so expect no
+  microphone button.
+- **Closing the window** to the tray ends a recording: what was said still
+  becomes text in the draft, but nothing listens unseen.
+
+Tried so far: `tauri build` puts both texts in the bundle, and a bare WKWebView
+on `tauri://localhost` has everything the page needs. A recording in the
+packaged app, on either system, is still to be tried by hand.
+
 ## 5. Icons
 
 The mark has one source, `apps/web/src/assets/ordi-mark.svg`. The favicon and

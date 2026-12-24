@@ -6,15 +6,48 @@
  * Assistant card's settings and usage need `agents.manage`.
  */
 import { Hono } from 'hono';
-import { assistantConversationPatchSchema, assistantMessageInputSchema, assistantReadInputSchema, assistantSearchInputSchema, assistantSettingsInputSchema } from '@ordi/shared';
+import { assistantConversationPatchSchema, assistantMessageInputSchema, assistantReadInputSchema, assistantSearchInputSchema, assistantSettingsInputSchema, assistantVoiceInputSchema, DICTATION_MAX_BYTES } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, requireSession, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
+import { err } from '../../lib/errors';
 import { registerAssistantHooks } from '../agents/assistant-hooks';
 import * as service from './service';
 import * as settings from './settings';
+import * as voice from './voice-settings';
+import { transcribe, voiceError } from './transcription';
 
 registerAssistantHooks(service.assistantRunHooks);
+
+/** The multipart envelope around the recording. */
+const FORM_OVERHEAD_BYTES = 16 * 1024;
+
+/**
+ * The recording out of its form. The size is held while the body arrives,
+ * whatever length it was announced with, so an endless one is never kept.
+ */
+async function readRecording(req: Request): Promise<File> {
+  const max = DICTATION_MAX_BYTES + FORM_OVERHEAD_BYTES;
+  if (Number(req.headers.get('content-length')) > max) throw voiceError('too_large');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = req.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      void reader.cancel().catch(() => {});
+      throw voiceError('too_large');
+    }
+    chunks.push(value);
+  }
+  const form = await new Response(Buffer.concat(chunks), { headers: { 'content-type': req.headers.get('content-type') ?? '' } })
+    .formData().catch(() => null);
+  const file = form?.get('file');
+  if (!(file instanceof File)) throw err.validation('file field required (multipart/form-data)');
+  return file;
+}
 
 export function assistantRoutes() {
   const app = new Hono<AppEnv>();
@@ -24,10 +57,14 @@ export function assistantRoutes() {
   // credential, and the caller's own use of the monthly limit.
   app.get('/', guard('assistant.use'), async (c) => {
     const actor = currentActor(c);
-    const [config, usage, refusal] = await Promise.all([settings.loadSettings(), settings.monthUsage(actor.userId), settings.turnRefusal(actor.userId)]);
+    const [config, usage, refusal, transcription] = await Promise.all([
+      settings.loadSettings(), settings.monthUsage(actor.userId), settings.turnRefusal(actor.userId), voice.voiceDestination(),
+    ]);
     return c.json({
       enabled: config.enabled, refusal,
       usage, limits: { monthlyTurnLimit: config.monthlyTurnLimit, monthlyCostLimitUsd: config.monthlyCostLimitUsd },
+      // Whom a dictated recording goes to; null when the workspace has no transcription.
+      transcription: config.enabled ? transcription : null,
     });
   });
 
@@ -68,6 +105,21 @@ export function assistantRoutes() {
   app.get('/conversations/:id/runs/:runId/events', guard('assistant.use'), requireSession, async (c) => {
     const after = Number(c.req.query('after') ?? 0) || 0;
     return c.json({ data: await service.getTurnEvents(currentActor(c), c.req.param('id'), c.req.param('runId'), after) });
+  });
+
+  // One recording (multipart, field `file`), one text. Nothing of it is kept.
+  app.post('/transcriptions', guard('assistant.use'), requireSession, async (c) => {
+    const actor = currentActor(c);
+    const file = await readRecording(c.req.raw);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return c.json(await transcribe({ actor, bytes, mime: file.type }));
+  });
+
+  app.get('/voice', guard('agents.manage'), async (c) => c.json(await voice.loadVoiceSettings()));
+
+  app.patch('/voice', guard('agents.manage'), requireSession, async (c) => {
+    const input = assistantVoiceInputSchema.parse(await c.req.json());
+    return c.json(await voice.updateVoiceSettings(currentActor(c), input));
   });
 
   app.get('/settings', guard('agents.manage'), async (c) => {

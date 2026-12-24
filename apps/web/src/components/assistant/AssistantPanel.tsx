@@ -40,6 +40,7 @@ import { useAssistant } from './AssistantContext';
 import { LAUNCHER_ATTR } from './AssistantLauncher';
 import { AssistantMark } from './AssistantMark';
 import { ConversationList, waitingKey } from './ConversationList';
+import { DictationButton, DictationStrip } from './DictationStrip';
 import { pickedSkill, saveDraft, saveSkill, useDraft, useDraftSkill, type PickedSkill } from './drafts';
 import { UNNAMED } from './listFilters';
 import { ASSISTANT_DEFAULT_WIDTH, ASSISTANT_MAX_WIDTH, ASSISTANT_MIN_WIDTH } from './layout';
@@ -50,6 +51,7 @@ import { typedSkills } from './slash';
 import { SkillConfirmCard, SkillConfirmDialog, skillRefusal, skillRefusalText } from '../skills/SkillConfirm';
 import { SkillDialog } from '../skills/SkillDialog';
 import { fill } from '../skills/i18n';
+import { useDictation } from './useDictation';
 import { useThreadScroll } from './useThreadScroll';
 
 /** One message as it is sent: from which conversation, or a new one's place, on which page, running which skill. */
@@ -298,6 +300,13 @@ function Panel({ closing }: { closing: boolean }) {
   const composerRef = useRef<HTMLDivElement>(null);
   const focusComposer = () => composerRef.current?.querySelector('textarea')?.focus();
 
+  const dictation = useDictation({
+    userId, place, composerAt, composerRef, closing,
+    transcription: statusQ.data?.transcription?.name ?? null, ready: !!statusQ.data,
+    // Not on a phone, where the keyboard would cover the text to be checked.
+    onLanded: (textarea) => { if (mode !== 'full') textarea.focus(); },
+  });
+
   // A conversation that is gone (another browser archived nothing; a reset
   // database did) starts a fresh one instead of an error.
   useEffect(() => {
@@ -390,7 +399,7 @@ function Panel({ closing }: { closing: boolean }) {
       data-motion={closing ? 'out' : 'in'}
       style={{ ['--assistant-width' as string]: `${ctx.width}px` }}
       {...{ [KEEP_ATTR]: '' }}
-      onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); ctx.close(); } }}
+      onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); if (dictation.busy) dictation.cancel(); else ctx.close(); } }}
       className={cn(
         'assistant-panel fixed flex flex-col overflow-hidden bg-surface',
         mode === 'full' ? 'inset-0 z-40' : 'bottom-2 right-2 top-2 rounded-lg border border-border',
@@ -437,6 +446,7 @@ function Panel({ closing }: { closing: boolean }) {
           )}
       </div>
 
+      <DictationStrip dictation={dictation} here={view === 'thread' ? place : null} />
       {view === 'thread' && (
         <div className="shrink-0 border-t border-border p-2.5">
           {refusal && !setUp && <p role="status" className="mb-2 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-2 text-xs">{refusalText(t, refusal)}</p>}
@@ -471,6 +481,7 @@ function Panel({ closing }: { closing: boolean }) {
               aria-label={t('assistant.title')}
               className="max-h-40 min-h-[2.5rem] resize-none"
             />
+            {!setUp && <DictationButton dictation={dictation} disabled={!!refusal} />}
             {active ? (
               <Button size="sm" variant="outline" onClick={() => stop.mutate()} disabled={stop.isPending} aria-label={t('assistant.stop')}>
                 <Square size={13} /> {t('assistant.stop')}

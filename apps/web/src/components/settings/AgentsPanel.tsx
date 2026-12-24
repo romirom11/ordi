@@ -28,6 +28,7 @@ import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem
 import { SectionHead, SubHead, Field, RowList, StatusChip, Disclosure } from './primitives';
 import { CreateTeamBotDialog, TeamBotDialog, TeamBotSummary, useTeamBots } from './ExternalAgentsSection';
 import { AssistantCard } from './AssistantCard';
+import { VoiceCard } from './VoiceCard';
 import { agentStatus, listView, mergeAgents, noWorkerOnline, type AgentKind } from './agentList';
 import { Link } from '../../lib/router';
 import { useT, extendDict } from '../../lib/i18n';
@@ -983,6 +984,7 @@ export function AgentsPanel() {
 
       {/* ── The ordi assistant spends the same access (plan 2026-11-28-001, R24) ── */}
       <AssistantCard />
+      <VoiceCard />
 
       {/* ── One list: the agents ordi runs and the ones that connect from outside ── */}
       <section className="mt-10" aria-labelledby="agents-list">

@@ -105,3 +105,26 @@ export const assistantSkillConsents = pgTable('assistant_skill_consents', {
   skillVersion: integer('skill_version').notNull(),
   ...timestamps,
 }, (t) => ({ pk: primaryKey({ columns: [t.userId, t.skillId] }) }));
+
+/**
+ * Dictation for the assistant (plan 2026-12-24-006, U1): the workspace's own
+ * transcription, one row, id 'workspace'. Off until a holder of agents.manage
+ * connects a provider, since recordings leave ordi for it. No recording and
+ * no text of one is stored anywhere.
+ */
+export const assistantVoiceSettings = pgTable('assistant_voice_settings', {
+  id: text('id').primaryKey().default('workspace'),
+  enabled: boolean('enabled').notNull().default(false),
+  /** openai, or custom: an address that speaks the same API. */
+  provider: text('provider').notNull().default('openai'),
+  /** For custom only, up to and including its /v1. */
+  baseUrl: text('base_url'),
+  model: text('model').notNull(),
+  /** AES-GCM, never returned; a server of one's own may need none. */
+  secret: text('secret'),
+  /** When the provider last answered a check with these settings. */
+  checkedAt: timestamp('checked_at', { withTimezone: true }),
+  updatedBy: text('updated_by'),
+  ...timestamps,
+  version: version(),
+});

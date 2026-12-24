@@ -680,6 +680,13 @@
       "when": 1798083971823,
       "tag": "0096_square_archangel",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1798085673009,
+      "tag": "0097_assistant_voice",
+      "breakpoints": true
     }
   ]
 }
