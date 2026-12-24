@@ -36,6 +36,10 @@ describe('notifLink', () => {
     expect(notifLink({ type: 'invoice.paid', entityRef: null, payload: {} })).toBe('/finance');
   });
 
+  it('opens the quote the client answered', () => {
+    for (const type of ['quote.accepted', 'quote.declined']) expect(notifLink({ type, entityRef: null, payload: { quoteId: 'q1' } })).toBe('/finance/quotes/q1');
+  });
+
   it('routes the remaining families to their section', () => {
     expect(notifLink({ type: 'quote.accepted', entityRef: null, payload: {} })).toBe('/finance');
     expect(notifLink({ type: 'quote.declined', entityRef: null, payload: {} })).toBe('/finance');

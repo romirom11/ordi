@@ -1,0 +1,48 @@
+/**
+ * A quote's whole way through the interface: a draft opens from the list, is
+ * edited and marked as sent, and becomes one draft invoice; both pages link
+ * to each other. On a phone every amount stays on the screen.
+ */
+import { test, expect } from '@playwright/test';
+import { login, api } from './utils';
+
+test('a draft quote is edited, marked as sent and turned into an invoice', async ({ page }) => {
+  await login(page);
+  const name = `Quote client ${Date.now()}`;
+  const company = await api<{ id: string }>(page, 'post', '/companies', { name, status: 'active' });
+  const { id } = await api<{ id: string }>(page, 'post', '/quotes', {
+    companyId: company.id, issueDate: '2026-12-01', currency: 'EUR', items: [{ description: 'Design sprint', quantity: 2, unitPrice: 1000 }],
+  });
+
+  await page.goto('/finance');
+  await page.getByRole('button', { name: 'Quotes', exact: true }).click();
+  await page.getByRole('button', { name: new RegExp(name) }).press('Enter');
+  await expect(page).toHaveURL(new RegExp(`/finance/quotes/${id}$`));
+  await expect(page.getByText('Public link')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Create invoice' })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByLabel(/^Unit price/).fill('1500');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByText('€3,000.00').first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Mark as sent' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Mark as sent' }).click();
+  await expect(page.getByText('Public link')).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Polled: the shell takes a moment to fold its sidebar away.
+  const amount = page.getByRole('cell', { name: '€3,000.00' });
+  await expect.poll(async () => { const box = await amount.boundingBox(); return box!.x + box!.width; }).toBeLessThanOrEqual(390);
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await page.getByRole('button', { name: 'Create invoice' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Create invoice' }).click();
+  await expect(page).toHaveURL(/\/finance\/invoices\//);
+  await page.getByRole('link', { name: /from quote/ }).click();
+  await expect(page).toHaveURL(new RegExp(`/finance/quotes/${id}$`));
+  await expect(page.getByText('Invoice from this quote')).toBeVisible();
+  await expect(page.getByText('Marked as accepted')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create invoice' })).toHaveCount(0);
+});

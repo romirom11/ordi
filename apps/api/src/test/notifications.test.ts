@@ -341,6 +341,8 @@ describe('notification delivery', () => {
     expect(notificationPath('invoice.paid', { invoiceId: 'i1' })).toBe('/finance/invoices/i1');
     expect(notificationPath('payment.recorded', { invoiceId: 'i1' })).toBe('/finance/invoices/i1');
     expect(notificationPath('invoice.paid', {})).toBe('/finance');
+    expect(notificationPath('quote.accepted', { quoteId: 'q1' })).toBe('/finance/quotes/q1');
+    expect(notificationPath('quote.declined', { quoteId: 'q1' })).toBe('/finance/quotes/q1');
     expect(notificationPath('quote.accepted', {})).toBe('/finance');
     expect(notificationPath('quote.declined', {})).toBe('/finance');
     expect(notificationPath('content.publish_due', { itemId: 'c1' })).toBe('/content/publish?item=c1');

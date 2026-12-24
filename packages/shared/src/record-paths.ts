@@ -18,6 +18,7 @@ const RECORD_ROUTES = {
   lead: { what: 'a lead', pattern: '/leads/:id' },
   deal: { what: 'a deal', pattern: '/deals/:id' },
   invoice: { what: 'an invoice', pattern: '/finance/invoices/:id' },
+  quote: { what: 'a quote', pattern: '/finance/quotes/:id' },
   kbPage: { what: 'a knowledge base page', pattern: '/kb/:spaceId/:id' },
   publication: { what: 'a publication', pattern: '/content?item=:id' },
   brand: { what: 'a content brand', pattern: '/content/brands/:id' },
@@ -49,6 +50,8 @@ export const leadPath = (id: string): string => fill(RECORD_ROUTES.lead.pattern,
 export const dealPath = (id: string): string => fill(RECORD_ROUTES.deal.pattern, { id });
 /** An invoice: /finance/invoices/<id>. */
 export const invoicePath = (id: string): string => fill(RECORD_ROUTES.invoice.pattern, { id });
+/** A quote: /finance/quotes/<id>. */
+export const quotePath = (id: string): string => fill(RECORD_ROUTES.quote.pattern, { id });
 /** A knowledge base page: /kb/<spaceId>/<id>. */
 export const kbPagePath = (spaceId: string, id: string): string => fill(RECORD_ROUTES.kbPage.pattern, { spaceId, id });
 /** A publication of the content plan: /content?item=<id>. */

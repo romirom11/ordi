@@ -18,6 +18,7 @@ import { registerExpenseTools } from './finance-expenses';
 import { registerFinanceMonthsTools } from './finance-months';
 import { registerFinanceHoursTools } from './finance-hours';
 import { registerInvoiceTools } from './finance-invoices';
+import { registerQuoteTools } from './finance-quotes';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
 import { registerContentTools } from './content';
@@ -415,10 +416,6 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   reference: z.string().optional(), notes: z.string().optional(),
 }, ({ invoiceId, method, ...payment }) => wrap(() => client.post(apiPath`/invoices/${invoiceId}/payments`, { ...payment, method: method ?? 'bank' })));
 
-  server.tool('create_quote', 'Create a quote for a CRM company. It is not sent to anyone.', {
-  companyId: z.string(), issueDate: z.string(), items: z.array(z.object({ description: z.string(), quantity: z.number(), unitPrice: z.number() })),
-}, ({ companyId, issueDate, items }) => wrap(() => client.post('/quotes', { companyId, issueDate, items })));
-
   server.tool('create_note', 'Create a CRM note on a company, contact, lead or deal (line breaks are preserved; blank line = new paragraph)', {
   companyId: z.string().optional(), contactId: z.string().optional(), leadId: z.string().optional(), dealId: z.string().optional(), text: z.string(),
 }, ({ companyId, contactId, leadId, dealId, text: body }) => wrap(async () => {
@@ -696,6 +693,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerFinanceMonthsTools(server, client);
   registerFinanceHoursTools(server, client);
   registerInvoiceTools(server, client);
+  registerQuoteTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentBrandTools(server, client, { confirm: options.confirm });

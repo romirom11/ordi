@@ -7,7 +7,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 
 const FINANCE_KEYS = [
-  'invoice', 'invoices', 'invoice-send-preview', 'quotes', 'financeDashboard', 'profitability', 'ledger-transactions', 'widgetData',
+  'invoice', 'invoices', 'quote', 'quotes', 'send-preview', 'financeDashboard', 'profitability', 'ledger-transactions', 'widgetData',
 ] as const;
 
 export function refreshFinance(qc: QueryClient): void {
