@@ -246,9 +246,15 @@ export const dryRunCatalog: CatalogFactory = (client) => {
   });
 };
 
-/** The catalog a case runs against: a dry run's for one with `dryRun`, the confirming one for one with `confirm`. */
-export function catalogFor(c: { confirm?: 'irreversible'; dryRun?: true }): CatalogFactory | undefined {
+/** The catalog a case runs against: a dry run's for one with `dryRun`, a messenger turn's for one with `messenger`, the confirming one for one with `confirm`. */
+export function catalogFor(c: { confirm?: 'irreversible'; dryRun?: true; messenger?: { amounts: boolean } }): CatalogFactory | undefined {
   if (c.dryRun) return dryRunCatalog;
+  if (c.messenger) {
+    const restrict = c.messenger;
+    let n = 0;
+    // As mcp.routes.ts builds it for a messenger turn's token: restricted, and asking first.
+    return (client) => buildServer(client, { preload: 'run', restrict, confirm: { propose: async () => ({ proposalId: `proposal-${++n}`, waitingOn: WAITING_ON }) } });
+  }
   return c.confirm === 'irreversible' ? confirmingCatalog : undefined;
 }
 

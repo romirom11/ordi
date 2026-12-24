@@ -33,6 +33,7 @@ extendDict({
     'notif.secret.access_overridden': 'Someone changed who can access your secret',
     'notif.secret.expiring': 'A secret stops working in two weeks',
     'notif.secret.expired': 'A secret stops working today',
+    'notif.messenger.linked': 'A messenger account was connected to your assistant',
   },
   uk: {
     'notif.task.assigned': 'Вам призначено задачу',
@@ -60,6 +61,7 @@ extendDict({
     'notif.secret.access_overridden': 'Змінено доступ до вашого секрету',
     'notif.secret.expiring': 'Секрет перестане працювати за два тижні',
     'notif.secret.expired': 'Секрет сьогодні перестає працювати',
+    'notif.messenger.linked': 'До вашого асистента підключено акаунт месенджера',
   },
 });
 
@@ -109,6 +111,7 @@ export function notifLink(n: NotifRef): string | null {
   if (n.type === 'sales.work_digest') return '/crm/work';
   // The server's payload.link is absolute; the route is the part the router takes.
   if (n.type.startsWith('agent.credential_')) return '/settings/agents';
+  if (n.type === 'messenger.linked') return '/profile';
   return null;
 }
 

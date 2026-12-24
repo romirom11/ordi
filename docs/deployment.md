@@ -342,6 +342,49 @@ keeps is up to its own terms. Limits: 3 minutes in the app, 10 MB at the API,
 1.5 MB, so a reverse proxy with a small body limit (nginx allows 1 MB by
 default) needs `client_max_body_size 11m`.
 
+**The assistant in Telegram.** People can write to the assistant from a private
+chat with a bot of your own. It needs the assistant switched on (above).
+
+1. In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot`,
+   choose a name and a username, and copy the token.
+2. Paste it in **Settings → Agents → Messengers** (`agents.manage`) and press
+   "Check and connect". ordi asks Telegram who the bot is and keeps the token
+   encrypted with `ENCRYPTION_KEY`; it is never shown again.
+3. Each person links their own account in **Profile → Assistant in messengers**.
+
+This is the bot people talk to. The bot that publishes to a channel is set up at
+the brand; one bot can do both.
+
+How its messages arrive (Bot settings on the same card):
+
+- *ordi asks Telegram for them* (default). Needs only outgoing https to
+  `api.telegram.org`, so it works behind a firewall and without a public
+  address. The API process with workers on does it (`WORKERS_ENABLED`, on by
+  default); with several, one at a time, chosen through the database.
+- *Telegram sends them to ordi*. Needs `API_URL` to be an https address that
+  opens from the internet: Telegram calls
+  `<API_URL>/api/v1/messengers/telegram/webhook` and proves itself with a
+  secret ordi made for it. A process with workers still has to run: it handles
+  the messages and sends the answers.
+
+One bot can be read by one ordi. If a second one, a test copy for example, has
+the same token, Telegram gives each message to only one of them. The card then
+says that another program reads the bot's messages.
+
+What passes through Telegram: what people write to the bot, and what it answers.
+Telegram bots have no end-to-end encryption. ordi therefore never lets a turn
+from a messenger read project secrets, salaries, what people's hours cost or
+employees' personal data (why somebody is away, a birthday), and
+gives it amounts of money only after you switch on "Show amounts in messengers".
+A figure or a password somebody typed into a task's text is text: known shapes
+of passwords and keys are removed, a sentence about money is not. ordi erases the
+stored copy of a message once it is handled and of an answer once it is sent; the
+conversation itself stays in ordi, as the person's private one.
+
+`TELEGRAM_API_URL` points ordi at a
+[Bot API server you run](https://github.com/tdlib/telegram-bot-api) instead of
+`https://api.telegram.org`, for this bot and for publishing to channels.
+
 **Sizing the worker for chat.** Task runs and assistant turns share the
 worker's slots (`AGENT_WORKER_CONCURRENCY`). A queued turn is claimed before
 queued task runs, and the standalone worker long-polls the API, so with a

@@ -14,7 +14,7 @@ import type { AgentProposal } from './inbox';
 import { deliveryPoll } from '../components/content/delivery';
 import {
   AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_SEARCH_MIN, type AssistantPage, type AutomationDryRunView, type AutomationEvent, type AutomationMatchingEvent, type AutomationMatchingEventsInput, type AutomationNotify, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
-  type ContentAssetStatus, type ContentAssetType, type SkillDraftView, type SkillView, type SuggestionKindView, type SuggestionList, type SuggestionSettings, type SuggestionWorkspaceSettings,
+  type AssistantQuote, type ContentAssetStatus, type ContentAssetType, type MessengerProvider, type MessengersSettingsView, type MyMessengerView, type SkillDraftView, type SkillView, type SuggestionKindView, type SuggestionList, type SuggestionSettings, type SuggestionWorkspaceSettings,
 } from '@ordi/shared';
 
 export interface UserLookup {
@@ -345,6 +345,8 @@ export interface AssistantConversation {
   failed: boolean;
   /** Actions that wait for their approval. */
   pendingApprovals: number;
+  /** Held in a messenger, where the assistant sees less; null for the app's own, absent on an older server. */
+  channel?: { provider: MessengerProvider; amounts: boolean } | null;
   version: number;
 }
 
@@ -360,9 +362,13 @@ export interface AssistantMessage {
   status: string;
   runId: string | null;
   page: AssistantPage | null;
-  /** A decided proposal's { proposalId, status }; or kind 'not_started': the next turn was refused, with the reason. */
+  /**
+   * A decided proposal's { proposalId, status }; or kind 'not_started': the next turn was refused, with the reason.
+   * From a messenger: `channel`, and `quote`, somebody else's text passed on with it.
+   */
   meta: {
     proposalId?: string; status?: string; kind?: 'not_started'; reason?: AssistantRefusal['reason']; limit?: number;
+    channel?: MessengerProvider; quote?: AssistantQuote;
     /** On the person's message: the skill it runs, by name. */
     skill?: { id: string; name: string; by?: string | null };
     /** On an answer: the skills the assistant found by name and followed. */
@@ -414,6 +420,30 @@ export function useAssistantStatus(enabled = true): UseQueryResult<AssistantStat
     queryFn: () => api.get<AssistantStatus>('/assistant'),
     enabled,
     staleTime: 30_000,
+  });
+}
+
+/** Everything about the assistant in messengers is under this key. */
+export const MESSENGERS_KEY = ['messengers'] as const;
+
+/** The workspace's bot, for whoever manages agents. Read again while on screen: whether it answers changes by itself. */
+export function useMessengersSettings(): UseQueryResult<MessengersSettingsView> {
+  return useQuery({
+    queryKey: [...MESSENGERS_KEY, 'settings'],
+    queryFn: () => api.get<MessengersSettingsView>('/messengers'),
+    refetchInterval: 15_000,
+  });
+}
+
+/** The messengers I can write to the assistant from. `waiting`: a code is on screen, and the account is linked elsewhere. */
+export function useMyMessengers(enabled: boolean, waiting = false): UseQueryResult<MyMessengerView[]> {
+  return useQuery({
+    queryKey: [...MESSENGERS_KEY, 'mine'],
+    queryFn: () => api.get<{ data: MyMessengerView[] }>('/messengers/mine').then((r) => r.data),
+    enabled,
+    refetchInterval: waiting ? 2_000 : false,
+    // The person is in the messenger, maybe over this window.
+    refetchIntervalInBackground: waiting,
   });
 }
 

@@ -18,29 +18,37 @@
  * "not found" to anyone else, whatever their role.
  */
 import { getDb, schema, eq, and, desc, asc, gt, lt, inArray, or, sql, isNull, isNotNull } from '@ordi/db';
+import { randomBytes } from 'node:crypto';
 import { ulid } from 'ulid';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
-  type AssistantHistoryEntry, type AssistantMessageInput, type AssistantPage, type AssistantTurnPart, type AssistantTurnSkill,
+  AGENT_RUN_ACTIVE_STATUSES, MESSENGER_NAMES, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
+  type AssistantHistoryEntry, type AssistantMessageInput, type AssistantPage, type MessengerProvider,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { env } from '../../env';
 import { broadcaster } from '../../core/events';
-import { announceQueuedRun, finishRun, insertSubjectRun, loadRun, queueSubjectRun, revokeRunToken, type RunRow } from '../agents/runs';
+import { announceQueuedRun, finishRun, insertSubjectRun, loadRun, revokeRunToken, type RunRow } from '../agents/runs';
 import { listRunEvents, recordRunEvent } from '../agents/run-events';
 import { getProposal, listConversationProposals, type ProposalView } from '../agents/proposals';
 import { agentActor } from '../agents/run-service';
 import type { AssistantHooks, AssistantRunProfile } from '../agents/assistant-hooks';
 import { loadRolePermissions } from '../../core/rbac';
-import { turnRefusal, type TurnRefusal } from './settings';
+import { loadSettings, turnRefusal, type TurnRefusal } from './settings';
+import { saidIn, skillOf, type MessageSkill } from './message-skill';
 import { skillToRun } from './skills';
+import { dropChannelMessages, fromChannel, messageChannel, messageQuote, outcomeWithoutAmounts, outcomeWithoutSecrets, sameOrigin, turnChannel, turnParts } from './channel';
+import { channelHooks } from './channel-hooks';
 import { matchSnippet } from './snippet';
 
 const { assistantConversations: conversations, assistantMessages: messages, assistantSkills, assistantSkillConsents, agentRuns, agentRunEvents, agentProposals, users } = schema;
 
 type ConversationRow = typeof conversations.$inferSelect;
 type MessageRow = typeof messages.$inferSelect;
+
+/** What a conversation is about, by its first message: the person's own words or the skill they ran (saidIn), else what they forwarded. */
+const OPENING_TEXT = sql<string>`coalesce(nullif(btrim(${messages.text}), ''), ${messages.meta} -> 'quote' ->> 'text', '')`;
+const OPENING_ORDER = sql`(btrim(${messages.text}) = '' and ${messages.meta} -> 'skill' is null)`;
 
 /**
  * What one turn may do: few steps and minutes, since a person waits on it.
@@ -66,6 +74,12 @@ export interface ConversationView {
   failed: boolean;
   /** Actions it proposed that wait for the owner's approval. */
   pendingApprovals: number;
+  /**
+   * The messenger it is held in, or null. It is continued here under the
+   * messenger's restrictions (plan 2026-12-24-006, KD6): `amounts` says
+   * whether they let it read amounts of money.
+   */
+  channel: { provider: string; amounts: boolean } | null;
   version: number;
 }
 
@@ -84,16 +98,6 @@ export interface MessageView {
   meta: Record<string, unknown>;
   error: string | null;
   createdAt: string;
-}
-
-/** The skill a message runs, as it stood when it was sent: an edit or a deletion since is the next run's. */
-interface MessageSkill extends AssistantTurnSkill { id: string }
-const skillOf = (m: { meta: unknown }): MessageSkill | null => (m.meta as { skill?: MessageSkill } | null)?.skill ?? null;
-
-/** What a message says in one line: the skill it runs by its name, and the person's own words. */
-function saidIn(m: { text: string; meta: unknown }): string {
-  const skill = skillOf(m);
-  return skill ? [skill.name, m.text].filter(Boolean).join(': ') : m.text;
 }
 
 /** The chat names a skill; what it says is read where skills are. */
@@ -134,12 +138,12 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
   if (!rows.length) return [];
   const { db } = getDb();
   const ids = rows.map((r) => r.id);
-  const [active, firsts, answers, lasts, pending] = await Promise.all([
+  const [active, firsts, answers, lasts, pending, settings] = await Promise.all([
     db.select({ id: agentRuns.id, status: agentRuns.status, conversationId: agentRuns.conversationId }).from(agentRuns)
       .where(and(inArray(agentRuns.conversationId, ids), inArray(agentRuns.status, [...ACTIVE]))),
-    db.selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, text: messages.text, meta: messages.meta }).from(messages)
+    db.selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, text: OPENING_TEXT, meta: messages.meta }).from(messages)
       .where(and(inArray(messages.conversationId, ids), eq(messages.role, 'user')))
-      .orderBy(messages.conversationId, asc(messages.createdAt)),
+      .orderBy(messages.conversationId, OPENING_ORDER, asc(messages.createdAt)),
     // Stopped by the person: their own doing, so no news.
     db.selectDistinct({ conversationId: messages.conversationId }).from(messages)
       .innerJoin(conversations, eq(conversations.id, messages.conversationId))
@@ -150,6 +154,7 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
     db.select({ conversationId: agentProposals.conversationId, count: sql<number>`count(*)::int` }).from(agentProposals)
       .where(and(inArray(agentProposals.conversationId, ids), eq(agentProposals.status, 'pending'), gt(agentProposals.expiresAt, new Date())))
       .groupBy(agentProposals.conversationId),
+    rows.some((r) => r.channel) ? loadSettings() : null,
   ]);
   return rows.map((r) => {
     const run = active.find((a) => a.conversationId === r.id);
@@ -161,6 +166,7 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
       unread: answers.some((a) => a.conversationId === r.id),
       failed: !run && lasts.find((l) => l.conversationId === r.id)?.status === 'failed',
       pendingApprovals: pending.find((p) => p.conversationId === r.id)?.count ?? 0,
+      channel: r.channel ? { provider: r.channel, amounts: settings?.messengerAmounts ?? false } : null,
       version: r.version,
     };
   });
@@ -238,7 +244,8 @@ export async function getTurnEvents(actor: Actor, conversationId: string, runId:
   return listRunEvents(runId, afterSeq);
 }
 
-function notify(ownerId: string, conversationId: string, opts: { stateOnly?: boolean } = {}): void {
+/** Tells the owner's open panels that the conversation moved on. */
+export function notify(ownerId: string, conversationId: string, opts: { stateOnly?: boolean } = {}): void {
   // Ids only, to the owner alone: the panel reads the conversation again.
   // stateOnly: no message, title or archive changed, so a search says the same.
   broadcaster.broadcast({ event: 'assistant.conversation', data: { conversationId, ...opts }, userScope: [ownerId], sessionOnly: true });
@@ -312,46 +319,113 @@ async function automaticTurnRefusal(owner: typeof users.$inferSelect): Promise<T
  * proposal – rather than from a message the person just sent (which passed
  * the checks on its way in). A refusal keeps what waits queued, for the
  * person's next message, and says in the conversation why nothing started.
+ * What waits from a messenger is dropped instead, and the person told there:
+ * nobody would expect it to run by itself once the limit or their access is
+ * back, weeks later perhaps.
+ *
+ * A turn holds messages of one place, the app or a messenger, since its answer
+ * goes back there; what was written elsewhere meanwhile is the turn after it.
  */
-async function queueNextTurn(conversationId: string, opts: { automatic?: boolean } = {}): Promise<string | null> {
+export async function queueNextTurn(conversationId: string, opts: { automatic?: boolean } = {}): Promise<string | null> {
   const { db } = getDb();
   const [conv] = await db.select().from(conversations).where(eq(conversations.id, conversationId));
   if (!conv) return null;
-  const waiting = await db.select().from(messages)
+  const { taken: waiting, channel } = sameOrigin(await db.select().from(messages)
     .where(and(eq(messages.conversationId, conversationId), eq(messages.status, 'queued')))
-    .orderBy(asc(messages.createdAt));
+    .orderBy(asc(messages.createdAt)));
   if (!waiting.length || await activeRunOf(conversationId)) return null;
   const [owner] = await db.select().from(users).where(eq(users.id, conv.ownerId));
-  if (!owner?.isActive) return null;
-  if (opts.automatic) {
+  if (!owner?.isActive) {
+    await dropChannelMessages(db, [conversationId]);
+    return null;
+  }
+  if (opts.automatic || channel) {
     const refusal = await automaticTurnRefusal(owner);
     if (refusal) {
-      await db.insert(messages).values({
-        id: ulid(), conversationId, role: 'notice', text: `The next turn was not started: ${refusal.message}`, status: 'sent',
-        meta: { kind: 'not_started', reason: refusal.reason, ...(refusal.limit !== undefined ? { limit: refusal.limit } : {}) },
-      });
+      await refuseTurn(conv, refusal);
       return null;
     }
   }
-  // Each message keeps the page it was sent from: "here" in one is not "here" in the next.
-  const parts: AssistantTurnPart[] = waiting.map((m) => {
-    const page = m.page as AssistantPage | null;
-    const skill = skillOf(m);
-    return m.role === 'notice' ? { kind: 'notice', text: m.text } : skill ? { kind: 'skill', skill, text: m.text, page } : { kind: 'message', text: m.text, page };
-  });
+  // Asked for in a messenger, and access there has ended since: it never runs. What was written in the app goes on without it.
+  if (channel && await channelRefusal(channel, conv.ownerId, conv.id)) {
+    await dropChannelMessages(db, [conversationId]);
+    return queueNextTurn(conversationId, { automatic: true });
+  }
   const prompt = buildAssistantTurn({
-    person: { name: owner.name, locale: owner.locale, timezone: owner.timezone }, today: dayIn(owner.timezone), parts,
+    person: { name: owner.name, locale: owner.locale, timezone: owner.timezone }, today: dayIn(owner.timezone),
+    parts: turnParts(waiting, { withoutSecrets: !!conv.channel }), writtenIn: channel ? messengerName(channel) : null, newBlockId,
   });
   const [last] = await db.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.conversationId, conversationId))
     .orderBy(desc(agentRuns.createdAt)).limit(1);
-  const runId = await queueSubjectRun({
-    subject: 'conversation', subjectId: conversationId, agentUserId: owner.id, prompt, trigger: 'message',
-    requestedBy: owner.id, parentRunId: last?.id ?? null, sessionId: conv.sessionId,
+  // Together: a worker that starts the run at once finds which messages it answers.
+  const runId = await db.transaction(async (tx) => {
+    const queued = await insertSubjectRun(tx, {
+      subject: 'conversation', subjectId: conversationId, agentUserId: owner.id, prompt, trigger: 'message',
+      requestedBy: owner.id, parentRunId: last?.id ?? null, sessionId: conv.sessionId,
+    });
+    if (queued) {
+      await tx.update(messages).set({ status: 'sent', runId: queued })
+        .where(and(inArray(messages.id, waiting.map((m) => m.id)), eq(messages.status, 'queued')));
+    }
+    return queued;
   });
-  if (!runId) return null;
-  await db.update(messages).set({ status: 'sent', runId })
-    .where(and(inArray(messages.id, waiting.map((m) => m.id)), eq(messages.status, 'queued')));
+  if (runId) await announceQueuedRun(runId, 'message');
   return runId;
+}
+
+/** The next turn may not start: said in the conversation, and in the messenger when something from there waited for it. */
+async function refuseTurn(conv: ConversationRow, refusal: TurnRefusal): Promise<void> {
+  const told = await getDb().db.transaction(async (tx) => {
+    const dropped = await dropChannelMessages(tx, [conv.id]);
+    const [left] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.conversationId, conv.id), eq(messages.status, 'queued'))).limit(1);
+    // Another process was here first, and has said it.
+    if (!dropped.length && !left) return false;
+    await tx.insert(messages).values({
+      id: ulid(), conversationId: conv.id, role: 'notice', text: `The next turn was not started: ${refusal.message}`, status: 'sent',
+      meta: { kind: 'not_started', reason: refusal.reason, ...(refusal.limit !== undefined ? { limit: refusal.limit } : {}) },
+    });
+    const last = dropped.at(-1);
+    const channel = last && messageChannel(last);
+    if (!channel) return false;
+    await channelHooks()?.refused(tx, channel, { conversationId: conv.id, ownerId: conv.ownerId, messageId: last.id, refusal });
+    return true;
+  });
+  if (told) channelHooks()?.wake();
+}
+
+/**
+ * Ends what people who were deactivated had asked for in a messenger, the
+ * turn that runs included: it must not start or be answered once they are
+ * back. Called when a person is deactivated, and by the messenger worker for
+ * a turn queued at that very moment.
+ */
+export async function stopTurnsOfDeactivated(userId?: string): Promise<void> {
+  const { db } = getDb();
+  const theirs = and(eq(users.isActive, false), ...(userId ? [eq(users.id, userId)] : []));
+  const waiting = await db.selectDistinct({ id: conversations.id }).from(messages)
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId)).innerJoin(users, eq(users.id, conversations.ownerId))
+    .where(and(theirs, eq(messages.status, 'queued'), fromChannel));
+  if (waiting.length) await dropChannelMessages(db, waiting.map((c) => c.id));
+  const active = await db.select({ run: agentRuns }).from(agentRuns).innerJoin(users, eq(users.id, agentRuns.agentUserId))
+    .where(and(theirs, eq(agentRuns.subject, 'conversation'), inArray(agentRuns.status, [...ACTIVE]), sql`${agentRuns.error} is distinct from 'cancel requested'`));
+  for (const { run } of active) if (await turnChannel(run.id)) await stopRun(run, run.agentUserId);
+}
+
+const messengerName = (channel: string): string => MESSENGER_NAMES[channel as MessengerProvider] ?? channel;
+
+/** The id of one turn's blocks of other people's text: nobody writing such a text can know it (people-text.ts). */
+const newBlockId = (): string => randomBytes(12).toString('hex');
+
+/** Why a turn of this conversation may not be asked for or answered in the messenger now, or null. */
+async function channelRefusal(channel: string, ownerId: string, conversationId: string): Promise<string | null> {
+  const hooks = channelHooks();
+  return hooks ? hooks.accessRefusal(channel, ownerId, conversationId) : 'The messenger is not connected';
+}
+
+/** The turn is about to start, perhaps long after it was asked for: is it still allowed? */
+async function startRefusal(run: RunRow): Promise<string | null> {
+  const channel = run.conversationId ? await turnChannel(run.id) : null;
+  return channel ? channelRefusal(channel, run.agentUserId, run.conversationId!) : null;
 }
 
 /**
@@ -366,14 +440,19 @@ export async function stopConversation(actor: Actor, id: string): Promise<Conver
   return (await views([row]))[0]!;
 }
 
-async function stopTurn(actor: Actor, id: string): Promise<void> {
+/** Cancels the conversation's running turn and what waits behind it. The caller has checked whose it is. */
+export async function stopTurn(actor: Pick<Actor, 'userId'>, id: string): Promise<void> {
   const { db } = getDb();
   await db.update(messages).set({ status: 'cancelled' }).where(and(eq(messages.conversationId, id), eq(messages.status, 'queued')));
   const run = await activeRunOf(id);
-  if (run?.status === 'running') {
-    await db.update(agentRuns).set({ error: 'cancel requested' }).where(eq(agentRuns.id, run.id));
-    await recordRunEvent(run.id, 'status', { status: 'cancel_requested', by: actor.userId });
-  } else if (run) {
+  if (run) await stopRun(run, actor.userId);
+}
+
+async function stopRun(run: RunRow, by: string): Promise<void> {
+  if (run.status === 'running') {
+    await getDb().db.update(agentRuns).set({ error: 'cancel requested' }).where(eq(agentRuns.id, run.id));
+    await recordRunEvent(run.id, 'status', { status: 'cancel_requested', by });
+  } else {
     await revokeRunToken(run);
     await finishRun(run.id, { status: 'cancelled', error: 'cancelled' });
   }
@@ -558,17 +637,21 @@ async function startTurn(run: RunRow) {
     )).orderBy(asc(messages.createdAt))
     : [];
   // ordi's own "not started" notes are for the person; the model has nothing to do with them.
-  const history: AssistantHistoryEntry[] = earlier.filter((m) => saidIn(m).trim() && (m.meta as { kind?: string })?.kind !== 'not_started')
-    .map((m) => ({ role: m.role as AssistantHistoryEntry['role'], text: skillOf(m) ? `(runs the skill ${JSON.stringify(skillOf(m)!.name)}) ${m.text}`.trim() : m.text }));
+  const history: AssistantHistoryEntry[] = earlier.filter((m) => (saidIn(m).trim() || messageQuote(m)) && (m.meta as { kind?: string })?.kind !== 'not_started')
+    .map((m) => ({ role: m.role as AssistantHistoryEntry['role'], quote: messageQuote(m), text: skillOf(m) ? `(runs the skill ${JSON.stringify(skillOf(m)!.name)}) ${m.text}`.trim() : m.text }));
+  const messenger = conv?.channel
+    ? { name: messengerName(conv.channel), amounts: (await loadSettings()).messengerAmounts, answersThere: !!await turnChannel(run.id) }
+    : null;
   const firstMessage = conv && !conv.title && conv.titleSource === 'auto' && !earlier.some((m) => m.role === 'assistant')
-    ? (await db.select({ text: messages.text, meta: messages.meta }).from(messages).where(and(eq(messages.conversationId, conv.id), eq(messages.role, 'user')))
-      .orderBy(asc(messages.createdAt)).limit(1)).map(saidIn)[0] ?? null
+    ? (await db.select({ text: OPENING_TEXT, meta: messages.meta }).from(messages).where(and(eq(messages.conversationId, conv.id), eq(messages.role, 'user')))
+      .orderBy(OPENING_ORDER, asc(messages.createdAt)).limit(1)).map(saidIn)[0] ?? null
     : null;
   return {
     prompt: run.prompt,
-    promptIfSessionLost: buildAssistantTurnAfterLostSession({ personName: name, history, turn: run.prompt }),
-    systemAppend: buildAssistantRules({ personName: name, appUrl: env.appUrl }),
-    titleSource: firstMessage,
+    promptIfSessionLost: buildAssistantTurnAfterLostSession({ personName: name, history, turn: run.prompt, newBlockId }),
+    systemAppend: buildAssistantRules({ personName: name, appUrl: env.appUrl, messenger }),
+    // A message that only forwards somebody's text names no conversation: the next one may.
+    titleSource: firstMessage?.trim() || null,
   };
 }
 
@@ -607,10 +690,18 @@ async function turnFinished(run: RunRow, extra: { title: string | null }): Promi
     .where(and(eq(messages.runId, run.id), eq(messages.role, 'assistant')));
   if (!already) {
     const status = run.status === 'cancelled' ? 'cancelled' : run.status === 'failed' ? 'failed' : 'sent';
-    await db.insert(messages).values({
-      id: ulid(), conversationId: conv.id, role: 'assistant', text: run.summary ?? '', status, runId: run.id,
-      error: status === 'sent' ? null : run.error, meta: conv.kind === 'chat' ? await skillsFound(run) : {},
+    const text = run.summary ?? '';
+    const channel = await turnChannel(run.id);
+    const meta = conv.kind === 'chat' ? await skillsFound(run) : {};
+    await db.transaction(async (tx) => {
+      await tx.insert(messages).values({
+        id: ulid(), conversationId: conv.id, role: 'assistant', text, status, runId: run.id,
+        error: status === 'sent' ? null : run.error, meta,
+      });
+      // Asked for in a messenger, it is answered there: stored together, so a crash loses neither or both.
+      if (channel) await channelHooks()?.answered(tx, channel, { run, conversationId: conv.id, ownerId: conv.ownerId, status, text });
     });
+    if (channel) channelHooks()?.wake();
   }
   await db.update(conversations).set({
     sessionId: run.sessionId ?? conv.sessionId, lastMessageAt: new Date(),
@@ -637,10 +728,16 @@ async function proposalDecided(proposalId: string): Promise<void> {
   // As the owner reads it: what it changes, by the names they may see.
   const view = await getProposal(await agentActor(conv.ownerId), proposalId).catch(() => null);
   if (!view || view.status === 'pending') return;
-  const text = proposalOutcomeNotice({
+  let outcome: Parameters<typeof proposalOutcomeNotice>[0] = {
     decidedBy: view.decidedBy?.name ?? 'Someone', title: view.title, summary: view.summary, status: view.status,
     result: view.result, error: view.error, reason: view.declineReason,
-  });
+  };
+  // The approved call ran with the person's whole role: its answer may hold what a messenger's conversation may not read.
+  if (conv.channel) {
+    outcome = outcomeWithoutSecrets(outcome);
+    if (!(await loadSettings()).messengerAmounts) outcome = outcomeWithoutAmounts(view.tool, outcome);
+  }
+  const text = proposalOutcomeNotice(outcome);
   await db.insert(messages).values({
     id: ulid(), conversationId: conv.id, role: 'notice', text, status: 'queued', meta: { proposalId, status: view.status },
   });
@@ -652,6 +749,7 @@ async function proposalDecided(proposalId: string): Promise<void> {
 export const assistantRunHooks: AssistantHooks = {
   profile: () => ASSISTANT_RUN_PROFILE,
   start: startTurn,
+  startRefusal,
   finished: turnFinished,
   proposalDecided,
 };

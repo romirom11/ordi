@@ -6,15 +6,11 @@
  *   approved is what appears, character for character.
  * - The media go with the first part: as its caption when the text fits one,
  *   otherwise as a post of their own right before it.
- * - The Bot API has no idempotency key. So a request counts as not sent only
- *   when Telegram says so (`ok: false` with a 4xx) or when no connection was
- *   made. A timeout, a dropped connection or a 5xx may have posted: unknown.
- *
- * The token is part of every URL: neither a URL nor an error that could
- * carry one is logged or returned (`clean`).
+ * - A request that may have posted is unknown, not failed: what counts as
+ *   which is in lib/telegram-api.ts, which also keeps the token out of errors.
  */
 import { err } from '../../../lib/errors';
-import { env } from '../../../env';
+import { telegramCall } from '../../../lib/telegram-api';
 import type { ChannelInfo, Publisher, PublishFile, PublishProblem, PublishStep, SendResult, SentMessage } from './types';
 
 const TEXT_LIMIT = 4096;
@@ -25,34 +21,8 @@ const PHOTO_MB = 10;
 const FILE_MB = 50;
 /** An upload of 50 MB on a slow line; a text takes a second. */
 const SEND_TIMEOUT_MS = 180_000;
-const ASK_TIMEOUT_MS = 15_000;
 
-interface Answer { ok?: boolean; result?: unknown; error_code?: number; description?: string; parameters?: { retry_after?: number; migrate_to_chat_id?: number } }
 interface Message { message_id: number; chat: { id: number; username?: string } }
-
-const clean = (text: string, token: string): string => text.split(token).join('***').slice(0, 500);
-
-async function call(token: string, method: string, body: FormData | Record<string, unknown>, timeoutMs: number): Promise<{ status: number; answer: Answer | null }> {
-  const form = body instanceof FormData;
-  const res = await fetch(`${env.telegramApiUrl}/bot${token}/${method}`, {
-    method: 'POST',
-    ...(form ? { body } : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(timeoutMs),
-    redirect: 'error',
-  });
-  const answer = await res.json().catch(() => null) as Answer | null;
-  return { status: res.status, answer };
-}
-
-/** What a failed fetch says when no connection was made at all, so nothing can have been posted. */
-const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
-
-function neverConnected(e: unknown): boolean {
-  const cause = (e as { cause?: { code?: string; errors?: Array<{ code?: string }> } }).cause;
-  if (cause?.code && NOT_CONNECTED.has(cause.code)) return true;
-  // Several addresses tried, none answered.
-  return !!cause?.errors?.length && cause.errors.every((x) => !!x.code && NOT_CONNECTED.has(x.code));
-}
 
 /** @name, t.me/name or a numeric id, as the API takes it. */
 export function channelRef(input: string): string | null {
@@ -137,25 +107,17 @@ function requestOf(chatId: string, step: PublishStep, bodies: Uint8Array[]): For
 }
 
 async function send(token: string, chatId: string, step: PublishStep, bodies: Uint8Array[]): Promise<SendResult> {
-  let res: { status: number; answer: Answer | null };
-  try {
-    res = await call(token, step.method, requestOf(chatId, step, bodies), SEND_TIMEOUT_MS);
-  } catch (e) {
-    if (neverConnected(e)) return { ok: false, kind: 'retry', afterSeconds: null, error: 'Telegram could not be reached' };
-    return { ok: false, kind: 'unknown', error: 'The connection to Telegram broke before it answered' };
-  }
-  const { status, answer } = res;
-  if (answer?.ok === true) {
-    const list = (Array.isArray(answer.result) ? answer.result : [answer.result]) as Array<Message | undefined>;
+  const res = await telegramCall<Message | Message[]>(token, step.method, requestOf(chatId, step, bodies), { timeoutMs: SEND_TIMEOUT_MS });
+  if (res.ok) {
+    const list = (Array.isArray(res.result) ? res.result : [res.result]) as Array<Message | undefined>;
     // A video it still has to process is accepted with no id yet (message_id 0), and appears later or not at all.
     if (!list.length || list.some((m) => !m?.message_id || !m.chat)) return { ok: false, kind: 'unknown', error: 'Telegram accepted it but has not posted it yet: a video can take it a few minutes' };
     return { ok: true, messages: (list as Message[]).map((m): SentMessage => ({ id: String(m.message_id), url: linkOf(m) })) };
   }
-  const code = answer?.error_code ?? status;
-  const said = clean(answer?.description ?? `HTTP ${status}`, token);
-  if (answer?.ok === false && code === 429) return { ok: false, kind: 'retry', afterSeconds: answer.parameters?.retry_after ?? 60, error: said };
-  if (answer?.ok === false && code >= 400 && code < 500) return { ok: false, kind: 'refused', error: explain(code, said) };
-  return { ok: false, kind: 'unknown', error: `Telegram answered with an error that does not say whether it posted: ${said}` };
+  if (res.kind === 'not_connected') return { ok: false, kind: 'retry', afterSeconds: null, error: res.error };
+  if (res.kind === 'unknown') return { ok: false, kind: 'unknown', error: res.error };
+  if (res.retryAfter !== null) return { ok: false, kind: 'retry', afterSeconds: res.retryAfter, error: res.error };
+  return { ok: false, kind: 'refused', error: explain(res.code, res.error) };
 }
 
 function explain(code: number, said: string): string {
@@ -165,14 +127,9 @@ function explain(code: number, said: string): string {
 }
 
 async function ask<T>(token: string, method: string, params: Record<string, unknown>, onRefused: (said: string, code: number) => string): Promise<T> {
-  let res: { status: number; answer: Answer | null };
-  try {
-    res = await call(token, method, params, ASK_TIMEOUT_MS);
-  } catch {
-    throw err.domain('Telegram could not be reached. Try again in a minute.');
-  }
-  if (res.answer?.ok === true) return res.answer.result as T;
-  throw err.domain(onRefused(clean(res.answer?.description ?? `HTTP ${res.status}`, token), res.answer?.error_code ?? res.status));
+  const res = await telegramCall<T>(token, method, params);
+  if (res.ok) return res.result;
+  throw err.domain(res.kind === 'refused' ? onRefused(res.error, res.code) : 'Telegram could not be reached. Try again in a minute.');
 }
 
 async function verify(token: string, channel: string): Promise<ChannelInfo> {

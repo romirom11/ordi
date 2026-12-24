@@ -31,6 +31,7 @@ import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { MCP_PRELOAD_RUN, MCP_SELF_PROPOSING_TOOLS, MCP_SOMETIMES_APPROVAL_TOOLS, MCP_TOOLS, mcpCallNeedsApproval, mcpToolNeedsApproval, type McpToolMeta } from '@ordi/shared';
 import { proposingHandler, type ConfirmPolicy } from './proposals';
 import { recordingHandler, type DryRunPolicy } from './dry-run';
+import { restrictTool, type Restrictions } from './restrictions';
 
 /** The tool `_meta` key Claude Code reads: true keeps the tool out of its tool search, always in the prompt. */
 export const ALWAYS_LOAD_META = 'anthropic/alwaysLoad';
@@ -129,12 +130,15 @@ const PROPOSES_ITSELF = new Set<string>(MCP_SELF_PROPOSING_TOOLS);
  * way, for one that records the call: it comes before the confirm policy, and
  * a tool that proposes itself is no exception.
  *
+ * Under restrictions (a messenger turn, restrictions.ts), a tool that may not
+ * be there is taken out as it registers, and the others lose what it may not read.
+ *
  * Returns the registry of those tools. It holds the SDK's own registered tool
  * objects, so whatever later wraps a tool – the strict input schema, a handler
  * swapped in with update() – is what a lookup in it finds; the SDK's private
  * table is never read.
  */
-export function annotateTools(server: McpServer, preload: Preload = 'none', confirm?: ConfirmPolicy, dryRun?: DryRunPolicy): ToolRegistry {
+export function annotateTools(server: McpServer, preload: Preload = 'none', confirm?: ConfirmPolicy, dryRun?: DryRunPolicy, restrict?: Restrictions): ToolRegistry {
   const registry = new Map<string, RegisteredTool>();
   const register = server.tool.bind(server) as (name: string, ...rest: unknown[]) => RegisteredTool;
   server.tool = ((name: string, ...rest: unknown[]) => {
@@ -155,6 +159,8 @@ export function annotateTools(server: McpServer, preload: Preload = 'none', conf
         callback: ((args: unknown, extra: unknown) => (mcpCallNeedsApproval(name, args as Record<string, unknown>) ? proposes(args) : runs(args, extra))) as never,
       });
     }
+    // Before the cut below, which would leave JSON nobody can read.
+    if (restrict && !restrictTool(name, tool, restrict)) { tool.remove(); return tool; }
     if (preload === 'run') {
       const runs = tool.handler as (...args: unknown[]) => unknown;
       tool.update({ callback: (async (...args: unknown[]) => cutLongResult(await runs(...args))) as never });

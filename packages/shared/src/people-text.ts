@@ -47,7 +47,9 @@ export type PeopleTextSource =
   // A failed build (build-prompt.ts): what a check calls itself and says, and what its job printed.
   | 'failed_check' | 'check_annotations' | 'build_log'
   // A client's request compared with a project's scope (scope-prompt.ts).
-  | 'project_state' | 'request_title' | 'request';
+  | 'project_state' | 'request_title' | 'request'
+  // What a person forwards to the assistant in a messenger, or replies to there (assistant-prompt.ts).
+  | 'forwarded_message' | 'quoted_message';
 
 /**
  * Who wrote a comment: a person on the team (`member`), a workspace guest,

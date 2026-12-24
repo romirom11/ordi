@@ -11,6 +11,7 @@ export * from './agents';
 export * from './resources';
 export * from './secrets';
 export * from './assistant';
+export * from './messengers';
 export * from './automations';
 export * from './content';
 export * from './reviews';

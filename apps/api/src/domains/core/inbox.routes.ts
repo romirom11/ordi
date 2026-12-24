@@ -14,7 +14,9 @@
  *   2026-11-28-001, R37): every run under the "always" notify policy, under
  *   "when_found" all but one that found nothing, under "needs_attention" only
  *   one that needs a person. A run that failed, asked or proposed something
- *   shows under each.
+ *   shows under each;
+ * - accountNotes – news about their own account they have not read: a
+ *   messenger was linked to it (plan 2026-12-24-006, R10).
  *
  * Suggestions (plan 2026-12-24-003) are the Inbox's too, but read on their own
  * (GET /suggestions); here only the badge counts the ones not seen yet.
@@ -241,9 +243,22 @@ async function automationReports(actor: Actor) {
   }));
 }
 
+/** What happened to the person's own account and they have not seen: gone once read, here or in the bell. */
+async function accountNotes(actor: Actor) {
+  if (actor.tokenScopes !== null) return [];
+  const { db } = getDb();
+  const rows = await db.select().from(notifications)
+    .where(and(eq(notifications.userId, actor.userId), eq(notifications.type, 'messenger.linked'), isNull(notifications.readAt), gt(notifications.createdAt, recent())))
+    .orderBy(desc(notifications.createdAt)).limit(LIMIT);
+  return rows.map((r) => {
+    const p = r.payload as { provider?: string; name?: string; username?: string | null };
+    return { id: r.id, type: r.type, at: r.createdAt, provider: p.provider ?? '', account: p.username ? `@${p.username}` : p.name ?? '' };
+  });
+}
+
 export async function inbox(actor: Actor) {
   const projectIds = await accessibleProjectIds(actor);
-  const [w, s, m, a, waitingTotal, p, proposalsTotal, r] = await Promise.all([
+  const [w, s, m, a, waitingTotal, p, proposalsTotal, r, notes] = await Promise.all([
     waitingOnYou(actor, projectIds),
     agentStopped(actor, projectIds),
     mentions(actor, projectIds),
@@ -252,12 +267,13 @@ export async function inbox(actor: Actor) {
     pendingProposalsFor(actor, LIMIT),
     countPendingProposalsFor(actor),
     automationReports(actor),
+    accountNotes(actor),
   ]);
   // Approvals are decided on the approver's own employee card (its leave
   // card lists them with Approve / Reject); without one, on People → Leave.
   const me = a.length ? await employeeOfUser(actor.userId) : null;
   // The list shows the newest LIMIT; the header counts them all.
-  return { waitingOnYou: w, agentStopped: s, mentions: m, approvals: a, proposals: p, automationReports: r, approverEmployeeId: me?.id ?? null, totals: { waitingOnYou: waitingTotal, proposals: proposalsTotal } };
+  return { waitingOnYou: w, agentStopped: s, mentions: m, approvals: a, proposals: p, automationReports: r, accountNotes: notes, approverEmployeeId: me?.id ?? null, totals: { waitingOnYou: waitingTotal, proposals: proposalsTotal } };
 }
 
 /** Open questions waiting on the person, in projects they can open now. */

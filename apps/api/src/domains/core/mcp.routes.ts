@@ -25,6 +25,11 @@
  * catalog with every tool that is not a read recording its call instead of
  * running (packages/mcp/src/dry-run.ts). It comes before any confirm policy.
  *
+ * A token of a turn held in a messenger carries a `restriction` (plan
+ * 2026-12-24-006, KTD8): its catalog has no secrets or pay tools, its results no
+ * private data of people and, while amounts are off, no finance tools and no
+ * amounts in any result.
+ *
  * `?tools=on-demand` on the URL lists only the core tools plus tool_search
  * and tool_call (packages/mcp/src/on-demand.ts). The option lives in the URL
  * the client was given, so every request carries it, before sign-in and
@@ -180,6 +185,7 @@ export function mcpRoutes() {
       preload: preloadOfQuery(c.req.query(MCP_PRELOAD_PARAM)),
       ...(bearer.token?.dryRun ? { dryRun: dryRunPolicy(bearer.token) } : bearer.token && (bearer.token.confirmPolicy === 'irreversible' || await personalAgentAsking(bearer.token.userId))
         ? { confirm: proposalPolicy(bearer.token) } : {}),
+      ...(bearer.token?.restriction ? { restrict: { amounts: bearer.token.restriction === 'messenger' } } : {}),
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless

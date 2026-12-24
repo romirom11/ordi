@@ -55,8 +55,11 @@ export function registerExpenseTools(server: McpServer, client: OrdiClient): voi
   }, ({ from, to, category: cat, project: proj, companyId, limit }) => wrap(async () => {
     const categoryId = cat && (cat.trim().toLowerCase() === 'none' ? 'none' : (await category(cat)).id);
     const projectId = proj && (await project(proj)).id;
-    const { data } = await client.get<{ data: Expense[] }>(apiPath`/expenses${queryOf({ from, to, categoryId, projectId, companyId })}`);
-    return { count: data.length, totals: totals(data), expenses: data.slice(0, limit ?? DEFAULT_LIMIT).map(view) };
+    const { data, payrollHidden } = await client.get<{ data: Expense[]; payrollHidden?: boolean }>(apiPath`/expenses${queryOf({ from, to, categoryId, projectId, companyId })}`);
+    return {
+      count: data.length, totals: totals(data), expenses: data.slice(0, limit ?? DEFAULT_LIMIT).map(view),
+      ...(payrollHidden ? { note: 'Payroll expenses are left out, of the count and the totals too: salaries are not shown in messengers.' } : {}),
+    };
   }));
 
   server.tool('list_expense_categories', 'The categories an expense can be put in.', {},

@@ -5,7 +5,7 @@
  */
 import { getDb, schema, eq, and, desc, inArray, isNull, or, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_CLIENT_LABEL, type AgentRunTrigger, type AutomationDryRunSpec } from '@ordi/shared';
+import { AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_CLIENT_LABEL, messengerScopes, type AgentRunTrigger, type AutomationDryRunSpec } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
@@ -453,12 +453,29 @@ const ASSISTANT_TURNS_AT_ONCE = 2;
 const ASSISTANT_TOKEN_MS = 15 * 60_000;
 
 /**
+ * What a turn of a conversation held in a messenger may read (plan
+ * 2026-12-24-006, KD7), from the conversation and the setting as they are
+ * now; null for every other run. It holds for the conversation wherever a
+ * turn is started from: the session is one, so what a turn in the app read
+ * would come out in the messenger.
+ */
+async function messengerRestriction(run: RunRow): Promise<{ amounts: boolean } | null> {
+  if (run.subject !== 'conversation' || !run.conversationId) return null;
+  const { db } = getDb();
+  const [conv] = await db.select({ channel: schema.assistantConversations.channel }).from(schema.assistantConversations).where(eq(schema.assistantConversations.id, run.conversationId));
+  if (!conv?.channel) return null;
+  const [settings] = await db.select({ amounts: schema.assistantSettings.messengerAmounts }).from(schema.assistantSettings);
+  return { amounts: settings?.amounts ?? false };
+}
+
+/**
  * Mint the per-run identity (R27, KTD4): scope = the agent's role at run
  * start, confirm policy = the profile's (KD5). An assistant turn's identity is
  * the person's own (KD3, R18): an "as you" token named "ordi assistant" that
  * asks before irreversible actions and lives 15 minutes. A personal
  * automation's run is an assistant turn of its owner (R33): the same token,
- * living as long as the automation lets the run go on.
+ * living as long as the automation lets the run go on. A turn held in a
+ * messenger gets less than the person has (messengerRestriction).
  *
  * A dry run's token is marked as one, whoever it is: it reads and changes
  * nothing (core/auth.ts). It asks first too, whatever the agent's profile
@@ -479,7 +496,15 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
     await recordRunEvent(runId, 'status', { status: 'running' });
     return { run: await loadRun(runId), token: '' };
   }
-  const scopes = [...(await loadRolePermissions(agent.roleId))];
+  // Asked for in a messenger by someone who may no longer ask there (KTD6 of plan 2026-12-24-006): it never starts.
+  const refused = run.subject === 'conversation' ? await assistantHooks()?.startRefusal(run) : null;
+  if (refused) {
+    await finishRun(runId, { status: 'cancelled', error: refused });
+    return null;
+  }
+  const messenger = await messengerRestriction(run);
+  const role = await loadRolePermissions(agent.roleId);
+  const scopes = messenger ? messengerScopes(role, messenger) : [...role];
   // "Ask before irreversible actions" (KD5): the run's destructive tool calls
   // wait for a person's approval. A missing profile asks too.
   const [profile] = await db.select({ confirmIrreversible: agentProfiles.confirmIrreversible }).from(agentProfiles).where(eq(agentProfiles.userId, agent.id));
@@ -493,6 +518,7 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
     ? {
       id: tokenId, userId: agent.id, name: ASSISTANT_CLIENT_LABEL, hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
       purpose: 'assistant', confirmPolicy: 'irreversible', dryRun, expiresAt: new Date(Date.now() + tokenMs), runId,
+      restriction: messenger ? (messenger.amounts ? 'messenger' : 'messenger_no_amounts') : null,
     }
     : {
       id: tokenId, userId: agent.id, name: runTokenName(runId), hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,

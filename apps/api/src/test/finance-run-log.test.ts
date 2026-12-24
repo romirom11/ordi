@@ -7,7 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { eq, getDb, schema } from '@ordi/db';
 import { ulid } from 'ulid';
-import { MCP_TOOLS } from '@ordi/shared';
+import { MCP_FINANCE_TOOLS, MCP_PEOPLE_FIELDS, MCP_SECRET_TOOLS, MCP_TOOLS } from '@ordi/shared';
 import { resetDb, seedRolesAndUsers } from './helpers';
 import { recordRunEvent } from '../domains/agents/run-events';
 import { PRIVATE_RESULT_TEXT, isPrivateTool, privateToolLine } from '../domains/agents/private-tools';
@@ -15,12 +15,14 @@ import { PRIVATE_RESULT_TEXT, isPrivateTool, privateToolLine } from '../domains/
 let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
 beforeAll(async () => { await resetDb(); users = await seedRolesAndUsers(); });
 
-/** The names in the Finance section of the MCP catalog. */
-function financeTools(): string[] {
+/** The names in a section of the MCP catalog. */
+function toolsOf(name: string): string[] {
   const source = readFileSync(new URL('../../../../packages/shared/src/mcp-tools.ts', import.meta.url), 'utf8');
-  const section = source.split('// ── Finance ──')[1]!.split('// ── ')[0]!;
+  const section = source.split(`// ── ${name} ──`)[1]!.split('// ── ')[0]!;
   return [...section.matchAll(/^ {2}([a-z_]+): \{/gm)].map((m) => m[1]!);
 }
+
+const financeTools = () => toolsOf('Finance');
 
 describe('finance tools in the run log', () => {
   it('has a neutral line for every finance tool of the catalog', () => {
@@ -35,6 +37,19 @@ describe('finance tools in the run log', () => {
     expect(named.filter((t) => !isPrivateTool(t))).toEqual([]);
     // Ordinary work stays readable.
     for (const tool of ['get_task', 'comment_on_task', 'log_time']) expect(isPrivateTool(tool), tool).toBe(false);
+  });
+
+  it('are what a messenger turn without amounts leaves out of its catalog, all of them', () => {
+    // packages/shared/src/mcp-restrictions.ts. Left in, one would answer with amounts, and one that waits for approval would be proposed.
+    expect(financeTools().filter((t) => !MCP_FINANCE_TOOLS.includes(t as never)), 'add it to MCP_FINANCE_TOOLS').toEqual([]);
+    expect(MCP_FINANCE_TOOLS.filter((t) => !isPrivateTool(t))).toEqual([]);
+    const secrets = Object.entries(MCP_TOOLS).filter(([name, t]) => /secret/i.test(`${name} ${t.title}`)).map(([name]) => name);
+    expect(secrets.filter((t) => !MCP_SECRET_TOOLS.includes(t as never)), 'add it to MCP_SECRET_TOOLS').toEqual([]);
+  });
+
+  it('and every tool of the People section says which of its fields a messenger may have', () => {
+    expect(toolsOf('People').length).toBeGreaterThan(5);
+    expect(toolsOf('People').filter((t) => !(t in MCP_PEOPLE_FIELDS)), 'add it to MCP_PEOPLE_FIELDS').toEqual([]);
   });
 
   it('says nothing of the call, whoever wrote the line', () => {

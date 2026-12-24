@@ -15,6 +15,7 @@ import { runSalesWorkDigests } from './sales-digest';
 import { runContentDigests } from '../domains/content/digest';
 import { runDeliveries } from '../domains/content/deliveries';
 import { runPublishReminders } from '../domains/content/publishing';
+import { startMessengerWorker } from '../domains/messengers/worker';
 import { startAgentRunsWorker } from './agent-runs';
 import { localRunBackend } from '../domains/agents/run-service';
 import { sweepAgentProposals } from '../domains/agents/proposals';
@@ -25,11 +26,13 @@ import { sendHeartbeat } from '../core/telemetry';
 let boss: PgBoss | null = null;
 let stopEmailDelivery: (() => void) | null = null;
 let stopAgentRuns: (() => void) | null = null;
+let stopMessengers: (() => Promise<void>) | null = null;
 
 export async function startWorkers(): Promise<void> {
   logConsumers();
   startRelay();
   stopEmailDelivery = startEmailDeliveryWorker();
+  stopMessengers = startMessengerWorker();
   if (env.agentWorkerEnabled) stopAgentRuns = startAgentRunsWorker(localRunBackend);
 
   try {
@@ -141,5 +144,7 @@ export async function stopWorkers(): Promise<void> {
   stopEmailDelivery = null;
   stopAgentRuns?.();
   stopAgentRuns = null;
+  await stopMessengers?.();
+  stopMessengers = null;
   if (boss) await boss.stop();
 }

@@ -40,6 +40,7 @@ import { refuseUnknownArguments } from './arguments';
 import { enableToolsOnDemand, type ToolsMode } from './on-demand';
 import type { ConfirmPolicy } from './proposals';
 import { readingClient, type DryRunPolicy } from './dry-run';
+import type { Restrictions } from './restrictions';
 
 export { decodeEntities, scrub };
 export { toolErrorReason } from './format';
@@ -86,11 +87,17 @@ export interface BuildServerOptions {
    * when the key now finds another.
    */
   pinnedUpsertTarget?: string | null;
+  /**
+   * A messenger turn's catalog (restrictions.ts): no secrets or pay tools, no
+   * private data of people and, while amounts are off, no finance tools and no
+   * amounts in what the others return.
+   */
+  restrict?: Restrictions;
 }
 
 export function buildServer(client: OrdiClient, options: BuildServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'ordi', version: '1.0.0' });
-  const registry = annotateTools(server, options.preload, options.confirm, options.dryRun);
+  const registry = annotateTools(server, options.preload, options.confirm, options.dryRun, options.restrict);
   refuseUnknownArguments(server);
 
   // Every write goes through one decode pass: whatever tool the text arrives

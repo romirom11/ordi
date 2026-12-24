@@ -24,6 +24,8 @@ export interface AssistantSettingsView {
   enabled: boolean;
   monthlyTurnLimit: number | null;
   monthlyCostLimitUsd: number | null;
+  /** Whether a messenger conversation may read amounts of money; switched on the Messengers card (domains/messengers). */
+  messengerAmounts: boolean;
   /** 0 before anyone saved the settings. */
   version: number;
 }
@@ -34,6 +36,7 @@ export async function loadSettings(reader: Reader = getDb().db): Promise<Assista
     enabled: row?.enabled ?? false,
     monthlyTurnLimit: row?.monthlyTurnLimit ?? null,
     monthlyCostLimitUsd: row?.monthlyCostLimitUsd != null ? Number(row.monthlyCostLimitUsd) : null,
+    messengerAmounts: row?.messengerAmounts ?? false,
     version: row?.version ?? 0,
   };
 }

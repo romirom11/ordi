@@ -1,0 +1,124 @@
+/**
+ * Telegram as a messenger (plan 2026-12-24-006): the Bot API as documented
+ * at core.telegram.org/bots/api, read and written for the messenger layer.
+ *
+ * Only a private chat with a person is read. A message in a group, a channel
+ * or from a bot is nothing: it is neither stored nor answered (KD10).
+ */
+import { telegramCall, type TelegramFailure } from '../../../lib/telegram-api';
+import type { InboundMessage, MessengerAdapter, SendOutcome, SetupOutcome } from '../adapter';
+import { renderTelegram } from './render';
+
+/** How long Telegram holds a request for messages open, and how much longer we wait for it. */
+const LONG_POLL_SECONDS = 25;
+const ALLOWED = ['message', 'callback_query'];
+const TOKEN_REFUSED = 'Telegram no longer accepts the bot\'s token';
+
+interface TgUser { id: number; is_bot: boolean; first_name?: string; last_name?: string; username?: string; language_code?: string }
+interface TgChat { id: number; type: string; title?: string }
+interface TgOrigin { type: string; sender_user?: TgUser; sender_user_name?: string; sender_chat?: TgChat; chat?: TgChat }
+interface TgMessage {
+  message_id: number; from?: TgUser; chat: TgChat; text?: string; caption?: string;
+  forward_origin?: TgOrigin; reply_to_message?: TgMessage; quote?: { text: string };
+  /** A reply to a message of another chat. */
+  external_reply?: { origin?: TgOrigin };
+  voice?: unknown; audio?: unknown; video_note?: unknown;
+}
+interface TgUpdate { update_id: number; message?: TgMessage }
+
+const nameOf = (u: TgUser | undefined): string | null => (u ? [u.first_name, u.last_name].filter(Boolean).join(' ') || (u.username ? `@${u.username}` : null) : null);
+const originName = (o: TgOrigin | undefined): string | null => nameOf(o?.sender_user) ?? o?.sender_user_name ?? o?.chat?.title ?? o?.sender_chat?.title ?? null;
+
+/**
+ * Somebody else's text a message answers: a passage of another chat, or a
+ * message forwarded into this one. What the bot itself said is not quoted
+ * (the conversation holds it), unless the person marked a passage of it.
+ */
+function quotedBy(m: TgMessage): InboundMessage['quoted'] {
+  if (m.external_reply) return m.quote?.text ? { text: m.quote.text, from: originName(m.external_reply.origin) } : null;
+  const to = m.reply_to_message;
+  if (!to) return null;
+  const text = m.quote?.text ?? (to.from?.is_bot ? null : to.text ?? to.caption);
+  return text ? { text, from: to.forward_origin ? originName(to.forward_origin) : to.from?.is_bot ? null : nameOf(to.from) } : null;
+}
+
+function read(raw: unknown): InboundMessage | null {
+  const update = raw as TgUpdate | null;
+  const m = update?.message;
+  if (typeof update?.update_id !== 'number' || !m?.from || m.from.is_bot || m.chat?.type !== 'private') return null;
+  const words = m.text ?? m.caption ?? '';
+  const kind = m.voice || m.audio || m.video_note ? 'voice' : m.text !== undefined ? 'text' : 'file';
+  return {
+    updateId: String(update.update_id), chatId: String(m.chat.id), kind, text: words,
+    user: { id: String(m.from.id), name: nameOf(m.from) ?? '', username: m.from.username ?? null, language: m.from.language_code ?? null },
+    forwardedFrom: m.forward_origin ? { name: originName(m.forward_origin) } : null,
+    quoted: quotedBy(m),
+    replyTo: m.reply_to_message ? String(m.reply_to_message.message_id) : null,
+  };
+}
+
+const setupError = (f: TelegramFailure): SetupOutcome => ({ ok: false, error: f.kind === 'refused' ? `Telegram refused it: ${f.error}` : 'Telegram could not be reached. Try again in a minute.' });
+
+export const telegram: MessengerAdapter = {
+  provider: 'telegram',
+
+  async identify(token) {
+    const res = await telegramCall<TgUser>(token, 'getMe');
+    if (res.ok) return { ok: true, bot: { id: String(res.result.id), name: res.result.first_name ?? '', username: res.result.username ?? '' } };
+    if (res.kind !== 'refused') return { ok: false, error: 'Telegram could not be reached. Try again in a minute.' };
+    return { ok: false, error: res.code === 429 ? 'Telegram asks to wait before trying again.' : 'Telegram does not know this bot token. Copy it again from @BotFather.' };
+  },
+
+  openUrl: (bot, code) => `https://t.me/${bot.username}${code ? `?start=${encodeURIComponent(code)}` : ''}`,
+
+  async usePolling(token, { drop }) {
+    // Telegram answers getUpdates with a 409 while a webhook is set.
+    const res = await telegramCall(token, 'deleteWebhook', { drop_pending_updates: drop });
+    return res.ok ? { ok: true } : setupError(res);
+  },
+
+  async useWebhook(token, url, secret, { drop }) {
+    const res = await telegramCall(token, 'setWebhook', { url, secret_token: secret, allowed_updates: ALLOWED, drop_pending_updates: drop, max_connections: 10 });
+    return res.ok ? { ok: true } : setupError(res);
+  },
+
+  async checkWebhook(token, url) {
+    const res = await telegramCall<{ url?: string; last_error_message?: string; last_error_date?: number }>(token, 'getWebhookInfo');
+    if (!res.ok) return res.kind === 'refused' && res.code !== 429 ? { ok: false, kind: 'token', error: TOKEN_REFUSED } : { ok: false, kind: 'unreachable', error: res.error };
+    if (res.result.url !== url) return { ok: false, kind: 'conflict', error: res.result.url ? 'The bot sends its messages to another address' : 'The bot sends its messages nowhere: its webhook was removed' };
+    // Kept by Telegram after it works again: only a recent one is news.
+    const lately = (res.result.last_error_date ?? 0) * 1000 > Date.now() - 10 * 60_000;
+    return lately && res.result.last_error_message ? { ok: false, kind: 'refused', error: res.result.last_error_message.slice(0, 300) } : { ok: true };
+  },
+
+  async poll(token, offset, signal) {
+    const res = await telegramCall<TgUpdate[]>(token, 'getUpdates', { offset, timeout: LONG_POLL_SECONDS, allowed_updates: ALLOWED }, { timeoutMs: (LONG_POLL_SECONDS + 15) * 1000, signal });
+    if (res.ok) {
+      const ids = res.result.map((u) => u.update_id);
+      return { ok: true, messages: res.result.map(read).filter((m): m is InboundMessage => !!m), nextOffset: ids.length ? Math.max(...ids) + 1 : offset };
+    }
+    if (res.kind !== 'refused') return { ok: false, kind: 'unreachable', error: res.error, afterSeconds: null };
+    if (res.code === 409) return { ok: false, kind: 'conflict', error: res.error, afterSeconds: null };
+    if (res.code === 401 || res.code === 404) return { ok: false, kind: 'token', error: TOKEN_REFUSED, afterSeconds: null };
+    return { ok: false, kind: 'unreachable', error: res.error, afterSeconds: res.retryAfter };
+  },
+
+  read,
+  render: renderTelegram,
+
+  async send(token, chatId, text): Promise<SendOutcome> {
+    const post = (body: Record<string, unknown>) => telegramCall<{ message_id?: number }>(token, 'sendMessage', { chat_id: chatId, link_preview_options: { is_disabled: true }, ...body });
+    let res = await post({ text: text.html, parse_mode: 'HTML' });
+    // Refused for its markup, so it was not sent: the same words without it.
+    if (!res.ok && res.kind === 'refused' && res.code === 400 && /parse|entit|tag/i.test(res.error)) res = await post({ text: text.plain });
+    if (res.ok) return { ok: true, messageId: res.result?.message_id ? String(res.result.message_id) : null };
+    if (res.kind === 'not_connected') return { ok: false, kind: 'retry', afterSeconds: null, error: res.error };
+    if (res.kind === 'unknown') return { ok: false, kind: 'unknown', error: res.error };
+    if (res.retryAfter !== null) return { ok: false, kind: 'retry', afterSeconds: res.retryAfter, error: res.error };
+    return { ok: false, kind: 'refused', gone: res.code === 403, error: res.error };
+  },
+
+  async typing(token, chatId) {
+    await telegramCall(token, 'sendChatAction', { chat_id: chatId, action: 'typing' }, { timeoutMs: 5_000 }).catch(() => {});
+  },
+};

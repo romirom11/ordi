@@ -40,6 +40,7 @@ export async function resolveActor(
   let tokenName: string | null = null;
   let tokenPurpose: string | null = null;
   let runId: string | null = null;
+  let restriction: string | null = null;
 
   if (authHeader?.startsWith('Bearer ')) {
     const raw = authHeader.slice(7).trim();
@@ -66,6 +67,7 @@ export async function resolveActor(
       tokenName = token.name.replace(/\s*\(OAuth\)$/, '');
       tokenPurpose = token.purpose;
       runId = token.runId;
+      restriction = token.restriction;
       // Never stamped on a token revoked since it was read (the OAuth clean-up
       // may have just taken it): a revoked row keeps its last real use.
       if (opts.touch !== false) db.update(schema.apiTokens).set({ lastUsedAt: new Date() }).where(and(eq(schema.apiTokens.id, token.id), isNull(schema.apiTokens.revokedAt))).catch(() => {});
@@ -153,6 +155,7 @@ export async function resolveActor(
     apiTokenId,
     runId,
     tokenPurpose,
+    restriction,
     // An assistant turn's token works as the person and names its client,
     // "ordi assistant": what they change through it reads "via ordi assistant" (R19).
     ...(tokenPurpose === 'assistant' ? { clientLabel: tokenName } : {}),

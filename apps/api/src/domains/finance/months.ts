@@ -14,7 +14,7 @@ import { hasPerm } from '../../core/rbac';
 import { SYS } from './ledger.service';
 import { isIssued, receivedPayments } from './revenue';
 
-const PAYROLL = '5000';
+export const PAYROLL = '5000';
 /** The longest table: a mistyped year must not draw thousands of rows. */
 const MAX_MONTHS = 240;
 

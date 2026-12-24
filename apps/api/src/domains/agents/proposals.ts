@@ -170,7 +170,7 @@ async function storeProposal(token: TokenRow, call: ProposedCall): Promise<Store
   }
   // Nor the mark a run reads in place of a pasted secret (ORD-74): approved,
   // the call would store it over the real value.
-  if (token.purpose === 'run' && JSON.stringify(args).includes(PASTED_SECRET_MARKER)) throw new Error(MARKER_WRITE_REFUSAL);
+  if ((token.purpose === 'run' || token.restriction) && JSON.stringify(args).includes(PASTED_SECRET_MARKER)) throw new Error(MARKER_WRITE_REFUSAL);
   // A person's own agent asks its owner and nobody else: the proposal is
   // theirs alone, as an assistant conversation's is.
   const personal = run ? null : await personalAgentAsking(token.userId);
