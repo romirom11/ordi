@@ -8,7 +8,7 @@ export const say = (ctx: Pick<DescribeContext, 'locale'>, words: Bilingual): str
 export function money(amount: number | string, currency: string, locale: SuggestionLocale): string {
   const n = Number(amount);
   const digits = Number.isInteger(n) ? 0 : 2;
-  return `${new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n)} ${currency}`;
+  return `${new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n)} ${currency.toUpperCase()}`;
 }
 
 /** The word for `n`: [one, few, many] in Ukrainian, [one, other] in English. */

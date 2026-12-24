@@ -16,13 +16,15 @@ import { ulid } from 'ulid';
 import { assistantRefusalText } from '@ordi/shared';
 import { logger } from '../../lib/logger';
 import type { DbOrTx } from '../agents/runs';
-import { openChannelConversation, storeChannelMessages, type ChannelMessage } from '../assistant/channel';
+import { channelConversationAbout, openChannelConversation, storeChannelMessages, type ChannelMessage } from '../assistant/channel';
 import { notify, queueNextTurn, stopTurn } from '../assistant/service';
 import { turnRefusal } from '../assistant/settings';
 import { voiceDestination } from '../assistant/voice-settings';
+import { markSeen } from '../suggestions/service';
 import type { Inbound, InboundMessage, OutboundText } from './adapter';
 import { announceLinked, codeOwner, readCode, redeemCode } from './links';
 import { enqueue, line, VOICE_NOTICE } from './outbox';
+import { suggestionsOnText } from './suggestions';
 import { adapterOf, errorKind, liveConnection, personWithAccess, wakeMessengers, type ConnectionRow, type LinkRow, type LinkedPerson } from './store';
 import { claimHearing, heardBack, keepRoom, leaveRoom, MOST_TRIES, startHearing, stopHearing, unheardOf, whyNot, wordsOf, type Hearing } from './voices';
 import { botLocale, say, type BotLocale, type BotWord } from './words';
@@ -75,7 +77,7 @@ export async function webhookCaughtUp(connection: ConnectionRow, at: Date): Prom
 
 const IS_MESSAGE = sql`${messengerUpdates.body} ->> 'kind' is distinct from 'press'`;
 
-const COMMAND = /^\/(start|new|stop|help)(?:@\w+)?(?:\s+([\s\S]*))?$/i;
+const COMMAND = /^\/(start|new|stop|help|suggestions_on|suggestions_off)(?:@\w+)?(?:\s+([\s\S]*))?$/i;
 /** A command the person typed: a forwarded one is somebody else's text. */
 function commandOf(m: InboundMessage): { name: string; rest: string } | null {
   const match = m.kind === 'text' && !m.forwardedFrom ? COMMAND.exec(m.text.trim()) : null;
@@ -86,6 +88,8 @@ function commandOf(m: InboundMessage): { name: string; rest: string } | null {
 interface After {
   turns: Array<{ userId: string; conversationId: string }>;
   linked: string[];
+  /** Suggestions the person asks about: they have seen those. */
+  seen: Array<{ userId: string; id: string }>;
   rest: boolean;
   /** A voice message has to be listened to before anything goes on: by this process, or it is already. */
   held: boolean;
@@ -194,6 +198,18 @@ async function repliedConversation(chat: Chat, link: LinkRow, m: InboundMessage)
     .where(and(eq(messengerMessages.linkId, link.id), eq(messengerMessages.externalMessageId, m.replyTo))).limit(1);
   if (!sent?.conversationId) return null;
   return (await openChannelConversation(chat.tx, { id: sent.conversationId, ownerId: link.userId, channel: link.provider }))?.id ?? null;
+}
+
+/**
+ * The suggestion whose message this one replies to: what "Discuss" is about in
+ * the app. Its id only: the title was written under the settings and the access
+ * of that moment, and the assistant reads it under today's.
+ */
+async function repliedSuggestion(chat: Chat, link: LinkRow, m: InboundMessage): Promise<ChannelMessage['about']> {
+  if (!m.replyTo) return null;
+  const [sent] = await chat.tx.select({ id: messengerMessages.suggestionId }).from(messengerMessages)
+    .where(and(eq(messengerMessages.linkId, link.id), eq(messengerMessages.externalMessageId, m.replyTo))).limit(1);
+  return sent?.id ? { entityType: 'suggestion', entityId: sent.id } : null;
 }
 
 /** Where a message with no reply goes: the conversation at hand, unless it has been silent for long. */
@@ -319,13 +335,17 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Wai
           continue;
         }
         await tell(update, 'fresh');
+      } else if (command.name === 'suggestions_on' || command.name === 'suggestions_off') {
+        link.suggestions = command.name === 'suggestions_on';
+        await tx.update(messengerLinks).set({ suggestions: link.suggestions }).where(eq(messengerLinks.id, link.id));
+        await chat.reply(update, link.id, link.suggestions ? await suggestionsOnText(link.userId, locale) : say(locale, 'suggestionsOff'));
       } else if (command.name === 'start' && command.rest) {
         const code = readCode(command.rest);
         const owner = code ? await codeOwner(tx, link.provider, code) : null;
         await tell(update, owner && owner !== link.userId ? 'otherAccount' : 'alreadyLinked');
       } else {
         const voice = await voiceDestination(tx) ? `\n\n${say(locale, 'helpVoice')}` : '';
-        await chat.reply(update, link.id, say(locale, 'help') + voice);
+        await chat.reply(update, link.id, `${say(locale, 'help')}\n${say(locale, link.suggestions ? 'helpSuggestionsOn' : 'helpSuggestionsOff')}${voice}`);
       }
       await chat.done([update], 'command');
       continue;
@@ -354,13 +374,16 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Wai
       await chat.done([update], 'unread');
       continue;
     }
-    const replied = await repliedConversation(chat, link, m);
-    if (replied && replied !== current) {
+    const about = await repliedSuggestion(chat, link, m);
+    const replied = about ? await channelConversationAbout(tx, { ownerId: link.userId, channel: link.provider, entityId: about.entityId }) : await repliedConversation(chat, link, m);
+    // About a suggestion for the first time: a conversation of its own, as "Discuss" opens one in the app.
+    if (about ? replied !== current || !replied : replied && replied !== current) {
       await flush();
       await move(replied);
     }
+    if (about) after.seen.push({ userId: link.userId, id: about.entityId });
     gathered.updates.push(update);
-    gathered.messages.push(wordsOf(m));
+    gathered.messages.push({ ...wordsOf(m), about });
   }
   await flush();
 }
@@ -382,7 +405,7 @@ async function isBusy(conversationId: string): Promise<boolean> {
  */
 export async function handleChat(provider: string, chatId: string): Promise<number | null> {
   const { db } = getDb();
-  const after: After = { turns: [], linked: [], rest: false, held: false, room: false, hear: null, stopped: [] };
+  const after: After = { turns: [], linked: [], seen: [], rest: false, held: false, room: false, hear: null, stopped: [] };
   let again: number | null = null;
   let handled = false;
   try {
@@ -419,6 +442,7 @@ export async function handleChat(provider: string, chatId: string): Promise<numb
     if (after.room) leaveRoom();
   }
   for (const userId of after.linked) announceLinked(userId);
+  for (const { userId, id } of after.seen) await markSeen({ userId }, [id]);
   for (const { userId, conversationId } of after.turns) {
     await queueNextTurn(conversationId);
     notify(userId, conversationId);

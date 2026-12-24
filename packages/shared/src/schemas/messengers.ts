@@ -25,6 +25,9 @@ export type MessengerConnectInput = z.infer<typeof messengerConnectInputSchema>;
 export const messengerModeInputSchema = z.object({ mode: z.enum(MESSENGER_MODES) });
 export const messengerSettingsInputSchema = z.object({ showAmounts: z.boolean() });
 
+/** What the person chooses about their own linked account. */
+export const messengerLinkPatchSchema = z.object({ suggestions: z.boolean() });
+
 /**
  * ok: it answers. conflict: another installation reads the same bot's
  * messages. refused: Telegram no longer takes the token, or refuses the
@@ -57,7 +60,13 @@ export interface MessengersSettingsView {
 export interface MyMessengerView {
   provider: MessengerProvider;
   bot: { name: string; username: string; url: string };
-  link: { name: string; username: string | null; linkedAt: string } | null;
+  link: {
+    name: string; username: string | null; linkedAt: string;
+    /** ordi's suggestions are sent there too, as the day's places are given out. */
+    suggestions: boolean;
+  } | null;
+  /** Whether amounts of money may be shown there. */
+  amounts: boolean;
 }
 
 export interface MessengerLinkCodeView { code: string; url: string; expiresAt: string }

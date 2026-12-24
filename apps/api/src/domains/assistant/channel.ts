@@ -5,7 +5,7 @@
  * that turn's answer goes back there, a turn started in the app is answered
  * in the app.
  */
-import { getDb, schema, eq, and, asc, gt, inArray, isNotNull, isNull, sql } from '@ordi/db';
+import { getDb, schema, eq, and, asc, desc, gt, inArray, isNotNull, isNull, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
   MCP_COMPOSED_TEXT_TOOLS, MCP_FINANCE_TOOLS, proposalOutcomeNotice, resultTextWithoutAmounts, textWithoutAmounts, type AssistantPage, type AssistantQuote, type AssistantTurnPart,
@@ -34,14 +34,18 @@ export const messageQuote = (m: Pick<MessageRow, 'meta'>): AssistantQuote | null
 /**
  * What waits, as the next turn's parts: the person's words or the skill they
  * run, and what they quote as somebody else's. Each keeps the page it was sent
- * from: "here" in one is not "here" in the next. `withoutSecrets`: for a
- * conversation held in a messenger, where a skill reads as get_skill gives it
- * there, with no password somebody saved in it.
+ * from: "here" in one is not "here" in the next. In a messenger there are no
+ * pages: a message that replies to a record's says which, for those sent after
+ * it in the same turn too. `withoutSecrets`: for a conversation held in a
+ * messenger, where a skill reads as get_skill gives it there, with no password
+ * somebody saved in it.
  */
 export function turnParts(waiting: MessageRow[], opts: { withoutSecrets?: boolean } = {}): AssistantTurnPart[] {
+  let about: AssistantPage | null = null;
   return waiting.flatMap((m): AssistantTurnPart[] => {
     if (m.role === 'notice') return [{ kind: 'notice', text: m.text }];
-    const page = m.page as AssistantPage | null;
+    const page = (m.page as AssistantPage | null) ?? (messageChannel(m) ? about : null);
+    about = page;
     const quote = messageQuote(m);
     const skill = skillOf(m);
     const instruction = skill && opts.withoutSecrets ? redactPastedSecrets(skill.instruction) : skill?.instruction ?? '';
@@ -73,7 +77,13 @@ export async function turnChannel(runId: string): Promise<string | null> {
   return row ? messageChannel(row) : null;
 }
 
-export interface ChannelMessage { text: string; quote: AssistantQuote | null }
+export interface ChannelMessage {
+  text: string;
+  quote: AssistantQuote | null;
+  /** The record of the bot's message it replies to. */
+  about?: AssistantRecordRef | null;
+}
+type AssistantRecordRef = { entityType: string; entityId: string; label?: string };
 
 /**
  * Messages from a messenger, waiting for the next turn, in the caller's
@@ -86,11 +96,19 @@ export async function storeChannelMessages(tx: DbOrTx, input: { ownerId: string;
   // One statement's rows would share their time, and the thread is read by it.
   const at = Date.now();
   await tx.insert(messages).values(input.messages.map((m, i) => ({
-    id: ulid(), conversationId: id, role: 'user', text: m.text, status: 'queued', createdAt: new Date(at + i),
+    id: ulid(), conversationId: id, role: 'user', text: m.text, status: 'queued', page: m.about ?? null, createdAt: new Date(at + i),
     meta: { channel: input.channel, ...(m.quote ? { quote: m.quote } : {}) },
   })));
   await tx.update(conversations).set({ lastMessageAt: new Date(), archivedAt: null }).where(eq(conversations.id, id));
   return id;
+}
+
+/** The person's latest conversation there that was started about this record, if it may go on. */
+export async function channelConversationAbout(reader: Pick<DbOrTx, 'select'>, input: { ownerId: string; channel: string; entityId: string }): Promise<string | null> {
+  const [row] = await reader.select({ id: conversations.id }).from(messages).innerJoin(conversations, eq(conversations.id, messages.conversationId)).where(and(
+    eq(conversations.ownerId, input.ownerId), eq(conversations.channel, input.channel), isNull(conversations.channelDetachedAt), sql`${messages.page} ->> 'entityId' = ${input.entityId}`, fromChannel,
+  )).orderBy(desc(messages.createdAt)).limit(1);
+  return row?.id ?? null;
 }
 
 /** The conversation, if a message of this person's from this messenger may still go on in it. */

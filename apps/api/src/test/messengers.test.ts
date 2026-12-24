@@ -47,7 +47,7 @@ describe('the bot', () => {
     expect(activity.at(-1)).toMatchObject({ action: 'connected', actorId: idOf('owner') });
 
     for (const [method, path] of [['PATCH', '/messengers/telegram'], ['PATCH', '/messengers/settings'], ['DELETE', '/messengers/telegram'], ['POST', '/messengers/telegram/link-code'], ['DELETE', '/messengers/telegram/link']] as const) {
-      expect((await viaToken(method, path, { mode: 'polling', showAmounts: true })).status, `${method} ${path}`).toBe(403);
+      expect((await viaToken(method, path, { mode: 'polling', showAmounts: true})).status, `${method} ${path}`).toBe(403);
     }
   });
 

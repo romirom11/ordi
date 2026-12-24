@@ -20,6 +20,7 @@ import { webhookUrl } from './connections';
 import { caughtUpAt, handleChat, handlingFailed, LATE_MS, storeUpdates, waitingChats, webhookCaughtUp } from './inbox';
 import { deliverMessages } from './outbox';
 import { adapterOf, errorKind, liveConnection, onMessengerWake, tokenOf, type ConnectionRow } from './store';
+import { followSuggestions, offerSuggestions } from './suggestions';
 import { showProgress } from './turns';
 import { releaseHearings, voicesHeard } from './voices';
 
@@ -31,6 +32,8 @@ const TYPING_MS = 4_500;
 /** How long stopping waits for approved actions and voice messages under way. */
 const STOP_WAIT_MS = 10_000;
 const SWEEP_MS = 30_000;
+/** How often it is asked whether a place was given out. */
+const OFFER_MS = 15_000;
 const PRUNE_MS = 3_600_000;
 /** What is kept of handled updates and settled messages: enough to know a repeat and to go on from a reply. */
 const KEEP_UPDATES_DAYS = 7;
@@ -123,6 +126,7 @@ export async function workOnce(provider: MessengerProvider): Promise<number> {
     }));
   }
   await followProposals(connection);
+  await followSuggestions(connection);
   await deliverMessages(provider);
   return again;
 }
@@ -207,6 +211,7 @@ export function startMessengerWorker(): () => Promise<void> {
     /** The slow rounds, each on its own time. */
     const roundsLoop = async () => {
       let swept = 0;
+      let offered = 0;
       let pruned = 0;
       const pause = new Pause();
       abort.signal.addEventListener('abort', pause.wake);
@@ -216,6 +221,7 @@ export function startMessengerWorker(): () => Promise<void> {
           if (connection) {
             await showProgress(connection);
             if (Date.now() - swept > SWEEP_MS) { swept = Date.now(); await sweepStranded(provider); }
+            if (Date.now() - offered > OFFER_MS) { offered = Date.now(); if (await offerSuggestions(connection)) working.wake(); }
             if (connection.mode === 'webhook') await checkWebhook(connection);
           }
           if (Date.now() - pruned > PRUNE_MS) { pruned = Date.now(); await prune(); }

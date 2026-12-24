@@ -1,14 +1,12 @@
 /**
  * A proposal as a message with buttons (plan 2026-12-24-006, KD8, KTD5):
  * written from the proposal and its records at the moment it is sent or
- * changed, never earlier. With it go new buttons: random ids the messenger
- * holds and ordi keeps only as hashes, each with the fingerprint of what the
- * person is shown. What a press does is in approvals.ts.
+ * changed, never earlier. With it go new buttons (shown.ts). What a press does
+ * is in approvals.ts.
  */
-import { getDb, schema, eq, and, isNull } from '@ordi/db';
+import { getDb, schema, eq } from '@ordi/db';
 import { ulid } from 'ulid';
 import { env } from '../../env';
-import { generateToken, sha256 } from '../../lib/crypto';
 import type { DbOrTx } from '../agents/runs';
 import { agentActor } from '../agents/run-service';
 import { OUTCOME_UNKNOWN } from '../agents/proposals';
@@ -16,11 +14,11 @@ import { proposalDetails, type ProposalDetails } from '../agents/proposal-detail
 import { loadSettings } from '../assistant/settings';
 import type { Button, OutboundText } from './adapter';
 import { ending, headOf, question, word, cleaner, type ApprovalHead, type ApprovalNote, type ShownIn } from './approval-words';
+import { mint, type MessageRow, type Shown } from './shown';
 import { adapterOf, conversationLink, personWithAccess, type ConnectionRow, type LinkedPerson } from './store';
 import { botLocale } from './words';
 
-const { messengerMessages, messengerButtons, messengerLinks, agentProposals } = schema;
-export type MessageRow = typeof messengerMessages.$inferSelect;
+const { messengerMessages, messengerLinks, agentProposals } = schema;
 export type ProposalRow = typeof agentProposals.$inferSelect;
 
 /** One turn's approvals sent as messages; the rest are left to ordi, and the person is told how many. */
@@ -86,24 +84,7 @@ export async function loadApproval(message: MessageRow): Promise<Approval | null
 /** What the proposal would do now, as its person reads it. */
 export const detailsFor = async (a: Pick<Approval, 'proposal' | 'who'>): Promise<ProposalDetails> => proposalDetails(await agentActor(a.who.userId), a.proposal);
 
-export interface Drawn { text: OutboundText; buttons: Button[][]; view: ApprovalView; head: ApprovalHead | null; note?: ApprovalNote | null }
-
-/** `keepOld`: another copy of the message may be there, with buttons of its own. */
-async function mint(a: Approval, fingerprint: string, rows: { text: string; action: string }[][], expiresAt: Date, keepOld: boolean): Promise<Button[][]> {
-  const made = rows.map((row) => row.map((b) => ({ ...b, id: generateToken(24) })));
-  await getDb().db.transaction(async (tx) => {
-    if (!keepOld) await dropUnused(tx, a.message.id);
-    await tx.insert(messengerButtons).values(made.flat().map((b) => ({
-      id: ulid(), idHash: sha256(b.id), linkId: a.message.linkId!, messageId: a.message.id, proposalId: a.proposal.id, action: b.action, fingerprint, expiresAt,
-    })));
-  });
-  return made.map((row) => row.map(({ text, id }) => ({ text, id })));
-}
-
-/** The message shows other buttons from now on, or none. The used ones stay: a press that is repeated is known for one. */
-export async function dropUnused(tx: Pick<DbOrTx, 'delete'>, messageId: string): Promise<void> {
-  await tx.delete(messengerButtons).where(and(eq(messengerButtons.messageId, messageId), isNull(messengerButtons.usedAt)));
-}
+export type Drawn = Shown<ApprovalView>;
 
 /** The question about what the proposal would do now (`d`), or the second one, with new buttons. */
 export async function drawQuestion(a: Approval, d: ProposalDetails, opts: { sure?: boolean; note?: ApprovalNote | null; keepOld?: boolean } = {}): Promise<Drawn> {
@@ -116,7 +97,7 @@ export async function drawQuestion(a: Approval, d: ProposalDetails, opts: { sure
   const { lines, buttons } = question(a.proposal.tool, d, a.shown, { sure: !!opts.sure, note: opts.note });
   const until = opts.sure ? new Date(Math.min(Date.now() + SURE_MS, a.proposal.expiresAt.getTime())) : a.proposal.expiresAt;
   return {
-    text: adapter.compose(lines), buttons: await mint(a, d.fingerprint, buttons, until, !!opts.keepOld),
+    text: adapter.compose(lines), buttons: await mint(a.message, buttons.map((row) => row.map((b) => ({ ...b, fingerprint: d.fingerprint }))), until, !!opts.keepOld),
     view: opts.sure ? 'confirm' : 'question', head: headOf(a.proposal.tool, d), note: opts.note,
   };
 }

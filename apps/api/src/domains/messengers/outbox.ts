@@ -7,7 +7,8 @@
  * A failure that says nothing was sent is tried again. When nobody knows, a
  * turn's answer is sent once more, since a repeat costs less than silence;
  * anything else is left alone. An approval is sent once more too: it can be
- * decided from either copy, and only once (approvals.ts).
+ * decided from either copy, and only once (approvals.ts). A suggestion is
+ * not: it is still in the Inbox, and tomorrow's place may bring it again.
  */
 import { getDb, schema, eq, and, sql } from '@ordi/db';
 import { ulid } from 'ulid';
@@ -17,6 +18,7 @@ import { notify } from '../assistant/service';
 import type { DbOrTx } from '../agents/runs';
 import type { Button, OutboundText } from './adapter';
 import { drawFirst } from './approval-message';
+import { drawFirstSuggestion } from './suggestion-message';
 import { adapterOf, conversationLink, errorKind, liveConnection, personWithAccess, tokenOf, wakeMessengers, type ConnectionRow } from './store';
 import { botLocale, say } from './words';
 
@@ -26,7 +28,7 @@ type MessageRow = typeof messengerMessages.$inferSelect;
 /** Waits between attempts that certainly sent nothing. */
 const RETRY_SECONDS = [2, 5, 15, 60, 300, 900];
 /** An answer nobody could deliver for this long is no answer any more. */
-const GIVE_UP_MS = { answer: 24 * 3_600_000, approval: 24 * 3_600_000, note: 3_600_000 };
+const GIVE_UP_MS = { answer: 24 * 3_600_000, approval: 24 * 3_600_000, suggestion: 12 * 3_600_000, note: 3_600_000 };
 /** A claim this old lost its process before it could say how the sending went. */
 const STALE_CLAIM_SECONDS = 120;
 /** How often an answer may be sent when nobody knows whether it arrived. */
@@ -131,7 +133,7 @@ async function sendOne(connection: ConnectionRow, message: MessageRow): Promise<
   const why = await heldBack(connection, message);
   // An approval is written as it is sent: about the records as they are then, with ids for its buttons that are nowhere else.
   const drawn: { text: OutboundText; buttons?: Button[][]; then?: Partial<MessageRow> } | null = why ? null
-    : message.kind === 'approval' ? await drawFirst(message) : message.body ? { text: message.body as OutboundText } : null;
+    : message.kind === 'approval' ? await drawFirst(message) : message.kind === 'suggestion' ? await drawFirstSuggestion(message) : message.body ? { text: message.body as OutboundText } : null;
   if (!drawn) {
     await settle(message.id, { status: 'dropped', body: null, lastError: why ?? 'Nothing to send' });
     if (why === DETACHED) await tellDetached(connection, message);

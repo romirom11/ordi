@@ -28,6 +28,17 @@ const WORDS = {
   nothingToStop: { en: 'Nothing is running now.', uk: 'Зараз нічого не виконується.' },
   /** Added to the help where voice messages are understood. */
   helpVoice: { en: 'You can also send a voice message.', uk: 'Можна й надіслати голосове повідомлення.' },
+  /** Added to the help, by whether they are on. */
+  helpSuggestionsOff: { en: '/suggestions_on also sends you what ordi notices, with buttons', uk: '/suggestions_on надсилатиме сюди й те, що помічає ordi, з кнопками' },
+  helpSuggestionsOn: { en: '/suggestions_off stops sending you what ordi notices', uk: '/suggestions_off більше не надсилатиме те, що помічає ordi' },
+  suggestionsOn: {
+    en: 'What ordi notices will come here too: at most {limit} a day, on working days from {from} to {to}, the same as in your Inbox. Reply to one to ask about it. /suggestions_off turns this off.',
+    uk: 'Те, що помічає ordi, приходитиме й сюди: щонайбільше {limit} на день, у робочі дні з {from} до {to}, те саме, що у Вхідних. Щоб запитати про підказку, дайте на неї відповідь. /suggestions_off вимикає це.',
+  },
+  /** Switched on here, and off in ordi. */
+  suggestionsNowhere: { en: 'Suggestions are switched off in ordi, so nothing will come yet. Your profile has the switch: {link}', uk: 'Підказки вимкнено в ordi, тож поки нічого не прийде. Перемикач є у вашому профілі: {link}' },
+  suggestionsNoAmounts: { en: 'Those about invoices and money stay in ordi: amounts are not shown here.', uk: 'Підказки про рахунки й гроші лишаються в ordi: суми тут не показуються.' },
+  suggestionsOff: { en: 'What ordi notices will no longer come here. It is still in your Inbox. /suggestions_on turns it on again.', uk: 'Те, що помічає ordi, більше сюди не приходитиме. Воно й далі є у Вхідних. /suggestions_on вмикає знову.' },
   heard: { en: 'Heard: ', uk: 'Розпізнано: ' },
   /** Once per link and service, before the first recording goes there. */
   voiceTold: {

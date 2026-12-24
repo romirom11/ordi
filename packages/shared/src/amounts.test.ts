@@ -52,6 +52,23 @@ describe('sentences', () => {
   });
 });
 
+describe('a currency in any case', () => {
+  const H = AMOUNT_HIDDEN;
+  it.each([
+    ['Acme · 73,310 eur · won yesterday', `Acme · ${H} · won yesterday`],
+    ['for 500 eur', `for ${H}`], ['the 500 Eur', `the ${H}`], ['eur 500 is due', `${H} is due`], ['5k usd', H], ['300 ГРН', H], ['20 Euros', H],
+    ['3 and 500 eur', `3 and ${H}`], ['12 000 pln, then 5 uah', `${H}, then ${H}`],
+    // A currency that is also a word is one where the number is written as money.
+    ['9 000 of 12 000 eur used', `${H} of ${H} used`],
+    ['73,310 mad', H], ['12.50 pen', H], ['600 MAD', H],
+  ])('%s', (text, clean) => { expect(textWithoutAmounts(text)).toBe(clean); });
+
+  it.each([
+    '3 pen tests', 'the top 10 pages', 'try 3 times', '5 all in all', 'php 8 and node 22', '2 of 5 are done', 'in 14 days for 3 people', '40 min and 12 hrs', '2 bad links', 'v2 new api', '10 mad ideas', 'Top 5', 'All 7 tasks', 'web-12 and ops 7',
+    'The 30 day plan, 24 May', '5 cve reports', '1 000 000 the end',
+  ])('%s: ordinary words stay', (text) => { expect(textWithoutAmounts(text)).toBe(text); });
+});
+
 describe('a result as text', () => {
   it('is read as JSON, or as a sentence when it is one', () => {
     expect(resultTextWithoutAmounts('{"id":"d","amount":5}')).toEqual({ text: '{"id":"d"}', removed: 1 });

@@ -10,7 +10,7 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { SUGGESTION_DAILY_LIMIT_MAX, SUGGESTION_SNOOZES, type SuggestionList, type SuggestionView } from '@ordi/shared';
+import { SUGGESTION_DAILY_LIMIT_MAX, SUGGESTION_SNOOZES, type MyMessengerView, type SuggestionList, type SuggestionView } from '@ordi/shared';
 import { OrdiApiError, type OrdiClient } from './client';
 import { wrap } from './format';
 import { apiPath, raw } from './paths';
@@ -40,6 +40,8 @@ function suggestionOut(s: SuggestionView) {
     ...(s.outcome ? { outcome: { state: s.outcome.state, text: s.outcome.text, link: s.outcome.href, ...(s.outcome.copy ? { textToSend: s.outcome.copy } : {}) } } : {}),
   };
 }
+
+const messengersOut = (all: MyMessengerView[]) => all.map((m) => ({ messenger: m.provider, linked: m.link !== null, suggestions: m.link?.suggestions ?? false }));
 
 export function registerSuggestionTools(server: McpServer, client: OrdiClient, options: { confirm?: ConfirmPolicy } = {}): void {
   const read = (id: string) => client.get<SuggestionView>(apiPath`/suggestions/${id}`);
@@ -103,12 +105,14 @@ export function registerSuggestionTools(server: McpServer, client: OrdiClient, o
   server.tool('reopen_suggestion', 'Take back a snooze or a dismissal. What an accepted suggestion did is not undone.', { suggestionId: idArg },
     ({ suggestionId }) => wrap(() => post(suggestionId, 'reopen')));
 
-  server.tool('get_suggestion_settings', 'The person\'s suggestion settings (on or off, how many a day, the hours new ones appear in, which kinds) and the workspace\'s, with every kind this person could get.', {},
+  server.tool('get_suggestion_settings', 'The person\'s suggestion settings (on or off, how many a day, the hours new ones appear in, which kinds, whether they also go to the person\'s chat in a messenger) and the workspace\'s, with every kind this person could get.', {},
     () => wrap(async () => {
-      const [settings, kinds] = await Promise.all([
+      const [settings, kinds, messengers] = await Promise.all([
         client.get<Record<string, unknown>>('/suggestions/settings'), client.get<{ data: unknown[] }>('/suggestions/kinds'),
+        // Without the assistant there are no messengers either.
+        client.get<{ data: MyMessengerView[] }>('/messengers/mine').catch((e: unknown) => { if (e instanceof OrdiApiError && e.status === 403) return { data: [] }; throw e; }),
       ]);
-      return { ...settings, kinds: kinds.data };
+      return { ...settings, kinds: kinds.data, messengers: messengersOut(messengers.data) };
     }));
 
   server.tool('update_suggestion_settings', 'Change suggestion settings: the person\'s own, or with scope workspace everybody\'s (needs settings.manage). Fields left out stay.', {
@@ -118,11 +122,19 @@ export function registerSuggestionTools(server: McpServer, client: OrdiClient, o
     dailyLimit: z.number().int().min(1).max(SUGGESTION_DAILY_LIMIT_MAX).optional().describe('How many a day; mine only'),
     fromHour: z.number().int().min(0).max(23).optional().describe('New ones appear from this hour, in the person\'s time zone; mine only'),
     toHour: z.number().int().min(1).max(24).optional().describe('…and until this one; mine only'),
-  }, ({ scope, ...patch }) => wrap(async () => {
-    if (!Object.values(patch).some((v) => v !== undefined)) throw new Error('Nothing to change: pass enabled, kinds, dailyLimit, fromHour or toHour.');
-    if (scope !== 'workspace') return { mine: await client.patch('/suggestions/settings', patch) };
-    if (patch.dailyLimit !== undefined || patch.fromHour !== undefined || patch.toHour !== undefined) {
-      throw new Error('dailyLimit, fromHour and toHour are each person\'s own: call again without them, or with scope mine.');
+    messengers: z.record(z.string(), z.boolean()).optional().describe('messenger ("telegram") -> whether suggestions also go to the person\'s chat there; they stay in ordi either way. Only a linked account (get_suggestion_settings); mine only'),
+  }, ({ scope, messengers, ...patch }) => wrap(async () => {
+    const own = Object.values(patch).some((v) => v !== undefined);
+    const chats = Object.entries(messengers ?? {});
+    if (!own && !chats.length) throw new Error('Nothing to change: pass enabled, kinds, dailyLimit, fromHour, toHour or messengers.');
+    if (scope !== 'workspace') {
+      // The messengers first: one that is not linked is refused before anything has changed.
+      let after: MyMessengerView[] | null = null;
+      for (const [messenger, suggestions] of chats) after = (await client.patch<{ data: MyMessengerView[] }>(apiPath`/messengers/${messenger}/link`, { suggestions })).data;
+      return { ...(own ? { mine: await client.patch('/suggestions/settings', patch) } : {}), ...(after ? { messengers: messengersOut(after) } : {}) };
+    }
+    if (patch.dailyLimit !== undefined || patch.fromHour !== undefined || patch.toHour !== undefined || chats.length) {
+      throw new Error('dailyLimit, fromHour, toHour and messengers are each person\'s own: call again without them, or with scope mine.');
     }
     return { workspace: await client.patch('/suggestions/settings/workspace', patch) };
   }));

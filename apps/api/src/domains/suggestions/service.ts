@@ -21,14 +21,14 @@ import {
 } from '@ordi/shared';
 import { toolErrorReason } from '@ordi/mcp/server';
 import type { Actor } from '../../context';
-import { err } from '../../lib/errors';
+import { ApiException, err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { localDateKey, safeTimeZone } from '../../lib/timezone';
 import { OUTCOME_UNKNOWN, runAsPerson, type PersonCallOutcome } from '../agents/run-as-person';
 import { mayHave, projectVisibilities, projectsOf, type Needs } from './access';
 import { isLink, type DescribeContext, type Description, type FieldValues, type SuggestionAction, type SuggestionCheck, type ToolAction } from './check';
 import { CHECKS, checkOf } from './checks';
-import { LIVE, byWeight, findMatches, givePlaces, runSuggestions, stable, tellPeople, type Found, type SuggestionRow } from './engine';
+import { LIVE, byWeight, findMatches, givePlaces, holders, runSuggestions, stable, tellPeople, type Found, type SuggestionRow } from './engine';
 import { checkRuns, mySettings, patchMySettings, patchWorkspaceSettings, workspaceRules } from './settings';
 import { addDays } from './words';
 
@@ -99,9 +99,11 @@ async function reachable(actor: Actor, rows: Stored[]): Promise<Stored[]> {
 /**
  * Of the person's own rows, the ones they may see now. Open ones are looked
  * at again, one query per kind; those no longer true close here. A check that
- * throws hides nothing: its rows show as they were stored.
+ * throws hides nothing: its rows show as they were stored. `strict`, for what
+ * leaves ordi: a check that throws is an error, and who each one is for is
+ * worked out again, so a record's former owner gets nothing more about it.
  */
-async function visible(actor: Actor, rows: SuggestionRow[], now: Date): Promise<Shown[]> {
+async function visible(actor: Actor, rows: SuggestionRow[], now: Date, strict = false): Promise<Shown[]> {
   const { db } = getDb();
   const current: Stored[] = [];
   const over: string[] = [];
@@ -111,11 +113,14 @@ async function visible(actor: Actor, rows: SuggestionRow[], now: Date): Promise<
     const live = ofKind.filter(isLive);
     const found = live.length
       ? await findMatches(check, { db, now, subjectIds: [...new Set(live.map((r) => r.subjectId))] })
-        .catch((e: unknown) => { logger.error({ err: e, kind }, 'suggestion check failed on a read'); return null; })
+        .catch((e: unknown) => { if (strict) throw e; logger.error({ err: e, kind }, 'suggestion check failed on a read'); return null; })
       : null;
+    const holderOf = strict && found ? await holders(db, [...found.values()]) : null;
     for (const row of ofKind) {
       const m = found?.get(row.subjectKey);
       if (found && isLive(row) && !m) over.push(row.id);
+      // The next pass hands it over.
+      else if (holderOf && m && isLive(row) && holderOf(m) !== actor.userId) continue;
       else current.push({ row: m && isLive(row) ? asFound(row, m) : row, check });
     }
   }
@@ -246,8 +251,8 @@ async function myRow(actor: Actor, id: string): Promise<SuggestionRow> {
 }
 
 /** One of the person's own, whatever its status, as long as they may still see what it names. */
-async function readable(actor: Actor, id: string, now: Date): Promise<Shown> {
-  const [shown] = await visible(actor, [await myRow(actor, id)], now);
+async function readable(actor: Actor, id: string, now: Date, strict = false): Promise<Shown> {
+  const [shown] = await visible(actor, [await myRow(actor, id)], now, strict);
   if (shown) return shown;
   // It may just have closed: say so rather than "not found".
   const row = await myRow(actor, id);
@@ -261,7 +266,38 @@ export async function getSuggestion(actor: Actor, id: string, now = new Date()):
   return toView(shown, shown.row.status === 'open' && shown.row.shownOn !== null && shown.row.shownOn === day, contextOf(actor, now), now);
 }
 
-export async function markSeen(actor: Actor, ids: string[], now = new Date()): Promise<void> {
+/** One of the person's own for a messenger (plan 2026-12-24-006, R19): the card, with what its buttons have to hold on to. */
+export interface OwnSuggestion {
+  view: SuggestionView;
+  /** What would be news about it: another one means it is not what was shown. */
+  news: string;
+  /** Everything it needs of its reader. */
+  permissions: readonly string[];
+  /** The day it last had a place on. */
+  shownOn: string | null;
+  /** The arguments each action would run its tool with, by the action's id. */
+  calls: Record<string, Record<string, unknown>>;
+  /** Everything the card said, or would have, on that day of the person's: the same for as long as only days pass. */
+  saidOn(day: string): string;
+}
+
+/** Null when the person may not see it now: gone, access lost, its kind switched off, or somebody else's since. Throws when its check does. */
+export async function ownSuggestion(actor: Actor, id: string, now = new Date()): Promise<OwnSuggestion | null> {
+  const shown = await readable(actor, id, now, true).catch((e: unknown) => { if (e instanceof ApiException && e.code === 'not_found') return null; throw e; });
+  if (!shown) return null;
+  const { row, check, text } = shown;
+  const ctx = contextOf(actor, now);
+  return {
+    view: toView(shown, false, ctx, now), news: row.fingerprint, permissions: row.permissions, shownOn: row.shownOn,
+    calls: Object.fromEntries(text.actions.flatMap((a) => (isLink(a) ? [] : [[a.id, a.args(valuesOf(a, row.edits[a.id]))]]))),
+    saidOn: (day) => {
+      const then = describe(check, row, { ...ctx, today: day });
+      return stable(then && [then.title, then.href, then.reasons, then.actions.map((a) => { const { rev: _rev, ...said } = actionView(a, row.edits[a.id]); return said; })]);
+    },
+  };
+}
+
+export async function markSeen(actor: Pick<Actor, 'userId'>, ids: string[], now = new Date()): Promise<void> {
   const done = await getDb().db.update(suggestions).set({ seenAt: now })
     .where(and(inArray(suggestions.id, ids), eq(suggestions.userId, actor.userId), isNull(suggestions.seenAt))).returning({ id: suggestions.id });
   if (done.length) tellPeople([actor.userId]);
@@ -336,7 +372,12 @@ async function recordOutcome(row: Pick<SuggestionRow, 'id' | 'userId'>, outcome:
   tellPeople([row.userId]);
 }
 
-export async function acceptSuggestion(actor: Actor, id: string, input: SuggestionAcceptInput, now = new Date()): Promise<SuggestionView> {
+/**
+ * `strict`: asked with a button that was made earlier, away from the app. Under
+ * the lock it has to be open still, so that putting it off a moment ago wins,
+ * and still this person's.
+ */
+export async function acceptSuggestion(actor: Actor, id: string, input: SuggestionAcceptInput, now = new Date(), opts: { strict?: boolean } = {}): Promise<SuggestionView> {
   if (actor.readOnly) throw err.forbidden('Read-only token');
   // Access, switches and modules as they are now; the fact and the decision are settled under the lock below.
   const before = await readable(actor, id, now);
@@ -346,7 +387,7 @@ export async function acceptSuggestion(actor: Actor, id: string, input: Suggesti
     const [row] = await tx.select().from(suggestions).where(and(eq(suggestions.id, id), eq(suggestions.userId, actor.userId))).for('update');
     if (!row) throw err.notFound('Suggestion not found');
     if (row.status === 'resolved') return { state: 'over' as const };
-    if (!isLive(row)) return { state: 'decided' as const };
+    if (!isLive(row) || (opts.strict && row.status !== 'open')) return { state: 'decided' as const };
     const m = (await findMatches(before.check, { db: tx, now, subjectIds: [row.subjectId] })).get(row.subjectKey);
     if (!m) {
       await tx.update(suggestions).set({ status: 'resolved' }).where(eq(suggestions.id, id));
@@ -354,6 +395,7 @@ export async function acceptSuggestion(actor: Actor, id: string, input: Suggesti
     }
     const fresh = asFound(row, m);
     if (!mayHave(actor.access, m.needs, await projectVisibilities(tx, projectsOf(m.needs)))) throw err.notFound('Suggestion not found');
+    if (opts.strict && (await holders(tx, [m]))(m) !== actor.userId) throw err.notFound('Suggestion not found');
     const action = toolAction(before.check.describe(fresh.facts, ctx), input.action);
     if (input.rev !== revOf(action, action.args(valuesOf(action, row.edits[action.id])))) return { state: 'changed' as const };
     const mine = withEdits(action, row.edits[action.id], input.edits);

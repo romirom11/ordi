@@ -6,6 +6,7 @@
  * update handled. Taken means only that nobody else acts on it. Then the
  * action is worked out again; if it is not what the button stood for, nothing
  * runs and a new message asks. What leaves the company asks a second time.
+ * What a button under a suggestion does is in suggestions.ts.
  * The rest is the app's own path: approveProposal or declineProposal, as the
  * person, where of two decisions one wins.
  *
@@ -25,17 +26,19 @@ import { agentActor } from '../agents/run-service';
 import { approveProposal, declineProposal, OUTCOME_UNKNOWN } from '../agents/proposals';
 import type { InboundPress } from './adapter';
 import {
-  approvalKey, detailsFor, drawEnding, drawQuestion, dropUnused, loadApproval, outcomeOf, type Approval, type ApprovalView, type Drawn, type MessageRow,
+  approvalKey, detailsFor, drawEnding, drawQuestion, loadApproval, outcomeOf, type Approval, type ApprovalView,
 } from './approval-message';
 import { headOf, word } from './approval-words';
 import { webhookUrl } from './connections';
+import { show } from './edit';
 import { caughtUpAt, countUpdates, IS_PRESS, LATE_MS, RATE, webhookCaughtUp } from './inbox';
-import { DETACHED, enqueue, heldBack } from './outbox';
+import { DETACHED, heldBack } from './outbox';
+import { inSeconds, setMessage, type ButtonRow } from './shown';
 import { adapterOf, errorKind, liveConnection, personWithAccess, tokenOf, wakeMessengers, type ConnectionRow } from './store';
+import { pressSuggestion } from './suggestions';
 import { botLocale } from './words';
 
 const { messengerUpdates, messengerButtons, messengerMessages, messengerLinks, agentProposals } = schema;
-type ButtonRow = typeof messengerButtons.$inferSelect;
 
 /** A press taken this long ago and still without a decision lost its process. */
 const LOST_SECONDS = 60;
@@ -43,60 +46,10 @@ const LOST_SECONDS = 60;
 const SLOW_SECONDS = 2;
 /** How long one worker has to change a message before another may. */
 const EDIT_SECONDS = 60;
-/** Waits after a change nobody knows went through. */
-const AGAIN_SECONDS = [2, 5, 15, 60, 300, 900];
 /** A press that keeps failing is given up. */
 const MAX_ATTEMPTS = 5;
 
-const inSeconds = (n: number) => sql`now() + make_interval(secs => ${n})`;
-const setMessage = (id: string, set: { [K in keyof typeof messengerMessages.$inferInsert]?: unknown }) =>
-  getDb().db.update(messengerMessages).set(set as Partial<typeof messengerMessages.$inferInsert>).where(eq(messengerMessages.id, id));
-
 /* ── What the message shows ── */
-
-/** Puts it into the message. What cannot be known to have arrived is put there again (followProposals). */
-async function show(connection: ConnectionRow, message: MessageRow, drawn: Drawn): Promise<void> {
-  if (!drawn.buttons.length) await dropUnused(getDb().db, message.id);
-  const result = await adapterOf(connection.provider).edit(tokenOf(connection), message.chatId, message.externalMessageId!, drawn.text, drawn.buttons);
-  if (result.ok) {
-    await setMessage(message.id, { view: drawn.view, body: drawn.head, attempts: 0, lastError: null, nextAttemptAt: sql`now()` });
-    return;
-  }
-  if (result.kind === 'gone') return showInstead(connection, message, drawn, result.error);
-  const wait = result.afterSeconds ?? AGAIN_SECONDS[Math.min(message.attempts, AGAIN_SECONDS.length - 1)]!;
-  // A question is asked again with new buttons; an ending is tried for as long as the message shows something else.
-  await setMessage(message.id, {
-    ...(drawn.view === 'question' || drawn.view === 'confirm' ? { view: 'redo' } : {}), attempts: message.attempts + 1, lastError: result.error, nextAttemptAt: inSeconds(wait),
-  });
-}
-
-/**
- * The message is gone or cannot be changed any more: what it was to say goes
- * out as a new one, once for each thing it says, and its buttons decide
- * nothing from now on.
- */
-async function showInstead(connection: ConnectionRow, message: MessageRow, drawn: Drawn, error: string): Promise<void> {
-  const asks = drawn.buttons.length > 0;
-  await getDb().db.transaction(async (tx) => {
-    await dropUnused(tx, message.id);
-    if (asks) {
-      await tx.insert(messengerMessages).values({
-        id: ulid(), provider: message.provider, botId: message.botId, chatId: message.chatId, linkId: message.linkId, key: `${approvalKey(message.proposalId!)}:${message.id}`, kind: 'approval',
-        proposalId: message.proposalId, view: drawn.note ?? drawn.view, body: drawn.head, conversationId: message.conversationId, runId: message.runId,
-      }).onConflictDoNothing({ target: [messengerMessages.provider, messengerMessages.chatId, messengerMessages.key] });
-    } else if (drawn.view !== 'running' && drawn.view !== 'replaced') {
-      // "Working on it" is not worth a message of its own, and instead of a replaced one there is the newer.
-      await enqueue(tx, {
-        connection, chatId: message.chatId, linkId: message.linkId, key: `instead:${message.id}:${drawn.view}`, kind: 'note', texts: [drawn.text],
-        // That a conversation is no longer held there is no reason to keep back the line that says so.
-        conversationId: drawn.view === 'elsewhere' ? null : message.conversationId, runId: message.runId,
-      });
-    }
-    await tx.update(messengerMessages).set({ view: asks ? 'replaced' : drawn.view, body: asks ? null : drawn.head, attempts: 0, lastError: error, nextAttemptAt: sql`now()` }).where(eq(messengerMessages.id, message.id));
-  });
-  // Its text cannot be changed; perhaps its buttons can still be taken away.
-  await adapterOf(connection.provider).dropButtons(tokenOf(connection), message.chatId, message.externalMessageId!);
-}
 
 /** How the proposal stands, as `outcomeOf` says it. */
 const OUTCOME = sql`case
@@ -255,6 +208,7 @@ async function finish(connection: ConnectionRow, { press, reply, button, unknown
 async function carryOut(connection: ConnectionRow, button: ButtonRow): Promise<void> {
   const [message] = await getDb().db.select().from(messengerMessages).where(eq(messengerMessages.id, button.messageId));
   if (!message) return;
+  if (message.suggestionId) return pressSuggestion(connection, message, button);
   /** Leaves the message to followProposals, now. */
   const leave = async (view?: ApprovalView) => {
     await setMessage(message.id, { ...(view ? { view } : {}), nextAttemptAt: sql`now()` });
