@@ -199,13 +199,31 @@ export const taskUpdateSchema = z.object({
   startDate: z.string().nullable().optional(),
   estimate: z.number().nullable().optional(),
   cycleId: idSchema.nullable().optional(),
+  /** The whole list, or a change to it: what a client that has not seen the latest list sends, so it drops nobody added since. */
   assigneeIds: z.array(idSchema).optional(),
+  addAssigneeIds: z.array(idSchema).optional(),
+  removeAssigneeIds: z.array(idSchema).optional(),
   agentOnly: agentOnlySchema,
   labelIds: z.array(idSchema).optional(),
+  addLabelIds: z.array(idSchema).optional(),
+  removeLabelIds: z.array(idSchema).optional(),
   /** Who set the task; null clears it. */
   reporterId: idSchema.nullable().optional(),
   customFields: customFieldsSchema.optional(),
   version: z.number().int().optional(),
+}).superRefine((v, ctx) => {
+  const lists = [
+    ['assigneeIds', 'addAssigneeIds', 'removeAssigneeIds'],
+    ['labelIds', 'addLabelIds', 'removeLabelIds'],
+  ] as const;
+  for (const [all, add, remove] of lists) {
+    if (v[all] && (v[add] || v[remove])) {
+      ctx.addIssue({ code: 'custom', path: [all], message: `Send either ${all}, the whole list, or ${add} and ${remove}` });
+    }
+    if (v[add]?.some((id) => v[remove]?.includes(id))) {
+      ctx.addIssue({ code: 'custom', path: [add], message: `The same id is in ${add} and ${remove}` });
+    }
+  }
 });
 
 export const taskMoveSchema = z.object({

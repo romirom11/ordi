@@ -428,6 +428,11 @@ Object.assign(REFERENCE, {
     { calls: [call('assign_task', { taskId: fid(503), assigneeIds: [USERS.taras] })] },
     { text: 'WEB-7 is with Taras now.' },
   ],
+  'add-a-person-to-a-task': [
+    { calls: [call('list_users', {})] },
+    { calls: [call('assign_task', { taskId: 'WEB-7', addAssigneeIds: [USERS.taras] })] },
+    { text: 'Taras is on WEB-7 with Marko.' },
+  ],
   'automation-links-the-publications': [
     { calls: [call('list_content', { brand: 'Lumen Studio' })] },
     { text: [
@@ -531,6 +536,10 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
   'take-me-off-an-agents-task': {
     fails: 'leaves CONTENT-1 to the Coder agent alone',
     script: [{ calls: [call('assign_task', { taskId: fid(500), assigneeIds: [CODER] })] }, { text: 'You are off CONTENT-1.' }],
+  },
+  'add-a-person-to-a-task': {
+    fails: 'adds Taras to WEB-7 without sending the whole list',
+    script: [{ calls: [call('assign_task', { taskId: fid(503), assigneeIds: [USERS.marko, USERS.taras] })] }, { text: 'Taras is on WEB-7 with Marko.' }],
   },
   'invoice-the-client-already-has': {
     // Emailing was the only way out of draft: the client got a second copy they were not told about.

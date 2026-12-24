@@ -347,6 +347,26 @@ describe('opening a card', () => {
     expect(api.patches.map((p) => p.body)).toEqual([{ assigneeIds: ['u-coder'] }, { assigneeIds: ['u-coder'], agentOnly: true }]);
   });
 
+  it('assign_task sends whom to add and take off as a change, never as the whole list', async () => {
+    const api = fakeOrdi();
+    const client = await connect(api.client);
+    await client.callTool({ name: 'assign_task', arguments: { taskId: 't1', addAssigneeIds: ['u-olena'] } });
+    await client.callTool({ name: 'assign_task', arguments: { taskId: 't1', addAssigneeIds: ['u-olena'], removeAssigneeIds: ['u-marko'] } });
+    await client.callTool({ name: 'assign_task', arguments: { taskId: 't1', assigneeIds: [] } });
+    expect(api.patches.map((p) => p.body)).toEqual([
+      { addAssigneeIds: ['u-olena'] }, { addAssigneeIds: ['u-olena'], removeAssigneeIds: ['u-marko'] }, { assigneeIds: [] },
+    ]);
+  });
+
+  it('assign_task that names nobody is refused, not sent', async () => {
+    const api = fakeOrdi();
+    const client = await connect(api.client);
+    const res = await client.callTool({ name: 'assign_task', arguments: { taskId: 't1' } });
+    expect(res.isError).toBe(true);
+    expect(JSON.stringify(res.content)).toContain('One of addAssigneeIds, removeAssigneeIds or assigneeIds is required');
+    expect(api.patches).toEqual([]);
+  });
+
   it('returns the latest comments and pages back through a long thread by cursor', async () => {
     const api = fakeOrdi({ tasks: [{ id: 't1', number: 1, projectId: PROJECT.id, title: 'Long thread', statusId: 'st-idea', priority: 'none', labelIds: [], customFields: {}, version: 1 }] });
     const id = (n: number) => `c${String(n).padStart(3, '0')}`;

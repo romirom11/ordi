@@ -62,7 +62,8 @@ export const LABEL_COLORS = ['#6366f1', '#ec4899', '#f59e0b', '#10b981', '#06b6d
 export function LabelsMenu({ scope, value, onChange }: {
   scope: LabelScope;
   value: string[];
-  onChange: (ids: string[]) => void;
+  /** The whole selection, and the one label ticked or unticked, for a caller that saves only the change. */
+  onChange: (ids: string[], change: { id: string; on: boolean }) => void;
 }) {
   const t = useT();
   const can = useCan();
@@ -82,7 +83,8 @@ export function LabelsMenu({ scope, value, onChange }: {
   const canCreate = canManage && needle.length > 0 && !exists;
 
   const toggle = (id: string) => {
-    onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
+    const on = !value.includes(id);
+    onChange(on ? [...value, id] : value.filter((x) => x !== id), { id, on });
   };
 
   const create = useMutation({
@@ -93,7 +95,7 @@ export function LabelsMenu({ scope, value, onChange }: {
     // attached in the same gesture that creates it.
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['labels', scope] });
-      onChange([...value, r.id]);
+      onChange([...value, r.id], { id: r.id, on: true });
       setQuery('');
       toast(t('labels.created'));
     },

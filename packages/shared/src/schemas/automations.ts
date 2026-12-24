@@ -232,7 +232,7 @@ export interface DryRunCallView {
    * cannot open, or that is not there. The whole null: it names none.
    */
   target: { label: string | null; context: string | null; link: string | null } | null;
-  /** What it would become, by name: the status, the stage, the people. */
+  /** What it would become, by name: the status, the stage, the people ("+Olena, −Marko" for a change to them). */
   becomes: string | null;
   /** The start of the text it would write. */
   text: string | null;
