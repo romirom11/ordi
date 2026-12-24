@@ -49,6 +49,8 @@ test('what is approved and due is copied, published and marked from the queue', 
   await again.getByLabel('Link to the published post').fill('https://www.linkedin.com/posts/example-old');
   const edited = await api<{ version: number }>(page, 'patch', `/content/items/${second.id}`, { version: second.version, parts: [{ body: `Recap ${stamp}, better.` }] });
   const resent = await api<{ version: number }>(page, 'post', `/content/items/${second.id}/submit`, { version: edited.version });
+  // Nobody approves in the same moment: meanwhile it is not to be published, and leaves the queue.
+  await expect(again).toHaveCount(0);
   second.version = (await api<{ version: number }>(page, 'post', `/content/items/${second.id}/approve`, { version: resent.version })).version;
   await expect(again.getByText('changed and approved again')).toBeVisible();
   await expect(again.getByText(`Recap ${stamp}, better.`)).toBeVisible();

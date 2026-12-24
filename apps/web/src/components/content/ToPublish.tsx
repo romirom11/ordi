@@ -25,6 +25,7 @@ import { AccountLabel, fmtTime, fmtWhen, itemTitle } from './itemBits';
 import { publishedByHand } from './delivery';
 import { DeliveryStatus } from './DeliveryStatus';
 import { publishTarget } from './publishTarget';
+import { rememberShown, type ShownTexts } from './shownTexts';
 import { SnapshotMedia, SnapshotParts } from './Snapshot';
 import './planI18n';
 import './publishI18n';
@@ -35,6 +36,9 @@ export function ToPublish({ brands }: { brands: ContentBrand[] }) {
   const focus = useSearchParams().get('item');
   /** What comes next: folded under today's, open when it is all there is, unless the person says otherwise. */
   const [unfold, setUnfold] = useState<boolean | null>(null);
+  const [shown, setShown] = useState<ShownTexts>({});
+  const seen = rememberShown(shown, q.data?.due ?? []);
+  if (seen !== shown) setShown(seen);
 
   if (q.isLoading) return <div className="mx-auto w-full max-w-3xl space-y-3 p-4">{[0, 1].map((i) => <Skeleton key={i} className="h-40 w-full" />)}</div>;
   if (!q.data) return <p className="p-4 text-sm text-muted-foreground">{t('content.publish.failed')}</p>;
@@ -46,7 +50,7 @@ export function ToPublish({ brands }: { brands: ContentBrand[] }) {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-3xl space-y-4 p-4">
         {due.length === 0 && <EmptyState icon={<Send size={18} />} title={t('content.publish.empty')} hint={t('content.publish.emptyHint')} />}
-        {due.map((i) => <DueItem key={i.id} item={i} accountUrl={accountUrl(i)} focused={i.id === focus} />)}
+        {due.map((i) => <DueItem key={i.id} item={i} accountUrl={accountUrl(i)} focused={i.id === focus} replaced={seen[i.id]?.replaced ?? false} />)}
         {moreDue && <p className="text-xs text-muted-foreground">{fill(t('content.publish.more'), { n: due.length })}</p>}
         {next.length > 0 && (
           <section>
@@ -78,19 +82,21 @@ export function ToPublish({ brands }: { brands: ContentBrand[] }) {
   );
 }
 
-function DueItem({ item, accountUrl, focused }: { item: ContentItem; accountUrl: string | null | undefined; focused: boolean }) {
+function DueItem({ item, accountUrl, focused, replaced }: {
+  item: ContentItem; accountUrl: string | null | undefined; focused: boolean;
+  /** Approved again with other text since the queue was opened. */
+  replaced: boolean;
+}) {
   const t = useT();
   const qc = useQueryClient();
   const [url, setUrl] = useState('');
   const ref = useRef<HTMLElement>(null);
   useEffect(() => { if (focused) ref.current?.scrollIntoView({ block: 'start' }); }, [focused]);
-  // Approved again with other text while it was open: what was copied and the
-  // link pasted for it belong to the old text, so neither carries over.
+  // Approved again with other text while it was open: a link pasted for the
+  // old text does not carry over.
   const [shown, setShown] = useState(item.snapshotHash);
-  const [replaced, setReplaced] = useState(false);
   if (shown !== item.snapshotHash) {
     setShown(item.snapshotHash);
-    setReplaced(true);
     setUrl('');
   }
   const snap = item.snapshot;
