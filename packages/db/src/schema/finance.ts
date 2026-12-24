@@ -1,7 +1,8 @@
-import { pgTable, text, boolean, integer, numeric, timestamp, jsonb, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { pgTable, text, boolean, check, integer, numeric, timestamp, jsonb, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
 import { pk, timestamps, createdBy, version, deletedAt, customFields, money, position } from './_shared';
 import { users } from './core';
-import { companies } from './crm';
+import { companies, deals } from './crm';
 import { projects } from './projects';
 import { accounts } from './ledger';
 
@@ -27,6 +28,8 @@ export const quotes = pgTable('quotes', {
   id: pk(),
   companyId: text('company_id').notNull().references(() => companies.id),
   projectId: text('project_id').references(() => projects.id),
+  /** The deal it was offered for. */
+  dealId: text('deal_id').references(() => deals.id, { onDelete: 'set null' }),
   number: text('number').notNull().unique(),
   status: text('status').notNull().default('draft'),
   currency: text('currency').notNull().default('USD'),
@@ -56,6 +59,28 @@ export const quotes = pgTable('quotes', {
 }, (t) => ({
   companyIdx: index('quotes_company_idx').on(t.companyId),
   statusIdx: index('quotes_status_idx').on(t.status),
+  dealIdx: index('quotes_deal_idx').on(t.dealId),
+}));
+
+/**
+ * What a project may cost: money in one currency, hours, or both, for the
+ * whole of it or for each month. A record of its own, not columns on the
+ * project: every read of a project is open to people who may not see money.
+ */
+export const projectBudgets = pgTable('project_budgets', {
+  projectId: text('project_id').primaryKey().references(() => projects.id, { onDelete: 'cascade' }),
+  period: text('period').notNull().default('total'), // total | month
+  amount: money('amount'),
+  currency: text('currency'),
+  hours: numeric('hours', { precision: 10, scale: 2 }),
+  createdBy: createdBy(),
+  ...timestamps,
+  version: version(),
+}, (t) => ({
+  periodCheck: check('project_budgets_period_check', sql`${t.period} in ('total', 'month')`),
+  someCheck: check('project_budgets_some_check', sql`${t.amount} is not null or ${t.hours} is not null`),
+  currencyCheck: check('project_budgets_currency_check', sql`(${t.amount} is null) = (${t.currency} is null)`),
+  positiveCheck: check('project_budgets_positive_check', sql`coalesce(${t.amount}, 1) > 0 and coalesce(${t.hours}, 1) > 0`),
 }));
 
 export const quoteItems = pgTable('quote_items', {

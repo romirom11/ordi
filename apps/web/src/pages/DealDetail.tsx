@@ -11,8 +11,9 @@ import {
   Activity as ActivityIcon, CalendarClock, ChevronRight,
   ExternalLink as ExternalLinkIcon, FolderKanban, Handshake, Target, UserCircle2,
 } from 'lucide-react';
+import { dealPath, projectSetupPath } from '@ordi/shared';
 import { api, ApiError } from '../lib/api';
-import { Link } from '../lib/router';
+import { Link, useNavigate, useSearchParams } from '../lib/router';
 import { useCan, useMe } from '../lib/auth';
 import { usePageTitle } from '../lib/tabs';
 import { useT } from '../lib/i18n';
@@ -31,12 +32,19 @@ import { EditableName, NotesSection, SectionHeader } from '../components/crm/det
 import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { FilesSection } from '../components/FilesSection';
 import { LostReasonDialog } from '../components/crm/dialogs';
+import { ProjectSetupDialog } from '../components/crm/setup/ProjectSetupDialog';
+import { LinkedQuotes } from '../components/finance/LinkedQuotes';
 import { SalesActivityPanel } from '../components/crm/SalesActivityPanel';
 import { DateRailPicker } from '../components/project/pickers';
 import { useHasTeammates } from '../lib/solo';
 import { AssistantHere } from '../components/assistant/AssistantContext';
 
-interface DealFull extends Deal { customFields?: Record<string, unknown>; createdAt?: string | null }
+interface DealFull extends Deal {
+  customFields?: Record<string, unknown>; createdAt?: string | null;
+  /** Null when it has none, or one the reader may not open: then `hasProject` is true. */
+  project?: ProjectLite | null;
+  hasProject?: boolean;
+}
 interface ActivityRow { id: string; action?: string; actorId?: string | null; createdAt?: string; sensitivity?: string }
 
 export function DealDetailPage({ id }: { id: string }) {
@@ -64,7 +72,11 @@ export function DealDetailPage({ id }: { id: string }) {
   const stages = stagesQ.data ?? [];
   const stage = stages.find((s) => s.id === d?.stageId);
   const owner = d?.ownerId ? (usersQ.data ?? []).find((u) => u.id === d.ownerId) : undefined;
-  const project = d?.projectId ? (projectsQ.data ?? []).find((p) => p.id === d.projectId) : undefined;
+  const project = d?.project ?? undefined;
+  // The address holds the open dialog, so a suggestion or a message can link to it.
+  const navigate = useNavigate();
+  const canSetUp = canWrite && can('projects.create');
+  const settingUp = useSearchParams().get('setup') === 'project' && canSetUp;
 
   const [lostFor, setLostFor] = useState<string | null>(null);
 
@@ -121,6 +133,9 @@ export function DealDetailPage({ id }: { id: string }) {
             <Handshake size={16} className="shrink-0 text-muted-foreground" />
             <EditableName value={d.title} editable={canWrite} size="sm" onSave={(title) => patch.mutate({ title })} />
             <AssistantHere page={{ entityType: 'deal', entityId: d.id, label: d.title }} />
+            {canSetUp && stage?.isWon && !d.hasProject && (
+              <Button size="sm" className="ml-auto shrink-0" onClick={() => navigate(projectSetupPath(d.id))}><FolderKanban size={14} /> {t('dealProject.title')}</Button>
+            )}
           </>
         ) : (
           <span className="flex items-center gap-2 text-[13px] text-muted-foreground"><Handshake size={15} /> {t('common.error')}</span>
@@ -168,6 +183,7 @@ export function DealDetailPage({ id }: { id: string }) {
               canWrite={canWrite}
               canSchedule={canWrite && !!stage && !stage.isWon && !stage.isLost}
             />
+            {d?.companyId && <LinkedQuotes deal={{ id, title: d.title, companyId: d.companyId, amount: d.amount ?? null, currency: d.currency ?? 'USD' }} />}
             {can('crm.read') && <NotesSection dealId={id} canWrite={can('crm.write')} />}
             <ActivitySection dealId={id} />
           </div>
@@ -193,6 +209,7 @@ export function DealDetailPage({ id }: { id: string }) {
         </aside>
       </div>
 
+      <ProjectSetupDialog dealId={id} open={settingUp} onClose={() => navigate(dealPath(id), { replace: true })} />
       <LostReasonDialog
         open={!!lostFor}
         pending={move.isPending}
@@ -273,7 +290,7 @@ function DealRail({
         </RailField>
 
         <RailField label={t('crm.project')}>
-          <div className="group/project flex items-center gap-1">
+          <div className="flex items-center gap-1">
             <div className="min-w-0 flex-1">
               {editable ? (
                 <DropdownMenu
@@ -282,12 +299,12 @@ function DealRail({
                   trigger={
                     <RailChip empty={!project} caret>
                       <FolderKanban size={14} className={project ? 'shrink-0 text-muted-foreground' : 'shrink-0 text-faint'} />
-                      <span className="min-w-0 flex-1 break-words">{project ? project.name : t('crm.noProject')}</span>
+                      <span className="min-w-0 flex-1 break-words">{project ? project.name : t(deal.hasProject ? 'crm.projectClosed' : 'crm.noProject')}</span>
                     </RailChip>
                   }
                 >
                   <MenuLabel>{t('crm.linkProjectHint')}</MenuLabel>
-                  <MenuItem checked={!project} onSelect={() => project && onPatch({ projectId: null })}>{t('crm.noProject')}</MenuItem>
+                  <MenuItem checked={!deal.projectId} onSelect={() => deal.projectId && onPatch({ projectId: null })}>{t('crm.noProject')}</MenuItem>
                   {projects.map((p) => (
                     <MenuItem key={p.id} checked={p.id === project?.id} onSelect={() => p.id !== project?.id && onPatch({ projectId: p.id })}>
                       <span className="flex items-center gap-2">
@@ -301,7 +318,7 @@ function DealRail({
               ) : (
                 <RailChip empty={!project} disabled>
                   <FolderKanban size={14} className="shrink-0 text-faint" />
-                  <span className="min-w-0 flex-1 break-words">{project ? project.name : t('crm.noProject')}</span>
+                  <span className="min-w-0 flex-1 break-words">{project ? project.name : t(deal.hasProject ? 'crm.projectClosed' : 'crm.noProject')}</span>
                 </RailChip>
               )}
             </div>
@@ -309,7 +326,7 @@ function DealRail({
               <Link
                 to={`/projects/${project.id}`}
                 aria-label={t('crm.viewProject')}
-                className="shrink-0 rounded p-1 text-faint opacity-0 transition-opacity hover:text-foreground focus:opacity-100 group-hover/project:opacity-100"
+                className="shrink-0 rounded p-1 text-faint transition-colors hover:text-foreground"
               >
                 <ExternalLinkIcon size={12} />
               </Link>

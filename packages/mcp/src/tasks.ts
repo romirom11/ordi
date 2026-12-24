@@ -22,11 +22,11 @@
 import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { MAX_SUBTASK_DEPTH, TASK_PRIORITIES, TASK_STATUS_CATEGORIES, docToText, secretEnvVars, textToDoc } from '@ordi/shared';
+import { MAX_SUBTASK_DEPTH, TASK_PRIORITIES, TASK_STATUS_CATEGORIES, PROJECT_BUDGET_PERIODS, docToText, markdownToDoc, secretEnvVars, textToDoc } from '@ordi/shared';
 import { OrdiApiError, type OrdiClient } from './client';
 import { absolutizeImageSrcs, projectDescriptionText, relativizeImageSrcs, wrap } from './format';
 import { proposeCall, type ConfirmPolicy } from './proposals';
-import { apiPath, raw } from './paths';
+import { apiPath, queryOf, raw } from './paths';
 import { PROJECT_STATUSES } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -536,8 +536,14 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     };
   }));
 
+  server.tool('get_project_draft', 'What the project of a won deal starts from, the same as the "Set up the project" dialog: a name and a free key, the lead, dates, the budget, the accepted quotes it can deliver with their lines, and the brief put together from the deal\'s notes and the quote, each piece with its source. Nothing is created. '
+    + 'Rework the brief if you like, keeping every promise, number and date, then pass what you decide to create_project with the same dealId. When the deal has a project already, only that project is returned (existing; its project is null when you may not open it).', {
+    dealId: z.string().describe('The deal (list_deals)'),
+    quoteId: z.string().optional().describe('Use this quote of the ones offered, or "none". Left out: the only one there is; with several none is chosen, so ask the person which'),
+  }, ({ dealId, quoteId }) => wrap(() => client.get(apiPath`/deals/${dealId}/project-draft${queryOf({ quoteId })}`)));
+
   server.tool('create_project', 'Create a project – the container tasks, milestones and cycles live in. Needs a name and a short key (2-5 uppercase letters, becomes the task prefix: KEY-12). '
-    + 'For the project of a won deal pass dealId: the deal is linked to it in the same step, and its title and client are the defaults. '
+    + 'For the project of a won deal pass dealId: the deal is linked to it in the same step, and its title and client are the defaults (get_project_draft gives the rest: budget, quote, brief). '
     + 'type is a project type by name or id; omitted, the workspace default is used. Some types require a client (companyId, see list_companies). '
     + 'You become the project admin; leadId and memberIds (ids from list_users) join as members. Returns the id and key the other project tools take.', {
     name: z.string().min(1).optional().describe('Required unless dealId is given'),
@@ -550,6 +556,20 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     visibility: z.enum(['workspace', 'private']).optional().describe('workspace (default): everyone with project access sees it; private: members only'),
     summary: z.string().max(500).optional().describe('One-line summary'),
     description: z.string().optional().describe('Longer description, plain text; blank lines separate paragraphs'),
+    brief: z.string().optional().describe('Instead of description: the project\'s brief in Markdown, as get_project_draft returns it. Everybody in the project reads it'),
+    quoteId: z.string().optional().describe('The accepted quote the project delivers; it and its invoice are linked to the project. Refused when it is another client\'s or already has a project'),
+    budget: z.object({
+      period: z.enum(PROJECT_BUDGET_PERIODS).optional().describe('total (default) or month, for a retainer'),
+      amount: z.number().positive().optional().describe('Before tax; goes with currency'),
+      currency: z.string().length(3).optional(),
+      hours: z.number().positive().optional(),
+    }).optional().describe('Money, hours or both'),
+    milestones: z.array(z.object({ name: z.string().min(1), targetDate: z.string().optional().describe('YYYY-MM-DD') })).optional().describe('What it starts with, in order'),
+    tasks: z.array(z.object({
+      title: z.string().min(1), estimate: z.number().min(0).optional().describe('In the project\'s estimate unit, hours by default'),
+      milestone: z.number().int().min(0).optional().describe('Its milestone\'s place in milestones, from 0'),
+    })).optional(),
+    template: z.string().optional().describe('A project template by name or id; its task statuses are used'),
     priority: z.enum(TASK_PRIORITIES).optional(),
     startDate: z.string().optional().describe('YYYY-MM-DD'),
     targetDate: z.string().optional().describe('YYYY-MM-DD'),
@@ -570,6 +590,17 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
       throw new Error(`Project type "${type.name}" requires a client – pass companyId (see list_companies), or pick another type: ${types.filter((x) => !x.requiresClient).map((x) => x.name).join(', ') || '(none)'}.`);
     }
 
+    let templateId: string | undefined;
+    if (args.template) {
+      const wanted = args.template.trim().toLowerCase();
+      const templates = (await client.get<{ data: Row[] }>('/project-templates')).data;
+      templateId = templates.find((x) => x.id === args.template!.trim() || String(x.name).toLowerCase() === wanted)?.id;
+      if (!templateId) throw new Error(`Unknown project template "${args.template}". Available: ${templates.map((x) => x.name).join(', ') || '(none)'}.`);
+    }
+    // The project page reads the description as stored tiptap JSON.
+    const description = args.brief?.trim() ? markdownToDoc(fromAgent(args.brief.trim()))
+      : args.description?.trim() ? textToDoc(fromAgent(args.description.trim())) : null;
+
     const created = await client.post<{ id: string; key: string; name?: string; companyId?: string | null }>('/projects', {
       ...(args.name ? { name: args.name } : {}),
       key: args.key,
@@ -580,9 +611,18 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
       ...(args.leadId ? { leadId: args.leadId } : {}),
       ...(args.startDate ? { startDate: args.startDate } : {}),
       ...(args.targetDate ? { targetDate: args.targetDate } : {}),
-      // The project page reads the description as stored tiptap JSON.
-      ...(args.description?.trim() ? { description: JSON.stringify(textToDoc(fromAgent(args.description.trim()))) } : {}),
+      ...(description ? { description: JSON.stringify(description) } : {}),
+      ...(templateId ? { templateSourceId: templateId } : {}),
+      ...(args.quoteId ? { quoteId: args.quoteId } : {}),
+      ...(args.budget ? { budget: { ...args.budget, ...(args.budget.currency ? { currency: args.budget.currency.toUpperCase() } : {}) } } : {}),
+      ...(args.milestones?.length ? { milestones: args.milestones } : {}),
+      ...(args.tasks?.length ? { tasks: args.tasks } : {}),
       ...(args.customFields ? { customFields: args.customFields } : {}),
+    }).catch((e: unknown) => {
+      // Someone was first: the project to go on with is the one there is.
+      const made = e instanceof OrdiApiError ? e.details as { code?: string; projectId?: string | null } | undefined : undefined;
+      if (made?.code !== 'deal_has_project') throw e;
+      throw new Error(made.projectId ? `This deal already has a project, id ${made.projectId}. Nothing was created; work in that one.` : 'This deal already has a project, one you may not open. Nothing was created.');
     });
 
     // Summary and priority are project edits, not creation fields.
@@ -593,7 +633,10 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
 
     // The creator is already the admin: re-adding them as a member would
     // demote them, so anyone already on the project is skipped.
-    const existing = (await client.get<{ data: Row[] }>(apiPath`/projects/${created.id}/members`)).data.map((m) => m.userId);
+    const members = (await client.get<{ data: Row[] }>(apiPath`/projects/${created.id}/members`)).data;
+    const existing = members.map((m) => m.userId);
+    // A deal's project comes with its lead in it.
+    const joined = members.filter((m) => m.role === 'member').map((m) => m.userId);
     const invite = [...new Set([...(args.memberIds ?? []), ...(args.leadId ? [args.leadId] : [])])].filter((id) => !existing.includes(id));
     const failed: { userId: string; error: string }[] = [];
     for (const userId of invite) {
@@ -611,7 +654,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
         companyId: created.companyId ?? args.companyId ?? null, ...(args.dealId ? { dealId: args.dealId } : {}), leadId: args.leadId ?? null,
         visibility: args.visibility ?? 'workspace',
       },
-      members: { added: invite.filter((id) => !failed.some((f) => f.userId === id)), ...(failed.length ? { failed } : {}) },
+      members: { added: [...joined, ...invite.filter((id) => !failed.some((f) => f.userId === id))], ...(failed.length ? { failed } : {}) },
     };
   }));
 

@@ -687,6 +687,13 @@
       "when": 1798085673009,
       "tag": "0097_assistant_voice",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798087453588,
+      "tag": "0098_faulty_sphinx",
+      "breakpoints": true
     }
   ]
 }

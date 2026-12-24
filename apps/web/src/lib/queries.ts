@@ -516,6 +516,18 @@ export function useSkillDraft(id: string | null): UseQueryResult<SkillDraftView>
   });
 }
 
+/** A project's brief being written from a won deal, polled like a content suggestion. */
+export interface BriefTurn { id: string; status: ContentSuggestion['status']; text: string; error: string | null }
+
+export function useBriefTurn(id: string | null): UseQueryResult<BriefTurn> {
+  return useQuery({
+    queryKey: ['assistant', 'project-brief', id],
+    queryFn: () => api.get<BriefTurn>(`/deals/project-briefs/${id}`),
+    enabled: !!id,
+    refetchInterval: (query) => (!query.state.data || ['working', 'waiting'].includes(query.state.data.status) ? 3000 : false),
+  });
+}
+
 /** The live log of a turn, in the same cache the stream appends every frame to. */
 export function useAssistantTurnEvents(conversationId: string, runId: string | null): UseQueryResult<RunEventRow[]> {
   return useQuery({

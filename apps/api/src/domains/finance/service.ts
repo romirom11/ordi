@@ -342,7 +342,7 @@ export async function getInvoiceFor(actor: Actor, id: string) {
 }
 
 /** News for whoever has the invoice, or a total it is part of, on screen. */
-async function invoiceChanged(tx: DbOrTx, actor: By, inv: { id: string; number: string; companyId: string }, change: 'edited' | 'canceled' | 'deleted' | 'payment_updated' | 'payment_deleted' | 'credit_note_created' | 'credit_note_deleted'): Promise<void> {
+export async function invoiceChanged(tx: DbOrTx, actor: By, inv: { id: string; number: string; companyId: string }, change: 'edited' | 'canceled' | 'deleted' | 'payment_updated' | 'payment_deleted' | 'credit_note_created' | 'credit_note_deleted'): Promise<void> {
   await publishEvent(tx, { type: 'invoice.updated', aggregateType: 'invoice', aggregateId: inv.id, payload: { number: inv.number, companyId: inv.companyId, change }, actorId: actor.userId, actorType: actor.actorType });
 }
 

@@ -23,6 +23,7 @@ const line = z.object({
 const details = {
   validUntil: z.string().nullable().optional().describe('Last day the client can accept it, YYYY-MM-DD'),
   projectId: z.string().nullable().optional().describe('The client project it is for'),
+  dealId: z.string().nullable().optional().describe('The deal it is offered for (list_deals), one of the same client; the project set up from that deal then starts with this quote'),
   language: z.enum(DOC_LANGUAGES).optional().describe('Language of the PDF, the email and the public page'),
   discountType: z.enum(DISCOUNT_TYPES).optional().describe('percent or fixed, taken off before tax'),
   discountValue: z.number().min(0).optional().describe('The percentage, or the amount in the quote\'s currency'),
@@ -58,6 +59,7 @@ export function registerQuoteTools(server: McpServer, client: OrdiClient): void 
     status: z.enum(QUOTE_STATUSES).optional(),
     companyId: z.string().optional(),
     projectId: z.string().optional(),
+    dealId: z.string().optional(),
     number: z.string().optional().describe('Part of the quote\'s number'),
     limit: z.number().int().min(1).max(200).optional().describe('Defaults to 50'),
     cursor: z.string().optional().describe('nextCursor from a previous call'),
@@ -65,7 +67,7 @@ export function registerQuoteTools(server: McpServer, client: OrdiClient): void 
     const res = await client.get<{ data: Quote[]; nextCursor: string | null }>(apiPath`/quotes${queryOf({ ...params, q: number })}`);
     return {
       data: res.data.map((q) => ({
-        id: q.id, number: q.number, status: q.status, companyId: q.companyId, companyName: q.companyName, projectId: q.projectId,
+        id: q.id, number: q.number, status: q.status, companyId: q.companyId, companyName: q.companyName, projectId: q.projectId, dealId: q.dealId,
         currency: q.currency, total: q.total, issueDate: q.issueDate, validUntil: q.validUntil, invoiceId: q.convertedInvoiceId, url: quotePath(q.id),
       })),
       nextCursor: res.nextCursor,

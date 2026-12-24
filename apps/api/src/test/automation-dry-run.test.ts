@@ -497,8 +497,9 @@ describe('what the person sees', () => {
 
   it('money and deals only with their own permission, however well they know the client or the project', async () => {
     const rows = [...WRITES.map((tool) => ({ tool, arguments: args[tool] })),
-      // The same tools about a deal, and a file for a kind of record there is not.
+      // The same tools about a deal, a project with a budget in money, and a file for a kind of record there is not.
       { tool: 'create_project', arguments: { name: 'SECRET', key: 'SEC', dealId: ids.deal, companyId: ids.company } }, { tool: 'manage_sales_sequence', arguments: { action: 'enroll', dealId: ids.deal, contactId: ids.contact } },
+      { tool: 'create_project', arguments: { name: 'SECRET', key: 'SEC', companyId: ids.company, budget: { amount: 900, currency: 'EUR' } } },
       { tool: 'create_note', arguments: { dealId: ids.deal, text: 'SECRET' } }, { tool: 'schedule_sales_activity', arguments: { dealId: ids.deal, type: 'call', subject: 'SECRET' } },
       { tool: 'upload_attachment', arguments: { filename: 'SECRET.pdf', entityType: 'constructor', entityId: ids.company } },
     ].map((r, i) => ({ id: ulid(), seq: i + 1, connector: null, approval: 'never', ...r }));
@@ -510,10 +511,10 @@ describe('what the person sees', () => {
     };
     const everythingRead = await reads(/^$/);
     const withoutMoney = await reads(/^(finance|deals)\.|^time\.read_all$|^projects\.write$/);
-    const closed = rows.filter((r) => everythingRead.has(r.seq) && !withoutMoney.has(r.seq)).map((r) => (r.seq > WRITES.length ? `${r.tool} for a deal` : r.tool));
+    const closed = rows.filter((r) => everythingRead.has(r.seq) && !withoutMoney.has(r.seq)).map((r) => (r.seq > WRITES.length ? `${r.tool} with money` : r.tool));
     const money = /invoice|quote|payment|expense|credit_note|numbering|reminder_rule|_rate(_|$)|client_portal|deal|log_time|convert_lead/;
     expect(closed.sort()).toEqual([
-      ...WRITES.filter((t) => money.test(t)), 'create_project for a deal', 'manage_sales_sequence for a deal', 'create_note for a deal', 'schedule_sales_activity for a deal',
+      ...WRITES.filter((t) => money.test(t)), 'create_project with money', 'create_project with money', 'manage_sales_sequence with money', 'create_note with money', 'schedule_sales_activity with money',
     ].sort());
     expect(everythingRead.has(rows.length)).toBe(false);
     // Each on its own: finance opens no deal, a deal no invoice, and an address needs the right to send.

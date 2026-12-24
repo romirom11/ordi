@@ -108,7 +108,9 @@ export function suggestDealProject(s: WorkspaceState): void {
     title: 'Deal won, no project yet: Northwind online store', href: `/deals/${WON_DEAL}`,
     reasons: [{ text: 'Northwind Bikes · 12,000 EUR · won yesterday', href: `/deals/${WON_DEAL}` }],
     actions: [{
-      id: 'create_project', label: 'Create the project', href: null, tool: 'create_project', editFirst: false, submitLabel: null, copyField: null, preview: null, needsApproval: false, rev: '5b1f0c9d2e7a4433',
+      id: 'set_up', label: 'Set up the project', href: `/deals/${WON_DEAL}?setup=project`, tool: null, fields: [], editFirst: false, submitLabel: null, copyField: null, preview: null, needsApproval: false, rev: null,
+    }, {
+      id: 'create_project', label: 'Create an empty one', href: null, tool: 'create_project', editFirst: false, submitLabel: null, copyField: null, preview: null, needsApproval: false, rev: '5b1f0c9d2e7a4433',
       fields: [
         { key: 'name', kind: 'text', label: 'Project name', value: 'Northwind online store', edited: false, optional: false, fillIn: null },
         { key: 'key', kind: 'text', label: 'Key, 2 to 5 Latin letters', value: 'NORTH', edited: false, optional: false, fillIn: null },

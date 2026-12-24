@@ -580,10 +580,10 @@ describe('suggestions and the project of a deal', () => {
     const src = apiSource('apps/api/src/domains/suggestions/service.ts', 'function toView(');
     const view = await api.get<SuggestionView>(`/suggestions/${DEAL_SUGGESTION}`);
     for (const key of Object.keys(view)) expect(src, key).toMatch(new RegExp(`\\b${key}\\b`));
-    const run = { action: 'create_project', rev: view.actions[0]!.rev };
+    const run = { action: 'create_project', rev: view.actions.find((a) => a.id === 'create_project')!.rev };
     // The words are the check's own.
     const check = readFileSync(resolve(REPO, 'apps/api/src/domains/suggestions/checks/deal-won-no-project.ts'), 'utf8');
-    for (const words of ['Deal won, no project yet: ', 'Create the project', 'Project name', 'Key, 2 to 5 Latin letters']) expect(check).toContain(words);
+    for (const words of ['Deal won, no project yet: ', 'Set up the project', 'Create an empty one', 'Project name', 'Key, 2 to 5 Latin letters']) expect(check).toContain(words);
 
     await expect(api.post(`/suggestions/${DEAL_SUGGESTION}/accept`, { ...run, edits: { client: 'x' } })).rejects.toMatchObject({ status: 400, message: expect.stringContaining('What can: name, key') });
     await expect(api.post(`/suggestions/${DEAL_SUGGESTION}/accept`, { ...run, rev: 'old' })).rejects.toMatchObject({ status: 409 });

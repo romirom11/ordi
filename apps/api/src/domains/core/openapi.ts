@@ -175,6 +175,7 @@ const ROWS: Row[] = [
   ['/leads/{id}/convert', 'post', 'Convert engaged lead to deal', 'crm.write + deals.write', 'free', 'crm'],
   ...crud('deals', 'crm', 'deals', 'DealInput', { create: 'deals.write' }),
   ['/deals/{id}/move', 'post', 'Move deal to another stage', 'deals.write', 'free', 'crm'],
+  ['/deals/{id}/project-draft', 'get', 'What the project of a won deal would start from', 'deals.read', undefined, 'crm'],
   ['/deal-stages', 'get', 'List deal stages', 'deals.read', undefined, 'crm'],
   ['/sales-work', 'get', 'Due sales work queues', 'crm.read', undefined, 'crm'],
   ['/sales-activities', 'get', 'List sales activities', 'crm.read or deals.read', undefined, 'crm'],

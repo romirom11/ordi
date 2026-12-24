@@ -8,14 +8,16 @@ import {
   salesActivityUpdateSchema, salesActivityCancelSchema, salesActivityCompleteSchema, leadConvertSchema,
   salesMessageTemplateInputSchema, salesMessageTemplateUpdateSchema,
   salesSequenceInputSchema, salesSequenceUpdateSchema, salesSequenceEnrollSchema, salesSequenceStopSchema,
-  leadReplyInputSchema, type CustomFieldFilter,
+  leadReplyInputSchema, projectBriefInputSchema, type CustomFieldFilter,
 } from '@ordi/shared';
-import type { AppEnv } from '../../context';
-import { requireAuth, currentActor } from '../../core/auth';
+import type { Actor, AppEnv } from '../../context';
+import { requireAuth, requireSession, currentActor } from '../../core/auth';
 import { guard, guardAll } from '../../core/rbac';
 import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
 import { idPage, pageById } from '../../lib/http';
+import * as fromDeal from '../projects/from-deal';
+import { projectOfDeal } from '../projects/service';
 import * as svc from './service';
 import * as playbooks from './playbooks';
 import { assertSalesWrite } from './sales-access';
@@ -24,6 +26,12 @@ import { parseCustomFieldFilters } from '../../core/customfields';
 
 function parseCfFilters(c: any): CustomFieldFilter[] {
   return parseCustomFieldFilters(c.req.query('cf'));
+}
+
+/** The deal with its project by name, for a reader who may open it; `hasProject` says there is one either way. */
+async function withProject<T extends { projectId: string | null }>(actor: Actor, deal: T) {
+  const linked = await projectOfDeal(actor, deal.projectId);
+  return { ...deal, project: linked?.project ?? null, hasProject: !!linked };
 }
 
 export function crmRoutes() {
@@ -193,17 +201,31 @@ export function crmRoutes() {
     return c.json({ id }, 201);
   });
 
-  app.get('/deals/:id', guard('deals.read'), async (c) => c.json(await svc.getDeal(c.req.param('id'))));
+  app.get('/deals/:id', guard('deals.read'), async (c) => c.json(await withProject(currentActor(c), await svc.getDeal(c.req.param('id')))));
 
   app.patch('/deals/:id', guard('deals.write'), async (c) => {
     const body = dealUpdateSchema.parse(await c.req.json());
-    return c.json(await svc.updateDeal(currentActor(c), c.req.param('id'), body));
+    return c.json(await withProject(currentActor(c), await svc.updateDeal(currentActor(c), c.req.param('id'), body)));
   });
 
   app.post('/deals/:id/move', guard('deals.write'), async (c) => {
     const body = dealMoveSchema.parse(await c.req.json());
-    return c.json(await svc.moveDeal(currentActor(c), c.req.param('id'), body.stageId, body.lostReason, body.version));
+    return c.json(await withProject(currentActor(c), await svc.moveDeal(currentActor(c), c.req.param('id'), body.stageId, body.lostReason, body.version)));
   });
+
+  // What the deal's project would start from. quoteId picks one of its quotes, 'none' leaves them out.
+  app.get('/deals/:id/project-draft', guard('deals.read'), async (c) => {
+    const quoteId = c.req.query('quoteId');
+    return c.json(await fromDeal.projectDraft(currentActor(c), c.req.param('id'), quoteId === 'none' ? null : quoteId || undefined));
+  });
+
+  // The brief written by the person's assistant: a turn that has no tools and saves nothing, as in the content editor.
+  app.post('/deals/:id/project-brief', guardAll('deals.read', 'assistant.use'), requireSession, async (c) =>
+    c.json(await fromDeal.writeBrief(currentActor(c), c.req.param('id'), projectBriefInputSchema.parse(await c.req.json())), 201));
+  app.get('/deals/project-briefs/:id', guard('assistant.use'), requireSession, async (c) =>
+    c.json(await fromDeal.briefTurn(currentActor(c), c.req.param('id'))));
+  app.post('/deals/project-briefs/:id/stop', guard('assistant.use'), requireSession, async (c) =>
+    c.json(await fromDeal.stopBriefTurn(currentActor(c), c.req.param('id'))));
 
   app.delete('/deals/:id', guard('deals.delete'), async (c) => {
     await svc.softDeleteDeal(currentActor(c), c.req.param('id'));

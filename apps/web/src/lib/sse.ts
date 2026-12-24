@@ -123,8 +123,10 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
   } else if (type.startsWith('project.')) {
     inv(['projects']);
     inv(['project']); // prefix-matches every ['project', id] detail
+    if (type === 'project.created') { inv(['deal']); inv(['deals']); }
   } else if (type.startsWith('deal.')) {
     inv(['deals']);
+    inv(['deal']);
   } else if (type.startsWith('invoice.') || type.startsWith('payment.') || type.startsWith('quote.')) {
     refreshFinance(qc);
   } else if (type.startsWith('page.')) {

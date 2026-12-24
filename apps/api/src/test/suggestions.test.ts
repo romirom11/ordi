@@ -56,7 +56,8 @@ async function setWorkspace(stored: Record<string, unknown>) {
 const mine = async (role = 'owner'): Promise<SuggestionList> => json(as(role).get('/suggestions'));
 const rowsOf = (kind: string) => db().select().from(suggestions).where(eq(suggestions.kind, kind)).orderBy(suggestions.id);
 /** What the card sends: its first action, as it was read. */
-const run = (s: SuggestionView, over: Record<string, unknown> = {}) => ({ action: s.actions[0]!.id, rev: s.actions[0]!.rev, ...over });
+/** Its first action that does something; a link is only opened. */
+const run = (s: SuggestionView, over: Record<string, unknown> = {}) => { const a = s.actions.find((x) => x.tool)!; return { action: a.id, rev: a.rev, ...over }; };
 const code = async (res: Response | Promise<Response>) => (await json(res)).error.code;
 
 /** Calls an MCP tool over the hosted endpoint with a token. */
@@ -779,7 +780,8 @@ describe('a won deal without a project', () => {
     await runSuggestions(WED);
     const [s] = (await mine('manager')).today;
     expect(s).toMatchObject({ title: 'Угоду виграно, проєкту ще немає: Website redesign', kindLabel: 'Виграна угода без проєкту' });
-    expect(s!.actions[0]!.label).toBe('Створити проєкт');
+    expect(s!.actions.map((a) => a.label)).toEqual(['Створити проєкт', 'Створити порожній']);
+    expect(s!.actions[0]).toMatchObject({ href: expect.stringMatching(/^\/deals\/\w+\?setup=project$/), tool: null });
   });
 
   it('is off with the CRM module', async () => {

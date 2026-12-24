@@ -3,7 +3,8 @@
  * is offered to create one, linked to the deal and its client in the same call.
  */
 import { sql } from '@ordi/db';
-import { dealPath, freeProjectKey, projectPath } from '@ordi/shared';
+import { dealPath, freeProjectKey, projectPath, projectSetupPath } from '@ordi/shared';
+import { clientProjectTypeId, projectKeysInUse } from '../../projects/new-project';
 import { defineCheck } from '../check';
 import { SCORE } from '../scores';
 import { ago, money, say } from '../words';
@@ -65,11 +66,8 @@ export const dealWonNoProject = defineCheck<Facts>({
       order by d.id`) as unknown as Row[];
     if (!rows.length) return [];
 
-    const [type] = await db.execute(sql`
-      select id from project_types
-      order by requires_client desc, (revenue_source = 'client_billing') desc, is_default desc, position, id limit 1`) as unknown as { id: string }[];
-    if (!type) return [];
-    const taken = new Set((await db.execute(sql`select key from projects where deleted_at is null`) as unknown as { key: string }[]).map((r) => r.key));
+    const [typeId, taken] = [await clientProjectTypeId(db), await projectKeysInUse(db)];
+    if (!typeId) return [];
 
     return rows.map((r) => ({
       subjectType: 'deal',
@@ -77,7 +75,7 @@ export const dealWonNoProject = defineCheck<Facts>({
       people: [r.owner_id, r.company_owner_id, r.created_by],
       facts: {
         dealId: r.id, title: r.title, company: r.company, amount: r.amount, currency: r.currency,
-        wonAt: new Date(r.won_at).toISOString(), projectTypeId: type.id, projectKey: freeProjectKey([r.company, r.title], taken),
+        wonAt: new Date(r.won_at).toISOString(), projectTypeId: typeId, projectKey: freeProjectKey([r.company, r.title], taken),
       },
       // Lost and won again is news; an edit of the deal is not.
       fingerprint: `won:${r.won_event ?? 'created'}`,
@@ -96,8 +94,11 @@ export const dealWonNoProject = defineCheck<Facts>({
         href: dealPath(f.dealId),
       }],
       actions: [{
+        id: 'set_up', label: say(ctx, { en: 'Set up the project', uk: 'Створити проєкт' }), href: projectSetupPath(f.dealId),
+      }, {
+        // Name, client and link only, for whoever wants no questions.
         id: 'create_project',
-        label: say(ctx, { en: 'Create the project', uk: 'Створити проєкт' }),
+        label: say(ctx, { en: 'Create an empty one', uk: 'Створити порожній' }),
         tool: 'create_project',
         fields: [
           { key: 'name', kind: 'text', label: say(ctx, { en: 'Project name', uk: 'Назва проєкту' }), value: f.title },

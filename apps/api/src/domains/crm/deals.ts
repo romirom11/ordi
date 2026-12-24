@@ -177,7 +177,7 @@ export async function updateDeal(actor: Actor, id: string, input: DealUpdate) {
     }
     // The deal as it is now: its title and owner may have changed in the same call.
     if (moved) await stageChanged(tx, actor, { ...after!, stageId: before.stageId }, stage, null);
-    return after;
+    return after!;
   });
 }
 

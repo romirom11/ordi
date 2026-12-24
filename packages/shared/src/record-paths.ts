@@ -48,6 +48,8 @@ export const companyPath = (id: string): string => fill(RECORD_ROUTES.company.pa
 export const leadPath = (id: string): string => fill(RECORD_ROUTES.lead.pattern, { id });
 /** A deal: /deals/<id>. */
 export const dealPath = (id: string): string => fill(RECORD_ROUTES.deal.pattern, { id });
+/** A won deal with the dialog that sets up its project open: /deals/<id>?setup=project. */
+export const projectSetupPath = (dealId: string): string => `${dealPath(dealId)}?setup=project`;
 /** An invoice: /finance/invoices/<id>. */
 export const invoicePath = (id: string): string => fill(RECORD_ROUTES.invoice.pattern, { id });
 /** A quote: /finance/quotes/<id>. */

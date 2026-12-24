@@ -79,6 +79,7 @@ export const MCP_TOOLS = {
   list_projects: { title: 'List projects', kind: 'read', core: true },
   get_project_schema: { title: 'Get a project\'s statuses, types and fields', kind: 'read' },
   get_project_status: { title: 'Get a project\'s status', kind: 'read' },
+  get_project_draft: { title: 'Get what a won deal\'s project starts from', kind: 'read' },
   create_project: { title: 'Create a project', kind: 'write' },
   update_project: { title: 'Edit a project', kind: 'destructive', idempotent: true },
   pin_project: { title: 'Pin a project in the left menu', kind: 'write', idempotent: true },

@@ -27,6 +27,7 @@ import { ProjectUpdates } from '../components/project/ProjectUpdates';
 import { type Milestone } from '../components/project/ProjectMilestones';
 import { ProjectActivity } from '../components/project/ProjectActivity';
 import { ProjectDeals } from '../components/project/ProjectDeals';
+import { LinkedQuotes } from '../components/finance/LinkedQuotes';
 import { ProjectSettingsPanel, useProjectPatch } from '../components/project/ProjectSettingsPanel';
 import { ProjectContextMenu, TaskContextMenu } from '../components/project/contextMenus';
 import { ProjectIntakeTab, useIntakeItems } from '../components/project/ProjectIntake';
@@ -1263,6 +1264,8 @@ function OverviewTab({ id, project, users, canWrite, isAdmin, onPatch, onManageM
             />
 
             <ProjectDeals projectId={id} />
+
+            <LinkedQuotes projectId={id} />
 
             <ProjectActivity projectId={id} users={users} />
           </>

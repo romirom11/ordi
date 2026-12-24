@@ -171,7 +171,7 @@ interface Shape {
    * sees. Left out when opening the record is all it takes, and then a call
    * that names no record is withheld.
    */
-  needs?: Permission | 'anyone' | 'rates';
+  needs?: Permission | 'anyone' | 'rates' | 'budget';
 }
 
 /** A project's rates, as GET /time/rates has it: `time.read_all`, or its own admin. `project` is its id or key. */
@@ -181,8 +181,15 @@ async function mayReadRates(actor: Actor, project: string): Promise<boolean> {
   return !!p && assertProject(actor, p.id, 'admin').then(() => true, () => false);
 }
 
+/** A project's budget in money, or a quote it is made from: hours alone are for whoever may open the project. */
+function hasMoney(args: Args): boolean {
+  const budget = args.budget as { amount?: unknown } | null | undefined;
+  return args.quoteId != null || budget?.amount != null || args.amount != null;
+}
+
 async function mayReadWritten(actor: Actor, shape: Shape, args: Args): Promise<boolean> {
   if (!shape.needs || shape.needs === 'anyone') return true;
+  if (shape.needs === 'budget') return may(actor, 'projects.read') && (!hasMoney(args) || may(actor, 'finance.read'));
   return shape.needs === 'rates' ? mayReadRates(actor, str(args.project)) : may(actor, shape.needs);
 }
 
@@ -192,7 +199,7 @@ async function mayReadWritten(actor: Actor, shape: Shape, args: Args): Promise<b
  */
 const SHAPES: Record<McpWriteToolName, Shape> = {
   create_custom_field: { names: 'label', needs: 'anyone' }, update_custom_field: { names: 'label', needs: 'anyone' },
-  create_project: { names: 'name', on: [['dealId', 'deal'], ['companyId', 'company']], needs: 'projects.read' }, update_project: { on: [['project', 'project']] },
+  create_project: { names: 'name', on: [['dealId', 'deal'], ['companyId', 'company']], needs: 'budget' }, update_project: { on: [['project', 'project']] },
   set_project_rate: { on: [['project', 'project']], needs: 'rates' }, set_person_rate: { on: [['project', 'project']], needs: 'rates' }, apply_rate_to_unbilled_time: { on: [['project', 'project']], needs: 'rates' },
   pin_project: { on: [['project', 'project']] }, update_code_review_settings: { on: [['projectId', 'project']] },
   send_review_to_author: { on: [['reviewId', 'review']] },
