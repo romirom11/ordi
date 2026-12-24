@@ -5,7 +5,7 @@
  */
 import { getDb, schema, eq, and, desc, isNull, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
-import { contentItemPath, type DomainEvent } from '@ordi/shared';
+import { contentItemPath, INTERNAL_EVENT_TYPES, type DomainEvent } from '@ordi/shared';
 import { broadcaster } from '../core/events';
 import { eventAudience } from '../core/event-audience';
 import { enqueueEmail, type QueuedEmailInput } from './email-delivery';
@@ -23,6 +23,7 @@ import { startFromEvent } from '../domains/automations/service';
 import { userCanSeeContentItem } from '../domains/content/access';
 import { itemLabel } from '../domains/content/items';
 import { contentDigestFor } from '../domains/content/digest';
+import { publishReminderFor } from '../domains/content/publishing';
 
 export interface Consumer {
   name: string;
@@ -175,7 +176,7 @@ const NOTIFY_KEYS = new Set([
   'task.assigned', 'comment.mentioned', 'comment.created', 'task.status_changed', 'task.input_requested',
   'invoice.paid', 'payment.recorded', 'quote.accepted', 'quote.declined',
   'leave.requested', 'leave.decided',
-  'sales.work_digest', 'agent.run_finished', 'agent.needs_input', 'content.returned', 'content.digest',
+  'sales.work_digest', 'agent.run_finished', 'agent.needs_input', 'content.returned', 'content.digest', 'content.publish_due',
 ]);
 
 /**
@@ -209,6 +210,8 @@ export function notificationPath(type: string, payload: Record<string, unknown>)
   if (pageId && spaceId) return `/kb/${spaceId}/${pageId}`;
   // The digest opens tomorrow's day in the plan's list.
   if (type === 'content.digest') return payload.date ? `/content?mode=list&date=${payload.date as string}` : '/content?mode=list';
+  // Time to publish: the queue, at that publication.
+  if (type === 'content.publish_due') return payload.itemId ? `/content/publish?item=${payload.itemId as string}` : '/content/publish';
   if (type.startsWith('content.')) return payload.itemId ? contentItemPath(payload.itemId as string) : '/content';
   if (type.startsWith('task.') || type.startsWith('comment.') || type.startsWith('git.')
     || type === 'agent.run_finished' || type === 'agent.needs_input') {
@@ -494,6 +497,12 @@ const notifications: Consumer = {
         if (digest) await notify(ev.id, [p.userId], 'content.digest', null, { ...digest }, self);
         break;
       }
+      // Time to publish by hand: read again, since it may have gone out or been withdrawn meanwhile (content/publishing.ts).
+      case 'content.publish_due': {
+        const due = await publishReminderFor(ev.aggregateId, p.publishAt);
+        if (due) await notify(ev.id, [due.userId], 'content.publish_due', due.payload.ref, due.payload, { ...self, contentItemId: ev.aggregateId });
+        break;
+      }
       default:
         break;
     }
@@ -548,6 +557,7 @@ const automations: Consumer = {
 const webhooks: Consumer = {
   name: 'webhooks',
   async handle(ev) {
+    if (INTERNAL_EVENT_TYPES.includes(ev.type)) return;
     const { db } = getDb();
     const subs = await db.select().from(schema.webhookSubscriptions).where(eq(schema.webhookSubscriptions.active, true));
     const matching = subs.filter((s) => (s.eventTypes as string[]).includes(ev.type));

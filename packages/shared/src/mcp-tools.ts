@@ -208,6 +208,7 @@ export const MCP_TOOLS = {
   // force (MCP_SOMETIMES_APPROVAL_TOOLS).
   list_content: { title: 'List publications', kind: 'read' },
   get_content: { title: 'Get a publication', kind: 'read' },
+  list_to_publish: { title: 'List publications to publish now', kind: 'read' },
   // The rules and the task the editor's AI gets, for an agent to write by.
   get_writing_brief: { title: 'Get a writing brief for a publication', kind: 'read' },
   create_content: { title: 'Create a publication', kind: 'write' },

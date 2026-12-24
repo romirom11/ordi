@@ -104,7 +104,7 @@ describe('the content module over MCP', () => {
 
   it('keeps every one of those tools out of the run log, with a neutral line', () => {
     for (const tool of new Set(Object.values(WRITE_ROUTE_TOOLS))) expect(isPrivateTool(tool), tool).toBe(true);
-    for (const tool of ['list_brands', 'get_brand', 'list_networks', 'list_content', 'get_content', 'get_writing_brief', 'list_ideas', 'get_rubric_balance', 'list_assets']) {
+    for (const tool of ['list_brands', 'get_brand', 'list_networks', 'list_content', 'get_content', 'get_writing_brief', 'list_to_publish', 'list_ideas', 'get_rubric_balance', 'list_assets']) {
       expect(isPrivateTool(tool), tool).toBe(true);
     }
   });

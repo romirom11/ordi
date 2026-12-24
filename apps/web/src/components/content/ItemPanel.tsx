@@ -31,6 +31,7 @@ import { WritingHelp } from './WritingHelp';
 import { ItemThread } from './ItemThread';
 import { CrmLinkSection } from './CrmLinkSection';
 import { ItemMedia } from './ItemMedia';
+import { SnapshotMedia, SnapshotParts } from './Snapshot';
 import { AssistantHere } from '../assistant/AssistantContext';
 import { MediaPreviewDialog, MediaThumb, OpenableThumb } from './MediaThumb';
 import { clocksDiffer, fromZonedInput, toZonedInput } from './schedule';
@@ -441,17 +442,6 @@ function StatusActions({ item, guest, disabled, onSubmit, onApprove, onReturn, o
 function Snapshot({ item }: { item: ContentItem }) {
   const t = useT();
   const snap = item.snapshot!;
-  const [viewing, setViewing] = useState<string | null>(null);
-  const pinned = snap.assets.map((id) => item.assets?.find((a) => a.assetVersionId === id));
-  const copy = async (text: string) => {
-    try {
-      if (!navigator.clipboard) throw new Error('no clipboard');
-      await navigator.clipboard.writeText(text);
-      toast(t('content.snapshot.copied'));
-    } catch {
-      toast.error(t('content.snapshot.copyFailed'));
-    }
-  };
   return (
     <section className="rounded-lg border border-success/40 bg-success/5 p-3" aria-label={t('content.snapshot.title')}>
       <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
@@ -467,38 +457,8 @@ function Snapshot({ item }: { item: ContentItem }) {
         <span>{t(`content.type.${snap.type}`, snap.type)}</span>
         {snap.targetUrl && <a href={snap.targetUrl} target="_blank" rel="noreferrer" className="truncate text-primary hover:underline">{snap.targetUrl}</a>}
       </div>
-      <div className="space-y-2">
-        {snap.parts.map((p, i) => (
-          <div key={i} className="rounded-md border border-border bg-card">
-            <div className="flex items-center justify-between border-b border-border px-3 py-1">
-              <span className="font-mono text-xs text-muted-foreground">{partLabel(i, snap.parts.length, t)}</span>
-              <Button size="xs" variant="ghost" onClick={() => void copy(p.body)} aria-label={fill(t('content.snapshot.copyPart'), { n: i + 1 })}>
-                <Copy size={12} /> {t('content.snapshot.copy')}
-              </Button>
-            </div>
-            <p className="whitespace-pre-wrap break-words px-3 py-2 text-[13px] leading-relaxed" data-testid={`snapshot-part-${i}`}>{p.body}</p>
-          </div>
-        ))}
-      </div>
-      {snap.assets.length > 0 && (
-        <div className="mt-3">
-          <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('content.snapshot.media')}</span>
-          <ol className="flex flex-wrap gap-2" data-testid="snapshot-media">
-            {snap.assets.map((id, i) => {
-              const m = pinned[i];
-              return (
-                <li key={id} className="w-32 overflow-hidden rounded border border-border bg-card" title={m ? `${m.title} · v${m.versionNo}` : id}>
-                  <OpenableThumb file={m?.file} alt={m ? `${i + 1}. ${m.title}` : String(i + 1)} label={fill(t('content.itemMedia.open'), { title: m?.title ?? String(i + 1) })} className="aspect-[4/3] w-full" onOpen={() => setViewing(id)} />
-                  {m && <div className="truncate px-1 py-0.5 text-[11px]">{i + 1}. {m.title} <span className="font-mono text-faint">v{m.versionNo}</span></div>}
-                </li>
-              );
-            })}
-          </ol>
-          {viewing !== null && (
-            <MediaPreviewDialog items={snap.assets.map((id, i) => ({ id, file: pinned[i]?.file, title: pinned[i]?.title ?? '' }))} openId={viewing} onClose={() => setViewing(null)} />
-          )}
-        </div>
-      )}
+      <SnapshotParts parts={snap.parts} />
+      <SnapshotMedia item={item} className="mt-3" />
       {item.snapshotHash && (
         <p className="mt-2 truncate font-mono text-[11px] text-faint" title={item.snapshotHash}>
           {t('content.snapshot.hash')}: {item.snapshotHash}

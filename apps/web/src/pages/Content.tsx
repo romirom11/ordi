@@ -1,8 +1,10 @@
 /**
- * Content (plan 2026-11-30-001). Four tabs:
+ * Content (plan 2026-11-30-001). Five tabs:
  * - the Plan (U3) at /content: the calendar and day list of publications,
  *   with a publication's card at /content?item=<id>, which notifications
  *   link to;
+ * - To publish at /content/publish: what is approved and due, to publish by
+ *   hand (plan 2026-12-24-004, U3). Not offered to a guest of a project;
  * - Ideas (U5) at /content/ideas: the idea bank beside the rubric balance,
  *   with an idea's panel at /content/ideas?idea=<id>;
  * - Brands (U1) at /content/brands: every brand the reader can see, with
@@ -12,7 +14,7 @@
  *   side panel at /content/media/:id. Not offered to a guest of a project.
  */
 import { useState } from 'react';
-import { CalendarDays, Image as ImageIcon, Lightbulb, Megaphone, Plus, Search, Tag } from 'lucide-react';
+import { CalendarDays, Image as ImageIcon, Lightbulb, Megaphone, Plus, Search, Send, Tag } from 'lucide-react';
 import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
 import { useContentBrands, type ContentBrand } from '../lib/queries';
@@ -26,16 +28,18 @@ import { fill } from '../components/content/i18n';
 import { ContentPlan, writableBrands } from '../components/content/ContentPlan';
 import { IdeasView } from '../components/content/IdeasView';
 import { MediaLibrary } from '../components/content/MediaLibrary';
+import { ToPublish } from '../components/content/ToPublish';
 import { AssetPanel } from '../components/content/AssetPanel';
 import { TabToolbar, ToolbarPortal, ToolbarSearch } from '../components/views/ViewControls';
 import { useCan } from '../lib/auth';
 import '../components/content/planI18n';
 import '../components/content/ideasI18n';
 import '../components/content/mediaI18n';
+import '../components/content/publishI18n';
 
-type ContentTab = 'plan' | 'ideas' | 'brands' | 'media';
+type ContentTab = 'plan' | 'publish' | 'ideas' | 'brands' | 'media';
 
-const TAB_PATHS: Record<ContentTab, string> = { plan: '/content', ideas: '/content/ideas', brands: '/content/brands', media: '/content/media' };
+const TAB_PATHS: Record<ContentTab, string> = { plan: '/content', publish: '/content/publish', ideas: '/content/ideas', brands: '/content/brands', media: '/content/media' };
 
 export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: string; assetId?: string; tab?: ContentTab }) {
   const t = useT();
@@ -63,7 +67,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title={t('nav.content')}
-        subtitle={tab === 'plan' ? t('content.planSubtitle') : tab === 'ideas' ? t('content.ideasSubtitle') : tab === 'media' ? t('content.media.subtitle') : t('content.subtitle')}
+        subtitle={tab === 'plan' ? t('content.planSubtitle') : tab === 'publish' ? t('content.publish.subtitle') : tab === 'ideas' ? t('content.ideasSubtitle') : tab === 'media' ? t('content.media.subtitle') : t('content.subtitle')}
         breadcrumbs={<Breadcrumbs items={[{ label: t('nav.content') }]} />}
         actions={
           // The one primary action of the tab, as CRM's New deal.
@@ -77,11 +81,12 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
       {/* The plan's date navigation renders in this line's slot (ContentPlan's toolbarSlot). */}
       <TabToolbar onSlot={setToolbarSlot}>
         <Tabs<ContentTab>
-          className="py-1"
+          className="py-1 [&_button]:shrink-0 [&_button]:whitespace-nowrap"
           value={tab}
           onChange={(next) => navigate(TAB_PATHS[next])}
           tabs={[
             { key: 'plan', label: t('content.tab.plan'), icon: <CalendarDays size={15} /> },
+            ...(library ? [{ key: 'publish' as const, label: t('content.tab.publish'), icon: <Send size={15} /> }] : []),
             ...(seesIdeas || tab === 'ideas' ? [{ key: 'ideas' as const, label: t('content.tab.ideas'), icon: <Lightbulb size={15} /> }] : []),
             { key: 'brands', label: t('content.tab.brands'), icon: <Tag size={15} /> },
             ...(library ? [{ key: 'media' as const, label: t('content.tab.media'), icon: <ImageIcon size={15} /> }] : []),
@@ -94,6 +99,8 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
           brands={list} brandsLoading={brands.isLoading} creating={creatingItem} onCreating={setCreatingItem}
           accountId={firstAccount} onStart={mayCreate ? () => setStarting('write') : undefined} toolbarSlot={toolbarSlot}
         />
+      ) : tab === 'publish' ? (
+        <ToPublish brands={list} />
       ) : tab === 'ideas' ? (
         <IdeasView brands={list} brandsLoading={brands.isLoading} toolbarSlot={toolbarSlot} />
       ) : tab === 'media' ? (

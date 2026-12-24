@@ -13,6 +13,7 @@ import { pollIntakeMailboxes } from './imap';
 import { startEmailDeliveryWorker } from './email-delivery';
 import { runSalesWorkDigests } from './sales-digest';
 import { runContentDigests } from '../domains/content/digest';
+import { runPublishReminders } from '../domains/content/publishing';
 import { startAgentRunsWorker } from './agent-runs';
 import { localRunBackend } from '../domains/agents/run-service';
 import { sweepAgentProposals } from '../domains/agents/proposals';
@@ -47,6 +48,12 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(contentDigestQueue);
     await boss.work(contentDigestQueue, async () => { await runContentDigests(); });
     await boss.schedule(contentDigestQueue, '10 * * * *');
+
+    // Approved publications whose time has come (plan 2026-12-24-004, U3): who publishes hears within the minute.
+    const publishReminderQueue = 'content-publish-reminders';
+    await boss.createQueue(publishReminderQueue);
+    await boss.work(publishReminderQueue, async () => { await runPublishReminders(); });
+    await boss.schedule(publishReminderQueue, '* * * * *');
 
     // IMAP intake polling (PRD §8.6): every 10 minutes
     const imapQueue = 'imap-poll';

@@ -96,6 +96,7 @@ const NOTIFICATION_TYPES: { type: string; label: string }[] = [
   { type: 'leave.decided', label: 'profile.notifLeaveDecided' },
   { type: 'sales.work_digest', label: 'profile.notifSalesDigest' },
   { type: 'content.digest', label: 'profile.notifContentDigest' },
+  { type: 'content.publish_due', label: 'profile.notifContentPublishDue' },
 ];
 
 /**

@@ -18,9 +18,9 @@
  * returning a publication take the project access a person's review takes.
  */
 import { getDb, schema, eq, and, or, asc, isNull, inArray } from '@ordi/db';
-import { contentItemVisibleToGuest } from '@ordi/shared';
+import { contentItemVisibleToGuest, projectAccessRank } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { assertProjectRank, effectiveProjectRole, userCanOpenProject } from '../../core/access';
+import { assertProjectRank, buildAccessContext, effectiveProjectRole, userCanOpenProject } from '../../core/access';
 import { loadRolePermissions } from '../../core/rbac';
 import { err } from '../../lib/errors';
 import { moduleEnabled } from '../../core/modules';
@@ -162,6 +162,24 @@ export async function userCanSeeContentItem(userId: string, itemId: string): Pro
   if (contentItemVisibleToGuest(row.status, row.pausedFrom)) return true;
   const [user] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, userId));
   return !!user && (await loadRolePermissions(user.roleId)).has('projects.read');
+}
+
+/**
+ * Whether a given person may write the publications of a project now – mark
+ * one published among it – by the rule of assertItem with assertItemWriter:
+ * a member of the project, and not a guest. Agents are not people: no.
+ */
+export async function userWritesContent(userId: string, projectId: string): Promise<boolean> {
+  const { db } = getDb();
+  const [user] = await db.select({ isActive: schema.users.isActive, actorType: schema.users.actorType, roleId: schema.users.roleId })
+    .from(schema.users).where(eq(schema.users.id, userId));
+  if (!user?.isActive || user.actorType !== 'user') return false;
+  const [project] = await db.select({ visibility: schema.projects.visibility }).from(schema.projects)
+    .where(and(eq(schema.projects.id, projectId), isNull(schema.projects.deletedAt)));
+  const permissions = await loadRolePermissions(user.roleId);
+  if (!project || !permissions.has('projects.read')) return false;
+  const access = await buildAccessContext(userId, permissions, false);
+  return projectAccessRank(access, { visibility: project.visibility as 'workspace' | 'private', projectId }) >= 2;
 }
 
 /* ─────────────────────────────── Ideas (U5) ─────────────────────────────── */

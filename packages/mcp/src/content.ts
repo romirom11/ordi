@@ -634,6 +634,19 @@ export function registerContentTools(
     return cardOut(client, item, thread);
   }, VERSIONED));
 
+  server.tool('list_to_publish', 'List what is approved and due: publications overdue or going out today in the workspace\'s time zone, the longest waiting first, then the next seven days under later. '
+    + 'One compact row each, with no text. To publish one, read it with get_content, post exactly its approved snapshot, then call mark_published.', {
+    brand: z.string().optional().describe('Brand name or id'),
+  }, (args) => wrap(async () => {
+    const brandId = args.brand ? String(pickBrand((await client.get<{ data: Row[] }>('/content/brands')).data, args.brand).id) : undefined;
+    const q = await client.get<Row>(brandId ? apiPath`/content/publish-queue${raw(`?${new URLSearchParams({ brandId })}`)}` : '/content/publish-queue');
+    return {
+      today: q.date, timeZone: q.timeZone,
+      due: ((q.due ?? []) as Row[]).map((i) => rowOut(i, false)), later: ((q.later ?? []) as Row[]).map((i) => rowOut(i, false)),
+      ...(q.moreDue ? { more: 'More are due than are listed: publish or reschedule these first.' } : {}),
+    };
+  }, VERSIONED));
+
   server.tool('get_writing_brief', 'Get the rules and the task the AI in ordi\'s content editor is given, to write or rewrite a publication\'s text yourself: a draft from an idea or a few words, a shorter text, one in the brand\'s tone, or one adapted to the account\'s network. '
     + 'It writes and saves nothing: follow the rules and write the text yourself. Asked for a suggestion or a version to look at, show it and change nothing; save it with create_content or update_content only when the person asked for the publication itself to be written or changed.', {
     action: z.enum(CONTENT_WRITING_ACTIONS).describe('draft: write from about, idea_id or notes in text; shorten: fit the network\'s limit, or a third shorter; tone: the brand\'s tone; adapt: fit the account\'s network'),

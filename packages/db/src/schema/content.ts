@@ -335,6 +335,22 @@ export const contentItemAssets = pgTable('content_item_assets', {
 }));
 
 /**
+ * The reminder to publish by hand (plan 2026-12-24-004, U3): one per
+ * publication and time, claimed before it is queued, so any number of
+ * workers and restarts still tell a person once.
+ */
+export const contentPublishReminders = pgTable('content_publish_reminders', {
+  id: pk(),
+  itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
+  /** The time it was reminded of: a publication planned anew is reminded of anew. */
+  publishAt: timestamp('publish_at', { withTimezone: true }).notNull(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  ...timestamps,
+}, (t) => ({
+  itemTimeIdx: uniqueIndex('content_publish_reminders_item_time_idx').on(t.itemId, t.publishAt),
+}));
+
+/**
  * The tomorrow digest's ledger (U8, R23): one row per person and workspace-local
  * day it was sent for, claimed before the digest is queued, so a second tick,
  * a second worker or a restart never sends a person a second one that day.

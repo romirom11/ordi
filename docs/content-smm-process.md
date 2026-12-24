@@ -132,6 +132,21 @@ you switch "Tomorrow's publications" off under Profile → Notifications.
   (`link_content_to_lead`). A direct message is not a publication: log it on
   the lead with `log_lead_reply`.
 
+### Publishing by hand
+
+Without a publisher agent, open Content → To publish. It holds what is
+approved and due today or overdue. For each one:
+
+1. Copy the text, part by part, and download the media.
+2. Open the network from the same card and publish.
+3. Paste the link and press "Mark as published".
+
+You get a notification when a publication's time comes, and it stays in
+your Inbox until it is published, if it is assigned
+to you, or if you wrote it and nobody is assigned. If ordi says the
+publication changed since it was approved, do not publish what you copied:
+it has to be approved again.
+
 ## Let automations call the agents
 
 An automation (Automations in the navigation) can start an agent when a
