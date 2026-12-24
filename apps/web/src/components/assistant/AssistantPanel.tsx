@@ -14,7 +14,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Archive, ArchiveRestore, ArrowUp, Eye, History, MessageSquarePlus, Pencil, ShieldAlert, Sparkles, Square, Wrench, X,
+  Archive, ArchiveRestore, ArrowUp, Eye, History, MessageSquarePlus, Pencil, ShieldAlert, Square, Wrench, X,
 } from 'lucide-react';
 import { api, ApiError, appOrigin } from '../../lib/api';
 import { useCan, useMe } from '../../lib/auth';
@@ -33,6 +33,7 @@ import { KEEP_ATTR, focusIsLost, restoreFocus } from '../../lib/overlayA11y';
 import { activityLines, answerDoc, streamingText, type ActivityLine } from './answer';
 import { useAssistant } from './AssistantContext';
 import { LAUNCHER_ATTR } from './AssistantLauncher';
+import { AssistantMark } from './AssistantMark';
 import { loadDraft, saveDraft } from './drafts';
 import { UNNAMED } from './listFilters';
 import { ASSISTANT_DEFAULT_WIDTH, ASSISTANT_MAX_WIDTH, ASSISTANT_MIN_WIDTH } from './layout';
@@ -336,7 +337,7 @@ function Panel({ closing }: { closing: boolean }) {
     >
       {mode === 'docked' && <ResizeHandle width={ctx.width} onWidth={ctx.setWidth} />}
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-3">
-        <Sparkles size={15} className="shrink-0 text-primary" aria-hidden />
+        <AssistantMark size={16} />
         <ConversationTitle detail={view === 'thread' ? detail ?? null : null} fallback={view === 'list' ? t('assistant.history') : t('assistant.title')} />
         <Button size="xs" variant="ghost" aria-label={t('assistant.history')} aria-pressed={view === 'list'} onClick={() => setView(view === 'list' ? 'thread' : 'list')}>
           <History size={14} />
@@ -355,7 +356,7 @@ function Panel({ closing }: { closing: boolean }) {
           : setUp ? (
             <div className="px-4">
             <EmptyState
-              icon={<Sparkles size={18} />}
+              icon={<AssistantMark size={20} />}
               title={t('assistant.setup.title')}
               hint={t(refusal?.reason === 'no_credential' ? 'assistant.setup.credential' : 'assistant.setup.off')}
               action={<Link to="/settings/agents" onClick={() => { if (mode !== 'docked') ctx.close(); }} className="text-[13px] font-medium text-primary hover:underline">{t('assistant.setup.open')}</Link>}
@@ -530,7 +531,7 @@ function Thread({ conversationId, detail, loading }: { conversationId: string | 
   if (!conversationId) {
     return (
       <div className="px-4">
-        <EmptyState icon={<Sparkles size={18} />} title={t('assistant.emptyTitle')} hint={t('assistant.emptyHint')} action={<span className="hidden text-[11px] text-faint sm:inline"><Kbd>{MOD}</Kbd> <Kbd>J</Kbd></span>} />
+        <EmptyState icon={<AssistantMark size={20} />} title={t('assistant.emptyTitle')} hint={t('assistant.emptyHint')} action={<span className="hidden text-[11px] text-faint sm:inline"><Kbd>{MOD}</Kbd> <Kbd>J</Kbd></span>} />
       </div>
     );
   }

@@ -6,11 +6,11 @@
  */
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Sparkles } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useT, extendDict } from '../../lib/i18n';
 import { Button, Input, Skeleton, Switch } from '../ui';
 import { toast } from '../overlays';
+import { AssistantMark } from '../assistant/AssistantMark';
 import { Field, RowList, SubHead } from './primitives';
 
 extendDict({
@@ -95,7 +95,7 @@ export function AssistantCard() {
       {q.isLoading || !settings ? <Skeleton className="h-24 w-full" /> : (
         <RowList className="space-y-4 px-3 py-3">
           <div className="flex items-center gap-3">
-            <Sparkles size={15} className="shrink-0 text-primary" aria-hidden />
+            <AssistantMark size={16} />
             <span className="flex-1 text-[13px] font-medium">{settings.enabled ? t('assistantCard.enabled') : t('assistantCard.disabled')}</span>
             <Switch checked={settings.enabled} disabled={save.isPending} onChange={(v) => save.mutate({ enabled: v })} label={t('assistantCard.title')} />
           </div>

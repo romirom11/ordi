@@ -14,11 +14,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from '../../lib/router';
 import { useMutation } from '@tanstack/react-query';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { checkContentText, contentTextLength, type ContentItemType, type ContentTextBrand, type ContentWritingAction } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
+import { AssistantMark } from '../assistant/AssistantMark';
 import { useAssistantStatus, useContentSuggestion, type ContentSuggestion } from '../../lib/queries';
 import { Button, Textarea, cn } from '../ui';
 import { toast } from '../overlays';
@@ -142,7 +143,7 @@ export function WritingHelp({ parts, type, accountId, network, card, idea, disab
     <section aria-label={t('content.ai.group')} className={cn('space-y-2', className)} data-testid="writing-help">
       {!asked && !ask.isPending && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <Sparkles size={13} aria-hidden className="shrink-0 text-faint" />
+          <AssistantMark size={13} className="text-muted-foreground" />
           <Button type="button" size="xs" variant="ghost" aria-expanded={written ? undefined : about !== null} disabled={disabled} onClick={() => start('draft')}>
             {t(written ? 'content.ai.expand' : 'content.ai.draft')}
           </Button>
@@ -199,7 +200,7 @@ export function WritingHelp({ parts, type, accountId, network, card, idea, disab
       {asked && s?.status === 'ready' && !ask.isPending && (
         <div className="overflow-hidden rounded-lg border border-primary/40 bg-card" data-testid="suggestion">
           <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
-            <Sparkles size={12} aria-hidden className="text-muted-foreground" />
+            <AssistantMark size={12} className="text-muted-foreground" />
             <span className="font-medium">{t('content.ai.suggestion')}</span>
             {asked.before.some((p) => p.body.trim()) && (
               <Button type="button" size="xs" variant="ghost" className="ml-auto" aria-pressed={changes} onClick={() => setChanges((v) => !v)}>

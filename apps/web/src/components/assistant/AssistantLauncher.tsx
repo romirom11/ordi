@@ -1,17 +1,18 @@
 /**
  * The round button that opens the assistant: one, at the bottom right of
  * every page, gone while the assistant is open. It says what the assistant is
- * doing without opening it: at work, a new answer, an approval waiting.
+ * doing without opening it: the mark itself shows work and a new answer, and
+ * a badge counts the approvals waiting.
  *
  * It leaves room for what it could cover: a list's last rows (`.launcher-gap`),
  * the floating view controls and the toasts move over for it (index.css). Over
  * a side panel, which covers it, SidePanel draws a second one beside the panel.
  */
-import { Sparkles } from 'lucide-react';
 import { extendDict, useT } from '../../lib/i18n';
 import { MOD } from '../../lib/shortcuts';
 import { Kbd, Tooltip, cn } from '../ui';
 import { useAssistant } from './AssistantContext';
+import { AssistantMark } from './AssistantMark';
 
 extendDict({
   en: {
@@ -50,15 +51,11 @@ export function AssistantLauncher({ beside = 'page' }: { beside?: 'page' | 'pane
           aria-label={label}
           onClick={() => ctx.open()}
           className={cn(
-            'anim-pop-in relative grid h-11 w-11 place-items-center rounded-full border border-border bg-elevated text-primary shadow-pop',
+            'anim-pop-in relative grid h-11 w-11 place-items-center rounded-full border border-border bg-elevated text-foreground shadow-pop',
             'transition-colors duration-150 hover:border-border-strong hover:bg-muted',
           )}
         >
-          <Sparkles size={18} aria-hidden />
-          {state === 'working' && (
-            <span aria-hidden className="absolute -inset-px animate-spin rounded-full border-2 border-transparent border-t-current motion-reduce:animate-none motion-reduce:border-current" />
-          )}
-          {state === 'answer' && <span aria-hidden className="absolute right-0 top-0 h-3 w-3 rounded-full border-2 border-elevated bg-current" />}
+          <AssistantMark size={22} state={state === 'working' || state === 'answer' ? state : 'idle'} />
           {state === 'approval' && (
             <span aria-hidden className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full border-2 border-elevated bg-warning px-1 text-[10px] font-semibold tabular-nums text-background">
               {count > 9 ? '9+' : count}
