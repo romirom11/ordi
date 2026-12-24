@@ -23,6 +23,32 @@ export type ReviewReason = (typeof REVIEW_SKIP_REASONS)[number] | (typeof REVIEW
 /** Why a project cannot review now. Shown in its settings beside what blocks the agent. */
 export type ReviewBlocker = Extract<ReviewReason, 'no_repository' | 'no_agent' | 'agent_disabled' | 'agent_not_on_project' | 'wrong_runtime' | 'no_credential' | 'budget'>;
 
+/**
+ * What became of a review of an agent's own pull request (R28-R31): its
+ * findings wait for the author to finish what it is doing, were sent to it,
+ * wait for a person because both rounds are used, or were not sent.
+ */
+export const REVIEW_FOLLOW_UP_STATUSES = ['waiting', 'sent', 'needs_person', 'not_sent'] as const;
+export type ReviewFollowUpStatus = (typeof REVIEW_FOLLOW_UP_STATUSES)[number];
+
+/**
+ * Why a review is not sent to its author on its own (`reason` of not_sent),
+ * and the code a request to send it is refused with. Checked when it is sent
+ * and again when the author's run starts, which then ends as cancelled with
+ * the reason here. A person asking by hand is not refused for the last group.
+ */
+export const REVIEW_NOT_SENT_REASONS = [
+  'closed', 'task_gone', 'task_closed', 'other_project', 'no_repository', 'agent_disabled', 'agent_not_on_project',
+  'head_moved', 'head_not_by_author', 'task_reassigned', 'newer_review', 'not_started',
+] as const;
+export type ReviewNotSentReason = (typeof REVIEW_NOT_SENT_REASONS)[number];
+/** Only the answer to a request: there is nothing to record on the review. */
+export const REVIEW_SEND_REFUSALS = ['not_by_agent', 'not_finished', 'nothing_to_fix', 'already_sent', 'author_running', 'rounds_used'] as const;
+export type ReviewSendRefusal = ReviewNotSentReason | (typeof REVIEW_SEND_REFUSALS)[number];
+
+/** How often reviews and failed builds together go back to a pull request's author on their own (KD6). */
+export const FOLLOW_UP_ROUNDS = 2;
+
 /** A finding as stored and shown. */
 export interface ReviewFinding {
   id: string;

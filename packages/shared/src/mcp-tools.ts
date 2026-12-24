@@ -123,6 +123,8 @@ export const MCP_TOOLS = {
   get_pull_request_review: { title: 'Get a pull request review', kind: 'read' },
   // Posts comments on the forge once the agent has read the change.
   request_pull_request_review: { title: 'Ask for a review of a pull request', kind: 'write', openWorld: true },
+  // Starts a run of the author, which pushes its fixes to the forge.
+  send_review_to_author: { title: 'Send a review to the pull request\'s author', kind: 'write', openWorld: true },
 
   // ── CRM ──
   list_companies: { title: 'List companies', kind: 'read' },

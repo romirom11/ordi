@@ -10,7 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ChevronRight, Copy, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import { Link, useNavigate } from '../lib/router';
+import { Link, useNavigate, useSearchParams } from '../lib/router';
 import { usePageTitle } from '../lib/tabs';
 import { useTaskStatuses, useUsersLookup } from '../lib/queries';
 import { useMe, useProjectRole } from '../lib/auth';
@@ -122,6 +122,10 @@ function TaskPageView({ projectId, taskId }: { projectId: string; taskId: string
   // Same rule the project board uses: members and admins write tasks. Agent
   // runs borrow it for cancel/retry (agents.manage also unlocks them).
   const projectRole = useProjectRole(projectId, project?.visibility);
+  // A review names the run that fixes it: a link from the project, a jump from the block above.
+  const askedRun = useSearchParams().get('run');
+  const [jump, setJump] = useState<{ runId: string } | null>(null);
+  useEffect(() => { setJump(askedRun ? { runId: askedRun } : null); }, [askedRun]);
   const canWriteTasks = projectRole === 'admin' || projectRole === 'member';
   // Only an agent ordi runs has runs to show; an external one works elsewhere.
   const hasAgentAssignee = (task?.assignees ?? []).some((a) => {
@@ -339,9 +343,13 @@ function TaskPageView({ projectId, taskId }: { projectId: string; taskId: string
 
             <div className="my-6 h-px bg-border" />
 
-            <PullRequestsBlock taskId={taskId} projectId={projectId} canWrite={canWriteTasks} hasRepos={hasRepos} />
+            <PullRequestsBlock
+              taskId={taskId} projectId={projectId} canWrite={canWriteTasks} hasRepos={hasRepos}
+              taskClosed={['done', 'canceled'].includes(statuses.find((s) => s.id === task.statusId)?.category ?? '')}
+              onOpenRun={(runId) => setJump({ runId })}
+            />
 
-            <AgentRunsBlock taskId={taskId} canWrite={canWriteTasks} showWhenEmpty={hasAgentAssignee} />
+            <AgentRunsBlock taskId={taskId} canWrite={canWriteTasks} showWhenEmpty={hasAgentAssignee} jump={jump} />
 
             <ActivityFeed taskId={taskId} comments={task.comments ?? []} users={usersQ.data ?? []} projectRole={projectRole} />
           </div>

@@ -12,6 +12,7 @@
 import { getDb, schema, eq, and, ne, sql } from '@ordi/db';
 import { AGENT_RUN_ACTIVE_STATUSES, docToText, textToDoc } from '@ordi/shared';
 import { env } from '../../env';
+import { hmacSha256, keyring } from '../../lib/crypto';
 import { err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { broadcaster } from '../../core/events';
@@ -21,18 +22,19 @@ import { loadRolePermissions } from '../../core/rbac';
 import { loadRuntimeCredential, resolveCredentialChain, saveRotatedCredential } from './credentials';
 import { secretValues } from './connectors';
 import { closeRunConnections } from './gateway';
-import { buildRulesOfEngagement, buildTaskBrief, type PromptContext } from './prompt';
+import { buildRulesOfEngagement, buildTaskBrief, type FollowUpBrief, type PromptContext } from './prompt';
 import { resolveRepository } from './repository';
 import { forgetRunScope, forgetRunSecrets, recordRunEvent, registerRunScope, registerRunSecrets, registeredRunSecrets, runBriefNonces, runCalledWriteTool, scrub, sessionBriefNonces } from './run-events';
 import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
 import { redactPastedSecrets } from './pasted-secrets';
 import {
-  cancelRequested, claimRuns, finishRun, loadRun, newestHumanCommentSince, parkRunForQuota, prunableAgentDirs, queueRun,
+  cancelRequested, claimRuns, finishRun, isFollowUp, loadRun, newestHumanCommentSince, parkRunForQuota, passToFollowUp, prunableAgentDirs, queueRun,
   recordRunProgress, requeueStaleRuns, revokeRunToken, RUN_QUEUED_WAKE, startRun, touchRun, unclaimRuns, type RunRow,
 } from './runs';
 import type {
   ClaimedRun, ClaimOptions, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo,
 } from './run-backend';
+import type { RepoBinding } from './workspace';
 import * as tasksSvc from '../projects/service';
 import { isReviewStatus } from '../projects/status-names';
 import { withRunOrigin } from '../../core/request-client';
@@ -43,7 +45,7 @@ import { estimatedUsage, reviewAllowance } from './review-spend';
 import { addUsage, NOTHING_LEFT_USD } from './runtime/usage';
 import type { RuntimeUsage } from './runtime/types';
 
-const { agentProfiles, agentWorkers, users, tasks, projects, taskStatuses, agentConnectors, mcpConnectors, comments } = schema;
+const { agentProfiles, agentWorkers, users, tasks, projects, taskStatuses, agentConnectors, mcpConnectors, comments, gitPullRequests } = schema;
 
 const HEARTBEAT_MS = 15_000;
 const STALE_RUN_MS = 3 * 60_000;
@@ -121,6 +123,9 @@ async function postComment(actor: Actor, taskId: string, text: string, mention: 
 }
 
 export interface Requester { id: string; name: string }
+
+/** Whose run it is to answer for: a follow-up on a review names its sender apart, since it has none of their access. */
+const answersTo = (run: Pick<RunRow, 'requestedBy' | 'sentBy'>): string | null => run.requestedBy ?? run.sentBy;
 
 /** The person a run answers to: the follow-up's author, or whoever assigned or retried. Another agent is nobody to answer. */
 async function requesterOf(userId: string | null): Promise<Requester | null> {
@@ -322,12 +327,13 @@ async function prepareRun(runId: string): Promise<RunBundle> {
   const run = await loadRun(runId);
   if (run.subject === 'pull_request') return prepareReviewRun(run);
   if (run.subject !== 'task') return prepareSubjectRun(run);
+  const followUp = isFollowUp(run) ? await followUpWork(run) : null;
   const setup = await loadSetup(run);
   const { profile, agent, task, project } = setup;
   registerRunScope(runId, { projectId: project.id, taskId: task.id });
 
   const credentials = await runCredentials(profile);
-  const repo = await resolveRepository(project.id);
+  const repo = followUp?.repo ?? await resolveRepository(project.id);
   const projectSecrets = await resolveRunSecrets(
     { id: run.id, projectId: project.id, agentUserId: run.agentUserId, taskId: task.id, requestedBy: run.requestedBy }, { record: true },
   );
@@ -347,7 +353,7 @@ async function prepareRun(runId: string): Promise<RunBundle> {
     await recordRunEvent(runId, 'log', { message: `Project secret ${s.name} left out: ${s.reason}` });
   }
   if (projectSecrets.withheld) {
-    await recordRunEvent(runId, 'log', { message: `${projectSecrets.withheld} restricted project secret(s) left out: the person who started the run cannot open them` });
+    await recordRunEvent(runId, 'log', { message: `${projectSecrets.withheld} restricted project secret(s) left out: ${run.requestedBy ? 'the person who started the run cannot open them' : 'the run carries nobody\'s access'}` });
   }
   if (projectSecrets.unavailable) {
     await recordRunEvent(runId, 'log', { message: `${projectSecrets.unavailable} restricted project secret(s) left out: their provider could not supply them` });
@@ -365,11 +371,32 @@ async function prepareRun(runId: string): Promise<RunBundle> {
     project: { id: project.id, key: project.key, name: project.name },
     connectors: setup.connectors.map((c) => c.slug),
     credentials,
-    secrets: projectSecrets.vars,
+    secrets: projectSecrets.vars.map((v) => ({ ...v, mark: secretMark(v.value) })),
     repo,
+    forgeBranch: followUp?.branch ?? null,
     taskUrl: `${env.appUrl.replace(/\/$/, '')}/projects/${project.id}/tasks/${task.id}`,
     otherAgentsOnTask: await otherAgentsOnTask(task.id, run.agentUserId),
   };
+}
+
+/** Tells one secret value from another where neither may be written: keyed, so it cannot be guessed back. */
+const secretMark = (value: string): string => hmacSha256(keyring().current.key.toString('hex'), `run-secret:${value}`);
+
+/** Where a follow-up works. When it may not run any more it is ended here, and the worker told so. */
+async function followUpWork(run: RunRow): Promise<{ repo: RepoBinding; branch: string }> {
+  try {
+    return await reviewHooks()!.prepareFollowUp(run);
+  } catch (e) {
+    if (!(e instanceof ReviewRunEnded)) throw e;
+    await endFollowUp(run, e);
+    throw err.domain(e.message);
+  }
+}
+
+/** A follow-up that may not start: finishRun settles its round, its review and the comment that waited for it. */
+async function endFollowUp(run: RunRow, ended: ReviewRunEnded): Promise<void> {
+  await finishRun(run.id, { status: ended.status, error: ended.message, stop: ended.stop });
+  await release(run.id);
 }
 
 /**
@@ -466,6 +493,19 @@ export function start(runId: string, input: StartInput): Promise<RunStart | null
 async function startPrepared(runId: string, input: StartInput): Promise<RunStart | null> {
   // Written now, not at the end: a worker lost mid-run leaves a row the re-queued run continues from.
   await recordRunProgress(runId, { branch: input.branch });
+  const claimed = await loadRun(runId);
+  let reviewFollowUp: FollowUpBrief | null = null;
+  if (isFollowUp(claimed) && claimed.status === 'claimed') {
+    // Decided on the commit the worker has, before the run gets a token and the agent a shell.
+    if (!input.headSha) throw err.domain('The worker is older than the API and cannot run a follow-up on a pull request; update it');
+    try {
+      reviewFollowUp = await reviewHooks()!.startFollowUp(claimed, input.headSha);
+    } catch (e) {
+      if (!(e instanceof ReviewRunEnded)) throw e;
+      await endFollowUp(claimed, e);
+      return null;
+    }
+  }
   const started = await startRun(runId);
   if (!started) {
     secretsPending.delete(runId);
@@ -513,7 +553,8 @@ async function startPrepared(runId: string, input: StartInput): Promise<RunStart
     // Whatever the trigger: a mention on a task with no session yet starts an
     // `assigned` run that still answers that comment.
     startedByCommentId: started.run.commentId ?? null,
-    requester: await requesterOf(started.run.requestedBy),
+    requester: await requesterOf(answersTo(started.run)),
+    reviewFollowUp,
     resumedAfterStop: started.run.trigger === 'retry' && Boolean(started.run.sessionId),
     connectorSlugs: connectors.map((c) => c.slug),
     pullRequestTemplate: input.pullRequestTemplate,
@@ -539,7 +580,8 @@ async function startPrepared(runId: string, input: StartInput): Promise<RunStart
   secretsPending.delete(runId);
   return {
     token: started.token,
-    prompt: await buildTaskBrief({ ...ctx, nonce: briefId }),
+    // A follow-up on a review whose earlier runs left no session to continue starts with the whole brief.
+    prompt: await buildTaskBrief({ ...ctx, ...(reviewFollowUp && !started.run.sessionId ? { sessionLost: true } : {}), nonce: briefId }),
     promptIfSessionLost: await buildTaskBrief({ ...ctx, sessionLost: true, nonce: lostId }),
     systemAppend: buildRulesOfEngagement(ctx),
     // The current start's two first, then the rest of the session's.
@@ -549,7 +591,10 @@ async function startPrepared(runId: string, input: StartInput): Promise<RunStart
 
 export async function repository(runId: string) {
   const run = await loadRun(runId);
-  return run.projectId && run.subject === 'task' ? resolveRepository(run.projectId) : null;
+  if (!run.projectId || run.subject !== 'task') return null;
+  // A follow-up pushes where its pull request is.
+  const [pr] = isFollowUp(run) ? await getDb().db.select({ repositoryId: gitPullRequests.repositoryId }).from(gitPullRequests).where(eq(gitPullRequests.id, run.pullRequestId!)) : [];
+  return isFollowUp(run) && !pr ? null : resolveRepository(run.projectId, pr?.repositoryId);
 }
 
 /** Whatever the run held in this process goes when it ends, however it ends. */
@@ -597,7 +642,8 @@ async function parkReview(run: RunRow, retryAt: Date, reason: string, usage: Run
 async function failRun(runId: string, error: string): Promise<void> {
   const run = await loadRun(runId).catch(() => null);
   const review = run?.subject === 'pull_request';
-  if (review && !isActive(run!)) return release(runId);
+  // Ended by the platform itself, which said why: the worker only heard that there is nothing to run.
+  if (run && (review || isFollowUp(run)) && !isActive(run)) return release(runId);
   await recordRunEvent(runId, 'error', { message: error }).catch(() => {});
   const usage = review && run!.status === 'running' ? addUsage(run!.usage, await estimatedUsage(run!, new Date())) : null;
   await finishRun(runId, { status: 'failed', error: review ? redactPastedSecrets(error) : error, ...(usage ? { usage } : {}) }).catch((e) => logger.warn({ err: e, runId }, 'could not record the failed run'));
@@ -651,7 +697,7 @@ async function finalize(runId: string, report: RunReport): Promise<void> {
     status: outcome.status, report: outcome.report, message: outcome.message?.slice(0, 4000), error: outcome.error, usage: outcome.usage,
   });
   const actor = await agentActor(agent.id);
-  const requester = await requesterOf(run.requestedBy);
+  const requester = await requesterOf(answersTo(run));
   const usage = { ...outcome.usage, credentialId: usedCredentialId };
   // The branch as far as anyone else can see it: pushed, or nothing.
   const pushedBranch = publish?.pushed ? report.branch : null;
@@ -692,8 +738,8 @@ async function finalize(runId: string, report: RunReport): Promise<void> {
     const question = outcome.report?.question ?? outcome.report?.summary ?? outcome.message ?? 'I need more information to continue.';
     await postComment(actor, task.id, `I need input before I can continue:\n\n${question}`, requester).catch(() => {});
     await finishRun(runId, { status: 'needs_input', summary: outcome.report?.summary ?? null, sessionId: outcome.sessionId, branch: report.branch, usage });
-    // A reply that arrived while we were still working is the answer.
-    await queueFollowUp(agent.id, task.id, project.id, runId, run.createdAt, outcome.sessionId, report.branch);
+    // A reply that arrived while we were still working is the answer. A follow-up knows its own (finishRun).
+    if (!isFollowUp(run)) await queueFollowUp(agent.id, task.id, project.id, runId, run.createdAt, outcome.sessionId, report.branch);
     return;
   }
 
@@ -728,7 +774,7 @@ async function finalize(runId: string, report: RunReport): Promise<void> {
   }
   await finishRun(runId, { status: 'succeeded', summary, sessionId: outcome.sessionId, branch: report.branch, prUrl, usage });
   // R13/R30: a human wrote while we worked (queued or running) – continue in a follow-up.
-  await queueFollowUp(agent.id, task.id, project.id, runId, run.createdAt, outcome.sessionId, report.branch);
+  if (!isFollowUp(run)) await queueFollowUp(agent.id, task.id, project.id, runId, run.createdAt, outcome.sessionId, report.branch);
 }
 
 /**
@@ -816,10 +862,11 @@ async function queueFollowUp(agentUserId: string, taskId: string, projectId: str
     .where(and(eq(schema.taskAssignees.taskId, taskId), eq(schema.taskAssignees.userId, agentUserId)));
   const followUp = await newestHumanCommentSince(taskId, since, agentUserId, { startingMentionsOnly: !assigned });
   if (!followUp) return;
-  await queueRun({
+  const queued = await queueRun({
     agentUserId, taskId, projectId, trigger: sessionId ? 'comment' : 'assigned', requestedBy: followUp.authorId,
     commentId: followUp.id, parentRunId, sessionId, branch,
   });
+  if (!queued) await passToFollowUp(taskId, agentUserId, followUp.id);
 }
 
 /** The backend for a worker that shares the API's process: the services, called directly. */

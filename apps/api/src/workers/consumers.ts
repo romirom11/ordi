@@ -16,9 +16,10 @@ import { writeActivity } from '../core/activity';
 import { logger } from '../lib/logger';
 import { env } from '../env';
 import { salesWork, summarizeSalesWork } from '../domains/crm/work';
-import { queueRun, activeRunForTask } from '../domains/agents/runs';
+import { queueRun, activeRunForTask, isFollowUp, passToFollowUp } from '../domains/agents/runs';
 import { agentProfilesAmong } from '../domains/agents/profiles';
 import { userCanOpenPage, userCanOpenProject } from '../core/access';
+import { considerFollowUp, considerWaiting } from '../domains/reviews/follow-ups';
 import { considerPullRequest } from '../domains/reviews/service';
 import { startFromEvent } from '../domains/automations/service';
 import { userCanSeeContentItem } from '../domains/content/access';
@@ -411,6 +412,12 @@ const notifications: Consumer = {
         // Read at delivery: a question answered, withdrawn or carried off by a
         // move before the worker got here is not news, and a moved task is
         // gated by the project it is in now, not the one it was asked in.
+        // Not a question somebody opened: an agent's pull request waits on a
+        // person's decision, and the agent may not comment (reviews/follow-ups.ts).
+        if (p.pullRequestId) {
+          await notify(ev.id, p.addresseeIds ?? [], 'task.input_requested', p.ref ?? null, p, self);
+          break;
+        }
         if (!p.questionId) break;
         const [q] = await getDb().db.select({ status: schema.taskQuestions.status, taskId: schema.taskQuestions.taskId, projectId: schema.tasks.projectId })
           .from(schema.taskQuestions)
@@ -937,19 +944,22 @@ const agents: Consumer = {
       if (!profiles.size || await taskIsClosed(p.taskId)) return;
       for (const [agentUserId, profile] of profiles) {
         if (!profile.enabled) continue;
+        const commentId = String(p.commentId ?? ev.aggregateId);
         // A run in flight picks the comment up as a follow-up when it ends.
-        if (await activeRunForTask(p.taskId, agentUserId)) continue;
+        const active = await activeRunForTask(p.taskId, agentUserId);
+        if (active && (!isFollowUp(active) || await passToFollowUp(p.taskId, agentUserId, commentId))) continue;
         const [last] = await db.select({ sessionId: schema.agentRuns.sessionId, branch: schema.agentRuns.branch })
           .from(schema.agentRuns)
           .where(and(eq(schema.agentRuns.taskId, p.taskId), eq(schema.agentRuns.agentUserId, agentUserId)))
           .orderBy(desc(schema.agentRuns.createdAt)).limit(1);
         // Without a session to resume there is nothing to follow up on: the
         // run gets the full brief, with the comment among the others.
-        await queueRun({
+        const queued = await queueRun({
           agentUserId, taskId: p.taskId, projectId: p.projectId, trigger: last?.sessionId ? 'comment' : 'assigned',
-          requestedBy: ev.actorId ?? null, commentId: p.commentId ?? ev.aggregateId, sessionId: last?.sessionId ?? null,
+          requestedBy: ev.actorId ?? null, commentId, sessionId: last?.sessionId ?? null,
           branch: last?.branch ?? null, actorType: ev.actorType ?? 'user',
         });
+        if (!queued) await passToFollowUp(p.taskId, agentUserId, commentId);
       }
     }
   },
@@ -981,12 +991,21 @@ const suggestions: Consumer = {
  * the head may have moved meanwhile. An agent's own push is reviewed like a
  * person's, so the event's origin does not matter here. Throws when the
  * forge does not answer, and the relay tries again.
+ *
+ * The end of a review also sends what it found to the agent that wrote the
+ * pull request, and the end of that agent's run what waited for it (R28, R31).
  */
 const REVIEW_EVENTS = new Set<string>(['pull_request.opened', 'pull_request.updated', 'pull_request.ready_for_review', 'pull_request.reviewed']);
 const reviews: Consumer = {
   name: 'reviews',
   async handle(ev) {
+    if (ev.type === 'agent.run_finished' || ev.type === 'agent.needs_input') {
+      const p = ev.payload as { taskId?: string; agentUserId?: string };
+      if (p.taskId && p.agentUserId) await considerWaiting(p.taskId, p.agentUserId);
+      return;
+    }
     if (!REVIEW_EVENTS.has(ev.type)) return;
+    if (ev.type === 'pull_request.reviewed') await considerFollowUp(ev.aggregateId, String((ev.payload as { reviewId?: unknown }).reviewId ?? ''));
     // Each project of the repository has its own copy of the news; the reviewing one acts on it.
     const addressed = ev.type === 'pull_request.reviewed' ? undefined : String((ev.payload as { projectId?: unknown }).projectId ?? '');
     await considerPullRequest(ev.aggregateId, addressed);

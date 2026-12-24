@@ -3,9 +3,9 @@
  * with SKIP LOCKED, the per-run identity token, and the lifecycle that the
  * worker drives. The task page reads runs through the task's own visibility.
  */
-import { getDb, schema, eq, and, desc, sql, inArray } from '@ordi/db';
+import { getDb, schema, eq, and, desc, inArray, isNull, or, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_CLIENT_LABEL } from '@ordi/shared';
+import { AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_CLIENT_LABEL, type AgentRunTrigger } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
@@ -21,7 +21,7 @@ import type { RuntimeUsage } from './runtime';
 import type { RunSubject } from './run-backend';
 import { assistantHooks, isPersonRun } from './assistant-hooks';
 import { automationHooks } from './automation-hooks';
-import { reviewHooks } from './review-hooks';
+import { reviewHooks, type FollowUpStop } from './review-hooks';
 import { estimatedUsage } from './review-spend';
 import { addUsage } from './runtime/usage';
 
@@ -40,9 +40,13 @@ export interface RunView {
   subject: RunSubject;
   taskId: string | null;
   projectId: string | null;
-  /** For a run that reviews: the pull request and the review. */
+  /** For a run that reviews, or that fixes what a review found (trigger `review`): the pull request and the review. */
   pullRequestId: string | null;
   reviewId: string | null;
+  /** A follow-up's round on its pull request; null for one a person sent, or whose round was given back. */
+  round: number | null;
+  /** Who sent the follow-up; null for ordi itself. */
+  sentBy: string | null;
   trigger: string;
   status: string;
   runtime: string;
@@ -68,7 +72,7 @@ export interface RunView {
 function toView(row: RunRow & { agentName?: string | null }): RunView {
   return {
     id: row.id, agentUserId: row.agentUserId, agentName: row.agentName ?? '', subject: row.subject as RunSubject, taskId: row.taskId, projectId: row.projectId,
-    pullRequestId: row.pullRequestId, reviewId: row.reviewId, trigger: row.trigger, status: row.status, runtime: row.runtime, sessionId: row.sessionId, parentRunId: row.parentRunId,
+    pullRequestId: row.pullRequestId, reviewId: row.reviewId, round: row.round, sentBy: row.sentBy, trigger: row.trigger, status: row.status, runtime: row.runtime, sessionId: row.sessionId, parentRunId: row.parentRunId,
     requestedBy: row.requestedBy, commentId: row.commentId, attempts: row.attempts,
     nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null, branch: row.branch, prUrl: row.prUrl,
     summary: row.summary, error: row.error, usage: (row.usage as Record<string, unknown>) ?? {},
@@ -82,7 +86,8 @@ export interface QueueRunInput {
   agentUserId: string;
   taskId: string;
   projectId: string;
-  trigger: 'assigned' | 'comment' | 'retry' | 'manual';
+  trigger: AgentRunTrigger;
+  /** Lends the run this person's access to project secrets; always null for `review` and `ci`, which name `sentBy`. */
   requestedBy: string | null;
   commentId?: string | null;
   parentRunId?: string | null;
@@ -90,6 +95,8 @@ export interface QueueRunInput {
   sessionId?: string | null;
   /** Branch of the previous run, so a renamed task does not start a second one. */
   branch?: string | null;
+  /** A follow-up on the agent's own pull request (domains/reviews/follow-ups.ts). */
+  followUp?: { pullRequestId: string; reviewId: string | null; round: number | null; startSha: string | null; sentBy: string | null; prUrl: string | null };
   actorType?: 'user' | 'agent' | 'system' | 'integration';
 }
 
@@ -116,7 +123,16 @@ export function wakeRunWorkers(runId: string): void {
  * newer comments up as a follow-up.
  */
 export async function queueRun(input: QueueRunInput): Promise<string | null> {
-  const { db } = getDb();
+  const id = await insertTaskRun(getDb().db, input);
+  if (id) await announceTaskRun(id, input);
+  return id;
+}
+
+/**
+ * The row of queueRun, in `db` – a transaction of the caller's, which
+ * announces the run with announceTaskRun once it has committed.
+ */
+export async function insertTaskRun(db: DbOrTx, input: QueueRunInput): Promise<string | null> {
   const [profile] = await db.select().from(agentProfiles).where(eq(agentProfiles.userId, input.agentUserId));
   if (!profile) return null;
   // An agent reaches only the projects it is a member of, so a run anywhere
@@ -127,30 +143,37 @@ export async function queueRun(input: QueueRunInput): Promise<string | null> {
   if (!membership) return null;
   const id = ulid();
   try {
-    await db.insert(agentRuns).values({
+    // A savepoint: the refusal below must not end the caller's transaction.
+    await db.transaction((sp) => sp.insert(agentRuns).values({
       id, agentUserId: input.agentUserId, taskId: input.taskId, projectId: input.projectId,
       trigger: input.trigger, status: 'queued', runtime: profile.runtime,
       requestedBy: input.requestedBy, commentId: input.commentId ?? null, parentRunId: input.parentRunId ?? null,
-      sessionId: input.sessionId ?? null, branch: input.branch ?? null,
-    });
+      sessionId: input.sessionId ?? null, branch: input.branch ?? null, ...input.followUp,
+    }));
   } catch (e) {
     // The partial unique index refuses a second active run per task.
     if ((e as { code?: string }).code === '23505') return null;
     throw e;
   }
+  return id;
+}
+
+/** A queued task run's first log line, its news and the task's activity, and the workers woken for it. */
+export async function announceTaskRun(id: string, input: QueueRunInput): Promise<void> {
+  const { db } = getDb();
+  const by = input.requestedBy ?? input.followUp?.sentBy ?? null;
   await recordRunEvent(id, 'status', { status: 'queued', trigger: input.trigger });
   await emit({
     type: 'agent.run_queued', aggregateType: 'agent_run', aggregateId: id,
-    payload: { runId: id, taskId: input.taskId, projectId: input.projectId, agentUserId: input.agentUserId, trigger: input.trigger, requestedBy: input.requestedBy },
-    actorId: input.requestedBy, actorType: input.actorType ?? 'system',
+    payload: { runId: id, taskId: input.taskId, projectId: input.projectId, agentUserId: input.agentUserId, trigger: input.trigger, requestedBy: by },
+    actorId: by, actorType: input.actorType ?? 'system',
   });
   await writeActivity(db, {
     entityType: 'task', entityId: input.taskId, action: 'agent_run_queued',
-    actorId: input.requestedBy, actorType: input.actorType ?? 'system', diff: { runId: id, agentUserId: input.agentUserId, trigger: input.trigger },
+    actorId: by, actorType: input.actorType ?? 'system', diff: { runId: id, agentUserId: input.agentUserId, trigger: input.trigger },
   });
   // Last: the run is fully recorded before a worker can pick it up.
   wakeRunWorkers(id);
-  return id;
 }
 
 export interface QueueSubjectRunInput {
@@ -240,11 +263,65 @@ export async function announceQueuedRun(id: string, trigger: string): Promise<vo
 }
 
 /** The active run of this agent on the task (the unique index allows one per task and agent). */
-export async function activeRunForTask(taskId: string, agentUserId: string): Promise<RunRow | null> {
-  const { db } = getDb();
+export async function activeRunForTask(taskId: string, agentUserId: string, db: DbOrTx = getDb().db): Promise<RunRow | null> {
   const [row] = await db.select().from(agentRuns)
     .where(and(eq(agentRuns.taskId, taskId), eq(agentRuns.agentUserId, agentUserId), inArray(agentRuns.status, [...AGENT_RUN_ACTIVE_STATUSES])));
   return row ?? null;
+}
+
+/** A run that goes back to the agent's own pull request (domains/reviews/follow-ups.ts). */
+export const isFollowUp = (run: Pick<RunRow, 'trigger'>): boolean => run.trigger === 'review' || run.trigger === 'ci';
+
+/**
+ * A person's comment that would have started the agent now, had a follow-up
+ * not taken its place: kept on that run, which passes it on at its end. An
+ * ordinary run in its place finds the comment by when it was written. False:
+ * no follow-up is going on, or it has just ended.
+ */
+export async function passToFollowUp(taskId: string, agentUserId: string, commentId: string): Promise<boolean> {
+  const taken = await getDb().db.update(agentRuns).set({ waitingCommentId: commentId }).where(and(
+    eq(agentRuns.taskId, taskId), eq(agentRuns.agentUserId, agentUserId),
+    inArray(agentRuns.status, [...AGENT_RUN_ACTIVE_STATUSES]), inArray(agentRuns.trigger, ['review', 'ci']),
+  )).returning({ id: agentRuns.id });
+  return taken.length > 0;
+}
+
+/** The comment mentioned the agent, by somebody who may put work on it: the dispatcher started it for that. */
+const mentionedToStart = (agentUserId: string) =>
+  sql`exists (select 1 from ${schema.events} where ${schema.events.type} = 'comment.created' and ${schema.events.aggregateId} = ${comments.id} and ${schema.events.payload} -> 'agentMentions' @> ${JSON.stringify([agentUserId])}::jsonb)`;
+
+/**
+ * The comment a follow-up kept from starting the agent, answered once it has
+ * ended. Only that one: any other written meanwhile was passed over on
+ * purpose, and its run would have its writer's access to project secrets.
+ * The agent must still be one the comment may start, as the dispatcher asks.
+ */
+async function answerWaitingComment(run: RunRow): Promise<void> {
+  if (!run.waitingCommentId || !run.taskId || !run.projectId) return;
+  const { db } = getDb();
+  const { taskAssignees, taskStatuses, projects, projectMembers } = schema;
+  const agent = run.agentUserId;
+  const [comment] = await db.select({ id: comments.id, authorId: comments.authorId }).from(comments)
+    .innerJoin(tasks, and(eq(tasks.id, comments.taskId), isNull(tasks.deletedAt)))
+    .innerJoin(projects, and(eq(projects.id, tasks.projectId), isNull(projects.deletedAt)))
+    .innerJoin(projectMembers, and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, agent)))
+    .innerJoin(agentProfiles, and(eq(agentProfiles.userId, agent), eq(agentProfiles.enabled, true)))
+    .innerJoin(users, and(eq(users.id, agent), eq(users.isActive, true)))
+    .leftJoin(taskStatuses, eq(taskStatuses.id, tasks.statusId))
+    .where(and(
+      eq(comments.id, run.waitingCommentId), isNull(comments.deletedAt), eq(tasks.id, run.taskId), eq(tasks.projectId, run.projectId),
+      sql`coalesce(${taskStatuses.category}, '') not in ('done', 'canceled')`,
+      or(
+        sql`exists (select 1 from ${taskAssignees} where ${taskAssignees.taskId} = ${tasks.id} and ${taskAssignees.userId} = ${agent})`,
+        mentionedToStart(agent),
+      ),
+    ));
+  if (!comment?.authorId) return;
+  const queued = await queueRun({
+    agentUserId: agent, taskId: run.taskId, projectId: run.projectId, trigger: run.sessionId ? 'comment' : 'assigned', requestedBy: comment.authorId,
+    commentId: comment.id, parentRunId: run.id, sessionId: run.sessionId, branch: run.branch,
+  });
+  if (!queued) await passToFollowUp(run.taskId, agent, comment.id);
 }
 
 /**
@@ -440,18 +517,26 @@ export interface FinishRunInput {
   usage?: Partial<RuntimeUsage> & { credentialId?: string | null };
   /** A conversation's title from the cheap model, for the assistant (not stored on the run). */
   title?: string | null;
+  /** For a follow-up on a pull request: ordi decided that it may not start, or a person cancelled it (ReviewHooks.endFollowUp). */
+  stop?: FollowUpStop;
+  byPerson?: boolean;
 }
 
 export async function finishRun(runId: string, input: FinishRunInput): Promise<RunRow> {
   const { db } = getDb();
   const [run] = await db.select().from(agentRuns).where(eq(agentRuns.id, runId));
   if (!run) throw err.notFound('Run not found');
-  await db.update(agentRuns).set({
+  // Once: what follows from its end is not repeated by a second report.
+  const followUpEnds = isFollowUp(run) && (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(run.status);
+  const close = async (tx: DbOrTx) => { await tx.update(agentRuns).set({
     status: input.status, summary: input.summary ?? run.summary, nothingToReport: input.nothingToReport ?? false, error: input.error ?? null,
     sessionId: run.subject === 'pull_request' ? null : input.sessionId ?? run.sessionId, branch: input.branch ?? run.branch, prUrl: input.prUrl ?? run.prUrl,
     usage: { ...(run.usage as Record<string, unknown>), ...(input.usage ?? {}) },
     finishedAt: new Date(),
-  }).where(eq(agentRuns.id, runId));
+  }).where(eq(agentRuns.id, runId)); };
+  const reviews = followUpEnds ? reviewHooks() : null;
+  if (reviews) await reviews.endFollowUp(run, { stop: input.stop, byPerson: input.byPerson }, close);
+  else await close(db);
   await revokeRunToken(run);
   await recordRunEvent(runId, 'status', { status: input.status, error: input.error ?? null });
   // The agent's concurrency slot is free: a run waiting behind it can start.
@@ -465,7 +550,8 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
       aggregateType: 'agent_run', aggregateId: runId,
       payload: {
         runId, taskId: run.taskId, projectId: run.projectId, agentUserId: run.agentUserId, status: input.status,
-        requestedBy: run.requestedBy, prUrl: input.prUrl ?? run.prUrl, error: input.error ?? null, summary: input.summary ?? null,
+        // Whoever sent a follow-up hears how it ended, as whoever assigned or commented does.
+        requestedBy: run.requestedBy ?? run.sentBy, prUrl: input.prUrl ?? run.prUrl, error: input.error ?? null, summary: input.summary ?? null,
       },
       actorId: run.agentUserId, actorType: 'agent',
     });
@@ -488,6 +574,7 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
   if (after!.subject === 'pull_request') {
     await reviewHooks()?.finished(after!).catch((e) => logger.warn({ err: e, runId }, 'review run end not settled'));
   }
+  if (followUpEnds) await answerWaitingComment(after!).catch((e) => logger.warn({ err: e, runId }, 'the comment that waited for a follow-up was not answered'));
   return after!;
 }
 
@@ -619,7 +706,7 @@ export async function cancelRun(actor: Actor, id: string): Promise<RunView> {
     return toView((await loadRun(id)));
   }
   await revokeRunToken(run);
-  await finishRun(id, { status: 'cancelled', error: 'cancelled' });
+  await finishRun(id, { status: 'cancelled', error: 'cancelled', byPerson: true });
   return toView(await loadRun(id));
 }
 
@@ -633,6 +720,12 @@ export async function retryRun(actor: Actor, id: string): Promise<RunView> {
     const hooks = reviewHooks();
     if (!hooks) throw err.domain('Reviews are not available');
     return toView(await loadRun(await hooks.retry(actor, run)));
+  }
+  if (isFollowUp(run)) {
+    // Again by hand is the same as sent by hand: with what is open now, and still nobody's access (R28, R30).
+    const hooks = reviewHooks();
+    if (!hooks) throw err.domain('Reviews are not available');
+    return toView(await loadRun(await hooks.retryFollowUp(actor, run)));
   }
   const taskId = run.taskId!;
   const { db } = getDb();
@@ -698,7 +791,7 @@ export async function newestHumanCommentSince(
 ) {
   const { db } = getDb();
   const startingMention = opts.startingMentionsOnly
-    ? sql`exists (select 1 from ${schema.events} where ${schema.events.type} = 'comment.created' and ${schema.events.aggregateId} = ${comments.id} and ${schema.events.payload} -> 'agentMentions' @> ${JSON.stringify([agentUserId])}::jsonb)`
+    ? mentionedToStart(agentUserId)
     : sql`true`;
   // Other agents' comments do not count either: two agents on one task would
   // otherwise answer each other without end.

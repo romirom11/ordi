@@ -77,6 +77,11 @@ export const gitPullRequests = pgTable('git_pull_requests', {
   /** The agent run that opened the pull request, whoever pushed since. */
   openedRunId: text('opened_run_id'),
   /**
+   * When the task was told that a person has to decide, the author's rounds
+   * being used. Once, until a person sends the author a review by hand.
+   */
+  decisionAskedAt: timestamp('decision_asked_at', { withTimezone: true }),
+  /**
    * When pull_request.opened was first published. A row can exist before the
    * opening arrives (its failed checks, or an edit, came first): the opening
    * is then still news, and a redelivered one is not.

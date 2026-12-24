@@ -217,6 +217,7 @@ const ROWS: Row[] = [
   ['/projects/{id}/code-review', 'put', 'Change code review settings', 'projects.write', undefined, 'projects'],
   ['/pull-requests/{id}/review', 'post', 'Ask for a review of a pull request', 'projects.write', undefined, 'projects'],
   ['/pull-request-reviews/{id}', 'get', 'Get a pull request review', 'projects.read', undefined, 'projects'],
+  ['/pull-request-reviews/{id}/send-to-author', 'post', 'Send a review to the agent that wrote the pull request', 'projects.write', undefined, 'projects'],
   ['/tasks/{id}/comments', 'get', 'List task comments', 'projects.read', undefined, 'projects'],
   ['/tasks/{id}/comments', 'post', 'Add task comment', 'projects.write', 'CommentInput', 'projects'],
   ['/tasks/{id}/question', 'post', 'Ask a person for input on a task (waiting on)', 'projects.write', 'TaskQuestionInput', 'projects'],

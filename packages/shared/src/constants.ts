@@ -123,7 +123,8 @@ export const AGENT_RUN_STATUSES = [
 export type AgentRunStatus = (typeof AGENT_RUN_STATUSES)[number];
 /** Statuses that hold the per-task "one active run" slot. */
 export const AGENT_RUN_ACTIVE_STATUSES = ['queued', 'claimed', 'running', 'waiting_quota'] as const satisfies readonly AgentRunStatus[];
-export const AGENT_RUN_TRIGGERS = ['assigned', 'comment', 'retry', 'manual'] as const;
+/** Of a task's runs. `review` and `ci`: back to the author of a pull request, with what a review or a failed build found. */
+export const AGENT_RUN_TRIGGERS = ['assigned', 'comment', 'retry', 'manual', 'review', 'ci'] as const;
 export type AgentRunTrigger = (typeof AGENT_RUN_TRIGGERS)[number];
 
 /**

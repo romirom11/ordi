@@ -20,6 +20,13 @@ export function canAskForReview(settings: Pick<CodeReviewSettings, 'agent' | 'ag
   return canWrite && !!settings?.agent && reviewerRefusal(settings) === null;
 }
 
+export type GiveWork = (agentId: string) => boolean;
+
+/** Whether this person may give an agent work in the project: they write in it, and the agent is on it, switched on and theirs to assign. */
+export function giveWorkRule(settings: Pick<CodeReviewSettings, 'agents'> | undefined, canWrite: boolean): GiveWork {
+  return (agentId) => canWrite && !!settings?.agents.some((a) => a.id === agentId && a.enabled && a.assignable);
+}
+
 /** Asks for a review and says what came of it: queued, or not started and why. */
 export function useAskForReview(projectId: string, onProblem?: (message: string) => void) {
   const t = useT();

@@ -225,12 +225,16 @@ const WORDS = {
     found: (major: number, minor: number) => `Findings in the code: ${major} major, ${minor} minor.`,
     missing: 'Missing from the change', extra: 'In the change, but not in the task', unclear: 'Unclear', notPosted: 'It is not posted on the pull request; see it here in ordi.',
     noComparison: 'There is no comparison with the task this time.',
+    decide: (n: number, rounds: number) => `Pull request #${n} came back to me ${rounds} times, and its latest review still finds something to fix. I stop here: a person has to decide what happens next.`,
+    stillOpen: 'Still open', major: 'major', minor: 'minor', earlier: (n: number) => `Findings of earlier reviews still open: ${n}.`,
   },
   uk: {
     reviewed: (n: number) => `Переглянуто пул-реквест #${n}.`, open: 'Рев\'ю', none: 'Нових зауважень до коду немає.',
     found: (major: number, minor: number) => `Зауваження до коду: серйозних – ${major}, дрібних – ${minor}.`,
     missing: 'Бракує у змінах', extra: 'Є у змінах, але не в задачі', unclear: 'Незрозуміло', notPosted: 'На пул-реквесті його не опубліковано; дивіться тут, в ordi.',
     noComparison: 'Порівняння із задачею цього разу немає.',
+    decide: (n: number, rounds: number) => `Пул-реквест #${n} уже повертався до мене на виправлення (разів: ${rounds}), і останнє рев'ю знову має зауваження. Далі я сам не продовжую: що робити, має вирішити людина.`,
+    stillOpen: 'Досі відкрито', major: 'серйозне', minor: 'дрібне', earlier: (n: number) => `Відкритих зауважень із попередніх рев'ю: ${n}.`,
   },
 } as const;
 
@@ -254,5 +258,28 @@ export function taskComment(r: {
   } else if (c) {
     parts.push(w.noComparison);
   }
+  return parts.join('\n\n');
+}
+
+/** Findings nobody has fixed yet, as far as later reviews say. */
+export const openOf = (r: { findings: unknown }): ReviewFinding[] => ((r.findings as ReviewFinding[] | null) ?? []).filter((f) => !f.resolvedAt);
+
+/** Whether a review leaves its author something to fix: an open finding, or a difference from the task. */
+export const leavesWork = (r: { findings: unknown; comparison: unknown }): boolean => openOf(r).length > 0 || differs(r.comparison as ReviewComparison | null);
+
+/** The author's comment once its rounds are used (R29): what is still open, for the people who now decide. */
+export function decisionComment(r: {
+  number: number; language: keyof typeof WORDS; rounds: number; postedUrl: string | null; findings: readonly ReviewFinding[]; comparison: ReviewComparison | null; earlierOpen: number;
+}): string {
+  const w = WORDS[r.language];
+  const parts = [[w.decide(r.number, r.rounds), ...(r.postedUrl ? [`${w.open}: ${r.postedUrl}`] : [])].join(' ')];
+  // Cleaned like what is posted: a picture's address could carry what the reviewer read to somebody's server.
+  const listed = (label: string, list: readonly string[]) => { if (list.length) parts.push([`${label}:`, ...list.map((i) => `- ${line(i, 1_200)}`)].join('\n')); };
+  listed(w.stillOpen, r.findings.map((f) => [w[f.severity], ...(f.path ? [`${f.path}${f.line ? `:${f.line}` : ''}`] : []), f.title].join(' · ')));
+  if (r.comparison?.status === 'done') {
+    listed(w.missing, r.comparison.missing);
+    listed(w.extra, r.comparison.notAskedFor);
+  }
+  if (r.earlierOpen) parts.push(w.earlier(r.earlierOpen));
   return parts.join('\n\n');
 }

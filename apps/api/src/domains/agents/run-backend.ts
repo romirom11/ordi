@@ -87,13 +87,20 @@ export interface RunBundle {
    * the project), as environment variables of the runtime. Decrypted by the
    * API for this run only; registered for scrubbing like the credential.
    */
-  secrets?: { variable: string; value: string }[];
+  /** `mark` tells the value from others without holding it: which secrets a checkout's runs had (workspace.ts). */
+  secrets?: { variable: string; value: string; mark?: string }[];
   repo: RepoBinding | null;
   /**
    * A review's checkout: this commit of `repo` and nothing newer. `refs` are
    * tried in order when the forge does not hand a commit out by its hash.
    */
   checkout?: { sha: string; refs: string[] } | null;
+  /**
+   * For a run sent to fix the agent's own pull request: `repo` is the pull
+   * request's, and the run works on this branch as the forge has it, telling
+   * the commit it found at `start`, where the API decides on it.
+   */
+  forgeBranch?: string | null;
   /** The task in ordi, for the pull request description; empty without a task. */
   taskUrl: string;
   /**
@@ -138,6 +145,8 @@ export interface StartInput {
   reused: boolean;
   repoFullName: string | null;
   pullRequestTemplate: string | null;
+  /** With `forgeBranch`: the commit the forge has there. A worker from before it cannot run a follow-up. */
+  headSha?: string | null;
 }
 
 /** The run is running: its identity, and what to tell the model. */
@@ -196,7 +205,7 @@ export interface RunBackend {
   /** Due runs for this worker, at most `limit`; stale runs of lost workers are recovered first. */
   claim(workerId: string, limit: number, opts?: ClaimOptions): Promise<ClaimedRun[]>;
   prepare(runId: string): Promise<RunBundle>;
-  /** Mints the run token and builds the brief. Null when the run was cancelled meanwhile. */
+  /** Mints the run token and builds the brief. Null when the run was cancelled meanwhile, or may not start on the commit it found. */
   start(runId: string, input: StartInput): Promise<RunStart | null>;
   /** `headSha`: the commit about to be pushed. An API from before it ignores the field. */
   progress(runId: string, input: { sessionId?: string | null; branch?: string | null; headSha?: string | null }): Promise<void>;

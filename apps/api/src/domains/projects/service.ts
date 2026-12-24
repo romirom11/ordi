@@ -435,8 +435,9 @@ export async function softDeleteProject(actor: Actor, id: string) {
   await assertProject(actor, id, 'admin');
   const { db } = getDb();
   await closeProjectTimers(actor, id);
-  await cancelProjectRuns(id);
+  // Deleted first: the end of a run may start the next one, and must find the project gone.
   await db.update(projects).set({ deletedAt: new Date() }).where(eq(projects.id, id));
+  await cancelProjectRuns(id);
   await writeActivity(db, { entityType: 'project', entityId: id, action: 'deleted', actorId: actor.userId, actorType: actor.actorType });
 }
 
@@ -1635,8 +1636,10 @@ export interface AgentNotStarted {
   reason: string;
 }
 
-export async function addComment(actor: Actor, taskId: string, input: any): Promise<{ id: string; agentsNotStarted: AgentNotStarted[] }> {
-  const { db } = getDb();
+/** `db`: a transaction of the caller's, when the comment is to be saved together with something else. */
+export async function addComment(
+  actor: Actor, taskId: string, input: any, db: Pick<ReturnType<typeof getDb>['db'], 'transaction'> = getDb().db,
+): Promise<{ id: string; agentsNotStarted: AgentNotStarted[] }> {
   const task = await loadTask(taskId);
   const project = await assertProject(actor, task.projectId, 'member');
   const id = ulid();

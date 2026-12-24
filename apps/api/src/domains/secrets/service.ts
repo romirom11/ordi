@@ -853,7 +853,7 @@ export async function agentSecretPlan(
     const restricted = !isProjectWideSecret(audiences.get(secret.id) ?? []);
     if (!requesterCanReveal(secret)) {
       if (restricted) plan.withheld += 1;
-      else plan.skipped.push({ name: secret.name, reason: 'the person who started the run cannot open it' });
+      else plan.skipped.push({ name: secret.name, reason: requesterId ? 'the person who started the run cannot open it' : 'the run carries nobody\'s access' });
       continue;
     }
     if (secret.source === 'provider' && (!secret.providerConnectionId || !linked.has(secret.providerConnectionId))) {

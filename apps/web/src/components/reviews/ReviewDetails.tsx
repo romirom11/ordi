@@ -14,6 +14,8 @@ import { RichText } from '../richtext/RichText';
 import { Disclosure } from '../settings/primitives';
 import { EventLine, LogLine, RunLog, type RunEvent } from '../task/AgentRunsBlock';
 import { Badge, Skeleton, Spinner, cn, fmtMoney, fmtRelative } from '../ui';
+import { FollowUpLine } from './FollowUp';
+import type { GiveWork } from './useAskForReview';
 import { reasonWords, reviewCounts, reviewDoc, reviewLine, reviewLogLine, reviewReason, webAddress } from './reviewText';
 
 extendDict({
@@ -167,10 +169,15 @@ function Log({ label, runId, active }: { label: string; runId: string; active: b
   );
 }
 
-export function ReviewDetails({ reviewId, taskId }: {
+export function ReviewDetails({ reviewId, taskId, taskClosed, mayGiveWork, onOpenRun }: {
   reviewId: string;
   /** The task this stands on, which needs no link to itself. */
   taskId?: string;
+  /** That task is done or cancelled. */
+  taskClosed?: boolean;
+  mayGiveWork: GiveWork;
+  /** Shows a run of that task, further down the same page. */
+  onOpenRun?: (runId: string) => void;
 }) {
   const t = useT();
   const q = useReview(reviewId);
@@ -191,6 +198,7 @@ export function ReviewDetails({ reviewId, taskId }: {
   return (
     <div className="space-y-4">
       <p className="text-[11px] text-faint">{facts.join(' · ')}</p>
+      <FollowUpLine review={r} taskId={taskId} taskClosed={taskClosed} mayGiveWork={mayGiveWork} onOpenRun={onOpenRun} />
       {active && !r.summary && <p className="text-[13px] text-muted-foreground">{t(r.status === 'queued' ? 'reviews.waiting' : 'reviews.reading')}</p>}
       {r.summary && <RichText doc={reviewDoc(r.summary)} className="!text-[13px]" />}
       {r.findings.length > 0 && (

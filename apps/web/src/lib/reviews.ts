@@ -6,9 +6,25 @@
  */
 import { useRef } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
-import type { ReviewBlocker, ReviewComparison, ReviewFinding } from '@ordi/shared';
+import {
+  AGENT_RUN_ACTIVE_STATUSES, type ReviewBlocker, type ReviewComparison, type ReviewFinding, type ReviewFollowUpStatus,
+} from '@ordi/shared';
 import { api, ApiError, qs } from './api';
 import { basisOf, planSave, type Basis, type SettingsField, type SettingsValues } from './reviewSettings';
+
+/** What became of a review with the pull request's author, an agent of ordi. */
+export interface FollowUp {
+  status: ReviewFollowUpStatus;
+  /** For not_sent. */
+  reason: string | null;
+  /** The author's latest run for the review. */
+  run: { id: string; status: string; taskId: string; agent: { id: string; name: string } | null; createdAt: string } | null;
+  /** Null when a person sent it, which takes no round, and when the round was given back: `sentBy` tells which. */
+  round: number | null;
+  maxRounds: number;
+  /** Null when ordi sends it on its own. */
+  sentBy: { id: string; name: string } | null;
+}
 
 export interface Review {
   id: string;
@@ -26,6 +42,8 @@ export interface Review {
   postedUrl: string | null;
   runId: string | null;
   taskRunId: string | null;
+  /** Null when no agent wrote the pull request, or nothing is to be fixed. */
+  followUp: FollowUp | null;
   createdAt: string;
   finishedAt: string | null;
 }
@@ -42,6 +60,8 @@ export interface PullRequest {
   headSha: string;
   baseRef: string | null;
   authorLogin: string | null;
+  /** The agent of this project whose run opened it. */
+  authorAgent: { id: string; name: string; taskId: string; roundsUsed: number; maxRounds: number } | null;
   repository: { id: string; fullName: string; provider: string };
   tasks: Array<{ id: string; ref: string; title: string }>;
   updatedAt: string;
@@ -82,6 +102,10 @@ export interface CodeReviewSettings {
 /** Whether a review is still going: queued, or reading the code. */
 export const reviewIsActive = (r: { status: string } | null | undefined): boolean => r?.status === 'queued' || r?.status === 'running';
 
+/** Whether what the page says of a review is about to change: it goes on, or its author is at work. */
+const reviewMoves = (r: Pick<Review, 'status' | 'followUp'> | null | undefined): boolean => reviewIsActive(r)
+  || r?.followUp?.status === 'waiting' || (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(r?.followUp?.run?.status ?? '');
+
 /** The live stream refreshes these; while a review goes they also poll, for a stream that dropped. */
 const POLL_MS = 5_000;
 /** An edited title or description moves a pull request between tasks, and no event tells of it. */
@@ -92,7 +116,7 @@ export function useTaskPullRequests(taskId: string, watch = false): UseQueryResu
   return useQuery({
     queryKey: ['task-pull-requests', taskId],
     queryFn: () => api.get<{ data: PullRequest[] }>(`/tasks/${taskId}/pull-requests`).then((r) => r.data),
-    refetchInterval: (q) => ((q.state.data ?? []).some((pr) => reviewIsActive(pr.lastReview)) ? POLL_MS : watch ? WATCH_MS : false),
+    refetchInterval: (q) => ((q.state.data ?? []).some((pr) => reviewMoves(pr.lastReview)) ? POLL_MS : watch ? WATCH_MS : false),
     refetchOnWindowFocus: watch,
   });
 }
@@ -107,7 +131,7 @@ export function useProjectReviews(projectId: string, opts: { limit: number; pull
     queryFn: () => api.get<ReviewPage>(`/projects/${projectId}/pull-request-reviews${q}`),
     enabled: opts.enabled ?? true,
     placeholderData: keepPreviousData,
-    refetchInterval: (query) => ((query.state.data?.data ?? []).some(reviewIsActive) ? POLL_MS : false),
+    refetchInterval: (query) => ((query.state.data?.data ?? []).some(reviewMoves) ? POLL_MS : false),
   });
 }
 
@@ -115,7 +139,7 @@ export function useReview(id: string): UseQueryResult<ReviewDetail> {
   return useQuery({
     queryKey: ['pull-request-review', id],
     queryFn: () => api.get<ReviewDetail>(`/pull-request-reviews/${id}`),
-    refetchInterval: (q) => (reviewIsActive(q.state.data) ? POLL_MS : false),
+    refetchInterval: (q) => (reviewMoves(q.state.data) ? POLL_MS : false),
   });
 }
 
@@ -208,5 +232,18 @@ export function useRequestReview(projectId: string) {
       ? api.post<ReviewDetail>(`/projects/${projectId}/pull-requests/review`, { url: what.url })
       : api.post<ReviewDetail>(`/pull-requests/${what.pullRequestId}/review`, { projectId })),
     onSettled: () => invalidateReviews(qc),
+  });
+}
+
+/** Sends a review back to the agent that wrote the pull request. */
+export function useSendToAuthor(reviewId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<ReviewDetail>(`/pull-request-reviews/${reviewId}/send-to-author`, {}),
+    onSuccess: (r) => { qc.setQueryData(['pull-request-review', reviewId], r); },
+    onSettled: () => {
+      invalidateReviews(qc);
+      void qc.invalidateQueries({ queryKey: ['agent-runs'] });
+    },
   });
 }

@@ -13,13 +13,15 @@
  */
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AGENT_RUN_ACTIVE_STATUSES } from '@ordi/shared';
+import { AGENT_RUN_ACTIVE_STATUSES, FOLLOW_UP_ROUNDS } from '@ordi/shared';
 import {
   Bot, ChevronRight, CircleStop, ExternalLink, GitBranch, GitPullRequest, RotateCcw, Wrench,
 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useCan } from '../../lib/auth';
-import { useTaskProposals } from '../../lib/queries';
+import { useTaskProposals, useUsersLookup } from '../../lib/queries';
+import { useScrollInto } from '../../lib/useScrollInto';
+import { runTrigger, sendProblem } from '../reviews/followUpText';
 import { ProposalCard } from './ProposalCard';
 import { Badge, Button, Spinner, cn, fmtMoney, fmtRelative } from '../ui';
 import { toast } from '../overlays';
@@ -127,6 +129,9 @@ export interface AgentRun {
   sessionId: string | null;
   parentRunId: string | null;
   requestedBy: string | null;
+  /** For a run back on the agent's own pull request: which round, and who sent it (a user's id). */
+  round: number | null;
+  sentBy: string | null;
   commentId: string | null;
   attempts: number;
   nextAttemptAt: string | null;
@@ -157,7 +162,7 @@ function fill(template: string, values: Record<string, string | number>): string
   return Object.entries(values).reduce((acc, [k, v]) => acc.replace(`{${k}}`, String(v)), template);
 }
 
-function statusClass(status: string): string {
+export function runStatusClass(status: string): string {
   if (status === 'succeeded') return 'bg-success/10 text-success';
   if (status === 'failed') return 'bg-destructive/10 text-destructive';
   if (status === 'needs_input' || status === 'waiting_quota') return 'bg-warning/10 text-warning';
@@ -294,18 +299,26 @@ export function RunLog({ runId, active, renderEvent }: { runId: string; active: 
   );
 }
 
-function RunRow({ run, canAct, canRetry, hasActive }: {
+function RunRow({ run, sentBy, canAct, canRetry, hasActive, jump }: {
   run: AgentRun;
+  /** The name behind run.sentBy. */
+  sentBy?: string;
   canAct: boolean;
   /** Only the newest run offers Retry – retrying an old one queues the same task twice. */
   canRetry: boolean;
   /** Some run of this task is still going, so the API would refuse a retry. */
   hasActive: boolean;
+  /** Set, and set anew, when somebody asked to see this run. */
+  jump?: object;
 }) {
   const t = useT();
   const qc = useQueryClient();
   const [open, setOpen] = useState(ACTIVE.includes(run.status));
   const active = ACTIVE.includes(run.status);
+  const rowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (jump) setOpen(true); }, [jump]);
+  // The blocks above the runs load on their own time.
+  useScrollInto(rowRef, jump, (el) => el.closest('section')?.parentElement);
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['agent-runs', run.taskId] });
@@ -321,6 +334,8 @@ function RunRow({ run, canAct, canRetry, hasActive }: {
     mutationFn: () => api.post(`/agent-runs/${run.id}/retry`, {}),
     onSuccess: () => { invalidate(); toast(t('runs.retried')); },
     onError: (e) => {
+      // A run on a review is sent again with it, and refused for its reasons.
+      if (e instanceof ApiError && (e.details as { code?: string } | undefined)?.code && (run.trigger === 'review' || run.trigger === 'ci')) { invalidate(); toast.error(sendProblem(e, t)); return; }
       // The API refuses a second active run with a domain rule; say it in the
       // reader's language instead of echoing the English sentence.
       if (e instanceof ApiError && e.code === 'domain_rule') { invalidate(); toast.error(t('runs.retryBlocked')); return; }
@@ -332,7 +347,7 @@ function RunRow({ run, canAct, canRetry, hasActive }: {
   const duration = runDuration(run);
 
   return (
-    <div className="border-b border-border py-2 last:border-0">
+    <div ref={rowRef} className="scroll-mt-4 border-b border-border py-2 last:border-0">
       <div className="flex items-start gap-2">
         <button
           type="button"
@@ -344,12 +359,12 @@ function RunRow({ run, canAct, canRetry, hasActive }: {
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge className={statusClass(run.status)}>{t(`runs.status.${run.status}`, run.status)}</Badge>
+            <Badge className={runStatusClass(run.status)}>{t(`runs.status.${run.status}`, run.status)}</Badge>
             <span className="truncate text-[13px] font-medium">{run.agentName}</span>
             {active && <Spinner className="h-3 w-3" />}
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-faint">
-            <span>{fill(t('runs.startedBy'), { trigger: t(`runs.trigger.${run.trigger}`, run.trigger) })}</span>
+            <span>{fill(t('runs.startedBy'), { trigger: runTrigger(run, sentBy, FOLLOW_UP_ROUNDS, t) })}</span>
             <span>· {fill(t(run.finishedAt ? 'runs.finishedAt' : run.startedAt ? 'runs.startedAt' : 'runs.queuedAt'), {
               when: fmtRelative(run.finishedAt ?? run.startedAt ?? run.createdAt),
             })}</span>
@@ -410,12 +425,14 @@ function RunRow({ run, canAct, canRetry, hasActive }: {
  * The runs of one task, newest first. Rendered next to the git information on
  * the task page; hidden entirely for a task no agent has ever touched.
  */
-export function AgentRunsBlock({ taskId, canWrite, showWhenEmpty }: {
+export function AgentRunsBlock({ taskId, canWrite, showWhenEmpty, jump }: {
   taskId: string;
   /** Task write on the project – cancel and retry also accept `agents.manage`. */
   canWrite: boolean;
   /** Keep the block visible with no runs yet (the task has an agent assignee). */
   showWhenEmpty?: boolean;
+  /** The run to open and bring into view; a new object does it again. */
+  jump?: { runId: string } | null;
 }) {
   const t = useT();
   const can = useCan();
@@ -430,6 +447,7 @@ export function AgentRunsBlock({ taskId, canWrite, showWhenEmpty }: {
     () => [...(runsQ.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     [runsQ.data],
   );
+  const users = useUsersLookup().data ?? [];
   const hasActive = runs.some((r) => ACTIVE.includes(r.status));
   const proposalsQ = useTaskProposals(taskId);
   const proposals = proposalsQ.data ?? [];
@@ -457,7 +475,10 @@ export function AgentRunsBlock({ taskId, canWrite, showWhenEmpty }: {
         ) : (
           <div className="rounded-lg border border-border bg-card px-3">
             {runs.map((run, i) => (
-              <RunRow key={run.id} run={run} canAct={canAct} canRetry={i === 0} hasActive={hasActive} />
+              <RunRow
+                key={run.id} run={run} sentBy={run.sentBy ? users.find((u) => u.id === run.sentBy)?.name : undefined}
+                canAct={canAct} canRetry={i === 0} hasActive={hasActive} jump={jump?.runId === run.id ? jump : undefined}
+              />
             ))}
           </div>
         )}

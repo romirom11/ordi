@@ -41,7 +41,9 @@ export type PeopleTextSource =
   | 'description' | 'comment' | 'requester' | 'project_description' | 'links' | 'pull_request_template'
   // A review of a pull request (review-prompt.ts).
   | 'pull_request_title' | 'pull_request_description' | 'diff' | 'earlier_findings' | 'review_instructions'
-  | 'task_title' | 'task_description' | 'task_comment' | 'knowledge_base_page';
+  | 'task_title' | 'task_description' | 'task_comment' | 'knowledge_base_page'
+  // What a review found, on its way to the pull request's author (prompt.ts of the API).
+  | 'review_findings' | 'review_comparison';
 
 /**
  * Who wrote a comment: a person on the team (`member`), a workspace guest,

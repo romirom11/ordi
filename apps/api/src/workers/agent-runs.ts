@@ -7,6 +7,7 @@
  * other secret of the API's - this is the process that executes code the
  * model wrote, so it holds only what the run in front of it needs.
  */
+import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { join, sep } from 'node:path';
 import { mkdir, realpath } from 'node:fs/promises';
@@ -47,7 +48,7 @@ function withoutDirectory<T>(value: T, ...dirs: string[]): T {
   return value;
 }
 import {
-  agentBranchHandle, cleanupWorkspace, explainPushError, legacyCheckoutWarning, prepareReviewCheckout, prepareScratch, prepareWorkspace, pruneTaskDirs,
+  agentBranchHandle, cleanupWorkspace, explainPushError, holdsUnpublished, legacyCheckoutWarning, prepareReviewCheckout, prepareScratch, prepareWorkspace, pruneTaskDirs,
   publishWorkspace, readPullRequestTemplate, removeReviewDir, resetReviewHarness, runDirs, SESSION_RETENTION_DAYS, touchSubjectDir, type PruneGuards, type RunSubjectRef, type Workspace,
 } from '../domains/agents/workspace';
 
@@ -208,6 +209,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   let ws: Workspace | null = null;
   // A checkout whose push failed holds commits nobody else has: keep it for the retry.
   let keepCheckout = false;
+  // Until the run has published, what is in the directory may be an earlier run's: it stays when this one ends early.
+  let settled = false;
   // Resolved inside the try, so a run that names no subject fails like any
   // other bad run instead of escaping and holding its slot in inFlight.
   let subject: RunSubjectRef | null = null;
@@ -306,7 +309,11 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         existingBranch: claimed.branch ?? null, suggestedSlug, agentName: agent.name, agentEmail: agent.email, repo: bundle.repo,
         // Another agent on the task: a new branch carries this agent's handle, so the two never push to one branch.
         branchHandle: bundle.otherAgentsOnTask ? agentBranchHandle(agent) : null,
+        runId, forgeBranch: bundle.forgeBranch ?? null,
+        // A secret an older API sent without its mark is like no other: nobody continues in this checkout.
+        secretMarks: (bundle.secrets ?? []).map((s) => s.mark ?? randomUUID()),
       });
+      if (ws.setAside) await log(`Commits an earlier run could not push are not this run's to publish; they were moved to ${ws.setAside} on this worker`);
       await log(ws.repo ? `${ws.reused ? 'Continuing the previous run\'s unpushed checkout of' : 'Checked out'} ${ws.repo.fullName} on ${ws.branch}` : 'No repository linked; working in a scratch directory');
       // The task's checkout from before ORD-75 is left as it is; work in it is recovered by hand.
       const legacy = await legacyCheckoutWarning(task.id).catch(() => null);
@@ -316,8 +323,9 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     const started = await backend.start(runId, {
       branch: ws.branch, reused: Boolean(ws.reused), repoFullName: ws.repo?.fullName ?? null,
       pullRequestTemplate: ws.repo && !review ? await readPullRequestTemplate(ws.dir) : null,
+      ...(ws.headSha ? { headSha: ws.headSha } : {}),
     });
-    if (!started) return; // cancelled during preparation
+    if (!started) return; // cancelled during preparation, or nothing left to do
     const token = started.token;
     // The briefs' block ids (ORD-61): kept out of the report as a secret
     // value, and a branch whose commits carry one is not pushed.
@@ -441,6 +449,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     const preserveWork = async (): Promise<PublishOutcome> => {
       try {
         const kept = await publishWorkspace(workspace, { ref, title, summary: '', existingPrUrl: claimed.prUrl ?? null, openPullRequest: false, refreshRepo, forbiddenValues, beforePush });
+        settled = true;
         if (kept.pushed) await log(`Pushed ${kept.commits ?? 'the'} commit(s) of unfinished work to ${workspace.branch}`);
         return { pushed: kept.pushed, prUrl: kept.prUrl, commits: kept.commits, error: null };
       } catch (e) {
@@ -467,6 +476,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
           verification: outcome.report?.verification ?? null, risks: outcome.report?.risks ?? null,
           taskUrl: bundle.taskUrl, refreshRepo, forbiddenValues, beforePush,
         });
+        settled = true;
         if (published.pushed) await log(`Pushed ${published.commits ?? 'the'} commit(s) to ${workspace.branch}${published.prUrl ? `; pull request ${published.prUrl}` : ''}`);
         else if (workspace.repo) await log('No commits to push');
         publish = { pushed: published.pushed, prUrl: published.prUrl, commits: published.commits, error: null };
@@ -507,7 +517,9 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // Cleaned up before anything learns the run is over: the next run in
     // this directory, and a worker waiting for a free slot.
     if (subject && tookDir) {
-      await (review ? removeReviewDir(subject) : mcpOnly ? touchSubjectDir(subject) : hooks.cleanup({ taskId: subject.id, agentUserId: claimed.agentUserId }, { keepCheckout })).catch(() => {});
+      const ref = { taskId: subject.id, agentUserId: claimed.agentUserId };
+      if (!review && !mcpOnly && !settled) keepCheckout ||= await holdsUnpublished(ref).catch(() => true);
+      await (review ? removeReviewDir(subject) : mcpOnly ? touchSubjectDir(subject) : hooks.cleanup(ref, { keepCheckout })).catch(() => {});
     }
     place?.release();
     releaseCheckout();

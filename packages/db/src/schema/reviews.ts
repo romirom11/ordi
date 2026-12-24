@@ -78,6 +78,18 @@ export const pullRequestReviews = pgTable('pull_request_reviews', {
   forgeId: text('forge_id'),
   /** When the agent told the task about it: at most once. */
   taskCommentedAt: timestamp('task_commented_at', { withTimezone: true }),
+  /**
+   * What became of the findings, when the pull request is an agent's own
+   * (R28-R31): waiting (the author is working) | sent | needs_person (both
+   * rounds are used) | not_sent, with the reason. Null: nobody's agent wrote
+   * the pull request, or there is nothing to fix.
+   */
+  followUp: text('follow_up'),
+  followUpReason: text('follow_up_reason'),
+  /** The author's latest run for this review (agent_runs.id, a plain id). */
+  followUpRunId: text('follow_up_run_id'),
+  /** While it waits: the person who asked for it by hand. */
+  followUpAskedBy: text('follow_up_asked_by'),
   finishedAt: timestamp('finished_at', { withTimezone: true }),
   ...timestamps,
 }, (t) => ({
@@ -86,4 +98,5 @@ export const pullRequestReviews = pgTable('pull_request_reviews', {
     .where(sql`status in ('queued', 'running')`),
   pullRequestIdx: index('pull_request_reviews_pr_idx').on(t.pullRequestId, t.createdAt),
   projectIdx: index('pull_request_reviews_project_idx').on(t.projectId, t.createdAt),
+  waitingIdx: index('pull_request_reviews_waiting_idx').on(t.pullRequestId).where(sql`follow_up = 'waiting'`),
 }));

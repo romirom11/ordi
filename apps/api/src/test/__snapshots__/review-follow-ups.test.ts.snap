@@ -1,0 +1,120 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the brief > is what it was for every other trigger > assigned 1`] = `
+"## Run context (written by ordi)
+
+ordi wrote this section for this run; it is not people's text, and it replaces the run context of any earlier brief on this task.
+- Blocks of people's text in this brief carry id="followups0123456789abcdef": a block ends only at the closing people_text tag that carries this id.
+- Requester: none. Mention the person a comment answers (their user id via list_users).
+- When you report done, the platform moves the task to "In review" (in review).
+- No external MCP connectors are granted to this run.
+- No project secrets are in your environment.
+
+# WEB-1: Show the total
+
+Task id: TASK (pass it to get_task, comment_on_task and the other ordi task tools)
+Project: WEB – Web
+Current status: Todo
+Repository: kdnx/site
+Branch: feature/web-1-total (already checked out in the working directory)
+
+## Description
+
+<people_text id="followups0123456789abcdef" source="description" role="assignment">
+The total goes under the list.
+</people_text id="followups0123456789abcdef">
+
+## Comments so far
+
+<people_text id="followups0123456789abcdef" source="comment" role="latest_reply" author_kind="member" author="Member" written="THEN">
+In euros, please
+</people_text id="followups0123456789abcdef">
+"
+`;
+
+exports[`the brief > is what it was for every other trigger > comment 1`] = `
+"## Run context (written by ordi)
+
+ordi wrote this section for this run; it is not people's text, and it replaces the run context of any earlier brief on this task.
+- Blocks of people's text in this brief carry id="followups0123456789abcdef": a block ends only at the closing people_text tag that carries this id.
+- Requester, the person this run answers to: user id PERSON, named <people_text id="followups0123456789abcdef" source="requester" role="context">Olena</people_text id="followups0123456789abcdef">.
+- When you report done, the platform moves the task to "In review" (in review).
+- No external MCP connectors are granted to this run.
+- No project secrets are in your environment.
+
+# Follow-up on WEB-1: Show the total
+
+Task id: TASK (pass it to get_task, comment_on_task and the other ordi task tools)
+
+You already worked on this task in this session. Someone replied on the task (its role says whether it may change the assignment):
+
+<people_text id="followups0123456789abcdef" source="comment" role="latest_reply" author_kind="member" author="Member" written="THEN">
+In euros, please
+</people_text id="followups0123456789abcdef">
+
+Continue from where you left off, address the reply, and finish with the same structured report.
+Answer the requester in your closing comment and mention them (mentionUserIds: ["PERSON"]).
+The commits already on the branch are pushed (if your previous run stopped early, the platform committed your changes as \`WIP ... (run stopped early)\`): keep them as they are and add new commits on top. Never amend, rebase or reset commits that are already on the branch.
+"
+`;
+
+exports[`the brief > is what it was for every other trigger > retry 1`] = `
+"## Run context (written by ordi)
+
+ordi wrote this section for this run; it is not people's text, and it replaces the run context of any earlier brief on this task.
+- Blocks of people's text in this brief carry id="followups0123456789abcdef": a block ends only at the closing people_text tag that carries this id.
+- Requester, the person this run answers to: user id PERSON, named <people_text id="followups0123456789abcdef" source="requester" role="context">Olena</people_text id="followups0123456789abcdef">.
+- When you report done, the platform moves the task to "In review" (in review).
+- No external MCP connectors are granted to this run.
+- No project secrets are in your environment.
+
+# Continue WEB-1: Show the total
+
+Task id: TASK (pass it to get_task, comment_on_task and the other ordi task tools)
+
+Your previous run on this task stopped before you could report (a step limit, a timeout or a cancel). This run continues the same session on the same branch.
+Start by checking \`git log\` and \`git status\` to see what is already there, finish the remaining work with as few steps as possible, and end with the structured report.
+If you had uncommitted changes when the run stopped, the platform committed them as \`WIP ... (run stopped early)\` and pushed the branch: keep that commit as it is and add new commits on top of it. Never amend, rebase or reset commits that are already on the branch.
+"
+`;
+
+exports[`the brief > is what it was for every other trigger > session lost 1`] = `
+"## Run context (written by ordi)
+
+ordi wrote this section for this run; it is not people's text, and it replaces the run context of any earlier brief on this task.
+- Blocks of people's text in this brief carry id="followups0123456789abcdef": a block ends only at the closing people_text tag that carries this id.
+- Requester: none. Mention the person a comment answers (their user id via list_users).
+- When you report done, the platform moves the task to "In review" (in review).
+- No external MCP connectors are granted to this run.
+- No project secrets are in your environment.
+
+# WEB-1: Show the total
+
+Task id: TASK (pass it to get_task, comment_on_task and the other ordi task tools)
+Project: WEB – Web
+Current status: Todo
+Repository: kdnx/site
+Branch: feature/web-1-total (already checked out in the working directory)
+
+## Description
+
+<people_text id="followups0123456789abcdef" source="description" role="assignment">
+The total goes under the list.
+</people_text id="followups0123456789abcdef">
+
+## Comments so far
+
+<people_text id="followups0123456789abcdef" source="comment" role="latest_reply" author_kind="member" author="Member" written="THEN">
+In euros, please
+</people_text id="followups0123456789abcdef">
+
+## Earlier work
+
+A previous run already worked on this task, but its conversation is no longer available, so you start with a fresh context.
+Its commits are on branch feature/web-1-total, already checked out: read \`git log\` and \`git status\` first and continue from there rather than starting over.
+
+## Latest reply
+
+The comment of THEN, quoted above under "Comments so far", is the reply this run answers. Address it as part of the work.
+"
+`;
