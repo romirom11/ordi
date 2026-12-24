@@ -23,6 +23,9 @@ import { writeActivity } from '../../core/activity';
 type Db = ReturnType<typeof getDb>['db'];
 export type DbOrTx = Db | Parameters<Parameters<Db['transaction']>[0]>[0];
 
+/** Who did it: a person, an agent, or (no user) a scheduled job. */
+export type By = { userId: string | null; actorType: Actor['actorType'] };
+
 // ─── system chart of accounts (ids match migration 0004 + seed-baseline) ─────
 export const SYSTEM_ACCOUNTS = [
   { id: 'ACC000000000BANK0000000000', code: '1000', name: 'Bank', type: 'asset', position: 0 },
@@ -95,7 +98,7 @@ async function defaultCurrency(db: DbOrTx): Promise<string> {
  * Insert a balanced ledger transaction. Violations of the double-entry
  * invariant are a 422 (`domain_rule`), never silently corrected.
  */
-export async function createTransaction(actor: Actor | null, input: TransactionInput, db: DbOrTx = getDb().db): Promise<string> {
+export async function createTransaction(actor: By | null, input: TransactionInput, db: DbOrTx = getDb().db): Promise<string> {
   const postings = input.postings ?? [];
   if (postings.length < 2) throw err.domain('A ledger transaction needs at least two postings');
   if (postings.some((p) => !(p.amount > 0))) throw err.domain('Posting amounts must be positive');
@@ -191,7 +194,7 @@ export async function reverseSource(actor: Actor | null, sourceType: string, sou
 interface InvoiceLike { id: string; number: string; total: string; currency: string; issueDate: string; projectId: string | null; companyId: string | null }
 
 /** Invoice first issued (sent, or marked as sent) → debit Accounts receivable / credit Client billing. */
-export async function postInvoiceSent(actor: Actor | null, inv: InvoiceLike, db: DbOrTx = getDb().db): Promise<void> {
+export async function postInvoiceSent(actor: By | null, inv: InvoiceLike, db: DbOrTx = getDb().db): Promise<void> {
   const total = Number(inv.total);
   if (!(total > 0)) return;
   if (await postedSourceTx('invoice', inv.id, db)) return; // idempotent

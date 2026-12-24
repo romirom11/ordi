@@ -196,6 +196,7 @@ export function NotificationsBell({ visible = true }: { visible?: boolean }) {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-medium">{t(`notif.${n.type}`, n.type.replace(/[._]/g, ' '))}</div>
                     {n.entityRef && <div className="truncate font-mono text-[11px] text-muted-foreground">{n.entityRef}</div>}
+                    {n.type === 'invoice.auto_send_failed' && typeof n.payload.reason === 'string' && <div className="line-clamp-3 text-xs text-muted-foreground">{n.payload.reason}</div>}
                     {n.type === 'content.digest' && <DigestSummary payload={n.payload} />}
                   </div>
                   <span className="shrink-0 pt-px text-[11px] tabular-nums text-faint">{fmtRelative(n.createdAt)}</span>

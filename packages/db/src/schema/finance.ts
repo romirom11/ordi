@@ -181,6 +181,10 @@ export const recurringInvoices = pgTable('recurring_invoices', {
   itemsTemplate: jsonb('items_template').notNull().default([]),
   autoSend: boolean('auto_send').notNull().default(false),
   currency: text('currency').notNull().default('USD'),
+  /** The language its invoices are written and emailed in. */
+  language: text('language').notNull().default('en'),
+  /** The invoice being emailed right now: set with the invoice, cleared once it went out or was given up on, so a restart in between is noticed. */
+  sendingInvoiceId: text('sending_invoice_id'),
   endDate: text('end_date'),
   status: text('status').notNull().default('active'),
   ...timestamps,

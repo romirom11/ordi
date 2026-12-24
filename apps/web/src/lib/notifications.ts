@@ -15,6 +15,7 @@ extendDict({
     'notif.comment.created': 'New comment on your task',
     'notif.page.mentioned': 'You were mentioned on a page',
     'notif.invoice.paid': 'Invoice paid',
+    'notif.invoice.auto_send_failed': 'A recurring invoice was not sent',
     'notif.payment.recorded': 'Payment recorded',
     'notif.quote.accepted': 'Quote accepted',
     'notif.quote.declined': 'Quote declined',
@@ -40,6 +41,7 @@ extendDict({
     'notif.comment.created': 'Новий коментар у вашій задачі',
     'notif.page.mentioned': 'Вас згадали на сторінці',
     'notif.invoice.paid': 'Рахунок оплачено',
+    'notif.invoice.auto_send_failed': 'Регулярний рахунок не надіслано',
     'notif.payment.recorded': 'Зафіксовано оплату',
     'notif.quote.accepted': 'Кошторис прийнято',
     'notif.quote.declined': 'Кошторис відхилено',
@@ -96,7 +98,7 @@ export function notifLink(n: NotifRef): string | null {
   if (n.type.startsWith('secret.')) {
     return projectId && p.secretId ? `/projects/${projectId}?secret=${p.secretId as string}` : null;
   }
-  if (n.type === 'invoice.paid' || n.type === 'payment.recorded') {
+  if (n.type.startsWith('invoice.') || n.type === 'payment.recorded') {
     return p.invoiceId ? `/finance/invoices/${p.invoiceId as string}` : '/finance';
   }
   if (n.type.startsWith('quote.')) return '/finance';

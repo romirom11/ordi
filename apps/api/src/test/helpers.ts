@@ -128,3 +128,14 @@ export function anon() {
     }),
   };
 }
+
+/** Someone with exactly these permissions, signed in. */
+export async function userWith(permissions: string[]) {
+  const { db } = getDb();
+  const [roleId, userId, token] = [ulid(), ulid(), generateToken()];
+  await db.insert(schema.roles).values({ id: roleId, key: roleId, name: 'Custom', isSystem: false });
+  await db.insert(schema.rolePermissions).values(permissions.map((permission) => ({ roleId, permission })) as any);
+  await db.insert(schema.users).values({ id: userId, email: `${userId}@test.local`, name: 'Custom', passwordHash: 'x', roleId });
+  await db.insert(schema.sessions).values({ id: ulid(), userId, token, expiresAt: new Date(Date.now() + 3600_000) });
+  return reqAs(`ordi_session=${token}`);
+}
