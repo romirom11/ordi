@@ -31,6 +31,7 @@ import { addComment } from '../projects/service';
 import { agentBlocker, fitsBudget, isBound, monthSpend, pickProject, projectsOfRepository, type SettingsRow } from './admission';
 import { reviewPages, reviewTask } from './context';
 import { differs, inlineComments, languageOf, newFindings, placeFindings, reviewBody, taskComment, withoutSecrets, withoutValues } from './findings';
+import { considerWaiting, sweepFollowUps } from './follow-ups';
 import { ForgeError, forgeError, forgeOf, type Forge, type ForgePullRequest } from './forge';
 
 const { codeReviewSettings, pullRequestReviews, gitPullRequests, agentRuns, agentProfiles, users } = schema;
@@ -570,7 +571,9 @@ async function tellTask(r: ReviewRow, task: { taskId: string; ref: string } | nu
  * Every minute: reviews nobody is working on any more. One whose run ended
  * while the API was going down is settled; a post the forge did not answer
  * is tried again; one waiting for an agent that was switched off is let go,
- * so the next can start.
+ * so the next can start. Then what goes back to an author: a run that can no
+ * longer start is ended, and findings that wait for an author that has
+ * stopped since go, should the news of its end have come too early.
  */
 export async function sweepReviews(): Promise<number> {
   const { db } = getDb();
@@ -594,5 +597,7 @@ export async function sweepReviews(): Promise<number> {
       logger.warn({ err: e, reviewId: r.id }, 'review sweep failed');
     }
   }
+  touched += await sweepFollowUps();
+  await considerWaiting();
   return touched;
 }

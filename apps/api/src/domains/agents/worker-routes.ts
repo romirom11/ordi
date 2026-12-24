@@ -42,6 +42,8 @@ const claimInput = z.object({
 const claimWait = z.coerce.number().int().min(0).transform((s) => Math.min(s, service.MAX_CLAIM_WAIT_SECONDS));
 const startInput = z.object({
   branch: z.string().nullable(), reused: z.boolean(), repoFullName: z.string().nullable(), pullRequestTemplate: z.string().nullable(),
+  // A follow-up's; a worker image from before it does not send it, and start refuses the run.
+  headSha: z.string().regex(/^[0-9a-f]{40,64}$/).nullable().optional(),
 });
 const progressInput = z.object({
   sessionId: z.string().nullable().optional(), branch: z.string().nullable().optional(),

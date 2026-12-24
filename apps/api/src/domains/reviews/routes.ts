@@ -9,6 +9,7 @@ import type { AppEnv } from '../../context';
 import { currentActor, requireAuth } from '../../core/auth';
 import { rejectReadOnlyWrites } from '../../core/rbac';
 import { registerReviewHooks } from '../agents/review-hooks';
+import { endFollowUp, prepareFollowUp, startFollowUp } from './follow-ups';
 import * as manage from './manage';
 import { prepareReview, reportReview, settleReview, startReview } from './service';
 
@@ -18,6 +19,10 @@ registerReviewHooks({
   report: reportReview,
   finished: async (run) => { if (run.reviewId) await settleReview(run.reviewId); },
   retry: manage.retryReviewRun,
+  prepareFollowUp,
+  startFollowUp,
+  endFollowUp,
+  retryFollowUp: manage.retryFollowUpRun,
 });
 
 export function reviewsRoutes() {
@@ -43,6 +48,8 @@ export function reviewsRoutes() {
   app.get('/tasks/:id/pull-requests', ...signedIn, async (c) => c.json(await manage.listTaskPullRequests(currentActor(c), c.req.param('id'))));
 
   app.get('/pull-request-reviews/:id', ...signedIn, async (c) => c.json(await manage.getReview(currentActor(c), c.req.param('id'))));
+  // Back to the agent that wrote the pull request (R30).
+  app.post('/pull-request-reviews/:id/send-to-author', ...signedIn, async (c) => c.json(await manage.sendReviewToAuthor(currentActor(c), c.req.param('id'))));
   app.post('/pull-requests/:id/review', ...signedIn, async (c) => {
     const { projectId } = requestReviewSchema.parse(await c.req.json().catch(() => ({})));
     return c.json(await manage.requestReview(currentActor(c), c.req.param('id'), projectId), 201);

@@ -179,18 +179,43 @@ export const agentRuns = pgTable('agent_runs', {
   automationId: text('automation_id'),
   /**
    * The pull request (git_pull_requests) and the review
-   * (pull_request_reviews) the run is for. Plain ids: the run and its cost
-   * outlive a repository that is disconnected.
+   * (pull_request_reviews) the run is for: a review's own run, or a task run
+   * that fixes what one found (trigger `review`). Plain ids: the run and its
+   * cost outlive a repository that is disconnected.
    */
   pullRequestId: text('pull_request_id'),
   reviewId: text('review_id'),
+  /**
+   * A follow-up on the agent's own pull request (trigger `review` or `ci`,
+   * plan 2026-12-24-001, KD6): which of the pull request's rounds it took,
+   * and null when a person sent it, which takes none, or when the round was
+   * given back because the run ended before the agent started.
+   */
+  round: integer('round'),
+  /**
+   * The one commit a follow-up may start on: what the review or the failed
+   * build was about, still the head and the agent's own. Null when a person
+   * sent it: it starts on the head there is then.
+   */
+  startSha: text('start_sha'),
+  /**
+   * A person's comment that would have started the agent, had this follow-up
+   * not taken its place: answered after it.
+   */
+  waitingCommentId: text('waiting_comment_id'),
+  /**
+   * Who sent the follow-up, null for ordi itself. Not requested_by, which
+   * lends a run the person's access to project secrets: a follow-up is told
+   * what a model made of other people's text, so it carries nobody's.
+   */
+  sentBy: text('sent_by'),
   /**
    * The event (events.id) an automation's run was started by (trigger =
    * 'event'): the brief tells it. Runs of one automation's events may go side
    * by side, one per event; the hourly cap bounds them.
    */
   eventId: text('event_id'),
-  trigger: text('trigger').notNull(), // assigned | comment | retry | manual | schedule | event
+  trigger: text('trigger').notNull(), // assigned | comment | retry | manual | review | ci | message | schedule | event
   status: text('status').notNull().default('queued'),
   runtime: text('runtime').notNull(),
   credentialId: text('credential_id'),
@@ -253,6 +278,10 @@ export const agentRuns = pgTable('agent_runs', {
   reviewActiveIdx: uniqueIndex('agent_runs_review_active_idx').on(t.reviewId)
     .where(sql`review_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
   pullRequestIdx: index('agent_runs_pull_request_idx').on(t.pullRequestId, t.createdAt).where(sql`pull_request_id is not null`),
+  /** A round is taken once; the pull request's row orders those who want one (KD6). */
+  roundIdx: uniqueIndex('agent_runs_pull_request_round_idx').on(t.pullRequestId, t.round).where(sql`round is not null`),
+  followUpCheck: check('agent_runs_follow_up_check', sql`
+    ${t.trigger} not in ('review', 'ci') or (${t.subject} = 'task' and ${t.pullRequestId} is not null and ${t.requestedBy} is null)`),
   /** A project's review spend this month. */
   reviewCostIdx: index('agent_runs_review_cost_idx').on(t.projectId, t.createdAt).where(sql`subject = 'pull_request'`),
   subjectCheck: check('agent_runs_subject_check', sql`

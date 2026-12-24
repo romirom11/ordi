@@ -4,7 +4,7 @@
  * now, and the latest reviews with what each came to. Everyone in the
  * project sees it; its admins change it.
  */
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Bot, ChevronDown, ChevronRight, ExternalLink, ScanSearch } from 'lucide-react';
 import { AGENT_RUNTIMES, type ReviewBlocker } from '@ordi/shared';
@@ -15,12 +15,14 @@ import { Link, useSearchParams } from '../../lib/router';
 import {
   useCodeReviewEdits, useCodeReviewSettings, useProjectReviews, type CodeReviewSettings, type ListedReview,
 } from '../../lib/reviews';
+import { useScrollInto } from '../../lib/useScrollInto';
 import { draftState, type Basis, type SettingsField, type SettingsValues } from '../../lib/reviewSettings';
 import { DropdownMenu, MenuItem, toast } from '../overlays';
 import { QueryFeedback } from '../QueryFeedback';
 import { ReviewBadge, ReviewDetails, reviewOutcome } from '../reviews/ReviewDetails';
 import { agentProblem, LIMIT_TOP, readLimit, webAddress, type LimitField } from '../reviews/reviewText';
-import { canAskForReview, reviewerRefusal, useAskForReview } from '../reviews/useAskForReview';
+import { NeedsDecision } from '../reviews/FollowUp';
+import { canAskForReview, giveWorkRule, reviewerRefusal, useAskForReview, type GiveWork } from '../reviews/useAskForReview';
 import { Avatar, Button, EmptySection, Input, ProgressBar, Skeleton, Spinner, Switch, Textarea, appLocale, cn, fmtMoney, fmtRelative } from '../ui';
 import { SettingRow } from './SettingRow';
 
@@ -28,6 +30,7 @@ extendDict({
   en: {
     'codeReview.title': 'Code review',
     'codeReview.intro': 'An agent reads the project\'s pull requests and writes what it finds as comments on them. It never approves, rejects or merges anything. When a pull request names a task, it also says what the change lacks or adds; in a public repository that comparison stays in ordi.',
+    'codeReview.followUps': 'When an ordi agent wrote the pull request, the findings go back to it on their own, up to two times; after that a person decides.',
     'codeReview.bitbucket': 'On Bitbucket the summary and each finding are separate comments, and pull requests from forks are not reviewed.',
     'codeReview.conflict': 'The review settings were changed elsewhere – loaded the latest version.',
     'codeReview.changedLimit': 'Somebody else changed this to {value} meanwhile.',
@@ -79,6 +82,7 @@ extendDict({
   uk: {
     'codeReview.title': 'Код-ревʼю',
     'codeReview.intro': 'Агент читає пулреквести проєкту й пише знайдене в коментарях до них. Він нічого не схвалює, не відхиляє і не мерджить. Якщо пулреквест називає задачу, агент також каже, чого у змінах бракує і що в них зайве; у публічному репозиторії це порівняння лишається в ordi.',
+    'codeReview.followUps': 'Якщо пулреквест написав агент ordi, зауваження самі повертаються до нього, щонайбільше двічі; далі вирішує людина.',
     'codeReview.bitbucket': 'На Bitbucket підсумок і кожне зауваження – окремі коментарі, а пулреквести з форків не перевіряються.',
     'codeReview.conflict': 'Налаштування ревʼю змінили деінде – завантажено найновішу версію.',
     'codeReview.changedLimit': 'Тим часом хтось інший змінив це на {value}.',
@@ -355,7 +359,7 @@ function AskByAddress({ projectId }: { projectId: string }) {
   );
 }
 
-function ReviewRow({ review: r }: { review: ListedReview }) {
+function ReviewRow({ review: r, mayGiveWork }: { review: ListedReview; mayGiveWork: GiveWork }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const outcome = reviewOutcome(r, t);
@@ -369,6 +373,7 @@ function ReviewRow({ review: r }: { review: ListedReview }) {
             <span className="block truncate text-[13px] font-medium"><span className="text-muted-foreground">#{r.pullRequest.number}</span> {r.pullRequest.title}</span>
             <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
               <ReviewBadge status={r.status} />
+              <NeedsDecision reviews={[r]} pr={r.pullRequest} />
               {outcome && <span>{outcome}</span>}
               <span className="text-faint">{fmtRelative(r.finishedAt ?? r.createdAt)}</span>
             </span>
@@ -384,7 +389,7 @@ function ReviewRow({ review: r }: { review: ListedReview }) {
           </a>
         )}
       </div>
-      {open && <div className="mt-3 pl-[22px]"><ReviewDetails reviewId={r.id} /></div>}
+      {open && <div className="mt-3 pl-[22px]"><ReviewDetails reviewId={r.id} mayGiveWork={mayGiveWork} /></div>}
     </li>
   );
 }
@@ -392,7 +397,7 @@ function ReviewRow({ review: r }: { review: ListedReview }) {
 const PAGE = 10;
 const MOST = 100;
 
-function LatestReviews({ projectId }: { projectId: string }) {
+function LatestReviews({ projectId, mayGiveWork }: { projectId: string; mayGiveWork: GiveWork }) {
   const t = useT();
   const [limit, setLimit] = useState(PAGE);
   const q = useProjectReviews(projectId, { limit });
@@ -408,7 +413,7 @@ function LatestReviews({ projectId }: { projectId: string }) {
         <EmptySection icon={<ScanSearch size={14} />} title={t('codeReview.none')} />
       ) : (
         <>
-          <ul className="rounded-lg border border-border bg-card">{reviews.map((r) => <ReviewRow key={r.id} review={r} />)}</ul>
+          <ul className="rounded-lg border border-border bg-card">{reviews.map((r) => <ReviewRow key={r.id} review={r} mayGiveWork={mayGiveWork} />)}</ul>
           {q.data.nextCursor && limit < MOST && (
             <Button size="sm" variant="ghost" className="mt-1.5" disabled={q.isPlaceholderData} onClick={() => setLimit((n) => Math.min(MOST, n + 20))}>
               {q.isPlaceholderData && <Spinner className="h-3 w-3" />} {t('codeReview.more')}
@@ -443,18 +448,7 @@ export function ProjectCodeReview({ projectId, canWrite }: {
   const sectionRef = useRef<HTMLElement>(null);
   const asked = useSearchParams().get('at') === 'code-review';
   const loaded = !!s;
-  useEffect(() => {
-    const el = sectionRef.current;
-    if (!asked || !loaded || !el?.parentElement) return undefined;
-    // The sections above fill in after this one and push it down: follow it until the reader moves, or they have settled.
-    const follow = new ResizeObserver(() => el.scrollIntoView({ block: 'start' }));
-    const stop = () => follow.disconnect();
-    const timer = setTimeout(stop, 3000);
-    const moves = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
-    follow.observe(el.parentElement);
-    for (const m of moves) window.addEventListener(m, stop, { once: true, passive: true });
-    return () => { clearTimeout(timer); stop(); for (const m of moves) window.removeEventListener(m, stop); };
-  }, [asked, loaded]);
+  useScrollInto(sectionRef, asked && loaded);
   const onSave: Save = (changes, restsOn = Object.keys(changes) as SettingsField[]) => {
     const basis = edits.begin(restsOn);
     if (basis) void edits.save(changes, basis).then((outcome) => { if (outcome === 'changed') toast.error(t('codeReview.conflict')); });
@@ -469,7 +463,7 @@ export function ProjectCodeReview({ projectId, canWrite }: {
     <section ref={sectionRef} className="scroll-mt-4">
       <h2 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('codeReview.title')}</h2>
       <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-        {t('codeReview.intro')}
+        {t('codeReview.intro')} {t('codeReview.followUps')}
         {(reposQ.data ?? []).some((r) => r.provider === 'bitbucket') && ` ${t('codeReview.bitbucket')}`}
       </p>
       {q.isPending ? (
@@ -520,7 +514,7 @@ export function ProjectCodeReview({ projectId, canWrite }: {
                   <p className="mt-0.5 text-xs text-muted-foreground">{t(`reviews.refused.${refusal}`)}</p>
                 </div>
               )}
-              <LatestReviews projectId={projectId} />
+              <LatestReviews projectId={projectId} mayGiveWork={giveWorkRule(s, canWrite)} />
             </div>
           )}
         </>

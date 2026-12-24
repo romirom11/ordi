@@ -267,8 +267,9 @@ export async function syncPullRequest(repo: PullRequestRepository, d: PullReques
     if (!prev && !d.headSha) return null;
 
     const pushedByApp = !!opts.byApp && (d.action === 'opened' || d.action === 'updated');
-    // Who opened it, not who pushed its head: a person may open one from an agent's branch.
-    const openedRun = (headRun: string | null) => (opts.byApp === false ? null : headRun);
+    // Who opened it, not who pushed its head: a person may open one from an agent's branch. A fork's is never a run's, though its
+    // head can be a commit of one: anybody can take a public commit, and name the branch as they like.
+    const openedRun = (headRun: string | null) => (opts.byApp === false || d.isFork ? null : headRun);
     const read = readDelivery(prev ?? null, d);
     if (!read) {
       // Late, so the row stays as it is. An opening nobody was told of is news all the same.

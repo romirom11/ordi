@@ -185,7 +185,15 @@ token without repo write) fails the run with the cause in the error and the
 task comment, and the checkout is kept under
 `tasks/<taskId>/agents/<agentUserId>/checkout`. The agent's next run of the
 task continues in that checkout when it holds commits no remote has, so
-nothing is redone after the access is fixed. Git errors are
+nothing is redone after the access is fixed. Two kinds of runs do not: one
+sent to fix a review, which starts from what the forge has, and one without a
+project secret that an earlier run there had, since it could not tell the
+value in the commits. The checkout is then moved to
+`tasks/<taskId>/agents/<agentUserId>/kept/<time>`, and the run's log says so.
+A later run that holds the secrets brings it back if the branch has not moved
+on; otherwise recover it by hand as above. Nothing deletes it while it holds
+unpushed work. Checkouts left from before this rule carry no note of their
+secrets and are moved aside once. Git errors are
 redacted before they are stored: the `http.extraheader` value never reaches
 the log.
 

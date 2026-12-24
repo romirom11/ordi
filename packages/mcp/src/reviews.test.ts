@@ -7,11 +7,12 @@ import { OrdiClient } from './client';
 
 const REVIEW = {
   id: 'rev1', pullRequestId: 'pr1', projectId: 'p1', headSha: 'c0ffee00c0ffee00c0ffee00', trigger: 'manual', requestedBy: { id: 'u1', name: 'Olha' }, agent: { id: 'a1', name: 'Rev' },
+  followUp: { status: 'sent', reason: null, run: { id: 'run2', status: 'running', taskId: 't1', agent: { id: 'a2', name: 'Coder' }, createdAt: '2026-12-24' }, round: 1, maxRounds: 2, sentBy: null },
   status: 'done', reason: null, counts: { major: 1, minor: 0, open: 1 }, comparison: null, postedUrl: 'https://github.com/acme/shop/pull/7#r', runId: 'run1', taskRunId: null, createdAt: '2026-12-24', finishedAt: '2026-12-24',
 };
 const PULL = {
   id: 'pr1', number: 7, title: 'Add the total', url: 'https://github.com/acme/shop/pull/7', state: 'open', draft: false, isFork: false, headRef: 'feature/total', headSha: 'c0ffee00c0ffee00c0ffee00', baseRef: 'main',
-  authorLogin: 'dana', repository: { id: 'r1', fullName: 'acme/shop', provider: 'github' }, tasks: [{ id: 't1', ref: 'WEB-12', title: 'Total' }], updatedAt: '2026-12-24', lastReview: REVIEW,
+  authorLogin: 'dana', authorAgent: { id: 'a2', name: 'Coder', taskId: 't1', roundsUsed: 1, maxRounds: 2 }, repository: { id: 'r1', fullName: 'acme/shop', provider: 'github' }, tasks: [{ id: 't1', ref: 'WEB-12', title: 'Total' }], updatedAt: '2026-12-24', lastReview: REVIEW,
 };
 const DETAIL = { ...REVIEW, summary: 'Adds a total.', findings: [{ id: 'x-1', title: 'Crashes', path: 'a.ts', line: 3 }], costUsd: 0.4, pullRequest: PULL };
 
@@ -82,5 +83,21 @@ describe('pull request tools', () => {
       expect((await use('request_pull_request_review', args)).error, JSON.stringify(args)).toBe(true);
     }
     expect(calls).toHaveLength(3);
+  });
+
+  it('send a review to its author, and say what became of it', async () => {
+    const { use, calls, mcp } = await connect();
+    const sent = JSON.parse((await use('send_review_to_author', { reviewId: 'rev1' })).text);
+    expect(calls).toEqual([['POST', '/pull-request-reviews/rev1/send-to-author', {}]]);
+    expect(sent.followUp).toEqual({ status: 'sent', author: 'Coder', runId: 'run2', runStatus: 'running', round: '1 of 2' });
+    // The same in the lists, with the rounds the pull request has used.
+    const { pullRequests } = JSON.parse((await use('list_pull_requests', { projectId: 'p1' })).text);
+    expect(pullRequests[0]).toMatchObject({ authorAgent: { name: 'Coder', roundsUsed: '1 of 2' }, lastReview: { followUp: { status: 'sent' } } });
+
+    const tool = (await mcp.listTools()).tools.find((t) => t.name === 'send_review_to_author')!;
+    // It starts work that ends up on the forge; twice is two sends.
+    expect(tool.annotations).toMatchObject({ title: 'Send a review to the pull request\'s author', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+    expect(tool.description).toMatch(/twice per pull request.*a person decides/);
+    expect(tool.description!.length).toBeLessThan(600);
   });
 });

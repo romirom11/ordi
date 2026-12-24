@@ -14,7 +14,8 @@ import {
 import { QueryFeedback } from '../QueryFeedback';
 import { ReviewBadge, ReviewDetails, reviewOutcome } from '../reviews/ReviewDetails';
 import { webAddress } from '../reviews/reviewText';
-import { canAskForReview, reviewerRefusal, useAskForReview } from '../reviews/useAskForReview';
+import { NeedsDecision } from '../reviews/FollowUp';
+import { canAskForReview, giveWorkRule, reviewerRefusal, useAskForReview, type GiveWork } from '../reviews/useAskForReview';
 import { Badge, Button, Spinner, cn, fmtRelative } from '../ui';
 import { StateBadge } from './GitBlock';
 
@@ -35,8 +36,11 @@ extendDict({
   },
 });
 
+/** What a review on this page needs to be sent to its author, and to show the run that came of it. */
+interface OnTask { taskId: string; taskClosed: boolean; mayGiveWork: GiveWork; onOpenRun: (runId: string) => void }
+
 /** A review of an earlier commit: its findings say which have been fixed since. */
-function EarlierReview({ review, taskId }: { review: Review; taskId: string }) {
+function EarlierReview({ review, pr, onTask }: { review: Review; pr: PullRequest; onTask: OnTask }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   return (
@@ -45,23 +49,26 @@ function EarlierReview({ review, taskId }: { review: Review; taskId: string }) {
         <ChevronRight size={13} aria-hidden className={cn('mt-1 shrink-0 text-faint transition-transform duration-[250ms] ease-smooth-out', open && 'rotate-90')} />
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <ReviewBadge status={review.status} />
+          <NeedsDecision reviews={[review]} pr={pr} />
           <span>{reviewOutcome(review, t)}</span>
           <span className="text-faint">{fmtRelative(review.finishedAt ?? review.createdAt)}</span>
         </span>
       </button>
-      {open && <div className="pb-1 pl-[21px] pt-2"><ReviewDetails reviewId={review.id} taskId={taskId} /></div>}
+      {open && <div className="pb-1 pl-[21px] pt-2"><ReviewDetails reviewId={review.id} {...onTask} /></div>}
     </li>
   );
 }
 
-function PullRequestRow({ pr, taskId, projectId, canAsk }: { pr: PullRequest; taskId: string; projectId: string; canAsk: boolean }) {
+function PullRequestRow({ pr, projectId, canAsk, onTask }: { pr: PullRequest; projectId: string; canAsk: boolean; onTask: OnTask }) {
   const t = useT();
   const last = pr.lastReview;
   const active = reviewIsActive(last);
   const outcome = last && reviewOutcome(last, t);
   const [open, setOpen] = useState(active);
   const { ask, pending } = useAskForReview(projectId);
-  const earlierQ = useProjectReviews(projectId, { limit: 20, pullRequestId: pr.id, enabled: open && !!last });
+  // Once its author's rounds are used, an earlier review may be the one a person has to decide on: the closed row says so too.
+  const roundsUsed = pr.state === 'open' && !!pr.authorAgent && pr.authorAgent.roundsUsed >= pr.authorAgent.maxRounds;
+  const earlierQ = useProjectReviews(projectId, { limit: 20, pullRequestId: pr.id, enabled: !!last && (open || roundsUsed) });
   const earlier = (earlierQ.data?.data ?? []).filter((r) => r.id !== last?.id);
   const page = webAddress(pr.url);
   const name = <><span className="text-muted-foreground">#{pr.number}</span> {pr.title}</>;
@@ -92,6 +99,7 @@ function PullRequestRow({ pr, taskId, projectId, canAsk }: { pr: PullRequest; ta
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 pl-[22px]">
         {last ? <ReviewBadge status={last.status} /> : <span className="text-xs text-faint">{t('pulls.neverReviewed')}</span>}
+        {last && <NeedsDecision reviews={[last, ...earlier]} pr={pr} />}
         {outcome && <span className="min-w-0 text-xs text-muted-foreground">{outcome}</span>}
         {last && <span className="text-xs text-faint">{fmtRelative(last.finishedAt ?? last.createdAt)}</span>}
         {canAsk && pr.state === 'open' && (
@@ -106,11 +114,11 @@ function PullRequestRow({ pr, taskId, projectId, canAsk }: { pr: PullRequest; ta
       </div>
       {open && last && (
         <div className="mt-3 pl-[22px]">
-          <ReviewDetails key={last.id} reviewId={last.id} taskId={taskId} />
+          <ReviewDetails key={last.id} reviewId={last.id} {...onTask} />
           {earlier.length > 0 && (
             <div className="mt-4">
               <h4 className="mb-1 text-xs font-semibold">{t('pulls.earlier')}</h4>
-              <ul className="divide-y divide-border">{earlier.map((r) => <EarlierReview key={r.id} review={r} taskId={taskId} />)}</ul>
+              <ul className="divide-y divide-border">{earlier.map((r) => <EarlierReview key={r.id} review={r} pr={pr} onTask={onTask} />)}</ul>
             </div>
           )}
         </div>
@@ -120,13 +128,17 @@ function PullRequestRow({ pr, taskId, projectId, canAsk }: { pr: PullRequest; ta
 }
 
 /** Hidden for a task no pull request names. */
-export function PullRequestsBlock({ taskId, projectId, canWrite, hasRepos }: {
+export function PullRequestsBlock({ taskId, taskClosed, projectId, canWrite, hasRepos, onOpenRun }: {
   taskId: string;
+  /** The task is done or cancelled: its agent is sent nothing. */
+  taskClosed: boolean;
   projectId: string;
   /** Task write on the project: asking for a review needs it. */
   canWrite: boolean;
   /** The project has repositories, so the list may change on its own, and one that failed to load is worth a word. */
   hasRepos: boolean;
+  /** Shows a run in the task's list of them. */
+  onOpenRun: (runId: string) => void;
 }) {
   const t = useT();
   const q = useTaskPullRequests(taskId, hasRepos);
@@ -134,6 +146,7 @@ export function PullRequestsBlock({ taskId, projectId, canWrite, hasRepos }: {
   const settings = useCodeReviewSettings(projectId, pulls.length > 0).data;
   if (!pulls.length && !(q.isError && hasRepos)) return null;
   const canAsk = canAskForReview(settings, canWrite);
+  const onTask: OnTask = { taskId, taskClosed, mayGiveWork: giveWorkRule(settings, canWrite), onOpenRun };
   const refusal = canWrite && settings && pulls.some((pr) => pr.state === 'open') ? reviewerRefusal(settings) : null;
 
   return (
@@ -151,7 +164,7 @@ export function PullRequestsBlock({ taskId, projectId, canWrite, hasRepos }: {
           <QueryFeedback pending={q.isFetching} onRetry={() => { void q.refetch(); }} />
         ) : (
           <div className="rounded-lg border border-border bg-card px-3">
-            {pulls.map((pr) => <PullRequestRow key={pr.id} pr={pr} taskId={taskId} projectId={projectId} canAsk={canAsk} />)}
+            {pulls.map((pr) => <PullRequestRow key={pr.id} pr={pr} projectId={projectId} canAsk={canAsk} onTask={onTask} />)}
           </div>
         )}
         {refusal && <p className="mt-2 text-xs text-muted-foreground">{t(`reviews.refused.${refusal}`)}</p>}

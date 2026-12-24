@@ -683,7 +683,7 @@ Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
 ## 17. An agent that reviews pull requests
 
 Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
-(R9-R27, R37, R38, U2).
+(R9-R27, R37, R38, U2; R28-R31, U3).
 
 - **The reviewer has no tools but reading.** It reads code a stranger may have
   written, and that code may talk to it. So a review run gets Read, Glob and
@@ -747,3 +747,65 @@ Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
   keeps the tool and its path or pattern and never the result.
 - **Retry asks again.** A failed review's run is not resumed: Retry queues a
   new review of the newest commit, through the same admission.
+- **Back to the author is a task run like any other.** What a review found in
+  an agent's own pull request starts an ordinary run on the task (trigger
+  `review`, `ci` kept for failed builds), so the workspace, the session, the
+  push and the end of the run are the ones that exist. `sendToAuthor`
+  (`domains/reviews/follow-ups.ts`) is the only place that takes a round.
+- **Two rounds, held by the pull request's row.** The conditions are read, the
+  round counted and the run inserted in one transaction with that row locked,
+  and the review's `follow_up` is written in the same one. So an event heard
+  twice, two requests at once or a restart find the matter decided. A unique
+  index on the pull request and the round backs the count. The comment that
+  asks a person to decide is saved in that transaction too: it is there once,
+  or not at all; an author that may not comment has the same people notified.
+  A round is spent when it is taken, whatever the agent makes of it. It is
+  given back only when the run ended before the agent started, since nothing
+  was done, and not when a person cancelled it. Retry on such a run is a send
+  by hand.
+- **One place settles the end of such a run.** `finishRun` hands it to
+  `endFollowUp`, which gives the round back and writes the reason on the
+  review in the transaction that ends the run. So a missing credential, a
+  failed clone, a cancel and a refusal at the start all leave the same state.
+  A review whose run never started is not sent again by itself, or a setup
+  that is broken would be tried for ever. A run no worker may claim, of an
+  agent switched off or a task deleted, is ended by the minute sweep.
+- **On its own, only on the agent's own commit.** The author has a shell. A
+  head somebody else pushed is code it did not write, so only a person sends
+  it back there. The commit an author's run reported before its push counts as
+  the head before the forge has said so, or findings of a commit just replaced
+  would be sent.
+- **It starts on one commit, decided twice.** A run can wait for hours, so
+  every condition is checked again when its turn comes, and once more for the
+  commit the worker found on the branch, before the run gets a token
+  (`agent_runs.start_sha`; empty by hand, which starts on whatever is there).
+  The worker clones the pull request's own repository afresh and takes the
+  branch as the forge has it. A worker that does not say which commit it has
+  is refused.
+- **Unpublished work is moved, not reused and not deleted.** The secret check
+  before a push knows only the values the run at hand holds. So a checkout
+  whose commits reached no remote notes keyed marks of the secrets its runs
+  had, and only a run holding all of them continues in it; that goes for
+  ordinary runs too. Otherwise it is moved to the agent's `kept` directory. A
+  later run brings it back by itself when it holds those secrets and the
+  branch has not moved on. Rejected: a local ref in the same checkout, which
+  the agent could merge without anybody knowing the value.
+- **A follow-up has no requester.** `agent_runs.requested_by` lends a run that
+  person's access to project secrets, and a follow-up is steered by what a
+  model made of other people's text. So the column stays empty, by hand
+  included, a check constraint holds it so, and `sent_by` names the sender for
+  the notifications and the brief alone. The secrets rule needs a person who
+  could open a secret, so such a run gets none, not even those the whole
+  project may see. Rejected: lending it those, which would need a second rule
+  for runs without a person.
+- **A review waits for the author, not beside it.** It is marked `waiting` and
+  taken up at the end of the author's run, from the outbox, with the minute
+  sweep behind it. The findings are read when the run starts, so what a later
+  review found fixed is not sent. A person's comment that lost its turn to
+  such a run is noted on it (`waiting_comment_id`) and answered after it,
+  however it ends, if the agent may still be started by it; other comments
+  start nothing, since one may have been passed over on purpose.
+- **It cannot go round by itself.** What the agents write on the task (the
+  review's comment, the author's answer, the request for a decision) is an
+  agent's comment, which starts no agent, and carries the run it came from, so
+  it starts no automation either.

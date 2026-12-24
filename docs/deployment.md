@@ -405,6 +405,13 @@ Claude Code; its reviews use the Claude credential above and the slots of
   size limit. The reviewer has no tool that acts, so what the pull request
   says can at worst spoil its own review; an automation's agent has the tools
   it was given, so filter such automations and keep their agents' access small.
+- **An agent's own pull request.** What a review finds in it goes back to the
+  agent that wrote it, which can run commands, twice at most and only on a
+  commit it pushed itself. The findings are a model's reading of the code, the
+  task and its comments. The run is told to check them and gets no project
+  secrets. It is paid like any run of that
+  agent, not from the project's review budget. Update the worker together with
+  the API: an older worker's follow-up fails with a message saying so.
 - **What remains.** The reviewing agent cannot run anything, and its three
   tools are held to its checkout. But a task run with a shell in the same
   `agent-worker` container shares its OS user and volume (ORD-72): while both

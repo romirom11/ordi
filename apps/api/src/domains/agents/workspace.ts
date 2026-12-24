@@ -28,6 +28,13 @@
  * afresh and starts a fresh session, as it does for a session lost any other
  * way.
  *
+ * A checkout whose commits reached no remote is kept for the agent's next run.
+ * When that run may not work in it, it is moved to
+ * `tasks/<taskId>/agents/<agentUserId>/kept/<time>` (setAside) and never
+ * published from there by itself: a run sent to fix a review starts from what
+ * the forge has, and a run that does not hold the secrets an earlier one had
+ * could not tell their values in its commits.
+ *
  * Pruning (pruneTaskDirs) never deletes a task's directory as a whole: an
  * agent's directories go only when the database says its last run on the
  * task is old and none is active, while this worker holds the directory, and
@@ -40,7 +47,7 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { appendFile, mkdir, readdir, readFile, rm, rmdir, stat, utimes } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, rename, rm, rmdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { buildBranchName, slugifyTitle } from '@ordi/shared';
 import { env } from '../../env';
@@ -74,6 +81,10 @@ export interface Workspace {
   projectId: string;
   /** The previous run's checkout was kept (its push failed) and is continued. */
   reused?: boolean;
+  /** For a run held to a branch as the forge has it (PrepareInput.forgeBranch): the commit that is there. */
+  headSha?: string;
+  /** Where earlier work no remote has was moved to, out of this run's way. */
+  setAside?: string | null;
 }
 
 function cloneUrl(repo: RepoBinding): string {
@@ -381,6 +392,116 @@ export interface PrepareInput {
   agentEmail: string;
   /** The project's repository with a token that can clone; null for a task without one. */
   repo: RepoBinding | null;
+  /** The run this is for: a run claimed again continues in what it left itself. */
+  runId?: string;
+  /**
+   * Set for a run sent to fix the agent's own pull request: it works on this
+   * branch as the forge has it now, and on nothing an earlier run left here.
+   */
+  forgeBranch?: string | null;
+  /** Marks of the project secrets the run holds (RunBundle.secrets): it continues only in a checkout no run with others worked in. */
+  secretMarks?: readonly string[];
+}
+
+/** Whose checkout it is, in its .git: the last run in it, and the marks of every secret a run in it held. */
+interface CheckoutNote { runId: string | null; secrets: string[] }
+const noteFile = (dir: string): string => join(dir, '.git', 'ordi-checkout.json');
+
+async function readNote(dir: string): Promise<CheckoutNote | null> {
+  try {
+    const note = JSON.parse(await readFile(noteFile(dir), 'utf8')) as CheckoutNote;
+    return Array.isArray(note.secrets) ? note : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Written before the runtime starts: what an earlier run's commits may hold stays noted. */
+async function writeNote(dir: string, input: PrepareInput): Promise<void> {
+  const before = await readNote(dir);
+  const note: CheckoutNote = { runId: input.runId ?? null, secrets: [...new Set([...(before?.secrets ?? []), ...(input.secretMarks ?? [])])] };
+  await mkdir(dirname(noteFile(dir)), { recursive: true });
+  await writeFile(noteFile(dir), JSON.stringify(note));
+}
+
+/** Where an agent's unpublished work on a task waits when a run could not continue in it. */
+export function keptDir(ref: TaskAgentRef): string {
+  return join(taskAgentDir(ref), 'kept');
+}
+/** The checkouts set aside, newest first. */
+async function keptCheckouts(ref: TaskAgentRef): Promise<string[]> {
+  const names = await readdir(keptDir(ref)).catch(() => [] as string[]);
+  return names.sort().reverse().map((name) => join(keptDir(ref), name));
+}
+
+/**
+ * Empties the place of the agent's checkout. Commits and stashes no remote
+ * has are moved aside, not deleted. `uncommitted`: another run's uncommitted
+ * changes too. Returns where they went.
+ */
+async function setAside(ref: TaskAgentRef, opts: { runId?: string; uncommitted: boolean }): Promise<string | null> {
+  const dir = checkoutDir(ref);
+  const work = await localWork(dir);
+  const note = await readNote(dir);
+  // Without a note and unreadable: a clone that was cut off, which held nothing yet.
+  const keep = work && (work.commits > 0 || work.stashed || (work.unknown && note)
+    || (opts.uncommitted && work.dirty && !(note && opts.runId && note.runId === opts.runId)));
+  if (!keep) {
+    await rm(dir, { recursive: true, force: true });
+    return null;
+  }
+  const to = join(keptDir(ref), String(Date.now()));
+  await mkdir(keptDir(ref), { recursive: true });
+  await rename(dir, to);
+  return to;
+}
+
+/** True when the agent's checkout holds work no remote has: a run that ended before publishing leaves it. */
+export async function holdsUnpublished(ref: TaskAgentRef): Promise<boolean> {
+  const dir = checkoutDir(ref);
+  const work = await localWork(dir);
+  // A clone that was cut off has no note, and nothing in it yet.
+  return work?.unknown ? Boolean(await readNote(dir)) : holdsWork(work);
+}
+
+/** Whether the run may continue in what the checkout holds: this repository, commits nobody else has, and no secret the run could not recognise in them. */
+async function continues(dir: string, branch: string, repo: RepoBinding, held: readonly string[]): Promise<boolean> {
+  try {
+    await stat(join(dir, '.git'));
+    const note = await readNote(dir);
+    if (!note || note.secrets.some((mark) => !held.includes(mark))) return false;
+    if ((await git(['remote', 'get-url', 'origin'], { cwd: dir })).stdout.trim() !== cloneUrl(repo)) return false;
+    await git(['rev-parse', '--verify', '--quiet', branch], { cwd: dir });
+    const unpushed = await git(['rev-list', '--count', branch, '--not', '--remotes=origin'], { cwd: dir });
+    return Number(unpushed.stdout.trim() || 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Brings back a checkout that was set aside, when the run may continue in it
+ * and the branch has not moved on without it: a Retry finds the commits of a
+ * refused push although a review was answered in between.
+ */
+async function bringBack(ref: TaskAgentRef, branch: string, repo: RepoBinding, held: readonly string[]): Promise<boolean> {
+  for (const from of await keptCheckouts(ref)) {
+    if (!await continues(from, branch, repo, held)) continue;
+    try {
+      const remote = await git(['ls-remote', '--heads', 'origin', branch], { cwd: from, repo });
+      if (remote.stdout.trim()) {
+        await git(['fetch', '--depth', '50', 'origin', branch], { cwd: from, repo });
+        await git(['merge-base', '--is-ancestor', 'FETCH_HEAD', branch], { cwd: from });
+      }
+    } catch {
+      continue;
+    }
+    await setAside(ref, { uncommitted: false });
+    await rename(from, checkoutDir(ref));
+    await removeIfEmpty(keptDir(ref));
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -388,12 +509,10 @@ export interface PrepareInput {
  * nobody else has. If it is intact and ahead of every remote ref, the next
  * run continues in it (after refreshing origin) instead of cloning afresh.
  */
-async function reuseCheckout(dir: string, branch: string, repo: RepoBinding): Promise<boolean> {
+async function reuseCheckout(ref: TaskAgentRef, branch: string, repo: RepoBinding, held: readonly string[]): Promise<boolean> {
+  const dir = checkoutDir(ref);
+  if (!await continues(dir, branch, repo, held) && !await bringBack(ref, branch, repo, held)) return false;
   try {
-    await stat(join(dir, '.git'));
-    await git(['rev-parse', '--verify', '--quiet', branch], { cwd: dir });
-    const unpushed = await git(['rev-list', '--count', branch, '--not', '--remotes=origin'], { cwd: dir });
-    if (Number(unpushed.stdout.trim() || 0) === 0) return false;
     await git(['fetch', '--depth', '50', 'origin', repo.defaultBranch], { cwd: dir, repo });
     await git(['checkout', branch], { cwd: dir });
     return true;
@@ -434,30 +553,45 @@ export async function prepareWorkspace(input: PrepareInput): Promise<Workspace> 
   const titleForBranch = redactPastedSecrets(input.taskTitle).split(PASTED_SECRET_MARKER).join(' ');
   const baseName = buildBranchName({ key: input.projectKey, number: input.taskNumber, title: input.suggestedSlug || titleForBranch });
   const freshName = input.branchHandle ? `${baseName}-${input.branchHandle}` : baseName;
-  if (repo && input.existingBranch && await reuseCheckout(dir, input.existingBranch, repo)) {
+  const held = input.secretMarks ?? [];
+  const forgeBranch = input.forgeBranch ?? null;
+  if (repo && forgeBranch) {
+    // Claimed again (parked, or its worker was lost): what it left here itself started from the right commit.
+    const own = input.runId && (await readNote(dir))?.runId === input.runId && await continues(dir, forgeBranch, repo, held);
+    if (own) {
+      await git(['checkout', forgeBranch], { cwd: dir });
+      await git(['fetch', '--depth', '50', 'origin', forgeBranch], { cwd: dir, repo });
+      const headSha = (await git(['rev-parse', 'FETCH_HEAD'], { cwd: dir })).stdout.trim();
+      return { dir, repo, branch: forgeBranch, projectId: input.projectId, reused: true, headSha };
+    }
+  } else if (repo && input.existingBranch && await reuseCheckout(ref, input.existingBranch, repo, held)) {
     await excludeHarnessDirs(dir);
+    await writeNote(dir, input);
     return { dir, repo, branch: input.existingBranch, projectId: input.projectId, reused: true };
   }
-  await rm(dir, { recursive: true, force: true });
+  const aside = await setAside(ref, { runId: input.runId, uncommitted: Boolean(forgeBranch) });
   await mkdir(dir, { recursive: true });
-  if (!repo) return { dir, repo: null, branch: null, projectId: input.projectId };
+  if (!repo) return { dir, repo: null, branch: null, projectId: input.projectId, setAside: aside };
 
   await git(['clone', '--depth', '50', '--no-single-branch', '--branch', repo.defaultBranch, cloneUrl(repo), dir], { cwd: env.agentWorkDir, repo });
   await git(['config', 'user.name', input.agentName], { cwd: dir });
   await git(['config', 'user.email', input.agentEmail], { cwd: dir });
   await excludeHarnessDirs(dir);
+  await writeNote(dir, input);
   // Continue a branch that already exists on origin (follow-up, retry). A
   // name from a run that never pushed is not worth keeping: the branch is
   // named afresh, which also drops names left broken by an older release.
-  const wanted = input.existingBranch ?? freshName;
+  const wanted = forgeBranch ?? input.existingBranch ?? freshName;
   const remote = await git(['ls-remote', '--heads', 'origin', wanted], { cwd: dir, repo }).catch(() => ({ stdout: '', stderr: '' }));
   if (remote.stdout.trim()) {
     await git(['fetch', '--depth', '50', 'origin', `${wanted}:${wanted}`], { cwd: dir, repo });
     await git(['checkout', wanted], { cwd: dir });
-    return { dir, repo, branch: wanted, projectId: input.projectId };
+    const headSha = forgeBranch ? (await git(['rev-parse', wanted], { cwd: dir })).stdout.trim() : undefined;
+    return { dir, repo, branch: wanted, projectId: input.projectId, setAside: aside, ...(headSha ? { headSha } : {}) };
   }
+  if (forgeBranch) throw new Error(`The pull request's branch ${forgeBranch} is not in ${repo.fullName}`);
   await git(['checkout', '-b', freshName], { cwd: dir });
-  return { dir, repo, branch: freshName, projectId: input.projectId };
+  return { dir, repo, branch: freshName, projectId: input.projectId, setAside: aside };
 }
 
 export interface PublishResult {
@@ -840,8 +974,9 @@ export async function pruneTaskDirs(olderThan: Date, guards: PruneGuards): Promi
       const went = await guards.whileHeld(checkoutDir(ref), async () => {
         const [still] = await guards.agentDirsPrunable([ref]);
         if (still !== true) return false;
-        if (holdsWork(await localWork(checkoutDir(ref)))) {
-          logger.warn({ dir: checkoutDir(ref) }, 'agent checkout holds unpushed work; not pruned');
+        for (const dir of [checkoutDir(ref), ...await keptCheckouts(ref)]) {
+          if (!holdsWork(await localWork(dir))) continue;
+          logger.warn({ dir }, 'agent checkout holds unpushed work; not pruned');
           return false;
         }
         await rm(taskAgentDir(ref), { recursive: true, force: true });

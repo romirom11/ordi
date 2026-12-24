@@ -5,18 +5,21 @@
  */
 import { getDb, schema, eq, and, asc, desc, inArray, isNull, lt, sql } from '@ordi/db';
 import {
+  FOLLOW_UP_ROUNDS, type ReviewFollowUpStatus, type ReviewNotSentReason,
   type CodeReviewSettingsInput, type RequestReviewByRefInput, type ReviewBlocker, type ReviewComparison, type ReviewFinding,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, assertProject, effectiveProjectRole } from '../../core/access';
 import { writeActivity } from '../../core/activity';
+import { originRunId } from '../../core/request-client';
 import { err } from '../../lib/errors';
 import { agentAssignRefusals, assertCanAssignAgents } from '../agents/profiles';
-import type { RunRow } from '../agents/runs';
+import { activeRunForTask, type RunRow } from '../agents/runs';
 import { pullRequestUrl, type PullRequestRow } from '../integrations/pull-requests';
 import { BITBUCKET_WEB } from '../integrations/bitbucket';
 import { loadVisibleTask } from '../projects/task-ref';
 import { agentBlocker, DEFAULT_SETTINGS, fitsBudget, hasRepository, monthSpend, pickProject, projectsOfRepository, type SettingsRow } from './admission';
+import { authorOf, NOT_SENT_MESSAGES, roundsUsed, sendOnRequest, senderOf, sendRefusal } from './follow-ups';
 import { forgeError } from './forge';
 import { loadPullRequest, loadReview, queueReview, refreshPullRequest, type ReviewRow } from './service';
 
@@ -135,8 +138,23 @@ export interface ReviewView {
   postedUrl: string | null;
   runId: string | null;
   taskRunId: string | null;
+  /** What became of it with the pull request's author, an agent; null when nobody's agent wrote it or there is nothing to fix. */
+  followUp: ReviewFollowUp | null;
   createdAt: string;
   finishedAt: string | null;
+}
+
+export interface ReviewFollowUp {
+  status: ReviewFollowUpStatus;
+  /** For not_sent: why. */
+  reason: ReviewNotSentReason | null;
+  /** The author's latest run for this review, once it was sent. */
+  run: { id: string; status: string; taskId: string; agent: { id: string; name: string } | null; createdAt: string } | null;
+  /** Which of `maxRounds` that run took; null when a person sent it, which takes none, or when the round was given back. */
+  round: number | null;
+  maxRounds: number;
+  /** Who sent it, or asked for it while it waits; null when ordi does on its own. */
+  sentBy: { id: string; name: string } | null;
 }
 
 export interface ReviewDetail extends Omit<ReviewView, 'comparison'> {
@@ -159,6 +177,8 @@ export interface PullRequestView {
   headSha: string;
   baseRef: string | null;
   authorLogin: string | null;
+  /** The agent of this project whose run opened it, and how many of its rounds are used; null for anyone else's. */
+  authorAgent: { id: string; name: string; taskId: string; roundsUsed: number; maxRounds: number } | null;
   repository: { id: string; fullName: string; provider: string };
   /** The tasks it names, of the project asked about. */
   tasks: Array<{ id: string; ref: string; title: string }>;
@@ -167,18 +187,28 @@ export interface PullRequestView {
   lastReview: ReviewView | null;
 }
 
-type Named = Map<string, string>;
+/** What a review's row names by id: people and agents, and the author's runs. */
+interface Named { names: Map<string, string>; runs: Map<string, RunRow> }
 
 async function namesOf(rows: readonly ReviewRow[]): Promise<Named> {
-  const ids = [...new Set(rows.flatMap((r) => [r.requestedBy, r.agentUserId]).filter((id): id is string => Boolean(id)))];
-  if (!ids.length) return new Map();
-  return new Map((await getDb().db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, ids))).map((u) => [u.id, u.name]));
+  const { db } = getDb();
+  const runIds = rows.flatMap((r) => (r.followUpRunId ? [r.followUpRunId] : []));
+  const runs = runIds.length ? await db.select().from(agentRuns).where(inArray(agentRuns.id, runIds)) : [];
+  const ids = [...new Set([...rows.flatMap((r) => [r.requestedBy, r.agentUserId, r.followUpAskedBy]), ...runs.flatMap((r) => [r.agentUserId, r.sentBy])].filter((id): id is string => Boolean(id)))];
+  const people = ids.length ? await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, ids)) : [];
+  return { names: new Map(people.map((u) => [u.id, u.name])), runs: new Map(runs.map((r) => [r.id, r])) };
 }
 
-function reviewView(r: ReviewRow, names: Named): ReviewView {
+function reviewView(r: ReviewRow, { names, runs }: Named): ReviewView {
   const findings = r.findings as ReviewFinding[] | null;
   const c = r.comparison as ReviewComparison | null;
   const person = (id: string | null) => (id && names.has(id) ? { id, name: names.get(id)! } : null);
+  const run = r.followUpRunId ? runs.get(r.followUpRunId) : undefined;
+  const followUp: ReviewFollowUp | null = r.followUp ? {
+    status: r.followUp as ReviewFollowUpStatus, reason: r.followUpReason as ReviewNotSentReason | null,
+    run: run ? { id: run.id, status: run.status, taskId: run.taskId!, agent: person(run.agentUserId), createdAt: run.createdAt.toISOString() } : null,
+    round: run?.round ?? null, maxRounds: FOLLOW_UP_ROUNDS, sentBy: person(r.followUpAskedBy ?? run?.sentBy ?? null),
+  } : null;
   return {
     id: r.id, pullRequestId: r.pullRequestId, projectId: r.projectId, headSha: r.headSha, trigger: r.trigger as 'auto' | 'manual',
     requestedBy: person(r.requestedBy), agent: person(r.agentUserId), status: r.status, reason: r.reason,
@@ -187,7 +217,7 @@ function reviewView(r: ReviewRow, names: Named): ReviewView {
       open: findings.filter((f) => !f.resolvedAt).length,
     },
     comparison: c && { status: c.status, reason: c.reason, ref: c.ref, missing: c.missing.length, notAskedFor: c.notAskedFor.length, unclear: c.unclear.length },
-    postedUrl: r.postedUrl, runId: r.runId, taskRunId: r.taskRunId, createdAt: r.createdAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null,
+    postedUrl: r.postedUrl, runId: r.runId, taskRunId: r.taskRunId, followUp, createdAt: r.createdAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null,
   };
 }
 
@@ -210,15 +240,24 @@ async function pullRequestViews(actor: Actor, rows: readonly PullRequestRow[], p
         .orderBy(pullRequestReviews.pullRequestId, desc(pullRequestReviews.createdAt), desc(pullRequestReviews.id))
       : [],
   ]);
-  const names = await namesOf(reviews);
+  const named = await namesOf(reviews);
+  const opened = rows.flatMap((r) => (r.openedRunId ? [r.openedRunId] : []));
+  const authors = new Map((opened.length
+    ? await db.select({ runId: agentRuns.id, id: users.id, name: users.name, taskId: agentRuns.taskId }).from(agentRuns).innerJoin(users, eq(users.id, agentRuns.agentUserId))
+      .where(and(inArray(agentRuns.id, opened), eq(agentRuns.subject, 'task'), eq(agentRuns.projectId, projectId)))
+    : []).map((a) => [a.runId, a]));
+  const rounds = await roundsUsed(rows.filter((r) => authors.has(r.openedRunId ?? '')).map((r) => r.id));
   return rows.map((pr) => {
+    const author = authors.get(pr.openedRunId ?? '');
     const review = reviews.find((r) => r.pullRequestId === pr.id);
     const repository = repositories.find((r) => r.id === pr.repositoryId);
     return {
       id: pr.id, number: pr.number, title: pr.title, url: pr.url, state: pr.state, draft: pr.draft, isFork: pr.isFork, headRef: pr.headRef, headSha: pr.headSha,
-      baseRef: pr.baseRef, authorLogin: pr.authorLogin, repository: { id: pr.repositoryId, fullName: repository?.fullName ?? '', provider: repository?.provider ?? '' },
+      baseRef: pr.baseRef, authorLogin: pr.authorLogin,
+      authorAgent: author ? { id: author.id, name: author.name, taskId: author.taskId!, roundsUsed: rounds.get(pr.id) ?? 0, maxRounds: FOLLOW_UP_ROUNDS } : null,
+      repository: { id: pr.repositoryId, fullName: repository?.fullName ?? '', provider: repository?.provider ?? '' },
       tasks: linked.filter((t) => t.pullRequestId === pr.id).map((t) => ({ id: t.id, ref: `${t.key}-${t.number}`, title: t.title })),
-      updatedAt: (pr.forgeUpdatedAt ?? pr.updatedAt).toISOString(), lastReview: review ? reviewView(review, names) : null,
+      updatedAt: (pr.forgeUpdatedAt ?? pr.updatedAt).toISOString(), lastReview: review ? reviewView(review, named) : null,
     };
   });
 }
@@ -256,18 +295,19 @@ export async function listProjectReviews(actor: Actor, projectId: string, q: { p
     ))
     .orderBy(desc(listedAt), desc(pullRequestReviews.id)).limit(q.limit + 1);
   const page = rows.slice(0, q.limit);
-  const [names, costs] = await Promise.all([namesOf(page.map((r) => r.review)), costsOf(page.map((r) => r.review.id))]);
+  const [named, costs] = await Promise.all([namesOf(page.map((r) => r.review)), costsOf(page.map((r) => r.review.id))]);
   return {
-    data: page.map((r) => ({ ...reviewView(r.review, names), costUsd: costs.get(r.review.id) ?? 0, pullRequest: { id: r.pr.id, number: r.pr.number, title: r.pr.title, url: r.pr.url, state: r.pr.state } })),
+    data: page.map((r) => ({ ...reviewView(r.review, named), costUsd: costs.get(r.review.id) ?? 0, pullRequest: { id: r.pr.id, number: r.pr.number, title: r.pr.title, url: r.pr.url, state: r.pr.state } })),
     nextCursor: rows.length > q.limit ? page.at(-1)!.review.id : null,
   };
 }
 
-/** What the runs of each review have cost so far. */
+/** What the runs of each review have cost so far: its own, not the author's that fix what it found. */
 async function costsOf(reviewIds: readonly string[]): Promise<Map<string, number>> {
   const costs = new Map<string, number>();
   if (!reviewIds.length) return costs;
-  const runs = await getDb().db.select({ reviewId: agentRuns.reviewId, usage: agentRuns.usage }).from(agentRuns).where(inArray(agentRuns.reviewId, [...reviewIds]));
+  const runs = await getDb().db.select({ reviewId: agentRuns.reviewId, usage: agentRuns.usage }).from(agentRuns)
+    .where(and(inArray(agentRuns.reviewId, [...reviewIds]), eq(agentRuns.subject, 'pull_request')));
   for (const run of runs) costs.set(run.reviewId!, (costs.get(run.reviewId!) ?? 0) + (Number((run.usage as { costUsd?: unknown }).costUsd) || 0));
   return new Map([...costs].map(([id, usd]) => [id, round(usd)]));
 }
@@ -371,4 +411,40 @@ export async function retryReviewRun(actor: Actor, run: RunRow): Promise<string>
   const again = await requestReview(actor, run.pullRequestId!, run.projectId!);
   if (!again.runId) throw err.domain(`The review was not started: ${again.reason}`, { code: again.reason });
   return again.runId;
+}
+
+// ── Back to the author (R30) ──
+
+/** Every reason a review is not sent to its author, in words for whoever asked. The code goes along. */
+/**
+ * A review to the agent that wrote the pull request, on request. A person
+ * with write access to the project sends it at any time. The request of an
+ * agent, or of an automation's run, is ordi's own send: it takes a round and
+ * meets every condition of one. The agent's assign policy holds for all of
+ * them, as for any work put on it.
+ */
+export async function sendReviewToAuthor(actor: Actor, id: string): Promise<ReviewDetail> {
+  const r = await loadReview(id);
+  if (!r || !(await accessibleProjectIds(actor)).includes(r.projectId)) throw err.notFound('Review not found');
+  const pr = await loadPullRequest(r.pullRequestId);
+  const refusal = await sendRefusal(actor, r.projectId, pr);
+  if (refusal) throw refusal;
+  const by = await senderOf(actor, originRunId());
+  const sent = await sendOnRequest(id, by);
+  if (sent.outcome === 'refused') throw err.domain(NOT_SENT_MESSAGES[sent.reason], { code: sent.reason });
+  await writeActivity(getDb().db, {
+    entityType: 'project', entityId: r.projectId, action: 'code_review_sent_to_author', actorId: actor.userId, actorType: actor.actorType,
+    diff: { pullRequest: pr!.url || String(pr!.number), reviewId: id, ...(sent.outcome === 'sent' ? { runId: sent.runId } : {}) },
+  });
+  return getReview(actor, id);
+}
+
+/** Retry on a follow-up run: its review sent again, now. */
+export async function retryFollowUpRun(actor: Actor, run: RunRow): Promise<string> {
+  if (!run.reviewId) throw err.domain('This run cannot be retried');
+  // Retry starts a run or says it cannot; it does not leave the review waiting.
+  if (await activeRunForTask(run.taskId!, run.agentUserId)) throw err.domain('The task already has an active run');
+  const { followUp } = await sendReviewToAuthor(actor, run.reviewId);
+  if (!followUp?.run || followUp.run.id === run.id) throw err.domain('The task already has an active run');
+  return followUp.run.id;
 }

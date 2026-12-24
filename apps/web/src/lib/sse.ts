@@ -154,6 +154,7 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
       // A project's run on no task is a review of a pull request: queued, started or over.
       if (data?.projectId && !data?.taskId) { invalidateReviews(qc); return; }
       inv(['agent-runs']); // prefix-matches ['agent-runs', taskId]
+      invalidateReviews(qc); // one that went back to its author says how that run goes
       inv(['inbox']); // parked for a quota, or failed: "Agent stopped"
     }
     return; // a log line is never a notification – skip the refetch below
@@ -182,6 +183,7 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     // Run lifecycle – the runs list on the task, and the task itself, because
     // the agent comments and moves the status as it works.
     inv(['agent-runs']); // prefix-matches ['agent-runs', taskId]
+    invalidateReviews(qc); // the review the run fixes
     if (data?.taskId) inv(['task', data.taskId]);
     inv(['tasks']);
     inv(['me-tasks']);

@@ -6,17 +6,21 @@
  * encrypted with ENCRYPTION_KEY. The worker receives the finished binding
  * through its backend and never sees either.
  */
-import { getDb, schema, eq } from '@ordi/db';
+import { getDb, schema, eq, and } from '@ordi/db';
 import { decrypt } from '../../lib/crypto';
 import { githubAppConfigured, installationToken } from '../integrations/github-app';
 import { BITBUCKET_WEB, bitbucketGitUser } from '../integrations/bitbucket';
 import { openBitbucketCredentials } from '../integrations/bitbucket-sync';
+import type { DbOrTx } from './runs';
 import type { RepoBinding } from './workspace';
 
 const { projectRepositories, gitRepositories, gitConnections } = schema;
 
-/** The first repository bound to the project, with a usable token, or null. */
-export async function resolveRepository(projectId: string): Promise<RepoBinding | null> {
+/**
+ * The first repository bound to the project, with a usable token, or null;
+ * with `repositoryId`, that one and no other.
+ */
+export async function resolveRepository(projectId: string, repositoryId?: string): Promise<RepoBinding | null> {
   const { db } = getDb();
   const rows = await db.select({
     repositoryId: gitRepositories.id, fullName: gitRepositories.fullName, defaultBranch: gitRepositories.defaultBranch,
@@ -25,7 +29,7 @@ export async function resolveRepository(projectId: string): Promise<RepoBinding 
   }).from(projectRepositories)
     .innerJoin(gitRepositories, eq(gitRepositories.id, projectRepositories.repositoryId))
     .innerJoin(gitConnections, eq(gitConnections.id, gitRepositories.connectionId))
-    .where(eq(projectRepositories.projectId, projectId));
+    .where(and(eq(projectRepositories.projectId, projectId), repositoryId ? eq(projectRepositories.repositoryId, repositoryId) : undefined));
   for (const r of rows) {
     if (r.status !== 'connected') continue;
     if (r.provider === 'github') {
@@ -55,6 +59,15 @@ export async function resolveRepository(projectId: string): Promise<RepoBinding 
     }
   }
   return null;
+}
+
+/** Whether the project has this repository, through a connection that is there. */
+export async function hasLiveRepository(db: DbOrTx, projectId: string, repositoryId: string): Promise<boolean> {
+  const [row] = await db.select({ id: gitRepositories.id }).from(projectRepositories)
+    .innerJoin(gitRepositories, eq(gitRepositories.id, projectRepositories.repositoryId))
+    .innerJoin(gitConnections, eq(gitConnections.id, gitRepositories.connectionId))
+    .where(and(eq(projectRepositories.projectId, projectId), eq(projectRepositories.repositoryId, repositoryId), eq(gitConnections.status, 'connected')));
+  return Boolean(row);
 }
 
 /** The token of a connection made with one, not with an app. */
