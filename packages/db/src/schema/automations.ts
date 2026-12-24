@@ -49,7 +49,8 @@ export const agentAutomations = pgTable('agent_automations', {
 
 /**
  * Runs that did not start (R38): counted per automation, hour and reason –
- * hourly_cap, busy (the previous run still going), or why the owner's
+ * hourly_cap, busy (the previous run still going), fork (a pull request from
+ * a fork, which the automation does not allow), or why the owner's
  * assistant could not take it (assistant_off, turn_limit …).
  */
 export const agentAutomationSkips = pgTable('agent_automation_skips', {

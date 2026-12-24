@@ -310,7 +310,7 @@ export function bitbucketPullRequest(eventKey: string | null, payload: any): Pul
     state: (PR_STATE[String(pr.state ?? '').toUpperCase()] ?? 'open') as PullRequestDelivery['state'], draft: pr.draft === true,
     headRef, headSha: hash && /^[0-9a-f]{7,64}$/.test(hash) ? hash : null, headRepo: from,
     // The source repository is null once a fork is deleted.
-    isFork: from !== into,
+    isFork: !from || from !== into,
     repoPublic: typeof payload.repository?.is_private === 'boolean' ? !payload.repository.is_private : null,
     baseRef: text(pr.destination?.branch?.name),
     authorLogin: text(pr.author?.nickname) ?? personName(pr.author), authorId: text(pr.author?.account_id) ?? text(pr.author?.uuid),
