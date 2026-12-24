@@ -2,15 +2,22 @@
  * The Inbox review queue's selection and bulk approval, kept apart from the
  * component so the rules are tested on their own (plan 2026-11-30-001, R13).
  *
- * A tick holds the version the reviewer saw when they ticked it, and that is
- * the version sent: an item refreshed to a newer version is unticked and
- * marked as changed, so nothing is approved at a version nobody read. The
- * API takes at most 100 items a request, so a larger selection goes out in
- * batches whose answers are put together as one.
+ * The queue shows a post as one row, so a post can be ticked only after its
+ * row was opened, at the version it was opened at. A tick holds that version,
+ * and that is the version sent: a post refreshed to a newer version loses its
+ * tick and counts as unopened again, marked as changed, so nothing is approved
+ * at a version nobody read. The API takes at most 100 items a request, so a
+ * larger selection goes out in batches whose answers are put together as one.
  */
 
 /** The ticked items: id → the version shown when the box was ticked. */
 export type Picked = ReadonlyMap<string, number>;
+
+/** The posts whose row was opened: id → the version whose text was shown. */
+export type Opened = ReadonlyMap<string, number>;
+
+/** Whether the reviewer opened this post at the version now shown: only then may it be ticked or approved. */
+export const wasOpened = (opened: Opened, item: { id: string; version: number }): boolean => opened.get(item.id) === item.version;
 
 export interface BulkResult { approved: string[]; changed: string[]; refused: Array<{ id: string; reason: string }> }
 
@@ -18,10 +25,10 @@ export interface BulkResult { approved: string[]; changed: string[]; refused: Ar
 export const BULK_APPROVE_LIMIT = 100;
 
 /**
- * The selection against the items as they are now. An item that left the
- * queue is dropped; one whose version moved on is dropped and named in
- * `changed`. Returns the same map when nothing moved, so a caller can skip
- * the state update.
+ * Ticks (or opened rows: the shape is the same) against the items as they are
+ * now. An item that left the queue is dropped; one whose version moved on is
+ * dropped and named in `changed`. Returns the same map when nothing moved, so
+ * a caller can skip the state update.
  */
 export function reconcilePicked(picked: Picked, items: ReadonlyArray<{ id: string; version: number }>): { picked: Picked; changed: string[] } {
   const current = new Map(items.map((i) => [i.id, i.version]));
@@ -38,10 +45,31 @@ export function reconcilePicked(picked: Picked, items: ReadonlyArray<{ id: strin
   return { picked: next, changed };
 }
 
-/** Tick or untick items, each at the version it is shown at. */
-export function togglePicked(picked: Picked, items: ReadonlyArray<{ id: string; version: number }>, on: boolean): Picked {
+/**
+ * What was opened and what was ticked, against the items as they are now. A
+ * post whose version moved on is neither any more and is named in `changed`,
+ * ticked or not: what the reviewer read is not what is there. Returns the
+ * same maps when nothing moved.
+ */
+export function reconcileReview(
+  state: { opened: Opened; picked: Picked },
+  items: ReadonlyArray<{ id: string; version: number }>,
+): { opened: Opened; picked: Picked; changed: string[] } {
+  const opened = reconcilePicked(state.opened, items);
+  const picked = reconcilePicked(state.picked, items);
+  return { opened: opened.picked, picked: picked.picked, changed: [...new Set([...opened.changed, ...picked.changed])] };
+}
+
+/**
+ * Tick or untick items, each at the version it is shown at. A post that was
+ * not opened at that version is left unticked.
+ */
+export function togglePicked(picked: Picked, items: ReadonlyArray<{ id: string; version: number }>, on: boolean, opened: Opened): Picked {
   const next = new Map(picked);
-  for (const it of items) { if (on) next.set(it.id, it.version); else next.delete(it.id); }
+  for (const it of items) {
+    if (!on) next.delete(it.id);
+    else if (wasOpened(opened, it)) next.set(it.id, it.version);
+  }
   return next;
 }
 

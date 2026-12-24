@@ -133,6 +133,53 @@ export const approvalLink = (approverEmployeeId: string | null): string =>
 export const automationRunLink = (r: Pick<InboxAutomationReport, 'id' | 'automation'>): string =>
   `/automations?automation=${encodeURIComponent(r.automation.id)}&run=${encodeURIComponent(r.id)}`;
 
+/** The page's sections, by the key their folded state is remembered under. */
+export type InboxSectionKey =
+  | 'waiting' | 'proposals' | 'review' | 'publish' | 'approvals' | 'noticed' | 'stopped' | 'mentions' | 'account' | 'reports';
+
+const SECTION_ORDER: readonly InboxSectionKey[] = ['waiting', 'proposals', 'review', 'publish', 'approvals', 'noticed', 'stopped', 'mentions', 'account', 'reports'];
+
+/**
+ * The sections drawn, in the order of the page and of the strip above it.
+ * People and agents who wait come first; with nobody waiting, what ordi
+ * noticed does.
+ */
+export function inboxSectionOrder(drawn: ReadonlySet<InboxSectionKey>, someoneWaits: boolean): InboxSectionKey[] {
+  const order = someoneWaits ? SECTION_ORDER : ['noticed' as const, ...SECTION_ORDER.filter((k) => k !== 'noticed')];
+  return order.filter((k) => drawn.has(k));
+}
+
+/** The most rows a section shows before the rest go behind "Show N more". */
+export const SECTION_ROWS = 5;
+
+/**
+ * How many of a section's loaded rows are shown, and how many wait behind
+ * "Show N more". A single row is never hidden: the button would take the
+ * room of the row it hides.
+ */
+export function foldRows(loaded: number, open: boolean, limit = SECTION_ROWS): { shown: number; more: number } {
+  if (loaded <= limit + 1) return { shown: loaded, more: 0 };
+  return { shown: open ? loaded : limit, more: loaded - limit };
+}
+
+const FOLDED_KEY = 'ordi:inbox:folded';
+
+/** The sections this person folded on this device. */
+export function loadFoldedSections(): Partial<Record<InboxSectionKey, boolean>> {
+  try {
+    const raw = localStorage.getItem(FOLDED_KEY);
+    if (raw) {
+      const obj = JSON.parse(raw) as unknown;
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj as Partial<Record<InboxSectionKey, boolean>>;
+    }
+  } catch { /* private mode */ }
+  return {};
+}
+
+export function saveFoldedSections(folded: Partial<Record<InboxSectionKey, boolean>>): void {
+  try { localStorage.setItem(FOLDED_KEY, JSON.stringify(folded)); } catch { /* private mode */ }
+}
+
 export function useInbox() {
   return useQuery({
     queryKey: ['inbox', 'items'],

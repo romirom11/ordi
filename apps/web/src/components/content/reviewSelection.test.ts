@@ -1,15 +1,42 @@
 import { describe, it, expect } from 'vitest';
 import {
-  BULK_APPROVE_LIMIT, approveInBatches, mergeBulkResults, reconcilePicked, toBatches, togglePicked, type BulkResult,
+  BULK_APPROVE_LIMIT, approveInBatches, mergeBulkResults, reconcilePicked, reconcileReview, toBatches, togglePicked, wasOpened, type BulkResult,
 } from './reviewSelection';
 
 const it2 = (id: string, version: number) => ({ id, version });
 
 describe('the review selection', () => {
   it('keeps the version each item had when it was ticked', () => {
-    const picked = togglePicked(new Map(), [it2('a', 3), it2('b', 1)], true);
+    const opened = new Map([['a', 3], ['b', 1]]);
+    const picked = togglePicked(new Map(), [it2('a', 3), it2('b', 1)], true, opened);
     expect([...picked]).toEqual([['a', 3], ['b', 1]]);
-    expect([...togglePicked(picked, [it2('a', 3)], false)]).toEqual([['b', 1]]);
+    expect([...togglePicked(picked, [it2('a', 3)], false, opened)]).toEqual([['b', 1]]);
+  });
+
+  it('does not tick a post that was never opened, or was opened at an older version', () => {
+    const opened = new Map([['b', 1], ['c', 4]]);
+    expect(wasOpened(opened, it2('a', 3))).toBe(false);
+    expect(wasOpened(opened, it2('b', 1))).toBe(true);
+    expect(wasOpened(opened, it2('c', 5))).toBe(false);
+    expect([...togglePicked(new Map(), [it2('a', 3), it2('b', 1), it2('c', 5)], true, opened)]).toEqual([['b', 1]]);
+  });
+
+  it('forgets that a post was opened, and its tick, once its version moves on', () => {
+    const state = { opened: new Map([['a', 3], ['b', 1], ['c', 2]]), picked: new Map([['a', 3], ['b', 1]]) };
+    // "a" was ticked and "c" only opened: both changed, so both are to be read again.
+    const r = reconcileReview(state, [it2('a', 4), it2('b', 1), it2('c', 3)]);
+    expect(r.changed.sort()).toEqual(['a', 'c']);
+    expect([...r.opened]).toEqual([['b', 1]]);
+    expect([...r.picked]).toEqual([['b', 1]]);
+    expect(wasOpened(r.opened, it2('a', 4))).toBe(false);
+  });
+
+  it('answers with the same opened rows and ticks when nothing moved', () => {
+    const state = { opened: new Map([['a', 3], ['b', 1]]), picked: new Map([['a', 3]]) };
+    const r = reconcileReview(state, [it2('a', 3), it2('b', 1), it2('c', 9)]);
+    expect(r.opened).toBe(state.opened);
+    expect(r.picked).toBe(state.picked);
+    expect(r.changed).toEqual([]);
   });
 
   it('unticks an item a refetch brought at a newer version, and names it as changed', () => {

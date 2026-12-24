@@ -348,13 +348,53 @@ export function DayList({ days, items, onOpen, focus }: { days: Date[]; items: C
   );
 }
 
-/** A publication with all of its parts, as the list and the review queue show it. */
-export function FullItem({ item, onOpen, lead }: { item: ContentItem; onOpen?: (id: string) => void; lead?: ReactNode }) {
+/** The blocker and every part of a publication, numbered as a thread is. */
+function ItemParts({ item }: { item: ContentItem }) {
   const t = useT();
+  return (
+    <>
+      {item.blocker && <p className="border-t border-destructive/30 bg-destructive/10 px-3 py-1 text-xs text-destructive">{t('content.item.blocked')}: {item.blocker}</p>}
+      <div className="divide-y divide-border border-t border-border">
+        {item.parts.length === 0 ? (
+          <p className="px-3 py-2 text-xs text-faint">–</p>
+        ) : item.parts.map((p, i) => (
+          <div key={i} className="flex gap-2 px-3 py-2">
+            {item.parts.length > 1 && <span className="shrink-0 font-mono text-[11px] text-faint">{partLabel(i, item.parts.length, t)}</span>}
+            <p className="min-w-0 whitespace-pre-wrap break-words text-[13px] leading-relaxed">{p.body}</p>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/**
+ * A publication with all of its parts, as the list and the review queue show
+ * it. `inline` is for under a row that already names it (the Inbox queue): no
+ * card and no line repeating the row, only what the row leaves out, the text
+ * at a width that reads well, and `footer` (the row's actions) under it.
+ */
+export function FullItem({ item, onOpen, inline, footer }: {
+  item: ContentItem; onOpen?: (id: string) => void; inline?: boolean; footer?: ReactNode;
+}) {
+  const t = useT();
+  if (inline) {
+    return (
+      // About 80 characters a line: a paragraph as wide as a large screen is hard to follow.
+      <article aria-label={itemTitle(item, t('content.untitled'))} className="max-w-[31rem]">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2 text-xs empty:hidden">
+          {item.returned && <StatusBadge status={item.status} returned />}
+          {item.rubric && <span className="text-muted-foreground">{item.rubric.name}</span>}
+          {item.assignee && <span className="text-faint">{item.assignee.name}</span>}
+        </div>
+        <ItemParts item={item} />
+        {footer && <div className="border-t border-border px-3 pt-2.5">{footer}</div>}
+      </article>
+    );
+  }
   return (
     <article className="overflow-hidden rounded-lg border border-border border-l-[3px] bg-card" style={{ borderLeftColor: item.brand.color }}>
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs">
-        {lead}
         {item.publishAt && <span className="font-medium tabular-nums">{fmtTime(item.publishAt)}</span>}
         <span className="text-muted-foreground">{item.brand.name}</span>
         <AccountLabel account={item.account} className="text-muted-foreground" />
@@ -368,17 +408,7 @@ export function FullItem({ item, onOpen, lead }: { item: ContentItem; onOpen?: (
           </button>
         ) : <span className="ml-auto min-w-0 truncate font-medium">{itemTitle(item, t('content.untitled'))}</span>}
       </header>
-      {item.blocker && <p className="border-t border-destructive/30 bg-destructive/10 px-3 py-1 text-xs text-destructive">{t('content.item.blocked')}: {item.blocker}</p>}
-      <div className="divide-y divide-border border-t border-border">
-        {item.parts.length === 0 ? (
-          <p className="px-3 py-2 text-xs text-faint">–</p>
-        ) : item.parts.map((p, i) => (
-          <div key={i} className="flex gap-2 px-3 py-2">
-            {item.parts.length > 1 && <span className="shrink-0 font-mono text-[11px] text-faint">{partLabel(i, item.parts.length, t)}</span>}
-            <p className="min-w-0 whitespace-pre-wrap break-words text-[13px] leading-relaxed">{p.body}</p>
-          </div>
-        ))}
-      </div>
+      <ItemParts item={item} />
     </article>
   );
 }

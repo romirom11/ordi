@@ -450,6 +450,10 @@ body {
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
 }
+/* A sticky bar that rows scroll under (the Inbox's strip and its section
+   header) stands on the solid token: inside the glass pane a second layer of
+   glass does not blur what passes beneath it, and the text shows through. */
+.solid-bar { background-color: hsl(var(--surface)); }
 :where([data-style='glass']) .bg-card {
   background-color: hsl(var(--glass-tile));
   box-shadow: var(--glass-tile-shadow);

@@ -27,6 +27,18 @@ export async function login(page: Page): Promise<void> {
 }
 
 /**
+ * The Inbox's review queue with every row drawn. The suite shares one
+ * workspace, so with what other specs left in review a post made by a test
+ * may wait behind "Show N more".
+ */
+export async function wholeReviewQueue(page: Page): Promise<void> {
+  const queue = page.getByTestId('review-queue');
+  await expect(queue.getByTestId('review-row').first()).toBeVisible();
+  const more = queue.getByRole('button', { name: /^Show \d+ more$/ });
+  if (await more.count()) await more.click();
+}
+
+/**
  * Data setup rides page.request – same origin, same session cookie the UI
  * logged in with. Returns the parsed JSON body.
  */
