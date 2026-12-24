@@ -90,6 +90,8 @@ const EN: Dict = {
   'reminder.heading': 'Payment reminder',
   'reminder.body': 'Invoice {number} for {amount} is due on {dueDate}.',
   'reminder.bodyOverdue': 'Invoice {number} for {amount} was due on {dueDate} and is still outstanding.',
+  'reminder.rest': '{amount} of invoice {number} ({total} in total) remains to be paid by {dueDate}.',
+  'reminder.restOverdue': 'Invoice {number} ({total} in total) was due on {dueDate}. {amount} of it is still outstanding.',
   'reminder.cta': 'View invoice',
   'reminder.thanks': 'If payment is already on its way, please ignore this message.',
 
@@ -204,6 +206,8 @@ const UK: Dict = {
   'reminder.heading': 'Нагадування про оплату',
   'reminder.body': 'Рахунок {number} на суму {amount} потрібно сплатити до {dueDate}',
   'reminder.bodyOverdue': 'Рахунок {number} на суму {amount} мав бути сплачений до {dueDate} і досі не оплачений.',
+  'reminder.rest': 'За рахунком {number} (усього {total}) залишилося сплатити {amount} до {dueDate}.',
+  'reminder.restOverdue': 'Рахунок {number} (усього {total}) мав бути сплачений до {dueDate}. Залишок {amount} досі не оплачено.',
   'reminder.cta': 'Переглянути рахунок',
   'reminder.thanks': 'Якщо оплата вже в дорозі – просто проігноруйте цей лист.',
 

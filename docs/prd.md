@@ -524,7 +524,7 @@ Template: client, project, line items, frequency (weekly/monthly/quarterly/yearl
 
 ### 11.6. Reminders
 
-reminder_rules: offsets from due_date (e.g. -3, +1, +7, +14 days), each with its own email template (placeholders: {client}, {number}, {total}, {due_date}, {link}). A daily worker: idempotent via reminder_log; reminders_paused on an invoice turns them off. Manual sending of a reminder from the invoice. Late fees are not implemented (trade-off, 22).
+reminder_rules: offsets from due_date (e.g. -3, +1, +7, +14 days), each with its own email template (placeholders: {client}, {number}, {total}, {due_date}, {link}). A daily worker: idempotent via reminder_log; reminders_paused on an invoice turns them off. One letter at a time: when several rules are due at once (an old invoice, a new rule, a worker that was down), only the latest writes. A rule whose day had come before the invoice was sent does not write. The letter states what is still owed after payments and credit notes. A deleted invoice is neither reminded about nor announced as overdue; a new due date starts the reminders over. Manual sending of a reminder from the invoice. Late fees are not implemented (trade-off, 22).
 
 ### 11.7. Expenses
 
