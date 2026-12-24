@@ -121,13 +121,17 @@ export async function isPayroll(kind: Kind, id: string, db: DbOrTx = getDb().db)
  * which day, or on which project, somebody is paid.
  */
 export async function payrollHidden(actor: Actor, kind: Kind): Promise<boolean> {
-  if (seesPayroll(actor)) return false;
+  return !seesPayroll(actor) && hasPayroll(kind);
+}
+
+/** Whether the workspace has any payroll of this kind. */
+export async function hasPayroll(kind: Kind, db: Pick<DbOrTx, 'execute'> = getDb().db): Promise<boolean> {
   const any = {
     ledger_transaction: sql`select 1 from ${payrollTransactions} x`,
     expense: sql`select 1 from expenses x where x.deleted_at is null and x.id in ${payrollExpenses}`,
     recurring_payment: sql`select 1 from recurring_payments x where x.deleted_at is null and x.id in ${payrollSubscriptions}`,
   }[kind];
-  return (await getDb().db.execute(sql`${any} limit 1`)).length > 0;
+  return (await db.execute(sql`${any} limit 1`)).length > 0;
 }
 
 /** Activity without the records that are payroll, for an actor who may not see it. */

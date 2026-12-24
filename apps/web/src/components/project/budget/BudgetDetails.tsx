@@ -6,6 +6,7 @@ import { Link } from '../../../lib/router';
 import { Dialog, DialogBody, DialogFooter } from '../../overlays';
 import { Button, cn, fmtMoney } from '../../ui';
 import { fmtBillableHours } from '../../finance/hours';
+import { PayrollHidden } from '../../finance/notices';
 import { BudgetBar, Says } from './BudgetBar';
 import { about, fill, isMoney, noForecast, partsOf, round, runsOut, type Part } from './words';
 
@@ -20,6 +21,7 @@ export function BudgetDetails({ projectId, view, open, onClose, onEdit }: {
     <Dialog open={open} onClose={onClose} title={t('budget.title')} width={460} initialFocus="close">
       <DialogBody scroll space="loose">
         {partsOf(view).map((p) => <PartDetails key={isMoney(p) ? 'money' : 'hours'} part={p} view={view} />)}
+        {view.payrollHidden && <PayrollHidden />}
         {(apart || notBillable > 0) && (
           <Section title={t('budget.section.apart')}>
             {!!money?.unratedHours && (

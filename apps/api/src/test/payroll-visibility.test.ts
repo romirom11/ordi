@@ -9,6 +9,8 @@ import { ulid } from 'ulid';
 import { seedChartOfAccounts } from '../seed-baseline';
 import { runRecurringPayments } from '../workers/scheduled';
 import { PAYROLL_ROOTS } from '../domains/finance/payroll';
+import { budgetRunningOut } from '../domains/suggestions/checks/budget-running-out';
+import { runSuggestions } from '../domains/suggestions/engine';
 import { resetDb, seedRolesAndUsers, reqAs, json, userWith } from './helpers';
 
 vi.mock('../lib/s3', () => import('./s3-mock'));
@@ -45,7 +47,7 @@ beforeAll(async () => {
 // Every test has the books to itself.
 beforeEach(async () => {
   const { db } = getDb();
-  for (const table of [schema.expenses, schema.recurringPayments, schema.expenseCategories, schema.ledgerTransactions, schema.activityLog]) await db.delete(table);
+  for (const table of [schema.expenses, schema.recurringPayments, schema.expenseCategories, schema.ledgerTransactions, schema.activityLog, schema.suggestions, schema.projects]) await db.delete(table);
   salaries = await category('Salaries', accounts['5000']);
   hosting = await category('Hosting', accounts['5100']);
 });
@@ -366,5 +368,110 @@ describe('settings that would show payroll again', () => {
     await ok(settings.patch(`/expense-categories/${hosting}`, { name: 'Servers' }));
     await ok(settings.del(`/expense-categories/${hosting}`));
     await ok(owner.del(`/expense-categories/${salaries}`));
+  });
+});
+
+describe('the budget of a project', () => {
+  const TODAY = new Date().toISOString().slice(0, 10);
+  let project: string;
+  let boss: Person; // finance.read, finance.read_costs, finance.write, projects.read
+  let lead: Person; // finance.read, projects.read
+  let doer: Person; // projects.read
+  const id = async (who: Person) => (await ok(who.get('/me'))).user.id as string;
+
+  beforeAll(async () => {
+    boss = await userWith(['finance.read', 'finance.read_costs', 'finance.write', 'projects.read']);
+    lead = await userWith(['finance.read', 'projects.read']);
+    doer = await userWith(['projects.read']);
+  });
+  beforeEach(async () => { project = await made(await id(lead)); });
+
+  async function made(leadId: string, period: 'total' | 'month' = 'total'): Promise<string> {
+    const { db } = getDb();
+    const [typeId, projectId] = [ulid(), ulid()];
+    await db.insert(schema.projectTypes).values({ id: typeId, name: typeId, requiresClient: false });
+    await db.insert(schema.projects).values({ id: projectId, name: 'Site', key: projectId.slice(-5).replace(/\d/g, 'X'), projectTypeId: typeId, leadId, createdBy: leadId });
+    await db.insert(schema.projectBudgets).values({ projectId, amount: '1000', currency: 'USD', period });
+    return projectId;
+  }
+  const spend = (amount: number, categoryId = hosting, more: object = {}) => expense(amount, NAME, categoryId, { projectId: project, date: TODAY, ...more });
+  const budget = (who: Person) => ok(who.get(`/projects/${project}/budget`));
+  const cards = async () => {
+    const people = Object.fromEntries(await Promise.all(Object.entries({ boss, lead, doer }).map(async ([name, who]) => [await id(who), name])));
+    return (await budgetRunningOut.find({ db: getDb().db as any, now: new Date() })).map((m) => ({
+      to: people[m.people[0]!] ?? 'other', permissions: m.permissions, state: m.facts.state,
+      said: budgetRunningOut.describe(m.facts, { locale: 'en', timezone: 'UTC', today: TODAY }), whole: JSON.stringify([m.facts, m.fingerprint, m.score]),
+    }));
+  };
+
+  it.each(['total', 'month'] as const)('is used, forecast and worded without payroll, for a period of: %s', async (period) => {
+    project = await made(await id(lead), period);
+    await spend(200);
+    await spend(PAY, salaries);
+    await spend(PAY, salaries, { currency: 'EUR' });
+    const all = await budget(boss);
+    expect(all.money).toMatchObject({ used: 200 + PAY, expenses: 200 + PAY, state: 'used_up', otherCurrencies: [{ currency: 'EUR', amount: PAY }] });
+    expect(all).not.toHaveProperty('payrollHidden');
+    const seen = await budget(lead);
+    expect(seen).toMatchObject({ payrollHidden: true, money: { used: 200, expenses: 200, share: 0.2, state: 'ok', otherCurrencies: [] } });
+    expect(JSON.stringify(seen)).not.toMatch(/7[35]17/);
+    // A budget they set answers the same way.
+    const answer = await ok(owner.get(`/projects/${project}/budget`));
+    expect(answer.rev).toBe(seen.rev);
+    // Hours only: neither the money nor that something is left out of it.
+    const hours = await budget(doer);
+    expect(hours).not.toHaveProperty('money');
+    expect(hours).not.toHaveProperty('payrollHidden');
+  });
+
+  it('says that payroll is left out of every project alike, so it does not tell which has any', async () => {
+    const other = await made(await id(lead));
+    expect(await budget(lead)).not.toHaveProperty('payrollHidden');
+    await spend(PAY, salaries);
+    const flags = await Promise.all([project, other].map(async (p) => (await ok(lead.get(`/projects/${p}/budget`))).payrollHidden));
+    expect(flags).toEqual([true, true]);
+  });
+
+  it('warns each person by what they see: payroll that used it up is told only to who may see costs', async () => {
+    await spend(200);
+    await spend(PAY, salaries);
+    const [card, ...more] = await cards();
+    expect(more).toEqual([]);
+    expect(card).toMatchObject({ state: 'used_up', permissions: ['finance.read', 'finance.read_costs'] });
+    expect(['boss', 'other']).toContain(card!.to);
+
+    // Without payroll 80% is used: the lead hears that, and who sees costs hears that it is gone.
+    await spend(600);
+    const [first, second, ...rest] = await cards();
+    expect(rest).toEqual([]);
+    expect(first).toMatchObject({ to: 'lead', state: 'high', permissions: ['finance.read'], said: { title: '80% of the budget used: Site' } });
+    expect(first!.said.reasons.map((r) => r.text)).toEqual(['800 of 1,000 USD used', 'Payroll is not counted here: you have no access to costs']);
+    expect(first!.whole).not.toMatch(/8117|8,117|used_up/);
+    expect(second).toMatchObject({ state: 'used_up', permissions: ['finance.read', 'finance.read_costs'] });
+    expect(second!.said.reasons.map((r) => r.text)).toEqual(['8,117 of 1,000 USD used']);
+
+    await runSuggestions(new Date());
+    const rows = await getDb().db.select().from(schema.suggestions).where(eq(schema.suggestions.kind, 'budget_running_out'));
+    const own = rows.filter((r) => r.permissions.includes('finance.read_costs') === false);
+    expect(own.map((r) => r.userId)).toEqual([await id(lead)]);
+    // Nobody without costs reads the other one, whoever it was given to.
+    expect(rows).toHaveLength(2);
+    expect(JSON.stringify(own)).not.toMatch(/8117|used_up/);
+  });
+
+  it('is one card when the lead sees costs, and needs them only when payroll is in it', async () => {
+    await getDb().db.update(schema.projects).set({ leadId: await id(boss) }).where(eq(schema.projects.id, project));
+    await spend(900);
+    expect(await cards()).toMatchObject([{ to: 'boss', state: 'high', permissions: ['finance.read'] }]);
+    await spend(PAY, salaries);
+    expect(await cards()).toMatchObject([{ to: 'boss', state: 'used_up', permissions: ['finance.read', 'finance.read_costs'] }]);
+  });
+
+  it('is over for who sees no payroll when payroll is all that is booked of late', async () => {
+    const longAgo = new Date(Date.now() - 60 * 86_400_000).toISOString().slice(0, 10);
+    await spend(1200, hosting, { date: longAgo });
+    expect(await cards()).toEqual([]);
+    await spend(PAY, salaries);
+    expect((await cards()).map((c) => c.permissions)).toEqual([['finance.read', 'finance.read_costs']]);
   });
 });

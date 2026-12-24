@@ -77,6 +77,7 @@ export function ProjectBudget({ projectId, companyId, canSet }: { projectId: str
           </span>
         )}
         {apart.length > 0 && <span className="mt-2 block text-xs text-faint">{fill(t('budget.notCounted'), { what: apart.join(', ') })}</span>}
+        {data.payrollHidden && <span className="mt-2 block text-xs text-faint">{t('finance.payrollHidden')}</span>}
       </button>
       <BudgetDetails projectId={projectId} view={data} open={(clicked || linked) && !editing} onClose={close} onEdit={canSet ? () => { setClicked(true); setEditing(true); } : undefined} />
       {dialog}
