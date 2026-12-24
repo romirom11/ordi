@@ -249,7 +249,7 @@ const ROWS: Row[] = [
   ['/tasks/{id}/question/withdraw', 'post', 'Withdraw the open question', 'projects.read', undefined, 'projects'],
   ['/me/questions/answered', 'get', 'Questions I asked that have been answered', 'projects.read', undefined, 'projects'],
   ['/inbox', 'get', 'What waits on me: questions, stopped agent runs, mentions, approvals, agents\' proposals', null, undefined, 'core'],
-  ['/inbox/count', 'get', 'How many questions, approvals and agents\' proposals wait on me', null, undefined, 'core'],
+  ['/inbox/count', 'get', 'How many questions, approvals, agents\' proposals, publications to approve (review) and publications to publish by hand (toPublish) wait on me, with today\'s unseen suggestions', null, undefined, 'core'],
   ['/me/tasks', 'get', 'My assigned tasks', null, undefined, 'projects'],
   ['/cycles', 'get', 'List cycles for a project', 'projects.read', undefined, 'projects'],
   ['/cycles', 'post', 'Create cycle', 'projects.write', 'CycleInput', 'projects'],

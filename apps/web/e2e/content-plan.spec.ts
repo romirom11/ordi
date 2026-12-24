@@ -72,7 +72,11 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   const itemId = new URL(page.url()).searchParams.get('item')!;
 
   // The Inbox queue lists it as one row, which says it is a thread of two parts and cannot be ticked unread.
+  // The count next to Inbox holds it too: what the app is told on the way in.
+  const counted = page.waitForResponse((r) => r.url().endsWith('/inbox/count') && r.ok());
   await page.goto('/inbox');
+  const inReview = ((await (await counted).json()) as { review: number }).review;
+  expect(inReview).toBeGreaterThan(0);
   await wholeReviewQueue(page);
   const queue = page.getByTestId('review-queue');
   const row = queue.getByTestId('review-row').filter({ hasText: 'Launch thread' });
@@ -84,8 +88,14 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await expect(row.getByText('We are launching ordi content planning today.')).toBeVisible();
   await expect(row.getByText('Approval is by a person, always.')).toBeVisible();
   await row.getByRole('checkbox', { name: 'Select "Launch thread"' }).click();
+  // Approved, it leaves the count without waiting for the next minute's poll.
+  const recounted = page.waitForResponse(
+    async (r) => r.url().endsWith('/inbox/count') && r.ok() && ((await r.json()) as { review: number }).review === inReview - 1,
+    { timeout: 10_000 },
+  );
   await queue.getByRole('button', { name: 'Approve selected (1)' }).click();
   await expect(page.getByTestId('review-result')).toContainText('Approved: Launch thread');
+  await recounted;
   // The answer stays after the approved item has left the queue, until it is dismissed.
   await expect(row).toHaveCount(0);
   await expect(page.getByTestId('review-result')).toContainText('Approved: Launch thread');

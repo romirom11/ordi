@@ -17,10 +17,10 @@
  * it as the actor. It reviews the same way too (KD6, revised): approving and
  * returning a publication take the project access a person's review takes.
  */
-import { getDb, schema, eq, and, or, asc, isNull, inArray } from '@ordi/db';
+import { getDb, schema, eq, and, or, asc, isNull, inArray, type SQL } from '@ordi/db';
 import { contentItemVisibleToGuest, projectAccessRank } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { assertProjectRank, buildAccessContext, effectiveProjectRole, isGuest, userCanOpenProject } from '../../core/access';
+import { assertProjectRank, effectiveProjectRole, isGuest, userCanOpenProject } from '../../core/access';
 import { loadRolePermissions } from '../../core/rbac';
 import { err } from '../../lib/errors';
 import { moduleEnabled } from '../../core/modules';
@@ -71,15 +71,10 @@ export async function assertBrand(actor: Actor, brandId: string, minRole: Projec
  * members.
  */
 export async function visibleBrands(actor: Actor, projectId?: string): Promise<BrandRow[]> {
-  const { contentBrands, projects } = schema;
-  const memberIds = [...actor.access.projectMemberships.keys()];
-  const byMembership = memberIds.length ? inArray(projects.id, memberIds) : undefined;
-  const open = actor.access.permissions.has('projects.read') && !actor.access.membershipOnlyProjects
-    ? or(eq(projects.visibility, 'workspace'), byMembership)
-    : byMembership;
+  const open = openToActor(actor);
   if (!open) return [];
-  const { db } = getDb();
-  const rows = await db.select({ brand: contentBrands }).from(contentBrands)
+  const { contentBrands, projects } = schema;
+  const rows = await getDb().db.select({ brand: contentBrands }).from(contentBrands)
     .innerJoin(projects, eq(projects.id, contentBrands.projectId))
     .where(and(
       isNull(contentBrands.deletedAt), isNull(projects.deletedAt), open,
@@ -87,6 +82,40 @@ export async function visibleBrands(actor: Actor, projectId?: string): Promise<B
     ))
     .orderBy(asc(contentBrands.position), asc(contentBrands.name));
   return rows.map((r) => r.brand);
+}
+
+/** The projects whose brands the actor sees, as a condition on `projects`; undefined when there are none. */
+function openToActor(actor: Actor): SQL | undefined {
+  const { projects } = schema;
+  const memberIds = [...actor.access.projectMemberships.keys()];
+  const byMembership = memberIds.length ? inArray(projects.id, memberIds) : undefined;
+  return actor.access.permissions.has('projects.read') && !actor.access.membershipOnlyProjects
+    ? or(eq(projects.visibility, 'workspace'), byMembership)
+    : byMembership;
+}
+
+/** A member of the brand's project or above: who reviews its publications and comments on them, a guest of the project too (KD6). */
+export const isProjectMember = (role: ProjectRole | null): boolean => role === 'member' || role === 'admin';
+
+/** A visible brand as a count needs it: whose it is and the actor's role there, without its card. */
+export interface BrandRole {
+  id: string;
+  projectId: string;
+  role: ProjectRole | null;
+}
+
+/** The brands visibleBrands lists, each with the role the actor holds on its project. */
+export async function visibleBrandRoles(actor: Actor): Promise<BrandRole[]> {
+  const open = openToActor(actor);
+  if (!open) return [];
+  const { contentBrands, projects } = schema;
+  const rows = await getDb().db.select({ id: contentBrands.id, projectId: contentBrands.projectId, visibility: projects.visibility }).from(contentBrands)
+    .innerJoin(projects, eq(projects.id, contentBrands.projectId))
+    .where(and(isNull(contentBrands.deletedAt), isNull(projects.deletedAt), open));
+  return rows.map((r) => ({
+    id: r.id, projectId: r.projectId,
+    role: effectiveProjectRole(actor, { id: r.projectId, visibility: r.visibility as 'workspace' | 'private' }),
+  }));
 }
 
 /* ─────────────────────────────── Publications (U2) ─────────────────────────────── */
@@ -167,16 +196,55 @@ export async function userCanSeeContentItem(userId: string, itemId: string): Pro
  * a member of the project, and not a guest. Agents are not people: no.
  */
 export async function userWritesContent(userId: string, projectId: string): Promise<boolean> {
+  return (await contentWriters([{ userId, projectId }])).has(writerKey(userId, projectId));
+}
+
+export const writerKey = (userId: string, projectId: string): string => `${userId}:${projectId}`;
+
+/**
+ * userWritesContent for many people and projects at once: of these pairs, the
+ * ones (writerKey) where the person may write the project's publications.
+ * Four queries however many pairs: the people, the projects, what their roles
+ * permit and their memberships of these projects.
+ */
+export async function contentWriters(pairs: ReadonlyArray<{ userId: string; projectId: string }>): Promise<Set<string>> {
+  const writers = new Set<string>();
+  if (!pairs.length) return writers;
   const { db } = getDb();
-  const [user] = await db.select({ isActive: schema.users.isActive, actorType: schema.users.actorType, roleId: schema.users.roleId })
-    .from(schema.users).where(eq(schema.users.id, userId));
-  if (!user?.isActive || user.actorType !== 'user') return false;
-  const [project] = await db.select({ visibility: schema.projects.visibility }).from(schema.projects)
-    .where(and(eq(schema.projects.id, projectId), isNull(schema.projects.deletedAt)));
-  const permissions = await loadRolePermissions(user.roleId);
-  if (!project || !permissions.has('projects.read')) return false;
-  const access = await buildAccessContext(userId, permissions, false);
-  return projectAccessRank(access, { visibility: project.visibility as 'workspace' | 'private', projectId }) >= 2;
+  const userIds = [...new Set(pairs.map((p) => p.userId))];
+  const projectIds = [...new Set(pairs.map((p) => p.projectId))];
+  const [people, live] = await Promise.all([
+    db.select({ id: schema.users.id, isActive: schema.users.isActive, actorType: schema.users.actorType, roleId: schema.users.roleId })
+      .from(schema.users).where(inArray(schema.users.id, userIds)),
+    db.select({ id: schema.projects.id, visibility: schema.projects.visibility }).from(schema.projects)
+      .where(and(inArray(schema.projects.id, projectIds), isNull(schema.projects.deletedAt))),
+  ]);
+  const persons = people.filter((u) => u.isActive && u.actorType === 'user');
+  if (!persons.length || !live.length) return writers;
+  const [granted, memberships] = await Promise.all([
+    db.select({ roleId: schema.rolePermissions.roleId, permission: schema.rolePermissions.permission }).from(schema.rolePermissions)
+      .where(inArray(schema.rolePermissions.roleId, [...new Set(persons.map((u) => u.roleId))])),
+    db.select({ userId: schema.projectMembers.userId, projectId: schema.projectMembers.projectId, role: schema.projectMembers.role })
+      .from(schema.projectMembers)
+      .where(and(inArray(schema.projectMembers.userId, persons.map((u) => u.id)), inArray(schema.projectMembers.projectId, live.map((p) => p.id)))),
+  ]);
+  const permissionsOf = new Map<string, Set<string>>();
+  for (const g of granted) permissionsOf.set(g.roleId, (permissionsOf.get(g.roleId) ?? new Set()).add(g.permission));
+  const personById = new Map(persons.map((u) => [u.id, u]));
+  const projectById = new Map(live.map((p) => [p.id, p]));
+  for (const { userId, projectId } of pairs) {
+    const person = personById.get(userId);
+    const project = projectById.get(projectId);
+    const permissions = person && permissionsOf.get(person.roleId);
+    if (!person || !project || !permissions?.has('projects.read')) continue;
+    // The person's own access, as buildAccessContext reads it, for these projects.
+    const access = {
+      permissions, isReadOnlyToken: false, membershipOnlyProjects: false, spaceMemberships: new Map<string, 'editor' | 'viewer'>(),
+      projectMemberships: new Map(memberships.filter((m) => m.userId === userId).map((m) => [m.projectId, m.role as ProjectRole])),
+    };
+    if (projectAccessRank(access, { visibility: project.visibility as 'workspace' | 'private', projectId }) >= 2) writers.add(writerKey(userId, projectId));
+  }
+  return writers;
 }
 
 /* ─────────────────────────────── Ideas (U5) ─────────────────────────────── */

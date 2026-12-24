@@ -110,8 +110,12 @@ export interface InboxData {
   totals: { waitingOnYou: number; proposals: number };
 }
 
-/** `suggestions`: today's that have not been seen. */
-export interface InboxCount { waitingOnYou: number; approvals: number; proposals: number; suggestions: number; total: number }
+/**
+ * `suggestions`: today's that have not been seen. `review` and `toPublish`:
+ * the publications the page lists under "In review" and "To publish"; absent
+ * from an older API, whose `total` leaves them out.
+ */
+export interface InboxCount { waitingOnYou: number; approvals: number; proposals: number; suggestions: number; review?: number; toPublish?: number; total: number }
 
 export const taskLink = (task: InboxTaskRef): string => `/projects/${task.projectId}/tasks/${task.id}`;
 
@@ -200,7 +204,7 @@ export function useInbox() {
   });
 }
 
-/** The nav badge. Refreshed by the live stream (lib/sse.ts) and once a minute. */
+/** The nav badge. Refreshed by the live stream (lib/sse.ts), with the content lists (lib/inboxContent.ts) and once a minute. */
 export function useInboxCount(enabled = true, inBackground = false) {
   return useQuery({
     queryKey: ['inbox', 'count'],
