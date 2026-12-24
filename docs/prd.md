@@ -603,7 +603,7 @@ Nothing is decided on the page: each line opens the document's own page, where a
 
 **Projects.** Only the client's own, and never a private one: a project made private, given to another client or deleted leaves the page at once, and one made private or given away does not return until it is chosen again. A project shown says so in its overview, where its lead or an admin writes the **note for the client**, a few plain sentences, labelled as read by the client; its changes are in the project's activity. The note stands beside how the project goes: with that section off it is kept, and the overview says the client does not see it.
 
-**Posts.** The page opens posts through an approval link the team made in Content (12a.12) and makes none itself; the settings name the brands that have posts in review and no link.
+**Posts.** The page opens posts through an approval link the team made in Content (12a.12) and makes none itself; the settings name the brands that have posts in review and no link. The approval page opens in the language set for the client's page, with a way back to it; a visitor who has chosen a language in ordi keeps their own.
 
 **What leaves the server.** One function builds the answer field by field from a list (`domains/public/client-page.ts`): no names of the team, rates, costs, budgets, tasks, comments, scope or verdicts, and no internal ids. The answer is not cached or indexed, and lookups are limited per address.
 

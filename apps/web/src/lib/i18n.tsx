@@ -1297,12 +1297,13 @@ export function useLocale(): Locale {
   return useContext(I18nContext).locale;
 }
 
-/** Pre-login locale (login page): browser or last-used. */
-export function guessLocale(): Locale {
+/** Pre-login locale (login page): last-used, else what the link that led here `offered`, else the browser's. */
+export function guessLocale(offered?: string | null): Locale {
   try {
     const stored = localStorage.getItem('ordi:locale');
     if (stored === 'uk' || stored === 'en') return stored;
   } catch { /* ignore */ }
+  if (offered === 'uk' || offered === 'en') return offered;
   return navigator.language?.startsWith('uk') ? 'uk' : 'en';
 }
 

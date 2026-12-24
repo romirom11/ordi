@@ -134,7 +134,7 @@ export async function clientPage(company: PortalCompany, preview?: PreviewFor): 
       project: (q.kind === 'change_order' && blocks.find((p) => p.id === q.projectId)?.name) || null,
       total: Number(q.total), currency: q.currency, validUntil: dayBy(q.validUntil, today), link: link(`/q/${q.token}`),
     })),
-    posts: on('content') ? (await liveReviewLinks(shown.map((p) => p.id))).links.map((l) => ({ brand: l.brand, count: l.waiting, link: link(`/r/${l.token}`) })) : [],
+    posts: on('content') ? (await liveReviewLinks(shown.map((p) => p.id))).links.map((l) => ({ brand: l.brand, count: l.waiting, link: link(`/r/${l.token}${language ? `?lang=${language}` : ''}`) })) : [],
     toPay: invoiceRows.filter((i) => owed(i) > 0).map((i) => ({
       number: i.number, amount: owed(i), currency: i.currency, dueDate: i.dueDate,
       overdue: !!i.dueDate && i.dueDate < today, link: link(`/i/${i.token}`),
