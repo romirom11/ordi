@@ -14,6 +14,8 @@ export const DRY_RUN_WORDS: Record<McpWriteToolName, Words> = {
   create_project: ['Would create the project {t}', 'Було б створено проєкт {t}'],
   update_project: ['Would edit the project {t}', 'Було б змінено проєкт {t}'],
   set_project_rate: ['Would set the hourly rate of {t}', 'Було б задано погодинну ставку проєкту {t}'],
+  set_project_budget: ['Would set the budget of {t}', 'Було б задано бюджет проєкту {t}'],
+  remove_project_budget: ['Would remove the budget of {t}', 'Було б прибрано бюджет проєкту {t}'],
   set_person_rate: ["Would set a person's hourly rate on {t}", 'Було б задано погодинну ставку людини в проєкті {t}'],
   apply_rate_to_unbilled_time: ['Would apply the rates of {t} to its unbilled hours', 'Було б застосовано ставки проєкту {t} до невиставлених годин'],
   pin_project: ['Would change the menu pin of {t}', 'Було б змінено закріплення проєкту {t} в меню'],

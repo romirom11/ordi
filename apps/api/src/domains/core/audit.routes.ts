@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { getDb, schema, eq, and, desc, lt, or, notInArray } from '@ordi/db';
+import { getDb, schema, eq, and, desc, inArray, lt, or, notInArray } from '@ordi/db';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
@@ -51,8 +51,10 @@ export function auditRoutes() {
     const canSeeSensitive = actor.access.permissions.has('people.read_sensitive')
       || actor.access.permissions.has('people.read_compensation');
     const { db } = getDb();
+    // The money of a project's budget is a trail of its own, shown in the project's to those who may see it (scopeActivityToResources).
+    const types = entityType === 'project' ? ['project', 'project_budget'] : [entityType];
     const rows = await db.select().from(schema.activityLog).where(and(
-      eq(schema.activityLog.entityType, entityType),
+      inArray(schema.activityLog.entityType, types),
       eq(schema.activityLog.entityId, entityId),
       canSeeSensitive ? undefined : eq(schema.activityLog.sensitivity, 'normal'),
     )).orderBy(desc(schema.activityLog.createdAt)).limit(200);

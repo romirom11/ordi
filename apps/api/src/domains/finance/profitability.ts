@@ -23,7 +23,7 @@ const facts = (rows: unknown): Fact[] => (rows as any[]).map((r) => ({
   projectId: r.project_id, companyId: r.company_id ?? null, currency: r.currency, amount: Number(r.amount),
 }));
 
-async function workspaceCurrency(): Promise<string> {
+export async function workspaceCurrency(): Promise<string> {
   const { db } = getDb();
   const [ws] = await db.select({ currency: schema.workspaceSettings.defaultCurrency }).from(schema.workspaceSettings).limit(1);
   return ws?.currency ?? 'USD';
@@ -33,7 +33,7 @@ async function workspaceCurrency(): Promise<string> {
  * The cost of an hour in up to two currencies: the salary's, and the
  * overhead's where it is another one. Entries `te` with a cost in either.
  */
-const costPieces = (home: string) => sql`
+export const costPieces = (home: string) => sql`
   cross join lateral (values
     (te.cost_rate, coalesce(te.cost_currency, ${home})),
     (te.overhead_rate, te.overhead_currency)

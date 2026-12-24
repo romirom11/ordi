@@ -7,12 +7,13 @@
 import { Hono } from 'hono';
 import { getDb, schema, eq, and, asc, desc, inArray, isNull, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { milestoneInputSchema, milestonePatchSchema, projectUpdatePostSchema, projectUpdatePatchSchema } from '@ordi/shared';
+import { milestoneInputSchema, milestonePatchSchema, projectBudgetChangeSchema, projectUpdatePostSchema, projectUpdatePatchSchema } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { assertProject } from '../../core/access';
 import { writeActivity } from '../../core/activity';
 import { err } from '../../lib/errors';
+import { readBudget, removeBudget, setBudget } from './budget';
 
 const { milestones, projectUpdates, projects, tasks, taskStatuses, activityLog, users } = schema;
 
@@ -297,6 +298,17 @@ export function projectOverviewRoutes() {
   // ── Progress (burnup) ──
   app.get('/projects/:id/progress', async (c) =>
     c.json(await projectProgress(currentActor(c), c.req.param('id'))));
+
+  // ── Budget: who may read and set which part of it is decided in budget.ts ──
+  app.get('/projects/:id/budget', async (c) => c.json(await readBudget(currentActor(c), c.req.param('id'))));
+
+  app.put('/projects/:id/budget', async (c) =>
+    c.json(await setBudget(currentActor(c), c.req.param('id'), projectBudgetChangeSchema.parse(await c.req.json()))));
+
+  app.delete('/projects/:id/budget', async (c) => {
+    await removeBudget(currentActor(c), c.req.param('id'), c.req.query('rev'));
+    return c.json({ ok: true });
+  });
 
   return app;
 }

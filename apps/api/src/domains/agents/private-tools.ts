@@ -31,9 +31,9 @@
  * The finance tools are kept out too, every one in the Finance section of the
  * catalog (finance-run-log.test.ts holds the two together): amounts, hourly
  * rates, costs and client emails need finance permissions, and a reader of
- * the task may have none. The tools for a project's rates, listed with
- * the project's, go with them, and get_company_overview for the receivables
- * it carries. Their lines name no record. create_project and
+ * the task may have none. The tools for a project's rates and its budget,
+ * listed with the project's, go with them, and get_company_overview for the
+ * receivables it carries. Their lines name no record. create_project and
  * get_project_draft go too: a budget and a quote's lines travel in them.
  *
  * The tools that answer with a whole deal are kept out for the project they
@@ -53,6 +53,9 @@ const FINANCE_LINES: Record<string, string> = {
   get_company_overview: "read a client's overview",
   get_project_rates: "read a project's hourly rates",
   set_project_rate: "set a project's hourly rate",
+  get_project_budget: "read a project's budget",
+  set_project_budget: "set a project's budget",
+  remove_project_budget: "removed a project's budget",
   list_overdue_invoices: 'listed overdue invoices',
   get_receivables_aging: 'read what clients owe by age',
   get_finance_summary: 'read the finance summary',

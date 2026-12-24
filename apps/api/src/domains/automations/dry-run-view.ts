@@ -201,6 +201,7 @@ const SHAPES: Record<McpWriteToolName, Shape> = {
   create_custom_field: { names: 'label', needs: 'anyone' }, update_custom_field: { names: 'label', needs: 'anyone' },
   create_project: { names: 'name', on: [['dealId', 'deal'], ['companyId', 'company']], needs: 'budget' }, update_project: { on: [['project', 'project']] },
   set_project_rate: { on: [['project', 'project']], needs: 'rates' }, set_person_rate: { on: [['project', 'project']], needs: 'rates' }, apply_rate_to_unbilled_time: { on: [['project', 'project']], needs: 'rates' },
+  set_project_budget: { on: [['project', 'project']], needs: 'budget' }, remove_project_budget: { on: [['project', 'project']] },
   pin_project: { on: [['project', 'project']] }, update_code_review_settings: { on: [['projectId', 'project']] },
   send_review_to_author: { on: [['reviewId', 'review']] },
   request_pull_request_review: { on: [['pullRequestId', 'pullRequest'], ['url', 'pullRequest'], ['projectId', 'project']] },

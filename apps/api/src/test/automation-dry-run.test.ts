@@ -170,6 +170,7 @@ async function fixtures(): Promise<void> {
   args = {
     create_custom_field: { entityType: 'companies', key: 'tier', label: 'Tier', type: 'text' }, update_custom_field: { fieldId: none, label: 'Tier' },
     create_project: { name: 'New site', key: 'NEW' }, update_project: { project: 'AUT', name: 'Renamed' }, set_project_rate: { project: 'AUT', hourlyRate: 50 },
+    set_project_budget: { project: 'AUT', amount: 5000, currency: 'EUR' }, remove_project_budget: { project: 'AUT' },
     set_person_rate: { project: 'AUT', userId: member, hourlyRate: 60 }, apply_rate_to_unbilled_time: { project: 'AUT' }, pin_project: { project: 'AUT' },
     update_code_review_settings: { projectId: p, instructions: 'Look at the tests.' }, request_pull_request_review: { projectId: p, number: 7 }, send_review_to_author: { reviewId: none },
     create_workflow_status: { project: 'AUT', name: 'Blocked', category: 'in_progress' }, update_workflow_status: { project: 'AUT', status: done.name, name: 'Shipped' },
@@ -512,7 +513,7 @@ describe('what the person sees', () => {
     const everythingRead = await reads(/^$/);
     const withoutMoney = await reads(/^(finance|deals)\.|^time\.read_all$|^projects\.write$/);
     const closed = rows.filter((r) => everythingRead.has(r.seq) && !withoutMoney.has(r.seq)).map((r) => (r.seq > WRITES.length ? `${r.tool} with money` : r.tool));
-    const money = /invoice|quote|payment|expense|credit_note|numbering|reminder_rule|_rate(_|$)|client_portal|deal|log_time|convert_lead/;
+    const money = /invoice|quote|payment|expense|credit_note|numbering|reminder_rule|_rate(_|$)|set_project_budget|client_portal|deal|log_time|convert_lead/;
     expect(closed.sort()).toEqual([
       ...WRITES.filter((t) => money.test(t)), 'create_project with money', 'create_project with money', 'manage_sales_sequence with money', 'create_note with money', 'schedule_sales_activity with money',
     ].sort());

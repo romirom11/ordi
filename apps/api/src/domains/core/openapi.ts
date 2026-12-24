@@ -7,7 +7,7 @@
  */
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import {
-  companyInputSchema, contactInputSchema, dealInputSchema, projectInputSchema,
+  companyInputSchema, contactInputSchema, dealInputSchema, projectInputSchema, projectBudgetChangeSchema,
   leadInputSchema, salesActivityInputSchema, salesActivityUpdateSchema,
   salesActivityCompleteSchema, salesActivityCancelSchema,
   salesMessageTemplateInputSchema, salesMessageTemplateUpdateSchema,
@@ -34,6 +34,7 @@ const SCHEMAS = {
   SalesSequenceEnrollInput: salesSequenceEnrollSchema,
   SalesSequenceStopInput: salesSequenceStopSchema,
   ProjectInput: projectInputSchema,
+  ProjectBudgetChange: projectBudgetChangeSchema,
   TaskInput: taskInputSchema,
   CommentInput: commentInputSchema,
   TaskQuestionInput: taskQuestionInputSchema,
@@ -202,6 +203,9 @@ const ROWS: Row[] = [
   // projects & tasks
   ...crud('projects', 'projects', 'projects', 'ProjectInput', { create: 'projects.create' }),
   ['/projects/{id}/members', 'get', 'List project members', 'projects.read', undefined, 'projects'],
+  ['/projects/{id}/budget', 'get', 'A project\'s budget: used, forecast and what is not counted; the money only with finance.read', 'projects.read', undefined, 'projects'],
+  ['/projects/{id}/budget', 'put', 'Set or change the budget (project admin); what is left out stays, null removes that part; an amount needs finance.read', 'projects.write', 'ProjectBudgetChange', 'projects'],
+  ['/projects/{id}/budget', 'delete', 'Remove the budget (project admin)', 'projects.write', undefined, 'projects'],
   ['/project-types', 'get', 'List project types', 'projects.read', undefined, 'projects'],
   ['/projects/{id}/task-statuses', 'get', 'List a project\'s task statuses in board order', 'projects.read', undefined, 'projects'],
   ['/projects/{id}/task-statuses', 'post', 'Add a task status (project admin); omit position to append it', 'projects.write', 'free', 'projects'],

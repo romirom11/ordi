@@ -73,11 +73,14 @@ export const projectBudgets = pgTable('project_budgets', {
   amount: money('amount'),
   currency: text('currency'),
   hours: numeric('hours', { precision: 10, scale: 2 }),
+  /** Set when the hours are for another period than the money. Who may not see the money can then change their period and never touch it. */
+  hoursPeriod: text('hours_period'),
   createdBy: createdBy(),
   ...timestamps,
   version: version(),
 }, (t) => ({
   periodCheck: check('project_budgets_period_check', sql`${t.period} in ('total', 'month')`),
+  hoursPeriodCheck: check('project_budgets_hours_period_check', sql`${t.hoursPeriod} in ('total', 'month')`),
   someCheck: check('project_budgets_some_check', sql`${t.amount} is not null or ${t.hours} is not null`),
   currencyCheck: check('project_budgets_currency_check', sql`(${t.amount} is null) = (${t.currency} is null)`),
   positiveCheck: check('project_budgets_positive_check', sql`coalesce(${t.amount}, 1) > 0 and coalesce(${t.hours}, 1) > 0`),

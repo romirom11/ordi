@@ -10,7 +10,7 @@
  * The person a proposal waits on may not see everything the agent saw.
  */
 import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
-import { MCP_TOOLS, canSeePage, changedRecurringLines, computeDocumentTotals, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, findTaxRate, quotePath, reminderDay, type McpToolMeta, type RecurringLine } from '@ordi/shared';
+import { MCP_TOOLS, canSeePage, changedRecurringLines, computeDocumentTotals, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, findTaxRate, projectBudgetPath, quotePath, reminderDay, type McpToolMeta, type RecurringLine } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 import { userCanSeeContentItem } from '../content/access';
@@ -267,6 +267,10 @@ const RESOLVERS: Record<string, Resolver> = {
   apply_rate_to_unbilled_time: async (_actor, args, scope) => {
     const p = await visibleProject(scope, str(args.project));
     return p ? { ...projectTarget(p), link: `/projects/${p.id}?section=settings` } : hidden;
+  },
+  remove_project_budget: async (_actor, args, scope) => {
+    const p = await visibleProject(scope, str(args.project));
+    return p ? { ...projectTarget(p), link: projectBudgetPath(p.id) } : hidden;
   },
   cancel_invoice: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
   delete_invoice: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),

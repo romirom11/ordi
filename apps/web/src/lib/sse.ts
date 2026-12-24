@@ -105,6 +105,7 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     if (data?.projectId) inv(['tasks', data.projectId]);
     inv(['me-tasks']);
     inv(['cycles']);
+    inv(['project-budget']); // its forecast counts open tasks and their estimates
     // A question opened, answered or withdrawn changes what waits on whom,
     // and is a line in the task's activity.
     if (type.startsWith('task.input_')) { inv(['inbox']); inv(['task-audit']); }
@@ -144,6 +145,7 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     inv(['timer']);
     inv(['myWeek']);
     inv(['timeReport']);
+    inv(['project-budget']);
   } else if (type === 'agent.run_event') {
     // One frame per streamed SDK message: appended to the open log rather than
     // refetching it. The run row itself changes with the frames that carry the

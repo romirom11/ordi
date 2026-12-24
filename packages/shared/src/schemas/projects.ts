@@ -7,6 +7,7 @@ import {
   TASK_STATUS_CATEGORIES, TASK_PRIORITIES, TASK_RELATION_TYPES, CYCLE_STATUSES, ESTIMATE_UNITS,
   LABEL_SCOPES,
 } from '../constants';
+import type { BudgetPart } from '../calc/budget';
 
 export const PROJECT_BUDGET_PERIODS = ['total', 'month'] as const;
 
@@ -20,6 +21,55 @@ export const projectBudgetInputSchema = z.object({
   .refine((b) => b.amount != null || b.hours != null, { message: 'An amount, hours or both', path: ['amount'] })
   .refine((b) => (b.amount != null) === (b.currency != null), { message: 'An amount and its currency go together', path: ['currency'] });
 export type ProjectBudgetInput = z.infer<typeof projectBudgetInputSchema>;
+
+/** A change of a project's budget (PUT /projects/:id/budget): what is left out stays, null removes that part. */
+export const projectBudgetChangeSchema = z.object({
+  /** For the parts named in this call; with none named, for the whole budget. */
+  period: z.enum(PROJECT_BUDGET_PERIODS).optional(),
+  amount: z.number().min(0.01).max(999_999_999_999).nullable().optional(),
+  /** May be left out when the budget has a currency already. */
+  currency: z.string().regex(/^[A-Z]{3}$/, 'a currency code such as EUR').nullable().optional(),
+  hours: z.number().min(0.01).max(99_999_999).nullable().optional(),
+  /** The `rev` the budget was read with, null when there was none: somebody else's change is then not overwritten. */
+  rev: z.string().max(64).nullable().optional(),
+})
+  .refine((b) => b.period !== undefined || b.amount !== undefined || b.hours !== undefined, { message: 'An amount, hours or a period', path: ['amount'] })
+  .refine((b) => b.currency == null || b.amount != null, { message: 'A currency goes with an amount', path: ['currency'] });
+export type ProjectBudgetChange = z.infer<typeof projectBudgetChangeSchema>;
+
+/** One part of a budget, and how it is used. Without a budget for it, only what was used. */
+export interface ProjectBudgetHours extends BudgetPart {
+  /** Hours logged as not billable, in the same period: beside the used ones, not in them. */
+  notBillable: number;
+}
+export interface ProjectBudgetMoney extends BudgetPart {
+  currency: string;
+  /** used = the value of the billable hours at their own rates + expenses, both in this currency. */
+  work: number;
+  expenses: number;
+  rates: { rate: number; hours: number; amount: number }[];
+  /** What the forecast takes an hour ahead for. */
+  ratePerHour: number | null;
+  /** Not in `used`: billable hours nobody set a rate for, and hours and expenses in other currencies. */
+  unratedHours: number;
+  /** As in the hours, for the period of the money. */
+  notBillable: number;
+  otherCurrencies: { currency: string; amount: number }[];
+}
+/** GET /projects/:id/budget. Keys are absent, not null, for who may not see what they hold. */
+export interface ProjectBudgetView {
+  projectId: string;
+  /** Changes with the budget as this reader sees it; null when they see none. */
+  rev: string | null;
+  hours: ProjectBudgetHours;
+  /** What the forecasts rest on. */
+  outlook: { openTasks: number; estimatedTasks: number; hoursLeft: number; hoursPerWeek: number | null };
+  /** finance.read. null: no money budget. */
+  money?: ProjectBudgetMoney | null;
+  /** finance.read_costs: labour, per currency, for the budget's period; and the margin on the hours when both are in one currency. */
+  costs?: { currency: string; amount: number }[];
+  margin?: { amount: number; percent: number; currency: string } | null;
+}
 
 export const projectInputSchema = z.object({
   /** May be left out with dealId: the project is then named after the deal. */

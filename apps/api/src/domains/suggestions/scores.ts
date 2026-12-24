@@ -5,7 +5,7 @@
  * stands above what is merely slow, for tomorrow it is too late.
  *
  * 90-100  Money that is owed or was never billed, when it is large (hours,
- *         overdue invoices, scope creep: later checks). It outranks everything.
+ *         overdue invoices, work past a project's budget). It outranks everything.
  * 80-89   A client is waiting for us, or has said yes.
  * 60-79   A deal is slipping; money that is owed but small belongs here too.
  * 50-59   Due by the next working day: a task, then a publication.
@@ -29,6 +29,16 @@ const within = (base: number, spread: number, share: number): number => base + M
 
 export const SCORE = {
   dealWonNoProject: 80,
+  /**
+   * By how far over it is (1.2: a fifth more than there is), which compares
+   * across currencies and hours. Used up, every further hour is given away.
+   * A forecast can still be acted on tomorrow, so it stays below a client who
+   * waits, unless it says half as much again. Three quarters used is progress:
+   * worth a look, and hardly that when the forecast says it is enough.
+   */
+  budgetUsedUp: (share: number) => within(90, 10, (share - 1) / 0.5),
+  budgetForecastOver: (share: number) => (share >= 1.5 ? 90 : within(70, 9, (share - 1) / 0.5)),
+  budgetHigh: (enough: boolean) => (enough ? 34 : 48),
   /**
    * By the working days since they wrote. The card comes on the second, so on
    * the n-th it has been shown n-1 times at most, and is divided by n-2. A
