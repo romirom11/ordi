@@ -33,6 +33,7 @@ import type { AppEnv } from '../context';
 import { isMutatingMethod } from './rbac';
 import { docToText, textToDoc } from '@ordi/shared';
 import { findPastedSecrets, redactPastedSecrets, PASTED_SECRET_MARKER } from '../domains/agents/pasted-secrets';
+import { peekBody } from './request-body';
 
 /**
  * Every answer a run's tools read people's text from, relative to /api/v1,
@@ -110,8 +111,7 @@ function redactOne(v: Json, isText: boolean, opts: { everything?: boolean }): Js
 async function writesMarker(c: Context<AppEnv>): Promise<boolean> {
   const type = (c.req.header('content-type') ?? '').toLowerCase();
   if (type && !type.includes('json') && !type.startsWith('text/')) return false;
-  const raw = await c.req.raw.clone().text().catch(() => '');
-  return raw.includes(PASTED_SECRET_MARKER);
+  return new TextDecoder().decode(await peekBody(c)).includes(PASTED_SECRET_MARKER);
 }
 
 /** Whether the request's token is an agent run's own. */

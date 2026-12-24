@@ -24,6 +24,7 @@ import type { AppEnv } from '../context';
 import { isMutatingMethod } from './rbac';
 import { recordRunEvent, registeredRunSecrets, scrub, sessionBriefNonces } from '../domains/agents/run-events';
 import { resolveRunSecrets } from '../domains/secrets/service';
+import { peekBody, replaceBody } from './request-body';
 
 const MIN_LENGTH = 8;
 
@@ -110,7 +111,7 @@ export const scrubAgentWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
   // it, so a body is read as JSON when it parses as JSON. Anything else – an
   // upload, text – cannot be rewritten safely and is refused when a value is
   // anywhere in its bytes.
-  const raw = await c.req.raw.clone().arrayBuffer();
+  const raw = await peekBody(c);
   let body: unknown;
   try {
     body = JSON.parse(new TextDecoder().decode(raw));
@@ -126,9 +127,7 @@ export const scrubAgentWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
   const text = JSON.stringify(cleaned);
   if (text === JSON.stringify(body)) return next();
 
-  const headers = new Headers(c.req.raw.headers);
-  headers.delete('content-length');
-  c.req.raw = new Request(c.req.raw.url, { method: c.req.raw.method, headers, body: text });
+  replaceBody(c, text);
   await recordRunEvent(run.id, 'log', {
     message: `A write to ${c.req.method} ${c.req.path} contained a secret value; it was stored as [redacted].`,
   });
