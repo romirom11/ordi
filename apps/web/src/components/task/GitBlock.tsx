@@ -41,7 +41,7 @@ function LinkIcon({ type, className }: { type: string; className?: string }) {
   return <GitBranch size={14} className={className} />;
 }
 
-function StateBadge({ state }: { state: string }) {
+export function StateBadge({ state }: { state: string }) {
   const t = useT();
   const map: Record<string, { cls: string; key: string }> = {
     open: { cls: 'text-primary', key: 'task.state.open' },
@@ -56,7 +56,8 @@ function StateBadge({ state }: { state: string }) {
 /**
  * Git block for the task sidebar: copy the conventional branch name and view
  * any linked branches / PRs. Shown when the project has bound repos or the task
- * already has git links; the copy action is always available.
+ * already has git links; the copy action is always available. A pull request
+ * ordi keeps a record of is shown with its review in PullRequestsBlock, not here.
  */
 export function GitBlock({ taskId, links, showLinks }: { taskId: string; links: GitLink[]; showLinks?: boolean }) {
   const t = useT();

@@ -372,6 +372,46 @@ is about to push, so that an agent's own push starts no automation. Update
 `agent-worker` together with `api`: with an older worker, a push to GitHub is
 still recognised while the run is going, and one to Bitbucket is not.
 
+**Reviews of pull requests.** A project can have an agent review its pull
+requests. It is off until a project admin chooses the agent and switches it
+on. There is nothing to configure in the environment. The agent must run on
+Claude Code; its reviews use the Claude credential above and the slots of
+`agent-worker`.
+
+- **Update `api` and `agent-worker` together.** A worker from before this
+  release is never handed a review: reviews wait in the queue until the worker
+  is updated. A newer worker on an older API goes on with its other runs.
+- **GitHub App.** No new permission. A review's files are fetched with a
+  separate installation token limited to that repository and `contents: read`;
+  the comments are posted by `api` with the installation token
+  (`pull_requests: write`). Without that permission the review is done and
+  kept in ordi, marked as not posted.
+- **GitHub and Bitbucket connected with a token.** Such a token cannot be
+  narrowed, so the worker fetches with the connection's own. On Bitbucket it
+  needs `read:repository:bitbucket`, `read:pullrequest:bitbucket` and
+  `write:pullrequest:bitbucket`, which the connection already asks for.
+- **What Bitbucket lacks.** It has no review object: ordi writes one summary
+  comment and one comment per finding on a line. A pull request from a fork is
+  skipped with a reason, because the connection's token does not reach the
+  fork.
+- **Disk.** A review has a directory of its own, `AGENT_WORK_DIR/reviews/<runId>`,
+  removed when the run ends, and the agent's session in it before every
+  attempt. What a stopped worker leaves there goes after two
+  days.
+- **Pull requests from strangers.** On a public repository anyone can open a
+  pull request and name any task of the project it is bound to, which starts
+  an automation on that event or a review. What bounds it is the automation's
+  cap of runs per hour (10 unless changed), and for reviews the project's monthly budget and
+  size limit. The reviewer has no tool that acts, so what the pull request
+  says can at worst spoil its own review; an automation's agent has the tools
+  it was given, so filter such automations and keep their agents' access small.
+- **What remains.** The reviewing agent cannot run anything, and its three
+  tools are held to its checkout. But a task run with a shell in the same
+  `agent-worker` container shares its OS user and volume (ORD-72): while both
+  are going, that shell can read the review's files, as it can those of any
+  other run. A review adds nothing a task run could not reach before. For code
+  that must not meet other runs, give it an ordi of its own.
+
 **MCP connectors.** Connectors are connected in **Settings → Connectors**
 (the `integrations.manage` permission), and the agent's card is where you mark
 which ones it is allowed to use. The agent does not reach them directly but

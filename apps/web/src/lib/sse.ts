@@ -19,6 +19,7 @@ import { useNavigate } from './router';
 import { loadPref, oneOfPref } from './prefs';
 import { PIN_MUTATION } from './projectNav';
 import { toast } from '../components/overlays';
+import { invalidateReviews } from './reviews';
 import { HANDLED_EVENTS } from './sseEvents';
 
 /** Read one text/event-stream response, emitting (event, data) pairs. */
@@ -106,6 +107,9 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     // A question opened, answered or withdrawn changes what waits on whom,
     // and is a line in the task's activity.
     if (type.startsWith('task.input_')) { inv(['inbox']); inv(['task-audit']); }
+  } else if (type.startsWith('pull_request.')) {
+    // A pull request opened, changed or closed, or its review ended.
+    invalidateReviews(qc);
   } else if (type.startsWith('comment.')) {
     // comments ride along with the task detail query
     if (data?.taskId) inv(['task', data.taskId]);
@@ -148,6 +152,8 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     if (data?.eventType === 'status' || data?.eventType === 'result' || data?.eventType === 'error') {
       // An assistant turn's frames reach its person only; its end is the panel's news.
       if (data?.conversation) { inv(['assistant']); return; }
+      // A project's run on no task is a review of a pull request: queued, started or over.
+      if (data?.projectId && !data?.taskId) { invalidateReviews(qc); return; }
       inv(['agent-runs']); // prefix-matches ['agent-runs', taskId]
       inv(['inbox']); // parked for a quota, or failed: "Agent stopped"
     }

@@ -19,6 +19,7 @@ import { salesWork, summarizeSalesWork } from '../domains/crm/work';
 import { queueRun, activeRunForTask } from '../domains/agents/runs';
 import { agentProfilesAmong } from '../domains/agents/profiles';
 import { userCanOpenPage, userCanOpenProject } from '../core/access';
+import { considerPullRequest } from '../domains/reviews/service';
 import { startFromEvent } from '../domains/automations/service';
 import { userCanSeeContentItem } from '../domains/content/access';
 import { itemLabel } from '../domains/content/items';
@@ -961,13 +962,31 @@ const agentAutomations: Consumer = {
 };
 
 /**
+ * Reviews by an agent (plan 2026-12-24-001, R10): the pull request opened,
+ * reopened, left draft or has a new head, or a review of it just ended and
+ * the head may have moved meanwhile. An agent's own push is reviewed like a
+ * person's, so the event's origin does not matter here. Throws when the
+ * forge does not answer, and the relay tries again.
+ */
+const REVIEW_EVENTS = new Set<string>(['pull_request.opened', 'pull_request.updated', 'pull_request.ready_for_review', 'pull_request.reviewed']);
+const reviews: Consumer = {
+  name: 'reviews',
+  async handle(ev) {
+    if (!REVIEW_EVENTS.has(ev.type)) return;
+    // Each project of the repository has its own copy of the news; the reviewing one acts on it.
+    const addressed = ev.type === 'pull_request.reviewed' ? undefined : String((ev.payload as { projectId?: unknown }).projectId ?? '');
+    await considerPullRequest(ev.aggregateId, addressed);
+  },
+};
+
+/**
  * `notifications` runs before `sse`, so the rows an event produces are
  * committed before that event reaches any client: whatever a client refreshes
  * on the event, it reads a bell that is already up to date. The other way
  * round the bell refetched too early and kept showing nothing until its next
  * poll a minute later.
  */
-export const consumers: Consumer[] = [notifications, sse, automations, webhooks, slack, agents, agentAutomations];
+export const consumers: Consumer[] = [notifications, sse, automations, webhooks, slack, agents, agentAutomations, reviews];
 
 export function logConsumers(): void {
   logger.info({ consumers: consumers.map((c) => c.name) }, 'event consumers registered');

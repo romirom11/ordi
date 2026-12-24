@@ -19,6 +19,7 @@ import { sweepCredentialExpiry } from '../domains/agents/credentials';
 import { runSecretExpiry } from '../domains/secrets/service';
 import { writeActivity } from '../core/activity';
 import { runAutomationTicker } from '../domains/automations/service';
+import { sweepReviews } from '../domains/reviews/service';
 import { pruneFailedCommits } from '../domains/integrations/pull-requests';
 
 export { runRecurringInvoices };
@@ -388,4 +389,9 @@ function addDays(date: string, days: number): string {
  */
 export async function runAutomations(now = new Date()): Promise<void> {
   await runAutomationTicker(now);
+}
+
+/** Every minute: reviews of pull requests left halfway – by a restart, or a forge that did not answer – go on. */
+export async function runReviewSweep(): Promise<void> {
+  await sweepReviews();
 }

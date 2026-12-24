@@ -6,7 +6,7 @@
  */
 import type { RepoBinding } from './workspace';
 import type { RunEventType } from './run-events';
-import type { ClaimedRun, ParkInput, RunBackend, RunBundle, RunReport, RunStart, StartInput, WorkerInfo } from './run-backend';
+import type { ClaimedRun, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo } from './run-backend';
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -27,6 +27,8 @@ export class AgentWorkerApiError extends Error {
 
 /** Calls that end a run are retried: the alternative is a run left `running` until the stale sweep. */
 const RETRIES = 3;
+/** How long a worker newer than the API goes on without asking for reviews. */
+const OLD_API_RECHECK_MS = 5 * 60_000;
 
 export function createHttpRunBackend(options: HttpRunBackendOptions): RunBackend {
   const origin = options.apiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
@@ -58,13 +60,29 @@ export function createHttpRunBackend(options: HttpRunBackendOptions): RunBackend
     throw last;
   }
 
+  /** Until then the API is taken to be older than reviews: it refuses a claim that names them. */
+  let withoutReviewsUntil = 0;
+
   return {
     apiBase: () => `${origin}/api/v1`,
     heartbeat: (info: WorkerInfo) => call<void>('/heartbeat', info),
     claim: async (workerId, limit, opts) => {
       const wait = opts?.waitSeconds ? `?wait=${Math.max(0, Math.floor(opts.waitSeconds))}` : '';
-      const body = { workerId, limit, ...(opts?.subjects ? { subjects: opts.subjects } : {}) };
-      return (await call<{ data: ClaimedRun[] }>(`/claim${wait}`, body, 'POST', opts?.signal)).data;
+      const ask = async (subjects: readonly RunSubject[] | undefined) =>
+        (await call<{ data: ClaimedRun[] }>(`/claim${wait}`, { workerId, limit, ...(subjects ? { subjects } : {}) }, 'POST', opts?.signal)).data;
+      const subjects = opts?.subjects;
+      const older = subjects?.filter((s) => s !== 'pull_request');
+      if (!subjects || older!.length === subjects.length) return ask(subjects);
+      if (Date.now() < withoutReviewsUntil) return ask(older);
+      try {
+        return await ask(subjects);
+      } catch (e) {
+        // An API from before reviews refuses the whole claim over a subject it
+        // does not know: go on with the rest, and try again in a while.
+        if (!(e instanceof AgentWorkerApiError) || (e.status !== 400 && e.status !== 422)) throw e;
+        withoutReviewsUntil = Date.now() + OLD_API_RECHECK_MS;
+        return ask(older);
+      }
     },
     prepare: (runId) => call<RunBundle>(`/runs/${runId}/prepare`, {}),
     start: async (runId, input: StartInput) => (await call<{ started: RunStart | null }>(`/runs/${runId}/start`, input)).started,

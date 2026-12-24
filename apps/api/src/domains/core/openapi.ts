@@ -113,7 +113,7 @@ function op(spec: OpSpec): Record<string, unknown> {
 }
 
 /** [path, method, summary, permission, body?, tag] */
-type Row = [string, 'get' | 'post' | 'patch' | 'delete', string, string | null, (SchemaName | 'free' | undefined)?, string?];
+type Row = [string, 'get' | 'post' | 'put' | 'patch' | 'delete', string, string | null, (SchemaName | 'free' | undefined)?, string?];
 
 function crud(base: string, tag: string, domain: string, input?: SchemaName, opts?: { create?: string; del?: string }): Row[] {
   const read = `${domain}.read`;
@@ -206,6 +206,14 @@ const ROWS: Row[] = [
   ['/task-statuses/{id}', 'delete', 'Delete a task status; ?migrateTo= moves its tasks to another status', 'projects.write', undefined, 'projects'],
   ...crud('tasks', 'projects', 'projects', 'TaskInput', { create: 'projects.write', del: 'projects.write' }),
   ['/tasks/{id}/move', 'post', 'Move task (status/position)', 'projects.write', 'free', 'projects'],
+  ['/tasks/{id}/pull-requests', 'get', 'List a task\'s pull requests with their last review', 'projects.read', undefined, 'projects'],
+  ['/projects/{id}/pull-requests', 'get', 'List a project\'s pull requests with their last review', 'projects.read', undefined, 'projects'],
+  ['/projects/{id}/pull-requests/review', 'post', 'Ask for a review of a pull request by its url or number', 'projects.write', undefined, 'projects'],
+  ['/projects/{id}/pull-request-reviews', 'get', 'List a project\'s pull request reviews', 'projects.read', undefined, 'projects'],
+  ['/projects/{id}/code-review', 'get', 'Get code review settings', 'projects.read', undefined, 'projects'],
+  ['/projects/{id}/code-review', 'put', 'Change code review settings', 'projects.write', undefined, 'projects'],
+  ['/pull-requests/{id}/review', 'post', 'Ask for a review of a pull request', 'projects.write', undefined, 'projects'],
+  ['/pull-request-reviews/{id}', 'get', 'Get a pull request review', 'projects.read', undefined, 'projects'],
   ['/tasks/{id}/comments', 'get', 'List task comments', 'projects.read', undefined, 'projects'],
   ['/tasks/{id}/comments', 'post', 'Add task comment', 'projects.write', 'CommentInput', 'projects'],
   ['/tasks/{id}/question', 'post', 'Ask a person for input on a task (waiting on)', 'projects.write', 'TaskQuestionInput', 'projects'],

@@ -23,6 +23,8 @@ import { activeUsers, useProjectMembers } from '../../lib/queries';
 import { Calendar } from '../DatePicker';
 import { useMe } from '../../lib/auth';
 import { useHasTeammates } from '../../lib/solo';
+import { useTaskPullRequests } from '../../lib/reviews';
+import { linksBeside } from '../reviews/reviewText';
 
 extendDict({
   en: {
@@ -226,6 +228,11 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
   const meId = useMe().user.id;
   // Work left on a switched-off agent has to stay reachable to be taken back.
   const teammates = hasTeammates || task.assignees.some((a) => a.userId !== meId);
+  // A pull request with a record has its own block beside the task's text; until that is known, none is shown twice.
+  const pullRequestsQ = useTaskPullRequests(task.id);
+  const gitLinks = pullRequestsQ.isPending
+    ? (task.gitLinks ?? []).filter((l) => l.type !== 'pr' && l.type !== 'mr')
+    : linksBeside(task.gitLinks ?? [], pullRequestsQ.data ?? []);
 
   // The project's milestones, so a task can say which one it delivers.
   const { data: milestoneRows } = useQuery<MilestoneLite[]>({
@@ -590,7 +597,7 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
 
       {/* Git */}
       <div className="px-1.5 pb-1">
-        <GitBlock taskId={task.id} links={task.gitLinks ?? []} showLinks={hasRepos} />
+        <GitBlock taskId={task.id} links={gitLinks} showLinks={hasRepos} />
       </div>
 
       <div className="mx-3 my-2 h-px bg-border" />

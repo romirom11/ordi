@@ -162,13 +162,42 @@ export async function installationToken(app: GithubAppConfig, installationId: st
       signal: AbortSignal.timeout(10_000),
     },
   );
-  if (!res.ok) throw new Error(`github installation token failed: ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`github installation token failed: ${res.status}`), { status: res.status });
   const data = (await res.json()) as { token?: string; expires_at?: string };
   if (!data.token) throw new Error('github installation token missing in response');
   tokenCache.set(installationId, {
     token: data.token,
     expiresAt: data.expires_at ? Date.parse(data.expires_at) : Date.now() + 55 * 60_000,
   });
+  return data.token;
+}
+
+const readTokenCache = new Map<string, { token: string; expiresAt: number }>();
+
+/**
+ * A token that can read the code of one repository and nothing else (plan
+ * 2026-12-24-001, R14), for a review's checkout. Kept apart from
+ * installationToken's, which can push: neither is ever handed out for the other.
+ */
+export async function repositoryReadToken(app: GithubAppConfig, installationId: string, repositoryId: string): Promise<string> {
+  const id = Number(repositoryId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error('The repository has no GitHub id; sync the connection');
+  const key = `${installationId}:${id}`;
+  const cached = readTokenCache.get(key);
+  if (cached && cached.expiresAt - Date.now() > 10 * 60_000) return cached.token;
+  const res = await fetch(`${githubApiBase(app.htmlUrl)}/app/installations/${encodeURIComponent(installationId)}/access_tokens`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${buildAppJwt(app.appId, app.privateKey)}`,
+      Accept: 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'ordi',
+    },
+    body: JSON.stringify({ repository_ids: [id], permissions: { contents: 'read' } }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw Object.assign(new Error(`github read token failed: ${res.status}`), { status: res.status });
+  const data = (await res.json()) as { token?: string; expires_at?: string };
+  if (!data.token) throw new Error('github read token missing in response');
+  readTokenCache.set(key, { token: data.token, expiresAt: data.expires_at ? Date.parse(data.expires_at) : Date.now() + 55 * 60_000 });
   return data.token;
 }
 

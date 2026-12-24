@@ -13,7 +13,7 @@ import type { Writable } from 'node:stream';
 import { USAGE_LIMIT_ERROR_PREFIXES, query as sdkQuery, type Options, type SDKMessage, type SpawnOptions, type SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../../../lib/logger';
 import { newRunMarker, trackGroup, withRunMarker, type ProcessGroup } from './process-group';
-import { taskRunRefusal } from './tools';
+import { readOnlyRefusal, READ_ONLY_TOOLS, taskRunRefusal } from './tools';
 import {
   AGENT_REPORT_SCHEMA, parseReport, withExtraEnv, type RuntimeFailure,
   type RuntimeAdapter, type RuntimeCredential, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage,
@@ -65,6 +65,18 @@ export const MCP_ONLY_RESULT_ENV: Readonly<Record<string, string>> = {
   MAX_MCP_OUTPUT_TOKENS: '12000',
   ENABLE_MCP_LARGE_OUTPUT_FILES: 'false',
 };
+
+/** A review takes nothing from the repository it reads, nor from this machine: no CLAUDE.md, no memory, no account's connectors. */
+export const READ_ONLY_ENV: Readonly<Record<string, string>> = {
+  CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+};
+
+/** The whole system prompt of a review: its rules, and where the code is. */
+export function readOnlySystemPrompt(rules: string, cwd: string): string {
+  return `${rules}\n\nThe checkout is ${cwd}. Give paths in your answer relative to it.`;
+}
 
 /** Env for the harness: only what it needs to run, and where to read its credential (R34). */
 export function buildRuntimeEnv(credential: RuntimeCredential, configDir: string): Record<string, string> {
@@ -286,8 +298,11 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
     },
 
     async run(input): Promise<RuntimeOutcome> {
-      const mcpOnly = input.builtInTools === false;
-      const env = withExtraEnv({ ...buildRuntimeEnv(input.credential, input.configDir), ...(mcpOnly ? MCP_ONLY_RESULT_ENV : {}) }, input.extraEnv);
+      const readOnly = input.readOnly === true;
+      const mcpOnly = !readOnly && input.builtInTools === false;
+      const env = readOnly
+        ? { ...buildRuntimeEnv(input.credential, input.configDir), ...READ_ONLY_ENV }
+        : withExtraEnv({ ...buildRuntimeEnv(input.credential, input.configDir), ...(mcpOnly ? MCP_ONLY_RESULT_ENV : {}) }, input.extraEnv);
       const usage = emptyUsage();
       let sessionId: string | null = input.resume ?? null;
       let rateLimited = false;
@@ -328,8 +343,10 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         env,
         cwd: input.cwd,
         model: input.model ?? undefined,
-        systemPrompt: { type: 'preset', preset: 'claude_code', append: input.systemAppend },
-        mcpServers: input.mcpServers,
+        systemPrompt: readOnly
+          ? { type: 'custom', prompt: readOnlySystemPrompt(input.systemAppend, input.cwd) }
+          : { type: 'preset', preset: 'claude_code', append: input.systemAppend },
+        mcpServers: readOnly ? {} : input.mcpServers,
         // Over stdin in the initialize request, not in --mcp-config: the
         // run's bearer in the CLI's argv was readable with `ps` by anything
         // on the host, the agent's own commands included.
@@ -339,12 +356,14 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         // (its conventions and checks); the worker's own user/local settings
         // stay out, and strictMcpConfig keeps .mcp.json out. An MCP-only run
         // loads none: no settings file's command hooks or allow rules apply to it.
-        settingSources: mcpOnly ? [] : ['project'],
+        // Neither does a review: the repository is what it judges.
+        settingSources: mcpOnly || readOnly ? [] : ['project'],
         permissionMode: 'dontAsk',
         allowedTools: input.allowedTools,
         disallowedTools: input.disallowedTools,
         // An empty list takes the built-in tools out of the model's context altogether.
-        ...(mcpOnly ? { tools: [] } : {}),
+        ...(mcpOnly ? { tools: [] } : // A review writes no transcript: no later attempt may go on with it.
+          readOnly ? { tools: [...READ_ONLY_TOOLS], skills: [], plugins: [], persistSession: false } : {}),
         maxTurns: input.maxTurns,
         maxBudgetUsd: input.maxBudgetUsd ?? undefined,
         resume: input.resume ?? undefined,
@@ -366,7 +385,10 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               // a wrapped git push, a subagent with isolation. Subagents' calls
               // come through here too. Decided before the log line, which may
               // fail without changing it.
-              const refusal = mcpOnly
+              // A review reads its checkout and nothing else (readOnlyRefusal).
+              const refusal = readOnly
+                ? await readOnlyRefusal(hookInput.tool_name, hookInput.tool_input, input.cwd, STRUCTURED_OUTPUT_TOOL)
+                : mcpOnly
                 ? (mcpOnlyMayCall(hookInput.tool_name) ? null : `${hookInput.tool_name} is not available in this run: only the MCP tools are.`)
                 : await taskRunRefusal(hookInput.tool_name, hookInput.tool_input, input.cwd);
               try {
@@ -479,7 +501,9 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               usage.cacheReadInputTokens += u?.cache_read_input_tokens ?? 0;
               sessionId = message.session_id ?? sessionId;
               if (message.subtype === 'success') {
-                const report = parseReport((message as { structured_output?: unknown }).structured_output);
+                const structured = (message as { structured_output?: unknown }).structured_output;
+                const report = readOnly ? null : parseReport(structured);
+                const answered = readOnly && structured != null;
                 const text = message.result || lastText;
                 // A task run ends with its report: a success without one after
                 // a rejected rate-limit event is the limit. A run without a
@@ -490,14 +514,14 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                 // answer ("Sent invoice INV-1429" is not a 429, ORD-54).
                 const limitedTurn = input.structuredReport === false
                   ? (rateLimited && !text) || USAGE_LIMIT_ERROR_PREFIXES.some((p) => text.startsWith(p)) || lastAssistantLimited
-                  : rateLimited && !report;
+                  : rateLimited && !report && !answered;
                 if (message.is_error || limitedTurn) {
                   const limited = limitedTurn || rateLimited || looksRateLimited(text);
                   outcome = { status: limited ? 'rate_limited' : 'failed', failure: limited ? 'rate_limit' : null, sessionId, report, message: text, error: text, usage, retryAt };
                 } else if (report?.status === 'needs_input' || report?.status === 'blocked') {
                   outcome = { status: 'needs_input', sessionId, report, message: text, error: null, usage, retryAt: null };
                 } else {
-                  outcome = { status: 'succeeded', sessionId, report, message: text, error: null, usage, retryAt: null };
+                  outcome = { status: 'succeeded', sessionId, report, ...(answered ? { structured } : {}), message: text, error: null, usage, retryAt: null };
                 }
                 if (report && outcome.status !== 'failed' && outcome.status !== 'rate_limited') {
                   reported = { outcome, texts: [], errors: [], stoppedAfterMs: null };

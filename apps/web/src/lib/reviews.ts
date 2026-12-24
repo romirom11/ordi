@@ -1,0 +1,212 @@
+/**
+ * Pull requests and their reviews by an agent (plan 2026-12-24-001, U2), as
+ * GET /tasks/:id/pull-requests, /projects/:id/code-review and
+ * /pull-request-reviews answer. Used by the task page and the project's
+ * settings, so every key has one shape.
+ */
+import { useRef } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
+import type { ReviewBlocker, ReviewComparison, ReviewFinding } from '@ordi/shared';
+import { api, ApiError, qs } from './api';
+import { basisOf, planSave, type Basis, type SettingsField, type SettingsValues } from './reviewSettings';
+
+export interface Review {
+  id: string;
+  pullRequestId: string;
+  projectId: string;
+  headSha: string;
+  trigger: 'auto' | 'manual';
+  requestedBy: { id: string; name: string } | null;
+  agent: { id: string; name: string } | null;
+  status: string;
+  /** Why it was skipped, failed or not posted. */
+  reason: string | null;
+  counts: { major: number; minor: number; open: number } | null;
+  comparison: { status: string; reason: string | null; ref: string; missing: number; notAskedFor: number; unclear: number } | null;
+  postedUrl: string | null;
+  runId: string | null;
+  taskRunId: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface PullRequest {
+  id: string;
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  draft: boolean;
+  isFork: boolean;
+  headRef: string;
+  headSha: string;
+  baseRef: string | null;
+  authorLogin: string | null;
+  repository: { id: string; fullName: string; provider: string };
+  tasks: Array<{ id: string; ref: string; title: string }>;
+  updatedAt: string;
+  lastReview: Review | null;
+}
+
+export interface ReviewDetail extends Omit<Review, 'comparison'> {
+  summary: string | null;
+  findings: ReviewFinding[];
+  comparison: ReviewComparison | null;
+  costUsd: number;
+  pullRequest: PullRequest;
+}
+
+/** A row of the project's list of reviews. */
+export interface ListedReview extends Review {
+  costUsd: number;
+  pullRequest: { id: string; number: number; title: string; url: string; state: string };
+}
+
+export interface CodeReviewAgent { id: string; name: string; runtime: string; enabled: boolean; assignable: boolean }
+
+export interface CodeReviewSettings {
+  projectId: string;
+  agent: { id: string; name: string } | null;
+  reviewEnabled: boolean;
+  maxChangedLines: number;
+  monthlyBudgetUsd: number;
+  maxRunUsd: number;
+  instructions: string;
+  version: number;
+  month: { spentUsd: number; reservedUsd: number };
+  blockers: ReviewBlocker[];
+  agents: CodeReviewAgent[];
+  canEdit: boolean;
+}
+
+/** Whether a review is still going: queued, or reading the code. */
+export const reviewIsActive = (r: { status: string } | null | undefined): boolean => r?.status === 'queued' || r?.status === 'running';
+
+/** The live stream refreshes these; while a review goes they also poll, for a stream that dropped. */
+const POLL_MS = 5_000;
+/** An edited title or description moves a pull request between tasks, and no event tells of it. */
+const WATCH_MS = 60_000;
+
+/** `watch`: the list may change on its own, so it is read again on the window's focus and once a minute while the page is visible. */
+export function useTaskPullRequests(taskId: string, watch = false): UseQueryResult<PullRequest[]> {
+  return useQuery({
+    queryKey: ['task-pull-requests', taskId],
+    queryFn: () => api.get<{ data: PullRequest[] }>(`/tasks/${taskId}/pull-requests`).then((r) => r.data),
+    refetchInterval: (q) => ((q.state.data ?? []).some((pr) => reviewIsActive(pr.lastReview)) ? POLL_MS : watch ? WATCH_MS : false),
+    refetchOnWindowFocus: watch,
+  });
+}
+
+export interface ReviewPage { data: ListedReview[]; nextCursor: string | null }
+
+/** The project's reviews, newest first; `pullRequestId` narrows them to one pull request. */
+export function useProjectReviews(projectId: string, opts: { limit: number; pullRequestId?: string; enabled?: boolean }): UseQueryResult<ReviewPage> {
+  const q = qs({ limit: opts.limit, pullRequestId: opts.pullRequestId });
+  return useQuery({
+    queryKey: ['project-reviews', projectId, q],
+    queryFn: () => api.get<ReviewPage>(`/projects/${projectId}/pull-request-reviews${q}`),
+    enabled: opts.enabled ?? true,
+    placeholderData: keepPreviousData,
+    refetchInterval: (query) => ((query.state.data?.data ?? []).some(reviewIsActive) ? POLL_MS : false),
+  });
+}
+
+export function useReview(id: string): UseQueryResult<ReviewDetail> {
+  return useQuery({
+    queryKey: ['pull-request-review', id],
+    queryFn: () => api.get<ReviewDetail>(`/pull-request-reviews/${id}`),
+    refetchInterval: (q) => (reviewIsActive(q.state.data) ? POLL_MS : false),
+  });
+}
+
+const settingsKey = (projectId: string) => ['code-review', projectId];
+
+export function useCodeReviewSettings(projectId: string, enabled = true): UseQueryResult<CodeReviewSettings> {
+  return useQuery({
+    queryKey: ['code-review', projectId],
+    queryFn: () => api.get<CodeReviewSettings>(`/projects/${projectId}/code-review`),
+    enabled,
+  });
+}
+
+/** `changed`: somebody else changed what the edit rests on, so nothing was saved. */
+export type SaveOutcome = 'saved' | 'changed' | 'failed';
+
+class ChangedElsewhere extends Error {}
+
+/**
+ * Changes to the settings. Saves run one after another, each over the
+ * settings as they are by then, so leaving a field by a click on the switch
+ * is not a conflict with oneself, nor is somebody else's change to another
+ * field. `begin` marks where an edit starts and goes with its save: a field
+ * changed elsewhere since then is never overwritten (reviewSettings.ts).
+ */
+export function useCodeReviewEdits(projectId: string, onFailed: (e: Error) => void) {
+  const qc = useQueryClient();
+  const key = settingsKey(projectId);
+  /** What this page saved, in order. */
+  const own = useRef<SettingsValues[]>([]);
+  const cached = () => qc.getQueryData<CodeReviewSettings>(key);
+  const keep = (s: CodeReviewSettings) => {
+    // A read still on its way holds the settings as they were.
+    void qc.cancelQueries({ queryKey: key });
+    qc.setQueryData(key, s);
+  };
+  const path = `/projects/${projectId}/code-review`;
+  const mutation = useMutation({
+    scope: { id: `code-review:${projectId}` },
+    mutationFn: async ({ changes, basis }: { changes: SettingsValues; basis: Basis }) => {
+      let now = cached() ?? await api.get<CodeReviewSettings>(path);
+      for (let attempt = 1; ; attempt += 1) {
+        const plan = planSave(changes, basis, own.current, now);
+        if ('changedElsewhere' in plan) throw new ChangedElsewhere();
+        try {
+          return await api.put<CodeReviewSettings>(path, { ...changes, version: plan.version });
+        } catch (e) {
+          // Changed elsewhere since the last read: look at what, and save over it when it was another field.
+          if (!(e instanceof ApiError && e.status === 409) || attempt === 3) throw e;
+          now = await api.get<CodeReviewSettings>(path);
+          keep(now);
+        }
+      }
+    },
+    onSuccess: (saved, { changes }) => {
+      own.current.push(changes);
+      keep(saved);
+      void qc.invalidateQueries({ queryKey: ['project-audit', projectId] });
+    },
+    // Here and not with mutate(): of several saves in a row, that would tell of the last one only.
+    onError: (e) => {
+      if (e instanceof ChangedElsewhere) return undefined;
+      onFailed(e);
+      return qc.invalidateQueries({ queryKey: key });
+    },
+  });
+  return {
+    saving: mutation.isPending,
+    own: own.current as readonly SettingsValues[],
+    /** Null until the settings are read. */
+    begin: (fields: readonly SettingsField[]): Basis | null => {
+      const s = cached();
+      return s ? basisOf(s, fields, own.current.length) : null;
+    },
+    save: (changes: SettingsValues, basis: Basis): Promise<SaveOutcome> => mutation.mutateAsync({ changes, basis })
+      .then(() => 'saved' as const, (e: unknown) => (e instanceof ChangedElsewhere ? 'changed' as const : 'failed' as const)),
+  };
+}
+
+/** Everything that shows a review: after one was asked for, and on news of the live stream. */
+export function invalidateReviews(qc: QueryClient): void {
+  for (const key of ['task-pull-requests', 'project-reviews', 'pull-request-review', 'code-review']) void qc.invalidateQueries({ queryKey: [key] });
+}
+
+/** Asks for a review: of a pull request ordi knows, or of one named by its address. */
+export function useRequestReview(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (what: { pullRequestId: string } | { url: string }) => ('url' in what
+      ? api.post<ReviewDetail>(`/projects/${projectId}/pull-requests/review`, { url: what.url })
+      : api.post<ReviewDetail>(`/pull-requests/${what.pullRequestId}/review`, { projectId })),
+    onSettled: () => invalidateReviews(qc),
+  });
+}

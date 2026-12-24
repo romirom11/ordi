@@ -27,6 +27,7 @@ import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { SubtaskList } from '../components/task/SubtaskList';
 import { ActivityFeed } from '../components/task/CommentThread';
 import { AgentRunsBlock } from '../components/task/AgentRunsBlock';
+import { PullRequestsBlock } from '../components/task/PullRequestsBlock';
 import { WaitingOnBanner } from '../components/task/WaitingOn';
 import type { TaskDetail, TaskPatch, UserLite } from '../components/task/types';
 import { useT, extendDict } from '../lib/i18n';
@@ -337,6 +338,8 @@ function TaskPageView({ projectId, taskId }: { projectId: string; taskId: string
             <SubtaskList taskId={taskId} projectId={projectId} projectKey={project?.key} statuses={statuses} />
 
             <div className="my-6 h-px bg-border" />
+
+            <PullRequestsBlock taskId={taskId} projectId={projectId} canWrite={canWriteTasks} hasRepos={hasRepos} />
 
             <AgentRunsBlock taskId={taskId} canWrite={canWriteTasks} showWhenEmpty={hasAgentAssignee} />
 

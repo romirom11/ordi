@@ -21,6 +21,9 @@ import type { RuntimeUsage } from './runtime';
 import type { RunSubject } from './run-backend';
 import { assistantHooks, isPersonRun } from './assistant-hooks';
 import { automationHooks } from './automation-hooks';
+import { reviewHooks } from './review-hooks';
+import { estimatedUsage } from './review-spend';
+import { addUsage } from './runtime/usage';
 
 const { agentRuns, agentProfiles, apiTokens, users, tasks, comments } = schema;
 
@@ -37,6 +40,9 @@ export interface RunView {
   subject: RunSubject;
   taskId: string | null;
   projectId: string | null;
+  /** For a run that reviews: the pull request and the review. */
+  pullRequestId: string | null;
+  reviewId: string | null;
   trigger: string;
   status: string;
   runtime: string;
@@ -62,7 +68,7 @@ export interface RunView {
 function toView(row: RunRow & { agentName?: string | null }): RunView {
   return {
     id: row.id, agentUserId: row.agentUserId, agentName: row.agentName ?? '', subject: row.subject as RunSubject, taskId: row.taskId, projectId: row.projectId,
-    trigger: row.trigger, status: row.status, runtime: row.runtime, sessionId: row.sessionId, parentRunId: row.parentRunId,
+    pullRequestId: row.pullRequestId, reviewId: row.reviewId, trigger: row.trigger, status: row.status, runtime: row.runtime, sessionId: row.sessionId, parentRunId: row.parentRunId,
     requestedBy: row.requestedBy, commentId: row.commentId, attempts: row.attempts,
     nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null, branch: row.branch, prUrl: row.prUrl,
     summary: row.summary, error: row.error, usage: (row.usage as Record<string, unknown>) ?? {},
@@ -148,7 +154,7 @@ export async function queueRun(input: QueueRunInput): Promise<string | null> {
 }
 
 export interface QueueSubjectRunInput {
-  subject: Exclude<RunSubject, 'task'>;
+  subject: Exclude<RunSubject, 'task' | 'pull_request'>;
   /** The conversation's or the automation's id. */
   subjectId: string;
   agentUserId: string;
@@ -211,6 +217,22 @@ export async function insertSubjectRun(db: DbOrTx, input: QueueSubjectRunInput):
   return id;
 }
 
+/**
+ * The row of a run that reviews a pull request (plan 2026-12-24-001), in the
+ * caller's transaction: it is counted against the budget there, and
+ * announced once that has committed (announceQueuedRun). The caller has
+ * checked the agent and its runtime.
+ */
+export async function insertReviewRun(db: DbOrTx, input: {
+  agentUserId: string; projectId: string; pullRequestId: string; reviewId: string; trigger: 'event' | 'manual'; requestedBy: string | null; parentRunId?: string | null;
+  /** The project's limit for one run, as it is now (R38). */
+  maxBudgetUsd: string;
+}): Promise<string> {
+  const id = ulid();
+  await db.insert(agentRuns).values({ id, subject: 'pull_request', status: 'queued', runtime: 'claude_code', prompt: '', ...input });
+  return id;
+}
+
 /** A queued run's first log line, and the workers woken for it. */
 export async function announceQueuedRun(id: string, trigger: string): Promise<void> {
   await recordRunEvent(id, 'status', { status: 'queued', trigger });
@@ -254,12 +276,13 @@ export async function prunableAgentDirs(dirs: { taskId: string; agentUserId: str
  * Facts learned while the run is in flight – the session id from the
  * runtime's init message and the branch after checkout – so a worker that
  * dies mid-run leaves a row the re-queued run can resume from; and the commit
- * about to be pushed, so the forge's delivery for it finds the run.
+ * about to be pushed, so the forge's delivery for it finds the run. A review
+ * has no session to go on with: every attempt is a new one (R25).
  */
 export async function recordRunProgress(runId: string, input: { sessionId?: string | null; branch?: string | null; headSha?: string | null }): Promise<void> {
   const { db } = getDb();
-  const set: Partial<typeof agentRuns.$inferInsert> = {};
-  if (input.sessionId) set.sessionId = input.sessionId;
+  const set: Parameters<ReturnType<typeof db.update<typeof agentRuns>>['set']>[0] = {};
+  if (input.sessionId) set.sessionId = sql`case when ${agentRuns.subject} = 'pull_request' then null else ${input.sessionId} end`;
   if (input.branch) set.branch = input.branch;
   if (input.headSha) set.headSha = input.headSha;
   if (!Object.keys(set).length) return;
@@ -357,6 +380,13 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
   if (run.status !== 'claimed') return null;
   const [agent] = await db.select().from(users).where(eq(users.id, run.agentUserId));
   if (!agent) throw err.notFound('Agent not found');
+  if (run.subject === 'pull_request') {
+    // A review reaches nothing of ordi (R16), so it gets no token. The id
+    // names this start all the same: the brief's block id is derived from it.
+    await db.update(agentRuns).set({ status: 'running', startedAt: new Date(), tokenId: `none:${ulid()}` }).where(eq(agentRuns.id, runId));
+    await recordRunEvent(runId, 'status', { status: 'running' });
+    return { run: await loadRun(runId), token: '' };
+  }
   const scopes = [...(await loadRolePermissions(agent.roleId))];
   // "Ask before irreversible actions" (KD5): the run's destructive tool calls
   // wait for a person's approval. A missing profile asks too.
@@ -416,7 +446,7 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
   if (!run) throw err.notFound('Run not found');
   await db.update(agentRuns).set({
     status: input.status, summary: input.summary ?? run.summary, error: input.error ?? null,
-    sessionId: input.sessionId ?? run.sessionId, branch: input.branch ?? run.branch, prUrl: input.prUrl ?? run.prUrl,
+    sessionId: run.subject === 'pull_request' ? null : input.sessionId ?? run.sessionId, branch: input.branch ?? run.branch, prUrl: input.prUrl ?? run.prUrl,
     usage: { ...(run.usage as Record<string, unknown>), ...(input.usage ?? {}) },
     finishedAt: new Date(),
   }).where(eq(agentRuns.id, runId));
@@ -452,6 +482,10 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
   if (after!.subject === 'automation') {
     await automationHooks()?.finished(after!).catch((e) => logger.warn({ err: e, runId }, 'automation run end not recorded'));
   }
+  // A review's: posted, its comparison queued, its task told.
+  if (after!.subject === 'pull_request') {
+    await reviewHooks()?.finished(after!).catch((e) => logger.warn({ err: e, runId }, 'review run end not settled'));
+  }
   return after!;
 }
 
@@ -462,7 +496,7 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
 const MIN_PARK_MS = 5_000;
 
 /** R32: park the run until the provider's window resets; the claim query resumes it. */
-export async function parkRunForQuota(runId: string, requestedRetryAt: Date, reason: string, progress: { sessionId?: string | null; branch?: string | null } = {}): Promise<void> {
+export async function parkRunForQuota(runId: string, requestedRetryAt: Date, reason: string, progress: { sessionId?: string | null; branch?: string | null; usage?: Record<string, unknown> } = {}): Promise<void> {
   const retryAt = new Date(Math.max(requestedRetryAt.getTime(), Date.now() + MIN_PARK_MS));
   const { db } = getDb();
   const [run] = await db.select().from(agentRuns).where(eq(agentRuns.id, runId));
@@ -470,7 +504,8 @@ export async function parkRunForQuota(runId: string, requestedRetryAt: Date, rea
   await revokeRunToken(run);
   await db.update(agentRuns).set({
     status: 'waiting_quota', nextAttemptAt: retryAt, error: reason, tokenId: null, workerId: null,
-    sessionId: progress.sessionId ?? run.sessionId, branch: progress.branch ?? run.branch,
+    sessionId: run.subject === 'pull_request' ? null : progress.sessionId ?? run.sessionId, branch: progress.branch ?? run.branch,
+    ...(progress.usage ? { usage: progress.usage } : {}),
   }).where(eq(agentRuns.id, runId));
   await recordRunEvent(runId, 'status', { status: 'waiting_quota', retryAt: retryAt.toISOString(), reason });
   // Its slot is free; the run itself falls due by the clock, which a claim's recheck sees.
@@ -484,10 +519,12 @@ export async function requeueStaleRuns(staleBefore: Date): Promise<number> {
     .where(and(inArray(agentRuns.status, ['claimed', 'running']), sql`${agentRuns.updatedAt} < ${staleBefore.toISOString()}::timestamptz`));
   for (const run of rows) {
     await revokeRunToken(run);
+    // A review's lost attempt cost something, and the next one gets what is left (R38).
+    const usage = run.subject === 'pull_request' && run.status === 'running' ? addUsage(run.usage, await estimatedUsage(run, run.updatedAt)) : null;
     if (run.attempts >= 3) {
-      await finishRun(run.id, { status: 'failed', error: 'The worker running this run stopped responding' });
+      await finishRun(run.id, { status: 'failed', error: 'The worker running this run stopped responding', ...(usage ? { usage } : {}) });
     } else {
-      await db.update(agentRuns).set({ status: 'queued', workerId: null, tokenId: null, claimedAt: null, startedAt: null })
+      await db.update(agentRuns).set({ status: 'queued', workerId: null, tokenId: null, claimedAt: null, startedAt: null, ...(usage ? { usage } : {}) })
         .where(eq(agentRuns.id, run.id));
       await recordRunEvent(run.id, 'status', { status: 'queued', reason: 'worker lost' });
       wakeRunWorkers(run.id);
@@ -506,12 +543,13 @@ export async function loadRun(id: string): Promise<RunRow> {
 }
 
 /**
- * The project a run is read and managed through. Only a task's run has one;
- * a conversation's or an automation's is not reachable from these routes
- * (the assistant and automations bring their own, scoped to their owner).
+ * The project a run is read and managed through: a task's, or the one that
+ * reviews the pull request. A conversation's or an automation's run is not
+ * reachable from these routes (the assistant and automations bring their
+ * own, scoped to their owner).
  */
 function runProjectId(run: RunRow): string {
-  if (!run.projectId || run.subject !== 'task') throw err.notFound('Run not found');
+  if (!run.projectId || (run.subject !== 'task' && run.subject !== 'pull_request')) throw err.notFound('Run not found');
   return run.projectId;
 }
 
@@ -588,6 +626,12 @@ export async function retryRun(actor: Actor, id: string): Promise<RunView> {
   await assertRunWrite(actor, run);
   if ((AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(run.status)) throw err.domain('The run is still active');
   const projectId = runProjectId(run);
+  if (run.subject === 'pull_request') {
+    // A review is not run twice: the pull request is reviewed again, as it is now.
+    const hooks = reviewHooks();
+    if (!hooks) throw err.domain('Reviews are not available');
+    return toView(await loadRun(await hooks.retry(actor, run)));
+  }
   const taskId = run.taskId!;
   const { db } = getDb();
   const [member] = await db.select({ userId: schema.projectMembers.userId }).from(schema.projectMembers)

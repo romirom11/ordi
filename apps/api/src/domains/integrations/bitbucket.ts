@@ -85,7 +85,7 @@ function describeFailure(status: number, what: string, detail: string): string {
   return `Bitbucket request failed while ${what} (${status})${detail ? `: ${detail}` : ''}`;
 }
 
-async function bbFetch<T>(
+export async function bbFetch<T>(
   creds: Pick<BitbucketCredentials, 'token' | 'email'>,
   url: string,
   what: string,
@@ -115,7 +115,7 @@ async function bbFetch<T>(
 }
 
 /** `workspace/slug` → the API path segment, each half escaped. */
-function repoPath(fullName: string): string {
+export function repoPath(fullName: string): string {
   const [workspace = '', slug = ''] = fullName.split('/');
   return `/repositories/${encodeURIComponent(workspace)}/${encodeURIComponent(slug)}`;
 }
