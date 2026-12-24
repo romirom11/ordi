@@ -4,10 +4,11 @@
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Building2, FileText, FolderKanban, ListChecks, Receipt, Search, Sparkles, SquareCheck } from 'lucide-react';
+import { ArrowRight, Building2, FileText, FolderKanban, ListChecks, Receipt, Search, SquareCheck } from 'lucide-react';
 import type { ModuleKey } from '@ordi/shared';
 import { api, qs } from '../lib/api';
 import { sectionPath } from '../lib/projectNav';
+import { AssistantMark } from './assistant/AssistantMark';
 import { useModules } from './ModuleGate';
 import { Kbd, Spinner, cn } from './ui';
 import { useT, extendDict } from '../lib/i18n';
@@ -262,7 +263,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
                 selected === askIdx ? 'bg-muted text-foreground' : 'text-foreground/90',
               )}
             >
-              <span className="shrink-0"><Sparkles size={15} className="text-primary" /></span>
+              <span className="shrink-0"><AssistantMark size={15} /></span>
               <span className="min-w-0 flex-1 truncate">{q.trim()}</span>
               <span className="shrink-0 text-[11px] text-faint">{t('search.ask')}</span>
               {selected === askIdx && <Kbd>↵</Kbd>}

@@ -1,5 +1,6 @@
 /**
- * After an update, one quiet row in the sidebar footer: "What's new in vX".
+ * After an update, one quiet row in the sidebar footer: "What's new in vX", an
+ * ordinary row of the menu with a dot on its icon.
  * It opens the CHANGELOG sections of every version since the one this person
  * last saw on this device, and goes away once opened or dismissed.
  *
@@ -9,10 +10,8 @@
  * (UpdateDialogs), which counts as seen.
  */
 import { useEffect, useState } from 'react';
-import { Sparkles, X } from 'lucide-react';
+import { Gift, X } from 'lucide-react';
 import { Dialog, DialogBody } from './overlays';
-import { cn } from './ui';
-import { rowCls } from './UpdateIndicator';
 import { RailTip } from './rail';
 import { ReleaseNotes } from './ReleaseNotes';
 import { extendDict, useT } from '../lib/i18n';
@@ -68,9 +67,12 @@ export function WhatsNew() {
   return (
     <>
       <RailTip label={t('whatsNew.row').replace('{version}', `v${APP_VERSION}`)}>
-      <div className={cn(rowCls('info'), 'group/new pr-1')}>
+      <div className="nav-row group/new anim-fade-in flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] pr-1 text-[13px] text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground">
         <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 flex-1 items-center gap-2.5">
-          <Sparkles size={16} className="shrink-0" />
+          <span className="relative shrink-0 text-faint transition-colors group-hover/new:text-muted-foreground">
+            <Gift size={16} />
+            <span aria-hidden className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-[hsl(var(--primary-text))]" />
+          </span>
           <span className="nav-label flex-1 truncate text-left">{t('whatsNew.row').replace('{version}', `v${APP_VERSION}`)}</span>
         </button>
         <button

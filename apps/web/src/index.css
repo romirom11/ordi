@@ -264,12 +264,20 @@ body {
    the sidebar instead of snapping. */
 .app-main, .tab-strip-row { transition: padding-left var(--duration-fast) var(--ease-smooth-out); }
 
+/* The assistant's mark (AssistantMark). At work the dot goes round with the gap
+   it sits in: the ring is even, so only they are seen to move. */
+.mark-dot { fill: hsl(var(--primary-text)); }
+.mark-orbit { animation: spin 2.6s linear infinite; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+  /* Standing still, a circle of dots says it is at work. */
+  .mark-orbit { animation: none; }
+  .mark-orbit .mark-ring { stroke-dasharray: 0.001 0.999; }
 }
 
 /* The project description on the overview reads as flow text, like a task's

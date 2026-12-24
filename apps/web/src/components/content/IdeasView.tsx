@@ -11,7 +11,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Bot, CircleDot, ExternalLink, Hash, Lightbulb, SignalHigh, Sparkles, Tag, Trash2, UserCircle2 } from 'lucide-react';
+import { Bot, CircleDot, ExternalLink, Hash, Lightbulb, SignalHigh, SquarePen, Tag, Trash2, UserCircle2 } from 'lucide-react';
 import { CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
@@ -291,7 +291,7 @@ function IdeaRow({ idea: i, onOpen, onMake, onOpenItem }: {
         ) : i.status === 'new' && i.access.edit ? (
           // On a phone the label would take the topic's room: the icon stays, named for assistive tech.
           <Button size="xs" variant="outline" onClick={onMake} data-testid="idea-make" aria-label={t('idea.make')}>
-            <Sparkles size={12} /> <span className="hidden sm:inline">{t('idea.make')}</span>
+            <SquarePen size={12} /> <span className="hidden sm:inline">{t('idea.make')}</span>
           </Button>
         ) : null}
       </div>
@@ -526,7 +526,7 @@ function IdeaBody({ idea, brand, onGone, onMake }: { idea: ContentIdea; brand?: 
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
         {edit && <Button type="submit" size="sm" variant="primary" disabled={!dirty || !d.topic.trim() || save.isPending}>{t('idea.save')}</Button>}
         {edit && idea.status === 'new' && (
-          <Button type="button" size="sm" variant="outline" onClick={onMake} disabled={dirty}><Sparkles size={13} /> {t('idea.make')}</Button>
+          <Button type="button" size="sm" variant="outline" onClick={onMake} disabled={dirty}><SquarePen size={13} /> {t('idea.make')}</Button>
         )}
         {dirty && <Button type="button" size="sm" variant="ghost" onClick={reload}>{t('idea.discard')}</Button>}
         {idea.access.delete && (
