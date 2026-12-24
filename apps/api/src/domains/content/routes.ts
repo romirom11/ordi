@@ -27,7 +27,7 @@ import {
   contentCrmLinkSchema, contentCrmUnlinkQuerySchema,
   contentAssetInputSchema, contentAssetPatchSchema, contentAssetListQuerySchema, contentAssetVersionInputSchema,
   contentAssetRejectSchema, contentItemAssetAttachSchema, contentItemAssetOrderSchema, contentItemAssetDetachQuerySchema,
-  contentWritingInputSchema, contentChannelInputSchema, contentPublishNowSchema, contentDeliverySettleSchema,
+  contentWritingInputSchema, contentChannelInputSchema, contentPublishNowSchema, contentDeliverySettleSchema, contentReviewLinkInputSchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, requireSession, currentActor } from '../../core/auth';
@@ -41,6 +41,7 @@ import * as media from './media';
 import * as writing from './writing';
 import * as publishing from './publishing';
 import * as deliveries from './deliveries';
+import * as reviewLinks from './review-links';
 
 /** A JSON body, or {} when the request sends none: the schema then names what is missing. */
 async function body(c: { req: { text: () => Promise<string> } }): Promise<unknown> {
@@ -161,6 +162,12 @@ export function contentRoutes() {
     c.json(await deliveries.publishNow(currentActor(c), c.req.param('id'), contentPublishNowSchema.parse(await body(c)).snapshotHash)));
   app.post('/content/items/:id/delivery/settle', async (c) =>
     c.json(await deliveries.settleDelivery(currentActor(c), c.req.param('id'), contentDeliverySettleSchema.parse(await body(c)))));
+  // ── A client's page for publications in review (U6); the page itself is public (domains/public) ──
+  app.get('/content/review-links', async (c) => c.json({ data: await reviewLinks.listReviewLinks(currentActor(c), { brandId: c.req.query('brandId') || undefined }) }));
+  app.post('/content/review-links', async (c) =>
+    c.json(await reviewLinks.createReviewLink(currentActor(c), contentReviewLinkInputSchema.parse(await body(c))), 201));
+  app.delete('/content/review-links/:id', async (c) => c.json(await reviewLinks.revokeReviewLink(currentActor(c), c.req.param('id'))));
+
   app.post('/content/items/:id/duplicate', async (c) =>
     c.json(await items.duplicateItem(currentActor(c), c.req.param('id'), contentItemDuplicateSchema.parse(await c.req.json()).accountId), 201));
   app.get('/content/items/:id/versions', async (c) =>

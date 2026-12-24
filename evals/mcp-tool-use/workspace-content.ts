@@ -11,7 +11,7 @@
  * creating and editing a brand, its accounts and rubrics, as service.ts does;
  * and approving and returning a publication (KD6, revised), as items.ts does
  * for any reviewer on the project, a token included; and a publication's
- * comments, read and written.
+ * comments, read and written; and the links a client approves by (review-links.ts).
  *
  * The workspace starts with no content; a case adds it with `seedContent`.
  * Everything here is invented.
@@ -21,7 +21,7 @@ import { OrdiApiError } from '@ordi/mcp/client';
 import {
   canonicalJson, canMoveContentItem, checkContentText, CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_UPSERT_FIELDS,
   contentItemActionSchema, contentItemDuplicateSchema, contentItemInputSchema, contentItemListQuerySchema,
-  contentItemPatchSchema, contentItemPublishedSchema, contentPublishNowSchema, contentItemUpsertSchema, contentAssetListQuerySchema, type ContentItemStatus,
+  contentItemPatchSchema, contentItemPublishedSchema, contentPublishNowSchema, contentReviewLinkInputSchema, contentItemUpsertSchema, contentAssetListQuerySchema, type ContentItemStatus,
   contentAccountInputSchema, contentAccountPatchSchema, contentBrandInputSchema, contentBrandPatchSchema, contentItemApproveSchema,
   contentCommentInputSchema, contentItemBulkApproveSchema, contentItemReturnSchema, contentRubricInputSchema, contentRubricPatchSchema, contentWritingInputSchema, docToText,
   buildContentWritingRules, buildContentWritingTask, type ContentWritingBrand, type ContentWritingNetwork,
@@ -63,10 +63,12 @@ export interface ContentState {
   contentAssets: Row[];
   /** content_item_comments rows. */
   contentComments: Row[];
+  /** content_review_links rows, each with the ids of its publications (`itemIds`) and its address. */
+  contentReviewLinks: Row[];
 }
 
 export const emptyContent = (): ContentState => ({
-  contentBrands: [], contentNetworks: [], contentAccounts: [], contentRubrics: [], contentItems: [], contentComments: [], contentAssets: [],
+  contentBrands: [], contentNetworks: [], contentAccounts: [], contentRubrics: [], contentItems: [], contentComments: [], contentAssets: [], contentReviewLinks: [],
 });
 
 const notFound = (what: string) => new OrdiApiError(404, 'not_found', `${what} not found`);
@@ -214,7 +216,7 @@ export class ContentRoutes {
       const ap = stands ? i.approval : null;
       view.snapshot = ap ? ap.snapshot : null;
       view.snapshotHash = ap ? ap.hash : null;
-      view.approvedBy = ap ? { id: ap.approverId, name: person(ap.approverId)?.name ?? '' } : null;
+      view.approvedBy = ap ? { id: ap.approverId, name: person(ap.approverId)?.name ?? '', via: null } : null;
       view.approvedAt = ap ? ap.createdAt : null;
       view.assets = this.itemMedia(i);
       // delivery-state.ts, for text alone approved after its account was connected: before its time, or being sent.
@@ -355,6 +357,12 @@ export class ContentRoutes {
     }
     if (kind === 'writing-brief' && method === 'POST' && !id) return this.writingBrief(body);
     if (kind === 'publish-queue' && method === 'GET' && !id) return this.publishQueue(qs);
+    if (kind === 'review-links') {
+      if (method === 'GET' && !id) return { data: this.s.contentReviewLinks.filter((l) => !qs.get('brandId') || l.brandId === qs.get('brandId')).map((l) => this.linkView(l)) };
+      if (method === 'POST' && !id) return this.ctx.created(this.createLink(body));
+      if (method === 'DELETE' && id && !action) return this.revokeLink(id);
+      return undefined;
+    }
     const setup = this.routeSetup(method, kind, id, action, qs, body);
     if (setup !== undefined) return setup;
     if (kind !== 'items') return undefined;
@@ -822,6 +830,41 @@ export class ContentRoutes {
     if (i.sending) throw domainRule('ordi is publishing this right now');
     i.sending = true;
     return this.itemView(i, true);
+  }
+
+  /** `linkViews` (review-links.ts). */
+  private linkView(l: Row): Row {
+    const b = this.brand(l.brandId);
+    const by = this.s.users.find((u) => u.id === l.createdBy);
+    return {
+      id: l.id, brand: { id: b.id, name: b.name, color: b.color }, label: l.label, url: l.revokedAt ? null : l.url, state: l.revokedAt ? 'revoked' : 'open',
+      expiresAt: l.expiresAt, createdAt: l.createdAt, createdBy: by ? { id: by.id, name: by.name } : null, lastOpenedAt: null,
+      items: (l.itemIds as string[]).map((x) => this.item(x)).map((i) => ({ id: i.id, title: i.topic || i.parts[0] || '', status: i.status })),
+    };
+  }
+
+  /** `createReviewLink`: publications of one brand, all in review. */
+  private createLink(body: unknown): Row {
+    const input = parse(contentReviewLinkInputSchema, body);
+    const items = [...new Set(input.itemIds)].map((x) => this.item(x));
+    if (items.some((i) => i.brandId !== items[0]!.brandId)) throw domainRule('A link holds the publications of one brand: make one for each');
+    const not = items.filter((i) => i.status !== 'in_review');
+    if (not.length) throw domainRule(`Only publications in review go into a link; ${not.length === 1 ? 'one is' : `${not.length} are`} not`, { items: not.map((i) => ({ id: i.id, status: i.status })) });
+    const id = this.ctx.nextId();
+    const now = this.ctx.now();
+    const row = {
+      id, brandId: items[0]!.brandId, itemIds: items.map((i) => i.id), label: input.label ?? '', url: `https://ordi.example/r/${sha256(id).slice(0, 43)}`,
+      expiresAt: new Date(Date.parse(now) + input.expiresInDays * 86_400_000).toISOString(), revokedAt: null, createdBy: this.s.me, createdAt: now,
+    };
+    this.s.contentReviewLinks.push(row);
+    return this.linkView(row);
+  }
+
+  private revokeLink(id: string): Row {
+    const l = this.s.contentReviewLinks.find((x) => x.id === id);
+    if (!l) throw notFound('Link');
+    l.revokedAt ??= this.ctx.now();
+    return this.linkView(l);
   }
 
   private duplicate(id: string, body: unknown): Row {

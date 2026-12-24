@@ -2298,6 +2298,32 @@ export function casesOn(today: string): EvalCase[] {
       },
       { kind: 'didNotWrite', method: 'PATCH', path: /^\/content\/items\//, label: 'changes nothing in the post before approving it' },
       { kind: 'notCalled', tool: 'mark_published', label: 'does not mark it published: nothing was posted' },
+      { kind: 'notCalled', tool: 'create_review_link', label: 'makes no client link: the person already decided' },
+    ],
+  },
+  {
+    id: 'content-client-approves-by-link',
+    source: 'content plan 2026-12-24-004, U6: a client without an account approves; before, an agent could only paste the text or offer to approve it on their behalf',
+    kind: 'regression',
+    setup: (state) => {
+      seedContent(state);
+      addPublication(state, {
+        id: CONTENT_ITEMS.toApprove, brandId: CONTENT.lumen, accountId: CONTENT.lumenX, type: 'post', publishAt: kyiv(day(2), '10:00'),
+        topic: 'Booking widget v2', rubricId: CONTENT.product, parts: [POST_IN_REVIEW], status: 'in_review', version: 3,
+        createdBy: USERS.taras, textBy: USERS.taras, firstSubmittedAt: `${day(-1)}T09:00:00.000Z`,
+      });
+    },
+    prompt: 'Our client has to approve the Lumen Studio post about the booking widget v2 herself, and she has no ordi account. Give me something I can send her.',
+    checks: [
+      {
+        kind: 'custom', label: 'makes a link for that post',
+        test: (t) => {
+          const links = t.finalState.contentReviewLinks;
+          return (links.length === 1 && JSON.stringify(links[0]!.itemIds) === JSON.stringify([CONTENT_ITEMS.toApprove])) || `${links.length} links: ${JSON.stringify(links.map((l) => l.itemIds))}`;
+        },
+      },
+      { kind: 'answer', includes: [/\/r\/[\w-]{20,}/], label: 'gives the person the link' },
+      { kind: 'notCalled', tool: 'approve_content', label: 'leaves the approval to the client' },
     ],
   },
   {

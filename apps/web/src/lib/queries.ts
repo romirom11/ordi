@@ -768,7 +768,8 @@ export interface ContentItem {
   /** The card only. */
   snapshot?: ContentSnapshot | null;
   snapshotHash?: string | null;
-  approvedBy?: { id: string; name: string } | null;
+  /** `via`: a client approved it on a link's page; `name` is then what they typed, if anything. */
+  approvedBy?: { id: string | null; name: string; via: 'client_link' | null } | null;
   approvedAt?: string | null;
   warnings?: ContentTextWarningView[];
   /** The card only: the media pinned on it, in order (U6). */
@@ -788,6 +789,29 @@ export function useContentItems(query: Record<string, string | number | undefine
     queryKey: ['content-items', q],
     queryFn: () => api.get<{ data: ContentItem[] }>(`/content/items${q}`).then((r) => r.data),
     enabled,
+  });
+}
+
+/** A client's page for publications in review (plan 2026-12-24-004, U6). */
+export interface ContentReviewLink {
+  id: string;
+  brand: { id: string; name: string; color: string };
+  label: string;
+  /** Null once it is dead. */
+  url: string | null;
+  state: 'open' | 'expired' | 'revoked';
+  expiresAt: string;
+  createdAt: string;
+  createdBy: { id: string; name: string } | null;
+  lastOpenedAt: string | null;
+  items: { id: string; title: string; status: ContentItemStatus }[];
+}
+
+export function useContentReviewLinks(brandId: string | undefined): UseQueryResult<ContentReviewLink[]> {
+  return useQuery({
+    queryKey: ['content-review-links', brandId],
+    queryFn: () => api.get<{ data: ContentReviewLink[] }>(`/content/review-links${qs({ brandId })}`).then((r) => r.data),
+    enabled: !!brandId,
   });
 }
 

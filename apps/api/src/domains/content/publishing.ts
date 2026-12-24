@@ -31,7 +31,7 @@ import { addDays, dayWindow, digestSettings } from './digest';
 import { deliveriesOf, sendsItself } from './delivery-state';
 import { itemCards, itemLabel, itemRows, type ContentItemView } from './items';
 
-const { contentAccounts, contentChannels, contentItems, contentBrands, contentItemApprovals, contentPublishReminders, projects, users } = schema;
+const { contentAccounts, contentChannels, contentItems, contentBrands, contentItemApprovals, contentPublishReminders, contentReviewLinks, projects, users } = schema;
 
 const DAY_MS = 86_400_000;
 /** How far ahead the queue looks after today. */
@@ -73,12 +73,13 @@ export async function publishQueue(actor: Actor, opts: { brandId?: string } = {}
   const [dueViews, laterViews] = await Promise.all([itemCards(actor, due.slice(0, MOST_DUE)), itemRows(actor, later)]);
   const yours: string[] = [];
   const publishers = publisherLookup();
+  const approvers = await approversOf(dueViews.map((v) => v.id));
   for (const v of dueViews) {
     // Another person's own assignment is settled without a lookup.
     if (new Date(v.publishAt!) > now || (v.assignee && v.assignee.id !== actor.userId)) continue;
     // ordi's own to send: it is somebody's only once that failed (delivery-state.ts).
     if (v.delivery && ['scheduled', 'sending', 'waiting'].includes(v.delivery.state)) continue;
-    if (await publishers({ projectId: v.brand.projectId, assigneeId: v.assignee?.id ?? null, createdBy: v.createdBy, approverId: v.approvedBy?.id ?? null }) === actor.userId) yours.push(v.id);
+    if (await publishers({ projectId: v.brand.projectId, assigneeId: v.assignee?.id ?? null, createdBy: v.createdBy, approverId: approvers.get(v.id) ?? null }) === actor.userId) yours.push(v.id);
   }
   return { date, timeZone, due: dueViews, moreDue: due.length > MOST_DUE, yours, later: laterViews };
 }
@@ -111,9 +112,18 @@ function publisherLookup() {
 }
 
 async function publisherOf(item: { id: string; assigneeId: string | null; createdBy: string | null }, projectId: string, lookup = publisherLookup()): Promise<string | null> {
-  const [approval] = item.assigneeId ? [] : await getDb().db.select({ approverId: contentItemApprovals.approverId }).from(contentItemApprovals)
-    .where(eq(contentItemApprovals.itemId, item.id)).orderBy(desc(contentItemApprovals.createdAt)).limit(1);
-  return lookup({ projectId, assigneeId: item.assigneeId, createdBy: item.createdBy, approverId: approval?.approverId ?? null });
+  const approverId = item.assigneeId ? null : (await approversOf([item.id])).get(item.id) ?? null;
+  return lookup({ projectId, assigneeId: item.assigneeId, createdBy: item.createdBy, approverId });
+}
+
+/** Who approved each, in the workspace: for a client's approval through a link, whoever sent them the link (review-links.ts). */
+async function approversOf(itemIds: string[]): Promise<Map<string, string | null>> {
+  if (!itemIds.length) return new Map();
+  const rows = await getDb().db.selectDistinctOn([contentItemApprovals.itemId], {
+    itemId: contentItemApprovals.itemId, approverId: contentItemApprovals.approverId, linkBy: contentReviewLinks.createdBy,
+  }).from(contentItemApprovals).leftJoin(contentReviewLinks, eq(contentReviewLinks.id, contentItemApprovals.reviewLinkId))
+    .where(inArray(contentItemApprovals.itemId, itemIds)).orderBy(contentItemApprovals.itemId, desc(contentItemApprovals.createdAt));
+  return new Map(rows.map((r) => [r.itemId, r.approverId ?? r.linkBy]));
 }
 
 /** ordi sends it, or began to: a failure is told by the delivery itself. */
@@ -173,10 +183,9 @@ export async function publishFailureFor(itemId: string, startedBy: string | null
     .innerJoin(contentBrands, eq(contentBrands.id, contentItems.brandId)).where(eq(contentItems.id, itemId));
   if (!row || row.item.deletedAt || row.item.status !== 'approved') return null;
   // Unlike the reminder, it is nobody's routine: an agent's publication, too, ends with a person who can look in the channel.
-  const [approval] = await getDb().db.select({ approverId: contentItemApprovals.approverId }).from(contentItemApprovals)
-    .where(eq(contentItemApprovals.itemId, itemId)).orderBy(desc(contentItemApprovals.createdAt)).limit(1);
+  const approver = (await approversOf([itemId])).get(itemId);
   let userId: string | null = null;
-  for (const id of [startedBy, row.item.assigneeId, row.item.createdBy, approval?.approverId]) {
+  for (const id of [startedBy, row.item.assigneeId, row.item.createdBy, approver]) {
     if (id && await userWritesContent(id, row.brand.projectId)) { userId = id; break; }
   }
   if (!userId) return null;

@@ -126,6 +126,21 @@ you switch "Tomorrow's publications" off under Profile → Notifications.
   the account and the time. Any later change to those sends the
   publication back to draft, and it needs approval again.
 
+### When the client approves
+
+For a client without an ordi account, open Content → Client approval. Pick
+the brand and the publications in review, press "Create link", copy it and
+send it to the client. An agent can make the link too, with
+`create_review_link`.
+
+- The client reads each post as it will go out, and approves it or asks for
+  changes. You are notified when one comes back; correct it and send it to
+  review again, and it returns to the same page.
+- The card says who approved it "via client link". The name is what they
+  typed, so send the link only to the person who decides.
+- The link works for 14 days unless you choose otherwise. "Turn off" stops
+  it at once; what was decided stays.
+
 ## 5. Publish (the publisher agent)
 
 - Read the approved publication with `get_content`. Its `snapshot` is what

@@ -3,6 +3,7 @@ import { getDb, schema, eq, and, or, ne, isNull, isNotNull, asc, desc, inArray, 
 import { ulid } from 'ulid';
 import {
   publicQuoteDecisionSchema, careersApplySchema,
+  contentClientDecisionSchema,
   parseTaskRefs, computePaidState, type EventType,
   MAX_UPLOAD_BYTES, normalizeIntakeFormConfig, visibleIntakeFields,
   invoicePaymentDetails, type InvoicePaymentFields, type PaymentAccountSettings,
@@ -39,6 +40,7 @@ import { completeConnectorOAuth } from '../agents/connector-oauth';
 import { storeGithubAppConfig, runtimeConfig } from '../../lib/runtime-config';
 import { renderInvoicePdf, renderQuotePdf } from '../finance/pdf';
 import { taxRateLabel, invoiceCredited } from '../finance/service';
+import { clientReview, decideByLink } from '../content/review-links';
 
 /**
  * The invoices and quotes a client may open by link. A draft has a token from
@@ -352,6 +354,16 @@ export function publicRoutes() {
       });
     });
     return c.json({ ok: true });
+  });
+
+  // ── A client's review of publications, without an account (PRD §12a.12) ──
+  app.get('/r/:token', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(await clientReview(c.req.param('token')));
+  });
+  app.post('/r/:token/items/:id/decision', vetFileLinksIn, async (c) => {
+    if (!rateLimitOk(`review:${clientIp(c)}`, 60)) throw err.rateLimited('Too many decisions at once: try again in a minute');
+    return c.json(await decideByLink(c.req.param('token'), c.req.param('id'), contentClientDecisionSchema.parse(await c.req.json())));
   });
 
   // ── Light client portal (PRD §11.8) ──

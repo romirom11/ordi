@@ -106,7 +106,7 @@ async function notify(
         ref: (payload.ref as string) ?? entityRef ?? '',
         title: (payload.title as string) ?? '',
         status: (payload.statusName as string) ?? '',
-        actor: (payload.actorName as string) ?? tr(locale, 'notify.someone'),
+        actor: (payload.actorName as string) ?? tr(locale, payload.clientLink ? 'notify.client' : 'notify.someone'),
         decision: (payload.decision as string) ?? '',
         total: Number(payload.total ?? 0),
         overdue: Number(payload.overdue ?? 0),
@@ -484,7 +484,7 @@ const notifications: Consumer = {
         break;
       // Whoever wrote and whoever owns a returned publication: it is theirs to fix.
       case 'content.returned':
-        await notify(ev.id, [p.assigneeId, p.createdBy], 'content.returned', p.ref ?? null, p, { ...self, contentItemId: ev.aggregateId });
+        await notify(ev.id, [p.assigneeId, p.createdBy, p.linkBy], 'content.returned', p.ref ?? null, p, { ...self, contentItemId: ev.aggregateId });
         break;
       case 'content.mentioned':
         await notify(ev.id, p.mentions ?? [], 'content.mentioned', p.ref ?? null, p, { ...self, contentItemId: ev.aggregateId });

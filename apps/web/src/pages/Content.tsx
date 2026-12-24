@@ -14,7 +14,7 @@
  *   side panel at /content/media/:id. Not offered to a guest of a project.
  */
 import { useState } from 'react';
-import { CalendarDays, Image as ImageIcon, Lightbulb, Megaphone, Plus, Search, Send, Tag } from 'lucide-react';
+import { CalendarDays, Image as ImageIcon, Lightbulb, Link2, Megaphone, Plus, Search, Send, Tag } from 'lucide-react';
 import { useT } from '../lib/i18n';
 import { useNavigate } from '../lib/router';
 import { useContentBrands, type ContentBrand } from '../lib/queries';
@@ -29,6 +29,7 @@ import { ContentPlan, writableBrands } from '../components/content/ContentPlan';
 import { IdeasView } from '../components/content/IdeasView';
 import { MediaLibrary } from '../components/content/MediaLibrary';
 import { ToPublish } from '../components/content/ToPublish';
+import { ReviewLinksDialog } from '../components/content/ReviewLinks';
 import { AssetPanel } from '../components/content/AssetPanel';
 import { TabToolbar, ToolbarPortal, ToolbarSearch } from '../components/views/ViewControls';
 import { useCan } from '../lib/auth';
@@ -36,6 +37,7 @@ import '../components/content/planI18n';
 import '../components/content/ideasI18n';
 import '../components/content/mediaI18n';
 import '../components/content/publishI18n';
+import '../components/content/reviewI18n';
 
 type ContentTab = 'plan' | 'publish' | 'ideas' | 'brands' | 'media';
 
@@ -51,6 +53,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
   // The guided start of a brand: from the Brands tab, or to write the first post.
   const [starting, setStarting] = useState<null | 'brand' | 'write'>(null);
   const [creatingItem, setCreatingItem] = useState(false);
+  const [clientLinks, setClientLinks] = useState(false);
   const [firstAccount, setFirstAccount] = useState<string | null>(null);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
   const [brandQuery, setBrandQuery] = useState('');
@@ -72,7 +75,10 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
         actions={
           // The one primary action of the tab, as CRM's New deal.
           tab === 'plan' ? (writableBrands(list).length > 0 && (
-            <Button size="sm" onClick={() => setCreatingItem(true)}><Plus size={14} /> {t('content.newItem')}</Button>
+            <>
+              <Button size="sm" variant="outline" onClick={() => setClientLinks(true)}><Link2 size={14} /> {t('content.links.open')}</Button>
+              <Button size="sm" onClick={() => setCreatingItem(true)}><Plus size={14} /> {t('content.newItem')}</Button>
+            </>
           )) : tab === 'brands' ? (mayCreate && (
             <Button size="sm" onClick={() => setStarting('brand')}><Plus size={14} /> {t('content.newBrand')}</Button>
           )) : undefined
@@ -121,6 +127,7 @@ export function ContentPage({ brandId, assetId, tab = 'plan' }: { brandId?: stri
         />
       )}
 
+      <ReviewLinksDialog open={clientLinks} onClose={() => setClientLinks(false)} brands={writableBrands(list)} />
       <BrandPanel brandId={brandId ?? null} onClose={() => navigate('/content/brands')} />
       {library && <AssetPanel assetId={assetId ?? null} onClose={() => navigate('/content/media')} />}
       <BrandStart

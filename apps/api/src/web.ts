@@ -49,7 +49,7 @@ export function webDistDir(): string | null {
  * answered with the SPA before the public router sees it; fetches, which ask
  * for JSON, still reach the API. The prefixes mirror apps/web/src/main.tsx.
  */
-export const PUBLIC_PAGE_PREFIXES = ['/i/', '/q/', '/portal/', '/intake/', '/careers/'];
+export const PUBLIC_PAGE_PREFIXES = ['/i/', '/q/', '/r/', '/portal/', '/intake/', '/careers/'];
 
 export function isPublicPagePath(p: string): boolean {
   return PUBLIC_PAGE_PREFIXES.some((prefix) => p.startsWith(prefix));
