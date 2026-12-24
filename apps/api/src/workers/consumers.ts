@@ -26,7 +26,7 @@ import { startFromEvent } from '../domains/automations/service';
 import { userCanSeeContentItem } from '../domains/content/access';
 import { itemLabel } from '../domains/content/items';
 import { contentDigestFor } from '../domains/content/digest';
-import { publishFailureFor, publishReminderFor } from '../domains/content/publishing';
+import { lateReminderFor, publishFailureFor, publishReminderFor } from '../domains/content/publishing';
 import { compareReceived } from '../domains/scope/comparison';
 import { noticeEvent } from '../domains/suggestions/engine';
 
@@ -118,6 +118,7 @@ async function notify(
         waitingReply: Number(payload.waitingReply ?? 0),
         notApproved: Number(payload.notApproved ?? 0),
         date: (payload.date as string) ?? '',
+        count: Number(payload.count ?? 0),
         nurtureDue: Number(payload.nurtureDue ?? 0),
         noNextAction: Number(payload.noNextAction ?? 0),
         outcome: (payload.outcome as string) ?? '',
@@ -128,7 +129,9 @@ async function notify(
         workspace: branding.workspaceName,
       };
       // The same news, and the same setting, as of any quote; only the words differ.
-      const known = payload.kind === 'change_order' ? type.replace(/^quote\./, 'change.') : templateFor(type);
+      const known = payload.kind === 'change_order' ? type.replace(/^quote\./, 'change.')
+        : type === 'content.publish_due' && payload.late ? (payload.count ? 'content.publish_late_many' : 'content.publish_late')
+          : templateFor(type);
       const link = notificationLink(type, payload);
       const { html, text } = renderEmail({
         locale,
@@ -520,7 +523,12 @@ const notifications: Consumer = {
       }
       // Time to publish by hand: read again, since it may have gone out or been withdrawn meanwhile (content/publishing.ts).
       case 'content.publish_due': {
-        const due = await publishReminderFor(ev.aggregateId, p.publishAt);
+        if (p.late) {
+          const late = await lateReminderFor(p.userId, p.late);
+          if (late) await notify(ev.id, [p.userId], 'content.publish_due', late.ref, late.payload, { ...self, projectId: late.first.projectId, contentItemId: late.first.itemId });
+          break;
+        }
+        const due = await publishReminderFor(ev.aggregateId, p.publishAt, { claim: p.claim });
         if (due) await notify(ev.id, [due.userId], 'content.publish_due', due.payload.ref, due.payload, { ...self, contentItemId: ev.aggregateId });
         break;
       }

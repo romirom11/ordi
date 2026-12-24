@@ -48,6 +48,11 @@ describe('notifLink', () => {
     expect(notifLink({ type: 'sales.work_digest', entityRef: null, payload: {} })).toBe('/crm/work');
     expect(notifLink({ type: 'content.digest', entityRef: null, payload: { date: '2026-12-02' } })).toBe('/content?mode=list&date=2026-12-02');
     expect(notifLink({ type: 'content.publish_due', entityRef: null, payload: { itemId: 'c1' } })).toBe('/content/publish?item=c1');
+    // Several approved after their time: the queue, and how many.
+    const many = { type: 'content.publish_due', entityRef: null, payload: { late: true, count: 3 } };
+    expect(notifLink(many)).toBe('/content/publish');
+    expect(notifText(many, (key) => key)).toBe('notif.content.publish_late_many: 3');
+    expect(notifText({ type: 'content.publish_due', entityRef: 'Solovei', payload: { late: true, itemId: 'c1' } }, (key) => key)).toBe('notif.content.publish_late: Solovei');
     expect(notifLink({ type: 'content.returned', entityRef: null, payload: { itemId: 'c1' } })).toBe('/content?item=c1');
     expect(notifLink({ type: 'agent.credential_expired', entityRef: null, payload: {} })).toBe('/settings/agents');
   });

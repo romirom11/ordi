@@ -65,7 +65,7 @@ export function DeliveryStatus({ item, disabled, className }: { item: ContentIte
   const busy = act.isPending || disabled;
 
   const line: Record<ContentDelivery['state'], ReactNode> = {
-    planned: say('planned'),
+    planned: say(d.reason === 'late' ? 'plannedLate' : d.reason === 'at_once' ? 'plannedNow' : d.reason ?? 'planned'),
     scheduled: say('scheduled', { when: item.publishAt ? fmtWhen(item.publishAt) : '' }),
     manual: say(d.reason ?? 'late'),
     sending: <>{say('sending')}{d.steps > 1 && <span className="text-muted-foreground"> {say('progress', { sent: d.sent, steps: d.steps })}</span>}</>,

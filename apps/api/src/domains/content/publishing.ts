@@ -18,8 +18,17 @@
  * waits, is read again when the notification is written; a claim that told
  * nobody is given back. After a day the moment has passed and only the queue
  * shows it.
+ *
+ * Approved after its time, a client's answer from a link for one, it is not
+ * reminded of at its time but once it can be published. Such approvals come
+ * several in one sitting, so a person is told of all of theirs together, when
+ * no more has come for a while. The approval's event says that it was late;
+ * one approved before ordi wrote that keeps to the day after its time.
+ *
+ * A reminder speaks for the approval it was claimed for: approved again
+ * before it was written, the publication has a reminder of its own coming.
  */
-import { getDb, schema, eq, and, isNull, isNotNull, gt, gte, lt, lte, or, asc, desc, inArray, sql } from '@ordi/db';
+import { getDb, schema, eq, and, isNull, isNotNull, gt, gte, lt, lte, or, asc, desc, inArray, sql, type SQL } from '@ordi/db';
 import { ulid } from 'ulid';
 import type { Actor } from '../../context';
 import { publishEvent } from '../../core/events';
@@ -31,13 +40,17 @@ import { addDays, dayWindow, digestSettings } from './digest';
 import { deliveriesOf, sendsItself } from './delivery-state';
 import { itemCards, itemLabel, itemRows, type ContentItemView } from './items';
 
-const { contentAccounts, contentChannels, contentItems, contentBrands, contentItemApprovals, contentPublishReminders, contentReviewLinks, projects, users } = schema;
+const { contentAccounts, contentChannels, contentItems, contentBrands, contentItemApprovals, contentPublishReminders, contentReviewLinks, events, projects, users } = schema;
 
 const DAY_MS = 86_400_000;
 /** How far ahead the queue looks after today. */
 const AHEAD_DAYS = 7;
 const MOST_DUE = 100;
 const MOST_LATER = 50;
+const MINUTE_MS = 60_000;
+/** Late approvals are told of once no more has come for this long, or the first has waited for that long. */
+const LATE_QUIET_MS = 10 * MINUTE_MS;
+const LATE_LONGEST_MS = 60 * MINUTE_MS;
 
 export interface PublishQueue {
   /** Today in the workspace, and its zone. */
@@ -85,9 +98,9 @@ export async function publishQueue(actor: Actor, opts: { brandId?: string } = {}
 }
 
 export interface PublishReminderResult {
-  /** Approved publications whose time came within the last day and nobody was reminded of. */
+  /** Approved publications whose time came, or that were approved after it, within the last day and nobody was reminded of. */
   due: number;
-  /** Reminders queued by this run. */
+  /** Publications reminded of by this run. */
   reminded: number;
 }
 
@@ -134,12 +147,14 @@ async function ordiSends(item: { id: string; type: string; publishAt: Date | nul
   return (await deliveriesOf([approval.id])).size > 0 || sendsItself({ item, approvedAt: approval.createdAt, channel, archived }, now) === 'yes';
 }
 
-/** The job of every minute: a reminder for each approved publication whose time has come. */
-export async function runPublishReminders(now = new Date()): Promise<PublishReminderResult> {
-  const result: PublishReminderResult = { due: 0, reminded: 0 };
-  if (!(await moduleEnabled('content'))) return result;
-  const { db } = getDb();
-  const rows = await db.select({ item: contentItems, projectId: contentBrands.projectId, channel: contentChannels, archivedAt: contentAccounts.archivedAt }).from(contentItems)
+/** When it was last approved, and whether that was after its time. */
+const approvedAt = sql`(select max(a.created_at) from ${contentItemApprovals} a where a.item_id = ${contentItems.id})`.mapWith(contentItemApprovals.createdAt);
+const approvedLate = sql`exists (select 1 from ${events} e where e.aggregate_type = 'content_item' and e.aggregate_id = ${contentItems.id}
+  and e.type = 'content.approved' and e.payload->>'late' = 'true' and e.occurred_at >= ${approvedAt})`;
+
+/** Approved publications a person may have to publish, and that match. */
+const waiting = (match: SQL | undefined, first: SQL) =>
+  getDb().db.select({ item: contentItems, projectId: contentBrands.projectId, channel: contentChannels, archivedAt: contentAccounts.archivedAt, approvedAt }).from(contentItems)
     .innerJoin(contentBrands, eq(contentBrands.id, contentItems.brandId))
     .innerJoin(projects, eq(projects.id, contentBrands.projectId))
     .innerJoin(contentAccounts, eq(contentAccounts.id, contentItems.accountId))
@@ -148,31 +163,82 @@ export async function runPublishReminders(now = new Date()): Promise<PublishRemi
     .where(and(
       // An agent's are its own job, and never fill the batch.
       or(isNull(users.id), eq(users.actorType, 'user')),
-      eq(contentItems.status, 'approved'), isNull(contentItems.deletedAt), isNull(contentBrands.deletedAt), isNull(projects.deletedAt),
-      lte(contentItems.publishAt, now), gt(contentItems.publishAt, new Date(now.getTime() - DAY_MS)),
-      sql`not exists (select 1 from ${contentPublishReminders} r where r.item_id = ${contentItems.id} and r.publish_at = ${contentItems.publishAt})`,
+      eq(contentItems.status, 'approved'), isNull(contentItems.deletedAt), isNull(contentBrands.deletedAt), isNull(projects.deletedAt), match,
     ))
-    .orderBy(asc(contentItems.publishAt)).limit(200);
-  result.due = rows.length;
+    .orderBy(first).limit(200);
+
+/** The job of every minute: a reminder for each approved publication whose time has come. */
+export async function runPublishReminders(now = new Date()): Promise<PublishReminderResult> {
+  const result: PublishReminderResult = { due: 0, reminded: 0 };
+  if (!(await moduleEnabled('content'))) return result;
+  const { db } = getDb();
+  const dayAgo = new Date(now.getTime() - DAY_MS);
   const lookup = publisherLookup();
-  for (const { item, projectId, channel, archivedAt } of rows) {
-    if (channel && await ordiSends(item, channel, !!archivedAt, now)) continue;
-    const userId = await publisherOf(item, projectId, lookup);
+  /** Who is to publish it; null when ordi sends it, or nobody is to be told. */
+  const toTell = async ({ item, projectId, channel, archivedAt }: Awaited<ReturnType<typeof waiting>>[number]) =>
+    (channel && await ordiSends(item, channel, !!archivedAt, now) ? null : publisherOf(item, projectId, lookup));
+
+  const rows = await waiting(and(
+    lte(contentItems.publishAt, now), gt(contentItems.publishAt, dayAgo), sql`not ${approvedLate}`,
+    sql`not exists (select 1 from ${contentPublishReminders} r where r.item_id = ${contentItems.id} and r.publish_at = ${contentItems.publishAt})`,
+  ), asc(contentItems.publishAt));
+  for (const row of rows) {
+    const { item, projectId } = row;
+    const userId = await toTell(row);
     if (!userId) continue;
     const queued = await db.transaction(async (tx) => {
-      const claimed = await tx.insert(contentPublishReminders).values({ id: ulid(), itemId: item.id, publishAt: item.publishAt!, userId })
+      const claim = ulid();
+      const claimed = await tx.insert(contentPublishReminders).values({ id: claim, itemId: item.id, publishAt: item.publishAt!, userId })
         .onConflictDoNothing({ target: [contentPublishReminders.itemId, contentPublishReminders.publishAt] })
         .returning({ id: contentPublishReminders.id });
       if (!claimed.length) return false;
       // Which one and who: the consumer reads the publication as it stands then.
       await publishEvent(tx, {
         type: 'content.publish_due', aggregateType: 'content_item', aggregateId: item.id,
-        payload: { itemId: item.id, userId, projectId, publishAt: item.publishAt!.toISOString() },
+        payload: { itemId: item.id, userId, projectId, publishAt: item.publishAt!.toISOString(), claim },
       });
       return true;
     });
     if (queued) result.reminded++;
   }
+
+  // Reminded of at its time, then changed and approved again: that is news too, so the older reminder does not count.
+  const late = await waiting(and(
+    approvedLate,
+    sql`not exists (select 1 from ${contentPublishReminders} r where r.item_id = ${contentItems.id} and r.publish_at = ${contentItems.publishAt} and r.created_at >= ${approvedAt})`,
+  ), desc(approvedAt));
+  const byPerson = new Map<string, typeof late>();
+  for (const row of late) {
+    const userId = await toTell(row);
+    if (userId) byPerson.set(userId, [...(byPerson.get(userId) ?? []), row]);
+  }
+  for (const [userId, theirs] of byPerson) {
+    const waited = theirs.map((r) => now.getTime() - r.approvedAt.getTime());
+    if (Math.min(...waited) < LATE_QUIET_MS && Math.max(...waited) < LATE_LONGEST_MS) continue;
+    result.reminded += await db.transaction(async (tx) => {
+      const claimed: Array<{ row: (typeof late)[number]; claim: string }> = [];
+      for (const row of theirs) {
+        const claim = ulid();
+        const [mine] = await tx.insert(contentPublishReminders).values({ id: claim, itemId: row.item.id, publishAt: row.item.publishAt!, userId })
+          .onConflictDoUpdate({
+            target: [contentPublishReminders.itemId, contentPublishReminders.publishAt], set: { id: claim, userId, createdAt: sql`now()`, updatedAt: sql`now()` },
+            setWhere: lt(contentPublishReminders.createdAt, row.approvedAt),
+          }).returning({ id: contentPublishReminders.id });
+        if (mine) claimed.push({ row, claim });
+      }
+      const [one] = claimed;
+      if (!one) return 0;
+      await publishEvent(tx, {
+        type: 'content.publish_due', aggregateType: 'content_item', aggregateId: one.row.item.id,
+        payload: {
+          itemId: one.row.item.id, userId, projectId: one.row.projectId,
+          late: claimed.map(({ row: { item }, claim }) => ({ itemId: item.id, publishAt: item.publishAt!.toISOString(), claim })),
+        },
+      });
+      return claimed.length;
+    });
+  }
+  result.due = rows.length + late.length;
   if (result.reminded) logger.info(result, 'publish reminders queued');
   return result;
 }
@@ -197,9 +263,12 @@ export async function publishFailureFor(itemId: string, startedBy: string | null
  * Who hears the reminder and what it says, as things stand now; null when
  * the publication no longer waits at that time, or nobody is left to publish
  * it. The claim is then given back: approved again for the same time, or
- * given to somebody else, it is reminded of.
+ * given to somebody else, it is reminded of. With `only`, it is also given
+ * back when it is somebody else's now. `claim` is the claim it was queued
+ * with: taken over by a newer one, or older than the approval that stands,
+ * it says nothing, as that approval is reminded of itself.
  */
-export async function publishReminderFor(itemId: string, publishAt: string): Promise<{ userId: string; payload: { ref: string } & Record<string, unknown> } | null> {
+export async function publishReminderFor(itemId: string, publishAt: string, { claim, only }: { claim?: string; only?: string } = {}): Promise<{ userId: string; payload: { ref: string } & Record<string, unknown> } | null> {
   const { db } = getDb();
   const [row] = (await moduleEnabled('content'))
     ? await db.select({ item: contentItems, brand: contentBrands }).from(contentItems)
@@ -207,11 +276,33 @@ export async function publishReminderFor(itemId: string, publishAt: string): Pro
     : [];
   const waits = row && !row.item.deletedAt && !row.brand.deletedAt && row.item.status === 'approved' && row.item.publishAt?.toISOString() === publishAt;
   const userId = waits ? await publisherOf(row.item, row.brand.projectId) : null;
-  if (!waits || !userId) {
+  if (!waits || !userId || (only && userId !== only)) {
     await db.delete(contentPublishReminders)
-      .where(and(eq(contentPublishReminders.itemId, itemId), eq(contentPublishReminders.publishAt, new Date(publishAt))));
+      .where(claim ? eq(contentPublishReminders.id, claim) : and(eq(contentPublishReminders.itemId, itemId), eq(contentPublishReminders.publishAt, new Date(publishAt))));
     return null;
+  }
+  if (claim) {
+    const [held] = await db.select({ id: contentPublishReminders.id }).from(contentPublishReminders).where(and(
+      eq(contentPublishReminders.id, claim),
+      sql`not exists (select 1 from ${contentItemApprovals} a where a.item_id = ${itemId} and a.created_at > ${contentPublishReminders.createdAt})`,
+    ));
+    if (!held) return null;
   }
   const label = await itemLabel(itemId);
   return { userId, payload: { itemId, projectId: row.brand.projectId, publishAt, ref: label?.ref ?? row.brand.name, title: label?.title ?? '' } };
+}
+
+/** The same for publications approved after their time, told of together: one is named, several are counted. `first` is one of them. */
+export async function lateReminderFor(userId: string, items: ReadonlyArray<{ itemId: string; publishAt: string; claim: string }>): Promise<{ first: { itemId: string; projectId: string }; ref: string | null; payload: Record<string, unknown> } | null> {
+  const still: Array<{ ref: string } & Record<string, unknown>> = [];
+  for (const i of items) {
+    const due = await publishReminderFor(i.itemId, i.publishAt, { claim: i.claim, only: userId });
+    if (due) still.push(due.payload);
+  }
+  const [one] = still;
+  if (!one) return null;
+  return {
+    first: { itemId: one.itemId as string, projectId: one.projectId as string },
+    ...(still.length === 1 ? { ref: one.ref, payload: { ...one, late: true } } : { ref: null, payload: { late: true, count: still.length, projectIds: [...new Set(still.map((s) => s.projectId))] } }),
+  };
 }

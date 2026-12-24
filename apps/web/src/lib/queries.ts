@@ -727,7 +727,8 @@ export interface ContentAccount {
 export interface ContentDelivery {
   state: 'planned' | 'scheduled' | 'manual' | 'sending' | 'waiting' | 'published' | 'failed' | 'unknown';
   channel: { title: string; username: string | null };
-  reason: 'before_connect' | 'late' | 'type' | null;
+  /** For a planned one, what approving it leads to when that is not going out at its time. */
+  reason: 'before_connect' | 'late' | 'type' | 'at_once' | null;
   problem: ({ code: string; message: string } & Record<string, string | number>) | null;
   error: string | null;
   sent: number;

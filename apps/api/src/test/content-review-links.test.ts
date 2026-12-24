@@ -257,4 +257,17 @@ describe('deciding', () => {
     await drainOutbox();
     expect((await json(as('owner').get('/notifications'))).data.map((n: any) => n.type)).toContain('content.publish_due');
   });
+
+  it('says nothing about the client\'s approval itself, and tells the publisher once when it came after the time', async () => {
+    const late = await post('Late', 'in_review', { publishAt: new Date(Date.now() - 30 * 3_600_000).toISOString() });
+    const ahead = await post('Ahead');
+    const link = await json(makeLink([late, ahead]));
+    for (const i of [late, ahead]) expect((await decide(tokenOf(link), await shown(tokenOf(link), i.id), { decision: 'approve' })).status).toBe(200);
+    await drainOutbox();
+    const bell = async () => (await json(as('member').get('/notifications'))).data;
+    expect(await bell()).toEqual([]);
+    await runPublishReminders(new Date(Date.now() + 11 * 60_000));
+    await drainOutbox();
+    expect(await bell()).toMatchObject([{ type: 'content.publish_due', payload: { itemId: late.id, late: true } }]);
+  });
 });

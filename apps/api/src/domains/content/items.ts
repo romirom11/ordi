@@ -1051,7 +1051,8 @@ export async function approveLoaded(actor: Actor | null, item: ItemRow, brand: B
     });
     await publishEvent(tx, {
       type: 'content.approved', aggregateType: 'content_item', aggregateId: item.id,
-      payload: eventPayload(row, brand, { snapshotHash: hash, ...viaLink(client) }), ...by(actor),
+      // Its time had passed: whoever publishes it is told once (publishing.ts).
+      payload: eventPayload(row, brand, { snapshotHash: hash, ...(row.publishAt && row.publishAt < new Date() ? { late: true } : {}), ...viaLink(client) }), ...by(actor),
     });
     await writeActivity(tx, {
       entityType: 'content_item', entityId: item.id, action: 'approved',

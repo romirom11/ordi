@@ -387,7 +387,8 @@ export async function runDeliveries(startedAt = new Date()): Promise<{ sent: num
     .innerJoin(contentChannels, and(eq(contentChannels.accountId, contentItems.accountId), isNotNull(contentChannels.token)))
     .where(and(
       eq(contentItems.status, 'approved'), isNull(contentItems.deletedAt), inArray(contentItems.type, ['post', 'thread']),
-      lte(contentItems.publishAt, now), gt(contentItems.publishAt, new Date(now.getTime() - AUTO_LATE_MS)),
+      // An hour late at the approval, and an hour after that: which of them still go, the claim decides (sendsItself).
+      lte(contentItems.publishAt, now), gt(contentItems.publishAt, new Date(now.getTime() - 2 * AUTO_LATE_MS)),
       // One already claimed for its newest approval is not a candidate: it has its own row above, or its end.
       sql`not exists (select 1 from ${contentDeliveries} d where d.approval_id = (
         select a.id from ${contentItemApprovals} a where a.item_id = ${contentItems.id} order by a.created_at desc limit 1))`,

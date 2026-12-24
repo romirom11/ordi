@@ -31,19 +31,30 @@ export function sendsItself(
   if (!i.channel?.token || i.archived || !i.item.publishAt) return 'no';
   if (!SENT_TYPES.includes(i.item.type)) return 'type';
   if (i.approvedAt < i.channel.connectedAt) return 'before_connect';
-  if (i.item.publishAt.getTime() <= now.getTime() - AUTO_LATE_MS) return 'late';
+  // Approved within that hour it goes out at once, so what was said at the approval holds until the next run too.
+  const at = i.item.publishAt.getTime();
+  const since = Math.max(at, i.approvedAt.getTime());
+  if (since - at >= AUTO_LATE_MS || now.getTime() - since >= AUTO_LATE_MS) return 'late';
   return 'yes';
+}
+
+/** What approving it now leads to: null when ordi sends it at its time, at_once when that has just passed. */
+export function onceApproved(i: Omit<Parameters<typeof sendsItself>[0], 'approvedAt'>, now = new Date()): 'at_once' | 'late' | 'type' | null {
+  const then = sendsItself({ ...i, approvedAt: now }, now);
+  if (then === 'yes') return i.item.publishAt! <= now ? 'at_once' : null;
+  return then === 'late' || then === 'type' ? then : null;
 }
 
 export interface ContentDeliveryView {
   /**
    * planned: the account is connected, and the publication is not approved
-   * yet. scheduled: ordi sends it at its time. manual: approved, and sent
+   * yet; `reason` says what approving it now leads to, when that is not
+   * going out at its time. scheduled: ordi sends it at its time. manual: approved, and sent
    * only when a person says so (`reason`). The rest as CONTENT_DELIVERY_STATUSES.
    */
   state: 'planned' | 'scheduled' | 'manual' | Exclude<ContentDeliveryStatus, never>;
   channel: { title: string; username: string | null };
-  reason: 'before_connect' | 'late' | 'type' | null;
+  reason: 'before_connect' | 'late' | 'type' | 'at_once' | null;
   /** Why the network would refuse it as it stands; `message` in English, for agents. */
   problem: (PublishProblem & { message: string }) | null;
   error: string | null;
@@ -104,7 +115,7 @@ export function deliveryView(i: {
       canPublishNow: i.item.status === 'approved' && (d.status === 'failed' || d.status === 'waiting') && !problem && !!channel.token && !i.archived,
     };
   }
-  if (i.item.status !== 'approved' || !i.approvedAt) return { ...base, state: 'planned' };
+  if (i.item.status !== 'approved' || !i.approvedAt) return { ...base, state: 'planned', reason: onceApproved({ item: i.item, channel, archived: i.archived }, now) };
   const auto = sendsItself({ item: i.item, approvedAt: i.approvedAt, channel, archived: i.archived }, now);
   if (auto === 'yes') return { ...base, state: 'scheduled', canPublishNow: !problem };
   if (auto === 'no') return null;

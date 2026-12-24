@@ -45,7 +45,8 @@ const anyOf = (col: SQL, ids: string[]): SQL => (ids.length ? sql`${col} = any($
  *
  * The tomorrow digest (content.digest) lists publications of several brands
  * and carries their projects in `projectIds`: it is hidden once the caller
- * cannot open any one of them.
+ * cannot open any one of them. So is the reminder of several publications
+ * approved after their time (content.publish_due), which counts them.
  *
  * The Inbox's Mentions section reads the bell through this same rule
  * (inbox.routes.ts), so the two never disagree on what a person may open.
@@ -80,7 +81,7 @@ export async function visibleToCaller(actor: Actor): Promise<SQL> {
     where not ${anyOf(sql`dp.id`, projectIds)})`;
   return sql`(
     (split_part(${n.type}, '.', 1) <> 'content' or ${n.payload}->>'itemId' is null or ${contentOk})
-    and (${n.type} <> 'content.digest' or ${digestOk})
+    and ((${n.type} <> 'content.digest' and (${n.type} <> 'content.publish_due' or ${n.payload}->'projectIds' is null)) or ${digestOk})
     and (${n.payload}->>'pageId' is null or ${pageOk})
     and (${n.payload}->>'pageId' is not null
       or split_part(${n.type}, '.', 1) <> all(${sql.param(PROJECT_WORK_TYPES)}::text[])
