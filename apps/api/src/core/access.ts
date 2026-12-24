@@ -82,8 +82,7 @@ export function notInDeletedProject(col: unknown): SQL {
 }
 
 /** 404 unless the project exists and is not deleted – for writes that take a bare projectId. */
-export async function assertLiveProject(projectId: string): Promise<void> {
-  const { db } = getDb();
+export async function assertLiveProject(projectId: string, db: Pick<ReturnType<typeof getDb>['db'], 'select'> = getDb().db): Promise<void> {
   const [row] = await db.select({ id: schema.projects.id }).from(schema.projects)
     .where(and(eq(schema.projects.id, projectId), isNull(schema.projects.deletedAt)));
   if (!row) throw err.notFound('Project not found');

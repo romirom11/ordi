@@ -12,7 +12,7 @@
  *   PATCH /recurring-payments/:id (+version)
  *   DELETE /recurring-payments/:id
  */
-import { useMemo, useState, type FormEvent } from 'react';
+import { useId, useMemo, useState, type FormEvent } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Plus, Repeat, CalendarClock, MoreHorizontal, Pencil, Trash2, Wallet,
@@ -23,6 +23,7 @@ import { useT, extendDict } from '../../lib/i18n';
 import { byName } from '../../lib/queries';
 import { currencyOptions } from '../../lib/currency';
 import { useDefaultCurrency } from './workspace';
+import { useExpenseCategories } from './expenseCategories';
 import {
   Badge, Button, EmptyState, Input, Select, Skeleton, Switch, Spinner,
   cn, fmtMoney, fmtDate,
@@ -437,6 +438,9 @@ function SubscriptionDialog({ mode, sub, companies, onClose, onSaved }: {
   const [interval, setInterval] = useState<Interval>(sub?.interval ?? 'monthly');
   const [nextDate, setNextDate] = useState(sub?.nextDate ?? '');
   const [category, setCategory] = useState(sub?.category ?? '');
+  // Free text, but the expenses it makes are filed only under a category of the same name.
+  const categories = useExpenseCategories().data?.data;
+  const categoryList = useId();
   const [companyId, setCompanyId] = useState(sub?.companyId ?? '');
   const [notes, setNotes] = useState(sub?.notes ?? '');
   const [autoCreateExpense, setAuto] = useState(sub?.autoCreateExpense ?? false);
@@ -504,7 +508,8 @@ function SubscriptionDialog({ mode, sub, companies, onClose, onSaved }: {
         </div>
         <div className="grid grid-cols-2 gap-3">
           <LabeledField label={t('subs.category')}>
-            <Input value={category} onChange={(e) => setCategory(e.target.value)} placeholder={t('subs.categoryPlaceholder')} />
+            <Input list={categoryList} value={category} onChange={(e) => setCategory(e.target.value)} placeholder={t('subs.categoryPlaceholder')} />
+            <datalist id={categoryList}>{categories?.map((c) => <option key={c.id} value={c.name} />)}</datalist>
           </LabeledField>
           <LabeledField label={t('subs.company')}>
             <Select value={companyId} onChange={(e) => setCompanyId(e.target.value)} className="w-full">

@@ -127,15 +127,16 @@ export const expenseInputSchema = z.object({
   categoryId: idSchema.nullable().optional(),
   amount: z.number().positive(),
   currency: z.string().length(3).default('USD'),
-  date: z.string(),
+  date: dateOnlySchema,
   description: z.string().default(''),
   attachmentId: idSchema.nullable().optional(),
   billable: z.boolean().default(false),
   markup: z.number().min(0).default(0),
 });
+export type ExpenseInput = z.infer<typeof expenseInputSchema>;
 
 export const expenseCategoryInputSchema = z.object({
-  name: z.string().min(1),
+  name: z.string().trim().min(1),
   accountId: idSchema.nullable().optional(),
 });
 export const expenseCategoryUpdateSchema = expenseCategoryInputSchema.partial();

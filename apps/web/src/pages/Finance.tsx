@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { appOrigin, api, getAllPages, qs, ApiError } from '../lib/api';
 import { useNavigate, useOpen, type OpenIntent } from '../lib/router';
@@ -6,18 +6,15 @@ import { useCan } from '../lib/auth';
 import { useTabs } from '../lib/tabs';
 import { useAssistantList } from '../components/assistant/AssistantContext';
 import { oneFilter } from '../components/assistant/listFilters';
-import { Button, Input, Select, Card, PageHeader, EmptyState, Reveal, Skeleton, SegmentedControl, fmtMoney, fmtDate, cn } from '../components/ui';
-import { Dialog, DialogBody, DialogFooter, ContextMenu, toast, type ContextMenuEntry } from '../components/overlays';
+import { Button, Select, Card, PageHeader, EmptyState, Reveal, Skeleton, SegmentedControl, fmtMoney, fmtDate, cn } from '../components/ui';
+import { Dialog, ContextMenu, toast, type ContextMenuEntry } from '../components/overlays';
 import { Plus, Wallet, AlertTriangle, CheckCircle2, Receipt, FileStack, Copy, ExternalLink, Link2, RotateCw } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref, stringPref } from '../lib/prefs';
-import { byName } from '../lib/queries';
-import { currencyOptions } from '../lib/currency';
 import { useDefaultCurrency } from '../components/finance/workspace';
-import { RecurringExpensesSection } from '../components/finance/subscriptions';
+import { ExpensesView } from '../components/finance/ExpensesView';
 import { SortHeader, sortRows, useStatusRank, useTableSort } from '../components/tableSort';
 import { TransactionsTab, AddIncomeDialog } from '../components/finance/ledger';
-import { DateField } from '../components/DatePicker';
 import { DocumentForm, type DocumentFormValues } from '../components/finance/DocumentForm';
 import { queryView, type QueryView } from '../components/finance/queryState';
 import { Money, sumByCurrency, type CurrencyAmount } from '../components/finance/money';
@@ -25,8 +22,6 @@ import { PeriodPicker, useFinancePeriod, type PeriodRange } from '../components/
 
 extendDict({
   en: {
-    'finance.newExpense': 'New expense',
-    'finance.oneOffTitle': 'One-off expenses',
     'finance.status.draft': 'Draft',
     'finance.status.sent': 'Sent',
     'finance.status.viewed': 'Viewed',
@@ -46,8 +41,6 @@ extendDict({
     'finance.nothingOwed': 'Nobody owes anything.',
   },
   uk: {
-    'finance.newExpense': 'Нова витрата',
-    'finance.oneOffTitle': 'Разові витрати',
     'finance.status.draft': 'Чернетка',
     'finance.status.sent': 'Надіслано',
     'finance.status.viewed': 'Переглянуто',
@@ -145,7 +138,6 @@ interface DocRow {
   publicToken?: string | null;
   sentAt?: string | null;
 }
-interface Expense { id: string; description?: string | null; category?: string | null; amount?: number | string; currency?: string; date?: string | null; projectName?: string | null }
 interface CurrencyProfit { currency: string; revenue: number; cost: number; margin: number; marginPercent: number }
 interface ProfitRow { projectId: string; name: string; amounts: CurrencyProfit[] }
 type Tab = 'dashboard' | 'invoices' | 'quotes' | 'expenses' | 'transactions';
@@ -159,7 +151,7 @@ export function FinancePage() {
   );
   const [incomeOpen, setIncomeOpen] = useState(false);
   // The other tabs name themselves, with their filters.
-  useAssistantList(tab === 'dashboard' ? { view: 'finance_overview' } : tab === 'expenses' ? { view: 'expenses', filters: [] } : null);
+  useAssistantList(tab === 'dashboard' ? { view: 'finance_overview' } : null);
   const tabs: { key: Tab; label: string }[] = [
     { key: 'dashboard', label: t('nav.dashboard') },
     { key: 'invoices', label: t('finance.invoices') },
@@ -628,119 +620,6 @@ function DocTable({ rows, view, onRetry, retrying, kind, onRow, companies }: {
         ];
         return <ContextMenu key={r.id} items={menu}>{row}</ContextMenu>;
       })}
-    </div>
-  );
-}
-
-function ExpensesView() {
-  const t = useT();
-  const qc = useQueryClient();
-  const can = useCan();
-  const expenses = useQuery({ queryKey: ['expenses'], queryFn: () => api.get<{ data: Expense[] }>('/expenses') });
-  // The form's currency starts at the workspace default (ORD-24): it used to
-  // be a free-text box stuck on USD, so every UAH expense landed in dollars.
-  const defaultCurrency = useDefaultCurrency();
-  const [showForm, setShowForm] = useState(false);
-  const uid = useId();
-  const blankForm = (currency: string) => ({ description: '', amount: '', currency, date: '', category: '' });
-  const [form, setForm] = useState(() => blankForm(defaultCurrency));
-  const openForm = () => { setForm(blankForm(defaultCurrency)); setShowForm(true); };
-  const create = useMutation({
-    mutationFn: () => api.post('/expenses', { description: form.description, amount: Number(form.amount), currency: form.currency, date: form.date || undefined, category: form.category || undefined }),
-    onSuccess: () => {
-      setForm(blankForm(defaultCurrency));
-      setShowForm(false);
-      qc.invalidateQueries({ queryKey: ['expenses'] });
-      toast(t('common.saved'));
-    },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('common.saveFailed')),
-  });
-  const rows = expenses.data?.data ?? [];
-  const { view: expView, stale: expStale } = queryView(expenses, (d) => ((d as { data?: Expense[] }).data ?? []).length === 0);
-  const retryExpenses = () => { void expenses.refetch(); };
-
-  return (
-    <div className="space-y-8 p-6">
-      {/* Recurring expenses (subscriptions merged in: підписки самі по собі і є витратами) */}
-      <RecurringExpensesSection />
-
-      {/* One-off expenses */}
-      <section className="space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-[13px] font-semibold">
-          <Receipt size={15} className="text-muted-foreground" />
-          {t('finance.oneOffTitle')}
-          {rows.length > 0 && (
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">{rows.length}</span>
-          )}
-        </h2>
-        {can('finance.write') && <Button size="sm" variant="outline" onClick={openForm}><Plus size={14} /> {t('finance.newExpense')}</Button>}
-      </div>
-      {expStale && <StaleNotice onRetry={retryExpenses} retrying={expenses.isFetching} />}
-      {expView === 'loading' ? (
-        <div className="overflow-hidden rounded-xl border border-border">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className={cn('flex items-center gap-3 px-4 py-3', i > 0 && 'border-t border-border')}>
-              <Skeleton className="h-4 w-16" /><Skeleton className="h-4 w-40" /><Skeleton className="ml-auto h-4 w-16" />
-            </div>
-          ))}
-        </div>
-      ) : expView === 'error' ? (
-        <LoadFailed onRetry={retryExpenses} retrying={expenses.isFetching} />
-      ) : rows.length === 0 ? (
-        <EmptyState icon={<Receipt size={20} />} title={t('finance.noExpenses')} hint={t('finance.noExpensesHint')} action={can('finance.write') ? <Button size="sm" variant="outline" onClick={openForm}><Plus size={13} /> {t('finance.newExpense')}</Button> : undefined} />
-      ) : (
-        <div className="overflow-hidden rounded-xl border border-border bg-card">
-          {rows.map((e, i) => (
-            <div key={e.id} className={cn('row-enter flex items-center gap-3 px-4 py-2.5 transition-colors duration-150 hover:bg-muted/40', i > 0 && 'border-t border-border')} style={{ ['--i' as string]: Math.min(i, 10) }}>
-              <span className="w-16 shrink-0 text-xs text-muted-foreground tabular-nums">{fmtDate(e.date)}</span>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[13px] font-medium">{e.description ?? '–'}</div>
-                {(e.category || e.projectName) && (
-                  <div className="truncate text-xs text-muted-foreground">{[e.category, e.projectName].filter(Boolean).join(' · ')}</div>
-                )}
-              </div>
-              <span className="shrink-0 text-[13px] font-semibold tabular-nums">{fmtMoney(e.amount ?? 0, e.currency ?? 'USD')}</span>
-            </div>
-          ))}
-        </div>
-      )}
-      </section>
-
-      {can('finance.write') && (
-        <Dialog open={showForm} onClose={() => setShowForm(false)} title={t('finance.newExpense')} width={440}>
-          <DialogBody onSubmit={(e) => { e.preventDefault(); if (Number(form.amount) > 0) create.mutate(); }}>
-            <div className="space-y-1">
-              <label htmlFor={`${uid}-description`} className="text-xs font-medium text-muted-foreground">{t('public.description')}</label>
-              <Input id={`${uid}-description`} autoFocus value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} />
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label htmlFor={`${uid}-amount`} className="text-xs font-medium text-muted-foreground">{t('public.amount')}</label>
-                <Input id={`${uid}-amount`} type="number" min={0} step="0.01" value={form.amount} onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))} />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor={`${uid}-currency`} className="text-xs font-medium text-muted-foreground">{t('common.currency')}</label>
-                <Select id={`${uid}-currency`} value={form.currency} onChange={(e) => setForm((f) => ({ ...f, currency: e.target.value }))} className="w-full">
-                  {currencyOptions(form.currency).map((c) => <option key={c} value={c}>{c}</option>)}
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor={`${uid}-date`} className="text-xs font-medium text-muted-foreground">{t('common.date')}</label>
-                <DateField id={`${uid}-date`} name="date" value={form.date} onChange={(v) => setForm((f) => ({ ...f, date: v ?? '' }))} clearable={false} />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor={`${uid}-category`} className="text-xs font-medium text-muted-foreground">{t('finance.category')}</label>
-                <Input id={`${uid}-category`} value={form.category} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))} />
-              </div>
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="ghost" size="sm" onClick={() => setShowForm(false)}>{t('common.cancel')}</Button>
-              <Button type="submit" size="sm" disabled={create.isPending}><Plus size={14} /> {t('common.add')}</Button>
-            </DialogFooter>
-          </DialogBody>
-        </Dialog>
-      )}
     </div>
   );
 }

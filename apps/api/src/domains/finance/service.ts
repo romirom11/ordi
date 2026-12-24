@@ -16,8 +16,6 @@ import {
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
-import { assertLiveProject } from '../../core/access';
-import { assertAttachable } from '../../core/file-access';
 import { writeActivity } from '../../core/activity';
 import { emit, publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
@@ -1335,99 +1333,6 @@ export async function recurringPaymentsSummary() {
     .sort((a, b) => a.nextDate.localeCompare(b.nextDate))
     .map((r) => ({ id: r.id, name: r.name, amount: Number(r.amount), currency: r.currency, date: r.nextDate }));
   return { monthlyTotal, upcoming };
-}
-
-// ─── Expenses ─────────────────────────────────────────────────────────────────
-export async function listExpenses(params: { projectId?: string; companyId?: string }) {
-  const { db } = getDb();
-  return db.select().from(schema.expenses).where(and(
-    isNull(schema.expenses.deletedAt),
-    params.projectId ? eq(schema.expenses.projectId, params.projectId) : undefined,
-    params.companyId ? eq(schema.expenses.companyId, params.companyId) : undefined,
-  )).orderBy(desc(schema.expenses.date));
-}
-
-export async function createExpense(actor: Actor, input: any) {
-  if (input.projectId) await assertLiveProject(input.projectId);
-  // Everyone with finance.read opens an expense's receipt: only a file of the
-  // caller's own upload may be named, or any attachment id read as a receipt.
-  await assertAttachable(actor, input.attachmentId);
-  const { db } = getDb();
-  const id = ulid();
-  await db.insert(schema.expenses).values({
-    id, companyId: input.companyId ?? null, projectId: input.projectId ?? null, categoryId: input.categoryId ?? null,
-    amount: String(input.amount), currency: input.currency, date: input.date, description: input.description ?? '',
-    attachmentId: input.attachmentId ?? null, billable: input.billable ?? false, markup: String(input.markup ?? 0), createdBy: actor.userId,
-  });
-  // Ledger mirror: debit the category's expense account / credit Bank.
-  await ledger.postExpense(actor, {
-    id, amount: String(input.amount), currency: input.currency, date: input.date,
-    description: input.description ?? '', categoryId: input.categoryId ?? null,
-    projectId: input.projectId ?? null, companyId: input.companyId ?? null,
-  });
-  await writeActivity(db, { entityType: 'expense', entityId: id, action: 'created', after: input, actorId: actor.userId, actorType: actor.actorType });
-  return id;
-}
-
-export async function updateExpense(actor: Actor, id: string, input: any) {
-  const { db } = getDb();
-  const [before] = await db.select().from(schema.expenses).where(and(eq(schema.expenses.id, id), isNull(schema.expenses.deletedAt)));
-  if (!before) throw err.notFound('Expense not found');
-  // The receipt it names already is fine; a new one has to be the caller's own upload.
-  if (input.attachmentId !== undefined) await assertAttachable(actor, input.attachmentId, before.attachmentId);
-  const patch: Record<string, unknown> = {};
-  for (const k of ['companyId', 'projectId', 'categoryId', 'currency', 'date', 'description', 'attachmentId', 'billable']) {
-    if (input[k] !== undefined) patch[k] = input[k];
-  }
-  if (input.amount !== undefined) patch.amount = String(input.amount);
-  if (input.markup !== undefined) patch.markup = String(input.markup);
-  await db.update(schema.expenses).set(patch).where(eq(schema.expenses.id, id));
-  // Ledger mirror: money-relevant edits reverse the old posting and re-post.
-  const after = { ...before, ...patch } as typeof before;
-  const moneyChanged = (['amount', 'currency', 'date', 'categoryId', 'projectId', 'companyId'] as const)
-    .some((k) => patch[k] !== undefined && patch[k] !== before[k]);
-  if (moneyChanged) {
-    await ledger.repostExpense(actor, {
-      id, amount: String(after.amount), currency: after.currency, date: after.date,
-      description: after.description ?? '', categoryId: after.categoryId, projectId: after.projectId, companyId: after.companyId,
-    });
-  }
-  await writeActivity(db, { entityType: 'expense', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
-  return { ...before, ...patch };
-}
-
-export async function deleteExpense(actor: Actor, id: string) {
-  const { db } = getDb();
-  await db.update(schema.expenses).set({ deletedAt: new Date() }).where(eq(schema.expenses.id, id));
-  // Ledger mirror: soft delete reverses the expense posting.
-  await ledger.reverseExpense(actor, id);
-  await writeActivity(db, { entityType: 'expense', entityId: id, action: 'deleted', actorId: actor.userId, actorType: actor.actorType });
-}
-
-export async function listExpenseCategories() {
-  const { db } = getDb();
-  return db.select().from(schema.expenseCategories).orderBy(schema.expenseCategories.name);
-}
-export async function createExpenseCategory(input: any) {
-  const { db } = getDb();
-  const id = ulid();
-  await db.insert(schema.expenseCategories).values({ id, name: input.name, accountId: input.accountId ?? null });
-  return id;
-}
-export async function updateExpenseCategory(id: string, input: any) {
-  const { db } = getDb();
-  const [before] = await db.select().from(schema.expenseCategories).where(eq(schema.expenseCategories.id, id));
-  if (!before) throw err.notFound('Expense category not found');
-  const patch: Record<string, unknown> = {};
-  if (input.name !== undefined) patch.name = input.name;
-  if (input.accountId !== undefined) patch.accountId = input.accountId;
-  if (Object.keys(patch).length) await db.update(schema.expenseCategories).set(patch).where(eq(schema.expenseCategories.id, id));
-  const [after] = await db.select().from(schema.expenseCategories).where(eq(schema.expenseCategories.id, id));
-  return after;
-}
-export async function deleteExpenseCategory(id: string) {
-  const { db } = getDb();
-  await db.delete(schema.expenseCategories).where(eq(schema.expenseCategories.id, id));
 }
 
 // ─── Settings: tax rates / reminders / email templates / number sequences ──────

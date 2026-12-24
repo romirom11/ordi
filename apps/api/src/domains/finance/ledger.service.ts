@@ -320,6 +320,12 @@ export async function reverseExpense(actor: Actor | null, expenseId: string, db:
   await reverseSource(actor, 'expense', expenseId, 'Reversal – expense deleted', db);
 }
 
+/** Only the wording changed: no money moved, so the entry is renamed and not posted again. */
+export async function describeExpense(exp: { id: string; description: string }, db: DbOrTx = getDb().db): Promise<void> {
+  const tx = await postedSourceTx('expense', exp.id, db);
+  if (tx) await db.update(schema.ledgerTransactions).set({ description: exp.description || 'Expense' }).where(eq(schema.ledgerTransactions.id, tx.id));
+}
+
 /** Money-relevant expense edit → reverse the old posting, post the new state. */
 export async function repostExpense(actor: Actor | null, exp: ExpenseLike, db: DbOrTx = getDb().db): Promise<void> {
   await reverseSource(actor, 'expense', exp.id, 'Reversal – expense updated', db);

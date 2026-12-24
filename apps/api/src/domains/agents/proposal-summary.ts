@@ -16,7 +16,7 @@ import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../.
 import { userCanSeeContentItem } from '../content/access';
 import { itemLabel } from '../content/items';
 
-const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, contentBrands, contentIdeas, contentAssets } = schema;
+const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, expenses, contentBrands, contentIdeas, contentAssets } = schema;
 
 /** What a reader who may not open the record sees in its place. */
 export const HIDDEN_RECORD = 'a record you cannot open';
@@ -225,6 +225,14 @@ const RESOLVERS: Record<string, Resolver> = {
 
   send_invoice: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
   mark_invoice_sent: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
+
+  // The Expenses list shows the same to every finance reader; its project may be closed to them and is not named.
+  delete_expense: async (actor, args) => {
+    if (!actor.access.permissions.has('finance.read')) return hidden;
+    const { db } = getDb();
+    const [e] = await db.select().from(expenses).where(and(eq(expenses.id, str(args.expenseId)), isNull(expenses.deletedAt)));
+    return e ? { label: e.description || 'Expense', context: `${e.amount} ${e.currency}, ${e.date}`, link: '/finance' } : hidden;
+  },
 };
 
 async function invoiceTarget(actor: Actor, id: string): Promise<ProposalTarget> {

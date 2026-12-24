@@ -185,6 +185,12 @@ export const MCP_TOOLS = {
   create_quote: { title: 'Create a quote', kind: 'write' },
   get_document_numbering: { title: 'Get how invoices and quotes are numbered', kind: 'read' },
   set_document_numbering: { title: 'Change how invoices or quotes are numbered', kind: 'write', idempotent: true },
+  list_expenses: { title: 'List expenses', kind: 'read' },
+  list_expense_categories: { title: 'List expense categories', kind: 'read' },
+  create_expense_category: { title: 'Create an expense category', kind: 'write' },
+  create_expense: { title: 'Record an expense', kind: 'write' },
+  update_expense: { title: 'Edit an expense', kind: 'write', idempotent: true },
+  delete_expense: { title: 'Delete an expense', kind: 'destructive' },
 
   // ── People ──
   get_team_availability: { title: 'Get team availability', kind: 'read' },

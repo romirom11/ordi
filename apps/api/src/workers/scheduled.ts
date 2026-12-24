@@ -9,6 +9,7 @@ import { giveToSoloPerson } from '../core/solo';
 import { addMonthsIso, type EventFieldValues } from '@ordi/shared';
 import { emit, publishEvent } from '../core/events';
 import { postExpense, type DbOrTx } from '../domains/finance/ledger.service';
+import { categoryIdByName } from '../domains/finance/expenses';
 import { runRecurringInvoices } from '../domains/finance/recurring';
 import { advanceRecurringDate } from '../domains/finance/schedule';
 import { appLink, asLocale, loadBranding, renderEmail, tr } from '../lib/email-templates';
@@ -92,10 +93,12 @@ export async function runRecurringPayments(): Promise<void> {
       const [rp] = await tx.select().from(schema.recurringPayments).where(and(eq(schema.recurringPayments.id, id), isDue)).for('update', { skipLocked: true });
       if (!rp) return;
       const description = rp.vendor ? `${rp.name} – ${rp.vendor}` : rp.name;
+      // The subscription's category is free text: it counts when an expense category has that name.
+      const categoryId = rp.autoCreateExpense ? await categoryIdByName(rp.category, tx) : null;
       let date = rp.nextDate;
       for (let n = 0; date <= t && n < MISSED_PER_RUN; n++, date = advanceRecurringDate(date, rp.interval)) {
         if (!rp.autoCreateExpense) continue;
-        const expense = { id: ulid(), companyId: rp.companyId, projectId: null, categoryId: null, amount: rp.amount, currency: rp.currency, date, description };
+        const expense = { id: ulid(), companyId: rp.companyId, projectId: null, categoryId, amount: rp.amount, currency: rp.currency, date, description };
         await tx.insert(schema.expenses).values({ ...expense, billable: false, markup: '0', createdBy: rp.createdBy });
         // Ledger mirror: same hook as user-created expenses (debit expense account / credit Bank).
         await postExpense(null, expense, tx);
