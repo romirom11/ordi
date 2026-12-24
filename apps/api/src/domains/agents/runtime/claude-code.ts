@@ -13,7 +13,7 @@ import type { Writable } from 'node:stream';
 import { USAGE_LIMIT_ERROR_PREFIXES, query as sdkQuery, type Options, type SDKMessage, type SpawnOptions, type SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../../../lib/logger';
 import { newRunMarker, trackGroup, withRunMarker, type ProcessGroup } from './process-group';
-import { readOnlyRefusal, READ_ONLY_TOOLS, taskRunRefusal } from './tools';
+import { readOnlyCall, READ_ONLY_TOOLS, taskRunRefusal } from './tools';
 import {
   AGENT_REPORT_SCHEMA, parseReport, withExtraEnv, type RuntimeFailure,
   type RuntimeAdapter, type RuntimeCredential, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage,
@@ -385,9 +385,10 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               // a wrapped git push, a subagent with isolation. Subagents' calls
               // come through here too. Decided before the log line, which may
               // fail without changing it.
-              // A review reads its checkout and nothing else (readOnlyRefusal).
-              const refusal = readOnly
-                ? await readOnlyRefusal(hookInput.tool_name, hookInput.tool_input, input.cwd, STRUCTURED_OUTPUT_TOOL)
+              // A review reads its checkout and nothing else (readOnlyCall).
+              const call = readOnly ? await readOnlyCall(hookInput.tool_name, hookInput.tool_input, input.cwd, STRUCTURED_OUTPUT_TOOL) : null;
+              const refusal = call
+                ? ('refusal' in call ? call.refusal : null)
                 : mcpOnly
                 ? (mcpOnlyMayCall(hookInput.tool_name) ? null : `${hookInput.tool_name} is not available in this run: only the MCP tools are.`)
                 : await taskRunRefusal(hookInput.tool_name, hookInput.tool_input, input.cwd);
@@ -401,6 +402,10 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                   continue: true,
                   hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: refusal },
                 };
+              }
+              // The tool opens the path that was checked, not the text it came from.
+              if (call && 'input' in call && hookInput.tool_name !== STRUCTURED_OUTPUT_TOOL) {
+                return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'allow' as const, updatedInput: call.input } };
               }
               return { continue: true };
             }],

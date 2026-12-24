@@ -12,7 +12,7 @@ import { ulid } from 'ulid';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { env } from '../env';
 import { createClaudeCodeAdapter } from '../domains/agents/runtime/claude-code';
-import { readOnlyRefusal, READ_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
+import { readOnlyCall, READ_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
 import type { RuntimeEvent, RuntimeRunInput } from '../domains/agents/runtime';
 import { prepareReviewCheckout, pruneTaskDirs, removeReviewDir, subjectDir, type RepoBinding } from '../domains/agents/workspace';
 
@@ -33,7 +33,8 @@ afterAll(async () => {
 
 describe('the paths a review may open', () => {
   let cwd: string;
-  const refusal = (tool: string, input: unknown) => readOnlyRefusal(tool, input, cwd, ANSWER);
+  const call = (tool: string, input: unknown) => readOnlyCall(tool, input, cwd, ANSWER);
+  const refusal = async (tool: string, input: unknown) => { const c = await call(tool, input); return 'refusal' in c ? c.refusal : null; };
 
   beforeAll(async () => {
     cwd = join(root, 'plain');
@@ -70,6 +71,37 @@ describe('the paths a review may open', () => {
       expect(await refusal('Glob', { pattern }), pattern).toBeTruthy();
       expect(await refusal('Grep', { pattern: 'x', glob: pattern }), pattern).toBeTruthy();
     }
+  });
+
+  it('are refused with anything around them that the harness would trim, or that cannot be seen', async () => {
+    // The first five were opened outside the checkout by the harness of Agent SDK 0.3.332.
+    for (const odd of [' ', '\t', '\n', '\u00a0', '\ufeff', '\r', '\v', '\f', '\u2003', '\u2028', '\u3000', '\u200b', '\u202e', '\u0001', '\u0085']) {
+      for (const path of [`${odd}/etc/passwd`, `${odd}~/.ssh/id_rsa`, `${odd}../secret.txt`, `${odd}${root}`, `src/a.ts${odd}`, `src${odd}`, odd]) {
+        expect(await refusal('Read', { file_path: path }), JSON.stringify(path)).toBeTruthy();
+        expect(await refusal('Grep', { pattern: 'x', path }), JSON.stringify(path)).toBeTruthy();
+        expect(await refusal('Glob', { pattern: '*', path }), JSON.stringify(path)).toBeTruthy();
+      }
+      for (const pattern of [`${odd}/etc/*`, `${odd}~/*`, `${odd}src/*`, `src/*${odd}`]) {
+        expect(await refusal('Glob', { pattern }), JSON.stringify(pattern)).toBeTruthy();
+        expect(await refusal('Grep', { pattern: 'x', glob: pattern }), JSON.stringify(pattern)).toBeTruthy();
+      }
+    }
+    for (const address of ['file:///etc/passwd', 'FILE:/etc/passwd']) {
+      expect(await refusal('Read', { file_path: address }), address).toBeTruthy();
+      expect(await refusal('Grep', { pattern: 'x', path: address }), address).toBeTruthy();
+      expect(await refusal('Glob', { pattern: address }), address).toBeTruthy();
+    }
+    // A space within a name, or around the text looked for, is nobody's trick.
+    expect(await refusal('Read', { file_path: 'src/my file.ts' })).toBeNull();
+    expect(await refusal('Grep', { pattern: ' return ' })).toBeNull();
+  });
+
+  it('reach the tool as they were checked: absolute, with every link followed', async () => {
+    expect(await call('Read', { file_path: './src//alias.ts', limit: 5 })).toEqual({ input: { file_path: join(cwd, 'src/a.ts'), limit: 5 } });
+    expect(await call('Read', { file_path: join(await realpath(cwd), 'src/a.ts') })).toEqual({ input: { file_path: join(cwd, 'src/a.ts') } });
+    expect(await call('Glob', { pattern: '*.ts', path: 'src' })).toEqual({ input: { pattern: '*.ts', path: join(cwd, 'src') } });
+    expect(await call('Grep', { pattern: 'x', glob: '*.ts' })).toEqual({ input: { pattern: 'x', glob: '*.ts', path: cwd } });
+    expect(await call('Grep', { pattern: 'x', path: '' })).toEqual({ input: { pattern: 'x', path: cwd } });
   });
 
   it('are not git\'s own files', async () => {
@@ -123,7 +155,9 @@ describe('the harness of a review', () => {
     const ask = (tool_name: string, tool_input: unknown) => hook({ hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: 't' } as never, 't', { signal: new AbortController().signal }) as Promise<any>;
     expect((await ask('Read', { file_path: '/etc/passwd' })).hookSpecificOutput.permissionDecision).toBe('deny');
     expect((await ask('Bash', { command: 'ls' })).hookSpecificOutput.permissionDecision).toBe('deny');
-    expect((await ask('Read', { file_path: 'src/a.ts' })).hookSpecificOutput?.permissionDecision).not.toBe('deny');
+    expect((await ask('Read', { file_path: ' /etc/passwd' })).hookSpecificOutput.permissionDecision).toBe('deny');
+    // What it lets through runs with the path it checked.
+    expect((await ask('Read', { file_path: 'src/a.ts', limit: 3 })).hookSpecificOutput).toMatchObject({ permissionDecision: 'allow', updatedInput: { file_path: join(root, 'plain/src/a.ts'), limit: 3 } });
     expect((await ask(ANSWER, structured)).hookSpecificOutput?.permissionDecision).not.toBe('deny');
   });
 
@@ -178,7 +212,7 @@ describe('the checkout of a review', () => {
     expect(await readFile(join(at, 'src/a.ts'), 'utf8')).toBe('two');
     for (const link of ['link.txt', 'up']) expect((await lstat(join(at, link))).isSymbolicLink(), link).toBe(false);
     expect(await readFile(join(at, 'link.txt'), 'utf8')).toBe(join(root, 'secret.txt'));
-    expect(await readOnlyRefusal('Read', { file_path: 'link.txt' }, at, ANSWER)).toBeNull();
+    expect(await readOnlyCall('Read', { file_path: 'link.txt' }, at, ANSWER)).toEqual({ input: { file_path: join(at, 'link.txt') } });
     expect(await readFile(join(at, 'model.bin'), 'utf8')).toContain('git-lfs');
     expect(await readdir(at)).not.toContain('.git');
     await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' });

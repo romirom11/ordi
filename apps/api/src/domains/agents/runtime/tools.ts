@@ -130,11 +130,25 @@ async function realPathOf(path: string): Promise<string> {
   }
 }
 
-/** Why a path given to a read-only run's tool is refused, or null. */
-async function pathRefusal(value: unknown, cwd: string): Promise<string | null> {
-  if (value === undefined || value === null || value === '') return null;
-  if (typeof value !== 'string') return 'The path has to be text.';
-  const outside = `${value.slice(0, 200)} is outside the checkout: only files of the repository can be read.`;
+/**
+ * White space, a control or an invisible character at either end. The harness
+ * trims a path before it opens it (Agent SDK 0.3.332 drops all that
+ * String.trim does), so " /etc/passwd" is a name in the checkout to a check
+ * and the real file to the tool.
+ */
+const ODD_ENDS = /^[\s\p{C}]|[\s\p{C}]$/u;
+
+/**
+ * A path given to a read-only run's tool: why it is refused, or the absolute
+ * path it leads to, every link followed. The tool is given that one, so what
+ * was checked is what is opened.
+ */
+async function checkedPath(value: unknown, cwd: string): Promise<{ refusal: string } | { path: string }> {
+  if (typeof value !== 'string') return { refusal: 'The path has to be text.' };
+  const shown = JSON.stringify(value.slice(0, 200));
+  const outside = { refusal: `${shown} is outside the checkout: only files of the repository can be read.` };
+  if (ODD_ENDS.test(value)) return { refusal: `${shown} starts or ends with a space or an invisible character: give the path without it.` };
+  if (/^file:/i.test(value)) return { refusal: `${shown} is an address: give a path relative to the repository.` };
   if (value.includes('\0') || value.startsWith('~') || value.split(/[\\/]+/).includes('..')) return outside;
   const root = await realpath(cwd);
   const path = resolve(cwd, value);
@@ -142,14 +156,18 @@ async function pathRefusal(value: unknown, cwd: string): Promise<string | null> 
   if (!inside(path, resolve(cwd)) && !inside(path, root)) return outside;
   const real = await realPathOf(path);
   if (!inside(real, root)) return outside;
-  if (namesGit(real.slice(root.length))) return 'The repository\'s .git is not part of the checkout.';
-  return null;
+  if (namesGit(real.slice(root.length))) return { refusal: 'The repository\'s .git is not part of the checkout.' };
+  // A name that ends oddly inside the checkout would be trimmed as well.
+  if (ODD_ENDS.test(real)) return { refusal: `${shown} cannot be read: its name ends with a space or an invisible character.` };
+  // As the harness names its directory, so what it prints stays relative to it.
+  return { path: resolve(cwd) + real.slice(root.length) };
 }
 
 /** Why a file pattern is refused, or null: one that climbs out of the directory it is searched from. */
 function patternRefusal(value: unknown): string | null {
   if (value === undefined || value === null || value === '') return null;
   if (typeof value !== 'string') return 'The pattern has to be text.';
+  if (ODD_ENDS.test(value) || /^file:/i.test(value)) return `${JSON.stringify(value.slice(0, 200))} is not a pattern of files: use one relative to the repository, such as "src/**/*.ts".`;
   const plain = value.replace(/\\/g, '');
   const climbs = plain.includes('\0') || plain.includes('..')
     // `.{.,x}/`, `[.][.]/`: the two dots meet only once the braces are read.
@@ -162,21 +180,28 @@ function patternRefusal(value: unknown): string | null {
 }
 
 /**
- * Why a review's PreToolUse hook refuses this call, or null. Any tool but
+ * What a review's PreToolUse hook does with a call: refuses it, saying why,
+ * or lets it through with the input to run it with. Refused are any tool but
  * the three, whatever the harness calls it this release, and any path or
  * pattern that leads out of the checkout: absolute, with `..`, or through a
  * link. `answerTool` is the harness's own way to give the structured answer.
  * A call the check itself fails on is refused.
  */
-export async function readOnlyRefusal(toolName: string, toolInput: unknown, cwd: string, answerTool: string): Promise<string | null> {
-  if (toolName === answerTool) return null;
-  if (!(READ_ONLY_TOOLS as readonly string[]).includes(toolName)) return `${toolName} is not available in a review: only ${READ_ONLY_TOOLS.join(', ')} are.`;
+export async function readOnlyCall(toolName: string, toolInput: unknown, cwd: string, answerTool: string): Promise<{ refusal: string } | { input: Record<string, unknown> }> {
   const input = (toolInput ?? {}) as Record<string, unknown>;
+  if (toolName === answerTool) return { input };
+  if (!(READ_ONLY_TOOLS as readonly string[]).includes(toolName)) return { refusal: `${toolName} is not available in a review: only ${READ_ONLY_TOOLS.join(', ')} are.` };
   try {
-    if (toolName === 'Read') return typeof input.file_path === 'string' && input.file_path ? await pathRefusal(input.file_path, cwd) : 'Read needs a file_path.';
-    return (await pathRefusal(input.path, cwd)) ?? patternRefusal(toolName === 'Glob' ? input.pattern : input.glob);
+    const key = toolName === 'Read' ? 'file_path' : 'path';
+    const given = input[key];
+    const none = given === undefined || given === null || given === '';
+    if (none && toolName === 'Read') return { refusal: 'Read needs a file_path.' };
+    const checked = await checkedPath(none ? '.' : given, cwd);
+    if ('refusal' in checked) return checked;
+    const pattern = toolName === 'Read' ? null : patternRefusal(toolName === 'Glob' ? input.pattern : input.glob);
+    return pattern ? { refusal: pattern } : { input: { ...input, [key]: checked.path } };
   } catch {
-    return 'That path cannot be read.';
+    return { refusal: 'That path cannot be read.' };
   }
 }
 
