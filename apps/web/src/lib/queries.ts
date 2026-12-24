@@ -397,6 +397,24 @@ export function useAssistantConversation(id: string | null): UseQueryResult<Assi
   });
 }
 
+/** A text the content editor asked for: POST and GET /content/suggestions. */
+export interface ContentSuggestion {
+  id: string;
+  status: 'working' | 'waiting' | 'ready' | 'failed' | 'cancelled';
+  parts: { body: string }[];
+  error: string | null;
+}
+
+/** Under ['assistant']: the end of its turn arrives as the assistant's news (lib/sse.ts). Polls too, for a dropped stream. */
+export function useContentSuggestion(id: string | null): UseQueryResult<ContentSuggestion> {
+  return useQuery({
+    queryKey: ['assistant', 'suggestion', id],
+    queryFn: () => api.get<ContentSuggestion>(`/content/suggestions/${id}`),
+    enabled: !!id,
+    refetchInterval: (query) => (!query.state.data || ['working', 'waiting'].includes(query.state.data.status) ? 3000 : false),
+  });
+}
+
 /** The live log of a turn, in the same cache the stream appends every frame to. */
 export function useAssistantTurnEvents(conversationId: string, runId: string | null): UseQueryResult<RunEventRow[]> {
   return useQuery({

@@ -34,7 +34,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
-  CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES, CONTENT_ITEM_STATUSES, CONTENT_ITEM_TYPES, contentBrandPath, contentIdeaPath, contentItemPath, docToText,
+  CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES, CONTENT_ITEM_STATUSES, CONTENT_ITEM_TYPES, CONTENT_WRITING_ACTIONS, contentBrandPath, contentIdeaPath, contentItemPath, docToText,
 } from '@ordi/shared';
 import { OrdiApiError, type OrdiClient } from './client';
 import { wrap } from './format';
@@ -633,6 +633,21 @@ export function registerContentTools(
     const [item, thread] = await Promise.all([client.get<Row>(apiPath`/content/items/${id}`), commentThread(client, id)]);
     return cardOut(client, item, thread);
   }, VERSIONED));
+
+  server.tool('get_writing_brief', 'Get the rules and the task the AI in ordi\'s content editor is given, to write or rewrite a publication\'s text yourself: a draft from an idea or a few words, a shorter text, one in the brand\'s tone, or one adapted to the account\'s network. '
+    + 'It writes and saves nothing: follow the rules and write the text yourself. Asked for a suggestion or a version to look at, show it and change nothing; save it with create_content or update_content only when the person asked for the publication itself to be written or changed.', {
+    action: z.enum(CONTENT_WRITING_ACTIONS).describe('draft: write from about, idea_id or notes in text; shorten: fit the network\'s limit, or a third shorter; tone: the brand\'s tone; adapt: fit the account\'s network'),
+    account_id: z.string().describe('The account it goes out from, as get_brand lists it: it names the brand and the network'),
+    text: z.array(z.string()).optional().describe('The text now, one entry per part. Required for shorten, tone and adapt'),
+    about: z.string().optional().describe('draft: what it should be about'),
+    idea_id: z.string().optional().describe('draft: an idea of the brand, as list_ideas lists it'),
+  }, (args) => wrap(async () => {
+    const b = await client.post<Row>('/content/writing-brief', {
+      action: args.action, accountId: args.account_id, parts: (args.text ?? []).map((body) => ({ body })),
+      ...(args.about ? { about: args.about } : {}), ...(args.idea_id ? { ideaId: args.idea_id } : {}),
+    });
+    return { brand: b.brand, network: b.network, rules: b.rules, task: b.task };
+  }));
 
   server.tool('create_content', 'Add a publication to the content plan, for one account of a brand, as an idea or a draft. Read the brand\'s card with get_brand first and write by it. '
     + 'Returns the text-check warnings (each part against the network\'s length limit; words and symbols the brand card bans, the em dash included). The publication is saved anyway: fix every warning with update_content before you submit_for_review. '

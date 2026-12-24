@@ -13,6 +13,12 @@ import { users } from './core';
 export const assistantConversations = pgTable('assistant_conversations', {
   id: pk(),
   ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  /**
+   * chat: a conversation in the panel. text: one text asked for in an editor
+   * (plan 2026-12-24-004, U2): a single turn with no tools, counted and
+   * limited like any other, that the panel never lists.
+   */
+  kind: text('kind').notNull().default('chat'),
   title: text('title').notNull().default(''),
   /** 'auto' until the person renames it: the cheap model's title never replaces theirs. */
   titleSource: text('title_source').notNull().default('auto'),

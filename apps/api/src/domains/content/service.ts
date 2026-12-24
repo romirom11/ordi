@@ -118,6 +118,11 @@ function cardOf(b: BrandRow): BrandCard {
   };
 }
 
+/** The card and the account's network, as the writing rules take them (writing.ts). */
+export async function brandForWriting(brand: BrandRow, networkId: string): Promise<{ card: BrandCard & { name: string }; network: NetworkView }> {
+  return { card: { name: brand.name, ...cardOf(brand) }, network: networkView(await loadNetwork(networkId)) };
+}
+
 /** Facts keep their ids across edits; a new one gets one here. */
 function withFactIds(facts: Array<Omit<ContentBrandFact, 'id'> & { id?: string }>): ContentBrandFact[] {
   return facts.map((f) => ({

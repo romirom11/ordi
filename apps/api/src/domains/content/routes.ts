@@ -27,9 +27,10 @@ import {
   contentCrmLinkSchema, contentCrmUnlinkQuerySchema,
   contentAssetInputSchema, contentAssetPatchSchema, contentAssetListQuerySchema, contentAssetVersionInputSchema,
   contentAssetRejectSchema, contentItemAssetAttachSchema, contentItemAssetOrderSchema, contentItemAssetDetachQuerySchema,
+  contentWritingInputSchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
-import { requireAuth, currentActor } from '../../core/auth';
+import { requireAuth, requireSession, currentActor } from '../../core/auth';
 import { guard, rejectReadOnlyWrites } from '../../core/rbac';
 import { err } from '../../lib/errors';
 import * as svc from './service';
@@ -37,6 +38,7 @@ import * as items from './items';
 import * as ideas from './ideas';
 import * as crmLinks from './crm-links';
 import * as media from './media';
+import * as writing from './writing';
 
 /** A JSON body, or {} when the request sends none: the schema then names what is missing. */
 async function body(c: { req: { text: () => Promise<string> } }): Promise<unknown> {
@@ -88,6 +90,23 @@ export function contentRoutes() {
     c.json(await svc.createRubric(currentActor(c), c.req.param('id'), contentRubricInputSchema.parse(await c.req.json())), 201));
   app.patch('/content/rubrics/:id', async (c) =>
     c.json(await svc.updateRubric(currentActor(c), c.req.param('id'), contentRubricPatchSchema.parse(await c.req.json()))));
+
+  // ── AI in the editor (plan 2026-12-24-004, U2) ──
+  // A suggestion is a turn of the assistant, so it takes assistant.use and
+  // counts toward its limits, and is asked for from a signed-in session, as
+  // the assistant's own routes are. It has no tools and saves nothing.
+  app.post('/content/suggestions', guard('assistant.use'), requireSession, async (c) =>
+    c.json(await writing.suggest(currentActor(c), contentWritingInputSchema.parse(await body(c))), 201));
+  app.get('/content/suggestions/:id', guard('assistant.use'), requireSession, async (c) =>
+    c.json(await writing.suggestion(currentActor(c), c.req.param('id'))));
+  app.post('/content/suggestions/:id/stop', guard('assistant.use'), requireSession, async (c) =>
+    c.json(await writing.stopSuggestion(currentActor(c), c.req.param('id'))));
+
+  // The same rules and task for an agent, which writes the text itself. It
+  // changes nothing, but is a POST since it carries the text, so a read-only
+  // token is refused as for any POST: it could not save what it wrote.
+  app.post('/content/writing-brief', async (c) =>
+    c.json(await writing.writingBrief(currentActor(c), contentWritingInputSchema.parse(await body(c)))));
 
   // ── Publications (U2) ──
   app.get('/content/items', async (c) =>

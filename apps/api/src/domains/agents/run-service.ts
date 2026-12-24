@@ -27,7 +27,7 @@ import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
 import { redactPastedSecrets } from './pasted-secrets';
 import {
   cancelRequested, claimRuns, finishRun, loadRun, newestHumanCommentSince, parkRunForQuota, prunableAgentDirs, queueRun,
-  recordRunProgress, requeueStaleRuns, RUN_QUEUED_WAKE, startRun, touchRun, unclaimRuns, type RunRow,
+  recordRunProgress, requeueStaleRuns, revokeRunToken, RUN_QUEUED_WAKE, startRun, touchRun, unclaimRuns, type RunRow,
 } from './runs';
 import type {
   ClaimedRun, ClaimOptions, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo,
@@ -430,7 +430,10 @@ async function startPrepared(runId: string, input: StartInput): Promise<RunStart
       // stored messages for a session this worker cannot resume (the harness
       // home is local to the worker that held it, or the volume was rebuilt).
       const turn = await hooks.start(started.run);
-      return { token: started.token, prompt: turn.prompt, promptIfSessionLost: turn.promptIfSessionLost, systemAppend: turn.systemAppend, blockIds: [], titleSource: turn.titleSource };
+      // A turn that only answers with a text holds no token either: a worker
+      // from before `noTools` would still connect it to ordi, and is refused.
+      if (turn.noTools) await revokeRunToken(started.run);
+      return { token: turn.noTools ? '' : started.token, prompt: turn.prompt, promptIfSessionLost: turn.promptIfSessionLost, systemAppend: turn.systemAppend, blockIds: [], titleSource: turn.titleSource, ...(turn.noTools ? { noTools: true } : {}) };
     }
     const automation = started.run.subject === 'automation' ? automationHooks() : null;
     if (automation) {

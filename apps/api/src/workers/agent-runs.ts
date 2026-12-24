@@ -305,7 +305,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     const forbiddenValues = [...secretValues, ...blockIds.map((value) => ({ variable: 'the brief\'s block id', value }))];
     const ref = task && project ? `${project.key}-${task.number}` : '';
     const base = backend.apiBase();
-    const mcpServers = runMcpServers(base, token, bundle.connectors);
+    const mcpServers = started.noTools ? {} : runMcpServers(base, token, bundle.connectors);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('timeout')), profile.maxRunMinutes * 60_000);
     const cancelPoll = setInterval(async () => {

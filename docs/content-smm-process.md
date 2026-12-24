@@ -71,6 +71,14 @@ An agent writes the same way over MCP:
   rubrics) before it can go to review. Something it waits for (a chart, a fact to confirm) goes in its
   blocker, which stops it from being submitted.
 
+**With AI in the editor.** Under the text there are four actions: write a
+draft, shorten, the brand's tone, adapt to the network. The result is a
+suggestion next to your text: nothing changes until you press "Use this
+text", and "Undo" brings yours back. It writes by the brand card, so the
+card's tone, bans and confirmed facts decide how good it is. Check every
+number and name yourself. An agent gets the same rules with
+`get_writing_brief` and writes the text on its own.
+
 ## 2. Assemble tomorrow's batch (the Lead)
 
 - In the afternoon, read tomorrow: `list_content` for that day, or the

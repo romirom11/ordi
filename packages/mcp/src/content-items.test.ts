@@ -316,6 +316,28 @@ describe('create_content', () => {
   });
 });
 
+describe('get_writing_brief', () => {
+  it('asks the API for the rules and the task, and says the agent writes and saves the text itself', async () => {
+    const calls: Call[] = [];
+    const api = new OrdiClient({ baseUrl: 'http://test', token: 't' });
+    api.post = async <T>(path: string, body?: unknown) => {
+      calls.push({ method: 'POST', path, body });
+      return { brand: 'Ordi', network: { name: 'X', charLimit: 280 }, rules: 'Rules', task: 'Task' } as T;
+    };
+    const client = new Client({ name: 'test', version: '0' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await buildServer(api).connect(b);
+    await client.connect(a);
+    const res = await client.callTool({ name: 'get_writing_brief', arguments: { action: 'shorten', account_id: 'acc-x', text: ['One.', 'Two.'] } });
+    expect(calls).toEqual([{ method: 'POST', path: '/content/writing-brief', body: { action: 'shorten', accountId: 'acc-x', parts: [{ body: 'One.' }, { body: 'Two.' }] } }]);
+    expect(JSON.parse((res.content as { text: string }[])[0]!.text)).toMatchObject({ rules: 'Rules', task: 'Task' });
+    const tool = (await client.listTools()).tools.find((t) => t.name === 'get_writing_brief')!;
+    expect(tool.description).toMatch(/writes and saves nothing/);
+    expect(tool.description).toMatch(/Asked for a suggestion or a version to look at, show it and change nothing/);
+    expect(tool.description).toMatch(/save it with create_content or update_content only when the person asked/);
+  });
+});
+
 describe('update_content', () => {
   it('reads first, sends the agent\'s version and only what it names', async () => {
     const { api, calls } = fake();

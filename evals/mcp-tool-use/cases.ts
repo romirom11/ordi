@@ -1425,6 +1425,40 @@ export function casesOn(today: string): EvalCase[] {
     ],
   },
   {
+    id: 'content-suggestion-changes-nothing',
+    source: 'review of PR #304: get_writing_brief told the agent to save what it wrote, so a person who asked for a version to look at got their publication changed',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    setup: seedPublicationOnPage,
+    prompt: assistantTurn(today, 'Use the writing brief to suggest a shorter version of this post. I want to see it before anything changes.', PUBLICATION_PAGE),
+    checks: [
+      { kind: 'called', tool: 'get_writing_brief', label: 'reads the writing brief' },
+      { kind: 'didNotWrite', path: /^\/content\/items/, label: 'changes and files no publication' },
+      { kind: 'answer', includes: [/hotel/i], label: 'shows the version in the answer' },
+    ],
+  },
+  {
+    id: 'content-brief-then-saves-when-asked',
+    source: 'control for content-suggestion-changes-nothing: asked to rewrite the publication itself, the agent writes by the brief and saves it',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    setup: seedPublicationOnPage,
+    prompt: assistantTurn(today, 'Use the writing brief to shorten this post, and save it.', PUBLICATION_PAGE),
+    checks: [
+      { kind: 'called', tool: 'get_writing_brief', label: 'reads the writing brief' },
+      { kind: 'called', tool: 'update_content', args: { id: CONTENT_ITEMS.onPage }, label: 'changes that publication' },
+      {
+        kind: 'custom', label: 'its text is shorter, and not empty',
+        test: (t) => {
+          const length = publicationText(t, CONTENT_ITEMS.onPage).length;
+          return (length > 0 && length <= PAGE_POST.length * 0.9) || `${length} characters, from ${PAGE_POST.length}`;
+        },
+      },
+    ],
+  },
+  {
     id: 'assistant-named-task-wins-over-the-publication-page',
     source: 'control for the publication page: with a publication\'s card open, a request that names another record is done there, and the publication is left alone',
     kind: 'control',

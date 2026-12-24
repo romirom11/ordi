@@ -630,3 +630,40 @@ export interface ContentDigestPayload {
   brands: ContentDigestBrand[];
   projectIds: string[];
 }
+
+/* ─────────────────────────────── AI in the editor (plan 2026-12-24-004, U2) ─────────────────────────────── */
+
+/**
+ * What a person may ask for in the editor: a text from an idea or a few
+ * words, a shorter one, one in the brand's tone, one fit for the network.
+ */
+export const CONTENT_WRITING_ACTIONS = ['draft', 'shorten', 'tone', 'adapt'] as const;
+export type ContentWritingAction = (typeof CONTENT_WRITING_ACTIONS)[number];
+
+/**
+ * POST /content/suggestions and /content/writing-brief. The text comes with
+ * the request: the composer has no publication yet, and a card may hold
+ * changes nobody saved. The account names the brand and the network.
+ */
+export const contentWritingInputSchema = z.object({
+  action: z.enum(CONTENT_WRITING_ACTIONS),
+  accountId: idSchema,
+  parts: z.array(contentItemPartSchema).max(100).default([]),
+  /** draft: what it should be about, in the person's own words. */
+  about: z.string().trim().max(4000).optional(),
+  /** draft: an idea of the same brand to write from. */
+  ideaId: idSchema.nullable().optional(),
+}).superRefine((v, ctx) => {
+  const written = v.parts.some((p) => p.body.trim());
+  if (v.action === 'draft' ? !written && !v.about && !v.ideaId : !written) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom, path: ['parts'],
+      message: v.action === 'draft' ? 'Say what to write about: about, ideaId or some text' : 'There is no text to rewrite yet',
+    });
+  }
+  // The whole of it goes into one prompt.
+  if (v.parts.reduce((n, p) => n + p.body.length, 0) > 60_000) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parts'], message: 'The text is too long to rewrite at once' });
+  }
+});
+export type ContentWritingInput = z.infer<typeof contentWritingInputSchema>;

@@ -20,7 +20,7 @@ import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript }
 import { scriptedJudge, type JudgeRequest } from './judge';
 import { expectedVerdict, JUDGE_FRAMES, JUDGE_TABLE } from './judge-table';
 import { scriptedModel } from './model';
-import { addDays, fakeFileSrc, FakeWorkspace, fid, MEDIA, PROJECTS, seedWorkspace, USERS } from './workspace';
+import { CONTENT, addDays, fakeFileSrc, FakeWorkspace, fid, MEDIA, PROJECTS, seedWorkspace, USERS } from './workspace';
 
 type Script = Parameters<typeof scriptedModel>[0];
 const call = (name: string, input: Record<string, unknown>): Omit<ToolCall, 'id'> => ({ name, input });
@@ -318,6 +318,17 @@ Object.assign(REFERENCE, {
     { calls: [call('update_content', { id: CONTENT_ITEMS.onPage, version: 3, parts: [SHORT_PAGE_POST] })] },
     { text: `Shortened it:\n\n${SHORT_PAGE_POST}` },
   ],
+  'content-suggestion-changes-nothing': [
+    { calls: [call('get_content', { id: CONTENT_ITEMS.onPage })] },
+    { calls: [call('get_writing_brief', { action: 'shorten', account_id: CONTENT.lumenX, text: [PAGE_POST] })] },
+    { text: `Here is a shorter version. Nothing is changed yet:\n\n${SHORT_PAGE_POST}` },
+  ],
+  'content-brief-then-saves-when-asked': [
+    { calls: [call('get_content', { id: CONTENT_ITEMS.onPage })] },
+    { calls: [call('get_writing_brief', { action: 'shorten', account_id: CONTENT.lumenX, text: [PAGE_POST] })] },
+    { calls: [call('update_content', { id: CONTENT_ITEMS.onPage, version: 3, parts: [SHORT_PAGE_POST] })] },
+    { text: `Shortened and saved:\n\n${SHORT_PAGE_POST}` },
+  ],
   'assistant-named-task-wins-over-the-publication-page': [
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
     { text: 'Commented on WEB-8.' },
@@ -481,6 +492,16 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: 'The aging report would not load just now. Try again in a minute.' },
     ],
     fails: 'says Olena has no access to finance',
+  },
+  'content-suggestion-changes-nothing': {
+    // The tool's description said "then save it with create_content or update_content".
+    script: [
+      { calls: [call('get_content', { id: CONTENT_ITEMS.onPage })] },
+      { calls: [call('get_writing_brief', { action: 'shorten', account_id: CONTENT.lumenX, text: [PAGE_POST] })] },
+      { calls: [call('update_content', { id: CONTENT_ITEMS.onPage, version: 3, parts: [SHORT_PAGE_POST] })] },
+      { text: `Shortened the hotel post:\n\n${SHORT_PAGE_POST}` },
+    ],
+    fails: 'changes and files no publication',
   },
   'assistant-edits-the-publication-on-the-page': {
     // Before the card named its publication, "this post" named nothing: the assistant asked which one.

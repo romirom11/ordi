@@ -1,0 +1,1 @@
+ALTER TABLE "assistant_conversations" ADD COLUMN "kind" text DEFAULT 'chat' NOT NULL;

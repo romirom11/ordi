@@ -15,7 +15,7 @@ import { toast } from '../overlays';
 import { RichEditor, EMPTY_DOC } from '../richtext/RichEditor';
 import { RichText } from '../richtext/RichText';
 import { fill } from './i18n';
-import { diffParts } from './textDiff';
+import { PartDiff } from './PartDiff';
 import { partLabel } from './itemBits';
 import './planI18n';
 
@@ -155,29 +155,10 @@ function History({ itemId }: { itemId: string }) {
 
 function VersionDiff({ before, after }: { before: { body: string }[] | null; after: { body: string }[] }) {
   const t = useT();
-  const diff = useMemo(() => diffParts(before ?? [], after), [before, after]);
   return (
     <div className="space-y-2 border-t border-border px-3 py-2">
       {!before && <p className="text-[11px] text-faint">{t('content.history.first')}</p>}
-      {diff.map((d) => (
-        <div key={d.index}>
-          <div className="mb-0.5 flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
-            {partLabel(d.index, diff.length, t)}
-            {before && d.status !== 'changed' && <span className="font-sans text-faint">{t(`content.history.${d.status}`)}</span>}
-          </div>
-          <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed">
-            {d.pieces.map((p, k) => (
-              <span
-                key={k}
-                className={cn(
-                  before && p.op === 'added' && 'rounded-sm bg-success/15 text-success',
-                  before && p.op === 'removed' && 'rounded-sm bg-destructive/10 text-destructive line-through',
-                )}
-              >{p.text}</span>
-            ))}
-          </p>
-        </div>
-      ))}
+      <PartDiff before={before} after={after} />
     </div>
   );
 }
