@@ -32,8 +32,16 @@ export function saveDraft(userId: string, place: string, text: string): void {
   for (const changed of listeners) changed();
 }
 
+const movers = new Set<(from: string, to: string) => void>();
+/** Hears of a draft that changed its place, for text that is still on its way to it (dictation). */
+export function onDraftMoved(cb: (from: string, to: string) => void): () => void {
+  movers.add(cb);
+  return () => { movers.delete(cb); };
+}
+
 /** A conversation got its id: what was typed since its first message goes with it. */
 export function moveDraft(userId: string, from: string, to: string): void {
+  for (const moved of movers) moved(from, to);
   const skill = loadSkill(userId, from);
   if (skill) {
     saveSkill(userId, from, null);

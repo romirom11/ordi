@@ -78,11 +78,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 /** Multipart POST: the browser sets the boundary header itself. */
-async function requestForm<T>(path: string, form: FormData): Promise<T> {
+async function requestForm<T>(path: string, form: FormData, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {};
   const token = sessionToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(BASE + path, { method: 'POST', headers, credentials: 'include', body: form });
+  const res = await fetch(BASE + path, { method: 'POST', headers, credentials: 'include', body: form, signal });
   const text = await res.text();
   const data = text ? JSON.parse(text) : {};
   if (!res.ok) throw new ApiError(res.status, data as ApiErrorShape);
@@ -122,7 +122,7 @@ export const api = {
   get: <T>(path: string) => request<T>('GET', path),
   download,
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
-  postForm: <T>(path: string, form: FormData) => requestForm<T>(path, form),
+  postForm: <T>(path: string, form: FormData, signal?: AbortSignal) => requestForm<T>(path, form, signal),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   del: <T>(path: string) => request<T>('DELETE', path),

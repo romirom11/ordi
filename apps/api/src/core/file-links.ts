@@ -209,6 +209,9 @@ async function vetRequest(c: Context<AppEnv>, actor: Actor | undefined): Promise
   // every other route, so the label alone exempts nothing.
   if (c.req.method === 'POST' && c.req.path === '/api/v1/attachments'
     && /multipart\/form-data/i.test(c.req.header('content-type') ?? '')) return { echoed };
+  // A recording to transcribe, whatever it says it is: its route reads nothing
+  // but a form, under a cap of its own, and stores none of it.
+  if (c.req.method === 'POST' && c.req.path === '/api/v1/assistant/transcriptions') return { echoed };
   const raw = await c.req.raw.clone().arrayBuffer();
   const text = new TextDecoder().decode(raw);
   let parsed: { ok: true; value: unknown } | { ok: false } = { ok: false };

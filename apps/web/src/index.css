@@ -606,6 +606,22 @@ body {
 /* The column follows the pointer while it is dragged, not a step behind it. */
 :root[data-assistant-resizing] .assistant-slot { transition: none; }
 
+/* Dictation: the bars follow --level, 0 to 1, which capture.ts sets from the voice. */
+.dictation-level > span {
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: currentColor;
+  transform: scaleY(clamp(0.15, calc(var(--level, 0) * var(--share)), 1));
+  transition: transform 80ms linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* One still mark: the clock beside it shows that time goes on. */
+  .dictation-level > span { transform: none; }
+  .dictation-level > span:not(:first-child) { display: none; }
+  .dictation-level > span:first-child { width: 8px; height: 8px; border-radius: 9999px; }
+}
+
 /* The launcher's corner. While it is there, the view controls stand beside
    it, the toasts above it, and a scrolled list ends above it. */
 .assistant-launcher.absolute {

@@ -101,7 +101,7 @@ const ENTITY_MODULE: Record<string, string> = {
   allocation: 'resourcing',
   dashboard: 'dashboards',
   agent: 'agents', agent_credential: 'agents', agent_proposal: 'agents', agent_automation: 'agents', agent_run: 'agents',
-  mcp_connector: 'agents', assistant_settings: 'agents',
+  mcp_connector: 'agents', assistant_settings: 'agents', assistant_voice_settings: 'agents',
   workspace: 'settings', user: 'settings', custom_field: 'settings', slack_connection: 'settings', git_connection: 'settings',
   secret_provider_connection: 'settings',
 };

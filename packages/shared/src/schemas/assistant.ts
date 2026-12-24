@@ -107,3 +107,49 @@ export const assistantSettingsInputSchema = z.object({
   version: z.number().int().optional(),
 });
 export type AssistantSettingsInput = z.infer<typeof assistantSettingsInputSchema>;
+
+/**
+ * Dictation (plan 2026-12-24-006, U1). The workspace's transcription is
+ * OpenAI, or an address that speaks the same API.
+ */
+export const VOICE_PROVIDERS = ['openai', 'custom'] as const;
+export type VoiceProvider = (typeof VOICE_PROVIDERS)[number];
+export const VOICE_DEFAULT_MODEL = 'gpt-transcribe';
+
+/** The longest recording the composer makes, and the largest one the API takes. */
+export const DICTATION_MAX_SECONDS = 180;
+export const DICTATION_MAX_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Where a transcription server may be: https, as for a custom connector, or
+ * http where nobody outside can listen – this machine, or a neighbour on the
+ * container network, whose name has no dots ("http://whisper:8000/v1").
+ */
+export function isVoiceBaseUrl(value: string): boolean {
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  // It is shown in Settings: a password in it would be too.
+  if (url.username || url.password || url.search || url.hash) return false;
+  if (url.protocol === 'https:') return true;
+  const host = url.hostname;
+  return url.protocol === 'http:' && (host === '127.0.0.1' || host === '[::1]' || host === 'host.docker.internal' || /^[a-z0-9_-]*[a-z][a-z0-9_-]*$/i.test(host));
+}
+
+export const assistantVoiceInputSchema = z.object({
+  enabled: z.boolean().optional(),
+  provider: z.enum(VOICE_PROVIDERS).optional(),
+  baseUrl: z.string().trim().max(500).refine(isVoiceBaseUrl, 'Use an https address; http only for this machine or a container next to ordi').nullable().optional(),
+  model: z.string().trim().min(1).max(100).regex(/^[\w./:@-]+$/, 'Use the model id, such as gpt-transcribe').optional(),
+  /** Left out: the stored one stays. null removes it. */
+  secret: z.string().trim().min(1).max(4096).regex(/^[\x21-\x7e]+$/, 'A key has no spaces').nullable().optional(),
+  /** 0 before anyone saved the settings. */
+  version: z.number().int().min(0),
+});
+export type AssistantVoiceInput = z.infer<typeof assistantVoiceInputSchema>;
+
+/** Why a recording has no text, or why a provider did not pass its check: `details.reason` of the API's error. */
+export const TRANSCRIPTION_REASONS = [
+  'voice_off', 'destination_changed', 'too_large', 'bad_type', 'hourly_limit',
+  'provider_key', 'provider_limit', 'provider_model', 'provider_refused', 'provider_unreachable', 'provider_timeout',
+] as const;
+export type TranscriptionReason = (typeof TRANSCRIPTION_REASONS)[number];
