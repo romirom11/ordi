@@ -28,12 +28,76 @@
  * The client portal tools are kept out for their result: the portal's url
  * opens the client's invoices to whoever has it.
  *
+ * The finance tools are kept out too, every one in the Finance section of the
+ * catalog (finance-run-log.test.ts holds the two together): amounts, hourly
+ * rates, costs and client emails need finance permissions, and a reader of
+ * the task may have none. get_company_overview goes with them for the
+ * receivables it carries. Their lines name no record.
+ *
  * Pure, so the worker and the API share it: the worker keeps the result of
  * such a call out of what it sends, and the API (run-events.ts) rewrites the
  * events again before they are stored or streamed, whoever sent them.
  */
 
+/** The finance tools' lines: nothing of the call is in them, so each is one fixed text. */
+const FINANCE_LINES: Record<string, string> = {
+  get_company_overview: "read a client's overview",
+  list_overdue_invoices: 'listed overdue invoices',
+  get_receivables_aging: 'read what clients owe by age',
+  get_finance_summary: 'read the finance summary',
+  get_money_by_month: 'read money by month',
+  list_unbilled_time: 'listed unbilled hours',
+  get_project_profitability: "read a project's profitability",
+  get_labor_cost: 'read labor cost',
+  preview_invoice_from_time: 'previewed an invoice from hours',
+  create_invoice_from_time: 'drafted an invoice from hours',
+  create_invoice_from_project: 'drafted an invoice from a project',
+  send_invoice: 'emailed an invoice',
+  mark_invoice_sent: 'marked an invoice sent',
+  record_payment: 'recorded a payment',
+  list_quotes: 'listed quotes',
+  get_quote: 'read a quote',
+  create_quote: 'drafted a quote',
+  update_quote: 'changed a quote',
+  send_quote: 'emailed a quote',
+  mark_quote_sent: 'marked a quote sent',
+  convert_quote_to_invoice: 'turned a quote into an invoice',
+  delete_quote: 'deleted a quote',
+  list_invoices: 'listed invoices',
+  get_invoice: 'read an invoice',
+  get_invoice_options: 'read what an invoice can choose from',
+  create_invoice: 'drafted an invoice',
+  update_invoice: 'changed an invoice',
+  duplicate_invoice: 'copied an invoice',
+  cancel_invoice: 'canceled an invoice',
+  delete_invoice: 'deleted an invoice',
+  create_credit_note: 'credited an invoice',
+  delete_credit_note: 'removed a credit note',
+  update_payment: 'corrected a payment',
+  delete_payment: 'removed a payment',
+  get_document_numbering: 'read how invoices and quotes are numbered',
+  set_document_numbering: 'changed how invoices or quotes are numbered',
+  list_expenses: 'listed expenses',
+  list_expense_categories: 'listed expense categories',
+  create_expense_category: 'added an expense category',
+  create_expense: 'recorded an expense',
+  update_expense: 'changed an expense',
+  delete_expense: 'deleted an expense',
+  list_projects_without_rate: 'listed projects without an hourly rate',
+  set_person_rate: "set a person's hourly rate",
+  apply_rate_to_unbilled_time: 'priced unbilled hours',
+  list_recurring_invoices: 'listed recurring invoices',
+  create_recurring_invoice: 'added a recurring invoice',
+  update_recurring_invoice: 'changed a recurring invoice',
+  delete_recurring_invoice: 'deleted a recurring invoice',
+  list_reminder_rules: 'listed payment reminder rules',
+  preview_payment_reminder: 'read the payment reminder letter',
+  set_reminder_rule: 'set a payment reminder rule',
+  delete_reminder_rule: 'deleted a payment reminder rule',
+};
+
 const LINES: Record<string, (input: unknown) => string> = {
+  ...Object.fromEntries(Object.entries(FINANCE_LINES).map(([name, line]) => [name, () => line])),
   list_brands: () => 'listed brands',
   get_brand: (input) => {
     const ref = typeof (input as { brand?: unknown } | null)?.brand === 'string' ? (input as { brand: string }).brand.trim() : '';
@@ -132,4 +196,4 @@ export function privateToolLine(name: unknown, input: unknown): string | null {
 }
 
 /** What stands for such a call's result. */
-export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, the media library or a client portal\'s link.';
+export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, the media library, a client portal\'s link or finance figures.';
