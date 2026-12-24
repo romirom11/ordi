@@ -227,6 +227,12 @@ export const agentRuns = pgTable('agent_runs', {
   /** Runtime session to resume for follow-ups. */
   sessionId: text('session_id'),
   parentRunId: text('parent_run_id'),
+  /**
+   * The run whose write queued this one: it assigned the task or wrote the
+   * comment. Null when a person did, whatever run came before. A plain id. It
+   * says whether anybody asked for this run, or an automation started it.
+   */
+  originRunId: text('origin_run_id'),
   /** Who caused the run: the assigner or commenter. */
   requestedBy: text('requested_by'),
   commentId: text('comment_id'),

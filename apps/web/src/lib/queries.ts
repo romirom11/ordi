@@ -592,6 +592,9 @@ export interface Automation {
   activeRun: { id: string; status: string } | null;
   stoppedReason: 'owner_inactive' | 'agent_disabled' | null;
   skipped: { total: number; reasons: Record<string, number> };
+  /** The client or agent that made it, and that last changed what it does or when; null for a person's own hand. */
+  createdVia: string | null;
+  changedVia: string | null;
   createdAt: string;
   updatedAt: string;
   version: number;

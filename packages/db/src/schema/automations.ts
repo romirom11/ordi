@@ -40,6 +40,14 @@ export const agentAutomations = pgTable('agent_automations', {
    * when a person switches it on again.
    */
   stoppedReason: text('stopped_reason'),
+  /**
+   * What made it, when it was not made by hand in ordi: the name of the client
+   * or agent ("ordi assistant", "Claude Code"). changed_via is the same for the
+   * last change of its instruction or trigger, and null again after a change
+   * by hand.
+   */
+  createdVia: text('created_via'),
+  changedVia: text('changed_via'),
   ...timestamps,
   version: version(),
 }, (t) => ({
