@@ -72,14 +72,26 @@ export const payrollTransactions = sql`(
   union
   select rt.id from ledger_transactions rt join hidden on hidden.id = rt.source_id where rt.source_type = 'reversal')`;
 
+/** What a pasted name can have around it: trim() alone takes only spaces off. */
+const BLANKS = ' \t\n\r\u00a0';
+
 /** The expense category a name stands for: of this name in any case, the oldest when there are several. */
 export const categoryNamed = (name: SQLWrapper | string): SQL => sql`(
-  select nc.id from expense_categories nc where lower(trim(nc.name)) = lower(trim(${name})) order by nc.id limit 1)`;
+  select nc.id from expense_categories nc where lower(btrim(nc.name, ${BLANKS})) = lower(btrim(${name}, ${BLANKS})) order by nc.id limit 1)`;
 
 /** Subscriptions whose expenses go to a payroll category: found by the name, as the nightly job does. */
 export const payrollSubscriptions = sql`(
   select rp.id from recurring_payments rp join expense_categories rc on rc.id = ${categoryNamed(sql`rp.category`)}
   where rc.account_id in ${payrollBooks})`;
+
+/** Subscriptions that are or were payroll, by the categories their activity names. */
+const payrollSubscriptionTrails = sql`(
+  select ps.id from ${payrollSubscriptions} ps
+  union
+  select al.entity_id from activity_log al
+    cross join lateral (values (al.diff->'category'->>'from'), (al.diff->'category'->>'to')) was(category)
+    join expense_categories wc on wc.id = ${categoryNamed(sql`was.category`)}
+  where al.entity_type = 'recurring_payment' and wc.account_id in ${payrollBooks})`;
 
 const SETS = { expense: payrollExpenses, ledger_transaction: payrollTransactions, recurring_payment: payrollSubscriptions };
 type Kind = keyof typeof SETS;
@@ -121,7 +133,7 @@ export async function payrollHidden(actor: Actor, kind: Kind): Promise<boolean> 
 /** Activity without the records that are payroll, for an actor who may not see it. */
 export async function dropPayrollActivity<T extends { entityType: string; entityId: string }>(actor: Actor, rows: T[]): Promise<T[]> {
   if (seesPayroll(actor)) return rows;
-  const trails: Record<string, SQL> = { ...SETS, expense: payrollExpenseTrails };
+  const trails: Record<string, SQL> = { ...SETS, expense: payrollExpenseTrails, recurring_payment: payrollSubscriptionTrails };
   const hidden = new Set<string>();
   for (const [type, set] of Object.entries(trails)) {
     const ids = [...new Set(rows.filter((r) => r.entityType === type).map((r) => r.entityId))];

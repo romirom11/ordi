@@ -1134,8 +1134,8 @@ export async function listRecurringPayments(actor: Actor, params: { active?: str
 async function loadRecurringPayment(actor: Actor, id: string) {
   const { db } = getDb();
   const [row] = await db.select().from(schema.recurringPayments)
-    .where(and(eq(schema.recurringPayments.id, id), isNull(schema.recurringPayments.deletedAt)));
-  if (!row || await isHiddenPayroll(actor, 'recurring_payment', id)) throw err.notFound('Recurring payment not found');
+    .where(and(eq(schema.recurringPayments.id, id), isNull(schema.recurringPayments.deletedAt), withoutPayroll(actor, 'recurring_payment', schema.recurringPayments.id)));
+  if (!row) throw err.notFound('Recurring payment not found');
   return row;
 }
 

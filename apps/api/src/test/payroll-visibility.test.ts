@@ -294,6 +294,21 @@ describe('a subscription in a payroll category', () => {
     expect(await ok(reader.patch(`/recurring-payments/${id}`, { category: 'Salaries' }))).toEqual({ id, payrollHidden: true });
     await expectNoTrace(reader);
   });
+
+  it('is found by its category with any blanks around the name', async () => {
+    await subscription(NAME, PAY, '\t\u00a0Salaries\n', { autoCreateExpense: true });
+    await runRecurringPayments();
+    for (const who of restricted()) await expectNoTrace(who);
+    expect((await ok(owner.get('/expenses'))).data[0]).toMatchObject({ categoryId: salaries });
+  });
+
+  it('shows again once moved out, without what its activity says of it as payroll', async () => {
+    const id = await subscription(NAME, PAY, 'Salaries');
+    await ok(owner.patch(`/recurring-payments/${id}`, { category: 'Hosting', name: 'Servers', amount: 55 }));
+    const hrFiles = await userWith(['finance.read', 'people.read_sensitive']);
+    for (const who of [...restricted(), hrFiles]) await expectNoTrace(who);
+    expect((await ok(reader.get('/recurring-payments'))).data.map((s: any) => s.name)).toEqual(['Servers']);
+  });
 });
 
 describe('a receipt', () => {
