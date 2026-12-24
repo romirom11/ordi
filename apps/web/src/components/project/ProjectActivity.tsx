@@ -24,6 +24,8 @@ extendDict({
     'projects.activity.resource_removed': 'removed a resource',
     'projects.activity.code_review_settings_updated': 'changed the code review settings',
     'projects.activity.code_review_requested': 'asked for a review of a pull request',
+    'projects.activity.change_order_accepted': 'recorded that the client accepted change order {number}',
+    'projects.activity.clientAccepted': 'The client accepted change order {number}',
     'projects.activity.code_review_sent_to_author': 'sent a review to the agent that wrote the pull request',
     'projects.activity.seeAll': 'See all',
     'projects.activity.collapse': 'Show less',
@@ -45,12 +47,17 @@ extendDict({
     'projects.activity.resource_removed': 'прибирає ресурс',
     'projects.activity.code_review_settings_updated': 'змінює налаштування код-ревʼю',
     'projects.activity.code_review_requested': 'просить перевірити пулреквест',
+    'projects.activity.change_order_accepted': 'записує, що клієнт прийняв зміну {number}',
+    'projects.activity.clientAccepted': 'Клієнт прийняв зміну до проєкту {number}',
     'projects.activity.code_review_sent_to_author': 'надсилає ревʼю агентові, який написав пулреквест',
     'projects.activity.seeAll': 'Показати все',
     'projects.activity.collapse': 'Згорнути',
     'projects.activity.empty': 'Активності поки немає',
   },
 });
+
+/** The change order an entry is about. */
+const numberOf = (diff: Record<string, unknown>): string => String((diff.changeOrder as { to?: unknown } | undefined)?.to ?? '');
 
 export function ProjectActivity({ projectId, users }: { projectId: string; users: UserLite[] }) {
   const t = useT();
@@ -61,7 +68,8 @@ export function ProjectActivity({ projectId, users }: { projectId: string; users
       users={users}
       title={t('projects.activity')}
       emptyLabel={t('projects.activity.empty')}
-      labelFor={(action) => t(`projects.activity.${action}`, action)}
+      labelFor={(action, diff) => t(`projects.activity.${action}`, action).replace('{number}', numberOf(diff))}
+      byNobody={(action, diff) => (action === 'change_order_accepted' ? t('projects.activity.clientAccepted').replace('{number}', numberOf(diff)) : null)}
       queryKey={['project-audit', projectId]}
     />
   );

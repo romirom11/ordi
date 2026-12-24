@@ -696,6 +696,10 @@ describe('money', () => {
       invoiceId: 'i1', number: 'INV-1', companyId: 'c1', company: 'Acme', currency: 'EUR', dueDate: '2026-12-10', owed: 73310, total: 73310, to: 'ap@acme.test', mailConfigured: true, remindedOn: null, failed: null,
       letter: { subject: 'Invoice', owedLine: 'You owe 73310 EUR', body: 'Please pay', button: 'Pay', note: '-' }, rev: 'r',
     } },
+    accepted_not_invoiced: { money: true, facts: {
+      quoteId: 'q1', kind: 'change_order', number: 'CO-2026-0001', what: 'Shop', company: 'Acme', currency: 'EUR', total: 73310, tax: 0, acceptedAt: at,
+      lines: [{ description: 'Shop', amount: 73310 }], moreLines: 0, discount: 0, maybe: null,
+    } },
     lead_unanswered: { money: false, facts: { kind: 'lead', id: 'l1', title: 'Shop', company: 'Acme', who: 'Anna', firstName: 'Anna', channel: 'email', contactId: null, assignTo: null, nextDay: '2026-12-25', repliedAt: at, said: 'Is it 73310 EUR?', language: 'en' } },
     sales_stalled: { money: true, facts: { kind: 'deal', id: 'd1', title: 'Shop', company: 'Acme', who: 'Anna', firstName: 'Anna', channel: 'email', contactId: null, assignTo: null, nextDay: '2026-12-25', stage: 'Talks', amount: '73310', currency: 'EUR', quietSince: '2026-12-01T09:00:00.000Z', replied: true, language: 'en' } },
     task_stuck_in_review: { money: false, facts: { way: 'close', taskId: 't1', projectId: 'p1', ref: 'WEB-1', title: 'Form', project: 'Shop', status: 'Review', since: '2026-12-15T09:00:00.000Z', dueDate: null, assignees: [], done: { id: 's1', name: 'Done' } } },

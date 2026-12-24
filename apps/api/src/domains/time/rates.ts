@@ -8,7 +8,7 @@ import { getDb, sql } from '@ordi/db';
 import type { Actor } from '../../context';
 import { writeActivity } from '../../core/activity';
 import { accessibleProjectIds } from '../../core/access';
-import { hasNoRate, isUnbilled } from './billing';
+import { hasNoRate, notInvoiced } from './billing';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -24,7 +24,7 @@ const currentRate = sql`cross join lateral (
  */
 export async function unratedHours(projectId: string) {
   const { db } = getDb();
-  const where = sql`te.project_id = ${projectId} and ${hasNoRate} and ${isUnbilled}`;
+  const where = sql`te.project_id = ${projectId} and ${hasNoRate} and ${notInvoiced}`;
   const [all] = await db.execute(sql`select coalesce(sum(te.duration_seconds), 0) as secs from time_entries te where ${where}`) as unknown as { secs: string }[];
   const priced = await db.execute(sql`
     select r.hourly_rate, r.currency, sum(te.duration_seconds) as secs from time_entries te ${currentRate}
@@ -44,8 +44,8 @@ export async function applyRates(actor: Actor, projectId: string): Promise<{ ent
     const rows = await tx.execute(sql`
       update time_entries te set hourly_rate = src.hourly_rate, rate_currency = src.currency
       from (select te.id, r.hourly_rate, r.currency from time_entries te ${currentRate}
-        where te.project_id = ${projectId} and ${hasNoRate} and ${isUnbilled}) src
-      where te.id = src.id and ${hasNoRate} and ${isUnbilled}
+        where te.project_id = ${projectId} and ${hasNoRate} and ${notInvoiced}) src
+      where te.id = src.id and ${hasNoRate} and ${notInvoiced}
       returning te.duration_seconds`) as unknown as { duration_seconds: number }[];
     const hours = round2(rows.reduce((sum, r) => sum + Number(r.duration_seconds), 0) / 3600);
     if (rows.length) {
@@ -70,7 +70,7 @@ export async function projectsWithoutRate(actor: Actor) {
     join project_types pt on pt.id = p.project_type_id and pt.revenue_source = 'client_billing'
     join companies c on c.id = p.company_id
     left join lateral (select sum(te.duration_seconds) as secs from time_entries te
-      where te.project_id = p.id and ${hasNoRate} and ${isUnbilled}) h on true
+      where te.project_id = p.id and ${hasNoRate} and ${notInvoiced}) h on true
     where p.deleted_at is null and p.id in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
       and not exists (select 1 from project_rates pr where pr.project_id = p.id)
       and (p.status in ('active', 'paused') or h.secs > 0)

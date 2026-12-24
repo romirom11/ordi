@@ -3,21 +3,24 @@
  * and the invoice an agreed one becomes. The client answers on the public
  * page (public/routes.ts); everything the team does is here.
  */
-import { getDb, schema, eq, and, isNull, desc, inArray, lte, or, sql } from '@ordi/db';
+import { getDb, schema, eq, and, isNull, desc, inArray, lte, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { lineAmount, QUOTE_TRANSITIONS } from '@ordi/shared';
+import { changeEndText, lineAmount, quotedProject, quoteLineTitle, QUOTE_TRANSITIONS, type QuoteKind } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { env } from '../../env';
 import { err } from '../../lib/errors';
-import { accessibleProjectIds } from '../../core/access';
+import { accessibleProjectIds, assertProject } from '../../core/access';
 import { moduleEnabled } from '../../core/modules';
-import { writeActivity } from '../../core/activity';
+import { oldValues, writeActivity } from '../../core/activity';
 import { publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { sendEmailNow } from '../../lib/email';
 import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templates';
-import { acceptance, lastCode } from './decision-codes';
+import { loadRequest } from '../scope/requests';
 import { quoteScope, saveScope } from '../scope/scope';
+import { applyChangeOrder, changeForClient, changeTasks, claimRequest, notApplied, releaseRequest } from './change-orders';
+import { acceptance, lastCode } from './decision-codes';
+import { liveInvoicesOf } from './live-invoice';
 import { nextNumber } from './numbering';
 import { printedOf, renderQuotePdf } from './pdf';
 import { moveInvoiceToProject, type DbOrTx } from './ledger.service';
@@ -32,12 +35,17 @@ type QuoteRow = typeof schema.quotes.$inferSelect;
 /** Statuses the client has not answered in: the quote can still be sent, and its dates and wording changed. */
 const OPEN = ['draft', 'sent', 'viewed'];
 
-export async function listQuotes(params: { status?: string; companyId?: string; projectId?: string; dealId?: string; q?: string; cursor?: { id?: string } | null; limit: number }) {
+/** The quote without what a change order holds of its project: that is for who may open the project (getQuoteFor). */
+const documentOf = ({ tasks: _tasks, requestId: _request, movedEnd: _moved, ...document }: QuoteRow) => document;
+
+/** `kind`: quotes unless asked, so a change order never reads as one; `all` is both. */
+export async function listQuotes(params: { kind?: QuoteKind | 'all'; status?: string; companyId?: string; projectId?: string; dealId?: string; q?: string; cursor?: { id?: string } | null; limit: number }) {
   const { db } = getDb();
   const rows = await db.select({ quote: schema.quotes, companyName: schema.companies.name }).from(schema.quotes)
     .leftJoin(schema.companies, eq(schema.companies.id, schema.quotes.companyId))
     .where(and(
       isNull(schema.quotes.deletedAt),
+      params.kind === 'all' ? undefined : eq(schema.quotes.kind, params.kind ?? 'quote'),
       params.status ? eq(schema.quotes.status, params.status) : undefined,
       params.companyId ? eq(schema.quotes.companyId, params.companyId) : undefined,
       params.projectId ? eq(schema.quotes.projectId, params.projectId) : undefined,
@@ -45,7 +53,7 @@ export async function listQuotes(params: { status?: string; companyId?: string; 
       params.q ? sql`${schema.quotes.number} ilike ${'%' + params.q + '%'}` : undefined,
       params.cursor?.id ? lte(schema.quotes.id, params.cursor.id) : undefined,
     )).orderBy(desc(schema.quotes.id)).limit(params.limit + 1);
-  return rows.map((r) => ({ ...r.quote, companyName: r.companyName }));
+  return rows.map((r) => ({ ...documentOf(r.quote), companyName: r.companyName }));
 }
 
 const publicUrl = (q: QuoteRow): string => `${env.appUrl}/q/${q.publicToken}`;
@@ -68,13 +76,10 @@ async function quoteItems(quoteId: string, db: DbOrTx = getDb().db) {
   return db.select().from(schema.quoteItems).where(eq(schema.quoteItems.quoteId, quoteId)).orderBy(schema.quoteItems.position);
 }
 
-/** The invoice made from the quote; a deleted one does not count, so the quote can be converted again. */
+/** The invoice made from the quote; a deleted or canceled one does not count, so the quote can be converted again. */
 async function invoiceOf(q: QuoteRow, db: DbOrTx = getDb().db): Promise<{ id: string; number: string } | null> {
-  // By either link: an invoice made over the API used to name its quote without the quote naming it.
-  const link = or(eq(schema.invoices.quoteId, q.id), q.convertedInvoiceId ? eq(schema.invoices.id, q.convertedInvoiceId) : undefined);
-  const [inv] = await db.select({ id: schema.invoices.id, number: schema.invoices.number }).from(schema.invoices)
-    .where(and(link, isNull(schema.invoices.deletedAt))).orderBy(desc(schema.invoices.id)).limit(1);
-  return inv ?? null;
+  const [inv] = await liveInvoicesOf([q.id], db);
+  return inv ? { id: inv.id, number: inv.number } : null;
 }
 
 /** Call with the quote locked, so that two requests at once cannot both find none. */
@@ -105,15 +110,30 @@ async function assertQuotableDeal(actor: Actor, dealId: string, companyId: strin
 export async function getQuoteFor(actor: Actor, id: string) {
   const q = await getQuote(id);
   const { db } = getDb();
-  const [[project], [deal]] = await Promise.all([
-    q.projectId && (await accessibleProjectIds(actor)).includes(q.projectId)
-      ? db.select({ id: schema.projects.id, name: schema.projects.name, key: schema.projects.key }).from(schema.projects).where(eq(schema.projects.id, q.projectId))
+  const isChange = q.kind === 'change_order';
+  const opens = !!q.projectId && (await accessibleProjectIds(actor)).includes(q.projectId);
+  const [[project], [deal], tasks, request, [state]] = await Promise.all([
+    opens
+      ? db.select({ id: schema.projects.id, name: schema.projects.name, key: schema.projects.key }).from(schema.projects).where(eq(schema.projects.id, q.projectId!))
       : [],
     q.dealId && await canReadDeals(actor)
       ? db.select({ id: schema.deals.id, title: schema.deals.title }).from(schema.deals).where(and(eq(schema.deals.id, q.dealId), isNull(schema.deals.deletedAt)))
       : [],
+    isChange && opens ? changeTasks([id]) : [],
+    q.requestId && opens ? loadRequest(actor, q.requestId).catch(() => null) : null,
+    isChange ? db.select({ status: schema.projects.status, deletedAt: schema.projects.deletedAt, companyId: schema.projects.companyId }).from(schema.projects).where(eq(schema.projects.id, q.projectId!)) : [],
   ]);
-  return { ...q, project: project ?? null, deal: deal ?? null };
+  return {
+    ...q, project: project ?? null, deal: deal ?? null,
+    ...(isChange ? {
+      // Of the project, not of the document the client reads.
+      ...(opens ? {} : { tasks: null, requestId: null, movedEnd: null }),
+      /** The tasks it brought, once accepted. */
+      changeTasks: tasks.filter((t) => t.projectId === q.projectId).map(({ id: taskId, ref, title }) => ({ id: taskId, ref, title })),
+      request: request && { id: request.id, title: request.title, text: request.text },
+      notApplied: notApplied(q, state),
+    } : {}),
+  };
 }
 
 export async function getQuote(id: string) {
@@ -141,6 +161,8 @@ export async function getQuote(id: string) {
     company: company ? billedTo(company) : null,
     taxRateLabel: await taxRateLabel(items),
     items, scope, sends, invoice,
+    /** A change order's: what the client reads of it besides the lines. */
+    change: await changeForClient(q),
     /** Opens for nobody while the quote is a draft, so there is no link to hand out yet. */
     publicUrl: q.status === 'draft' ? null : publicUrl(q),
     markedSentAt: step('marked_sent')?.at ?? null,
@@ -171,23 +193,48 @@ async function insertQuoteItems(quoteId: string, items: ItemInput[], tx: DbOrTx)
   }
 }
 
+/** Fields only a change order has. */
+const CHANGE_FIELDS = ['hours', 'showHours', 'deadlineDays', 'tasks'] as const;
+
+/** A change order belongs to a project and says what is added to it; the rest is a quote's. */
+function assertKind(kind: string, input: any): void {
+  if (kind === 'change_order') {
+    if (input.projectId === null) throw err.validation('A change order needs its project', { field: 'projectId' });
+    for (const field of ['dealId', 'scope']) if (input[field]) throw err.validation(`A change order has no ${field === 'scope' ? 'scope' : 'deal'} of its own`, { field });
+    return;
+  }
+  const field = [...CHANGE_FIELDS, 'requestId'].find((k) => input[k] != null && input[k] !== false);
+  if (field) throw err.validation(`Only a change order has ${field}`, { field });
+}
+
 export async function createQuote(actor: Actor, input: any) {
   const { db } = getDb();
+  const kind: QuoteKind = input.kind ?? 'quote';
+  assertKind(kind, input);
+  if (kind === 'change_order' && !input.projectId) throw err.validation('A change order needs its project', { field: 'projectId' });
   if (input.projectId) await assertQuotableProject(actor, input.projectId, input.companyId);
   await getCompanyRow(input.companyId);
+  // It will put tasks in the project and answers its client's request: for who works there.
+  if (kind === 'change_order') await assertProject(actor, input.projectId, 'member');
+  if (input.requestId) await loadRequest(actor, input.requestId, 'member');
   if (input.dealId) await assertQuotableDeal(actor, input.dealId, input.companyId, db);
   const items: ItemInput[] = input.items ?? [];
   const totals = docTotals(items, await resolveTaxRates(items), input.discountType, input.discountValue);
   const text = await documentText(input);
   const id = ulid();
   await db.transaction(async (tx) => {
-    const number = await nextNumber('quote', tx);
+    if (input.requestId) await claimRequest(tx, actor, { id: input.requestId, version: input.requestVersion }, input.projectId);
+    const number = await nextNumber(kind, tx);
     await tx.insert(schema.quotes).values({
-      id, companyId: input.companyId, projectId: input.projectId ?? null, dealId: input.dealId ?? null, number, status: 'draft',
+      id, kind, companyId: input.companyId, projectId: input.projectId ?? null, dealId: input.dealId ?? null, number, status: 'draft',
       currency: input.currency, issueDate: input.issueDate, validUntil: input.validUntil ?? null, language: input.language,
       discountType: input.discountType, discountValue: String(input.discountValue ?? 0), subtotal: String(totals.subtotal),
       taxTotal: String(totals.taxTotal), total: String(totals.total), notes: text.notes, terms: text.terms,
       publicToken: ulid(), customFields: input.customFields ?? {}, createdBy: actor.userId,
+      ...(kind === 'change_order' ? {
+        hours: input.hours == null ? null : String(input.hours), showHours: input.showHours ?? false, deadlineDays: input.deadlineDays || null,
+        tasks: input.tasks ?? [], requestId: input.requestId ?? null,
+      } : {}),
     });
     await insertQuoteItems(id, items, tx);
     if (input.scope) await saveScope(tx, { quoteId: id }, input.scope, actor.userId);
@@ -206,27 +253,49 @@ function assertOfferUntouched(before: QuoteRow, input: any): void {
     : input.scope !== undefined ? 'scope'
     : input.currency !== undefined && input.currency !== before.currency ? 'currency'
       : input.discountType !== undefined && input.discountType !== before.discountType ? 'discountType'
-        : input.discountValue !== undefined && Number(input.discountValue) !== Number(before.discountValue) ? 'discountValue' : null;
+        : input.discountValue !== undefined && Number(input.discountValue) !== Number(before.discountValue) ? 'discountValue'
+          : CHANGE_FIELDS.find((k) => input[k] !== undefined && !sameChange(k, input[k], before)) ?? null;
+  if (field && before.kind === 'change_order') throw err.domain('What a change order adds and costs is fixed once it is sent; make a new one to change it', { status: before.status, field });
   if (field) throw err.domain('The line items, the scope, currency and discount are fixed once a quote is sent; make a new quote to change them', { status: before.status, field });
+}
+
+function sameChange(field: (typeof CHANGE_FIELDS)[number], value: any, before: QuoteRow): boolean {
+  switch (field) {
+    case 'hours': return (value == null ? null : Number(value)) === (before.hours === null ? null : Number(before.hours));
+    case 'deadlineDays': return (value || null) === before.deadlineDays;
+    case 'tasks': return JSON.stringify(value.map((t: any) => [t.title, t.hours ?? null])) === JSON.stringify((before.tasks ?? []).map((t) => [t.title, t.hours ?? null]));
+    default: return value === before.showHours;
+  }
 }
 
 export async function updateQuote(actor: Actor, id: string, input: any) {
   const { db } = getDb();
   const seen = await getQuoteRow(id);
-  assertVersion(seen, input.version, seen);
+  assertVersion(seen, input.version, documentOf(seen));
+  assertKind(seen.kind, input);
+  if (seen.kind === 'change_order' && input.projectId && input.projectId !== seen.projectId) throw err.domain('A change order stays with its project; make a new one there', { field: 'projectId' });
+  // Its words are the project's too once accepted: the line in its scope, and the name of a task. A price alone is the books'.
+  const reworded = async () => !!input.items && JSON.stringify(input.items.map((i: any) => i.description)) !== JSON.stringify((await quoteItems(id)).map((i) => i.description));
+  if (seen.kind === 'change_order' && (CHANGE_FIELDS.some((k) => input[k] !== undefined && !sameChange(k, input[k], seen)) || await reworded())) await assertProject(actor, seen.projectId!, 'member');
   // The project it already has stays, also for someone who cannot open it.
   if (input.projectId && input.projectId !== seen.projectId) await assertQuotableProject(actor, input.projectId, seen.companyId);
   await db.transaction(async (tx) => {
     if (input.dealId && input.dealId !== seen.dealId) await assertQuotableDeal(actor, input.dealId, seen.companyId, tx);
     // An answer or a send that got in between is refused rather than written over.
     const before = await lockQuote(tx, id);
-    if (before.version !== seen.version) throw err.conflict('The record was modified by someone else', before);
+    if (before.version !== seen.version) throw err.conflict('The record was modified by someone else', documentOf(before));
     if (!OPEN.includes(before.status)) throw err.domain(`This quote is ${before.status} and can no longer be changed; make a new quote instead`, { status: before.status });
     if (before.status !== 'draft') assertOfferUntouched(before, input);
 
     const patch: Record<string, unknown> = {};
     for (const k of ['projectId', 'dealId', 'currency', 'issueDate', 'validUntil', 'language', 'notes', 'terms', 'customFields']) {
       if (input[k] !== undefined) patch[k] = input[k];
+    }
+    if (before.kind === 'change_order') {
+      if (input.hours !== undefined) patch.hours = input.hours === null ? null : String(input.hours);
+      if (input.showHours !== undefined) patch.showHours = input.showHours;
+      if (input.deadlineDays !== undefined) patch.deadlineDays = input.deadlineDays || null;
+      if (input.tasks !== undefined) patch.tasks = input.tasks;
     }
     if (before.status === 'draft' && ['items', 'discountType', 'discountValue'].some((k) => input[k] !== undefined)) {
       const items: ItemInput[] = input.items
@@ -250,28 +319,37 @@ export async function updateQuote(actor: Actor, id: string, input: any) {
     }
     if (!Object.keys(patch).length) return;
     await tx.update(schema.quotes).set(patch).where(eq(schema.quotes.id, id));
-    const { updatedAt: _now, ...changed } = patch;
-    await writeActivity(tx, { entityType: 'quote', entityId: id, action: 'updated', before, after: { ...changed, ...(input.scope !== undefined ? { fields: ['scope'] } : {}) }, actorId: actor.userId, actorType: actor.actorType });
+    // Whoever reads the books reads this too, also when the project is closed to them: what it brings there is only named.
+    const { updatedAt: _now, tasks: newTasks, ...changed } = patch;
+    const fields = [...(input.scope !== undefined ? ['scope'] : []), ...(newTasks ? ['tasks'] : [])];
+    await writeActivity(tx, { entityType: 'quote', entityId: id, action: 'updated', before: oldValues(before, changed), after: { ...changed, ...(fields.length ? { fields } : {}) }, actorId: actor.userId, actorType: actor.actorType });
   });
-  return getQuote(id);
+  return getQuoteFor(actor, id);
 }
 
 /** The email a quote goes out as; the preview in the Send dialog and the send itself share it. */
 async function quoteMail(q: QuoteRow, company: { billingEmail: string | null }, opts: { to?: string; subject?: string; body?: string }) {
-  const branding = await loadBranding();
+  const [branding, change] = await Promise.all([loadBranding(), changeForClient(q)]);
   const locale = asLocale(q.language);
-  const vars = { number: q.number, workspace: branding.workspaceName, amount: formatMoney(q.total, q.currency) };
-  const paragraph = opts.body?.trim() || tr(locale, 'quote.body', vars);
+  const when = change && changeEndText(change, locale);
+  const vars = {
+    number: q.number, workspace: branding.workspaceName, amount: formatMoney(q.total, q.currency), project: quotedProject(change?.project, locale),
+    title: change ? quoteLineTitle((await quoteItems(q.id))[0]?.description ?? '').replace(/\.$/, '') : '',
+    // A Ukrainian date ends in a full stop of its own.
+    end: when ? tr(locale, 'change.end', { when }).replace(/\.\.$/, '.') : '',
+  };
+  const text = change ? 'change' : 'quote';
+  const paragraph = opts.body?.trim() || tr(locale, `${text}.body`, vars);
   const rendered = renderEmail({
     locale,
     branding,
-    heading: tr(locale, 'quote.heading', vars),
+    heading: tr(locale, `${text}.heading`, vars),
     paragraphs: [paragraph],
-    cta: { label: tr(locale, 'quote.cta'), url: publicUrl(q) },
+    cta: { label: tr(locale, `${text}.cta`), url: publicUrl(q) },
     note: tr(locale, 'quote.attached'),
   });
   return {
-    to: (opts.to ?? company.billingEmail ?? '').trim(), subject: opts.subject?.trim() || tr(locale, 'quote.subject', vars),
+    to: (opts.to ?? company.billingEmail ?? '').trim(), subject: opts.subject?.trim() || tr(locale, `${text}.subject`, vars),
     paragraph, link: publicUrl(q), rendered, attachment: `${q.number}.pdf`,
   };
 }
@@ -346,7 +424,7 @@ export async function sendQuote(actor: Actor, id: string, opts: { to?: string; s
   if (outcome.changed) {
     throw err.domain(`The quote was changed while it was being emailed: ${mail.to} received the version from before the change${outcome.status === 'draft' ? ', and it is still a draft' : ''}. Check it and send it again`, { code: 'changed_while_sending', to: mail.to, status: outcome.status });
   }
-  return { ...(await getQuote(id)), delivery: { to: mail.to, from: sender.smtp.from, subject: mail.subject, sentAt } };
+  return { ...(await getQuoteFor(actor, id)), delivery: { to: mail.to, from: sender.smtp.from, subject: mail.subject, sentAt } };
 }
 
 /** The client got the quote some other way, or there is no mail server: it is out, with no email. */
@@ -359,15 +437,20 @@ export async function markQuoteSent(actor: Actor, id: string) {
     await tx.update(schema.quotes).set({ status: 'sent' }).where(eq(schema.quotes.id, id));
     await writeActivity(tx, { entityType: 'quote', entityId: id, action: 'marked_sent', before: { status: 'draft' }, after: { status: 'sent' }, actorId: actor.userId, actorType: actor.actorType });
   });
-  return getQuote(id);
+  return getQuoteFor(actor, id);
 }
 
-/** The client agreed some other way than on the public page: the answer is the teammate's word, under their name. */
+/**
+ * The client agreed some other way than on the public page: the answer is the
+ * teammate's word, under their name. A change order then reaches its project
+ * whoever records it: somebody who works there wrote it, and it is fixed.
+ */
 async function recordAcceptance(tx: DbOrTx, actor: Actor, q: QuoteRow, note?: string): Promise<void> {
   assertTransition(QUOTE_TRANSITIONS, q.status, 'accepted');
   await tx.update(schema.quotes).set({ status: 'accepted', acceptedAt: new Date() }).where(eq(schema.quotes.id, q.id));
   await writeActivity(tx, { entityType: 'quote', entityId: q.id, action: 'accepted', before: { status: q.status }, after: { status: 'accepted', ...(note ? { note } : {}) }, actorId: actor.userId, actorType: actor.actorType });
   await publishEvent(tx, { type: 'quote.accepted', aggregateType: 'quote', aggregateId: q.id, payload: { ownerId: null, ref: q.number }, actorId: actor.userId, actorType: actor.actorType });
+  await applyChangeOrder(tx, q.id, actor);
 }
 
 /** Agreed by phone, in a meeting, or by a client the emailed code does not reach. */
@@ -378,7 +461,7 @@ export async function markQuoteAccepted(actor: Actor, id: string, note?: string)
     if (!['sent', 'viewed'].includes(q.status)) throw err.domain(`Only a sent quote can be marked as accepted; this quote is ${q.status}`, { status: q.status });
     await recordAcceptance(tx, actor, q, note);
   });
-  return getQuote(id);
+  return getQuoteFor(actor, id);
 }
 
 /**
@@ -445,7 +528,7 @@ const heldByProject = sql<boolean>`exists (select 1 from projects p where p.id =
 export async function quotesForProject(deal: { id: string; companyId: string }) {
   const { db } = getDb();
   const rows = await db.select({ quote: schema.quotes, heldByDeal }).from(schema.quotes)
-    .where(and(isNull(schema.quotes.deletedAt), eq(schema.quotes.status, 'accepted'), eq(schema.quotes.companyId, deal.companyId), sql`not ${heldByProject}`))
+    .where(and(isNull(schema.quotes.deletedAt), eq(schema.quotes.kind, 'quote'), eq(schema.quotes.status, 'accepted'), eq(schema.quotes.companyId, deal.companyId), sql`not ${heldByProject}`))
     .orderBy(desc(schema.quotes.acceptedAt), desc(schema.quotes.id));
   const own = rows.filter((r) => r.quote.dealId === deal.id);
   const offered = (own.length ? own : rows.filter((r) => !r.heldByDeal)).map((r) => r.quote);
@@ -466,6 +549,7 @@ export async function giveQuoteToProject(tx: DbOrTx, actor: Actor, quoteId: stri
   if (!(await moduleEnabled('finance'))) throw err.domain('The finance module is turned off for this workspace');
   if (!actor.access.permissions.has('finance.read')) throw err.forbidden('Missing permission finance.read', 'finance.read');
   const q = await lockQuote(tx, quoteId);
+  if (q.kind !== 'quote') throw err.domain('A change order belongs to the project it changes', { code: 'quote_taken', field: 'quoteId' });
   if (q.companyId !== to.companyId) throw err.domain('The quote belongs to another client', { code: 'quote_of_another_client', field: 'quoteId' });
   if (q.status !== 'accepted') throw err.domain(`Only an accepted quote becomes a project; this one is ${q.status}`, { code: 'quote_not_accepted', status: q.status });
   const [held] = await tx.select({ byDeal: heldByDeal, byProject: heldByProject }).from(schema.quotes).where(eq(schema.quotes.id, quoteId));
@@ -499,7 +583,7 @@ export async function giveQuoteToProject(tx: DbOrTx, actor: Actor, quoteId: stri
 /** A quote as its PDF prints it, as invoiceDocument is an invoice. */
 export async function quoteDocument(q: QuoteRow, company?: Awaited<ReturnType<typeof getCompanyRow>>) {
   const items = await quoteItems(q.id);
-  return { doc: { ...q, taxRateName: await taxRateLabel(items), scope: await quoteScope(q.id) }, items, company: company ?? await getCompanyRow(q.companyId), issuer: printedOf(await getWorkspace()) };
+  return { doc: { ...q, taxRateName: await taxRateLabel(items), scope: await quoteScope(q.id), change: await changeForClient(q) }, items, company: company ?? await getCompanyRow(q.companyId), issuer: printedOf(await getWorkspace()) };
 }
 
 async function quotePdf(q: QuoteRow, company?: Awaited<ReturnType<typeof getCompanyRow>>): Promise<{ buffer: Buffer; number: string }> {
@@ -518,5 +602,6 @@ export async function softDeleteQuote(actor: Actor, id: string): Promise<void> {
     const q = await lockQuote(tx, id);
     await tx.update(schema.quotes).set({ deletedAt: new Date() }).where(eq(schema.quotes.id, id));
     await writeActivity(tx, { entityType: 'quote', entityId: id, action: 'deleted', before: { number: q.number }, actorId: actor.userId, actorType: actor.actorType });
+    await releaseRequest(tx, q, actor);
   });
 }

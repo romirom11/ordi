@@ -4,11 +4,13 @@
  * only: useClientRequests gives a guest nothing to show.
  */
 import type { ReactNode } from 'react';
-import { ArrowUpRight, Check } from 'lucide-react';
-import { clientRequestPath } from '@ordi/shared';
+import { ArrowUpRight, Check, FilePlus2 } from 'lucide-react';
+import { changeOrderDraftPath, clientRequestPath } from '@ordi/shared';
 import { useT } from '../../lib/i18n';
 import { Link } from '../../lib/router';
 import { AssistantMark } from '../assistant/AssistantMark';
+import { useCanOffer } from '../finance/change/data';
+import '../finance/change/i18n';
 import { DropdownMenu, MenuSeparator, useMenuClose } from '../overlays';
 import { Button, Spinner, cn } from '../ui';
 import { useProjectScope, useRequestActions, type ClientRequest, type Decision } from './data';
@@ -90,6 +92,7 @@ function RequestPanel({ request: r, canAnswer }: { request: ClientRequest; canAn
   const { scope, canCompare } = useProjectScope(r.projectId).data ?? {};
   const open = canAnswer && r.status !== 'change_order';
   const mine = answered(r);
+  const offers = useCanOffer() && open && r.status === 'open' && r.verdict === 'outside' && !r.comparing;
   const comparable = open && !!scope?.lines.length && !!canCompare && !r.comparing && r.verdictBy !== 'person' && r.status === 'open' && (!r.verdict || !!r.problem) && r.problem !== 'too_long';
   const says = r.reason || r.problem || r.line || (r.verdictBy === 'person' && r.decidedBy) || (r.isRevision && r.verdict === 'outside');
   return (
@@ -113,6 +116,11 @@ function RequestPanel({ request: r, canAnswer }: { request: ClientRequest; canAn
         <Answer key={answer} checked={mine === answer} disabled={decide.isPending} onPick={() => { decide.mutate({ answer }); close(); }}>{t(`request.answer.${answer}`)}</Answer>
       ))}
       {open && <MenuSeparator />}
+      {offers && (
+        <Link to={changeOrderDraftPath(r.projectId, r.id)} onClick={close} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 transition-colors duration-150 hover:bg-muted" role="menuitem">
+          <span className="flex-1">{t('change.prepare')}</span><FilePlus2 size={13} className="text-muted-foreground" aria-hidden />
+        </Link>
+      )}
       <Link to={clientRequestPath(r.projectId, r.id)} onClick={close} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground" role="menuitem">
         <span className="flex-1">{t('request.openScope')}</span><ArrowUpRight size={13} aria-hidden />
       </Link>

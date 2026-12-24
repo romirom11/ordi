@@ -133,7 +133,7 @@ extendDict({
     'request.round': 'Раунд {n}',
     'request.roundBeyond': 'Раунд {n}, домовлено про {agreed}',
     'request.declined': 'Відмовлено',
-    'request.changeOrder': 'У додатковій угоді',
+    'request.changeOrder': 'У зміні до проєкту',
     'request.willDo': 'Зробимо',
     'request.decidedBy': 'Рішення: {name}',
     'request.source.intake': 'Запит',

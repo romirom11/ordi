@@ -243,6 +243,7 @@ const SHAPES: Record<McpWriteToolName, Shape> = {
   update_payment: { on: [['paymentId', 'payment']] }, delete_payment: { on: [['paymentId', 'payment']] },
   create_credit_note: { on: [['invoiceId', 'invoice']] }, delete_credit_note: { on: [['creditNoteId', 'creditNote']] },
   create_quote: { on: [['companyId', 'company']], needs: 'finance.read' }, update_quote: { on: [['quoteId', 'quote']] }, send_quote: { on: [['quoteId', 'quote']], needs: 'finance.send' },
+  create_change_order: { on: [['project', 'project']], needs: 'finance.read' },
   mark_quote_sent: { on: [['quoteId', 'quote']] }, mark_quote_accepted: { on: [['quoteId', 'quote']] }, convert_quote_to_invoice: { on: [['quoteId', 'quote']] }, delete_quote: { on: [['quoteId', 'quote']] },
   create_recurring_invoice: { on: [['companyId', 'company']], needs: 'finance.read' }, update_recurring_invoice: { on: [['recurringInvoiceId', 'recurringInvoice']] },
   delete_recurring_invoice: { on: [['recurringInvoiceId', 'recurringInvoice']] },

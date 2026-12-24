@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
-import { invoicePaymentDetails, equivalentAmount, type PaymentAccountSettings } from '@ordi/shared';
+import { changeEndText, quotedProject, invoicePaymentDetails, equivalentAmount, type PaymentAccountSettings } from '@ordi/shared';
 import { env } from '../../env';
 
 export interface PdfDoc {
@@ -46,6 +46,8 @@ export interface PdfDoc {
   exchangeRate?: string | number | null;
   /** Quote only: what the client gets, what they do not, and how many rounds of revisions. */
   scope?: { lines: { kind: 'included' | 'excluded'; text: string }[]; revisions: number | null } | null;
+  /** Change order only: the project it changes and what the client reads of it. */
+  change?: { project: string | null; hours: number | null; days: number | null; endDate: string | null } | null;
 }
 
 export interface PdfLine {
@@ -88,6 +90,7 @@ const LABELS = {
     subtotal: 'Subtotal', discount: 'Discount', tax: 'Tax', total: 'Total',
     paid: 'Amount paid', credited: 'Credited', balance: 'Balance due', paidInFull: 'Paid in full', notes: 'Notes', terms: 'Terms',
     paymentDetails: 'Payment details', payableIn: 'Payable in {currency}', rate: 'at {rate} {currency} per 1 {base}', taxId: 'Tax ID', viewOnline: 'View online', page: 'Page',
+    change: 'Change order', changeTo: 'Change to the project{project}', projectEnd: 'End of the project', hours: 'Hours',
     included: 'Included', excluded: 'Not included', revisions: 'Rounds of revisions',
     status_draft: 'Draft', status_sent: 'Sent', status_viewed: 'Viewed', status_partially_paid: 'Partially paid',
     status_paid: 'Paid', status_overdue: 'Overdue', status_canceled: 'Canceled', status_accepted: 'Accepted',
@@ -100,6 +103,7 @@ const LABELS = {
     subtotal: 'Проміжна сума', discount: 'Знижка', tax: 'Податок', total: 'Разом',
     paid: 'Сплачено', credited: 'Зараховано кредит-нотами', balance: 'До сплати', paidInFull: 'Оплачено повністю', notes: 'Примітки', terms: 'Умови',
     paymentDetails: 'Реквізити для оплати', payableIn: 'До сплати в {currency}', rate: 'за курсом {rate} {currency} за 1 {base}', taxId: 'Код', viewOnline: 'Переглянути онлайн', page: 'Сторінка',
+    change: 'Зміна до проєкту', changeTo: 'Зміна до проєкту{project}', projectEnd: 'Завершення проєкту', hours: 'Годин',
     included: 'Входить', excluded: 'Не входить', revisions: 'Раундів правок',
     status_draft: 'Чернетка', status_sent: 'Надіслано', status_viewed: 'Переглянуто', status_partially_paid: 'Частково оплачено',
     status_paid: 'Оплачено', status_overdue: 'Прострочено', status_canceled: 'Скасовано', status_accepted: 'Прийнято',
@@ -315,7 +319,8 @@ function render(
   const settings = settingsOf(workspace);
   const accent = accentOf(settings);
   const cur = doc.currency;
-  const title = `${kind === 'invoice' ? L.invoice : L.quote} ${doc.number}`;
+  const docName = kind === 'invoice' ? L.invoice : doc.change ? L.change : L.quote;
+  const title = `${docName} ${doc.number}`;
   const w = new DocWriter(L, accent, title);
   const pdf = w.doc;
   const issuerName = str(workspace?.name) || 'ordi';
@@ -340,7 +345,7 @@ function render(
 
   const rightX = MARGIN.x + CONTENT_W * 0.55;
   const rightW = CONTENT_W * 0.45;
-  w.text((kind === 'invoice' ? L.invoice : L.quote).toUpperCase(), rightX, w.y, rightW, { size: 9, color: MUTED, align: 'right' });
+  w.text(docName.toUpperCase(), rightX, w.y, rightW, { size: 9, color: MUTED, align: 'right' });
   w.text(doc.number, rightX, w.y + 13, rightW, { size: 20, bold: true, color: accent, align: 'right' });
   headerH = Math.max(headerH, 40);
   w.y += headerH + 16;
@@ -383,6 +388,16 @@ function render(
     metaH += 30;
   }
   w.y += Math.max(fromH, toH, metaH) + 20;
+
+  /* ── Change order: what it changes, and what it does to the end of the project ── */
+  if (doc.change) {
+    w.y += w.text(L.changeTo.replace('{project}', () => quotedProject(doc.change!.project, doc.language ?? 'en')), MARGIN.x, w.y, CONTENT_W, { size: 12, bold: true }) + 6;
+    const facts = [[L.projectEnd, changeEndText(doc.change, doc.language ?? 'en')], [L.hours, doc.change.hours === null ? null : fmtQty(doc.change.hours)]] as const;
+    for (const [label, value] of facts) {
+      if (value) w.y += w.text(`${label}: ${value}`, MARGIN.x, w.y, CONTENT_W, { size: 9.5, color: '#374151' }) + 3;
+    }
+    w.y += 10;
+  }
 
   /* ── Line items ── */
   const cols = { qty: 50, unit: 90, amount: 96 };

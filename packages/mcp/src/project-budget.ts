@@ -14,14 +14,15 @@ const withUrl = (view: ProjectBudgetView) => ({ ...view, url: projectBudgetPath(
 
 export function registerProjectBudgetTools(server: McpServer, client: OrdiClient): void {
   server.tool('get_project_budget', 'A project\'s budget and how far it goes, in two parts: hours, and money (only with finance.read; the key is absent without it). '
-    + 'Each part: budget (null: none set for it), used and share, forecast at the end with its basis (estimates: what is left on open tasks; pace: the last four weeks up to the end date or the month\'s end), or missing with why there is no forecast; '
+    + 'Each part: budget (null: none set for it), which is what a person set plus the accepted change orders in changes, used and share, forecast at the end with its basis (estimates: what is left on open tasks; pace: the last four weeks up to the end date or the month\'s end), or missing with why there is no forecast; '
     + 'runsOut, the day it ends at the present pace when that is before the project ends; state ok, high (75% used), forecast_over or used_up. '
-    + 'used money is billable hours at their own rates plus expenses in the budget\'s currency. Beside it and in no total: unratedHours, otherCurrencies, and hours that are notBillable. '
+    + 'used money is billable hours at their own rates plus expenses in the budget\'s currency. Beside it and in no total: unratedHours, otherCurrencies, otherChanges (change orders accepted in another currency), and hours that are notBillable. '
     + 'Never add currencies together. costs and margin only with finance.read_costs.', {
     project: projectArg(),
   }, ({ project }) => wrap(async () => withUrl(await client.get<ProjectBudgetView>(apiPath`/projects/${await resolveProjectId(client, project)}/budget`))));
 
   server.tool('set_project_budget', 'Set or change a project\'s budget: money in one currency, hours, or both. What you leave out stays as it is; null removes that part, as long as the other one stays: remove_project_budget takes away the whole budget. '
+    + 'Accepted change orders are added on top by ordi: give the amount and the hours without them. '
     + 'Needs project admin, and finance.read for the amount. Returns the budget as get_project_budget does.', {
     project: projectArg(),
     amount: z.number().positive().nullable().optional().describe('Before tax'),

@@ -3,7 +3,7 @@ import { pgTable, text, boolean, check, integer, numeric, timestamp, jsonb, inde
 import { pk, timestamps, createdBy, version, deletedAt, customFields, money, position } from './_shared';
 import { users } from './core';
 import { companies, deals } from './crm';
-import { projects } from './projects';
+import { projects, tasks } from './projects';
 import { accounts } from './ledger';
 
 export const numberSequences = pgTable('number_sequences', {
@@ -51,6 +51,27 @@ export const quotes = pgTable('quotes', {
   acceptedEmail: text('accepted_email'),
   declineComment: text('decline_comment'),
   convertedInvoiceId: text('converted_invoice_id'),
+  /**
+   * quote | change_order. A change order is a quote for an extra to a running
+   * project; the columns below are its own and null on any other quote.
+   */
+  kind: text('kind').notNull().default('quote'),
+  /** The work it adds. It raises the project's hours budget once accepted. */
+  hours: numeric('hours', { precision: 10, scale: 2 }),
+  /** Whether the client reads the hours: the page, the PDF. */
+  showHours: boolean('show_hours').notNull().default(false),
+  /** Calendar days the project's end moves by. */
+  deadlineDays: integer('deadline_days'),
+  /** The project's end it was accepted with; while it waits, the end is worked out from the project's. */
+  newEndDate: text('new_end_date'),
+  /** What becomes tasks of the project. The client never sees it. */
+  tasks: jsonb('tasks').$type<{ title: string; hours: number | null }[]>(),
+  /** The client's request it answers, internal. No FK: scopes.ts already points here. */
+  requestId: text('request_id'),
+  /** When its tasks and the new end reached the project; null while they have not. */
+  appliedAt: timestamp('applied_at', { withTimezone: true }),
+  /** The project's end before and after it was applied. */
+  movedEnd: jsonb('moved_end').$type<{ from: string; to: string }>(),
   customFields: customFields(),
   createdBy: createdBy(),
   ...timestamps,
@@ -60,6 +81,18 @@ export const quotes = pgTable('quotes', {
   companyIdx: index('quotes_company_idx').on(t.companyId),
   statusIdx: index('quotes_status_idx').on(t.status),
   dealIdx: index('quotes_deal_idx').on(t.dealId),
+  changeIdx: index('quotes_change_order_idx').on(t.projectId).where(sql`kind = 'change_order'`),
+  requestIdx: index('quotes_request_idx').on(t.requestId).where(sql`request_id is not null`),
+  kindCheck: check('quotes_kind_check', sql`${t.kind} in ('quote', 'change_order')`),
+  changeCheck: check('quotes_change_order_check', sql`${t.kind} = 'quote' or ${t.projectId} is not null`),
+}));
+
+/** The tasks an accepted change order brought to its project. Not a column on the task: task rows go whole to the project's guests. */
+export const changeOrderTasks = pgTable('change_order_tasks', {
+  taskId: text('task_id').primaryKey().references(() => tasks.id, { onDelete: 'cascade' }),
+  quoteId: text('quote_id').notNull().references(() => quotes.id, { onDelete: 'cascade' }),
+}, (t) => ({
+  quoteIdx: index('change_order_tasks_quote_idx').on(t.quoteId),
 }));
 
 /**

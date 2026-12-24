@@ -10,6 +10,7 @@
 import { randomInt } from 'node:crypto';
 import { getDb, schema, eq, and, asc, desc, gt, isNull, lt, ne, or, sql } from '@ordi/db';
 import { ulid } from 'ulid';
+import { quotedProject } from '@ordi/shared';
 import { z } from 'zod';
 import { env } from '../../env';
 import { hmacSha256, hmacSha256Matches } from '../../lib/crypto';
@@ -18,6 +19,7 @@ import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templat
 import { err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { pickSender, runtimeConfig } from '../../lib/runtime-config';
+import { changeForClient } from './change-orders';
 import type { DbOrTx } from './ledger.service';
 import { formatMoney } from './service';
 
@@ -170,13 +172,14 @@ export async function sendDecisionCode(quoteId: string, input: { address: string
     return { id: rowId, q: quote, email: address.email };
   });
 
-  const branding = await loadBranding();
+  const [branding, change] = await Promise.all([loadBranding(), changeForClient(q)]);
   const locale = asLocale(q.language);
-  const vars = { code, number: q.number, workspace: branding.workspaceName, amount: formatMoney(q.total, q.currency) };
-  const rendered = renderEmail({ locale, branding, heading: code, paragraphs: [tr(locale, 'quoteCode.body', vars)], note: tr(locale, 'quoteCode.note') });
+  const vars = { code, number: q.number, workspace: branding.workspaceName, amount: formatMoney(q.total, q.currency), project: quotedProject(change?.project, locale) };
+  const text = change ? 'changeCode' : 'quoteCode';
+  const rendered = renderEmail({ locale, branding, heading: code, paragraphs: [tr(locale, `${text}.body`, vars)], note: tr(locale, 'quoteCode.note') });
   try {
     // Sent here and now, as the client waits for it, but with the quote no longer locked.
-    await sendEmailNow({ to: email, senderId: sender.id, subject: tr(locale, 'quoteCode.subject', vars), body: rendered.text, html: rendered.html });
+    await sendEmailNow({ to: email, senderId: sender.id, subject: tr(locale, `${text}.subject`, vars), body: rendered.text, html: rendered.html });
   } catch (e) {
     logger.error({ err: e, quoteId }, 'decision code not sent');
     await getDb().db.update(schema.decisionCodes).set({ state: 'failed' }).where(eq(schema.decisionCodes.id, id));

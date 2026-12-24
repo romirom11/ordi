@@ -27,7 +27,7 @@ export const MCP_FINANCE_TOOLS = [
   'send_invoice', 'mark_invoice_sent', 'preview_invoice_reminder', 'send_invoice_reminder', 'record_payment',
   'list_quotes', 'get_quote', 'create_quote', 'list_invoices', 'get_invoice', 'get_invoice_options', 'create_invoice', 'update_invoice',
   'duplicate_invoice', 'cancel_invoice', 'delete_invoice', 'create_credit_note', 'delete_credit_note', 'update_payment', 'delete_payment',
-  'update_quote', 'send_quote', 'mark_quote_sent', 'mark_quote_accepted', 'convert_quote_to_invoice', 'delete_quote', 'get_document_numbering', 'set_document_numbering',
+  'update_quote', 'send_quote', 'mark_quote_sent', 'mark_quote_accepted', 'convert_quote_to_invoice', 'delete_quote', 'create_change_order', 'get_document_numbering', 'set_document_numbering',
   'list_expenses', 'list_expense_categories', 'create_expense_category', 'create_expense', 'update_expense', 'delete_expense',
   'list_projects_without_rate', 'set_person_rate', 'apply_rate_to_unbilled_time',
   'list_recurring_invoices', 'create_recurring_invoice', 'update_recurring_invoice', 'delete_recurring_invoice',

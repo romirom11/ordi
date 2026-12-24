@@ -76,6 +76,7 @@ extendDict({
     'finance.invoiceUpdated': 'Invoice updated',
     'finance.noDueDate': 'No due date',
     'finance.fromQuote': 'from quote {number}',
+    'finance.fromChange': 'from change order {number}',
     'finance.method.bank': 'Bank transfer',
     'finance.method.card': 'Card',
     'finance.method.cash': 'Cash',
@@ -130,6 +131,7 @@ extendDict({
     'finance.invoiceUpdated': 'Рахунок оновлено',
     'finance.noDueDate': 'Без терміну оплати',
     'finance.fromQuote': 'за пропозицією {number}',
+    'finance.fromChange': 'за зміною {number}',
     'finance.method.bank': 'Банківський переказ',
     'finance.method.card': 'Картка',
     'finance.method.cash': 'Готівка',
@@ -176,7 +178,7 @@ interface Invoice {
   /** Every send, newest first: who was mailed and when (from the activity log). */
   sends?: DocumentSend[];
   /** The quote it was made from. */
-  quote?: { id: string; number: string } | null;
+  quote?: { id: string; number: string; kind: 'quote' | 'change_order' } | null;
   /** Every payment reminder the client was sent, by a rule or by a person. */
   reminders?: { id: string; at: string; to: string; byHand: boolean }[];
   is_overdue?: boolean;
@@ -369,7 +371,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
             {iv.companyId ? <Link to={`/companies/${iv.companyId}`} className="hover:text-foreground hover:underline">{iv.companyName ?? t('public.client')}</Link> : iv.companyName ?? t('public.client')}
             {iv.issueDate && <> · {t('public.issued')} {fmtDate(iv.issueDate)}</>}
             {iv.dueDate ? <> · {t('public.due')} {fmtDate(iv.dueDate)}</> : <> · {t('finance.noDueDate')}</>}
-            {iv.quote && <> · <Link to={quotePath(iv.quote.id)} className="hover:text-foreground hover:underline">{t('finance.fromQuote').replace('{number}', iv.quote.number)}</Link></>}
+            {iv.quote && <> · <Link to={quotePath(iv.quote.id)} className="hover:text-foreground hover:underline">{t(iv.quote.kind === 'change_order' ? 'finance.fromChange' : 'finance.fromQuote').replace('{number}', iv.quote.number)}</Link></>}
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">

@@ -1,15 +1,15 @@
 /** The lines of an invoice or quote – description, quantity, unit price – as every finance form edits them. */
 import { useId } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { Button, Input } from '../ui';
+import { Button, Input, Textarea, cn } from '../ui';
 import { useT } from '../../lib/i18n';
 import type { FormLine } from './documentItems';
 
 export const emptyLine: FormLine = { description: '', quantity: '1', unitPrice: '', taxRateId: null };
 
-export function LineItemsEditor({ items, onChange, editable = true, lockedNote }: {
-  /** `lockedNote` says why the lines cannot be edited. */
-  items: FormLine[]; onChange: (items: FormLine[]) => void; editable?: boolean; lockedNote?: string;
+export function LineItemsEditor({ items, onChange, editable = true, lockedNote, multiline }: {
+  /** `lockedNote` says why the lines cannot be edited. `multiline`: a description is more than a name. */
+  items: FormLine[]; onChange: (items: FormLine[]) => void; editable?: boolean; lockedNote?: string; multiline?: boolean;
 }) {
   const t = useT();
   const uid = useId();
@@ -33,10 +33,12 @@ export function LineItemsEditor({ items, onChange, editable = true, lockedNote }
         const lineSuffix = <span className="sr-only">, {t('finance.lineN', 'line {n}').replace('{n}', String(n))}</span>;
         const labelClass = 'text-[11px] font-medium text-muted-foreground sm:sr-only';
         return (
-          <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1.75rem] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_4.5rem_6.5rem_1.75rem]">
+          <div key={i} className={cn('grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1.75rem] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_4.5rem_6.5rem_1.75rem]', multiline && 'sm:items-start')}>
             <div className="col-span-3 min-w-0 space-y-0.5 sm:col-span-1">
               <label htmlFor={fid(`line${n}-description`)} className={labelClass}>{t('public.description')}{lineSuffix}</label>
-              <Input id={fid(`line${n}-description`)} name={`items.${i}.description`} required placeholder={t('public.description')} value={it.description} onChange={(e) => setItem(i, { description: e.target.value })} disabled={!editable} />
+              {multiline
+                ? <Textarea id={fid(`line${n}-description`)} name={`items.${i}.description`} required rows={4} className="w-full" value={it.description} onChange={(e) => setItem(i, { description: e.target.value })} disabled={!editable} />
+                : <Input id={fid(`line${n}-description`)} name={`items.${i}.description`} required placeholder={t('public.description')} value={it.description} onChange={(e) => setItem(i, { description: e.target.value })} disabled={!editable} />}
             </div>
             <div className="min-w-0 space-y-0.5">
               <label htmlFor={fid(`line${n}-quantity`)} className={labelClass}>{t('public.qty')}{lineSuffix}</label>

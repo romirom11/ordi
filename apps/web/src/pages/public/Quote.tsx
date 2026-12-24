@@ -5,15 +5,25 @@ import { Button, Badge, Card, Textarea, Skeleton, fmtMoney, fmtDate } from '../.
 import { Check, X, Download } from 'lucide-react';
 import { ScopeLines, type ScopeText } from '../../components/scope/ScopeLines';
 import { useT, extendDict, I18nProvider, guessLocale } from '../../lib/i18n';
+import { changeEndText, quotedProject } from '@ordi/shared';
+import { fmtBillableHours } from '../../components/finance/hours';
 import { AcceptByCode, refusalOf, type MaskedAddress } from './AcceptByCode';
 
 extendDict({
   en: { 'public.taxId': 'Tax ID', 'public.discount': 'Discount', 'public.decisionFailed': 'Your answer was not saved. Please try again.', 'public.quoteChanged': 'The quote was changed after you opened it. Please read it again, then answer.',
     'public.noAddress': 'Accepting takes a code sent by email, and {issuer} has no email address for you yet. Ask them to add it.',
-    'public.ask': 'Ask a question' },
+    'public.fromName': 'From {name}',
+    'public.ask': 'Ask a question',
+    'public.change': 'Change order', 'public.changeTo': 'Change to the project{project}', 'public.changeEnd': 'End of the project', 'public.changeHours': 'Hours',
+    'public.changeAccepted': 'You have accepted this change. Thank you!', 'public.changeDeclined': 'You have declined this change.', 'public.changeDecline': 'Decline this change?', 'public.changeClosed': 'This change is no longer open for an answer.',
+    'public.changeChanged': 'The text was changed after you opened it. Please read it again, then answer.' },
   uk: { 'public.taxId': 'Код', 'public.discount': 'Знижка', 'public.decisionFailed': 'Відповідь не збережено. Спробуйте ще раз.', 'public.quoteChanged': 'Пропозицію змінили після того, як ви її відкрили. Перегляньте її ще раз і дайте відповідь.',
     'public.noAddress': 'Щоб прийняти пропозицію, потрібен код із листа, а {issuer} ще не має вашої електронної адреси. Попросіть додати її.',
-    'public.ask': 'Поставити запитання' },
+    'public.fromName': 'Від: {name}',
+    'public.ask': 'Поставити запитання',
+    'public.change': 'Зміна до проєкту', 'public.changeTo': 'Зміна до проєкту{project}', 'public.changeEnd': 'Завершення проєкту', 'public.changeHours': 'Годин',
+    'public.changeAccepted': 'Ви прийняли цю зміну. Дякуємо!', 'public.changeDeclined': 'Ви відхилили цю зміну.', 'public.changeDecline': 'Відхилити цю зміну?', 'public.changeClosed': 'На цю зміну вже не можна відповісти.',
+    'public.changeChanged': 'Текст змінили після того, як ви його відкрили. Перегляньте його ще раз і дайте відповідь.' },
 });
 
 const STATUS_COLORS: Record<string, string> = {
@@ -42,6 +52,8 @@ interface PubQuotePayload {
     terms?: string | null;
     scope?: ScopeText | null;
   };
+  /** Of a change order: the project it changes and what its author leaves in for the client. */
+  change?: { project: string | null; hours: number | null; days: number | null; endDate: string | null } | null;
   /** What accepting takes; null once the quote is decided. */
   acceptance?: { code: boolean; addresses: MaskedAddress[] } | null;
   /** Where the client can ask about the quote. */
@@ -75,14 +87,17 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
   const [comment, setComment] = useState('');
   const reload = () => qc.invalidateQueries({ queryKey: ['publicQuote', token] });
   const decide = useMutation({
-    mutationFn: ({ decision, code }: { decision: 'accept' | 'decline'; code?: string }) => api.post(`/q/${token}/decision`, { decision, code, comment: decision === 'decline' ? comment : undefined, version: data.quote.version }),
+    mutationFn: ({ decision, code }: { decision: 'accept' | 'decline'; code?: string }) => api.post(`/q/${token}/decision`, { decision, code, comment: decision === 'decline' ? comment : undefined, version: data.quote.version, endDate: data.change?.endDate }),
     // The page was opened before the mail server was set: the way on is the code, not the same button again.
     onError: (e) => { if (refusalOf(e)?.code === 'code_required') setOpen('accept'); },
     // Also when it failed: the quote may have been answered or have expired meanwhile.
     onSettled: () => reload(),
   });
 
-  const { quote: q, items = [], company, workspace, invoiceSettings, acceptance, questionsTo } = data;
+  const { quote: q, items = [], company, workspace, invoiceSettings, acceptance, questionsTo, change } = data;
+  /** The same line said of a change order. */
+  const said = (key: 'quote' | 'quoteAccepted' | 'quoteDeclined' | 'quoteClosed' | 'quoteChanged') => t(`public.${change ? key.replace('quote', 'change') : key}`);
+  const changes = change ? ([[t('public.changeEnd'), changeEndText(change, q.language ?? 'en')], [t('public.changeHours'), change.hours === null ? null : fmtBillableHours(change.hours)]] as const).filter(([, value]) => value) : [];
   const cur = q.currency ?? 'USD';
   const client = company?.name ?? t('public.client');
   const issuer = workspace?.name ?? '';
@@ -93,7 +108,7 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
   const hasTax = Number(q.taxTotal ?? 0) > 0;
   const decided = q.status === 'accepted' || q.status === 'declined';
   const canDecide = q.status === 'sent' || q.status === 'viewed';
-  const ask = questionsTo ? `mailto:${encodeURIComponent(questionsTo).replace('%40', '@')}?subject=${encodeURIComponent(`${t('public.quote')} ${q.number ?? ''}`)}` : null;
+  const ask = questionsTo ? `mailto:${encodeURIComponent(questionsTo).replace('%40', '@')}?subject=${encodeURIComponent(`${said('quote')} ${q.number ?? ''}`)}` : null;
   const askLink = ask && <a href={ask} className="inline-flex min-h-8 items-center text-[13px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">{t('public.ask')}</a>;
   const refused = refusalOf(decide.error)?.code === 'code_required' ? null : decide.error;
   const requisites = (r: { taxId?: string | null; address?: string | null; email?: string | null; phone?: string | null } | null | undefined) =>
@@ -106,8 +121,8 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
         <div className="mb-8 flex items-start justify-between gap-4">
           <div className="min-w-0">
             {showLogo && <img src={workspace!.logo!} alt={issuer} className="mb-2 h-10 w-auto max-w-[180px] object-contain" />}
-            <h1 className="text-2xl font-semibold" style={accent ? { color: accent } : undefined}>{t('public.quote')} {q.number ?? ''}</h1>
-            {issuer && <p className="mt-1 text-sm text-muted-foreground">{t('public.from')} {issuer}</p>}
+            <h1 className="text-2xl font-semibold" style={accent ? { color: accent } : undefined}>{said('quote')} <span className="whitespace-nowrap">{q.number ?? ''}</span></h1>
+            {issuer && <p className="mt-1 text-sm text-muted-foreground">{t('public.fromName').replace('{name}', () => issuer)}</p>}
           </div>
           <Badge color={(q.status && STATUS_COLORS[q.status]) || '#6b7280'}>{t(`public.status.${q.status ?? 'draft'}`, t('common.unknown', 'Unknown'))}</Badge>
         </div>
@@ -130,6 +145,13 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
           </div>
         </div>
 
+        {change && (
+          <div className="mb-6 text-sm">
+            <h2 className="text-base font-semibold">{t('public.changeTo').replace('{project}', () => quotedProject(change.project, q.language ?? 'en'))}</h2>
+            {changes.map(([label, value]) => <p key={label} className="mt-1"><span className="text-muted-foreground">{label}:</span> {value}</p>)}
+          </div>
+        )}
+
         {/* As on the team's page: on a phone four columns push the amount off the card. */}
         <table className="mb-6 w-full text-sm">
           <thead>
@@ -142,9 +164,9 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
           </thead>
           <tbody>
             {items.map((it, i) => (
-              <tr key={String(i)} className="border-b border-border last:border-0">
+              <tr key={String(i)} className="border-b border-border align-top last:border-0">
                 <td className="py-2 pr-4">
-                  {it.description ?? '–'}
+                  <span className="whitespace-pre-line break-words">{it.description ?? '–'}</span>
                   <div className="mt-0.5 text-xs tabular-nums text-muted-foreground sm:hidden">{Number(it.quantity ?? 0)} × {fmtMoney(it.unitPrice ?? 0, cur)}</div>
                 </td>
                 <td className="hidden whitespace-nowrap py-2 pl-6 text-right tabular-nums sm:table-cell">{Number(it.quantity ?? 0)}</td>
@@ -179,14 +201,15 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
           {decided || decide.isSuccess ? (
             <div className="rounded-md bg-muted/60 p-4 text-center text-sm">
               {q.status === 'declined' || (q.status !== 'accepted' && decide.variables?.decision === 'decline')
-                ? t('public.quoteDeclined')
-                : t('public.quoteAccepted')}
+                ? said('quoteDeclined')
+                : said('quoteAccepted')}
             </div>
           ) : canDecide ? (
             open === 'accept' && acceptance?.code && acceptance.addresses.length ? (
               <AcceptByCode
                 path={`/q/${token}`}
                 version={q.version}
+                change={!!change}
                 addresses={acceptance.addresses}
                 accept={(code) => decide.mutate({ decision: 'accept', code })}
                 pending={decide.isPending}
@@ -210,15 +233,15 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
                 {open === 'decline' && (
                   <div className="mt-3 space-y-2">
                     <Textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={3} placeholder={t('public.declineCommentPlaceholder')} />
-                    <Button variant="destructive" size="sm" onClick={() => decide.mutate({ decision: 'decline' })} disabled={decide.isPending}>{t('public.confirmDecline')}</Button>
+                    <Button variant="destructive" size="sm" onClick={() => decide.mutate({ decision: 'decline' })} disabled={decide.isPending}>{t(change ? 'public.changeDecline' : 'public.confirmDecline')}</Button>
                   </div>
                 )}
-                {refused && <p role="alert" className="mt-3 text-sm text-destructive">{t(refusalOf(refused)?.code === 'quote_changed' ? 'public.quoteChanged' : 'public.decisionFailed')}</p>}
+                {refused && <p role="alert" className="mt-3 text-sm text-destructive">{refusalOf(refused)?.code === 'quote_changed' ? said('quoteChanged') : t('public.decisionFailed')}</p>}
               </div>
             )
           ) : (
             <div className="text-center text-sm text-muted-foreground">
-              <p>{t('public.quoteClosed')}</p>
+              <p>{said('quoteClosed')}</p>
               {askLink}
             </div>
           )}

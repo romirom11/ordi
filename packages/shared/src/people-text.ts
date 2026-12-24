@@ -49,7 +49,9 @@ export type PeopleTextSource =
   // A client's request compared with a project's scope (scope-prompt.ts).
   | 'project_state' | 'request_title' | 'request'
   // What a person forwards to the assistant in a messenger, or replies to there (assistant-prompt.ts).
-  | 'forwarded_message' | 'quoted_message';
+  | 'forwarded_message' | 'quoted_message'
+  // What a person wrote of a change order so far (change-order-prompt.ts).
+  | 'own_version';
 
 /**
  * Who wrote a comment: a person on the team (`member`), a workspace guest,

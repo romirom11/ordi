@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq, schema } from '@ordi/db';
-import { clientRequestPath } from '@ordi/shared';
+import { changeOrderDraftPath, clientRequestPath } from '@ordi/shared';
 import { ulid } from 'ulid';
 import { requestOutsideScope as check } from '../domains/suggestions/checks/request-outside-scope';
 import { SCORE } from '../domains/suggestions/scores';
@@ -67,7 +67,8 @@ describe('request_outside_scope', () => {
     const card = await cardOf('manager');
     expect(card).toMatchObject({ title: 'Looks outside the scope: Clinic site', href: clientRequestPath(projectId, id) });
     expect(card.reasons.map((r) => r.text)).toEqual([expect.stringMatching(/^Olena · .Please write the texts for About us. · /), expect.stringMatching(/^Not included: .Copywriting.$/)]);
-    expect(card.actions.map((a) => a.id)).toEqual(['open', 'inside']);
+    // The lead may write quotes: the paid change is the first way out, and the title still opens the request.
+    expect(card.actions.map((a) => [a.id, a.href])).toEqual([['change_order', changeOrderDraftPath(projectId, id)], ['inside', null]]);
     for (const other of ['sales', 'guest', 'member'] as const) expect(await listOf(other)).toEqual([]);
     const first = async () => (await found(check))[0]!.people.filter(Boolean)[0];
     await db().update(schema.projects).set({ leadId: null }).where(eq(schema.projects.id, projectId));

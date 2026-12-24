@@ -1,5 +1,5 @@
 /**
- * Invoice and quote numbers (PRD §11.3): a pattern per document type and a
+ * Invoice, quote and change order numbers (PRD §11.3): a pattern per document type and a
  * count that goes on for ever or starts over every year. The count is one row
  * of number_sequences per period: the year, or `all`. The pattern and the
  * reset are the same on every row of a type.
@@ -7,7 +7,7 @@
 import { getDb, schema, eq, desc, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  DEFAULT_NUMBER_PATTERNS, formatDocumentNumber, numberPatternProblem,
+  DEFAULT_NUMBER_PATTERNS, NUMBERED_DOCUMENTS, formatDocumentNumber, numberPatternProblem,
   type NumberedDocument, type NumberReset, type NumberSequenceInput,
 } from '@ordi/shared';
 import type { DbOrTx } from './ledger.service';
@@ -66,7 +66,7 @@ export async function nextNumber(docType: NumberedDocument, db: DbOrTx = getDb()
 
 /** How each document type is numbered, and the number its next document gets. */
 export async function listNumberSequences(db: DbOrTx = getDb().db) {
-  return Promise.all((['invoice', 'quote'] as const).map(async (docType) => {
+  return Promise.all(NUMBERED_DOCUMENTS.map(async (docType) => {
     const { pattern, resetPeriod, lastValue } = await numberingOf(docType, db);
     const nextValue = await firstFree(docType, pattern, lastValue + 1, db);
     return { docType, pattern, resetPeriod, nextValue, nextNumber: formatDocumentNumber(pattern, nextValue, today()) };

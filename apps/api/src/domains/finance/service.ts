@@ -19,7 +19,7 @@ import { ApiException, err } from '../../lib/errors';
 import { accessibleProjectIds, assertLiveProject } from '../../core/access';
 import { mergeCustomFields } from '../../core/customfields';
 import { assertAttachable } from '../../core/file-access';
-import { writeActivity } from '../../core/activity';
+import { oldValues, writeActivity } from '../../core/activity';
 import { publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { sendEmailNow } from '../../lib/email';
@@ -313,7 +313,7 @@ export async function getInvoice(id: string) {
     documentSends('invoice', id),
     // The quote it was made from, which the page links to.
     inv.quoteId
-      ? db.select({ id: schema.quotes.id, number: schema.quotes.number }).from(schema.quotes).where(and(eq(schema.quotes.id, inv.quoteId), isNull(schema.quotes.deletedAt)))
+      ? db.select({ id: schema.quotes.id, number: schema.quotes.number, kind: schema.quotes.kind }).from(schema.quotes).where(and(eq(schema.quotes.id, inv.quoteId), isNull(schema.quotes.deletedAt)))
       : [],
     ledger.invoiceIncomeAccount(inv),
   ]);
@@ -469,7 +469,7 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
     if (newDueDate) await tx.delete(schema.reminderLog).where(eq(schema.reminderLog.invoiceId, id));
     // What was booked goes with the invoice, so a project's journal and its profit tell the same.
     if (newProject) await ledger.moveInvoiceToProject(id, input.projectId, tx);
-    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'updated', before: oldValues(before, patch), after: patch, actorId: actor.userId, actorType: actor.actorType });
     await invoiceChanged(tx, actor, before, 'edited');
   });
   return getInvoiceFor(actor, id);

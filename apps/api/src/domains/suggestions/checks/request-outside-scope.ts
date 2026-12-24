@@ -6,8 +6,10 @@
  */
 import { createHash } from 'node:crypto';
 import { sql } from '@ordi/db';
-import { clientRequestPath, projectPath } from '@ordi/shared';
+import { changeOrderDraftPath, clientRequestPath, projectAccessRank, projectPath } from '@ordi/shared';
+import { moduleEnabled } from '../../../core/modules';
 import { standing } from '../../scope/rounds';
+import { peopleAccess, projectVisibilities } from '../access';
 import { defineCheck } from '../check';
 import { peopleWith } from '../holders';
 import { SCORE } from '../scores';
@@ -26,11 +28,13 @@ interface Facts {
   receivedAt: string;
   /** The request as the card shows it: its answer is refused once it has changed. */
   version: number;
+  /** This person may write quotes, and the project has a client to offer it to. */
+  canOffer: boolean;
 }
 
 interface Row {
   id: string; project_id: string; project: string; lead_id: string | null; owner_id: string | null; verdict: 'outside' | 'unclear'; is_revision: boolean;
-  round: number; agreed: number | null; title: string; text: string; requester: string | null; line_kind: 'included' | 'excluded' | null; line_text: string | null; created_at: string | Date; version: number;
+  round: number; agreed: number | null; title: string; text: string; requester: string | null; line_kind: 'included' | 'excluded' | null; line_text: string | null; created_at: string | Date; version: number; billable: boolean;
 }
 
 const NOW = standing(sql.raw('r'));
@@ -49,7 +53,8 @@ export const requestOutsideScope = defineCheck<Facts>({
   async find({ db, subjectIds }) {
     if (subjectIds && !subjectIds.length) return [];
     const rows = await db.execute(sql`
-      select r.id, r.project_id, p.name as project, p.lead_id, c.owner_id, ${NOW.verdict} as verdict, r.is_revision, ${NOW.round} as round, s.revisions as agreed, r.title, r.text, r.requester, r.line_kind, r.line_text, r.created_at, r.version
+      select r.id, r.project_id, p.name as project, p.lead_id, c.owner_id, ${NOW.verdict} as verdict, r.is_revision, ${NOW.round} as round, s.revisions as agreed, r.title, r.text, r.requester, r.line_kind, r.line_text, r.created_at, r.version,
+        p.company_id is not null and exists (select 1 from project_types pt where pt.id = p.project_type_id and pt.revenue_source = 'client_billing') as billable
       from client_requests r
       join projects p on p.id = r.project_id and p.deleted_at is null and p.status = 'active'
       left join companies c on c.id = p.company_id
@@ -63,8 +68,18 @@ export const requestOutsideScope = defineCheck<Facts>({
     if (!rows.length) return [];
     // For a project with nobody to run it: whoever could write the client a quote.
     const sellers = await peopleWith(db, ['projects.read', 'finance.write']);
+    const finance = await moduleEnabled('finance');
+    const access = await peopleAccess(db, [...rows.flatMap((r) => [r.lead_id, r.owner_id]), ...sellers]);
+    const visibilities = await projectVisibilities(db, rows.map((r) => r.project_id));
+    /** Who gets it: the first who works in the project, as the engine chooses. Only they are offered to price it. */
+    const holderOf = (r: Row): string | undefined => [r.lead_id, r.owner_id, ...sellers].find((id): id is string => {
+      const theirs = id && access.get(id);
+      return !!theirs && theirs.permissions.has('projects.read') && projectAccessRank(theirs, { visibility: visibilities.get(r.project_id)!, projectId: r.project_id }) >= 2;
+    });
     return rows.map((r) => {
       const text = [r.title, r.text.trim()].filter(Boolean).join(': ');
+      const holder = holderOf(r);
+      const may = holder && access.get(holder)!.permissions;
       return {
         subjectType: 'client_request', subjectId: r.id, projectId: r.project_id, projectRole: 'member' as const,
         people: [r.lead_id, r.owner_id, ...sellers],
@@ -73,6 +88,7 @@ export const requestOutsideScope = defineCheck<Facts>({
           revision: r.is_revision ? { round: Number(r.round), agreed: r.agreed! } : null,
           text: clip(text, 140), requester: r.requester, line: r.line_text && r.line_kind ? { kind: r.line_kind, text: clip(r.line_text, 140) } : null,
           receivedAt: new Date(r.created_at).toISOString(), version: Number(r.version),
+          canOffer: finance && r.billable && r.verdict === 'outside' && !!may && may.has('finance.read') && may.has('finance.write'),
         },
         // Another text, or another verdict on the same one, is news.
         fingerprint: `${r.is_revision ? 'revision' : r.verdict}:${createHash('sha256').update(text).digest('hex').slice(0, 16)}`,
@@ -100,11 +116,13 @@ export const requestOutsideScope = defineCheck<Facts>({
             : []),
       ],
       actions: [
-        { id: 'open', label: say(ctx, { en: 'Open the request', uk: 'Відкрити запит' }), href },
+        f.canOffer
+          ? { id: 'change_order', label: say(ctx, { en: 'Prepare a change order', uk: 'Підготувати зміну' }), href: changeOrderDraftPath(f.projectId, f.requestId) }
+          : { id: 'open', label: say(ctx, { en: 'Open the request', uk: 'Відкрити запит' }), href },
         {
           id: 'inside', label: say(ctx, { en: 'It is in the scope', uk: 'Це в межах домовленостей' }), tool: 'set_request_verdict',
           args: () => ({ requestId: f.requestId, verdict: 'inside', basis: 'person', expectedVersion: f.version }),
-          done: () => ({ text: say(ctx, { en: `The request in ${f.project} counts as part of the scope.`, uk: `Запит у ${f.project} вважається частиною домовленостей.` }), href: projectPath(f.projectId) }),
+          done: () => ({ text: say(ctx, { en: `The request in ${f.project} counts as part of the scope.`, uk: `Запит у проєкті ${quote(f.project, 'uk')} вважається частиною домовленостей.` }), href: projectPath(f.projectId) }),
         },
       ],
     };

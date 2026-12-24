@@ -334,6 +334,20 @@ describe('work that is paid for another way', () => {
     expect(await look()).toEqual([]);
   });
 
+  it('a change order is no fixed price: the project\'s own hours are still owed, those it pays for are not', async () => {
+    const site = await project('Website');
+    const extra = (await ok(as('owner').post('/tasks', { projectId: site.id, title: 'Extra page' }))).id;
+    const [quoteId, invoiceId] = [ulid(), ulid()];
+    await db().insert(schema.quotes).values({ id: quoteId, kind: 'change_order', companyId: client, projectId: site.id, number: `CO-${quoteId}`, status: 'accepted', total: '600', issueDate: '2026-10-01', acceptedAt: new Date('2026-10-02'), publicToken: ulid() });
+    await db().insert(schema.changeOrderTasks).values({ taskId: extra, quoteId });
+    await log(site, 30);
+    await log({ task: extra }, 12);
+    expect(await titles()).toEqual(['30 hours not invoiced: Lumen Studio']);
+    // Nor does its invoice say the project is billed that way.
+    await db().insert(schema.invoices).values({ id: invoiceId, companyId: client, projectId: site.id, quoteId, number: `I-${invoiceId}`, status: 'sent', source: 'quote', issueDate: '2026-11-20', publicToken: ulid() } as any);
+    expect(await titles()).toEqual(['30 hours not invoiced: Lumen Studio']);
+  });
+
   it('a fixed price invoiced from the Finance screen, which names no project', async () => {
     await log(await project('Milestones', null), 30);
     expect(await titles()).toEqual(['30 hours without a rate: Lumen Studio']);

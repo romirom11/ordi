@@ -7,9 +7,9 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Code2, Copy, Inbox, Mail, Paperclip, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
-import { intakeAnswerText, type IntakeAnswer, type IntakeFormConfig } from '@ordi/shared';
+import { changeOrderDraftPath, intakeAnswerText, type IntakeAnswer, type IntakeFormConfig } from '@ordi/shared';
 import { api, appOrigin, ApiError } from '../../lib/api';
-import { useOpen } from '../../lib/router';
+import { useNavigate, useOpen } from '../../lib/router';
 import { resolveFileSrc } from '../../lib/uploads';
 import { openExternal } from '../../lib/desktop';
 import { Button, Card, EmptyState, Input, Select, Skeleton, Spinner, Switch, fmtDate } from '../ui';
@@ -29,7 +29,9 @@ async function openIntakeAttachment(attachmentId: string): Promise<void> {
   }
 }
 import { RequestChip } from '../scope/RequestChip';
-import { useClientRequests } from '../scope/data';
+import { useClientRequests, type ClientRequest } from '../scope/data';
+import { useCanOffer } from '../finance/change/data';
+import '../finance/change/i18n';
 
 extendDict({
   en: {
@@ -41,6 +43,8 @@ extendDict({
     'intake.accept': 'Accept',
     'intake.decline': 'Decline',
     'intake.acceptTitle': 'Accept as a task',
+    'intake.isOutside': 'This is outside what was agreed with the client.',
+    'intake.looksOutside': 'This looks outside what was agreed with the client.',
     'intake.declineTitle': 'Decline request',
     'intake.status': 'Status',
     'intake.assignee': 'Assignee',
@@ -88,6 +92,8 @@ extendDict({
     'intake.accept': 'Прийняти',
     'intake.decline': 'Відхилити',
     'intake.acceptTitle': 'Прийняти як задачу',
+    'intake.isOutside': 'Це поза домовленостями з клієнтом.',
+    'intake.looksOutside': 'Схоже, це поза домовленостями з клієнтом.',
     'intake.declineTitle': 'Відхилити запит',
     'intake.status': 'Статус',
     'intake.assignee': 'Виконавець',
@@ -98,7 +104,7 @@ extendDict({
     'intake.accepted': 'Задачу створено',
     'intake.declined': 'Запит відхилено',
     'intake.openTask': 'Відкрити задачу',
-    'intake.requestedBy': 'від',
+    'intake.requestedBy': 'Від:',
     'intake.settingsTitle': 'Форма запитів',
     'intake.settingsHint': 'Публічна сторінка, де клієнти надсилають запити без акаунта.',
     'intake.formEnabled': 'Публічну форму ввімкнено',
@@ -153,6 +159,9 @@ export function useIntakeItems(projectId: string, enabled: boolean) {
   });
 }
 
+/** Outside what was agreed, and nobody has said that it will be done all the same. */
+const isOutside = (r: ClientRequest): boolean => r.verdict === 'outside' && !r.comparing && (r.status === 'open' || r.status === 'change_order');
+
 export function ProjectIntakeTab({ projectId, statuses, users }: {
   projectId: string;
   statuses: StatusLite[];
@@ -163,6 +172,9 @@ export function ProjectIntakeTab({ projectId, statuses, users }: {
   const qc = useQueryClient();
   const itemsQ = useIntakeItems(projectId, true);
   const requests = useClientRequests(projectId, { inQueue: true }).data ?? [];
+  const requestOf = (item: IntakeItem) => requests.find((r) => r.source === 'intake' && r.sourceId === item.id);
+  const canOffer = useCanOffer();
+  const navigate = useNavigate();
   const [accepting, setAccepting] = useState<IntakeItem | null>(null);
   const [declining, setDeclining] = useState<IntakeItem | null>(null);
 
@@ -181,9 +193,12 @@ export function ProjectIntakeTab({ projectId, statuses, users }: {
     <div className="mx-auto max-w-3xl space-y-3 px-6 py-6">
       {items.length === 0 ? (
         <EmptyState icon={<Inbox size={20} />} title={t('intake.empty')} hint={t('intake.emptyHint')} />
-      ) : items.map((item) => (
+      ) : items.map((item) => {
+        const request = requestOf(item);
+        const outside = !!request && isOutside(request);
+        return (
         <Card key={item.id} className="p-4">
-          <div className="flex items-start justify-between gap-3">
+          <div className={outside ? 'space-y-3' : 'space-y-3 sm:flex sm:items-start sm:justify-between sm:gap-3 sm:space-y-0'}>
             <div className="min-w-0 flex-1">
               <p className="text-[13px] font-medium">{item.title}</p>
               <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
@@ -193,7 +208,7 @@ export function ProjectIntakeTab({ projectId, statuses, users }: {
                 )}
                 {item.createdAt && <span className="text-faint">· {fmtDate(item.createdAt)}</span>}
               </p>
-              {requests.filter((r) => r.source === 'intake' && r.sourceId === item.id).map((r) => <div key={r.id} className="mt-2"><RequestChip request={r} /></div>)}
+              {request && <div className="mt-2"><RequestChip request={request} /></div>}
               {item.description && (
                 <p className="mt-2 whitespace-pre-wrap text-[13px] leading-relaxed text-muted-foreground">{item.description}</p>
               )}
@@ -227,8 +242,9 @@ export function ProjectIntakeTab({ projectId, statuses, users }: {
                 </div>
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Button size="xs" onClick={() => setAccepting(item)}>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {outside && canOffer && request!.status === 'open' && <Button size="xs" onClick={() => navigate(changeOrderDraftPath(projectId, request!.id))}>{t('change.prepare')}</Button>}
+              <Button size="xs" variant={outside ? 'outline' : 'primary'} onClick={() => setAccepting(item)}>
                 <Check size={12} /> {t('intake.accept')}
               </Button>
               <Button size="xs" variant="outline" onClick={() => setDeclining(item)}>
@@ -237,11 +253,13 @@ export function ProjectIntakeTab({ projectId, statuses, users }: {
             </div>
           </div>
         </Card>
-      ))}
+        );
+      })}
 
       {accepting && (
         <AcceptDialog
           item={accepting}
+          request={requestOf(accepting)}
           statuses={statuses}
           users={users}
           onClose={() => setAccepting(null)}
@@ -267,8 +285,9 @@ export function ProjectIntakeTab({ projectId, statuses, users }: {
   );
 }
 
-function AcceptDialog({ item, statuses, users, onClose, onAccepted }: {
+function AcceptDialog({ item, request, statuses, users, onClose, onAccepted }: {
   item: IntakeItem;
+  request?: ClientRequest;
   statuses: StatusLite[];
   users: UserLite[];
   onClose: () => void;
@@ -296,7 +315,10 @@ function AcceptDialog({ item, statuses, users, onClose, onAccepted }: {
       <DialogBody
         onSubmit={(event: FormEvent) => { event.preventDefault(); accept.mutate(); }}
       >
-        <p className="text-[13px] font-medium">{item.title}</p>
+        <div>
+          <p className="text-[13px] font-medium">{item.title}</p>
+          {request && isOutside(request) && <p className="mt-0.5 text-[13px] text-warning">{t(request.verdictBy === 'ai' ? 'intake.looksOutside' : 'intake.isOutside')}</p>}
+        </div>
         <div className="space-y-1">
           <label className="text-xs font-medium text-muted-foreground">{t('intake.status')}</label>
           <Select className="w-full" value={statusId} onChange={(event) => setStatusId(event.target.value)}>

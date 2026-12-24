@@ -37,6 +37,8 @@ interface PartFacts {
   state: BudgetState;
   month: string | null;
   budget: number;
+  /** What accepted change orders add to it: raising it changes only the rest. */
+  fromChanges: number;
   used: number;
   percent: number;
   forecast: number | null;
@@ -166,7 +168,7 @@ function scoreOf(p: BudgetPart): number {
 function factsOf(p: ProjectBudgetHours | ProjectBudgetMoney): PartFacts {
   const share = p.share!;
   return {
-    currency: isMoney(p) ? p.currency : null, state: p.state, month: p.month, budget: p.budget!, used: Math.round(p.used),
+    currency: isMoney(p) ? p.currency : null, state: p.state, month: p.month, budget: p.budget!, fromChanges: Math.round((p.budget! - p.set!) * 100) / 100, used: Math.round(p.used),
     // 99.6% is not yet all of it.
     percent: share < 1 ? Math.min(99, Math.round(share * 100)) : Math.round(share * 100),
     forecast: p.forecast === null ? null : Math.round(p.forecast), basis: p.basis, runsOut: p.runsOut, daysEarly: p.daysEarly,
@@ -260,6 +262,8 @@ function raise(f: Facts, ctx: DescribeContext): SuggestionAction[] {
     ...(amount ? { amount: typed(v.amount), currency: amount.currency! } : {}),
     ...(hours ? { hours: typed(v.hours) } : {}),
   });
+  /** The person writes the whole budget; ordi keeps what the change orders add beside it. */
+  const own = (n: number, p: PartFacts) => Math.round((n - p.fromChanges) * 100) / 100;
   return [{
     id: 'raise',
     label: say(ctx, { en: 'Raise the budget', uk: 'Збільшити бюджет' }),
@@ -270,7 +274,10 @@ function raise(f: Facts, ctx: DescribeContext): SuggestionAction[] {
       ...(amount ? [field('amount', amount, { en: amount.currency!, uk: amount.currency! })] : []),
       ...(hours ? [field('hours', hours, { en: 'hours', uk: 'години' })] : []),
     ],
-    args: (v) => ({ project: f.projectId, ...next(v), rev: f.rev }),
+    args: (v) => {
+      const set = next(v);
+      return { project: f.projectId, ...set, ...(amount ? { amount: own(set.amount!, amount) } : {}), ...(hours ? { hours: own(set.hours!, hours) } : {}), rev: f.rev };
+    },
     done: (_result, v) => {
       const set = next(v);
       const text = [...(set.amount ? [money(set.amount, amount!.currency!, ctx.locale)] : []), ...(set.hours ? [hoursText(set.hours, ctx)] : [])].join(', ');

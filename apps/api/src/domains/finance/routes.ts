@@ -1,17 +1,19 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import {
   invoiceInputSchema, invoiceUpdateSchema, sendDocumentSchema, invoiceReminderSchema, paymentInputSchema, paymentUpdateSchema, creditNoteInputSchema,
   invoiceFromTimeSchema, invoiceFromTimePreviewSchema, quoteInputSchema, quoteUpdateSchema, quoteAcceptedSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
   recurringPaymentInputSchema, recurringPaymentUpdateSchema,
   expenseInputSchema, expenseCategoryInputSchema, expenseCategoryUpdateSchema, taxRateInputSchema, reminderRuleInputSchema, reminderRuleUpdateSchema,
-  emailTemplateInputSchema, numberSequenceInputSchema, profitabilityQuerySchema, moneyByMonthQuerySchema,
+  QUOTE_KINDS, changeTextInputSchema, emailTemplateInputSchema, numberSequenceInputSchema, profitabilityQuerySchema, moneyByMonthQuerySchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
-import { requireAuth, currentActor } from '../../core/auth';
+import { requireAuth, requireSession, currentActor } from '../../core/auth';
 import { guard, guardAll, hasPerm } from '../../core/rbac';
 import { err } from '../../lib/errors';
 import { contentDisposition, idPage, pageById } from '../../lib/http';
 import * as svc from './service';
+import * as change from './change-draft';
 import * as expenses from './expenses';
 import { moneyByMonth } from './months';
 import { reminderPreview, sendReminder } from './payment-reminder';
@@ -159,8 +161,9 @@ export function financeRoutes() {
   // ── Quotes ──
   app.get('/quotes', guard('finance.read'), async (c) => {
     const { limit, cursor } = idPage(c, 50, 200);
+    const kind = z.enum([...QUOTE_KINDS, 'all']).default('quote').parse(c.req.query('kind'));
     const rows = await quotes.listQuotes({
-      status: c.req.query('status'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), dealId: c.req.query('dealId'), q: c.req.query('q'), cursor, limit,
+      kind, status: c.req.query('status'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), dealId: c.req.query('dealId'), q: c.req.query('q'), cursor, limit,
     });
     return c.json(pageById(rows, limit));
   });
@@ -170,6 +173,17 @@ export function financeRoutes() {
     const id = await quotes.createQuote(currentActor(c), body);
     return c.json({ id }, 201);
   });
+
+  // ── Preparing a change order (plan 2026-12-24-005, U4) ──
+  app.get('/quotes/change-draft', guardAll('finance.read', 'finance.write'), async (c) => {
+    const { projectId, requestId } = z.object({ projectId: z.string().min(1), requestId: z.string().min(1).optional() }).parse(c.req.query());
+    return c.json(await change.changeDraft(currentActor(c), projectId, requestId));
+  });
+  // The text by the person's assistant: a turn that has no tools and saves nothing.
+  app.post('/quotes/change-texts', guardAll('finance.write', 'assistant.use'), requireSession, async (c) =>
+    c.json(await change.writeChangeText(currentActor(c), changeTextInputSchema.parse(await c.req.json())), 201));
+  app.get('/quotes/change-texts/:id', guard('assistant.use'), requireSession, async (c) => c.json(await change.changeText(currentActor(c), c.req.param('id'))));
+  app.post('/quotes/change-texts/:id/stop', guard('assistant.use'), requireSession, async (c) => c.json(await change.stopChangeText(currentActor(c), c.req.param('id'))));
 
   app.get('/quotes/:id', guard('finance.read'), async (c) => c.json(await quotes.getQuoteFor(currentActor(c), c.req.param('id'))));
 

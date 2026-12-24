@@ -31,6 +31,7 @@ import { LinkedQuotes } from '../components/finance/LinkedQuotes';
 import { ProjectSettingsPanel, useProjectPatch } from '../components/project/ProjectSettingsPanel';
 import { ProjectContextMenu, TaskContextMenu } from '../components/project/contextMenus';
 import { ProjectIntakeTab, useIntakeItems } from '../components/project/ProjectIntake';
+import { useChangeOrders } from '../components/finance/change/data';
 import { AddScopeLine, ProjectScopeTab } from '../components/scope/ProjectScopeTab';
 import { useProjectScope } from '../components/scope/data';
 import { PlanTab, currentCycle, cyclePhase, useCycles } from '../components/project/PlanTab';
@@ -222,8 +223,9 @@ export function ProjectDetailPage({ id }: { id: string; taskId?: string }) {
   const intakeQ = useIntakeItems(id, canTriage);
   const intakeCount = intakeQ.data?.length ?? 0;
 
-  // The scope has its tab once there is one.
-  const hasScope = !!useProjectScope(id).data?.scope;
+  // The scope has its tab once there is one, or a change order.
+  const scoped = !!useProjectScope(id).data?.scope;
+  const hasScope = !!useChangeOrders(id).data?.data.length || scoped;
 
   usePageTitle(project ? `${project.key} · ${project.name}` : null);
 
@@ -1262,7 +1264,7 @@ function OverviewTab({ id, project, users, canWrite, isAdmin, onPatch, onManageM
               <div className="project-description">
                 <RichEditor key={project.id} value={doc} onChange={onDescChange} editable={canWrite} placeholder={t('projects.aboutPlaceholder')} compact />
               </div>
-              {project.companyId && <AddScopeLine projectId={id} />}
+              {project.companyId && <AddScopeLine projectId={id} offer={canWrite} />}
             </div>
 
             <ProjectResources projectId={id} canWrite={canWrite} users={users} />

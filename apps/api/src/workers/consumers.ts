@@ -127,7 +127,8 @@ async function notify(
         expiresAt: (payload.expiresAt as string) ?? '',
         workspace: branding.workspaceName,
       };
-      const known = templateFor(type);
+      // The same news, and the same setting, as of any quote; only the words differ.
+      const known = payload.kind === 'change_order' ? type.replace(/^quote\./, 'change.') : templateFor(type);
       const link = notificationLink(type, payload);
       const { html, text } = renderEmail({
         locale,
@@ -354,9 +355,10 @@ async function enrichNotifyPayload(ev: DomainEvent): Promise<Record<string, unkn
   }
   if (ev.type === 'quote.accepted' || ev.type === 'quote.declined') {
     p.quoteId = ev.aggregateId;
-    const [quote] = await db.select({ number: schema.quotes.number, createdBy: schema.quotes.createdBy, companyId: schema.quotes.companyId })
+    const [quote] = await db.select({ kind: schema.quotes.kind, number: schema.quotes.number, createdBy: schema.quotes.createdBy, companyId: schema.quotes.companyId })
       .from(schema.quotes).where(eq(schema.quotes.id, ev.aggregateId));
     if (quote) {
+      if (quote.kind === 'change_order') p.kind = quote.kind;
       if (!p.ref) p.ref = quote.number;
       if (!p.createdBy) p.createdBy = quote.createdBy;
       if (!p.ownerId) p.ownerId = await companyOwnerId(quote.companyId);

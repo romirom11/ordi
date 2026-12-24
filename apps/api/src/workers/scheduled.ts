@@ -13,6 +13,7 @@ import { categoryIdByName } from '../domains/finance/expenses';
 import { reminderText } from '../domains/finance/reminder-rules';
 import { lastInvoiceSenderId } from '../domains/finance/payment-reminder';
 import { listReminders, OPEN_INVOICE_STATUSES, owedOn, QUIET_DAYS } from '../domains/finance/reminder-letters';
+import { releaseRequest } from '../domains/finance/change-orders';
 import { runRecurringInvoices } from '../domains/finance/recurring';
 import { advanceRecurringDate } from '../domains/finance/schedule';
 import { appLink, asLocale, loadBranding, renderEmail } from '../lib/email-templates';
@@ -280,8 +281,12 @@ export async function runCycleActivation(): Promise<void> {
 /** A quote can be accepted through its last day; one the client has answered meanwhile is left alone. */
 export async function runQuoteExpiry(): Promise<void> {
   const { db } = getDb();
-  await db.update(schema.quotes).set({ status: 'expired' })
-    .where(and(isNull(schema.quotes.deletedAt), inArray(schema.quotes.status, ['sent', 'viewed']), lt(schema.quotes.validUntil, today())));
+  await db.transaction(async (tx) => {
+    const expired = await tx.update(schema.quotes).set({ status: 'expired' })
+      .where(and(isNull(schema.quotes.deletedAt), inArray(schema.quotes.status, ['sent', 'viewed']), lt(schema.quotes.validUntil, today())))
+      .returning({ id: schema.quotes.id, requestId: schema.quotes.requestId });
+    for (const q of expired) await releaseRequest(tx, q);
+  });
 }
 
 export async function runAllDailyJobs(): Promise<void> {

@@ -4,7 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { MCP_TOOLS } from '@ordi/shared';
 import { buildServer } from './server';
-import { OrdiClient } from './client';
+import { OrdiApiError, OrdiClient } from './client';
 
 const quote = (items: { description: string; quantity: string; unitPrice: string; taxRateId: string | null }[], over = {}) => ({
   id: 'q1', number: 'Q-1', status: 'draft', version: 4, currency: 'EUR', total: '120.00', publicToken: 'secret', publicUrl: null,
@@ -20,7 +20,12 @@ async function connect(answers: Record<string, unknown> = {}) {
   const writes: [string, string, unknown][] = [];
   const answer = (path: string) => (answers[path] ?? (path === '/tax-rates' ? RATES : { id: 'new1', version: 5 })) as any;
   api.get = async (path: string) => { reads.push(path); return answer(path); };
-  for (const method of ['post', 'patch', 'del'] as const) api[method] = async (path: string, body?: unknown) => { writes.push([method, path, body]); return answer(path); };
+  for (const method of ['post', 'patch', 'del'] as const) api[method] = async (path: string, body?: unknown) => {
+    writes.push([method, path, body]);
+    const said = answer(path);
+    if (said instanceof Error) throw said;
+    return said;
+  };
   const client = new Client({ name: 'test', version: '0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await buildServer(api).connect(serverTransport);
@@ -55,6 +60,63 @@ describe('how a quote was accepted', () => {
     const accepted = { acceptedAt: '2026-12-24T12:05:00.000Z', acceptedHow: 'code', acceptedEmail: 'anna@client.test', acceptedVersion: 3 };
     const { call } = await connect({ '/quotes/q1': { ...TAXED, status: 'accepted', ...accepted } });
     expect(await call('get_quote', { quoteId: 'q1' })).toMatchObject(accepted);
+  });
+});
+
+describe('change orders', () => {
+  const DRAFT = {
+    project: { id: '01HV0000000000000000000001', name: 'Clinic site', targetDate: '2027-01-15' }, company: { id: 'c1' }, request: null, description: '', tasks: [],
+    currency: 'EUR', rate: 80, otherRate: { rate: 90, currency: 'USD' }, taxRateId: 'vat20', language: 'uk',
+  };
+  const P = DRAFT.project.id;
+  const answers = { [`/quotes/change-draft?projectId=${P}&requestId=r1`]: DRAFT, [`/quotes/change-draft?projectId=${P}`]: DRAFT };
+  const created = (writes: [string, string, unknown][]) => writes.at(-1)![2] as Record<string, any>;
+
+  it('starts from the project: its client, currency, tax and language, and hours at its rate', async () => {
+    const { call, writes } = await connect(answers);
+    const res = await call('create_change_order', { project: P, requestId: 'r1', description: 'Price page\nOne page with your prices.', hours: 12, deadlineDays: 5 });
+    expect(res).toEqual({ id: 'new1', price: 960, currency: 'EUR', url: '/finance/quotes/new1' });
+    expect(created(writes)).toMatchObject({
+      kind: 'change_order', projectId: P, companyId: 'c1', requestId: 'r1', currency: 'EUR', language: 'uk', hours: 12, deadlineDays: 5,
+      tasks: [{ title: 'Price page', hours: 12 }], items: [{ description: 'Price page\nOne page with your prices.', quantity: 1, unitPrice: 960, taxRateId: 'vat20' }],
+    });
+    // Whether the client reads the hours is said by a person.
+    expect(created(writes)).not.toHaveProperty('showHours');
+  });
+
+  it('says which version of the request it was read from: the one named, else the one it starts from', async () => {
+    const { call, writes } = await connect({ [`/quotes/change-draft?projectId=${P}&requestId=r1`]: { ...DRAFT, request: { id: 'r1', version: 7 } }, [`/quotes/change-draft?projectId=${P}`]: DRAFT });
+    const change = { project: P, description: 'Reviews', price: 100 };
+    await call('create_change_order', { ...change, requestId: 'r1' });
+    expect(created(writes)).toMatchObject({ requestId: 'r1', requestVersion: 7 });
+    await call('create_change_order', { ...change, requestId: 'r1', expectedVersion: 5 });
+    expect(created(writes)).toMatchObject({ requestVersion: 5 });
+    expect(created(writes)).not.toHaveProperty('expectedVersion');
+    await call('create_change_order', change);
+    expect(created(writes)).toMatchObject({ requestId: null, requestVersion: undefined });
+  });
+
+  it('a colleague decided about the request meanwhile: says so, and how to go on', async () => {
+    const { call } = await connect({ ...answers, '/quotes': new OrdiApiError(409, 'version_conflict', 'The client\'s request was declined since you read it', { version: 8, status: 'declined' }) });
+    expect((await call('create_change_order', { project: P, requestId: 'r1', expectedVersion: 7, description: 'Reviews', price: 1 })).error)
+      .toBe('[conflict] The client\'s request was declined since you read it. Read it again with list_client_requests and tell the person. If they still want the change order, pass its version as expectedVersion.');
+  });
+
+  it('takes the price it is given, and asks for one it cannot count', async () => {
+    const { call, writes } = await connect(answers);
+    await call('create_change_order', { project: P, description: 'Reviews', price: 0, taxRate: null });
+    expect(created(writes).items).toEqual([{ description: 'Reviews', quantity: 1, unitPrice: 0, taxRateId: null }]);
+    writes.length = 0;
+    expect((await call('create_change_order', { project: P, description: 'Reviews' })).error).toMatch(/Pass price: there are no hours/);
+    expect((await call('create_change_order', { project: P, description: 'Reviews', hours: 3, currency: 'UAH' })).error).toMatch(/no hourly rate in UAH/);
+    expect(writes).toEqual([]);
+  });
+
+  it('are listed only when asked for, each with its kind', async () => {
+    const { call, reads } = await connect({ '/quotes?kind=change_order&projectId=p1': { data: [{ ...TAXED, kind: 'change_order' }] } });
+    expect((await call('list_quotes', { kind: 'change_order', projectId: 'p1' })).data[0]).toMatchObject({ id: 'q1', kind: 'change_order' });
+    await call('list_quotes', {});
+    expect(reads.at(-1)).toBe('/quotes');
   });
 });
 

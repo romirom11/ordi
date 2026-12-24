@@ -45,6 +45,10 @@ export type EstimateUnit = (typeof ESTIMATE_UNITS)[number];
 export const INTAKE_STATUSES = ['pending', 'accepted', 'declined'] as const;
 export type IntakeStatus = (typeof INTAKE_STATUSES)[number];
 
+/** A change order is a quote for an extra to a running project. */
+export const QUOTE_KINDS = ['quote', 'change_order'] as const;
+export type QuoteKind = (typeof QUOTE_KINDS)[number];
+
 export const QUOTE_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'declined', 'expired'] as const;
 export type QuoteStatus = (typeof QUOTE_STATUSES)[number];
 

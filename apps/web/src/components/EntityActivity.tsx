@@ -7,7 +7,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Activity as ActivityIcon, ChevronDown, Diamond, FileText, MessageSquare, Pencil,
+  Activity as ActivityIcon, ChevronDown, Diamond, FileText, Handshake, MessageSquare, Pencil,
   Sparkles, Trash2, UserMinus, UserPlus, type LucideIcon,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -30,6 +30,7 @@ interface AuditEntry {
 
 const ACTION_ICON: Record<string, LucideIcon> = {
   created: Sparkles,
+  change_order_accepted: Handshake,
   updated: Pencil,
   deleted: Trash2,
   member_added: UserPlus,
@@ -44,13 +45,15 @@ const ACTION_ICON: Record<string, LucideIcon> = {
 
 const COLLAPSED_COUNT = 6;
 
-export function EntityActivity({ entityType, entityId, users, title, labelFor, queryKey, emptyLabel }: {
+export function EntityActivity({ entityType, entityId, users, title, labelFor, byNobody, queryKey, emptyLabel }: {
   entityType: string;
   entityId: string;
   users: ActivityUser[];
   title: string;
   /** How an audit action reads in this domain, e.g. "updated the project". */
-  labelFor: (action: string) => string;
+  labelFor: (action: string, diff: Record<string, unknown>) => string;
+  /** The whole sentence for what no teammate did, such as a client's answer; null leaves it to "Someone". */
+  byNobody?: (action: string, diff: Record<string, unknown>) => string | null;
   /** Override when other code invalidates a legacy key for this feed. */
   queryKey?: unknown[];
   emptyLabel: string;
@@ -73,9 +76,9 @@ export function EntityActivity({ entityType, entityId, users, title, labelFor, q
     // Collapse runs of identical (actor, action) pairs into the newest one.
     return all.filter((e, i) => {
       const prev = all[i - 1];
-      return !(prev && prev.actorId === e.actorId && prev.action === e.action);
+      return !(prev && prev.actorId === e.actorId && prev.action === e.action && labelFor(prev.action, prev.diff ?? {}) === labelFor(e.action, e.diff ?? {}));
     });
-  }, [data]);
+  }, [data, labelFor]);
 
   const shown = expanded ? entries : entries.slice(0, COLLAPSED_COUNT);
 
@@ -94,6 +97,7 @@ export function EntityActivity({ entityType, entityId, users, title, labelFor, q
           {shown.map((e, i) => {
             const Icon = ACTION_ICON[e.action] ?? Pencil;
             const actor = userOf(e.actorId);
+            const whole = e.actorId ? null : byNobody?.(e.action, e.diff ?? {});
             return (
               <div
                 key={e.id}
@@ -108,8 +112,7 @@ export function EntityActivity({ entityType, entityId, users, title, labelFor, q
                   </span>
                 )}
                 <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                  <span className="font-medium text-foreground/80">{actor?.name ?? t('common.someone')}</span>{' '}
-                  {labelFor(e.action)}
+                  {whole ?? <><span className="font-medium text-foreground/80">{actor?.name ?? t('common.someone')}</span>{' '}{labelFor(e.action, e.diff ?? {})}</>}
                   {e.via && <span className="text-faint"> {t('activity.via').replace('{client}', e.via)}</span>}
                   <span className="text-faint"> · {fmtRelative(e.createdAt)}</span>
                 </p>

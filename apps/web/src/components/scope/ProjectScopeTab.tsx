@@ -2,11 +2,14 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus } from 'lucide-react';
-import { projectPath } from '@ordi/shared';
+import { clientRequestPath, projectPath } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useCan, useMe, useProjectRole } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import { useNavigate, useSearchParams } from '../../lib/router';
+import { ChangeDialog } from '../finance/change/ChangeDialog';
+import { ChangeOrders } from '../finance/change/ChangeOrders';
+import { useCanOffer, useChangeOrders } from '../finance/change/data';
 import { QueryFeedback } from '../QueryFeedback';
 import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { Button, Card, Input, SegmentedControl, Skeleton, Spinner, Switch, Textarea } from '../ui';
@@ -18,17 +21,27 @@ import { ScopeLines } from './ScopeLines';
 import { revisionsText } from './revisions';
 import './i18n';
 
-/** For a project with nothing written down: one line, for who may write it. */
-export function AddScopeLine({ projectId }: { projectId: string }) {
+const scopeTab = (projectId: string) => `${projectPath(projectId)}?section=scope`;
+const QUIET = '-mx-1 flex items-center gap-1.5 rounded px-1 text-[13px] text-faint transition-colors duration-150 hover:text-foreground';
+
+/** For a project with nothing written down: a line to write it from, and one to price an extra, each for who may. */
+export function AddScopeLine({ projectId, offer }: { projectId: string; offer?: boolean }) {
   const t = useT();
   const { data } = useProjectScope(projectId);
+  const offers = useCanOffer() && !!offer;
+  const changes = useChangeOrders(projectId).data;
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
-  if (!data || data.scope || !data.canEdit) return null;
+  if (!data || data.scope) return null;
+  const extra = offers && changes?.data.length === 0;
+  if (!data.canEdit && !extra) return null;
   return (
     <>
-      <button type="button" onClick={() => setEditing(true)} className="-mx-1 flex items-center gap-1.5 rounded px-1 text-[13px] text-faint transition-colors duration-150 hover:text-foreground"><Plus size={13} /> {t('scope.add')}</button>
-      {editing && <ScopeDialog projectId={projectId} project={data} onClose={() => setEditing(false)} onSaved={() => navigate(`${projectPath(projectId)}?section=scope`)} />}
+      <div className="flex flex-wrap gap-x-6 gap-y-1">
+        {data.canEdit && <button type="button" onClick={() => setEditing(true)} className={QUIET}><Plus size={13} /> {t('scope.add')}</button>}
+        {extra && <button type="button" onClick={() => navigate(`${scopeTab(projectId)}&change=new`)} className={QUIET}><Plus size={13} /> {t('change.prepare')}</button>}
+      </div>
+      {editing && <ScopeDialog projectId={projectId} project={data} onClose={() => setEditing(false)} onSaved={() => navigate(scopeTab(projectId))} />}
     </>
   );
 }
@@ -73,6 +86,13 @@ export function ProjectScopeTab({ projectId, visibility }: { projectId: string; 
   const team = useCan()('projects.read');
   const [editing, setEditing] = useState(false);
   const project = scopeQ.data;
+  const role = useProjectRole(projectId, visibility);
+  const offers = useCanOffer() && (role === 'admin' || role === 'member');
+  // The address says what is open: a suggestion's card links straight to the change order for a request.
+  const navigate = useNavigate();
+  const params = useSearchParams();
+  const requestId = params.get('request');
+  const preparing = offers && params.get('change') === 'new';
   if (scopeQ.isLoading) return <div className="mx-auto max-w-3xl space-y-3 px-4 py-6 sm:px-6"><Skeleton className="h-40" /><Skeleton className="h-24" /></div>;
   if (!project) return <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6"><QueryFeedback pending={scopeQ.isFetching} onRetry={() => void scopeQ.refetch()} /></div>;
   const rounds = project.scope && revisionsText(project.scope, t);
@@ -89,7 +109,9 @@ export function ProjectScopeTab({ projectId, visibility }: { projectId: string; 
           {project.canEdit && project.autoWaits !== 'assistant_off' && <AutoCompare projectId={projectId} project={project} />}
         </Card>
       ) : <AddScopeLine projectId={projectId} />}
-      {team && <Requests projectId={projectId} project={project} visibility={visibility} />}
+      {team && <ChangeOrders projectId={projectId} onNew={offers ? () => navigate(`${scopeTab(projectId)}&change=new`) : undefined} />}
+      {team && <Requests projectId={projectId} project={project} visibility={visibility} preparing={preparing} />}
+      {preparing && <ChangeDialog projectId={projectId} requestId={requestId} onClose={() => navigate(requestId ? clientRequestPath(projectId, requestId) : scopeTab(projectId))} />}
       {editing && <ScopeDialog projectId={projectId} project={project} onClose={() => setEditing(false)} />}
     </div>
   );
@@ -118,7 +140,8 @@ function AutoCompare({ projectId, project }: { projectId: string; project: Proje
   );
 }
 
-function Requests({ projectId, project, visibility }: { projectId: string; project: ProjectScope; visibility?: 'workspace' | 'private' }) {
+/** `preparing`: a change order is being made for the request in the address, over this list. */
+function Requests({ projectId, project, visibility, preparing }: { projectId: string; project: ProjectScope; visibility?: 'workspace' | 'private'; preparing: boolean }) {
   const t = useT();
   const navigate = useNavigate();
   const params = useSearchParams();
@@ -128,11 +151,11 @@ function Requests({ projectId, project, visibility }: { projectId: string; proje
   const query = useRequestPages(projectId, filter, pages);
   const [writing, setWriting] = useState(false);
   const rows = (query.data?.rows ?? []).filter(listed);
-  const openId = params.get('request');
+  const openId = preparing ? null : params.get('request');
   const one = useClientRequest(projectId, openId);
   const known = one.data ?? rows.find((r) => r.id === openId);
   const opened = known && known.id === openId && known.projectId === projectId && known.verdict !== 'not_a_request' ? known : undefined;
-  const show = (id: string | null) => navigate(`${projectPath(projectId)}?section=scope${id ? `&request=${id}` : ''}`);
+  const show = (id: string | null) => navigate(id ? clientRequestPath(projectId, id) : scopeTab(projectId));
   const waiting = project.toDecide ?? 0;
 
   return (

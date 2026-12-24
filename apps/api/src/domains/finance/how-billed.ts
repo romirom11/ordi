@@ -9,13 +9,18 @@
  */
 import { sql } from '@ordi/db';
 import type { DbOrTx } from './ledger.service';
+import { isLiveInvoice } from './live-invoice';
 import type { UnbilledRow } from './time-invoice';
 import { isRated } from './time-invoice';
 
 type Reader = Pick<DbOrTx, 'execute'>;
 
-/** Not deleted and not canceled: a draft counts, since it is there to be sent. */
-const isLive = sql`(i.deleted_at is null and i.status <> 'canceled')`;
+/**
+ * An accepted change order says nothing of how its project is billed: it is an
+ * extra with a price of its own, beside hours or a fixed price alike. Nor does
+ * the invoice made from it. The hours it pays for are not unbilled at all.
+ */
+const ofChange = sql`exists (select 1 from quotes cq where cq.kind = 'change_order' and (cq.id = i.quote_id or cq.converted_invoice_id = i.id))`;
 
 /** Days hours were billed by the hour, first and last: when the work was done, not when it was invoiced. */
 interface Billed { first: string | null; last: string | null }
@@ -66,7 +71,7 @@ export async function howBilled(db: Reader, projectIds: readonly string[], compa
   const billedHours = await db.execute(sql`
     select te.project_id, p.company_id, to_char(min(te.started_at at time zone 'UTC'), 'YYYY-MM-DD') as first, to_char(max(te.started_at at time zone 'UTC'), 'YYYY-MM-DD') as last
     from invoices i join invoice_items ii on ii.invoice_id = i.id join time_entries te on te.invoice_item_id = ii.id join projects p on p.id = te.project_id
-    where i.company_id = ${ids(companyIds)} and i.source = 'time' and ${isLive}
+    where i.company_id = ${ids(companyIds)} and i.source = 'time' and ${isLiveInvoice}
     group by te.project_id, p.company_id`) as unknown as { project_id: string; company_id: string; first: string; last: string }[];
   const billedOf = (rows: readonly { first: string; last: string }[] = []): Billed => ({
     first: rows.map((r) => r.first).sort()[0] ?? null, last: rows.map((r) => r.last).sort().at(-1) ?? null,
@@ -78,14 +83,14 @@ export async function howBilled(db: Reader, projectIds: readonly string[], compa
     select p.id,
       exists (select 1 from project_rates pr where pr.project_id = p.id) as has_rate,
       exists (select 1 from invoice_source_projects sp join invoices i on i.id = sp.invoice_id
-        where sp.project_id = p.id and i.source = 'time' and ${isLive}) as timed,
-      (exists (select 1 from quotes q where q.project_id = p.id and q.deleted_at is null and q.accepted_at is not null)
-        or exists (select 1 from invoices i where i.project_id = p.id and i.source = 'quote' and ${isLive})) as quoted
+        where sp.project_id = p.id and i.source = 'time' and ${isLiveInvoice}) as timed,
+      (exists (select 1 from quotes q where q.project_id = p.id and q.kind = 'quote' and q.deleted_at is null and q.accepted_at is not null)
+        or exists (select 1 from invoices i where i.project_id = p.id and i.source = 'quote' and ${isLiveInvoice} and not ${ofChange})) as quoted
     from projects p where p.id = ${ids(projectIds)}`) as unknown as Omit<ProjectFacts, keyof Billed>[])
     .map((p): [string, ProjectFacts] => [p.id, { ...p, ...billedOf(billedByProject.get(p.id)) }]));
 
   const clients = new Map((await db.execute(sql`
-    select c.id, exists (select 1 from quotes q where q.company_id = c.id and q.project_id is null and q.deleted_at is null and q.accepted_at is not null) as quoted
+    select c.id, exists (select 1 from quotes q where q.company_id = c.id and q.project_id is null and q.kind = 'quote' and q.deleted_at is null and q.accepted_at is not null) as quoted
     from companies c where c.id = ${ids(companyIds)}`) as unknown as Omit<ClientFacts, keyof Billed>[])
     .map((c): [string, ClientFacts] => [c.id, { ...c, ...billedOf(billedByClient.get(c.id)) }]));
 
@@ -96,7 +101,7 @@ export async function howBilled(db: Reader, projectIds: readonly string[], compa
           join invoice_items ii on ii.id = te.invoice_item_id where ii.invoice_id = t.id)
         and t.issue_date::date < date_trunc('month', t.issue_date::date) + interval '1 month' - interval '7 days', false) as mid_month
     from (select distinct on (i.company_id, i.currency) i.id, i.company_id, i.currency, i.issue_date from invoices i
-      where i.company_id = ${ids(companyIds)} and i.source = 'time' and ${isLive}
+      where i.company_id = ${ids(companyIds)} and i.source = 'time' and ${isLiveInvoice}
       order by i.company_id, i.currency, i.created_at desc, i.id desc) t`) as unknown as Timed[]).map((t) => [`${t.company_id}:${t.currency}`, t]));
 
   // Each with the last day billed by the hour before it, of its project or of its client: what it may bill comes after that.
@@ -106,7 +111,7 @@ export async function howBilled(db: Reader, projectIds: readonly string[], compa
         where h.company_id = i.company_id and h.source = 'time' and h.deleted_at is null and h.status <> 'canceled'
           and (i.project_id is null or te.project_id = i.project_id) and te.started_at < (i.issue_date::date + interval '1 day') at time zone 'UTC') as "after"
     from invoices i
-    where i.company_id = ${ids(companyIds)} and (i.source = 'manual' or (i.source = 'quote' and i.project_id is null)) and ${isLive}
+    where i.company_id = ${ids(companyIds)} and (i.source = 'manual' or (i.source = 'quote' and i.project_id is null)) and ${isLiveInvoice} and not ${ofChange}
     order by i.issue_date desc, i.id desc`) as unknown as ByHand[], (i) => i.project_id ?? `client:${i.company_id}`);
   const mayBill = (i: ByHand, day: string): boolean => day <= i.on && (!i.after || day > i.after);
 
@@ -115,13 +120,13 @@ export async function howBilled(db: Reader, projectIds: readonly string[], compa
   const retainers = groupBy(await db.execute(sql`
     select r.company_id, r.project_id,
       least(to_char(r.created_at at time zone 'UTC', 'YYYY-MM-DD'), (select min(i.issue_date) from invoices i
-        where i.company_id = r.company_id and i.project_id is not distinct from r.project_id and i.source = 'recurring' and i.created_at >= r.created_at and ${isLive})) as "from",
+        where i.company_id = r.company_id and i.project_id is not distinct from r.project_id and i.source = 'recurring' and i.created_at >= r.created_at and ${isLiveInvoice})) as "from",
       case when r.status = 'active' then r.end_date
         else least(r.end_date, to_char(r.updated_at at time zone 'UTC', 'YYYY-MM-DD')) end as "to"
     from recurring_invoices r where r.company_id = ${ids(companyIds)}
     union all
     select i.company_id, i.project_id, min(i.issue_date), to_char(date_trunc('month', max(i.issue_date)::date) + interval '1 month' - interval '1 day', 'YYYY-MM-DD')
-    from invoices i where i.company_id = ${ids(companyIds)} and i.source = 'recurring' and ${isLive}
+    from invoices i where i.company_id = ${ids(companyIds)} and i.source = 'recurring' and ${isLiveInvoice}
       and not exists (select 1 from recurring_invoices r where r.company_id = i.company_id and r.project_id is not distinct from i.project_id and r.created_at <= i.created_at)
     group by i.company_id, i.project_id`) as unknown as Retainer[], (r) => r.project_id ?? `client:${r.company_id}`);
 

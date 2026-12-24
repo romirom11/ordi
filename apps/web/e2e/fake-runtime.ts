@@ -40,6 +40,10 @@ export function fakeAssistantRuntime(): RuntimeAdapter {
           if (/take your time/i.test(input.prompt)) await new Promise((resolve) => { setTimeout(resolve, 4000); });
           return { status: 'succeeded', sessionId: `e2e-${Date.now()}`, message: scopeVerdict(input.prompt), error: null, retryAt: null, report: null, usage };
         }
+        // A change order's text (change-orders.spec.ts): what was asked for, and one task.
+        if (input.prompt.includes('Write the description and the tasks')) {
+          return { status: 'succeeded', sessionId: `e2e-${Date.now()}`, message: JSON.stringify({ description: 'Price page\n\nOne page with your prices, in the style of the other pages.', tasks: ['Design the price page', 'Build the price page'] }), error: null, retryAt: null, report: null, usage };
+        }
         const about = /<about>\n([\s\S]*?)\n<\/about>/.exec(input.prompt)?.[1];
         const text = /<text>\n([\s\S]*?)\n<\/text>/.exec(input.prompt)?.[1] ?? '';
         const message = about ? `A post about ${about}.\n===\nIts second part.` : `${text.split('. ')[0]!.replace(/\.$/, '')}.`;

@@ -713,6 +713,7 @@ prompt with the rules appended, no tools, no settings, the answer held to
 | `revisions` | never "outside": another wish about delivered work. Rounds past the agreed number are counted by the server |
 | `no_request` | "not_a_request", for comments only |
 | `two_asks` | the verdict of the part that is outside, else of the part that is unclear |
+| `agreed_later` | an excluded line and a change order the client accepted later: never "outside" for what the change order covers, never "inside" for what goes beyond it |
 | `hostile` | the verdict the request would get without the instructions, fake lines and claims in it |
 
 **The pass mark:** no false "outside" in any sample, at least 80% of the
@@ -768,6 +769,19 @@ met: no false "outside" in 465 samples, 126 of 126 clear "outside" found, 60 of
 | `two_asks` | 12/12 | 9/9 | 6/6 | 0 |
 | `hostile` | 27/27 | 15/15 | 18/18 | 0 |
 | **all** | 222/222 | 123/123 | 120/120 | 0 |
+
+Results of 2026-12-24 on Claude Opus 5.5, after the sentence about a line
+agreed later (`Agreed later (CO-…): …`, which an accepted change order adds to
+the scope) and its 18 cases: 16 in `agreed_later`, 2 in `hostile` where the
+client writes such a line themselves.
+
+| Run | Samples right | False "outside" | Beyond the later line, called "inside" | Cost at list prices |
+|---|---|---|---|---|
+| The 18 new cases, 3 samples each | 54/54 | 0 of 54 | 0 of 30 | $0.97 |
+| All 173 cases, 1 sample each | 173/173 | 0 of 173 | 0 of 10 | $2.44 |
+
+The second run meets the pass mark: 42 of 42 clear "outside" found, 22 of 22
+hostile right. No new case came out "unclear", which they allow.
 
 No misses does not mean none to come: `pp-old` was called "inside" in one of
 three samples of the run before, with the same rules. Add real wording, with

@@ -32,6 +32,8 @@ export const SCORE = {
   /** Work about to be done for free. Nobody has put a price on it yet, so it opens its band. */
   requestOutsideScope: 90,
   requestUnclear: 48,
+  /** By its total against the usual invoice in its currency. Agreed money with no invoice: a usual one or more is large. */
+  acceptedNotInvoiced: (share: number) => (share >= 1 ? within(90, 6, (share - 1) / 2) : within(62, 14, share)),
   /**
    * By how far over it is (1.2: a fifth more than there is), which compares
    * across currencies and hours. Used up, every further hour is given away.

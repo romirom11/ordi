@@ -216,6 +216,7 @@ extendDict({
     'assistant.tool.list_quotes': 'Список пропозицій',
     'assistant.tool.get_quote': 'Читання пропозиції',
     'assistant.tool.create_quote': 'Створення пропозиції',
+    'assistant.tool.create_change_order': 'Підготовка зміни до проєкту',
     'assistant.tool.update_quote': 'Редагування пропозиції',
     'assistant.tool.send_quote': 'Надсилання пропозиції',
     'assistant.tool.mark_quote_sent': 'Позначення пропозиції надісланою',
