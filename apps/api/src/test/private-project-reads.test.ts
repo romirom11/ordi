@@ -229,7 +229,8 @@ describe('relations to a task in a private project', () => {
     const task = await json(outsider.as.get(`/tasks/${openTask}?include=relations`));
     expect(task.relations.outgoing).toEqual([]);
     expect(task.relations.incoming).toEqual([]);
-    expect(JSON.stringify(task)).not.toContain('SKW');
+    // With its number: a random id can have the three letters in it.
+    expect(JSON.stringify(task)).not.toContain('SKW-1');
     expect(JSON.stringify(task)).not.toContain(secretTask);
   });
 
