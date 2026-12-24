@@ -28,7 +28,8 @@
  * A token of a turn held in a messenger carries a `restriction` (plan
  * 2026-12-24-006, KTD8): its catalog has no secrets or pay tools, its results no
  * private data of people and, while amounts are off, no finance tools and no
- * amounts in any result.
+ * amounts in any result. Whether that turn's answer goes to the messenger is
+ * asked apart: the same conversation can go on in the app.
  *
  * `?tools=on-demand` on the URL lists only the core tools plus tool_search
  * and tool_call (packages/mcp/src/on-demand.ts). The option lives in the URL
@@ -51,6 +52,7 @@ import { env } from '../../env';
 import { proposalPolicy } from '../agents/proposals';
 import { dryRunPolicy } from '../agents/dry-run-calls';
 import { personalAgentAsking } from '../agents/external';
+import { turnChannel } from '../assistant/channel';
 import { mcpInternalHeaders } from '../../core/mcp-internal';
 
 /**
@@ -185,7 +187,10 @@ export function mcpRoutes() {
       preload: preloadOfQuery(c.req.query(MCP_PRELOAD_PARAM)),
       ...(bearer.token?.dryRun ? { dryRun: dryRunPolicy(bearer.token) } : bearer.token && (bearer.token.confirmPolicy === 'irreversible' || await personalAgentAsking(bearer.token.userId))
         ? { confirm: proposalPolicy(bearer.token) } : {}),
-      ...(bearer.token?.restriction ? { restrict: { amounts: bearer.token.restriction === 'messenger' } } : {}),
+      ...(bearer.token?.restriction ? {
+        restrict: { amounts: bearer.token.restriction === 'messenger' },
+        answersInMessenger: !!bearer.token.runId && await turnChannel(bearer.token.runId) !== null,
+      } : {}),
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless

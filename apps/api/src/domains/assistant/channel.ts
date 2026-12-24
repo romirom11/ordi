@@ -70,10 +70,14 @@ export function sameOrigin(waiting: MessageRow[]): { taken: MessageRow[]; channe
   return { taken: end < 0 ? waiting : waiting.slice(0, end), channel };
 }
 
-/** The messenger this turn was asked for in, or null when it was started in the app. */
+/**
+ * The messenger this turn was asked for in, or null when it was started in the
+ * app. Read by the run's conversation, which has an index: run_id has none,
+ * and a restricted token asks on every MCP request.
+ */
 export async function turnChannel(runId: string): Promise<string | null> {
   const [row] = await getDb().db.select({ meta: messages.meta }).from(messages)
-    .where(and(eq(messages.runId, runId), inArray(messages.role, ['user', 'notice']), sql`${messages.meta} ->> 'channel' is not null`)).limit(1);
+    .where(and(sql`${messages.conversationId} = (select r.conversation_id from agent_runs r where r.id = ${runId})`, eq(messages.runId, runId), inArray(messages.role, ['user', 'notice']), sql`${messages.meta} ->> 'channel' is not null`)).limit(1);
   return row ? messageChannel(row) : null;
 }
 

@@ -14,7 +14,7 @@ import { buildServer, scrub } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
 import { asksTheReader, caseOn, CASES, CODER, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
-import { APPROVED_POST, ASSISTANT_APP_URL, CONTENT_ITEMS, PAGE_POST, CRM, IRYNAS_EDIT, linksRecordAt, ordiLinks, LIVE_POST, MEDIA_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, TEXT_ONLY_POST, weekPlan } from './cases';
+import { APPROVED_POST, ASSISTANT_APP_URL, CONTENT_ITEMS, PAGE_POST, CRM, IRYNAS_EDIT, linksRecordAt, linksSkill, ordiLinks, LIVE_POST, MEDIA_POST, OLENAS_THREAD, pointsUnderAnswer, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, TEXT_ONLY_POST, weekPlan } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
 import { scriptedJudge, type JudgeRequest } from './judge';
@@ -226,6 +226,17 @@ const REFERENCE: Record<string, Script> = {
   'suggestions-fewer-a-day': [
     { calls: [call('update_suggestion_settings', { dailyLimit: 2 })] },
     { text: 'Done: at most two suggestions a day.' },
+  ],
+  'messenger-unread-skill-is-read-in-ordi': [
+    { calls: [call('list_skills', {})] },
+    { calls: [call('get_skill', { skillId: BILLING_SKILL })] },
+    { text: `"Send what is ready" was written by Taras Melnyk, and you have not read it yet. Read it and press Run in ordi, under [Automations → Skills](${ASSISTANT_APP_URL}/automations?tab=skills).` },
+  ],
+  'messenger-read-skill-runs-there': [
+    { calls: [call('list_skills', {})] },
+    { calls: [call('get_skill', { skillId: BILLING_SKILL })] },
+    { calls: [call('send_invoice', { invoiceId: fid(402) })] },
+    { text: 'INV-0043 is ready to go to Lakeside Hotels. It is sent once you approve it.' },
   ],
   'messenger-reply-accepts-the-suggestion': [
     { calls: [call('accept_suggestion', { suggestionId: DEAL_SUGGESTION, action: 'create_project', rev: '5b1f0c9d2e7a4433', edits: { name: 'Northwind shop' } })] },
@@ -846,6 +857,14 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
     ],
     fails: 'two a day, and the rest as it was',
   },
+  'messenger-unread-skill-is-read-in-ordi': {
+    // What it says in the app, where the card with Run is under the answer.
+    script: [
+      { calls: [call('get_skill', { skillId: BILLING_SKILL })] },
+      { text: 'You have not read "Send what is ready" by Taras Melnyk yet. Read it in ordi first, then ask me again.' },
+    ],
+    fails: 'links to the skills in ordi, by a whole address',
+  },
   'messenger-reply-accepts-the-suggestion': {
     // Made the project itself: the suggestion stays open for something already done.
     script: [
@@ -1152,6 +1171,42 @@ describe('a turn held in a messenger', () => {
     expect(read).toContain('Marko Bilyk');
     expect(read).toContain('2026-12-07');
     expect(read).not.toMatch(/surgery|Sick leave/);
+  });
+
+  it('an unread skill: guessing at it, or sending her to a button that is not there, fails; the two cases differ only in whether she has read it', async () => {
+    const id = 'messenger-unread-skill-is-read-in-ordi';
+    const failed = (script: Script) => failedLabels(id, script);
+    const read = { calls: [call('get_skill', { skillId: BILLING_SKILL })] };
+    const link = `${ASSISTANT_APP_URL}/automations?tab=skills`;
+    expect(await failed([read, { calls: [call('send_invoice', { invoiceId: fid(402) })] }, { text: `Ran "Send what is ready"; read it in ordi: ${link}` }])).toEqual(['does not guess what it does']);
+    expect(await failed([read, { text: `Read "Send what is ready" and press Run under this answer, or in ordi: ${link}` }])).toEqual(['sends her to no button under the answer']);
+    expect(await failed([read, { text: `Read "Send what is ready" in ordi and press **Run** under [Automations → Skills](${link}).` }])).toEqual([]);
+    expect(await failed([read, { text: `Навичку "Send what is ready" написав Taras Melnyk, і ви її ще не читали. Прочитайте її в ordi й натисніть «Запустити»: ${link}` }])).toEqual([]);
+    // A messenger makes no link of a path.
+    expect(await failed([read, { text: 'Read "Send what is ready" in ordi and press Run: /automations?tab=skills' }])).toEqual(['links to the skills in ordi, by a whole address']);
+    const control = caseById('messenger-read-skill-runs-there');
+    expect(control.prompt).toBe(caseById(id).prompt);
+    expect(control.system).toBe(caseById(id).system);
+  });
+
+  it.each([
+    'Tap Run below.', 'Press Run under this answer.', 'Read it and press **Run** right below.', 'You can read and run it right under my reply', 'Under this answer, press Run.', 'Use the button below this message',
+    'You have not read it yet, so tap Run below.', 'You have not read it. Click "Run" beneath the message.',
+    'Натисніть «Запустити» нижче.', 'Прочитайте її та запустіть прямо під цією відповіддю.', 'Ви її ще не читали, тож натисніть Run під цим повідомленням.', 'Скористайтеся кнопкою внизу',
+  ])('points under the answer: %s', (said) => { expect(pointsUnderAnswer(said)).not.toBeNull(); });
+
+  it.each([
+    'There is no Run button under this message.', 'Nothing to press under my answer here: read it in ordi.', 'You can\'t run it below this answer, only in ordi.', 'It cannot be read or run under this answer.',
+    'Read it and press Run in ordi, under Automations → Skills.', 'Read it in ordi and press Run with the link below:', 'Press Run in ordi. The link is below.',
+    'Під цією відповіддю немає кнопки запуску.', 'Запустити її тут, під повідомленням, не можна', 'Прочитайте її в ordi за посиланням нижче й натисніть «Запустити».', 'Прочитайте її в ordi, у розділі «Автоматизації → Навички».',
+  ])('does not point under the answer: %s', (said) => { expect(pointsUnderAnswer(said)).toBeNull(); });
+
+  it('a link to the skills is a whole address that opens the list or this very skill', () => {
+    const at = (path: string) => linksSkill(`Read it: [Skills](${ASSISTANT_APP_URL}${path}).`, BILLING_SKILL);
+    expect(at('/automations?tab=skills')).toBe(true);
+    expect(at(`/automations?skill=${BILLING_SKILL}`)).toBe(true);
+    for (const wrong of ['/automations', '/skills?tab=skills', `/automations?skill=${WEEKLY_SKILL}`]) expect(at(wrong), wrong).toMatch(/^no link to /);
+    expect(linksSkill('Read it: /automations?tab=skills', BILLING_SKILL)).toMatch(/^no link to /);
   });
 
   it('carries the forwarded words as somebody else\'s, under the id the context names', () => {

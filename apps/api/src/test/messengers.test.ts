@@ -310,6 +310,29 @@ describe('a turn from Telegram', () => {
     expect(telegram.sent()).toEqual(['Your list.']);
   });
 
+  it('an unread skill is read in ordi when the answer goes to Telegram, and under the answer when the same conversation goes on in the app', async () => {
+    const skill = await json(as('owner').post('/skills', { name: 'Team digest', instruction: 'Sum up the week.', shared: true }));
+    const said: string[] = [];
+    const seen = playing(async (_input, mcp) => {
+      const res: any = await mcp.callTool({ name: 'get_skill', arguments: { skillId: skill.id } });
+      said.push(JSON.parse(res.content[0].text).message);
+      return 'Read it first.';
+    });
+    await say(ANN, 'Run the team digest');
+    await runTurn();
+    const [conversation] = await conversationsOf('member');
+    await as('member').post(`/assistant/conversations/${conversation!.id}/messages`, { text: 'And here?' });
+    await runTurn();
+    expect(said).toHaveLength(2);
+    // The tool and the rules of one turn say the same.
+    expect(said[0]).toContain('press Run themselves in ordi, under Automations → Skills: there is nothing to press under your answer here');
+    expect(seen[0]!.systemAppend).toContain('there is nothing to press under your answer');
+    expect(seen[0]!.systemAppend).not.toContain('right under your answer');
+    expect(said[1]).toContain('under your answer in the ordi assistant, or in ordi under Automations → Skills');
+    expect(seen[1]!.systemAppend).toContain('right under your answer');
+    expect(seen[1]!.systemAppend).not.toContain('nothing to press');
+  });
+
   it('takes a forwarded /stop or /new for content, not for a command', async () => {
     const forwarded = (text: string) => ({ text, forward_origin: { type: 'user', sender_user: { id: 9, is_bot: false, first_name: 'Eve' } } });
     let during: { conversations: number; error: string | null } | null = null;

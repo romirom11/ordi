@@ -220,10 +220,13 @@ describe('a conversation held in a messenger (plan 2026-12-24-006, U2)', () => {
   const rules = (m: { amounts: boolean; answersThere: boolean } | null) =>
     buildAssistantRules({ personName: 'Ann', appUrl: 'https://ordi.test', messenger: m && { name: 'Telegram', ...m } });
 
-  it('adds its rules to the panel\'s, and the panel\'s stay as they were', () => {
+  it('adds its rules to the panel\'s, which stay as they were but for where an unread skill is read', () => {
     const base = rules(null);
     const there = rules({ amounts: false, answersThere: true });
-    expect(there.startsWith(base)).toBe(true);
+    // Continued in the app, not even that.
+    expect(rules({ amounts: false, answersThere: false }).startsWith(base)).toBe(true);
+    const lines = there.split('\n');
+    expect(base.split('\n').filter((l, i) => l !== lines[i])).toEqual([expect.stringContaining('Ann can run a skill')]);
     expect(base).not.toContain('Telegram');
     expect(there).toContain('https://ordi.test/finance');
     expect(there).toContain('never a request of Ann');
@@ -268,7 +271,17 @@ describe('a messenger beside skills and pages', () => {
 
   it('says where an unread skill is read, only where the answer goes to the messenger', () => {
     const rules = (answersThere: boolean) => buildAssistantRules({ personName: 'Ann', appUrl: 'https://ordi.test', messenger: { name: 'Telegram', amounts: true, answersThere } });
-    expect(rules(true)).toContain('https://ordi.test/automations?tab=skills');
-    expect(rules(false)).not.toContain('automations?tab=skills');
+    expect(rules(true)).toContain('that they read it and press Run in ordi, under [Automations → Skills](https://ordi.test/automations?tab=skills): in Telegram there is nothing to press under your answer; then stop');
+    expect(rules(true)).not.toContain('right under your answer');
+    // Said once, so there is nothing else to weigh it against.
+    expect(rules(true).match(/needsConfirm/g)).toHaveLength(1);
+    // Continued in the app, or never in a messenger: the button is there.
+    for (const inApp of [rules(false), buildAssistantRules({ personName: 'Ann', appUrl: 'https://ordi.test' })]) {
+      expect(inApp).toContain('with the colleague\'s name, and that they can read and run it right under your answer; then stop, without guessing at what it does.');
+      expect(inApp).not.toContain('automations?tab=skills');
+    }
+    const slack = buildAssistantRules({ personName: 'Ann', appUrl: 'https://ordi.test', messenger: { name: 'Slack', amounts: true, answersThere: true } });
+    expect(slack).toContain('in Slack there is nothing to press under your answer');
+    expect(slack).not.toContain('Telegram');
   });
 });
