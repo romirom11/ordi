@@ -70,6 +70,18 @@ export function guardAll(...required: Permission[]): MiddlewareHandler<AppEnv> {
   };
 }
 
+/** Requires ANY of the listed permissions; the service decides what each one reaches. */
+export function guardAny(...perms: Permission[]): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const actor = c.get('actor') as Actor | undefined;
+    if (!actor) throw err.unauthenticated();
+    const held = perms.filter((p) => actor.access.permissions.has(p));
+    if (held.length === 0) throw err.forbidden(`Missing permission ${perms.join(' or ')}`, perms[0]);
+    if (actor.readOnly && (isMutatingMethod(c.req.method) || held.every(isWritePermission))) throw err.forbidden('Read-only token', held[0]);
+    await next();
+  };
+}
+
 /** Explicitly public route marker (satisfies the "guard-or-public" invariant). */
 export function publicRoute(): MiddlewareHandler<AppEnv> {
   return async (_c, next) => next();

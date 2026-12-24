@@ -14,7 +14,7 @@ import { useCan, useMe } from '../../lib/auth';
 import { oneOfPref, usePersistedState } from '../../lib/prefs';
 import { useInboxCount } from '../../lib/inbox';
 import { useAssistantConversations, useAssistantStatus } from '../../lib/queries';
-import { addToDraft, loadDraft, moveDraft, returnToDraft, saveDraft } from './drafts';
+import { addToDraft, loadDraft, loadSkill, moveDraft, returnToDraft, saveDraft, saveSkill, type PickedSkill } from './drafts';
 import { ASSISTANT_DEFAULT_WIDTH, assistantLayout, type AssistantMode } from './layout';
 import { NO_NEWS, assistantNews, type AssistantNews } from './news';
 import { restoreNewChats, sendEnded, sendStarted, showNew, startNew } from './newChats';
@@ -45,8 +45,8 @@ interface AssistantState {
     started: (place: string) => void;
     /** Shows the conversation it went to only if the person is still in the composer it left from. */
     sent: (place: string, id: string) => void;
-    /** The text is back in the draft of `place`. Answers whether it is on screen. */
-    failed: (place: string, message: string, isNew: boolean) => boolean;
+    /** The text and its skill are back in the draft of `place`. Answers whether it is on screen. */
+    failed: (place: string, message: string, skill: PickedSkill | null, isNew: boolean) => boolean;
   };
   /** Opens a new conversation whose message was not sent. */
   showUnsent: (place: string) => void;
@@ -61,6 +61,8 @@ interface AssistantState {
   setLauncherPref: (v: LauncherPref) => void;
   /** Opens a new conversation about `page`, for its first message; null when there is no assistant to ask. */
   discuss: ((page: AssistantPage) => void) | null;
+  /** Opens a new conversation with the skill picked, for the person to add details and send; null when there is no assistant to ask. */
+  runSkill: ((skill: PickedSkill) => void) | null;
   /** Open, on the conversation that needs the person if there is one, else where they were; `text` joins the draft. */
   open: (text?: string) => void;
   close: () => void;
@@ -120,7 +122,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const launcherShown = allowed && !!status && !isOpen && launcherPref === 'show' && (!needsSetup || can('agents.manage'));
 
   const [about, setAbout] = useState<AssistantPage | null>(null);
-  const hasDraft = useCallback((name: string) => !!loadDraft(userId, name).trim(), [userId]);
+  const hasDraft = useCallback((name: string) => !!loadDraft(userId, name).trim() || !!loadSkill(userId, name), [userId]);
   const [newChats, setNewChats] = useState(() => restoreNewChats(hasDraft));
   const place = conversationId ?? newChats.current;
   const isSending = newChats.sending.includes(place);
@@ -133,7 +135,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const now = useRef({ place });
   now.current = { place };
   const sending = useMemo<AssistantState['sending']>(() => ({
-    started: (from) => { saveDraft(userId, from, ''); setNewChats((s) => sendStarted(s, from)); },
+    started: (from) => { saveDraft(userId, from, ''); saveSkill(userId, from, null); setNewChats((s) => sendStarted(s, from)); },
     sent: (from, id) => {
       if (from !== id) moveDraft(userId, from, id);
       setNewChats((s) => sendEnded(s, from));
@@ -141,8 +143,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       if (now.current.place === from) setAbout(null);
       if (from !== id && composerAt.current === from) selectConversation(id);
     },
-    failed: (from, message, isNew) => {
-      returnToDraft(userId, from, message);
+    failed: (from, message, skill, isNew) => {
+      returnToDraft(userId, from, message, skill);
       setNewChats((s) => sendEnded(s, from, isNew));
       return composerAt.current === from;
     },
@@ -170,6 +172,15 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     setDraftRevision((n) => n + 1); // puts the cursor in the composer
     setOpen(true);
   } : null), [canDiscuss, selectConversation]);
+  const runSkill = useMemo(() => (canDiscuss ? (skill: PickedSkill) => {
+    // Which new conversation it is, before the skill makes one of them look written in.
+    const next = startNew(newChats, hasDraft);
+    setNewChats(next);
+    setConversationId(null); rememberConversation(null); setAbout(null);
+    saveSkill(userId, next.current, skill);
+    setDraftRevision((n) => n + 1);
+    setOpen(true);
+  } : null), [canDiscuss, newChats, hasDraft, userId]);
   const toggle = useCallback(() => { if (isOpen) close(); else open(); }, [isOpen, open, close]);
 
   const registry = useMemo(() => ({
@@ -181,8 +192,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const value = useMemo(() => ({
     isOpen, mode, width: Number(width), setWidth, page, conversationId, selectConversation, draftRevision,
     place, isSending, composerAt, sending, showUnsent,
-    news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, open, close, toggle,
-  }), [isOpen, mode, width, setWidth, page, conversationId, selectConversation, draftRevision, place, isSending, sending, showUnsent, news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, open, close, toggle]);
+    news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, runSkill, open, close, toggle,
+  }), [isOpen, mode, width, setWidth, page, conversationId, selectConversation, draftRevision, place, isSending, sending, showUnsent, news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, runSkill, open, close, toggle]);
   return (
     <PagesContext.Provider value={registry}>
       <AssistantContext.Provider value={value}>{children}</AssistantContext.Provider>

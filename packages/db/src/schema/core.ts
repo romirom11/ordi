@@ -183,7 +183,8 @@ export const apiTokens = pgTable('api_tokens', {
   /**
    * What the token is for (API_TOKEN_PURPOSES): `personal` for a person's
    * own and a connected client's, `run` for an agent run's, `approval` for
-   * the five-minute token an approved proposal runs with.
+   * the five-minute token an approved proposal runs with, `suggestion` for
+   * an accepted suggestion's.
    */
   purpose: text('purpose').notNull().default('personal'),
   /**

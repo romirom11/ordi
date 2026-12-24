@@ -6,7 +6,7 @@
  * ends, so the conversation list never replays a run's event log.
  */
 import { sql } from 'drizzle-orm';
-import { pgTable, text, timestamp, integer, boolean, jsonb, numeric, index } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, integer, boolean, jsonb, numeric, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
 import { pk, timestamps, version } from './_shared';
 import { users } from './core';
 
@@ -73,3 +73,35 @@ export const assistantSettings = pgTable('assistant_settings', {
   ...timestamps,
   version: version(),
 });
+
+/**
+ * A skill (plan 2026-12-24-003, R23): an instruction saved under a name, that
+ * its owner – or, once shared, anyone in the workspace – runs again with their
+ * own access. It outlives its owner's account being switched off.
+ */
+export const assistantSkills = pgTable('assistant_skills', {
+  id: pk(),
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  instruction: text('instruction').notNull(),
+  shared: boolean('shared').notNull().default(false),
+  ...timestamps,
+  version: version(),
+}, (t) => ({
+  // One name, one skill of a person's: "run my weekly review" means one thing.
+  ownerNameIdx: uniqueIndex('assistant_skills_owner_name_idx').on(t.ownerId, sql`lower(${t.name})`),
+  sharedIdx: index('assistant_skills_shared_idx').on(t.name).where(sql`shared`),
+}));
+
+/**
+ * Whose skill of somebody else's the person has read and agreed to run, and
+ * which version of it: a shared skill works with the rights of whoever runs
+ * it, so they see what it says first, and again once it changed.
+ */
+export const assistantSkillConsents = pgTable('assistant_skill_consents', {
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  skillId: text('skill_id').notNull().references(() => assistantSkills.id, { onDelete: 'cascade' }),
+  skillVersion: integer('skill_version').notNull(),
+  ...timestamps,
+}, (t) => ({ pk: primaryKey({ columns: [t.userId, t.skillId] }) }));

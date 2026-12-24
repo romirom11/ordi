@@ -40,6 +40,7 @@ import { OUTCOME_UNKNOWN, runAsPerson, type PersonCallOutcome } from './run-as-p
 import { describeProposal, readerScope, type ProposalTarget, type ReaderScope } from './proposal-summary';
 import { personalAgentAsking } from './external';
 import { assistantHooks } from './assistant-hooks';
+import { skillVersionNow } from '../assistant/skills';
 
 export { OUTCOME_UNKNOWN, setApprovalTimeoutForTests } from './run-as-person';
 
@@ -173,6 +174,10 @@ async function storeProposal(token: TokenRow, call: ProposedCall): Promise<Store
   // A person's own agent asks its owner and nobody else: the proposal is
   // theirs alone, as an assistant conversation's is.
   const personal = run ? null : await personalAgentAsking(token.userId);
+  // What is approved is a change of the skill as it is now, not of whatever it has become by then.
+  if ((call.tool === 'update_skill' || call.tool === 'delete_skill') && args.version === undefined) {
+    args = { ...args, version: await skillVersionNow(personal?.ownerUserId ?? token.userId, String(args.skillId)) };
+  }
   const waitingOn = personal
     ? (await activePeople([personal.ownerUserId]))[0] ?? null
     : await waitingOnFor(token.userId, run ?? null);
@@ -259,7 +264,7 @@ async function toViews(actor: Actor, rows: ProposalRow[]): Promise<ProposalView[
   const views: ProposalView[] = [];
   for (const row of rows) {
     const task = await readableTask(scope, row.taskId);
-    const described = await describeProposal(actor, row.tool, row.arguments as Record<string, unknown>, scope, row.targetId);
+    const described = await describeProposal(actor, row.tool, row.arguments as Record<string, unknown>, scope, row.targetId, mayDecide(actor, row, !!task));
     const status = effectiveStatus(row, now);
     const mine = row.decidedBy === actor.userId;
     views.push({
@@ -439,7 +444,7 @@ async function runAsApprover(
   const [me] = await db.select({ roleId: users.roleId }).from(users).where(eq(users.id, actor.userId));
   if (!me) throw err.notFound('User not found');
   return runAsPerson(actor, {
-    name: `approved proposal ${proposal.id}`, tool: proposal.tool, arguments: proposal.arguments as Record<string, unknown>,
+    name: `approved proposal ${proposal.id}`, purpose: 'approval', tool: proposal.tool, arguments: proposal.arguments as Record<string, unknown>,
     scopes: [...(await loadRolePermissions(me.roleId))],
     ...((MCP_PINNED_UPSERT_TOOLS as readonly string[]).includes(proposal.tool) ? { pinnedUpsertTarget: proposal.targetId } : {}),
   }, late);
@@ -544,7 +549,7 @@ export async function sweepAgentProposals(now = new Date()): Promise<{ expired: 
   });
   const before = new Date(now.getTime() - APPROVAL_TOKEN_KEEP_MS);
   const tokens = await db.delete(apiTokens)
-    .where(and(eq(apiTokens.purpose, 'approval'), or(lt(apiTokens.revokedAt, before), lt(apiTokens.expiresAt, before))))
+    .where(and(inArray(apiTokens.purpose, ['approval', 'suggestion']), or(lt(apiTokens.revokedAt, before), lt(apiTokens.expiresAt, before))))
     .returning({ id: apiTokens.id });
   return { expired, outcomeUnknown, tokensDeleted: tokens.length };
 }

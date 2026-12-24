@@ -174,6 +174,9 @@ test('one conversation works while another is started: each keeps its draft, and
   await expect(history).toHaveAccessibleName('Conversations. New answer in another conversation', { timeout: 30_000 });
   // Nothing switched by itself.
   await expect(panel.getByText('I heard: A quick question')).toBeVisible();
+  // On screen while it is still being written; only a finished answer counts as read.
+  await expect.poll(async () => (await api<{ data: Array<{ preview: string; unread: boolean; activeRun: unknown }> }>(page, 'get', '/assistant/conversations')).data
+    .filter((c) => c.preview.includes('quick question')).map((c) => c.unread || !!c.activeRun)[0], { timeout: 30_000 }).toBe(false);
 
   await history.click();
   const rows = panel.getByRole('listitem');

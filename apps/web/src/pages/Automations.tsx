@@ -22,13 +22,16 @@ import {
   useAgents, useAutomationRun, useAutomationRunEvents, useAutomationRuns, useAutomations, useWorkspaceTimeZone, type Automation, type AutomationRun,
 } from '../lib/queries';
 import { DateField } from '../components/DatePicker';
-import { Button, EmptyState, Input, PageHeader, Select, Skeleton, Spinner, Switch, Textarea, cn, fmtRelative } from '../components/ui';
+import { Button, EmptyState, Input, PageHeader, Select, Skeleton, Spinner, Switch, Tabs, Textarea, cn, fmtRelative } from '../components/ui';
 import { ConfirmDialog, SidePanel, toast } from '../components/overlays';
 import { Disclosure, Field } from '../components/settings/primitives';
 import { EventLine } from '../components/task/AgentRunsBlock';
 import { useCompanies, useDealStages, useProjectsLookup } from '../components/crm/shared';
 import { useBoundRepositories, useContentBrands } from '../lib/queries';
 import { useModules } from '../components/ModuleGate';
+import { SkillDialog } from '../components/skills/SkillDialog';
+import { SkillsList } from '../components/skills/SkillsList';
+import '../components/skills/i18n';
 
 extendDict({
   en: {
@@ -861,16 +864,38 @@ export function AutomationsPage() {
   const navigate = useNavigate();
   const openId = params.get('automation');
   const openRun = params.get('run');
+  // Skills live beside automations: ?tab=skills, and ?skill=<id> opens one.
+  const openSkill = params.get('skill');
+  const tab = params.get('tab') === 'skills' || openSkill ? 'skills' : 'automations';
+  const [newSkill, setNewSkill] = useState(false);
   const [editing, setEditing] = useState<Automation | 'new' | null>(null);
   const items = list.data ?? [];
   const open = openId ? items.find((x) => x.id === openId) ?? null : null;
   const close = () => navigate('/automations');
 
   const newButton = <Button variant="primary" onClick={() => setEditing('new')}><Plus size={14} /> {t('auto.new')}</Button>;
+  const newSkillButton = can('assistant.use') ? <Button variant="primary" onClick={() => setNewSkill(true)}><Plus size={14} /> {t('skill.new')}</Button> : undefined;
   return (
     <div className="launcher-gap flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <PageHeader title={t('nav.automations')} subtitle={t('auto.subtitle')} actions={allowed ? newButton : undefined} />
-      {list.isLoading ? (
+      <PageHeader
+        title={t('nav.automations')}
+        subtitle={t(tab === 'skills' ? 'skill.subtitle' : 'auto.subtitle')}
+        actions={tab === 'skills' ? newSkillButton : allowed ? newButton : undefined}
+      />
+      {allowed && (
+        <Tabs
+          className="px-6 pt-3"
+          tabs={[{ key: 'automations', label: t('skill.tab.automations') }, { key: 'skills', label: t('skill.tab') }]}
+          value={tab}
+          onChange={(next) => navigate(next === 'skills' ? '/automations?tab=skills' : '/automations')}
+        />
+      )}
+      {tab === 'skills' ? (
+        <SkillsList
+          openId={openSkill} onOpen={(id) => navigate(id ? `/automations?tab=skills&skill=${id}` : '/automations?tab=skills')}
+          action={newSkillButton}
+        />
+      ) : list.isLoading ? (
         <div className="space-y-3 px-6 pt-5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
       ) : list.isError ? (
         <EmptyState icon={<Repeat size={20} />} title={t('auto.loadFailed')} />
@@ -895,6 +920,7 @@ export function AutomationsPage() {
           />
         )}
       </SidePanel>
+      <SkillDialog open={newSkill} onClose={() => setNewSkill(false)} />
     </div>
   );
 }

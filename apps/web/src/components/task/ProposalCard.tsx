@@ -52,6 +52,9 @@ extendDict({
     'proposal.tool.delete_idea': 'Delete a content idea',
     'proposal.tool.delete_asset': 'Delete a media asset',
     'proposal.tool.accept_suggestion': 'Accept a suggestion',
+    'proposal.tool.create_skill': 'Save a skill',
+    'proposal.tool.update_skill': 'Rewrite a skill',
+    'proposal.tool.delete_skill': 'Delete a skill',
     'proposal.hidden': 'a record you cannot open',
     'proposal.by': 'Proposed by {agent}',
     'proposal.waitingOn': 'waits for {name}',
@@ -111,6 +114,9 @@ extendDict({
     'proposal.tool.delete_idea': 'Видалення контент-ідеї',
     'proposal.tool.delete_asset': 'Видалення медіафайлу',
     'proposal.tool.accept_suggestion': 'Прийняття підказки',
+    'proposal.tool.create_skill': 'Збереження навички',
+    'proposal.tool.update_skill': 'Переписування навички',
+    'proposal.tool.delete_skill': 'Видалення навички',
     'proposal.hidden': 'запис, до якого у вас немає доступу',
     'proposal.by': 'Пропонує {agent}',
     'proposal.waitingOn': 'чекає на {name}',
@@ -213,7 +219,8 @@ export function ProposalCard({ proposal: p, showTask = false }: {
         {p.declineReason && <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">{p.declineReason}</p>}
         {p.error && <p className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs text-destructive">{p.error}</p>}
         {p.arguments && (
-          <details className="mt-1">
+          // Approving a skill's text counts as having read it (api: assistant/skills.ts), so it is not folded away.
+          <details className="mt-1" open={p.status === 'pending' && ['create_skill', 'update_skill'].includes(p.tool)}>
             <summary className="cursor-pointer list-none text-xs text-muted-foreground hover:text-foreground">{t('proposal.details')}</summary>
             <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-md bg-muted/60 p-2 font-mono text-[11px] text-foreground">
               {JSON.stringify(p.arguments, null, 2)}

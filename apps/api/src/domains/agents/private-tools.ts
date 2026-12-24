@@ -35,6 +35,10 @@
  * the project's, go with them, and get_company_overview for the receivables
  * it carries. Their lines name no record.
  *
+ * The skill tools (plan 2026-12-24-003, R23) are kept out too: a skill is
+ * private until its owner shares it, and a task's run is read by everyone on
+ * its project. A line names a skill only by its id, which opens nothing.
+ *
  * Pure, so the worker and the API share it: the worker keeps the result of
  * such a call out of what it sends, and the API (run-events.ts) rewrites the
  * events again before they are stored or streamed, whoever sent them.
@@ -162,11 +166,16 @@ const LINES: Record<string, (input: unknown) => string> = {
   preview_invoice_reminder: (input) => byId(input, 'read the reminder about invoice', 'read a payment reminder', 'invoiceId'),
   send_invoice_reminder: (input) => byId(input, 'sent a reminder about invoice', 'sent a payment reminder', 'invoiceId'),
   detach_asset_from_content: (input) => byId(input, 'detached media from publication', 'detached media from a publication'),
+  list_skills: () => 'listed skills',
+  get_skill: (input) => byId(input, 'read skill', 'read a skill', 'skillId'),
+  create_skill: () => 'saved a skill',
+  update_skill: (input) => byId(input, 'changed skill', 'changed a skill', 'skillId'),
+  delete_skill: (input) => byId(input, 'deleted skill', 'deleted a skill', 'skillId'),
 };
 
 const ID = /^[0-9a-hjkmnp-tv-z]{26}$/i;
 
-/** "<verb> <id>" when the call names its publication (or what `key` holds) by an id, else the line without one. */
+/** "<verb> <id>" when the call names its record by an id, else the line without one. */
 function byId(input: unknown, verb: string, otherwise: string, key = 'id'): string {
   const value = (input as Record<string, unknown> | null)?.[key];
   const id = typeof value === 'string' ? value.trim() : '';
@@ -201,6 +210,7 @@ const WRITTEN = new RegExp(`^(${[
   '(?:attached media to|detached media from) publication [0-9a-hjkmnp-tv-z]{26}',
   'attached media to a publication', 'detached media from a publication', 'switched a client portal', 'replaced a client portal link',
   '(?:read the|sent a) reminder about invoice [0-9a-hjkmnp-tv-z]{26}', 'read a payment reminder', 'sent a payment reminder',
+  'listed skills', '(?:read|changed|deleted) skill [0-9a-hjkmnp-tv-z]{26}', 'read a skill', 'saved a skill', 'changed a skill', 'deleted a skill',
 ].join('|')})$`, 'i');
 
 /** The line that stands for such a call's arguments, or null for any other tool. */
@@ -212,4 +222,4 @@ export function privateToolLine(name: unknown, input: unknown): string | null {
 }
 
 /** What stands for such a call's result. */
-export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, the media library, a client portal\'s link or finance figures.';
+export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, the media library, a client portal\'s link, a skill or finance figures.';

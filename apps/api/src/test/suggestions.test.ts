@@ -454,7 +454,7 @@ describe('who may read and accept', () => {
     const wide = await tokenOf('owner', { scopes: ['projects.read', 'projects.create'], readOnly: false });
     const done = await json(bearer(wide, `/suggestions/${s!.id}/accept`, 'POST'));
     expect(done.status).toBe('accepted');
-    const [call] = await db().select().from(schema.apiTokens).where(eq(schema.apiTokens.purpose, 'approval'));
+    const [call] = await db().select().from(schema.apiTokens).where(eq(schema.apiTokens.purpose, 'suggestion'));
     expect([...(call!.scopes as string[])].sort()).toEqual(['projects.create', 'projects.read']);
     expect(call!.revokedAt).not.toBeNull();
   });

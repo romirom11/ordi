@@ -208,9 +208,11 @@ function renderNode(node: any, key: string): ReactNode {
     }
     case 'table':
       return (
-        <table key={key}>
-          <tbody>{renderChildren(node.content, key)}</tbody>
-        </table>
+        <div key={key} className="ordi-table-scroll">
+          <table>
+            <tbody>{renderChildren(node.content, key)}</tbody>
+          </table>
+        </div>
       );
     case 'tableRow':
       return <tr key={key}>{renderChildren(node.content, key)}</tr>;

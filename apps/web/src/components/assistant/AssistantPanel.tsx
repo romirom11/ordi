@@ -13,19 +13,19 @@
  * from the model reaches the page (KD9). Everything the assistant does, it
  * does with the person's own access – the API holds it to that.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  ArrowUp, Clock, Eye, History, MessageSquarePlus, Pencil, ShieldAlert, Square, Wrench, X,
+  ArrowUp, BookmarkCheck, BookmarkPlus, Clock, Eye, History, MessageSquarePlus, Pencil, ShieldAlert, Square, Wrench, X,
 } from 'lucide-react';
-import type { AssistantPage } from '@ordi/shared';
+import type { AssistantPage, SkillView } from '@ordi/shared';
 import { api, ApiError, appOrigin } from '../../lib/api';
 import { useCan, useMe } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
 import { Link } from '../../lib/router';
 import {
-  ASSISTANT_SEARCH_KEY, useAssistantConversation, useAssistantConversations, useAssistantStatus, useAssistantTurnEvents, useSuggestions,
+  ASSISTANT_SEARCH_KEY, useAssistantConversation, useAssistantConversations, useAssistantStatus, useAssistantTurnEvents, useSkills, useSuggestions,
   type AssistantConversation, type AssistantConversationDetail, type AssistantMessage, type AssistantRefusal,
 } from '../../lib/queries';
 import { Button, EmptyState, Input, Kbd, Skeleton, Spinner, Textarea, cn } from '../ui';
@@ -40,12 +40,24 @@ import { useAssistant } from './AssistantContext';
 import { LAUNCHER_ATTR } from './AssistantLauncher';
 import { AssistantMark } from './AssistantMark';
 import { ConversationList, waitingKey } from './ConversationList';
-import { saveDraft, useDraft } from './drafts';
+import { pickedSkill, saveDraft, saveSkill, useDraft, useDraftSkill, type PickedSkill } from './drafts';
 import { UNNAMED } from './listFilters';
 import { ASSISTANT_DEFAULT_WIDTH, ASSISTANT_MAX_WIDTH, ASSISTANT_MIN_WIDTH } from './layout';
 import { NO_NEWS, newsElsewhere, type AssistantNews } from './news';
 import { pageIdentity } from './pageStack';
+import { SkillPicker, useSkillPicker } from './SkillPicker';
+import { typedSkills } from './slash';
+import { SkillConfirmCard, SkillConfirmDialog, skillRefusal, skillRefusalText } from '../skills/SkillConfirm';
+import { SkillDialog } from '../skills/SkillDialog';
+import { fill } from '../skills/i18n';
 import { useThreadScroll } from './useThreadScroll';
+
+/** One message as it is sent: from which conversation, or a new one's place, on which page, running which skill. */
+interface Outgoing { message: string; skill: PickedSkill | null; from: string | null; place: string; page: AssistantPage | null }
+
+const messageBody = ({ message, skill, page }: Pick<Outgoing, 'message' | 'skill' | 'page'>) => ({
+  text: message, page, ...(skill ? { skillId: skill.id, skillVersion: skill.version } : {}),
+});
 
 extendDict({
   en: {
@@ -171,6 +183,11 @@ extendDict({
     'assistant.view.content_brands': 'Бренди',
     // The tools the assistant uses most, as its activity lines read; the rest keep the catalog's title.
     'assistant.tool.search': 'Пошук',
+    'assistant.tool.list_skills': 'Список навичок',
+    'assistant.tool.get_skill': 'Читання навички',
+    'assistant.tool.create_skill': 'Збереження навички',
+    'assistant.tool.update_skill': 'Переписування навички',
+    'assistant.tool.delete_skill': 'Видалення навички',
     'assistant.tool.list_projects': 'Список проєктів',
     'assistant.tool.list_tasks': 'Список задач',
     'assistant.tool.list_my_tasks': 'Мої задачі',
@@ -252,6 +269,13 @@ function Panel({ closing }: { closing: boolean }) {
   // Each conversation keeps its own unsent text; the palette may add to it.
   const text = useDraft(userId, place);
   const setText = (value: string) => saveDraft(userId, place, value);
+  const skill = useDraftSkill(userId, place);
+  const setSkill = (value: PickedSkill | null) => saveSkill(userId, place, value);
+  const skills = useSkills(!ctx.needsSetup).data;
+  const picker = useSkillPicker({ text, skills: skill ? undefined : skills, onPick: (s, details) => { setSkill(pickedSkill(s)); setText(details); } });
+  // Somebody else's, not read yet in this version: what it says first, then the message.
+  const [confirming, setConfirming] = useState<{ skill: SkillView; message: Outgoing } | null>(null);
+  const [savingSkill, setSavingSkill] = useState<string | null>(null);
   // Something outside wants the composer ("Discuss", the palette): the list gives way.
   const [revision, setRevision] = useState(ctx.draftRevision);
   if (revision !== ctx.draftRevision) { setRevision(ctx.draftRevision); setView('thread'); }
@@ -289,8 +313,9 @@ function Panel({ closing }: { closing: boolean }) {
   const refresh = () => qc.invalidateQueries({ queryKey: ['assistant'] });
 
   const send = useMutation({
-    mutationFn: async ({ message, from, page: about }: { message: string; from: string | null; place: string; page: AssistantPage | null }) => {
-      const body = { text: message, page: about };
+    mutationFn: async (out: Outgoing) => {
+      const { from } = out;
+      const body = messageBody(out);
       if (from) {
         await api.post(`/assistant/conversations/${from}/messages`, body);
         return from;
@@ -300,10 +325,12 @@ function Panel({ closing }: { closing: boolean }) {
     // The composer is free at once: for more here, or for another conversation.
     onMutate: ({ place: left }) => sending.started(left),
     onSuccess: (id, { place: left }) => sending.sent(left, id),
-    onError: (e, { message, from, place: left }) => {
-      const why = e instanceof ApiError ? e.message : t('assistant.failedToSend');
+    onError: (e, { message, skill: ran, from, place: left }) => {
+      const why = (ran && skillRefusalText(t, e, ran.name)) ?? (e instanceof ApiError ? e.message : t('assistant.failedToSend'));
+      // A skill that changed is not kept: the person picks it again as it is now.
+      const kept = skillRefusal(e) === 'skill_changed' ? null : ran;
       // A new one is not in the list: the way back to its text is here, and under "New conversation".
-      if (sending.failed(left, message, !from) || from) toast.error(why);
+      if (sending.failed(left, message, kept, !from) || from) toast.error(why);
       else toast.action(why, { label: t('assistant.openUnsent'), onSelect: () => ctx.showUnsent(left) }, 'error');
     },
     onSettled: () => {
@@ -322,12 +349,23 @@ function Panel({ closing }: { closing: boolean }) {
   // Someone who can turn it on is shown where, instead of being told to ask.
   const setUp = ctx.needsSetup && canSetUp && !conversationId;
   const submit = () => {
-    const message = text.trim();
-    if (!message || isSending || refusal) return;
-    send.mutate({ message, from: conversationId, place, page: withPage ? page : null });
+    // "/weekly review for Acme" written out is the skill with its details.
+    const typed = skill ? null : typedSkills(skills ?? [], text.trim());
+    // Several by that name: the list stays open until one is chosen.
+    if (typed && typed.skills.length > 1) { picker.show(); focusComposer(); return; }
+    const ran = skill ?? (typed && pickedSkill(typed.skills[0]!));
+    const message = typed ? typed.details : text.trim();
+    if ((!message && !ran) || isSending || refusal) return;
+    const out: Outgoing = { message, skill: ran, from: conversationId, place, page: withPage ? page : null };
+    const known = ran && skills?.find((s) => s.id === ran.id && s.version === ran.version);
+    if (known?.needsConfirm) setConfirming({ skill: known, message: out });
+    else send.mutate(out);
   };
   const onComposerKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
+    if (e.nativeEvent.isComposing) return;
+    if (picker.onKey(e)) return;
+    if (e.key === 'Backspace' && !text && skill) { e.preventDefault(); setSkill(null); return; }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
   };
 
   const pageLabel = !page ? '' : 'view' in page
@@ -336,6 +374,9 @@ function Panel({ closing }: { closing: boolean }) {
 
   // "Discuss" on a suggestion: the message is about it, wherever the person is.
   const discussing = !!page && 'entityType' in page && page.entityType === 'suggestion';
+
+  // An answered chat can be kept as a skill; the draft is one more turn.
+  const canKeep = view === 'thread' && !!detail?.messages.some((m) => m.role === 'assistant' && m.status === 'sent');
 
   // Docked, side panels and dialogs keep clear of it, so it stays above them
   // (z-55, under menus and toasts). Over the page nothing makes room, so it
@@ -360,6 +401,11 @@ function Panel({ closing }: { closing: boolean }) {
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-3">
         <AssistantMark size={16} />
         <ConversationTitle detail={view === 'thread' ? detail ?? null : null} fallback={view === 'list' ? t('assistant.history') : t('assistant.title')} />
+        {canKeep && (
+          <Button size="xs" variant="ghost" aria-label={t('skill.fromChat')} title={t('skill.fromChat')} onClick={() => setSavingSkill(conversationId)}>
+            <BookmarkPlus size={14} />
+          </Button>
+        )}
         <HistoryButton news={view === 'list' ? NO_NEWS : elsewhere} pressed={view === 'list'} onClick={() => setView(view === 'list' ? 'thread' : 'list')} />
         <Button size="xs" variant="ghost" aria-label={t('assistant.new')} onClick={() => { open(null); focusComposer(); }}>
           <MessageSquarePlus size={14} />
@@ -401,6 +447,16 @@ function Panel({ closing }: { closing: boolean }) {
               </button>
             </div>
           )}
+          {picker.open && <SkillPicker picker={picker} onManage={() => { if (mode !== 'docked') ctx.close(); }} />}
+          {skill && (
+            <div className="mb-1.5 flex">
+              <SkillChip name={skill.name} by={skill.by}>
+                <button type="button" aria-label={fill(t('skill.remove'), { name: skill.name })} onClick={() => { setSkill(null); focusComposer(); }} className="rounded p-0.5 hover:bg-primary/15">
+                  <X size={11} />
+                </button>
+              </SkillChip>
+            </div>
+          )}
           <div ref={composerRef} className="flex items-end gap-1.5">
             <Textarea
               rows={2}
@@ -409,7 +465,8 @@ function Panel({ closing }: { closing: boolean }) {
               disabled={!!refusal}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={onComposerKey}
-              placeholder={t(discussing && withPage ? 'assistant.aboutPlaceholder' : 'assistant.placeholder')}
+              {...picker.field}
+              placeholder={t(skill ? 'skill.details' : discussing && withPage ? 'assistant.aboutPlaceholder' : 'assistant.placeholder')}
               aria-label={t('assistant.title')}
               className="max-h-40 min-h-[2.5rem] resize-none"
             />
@@ -418,19 +475,24 @@ function Panel({ closing }: { closing: boolean }) {
                 <Square size={13} /> {t('assistant.stop')}
               </Button>
             ) : (
-              <Button size="sm" onClick={submit} disabled={!text.trim() || isSending || !!refusal} aria-label={t('assistant.send')}>
+              <Button size="sm" onClick={submit} disabled={(!text.trim() && !skill) || isSending || !!refusal} aria-label={t('assistant.send')}>
                 {isSending ? <Spinner className="h-3 w-3" /> : <ArrowUp size={14} />}
               </Button>
             )}
           </div>
           {/* A message sent while a turn runs waits for it (R11): sending stays open. */}
-          {active && text.trim() && (
+          {active && (text.trim() || skill) && (
             <div className="mt-1.5 flex justify-end">
               <Button size="xs" variant="ghost" onClick={submit} disabled={isSending || !!refusal}>{t('assistant.send')}</Button>
             </div>
           )}
         </div>
       )}
+      <SkillConfirmDialog
+        skill={confirming?.skill ?? null} onClose={() => setConfirming(null)}
+        onRun={() => { const out = confirming?.message; setConfirming(null); if (out) send.mutate(out); }}
+      />
+      <SkillDialog open={!!savingSkill} conversationId={savingSkill} onClose={() => setSavingSkill(null)} />
     </aside>,
     document.body,
   );
@@ -603,6 +665,9 @@ function Thread({ conversationId, detail, loading, foundId, unseen, sending, fro
       {messages.map((m) => (
         <div key={m.id} data-message={m.id} tabIndex={m.id === foundId ? -1 : undefined} className={cn(m.id === foundId && '-mx-1.5 rounded-md bg-primary/10 px-1.5 py-1')}>
           <MessageRow message={m} origins={origins} />
+          {m === messages.at(-1) && !active && m.meta.toConfirm?.map((s) => (
+            <AskedSkill key={s.id} id={s.id} conversationId={conversationId} page={messages.filter((x) => x.role === 'user').at(-1)?.page ?? null} />
+          ))}
           {m.role === 'assistant' && proposalsOf(m.runId).map((p) => (
             <div key={p.id} className="mt-2 rounded-md border border-border bg-card"><ProposalCard proposal={p} /></div>
           ))}
@@ -639,12 +704,42 @@ function Noticed() {
   );
 }
 
+/** A skill the person asked for in words and has not read yet; Run sends it on the page they asked from. */
+function AskedSkill({ id, conversationId, page }: { id: string; conversationId: string; page: AssistantPage | null }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const skill = useSkills().data?.find((s) => s.id === id);
+  const run = useMutation({
+    mutationFn: (s: SkillView) => api.post(`/assistant/conversations/${conversationId}/messages`, messageBody({ message: '', skill: pickedSkill(s), page })),
+    onError: (e, s) => toast.error(skillRefusalText(t, e, s.name) ?? (e instanceof ApiError ? e.message : t('assistant.failedToSend'))),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['assistant'] }),
+  });
+  if (!skill || run.isPending || run.isSuccess || (!skill.needsConfirm && !run.isError)) return null;
+  return <SkillConfirmCard key={skill.version} skill={skill} onRun={() => run.mutate(skill)} />;
+}
+
+/** A skill by its name, and whose it is when it is somebody else's: picked for a message, run by one, or followed in an answer. */
+function SkillChip({ name, by, children }: { name: string; by?: string | null; children?: ReactNode }) {
+  const t = useT();
+  return (
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary" title={fill(t('skill.used'), { name })}>
+      <BookmarkCheck size={12} aria-hidden className="shrink-0" />
+      <span className="sr-only">{fill(t('skill.used'), { name: '' })}</span>
+      <span className="min-w-0 truncate">{name}{by && <span className="font-normal"> · {fill(t('skill.by'), { name: by })}</span>}</span>
+      {children}
+    </span>
+  );
+}
+
 function MessageRow({ message: m, origins }: { message: AssistantMessage; origins: string[] }) {
   const t = useT();
   if (m.role === 'user') {
     return (
       <div className="ml-8 flex flex-col items-end">
-        <p className={cn('whitespace-pre-wrap break-words rounded-lg bg-muted px-3 py-2 text-[13px]', m.status === 'cancelled' && 'opacity-60')}>{m.text}</p>
+        <div className={cn('flex max-w-full flex-col items-start gap-1 rounded-lg bg-muted px-3 py-2 text-[13px]', m.status === 'cancelled' && 'opacity-60')}>
+          {m.meta.skill && <SkillChip name={m.meta.skill.name} by={m.meta.skill.by} />}
+          {m.text && <p className="max-w-full whitespace-pre-wrap break-words">{m.text}</p>}
+        </div>
         {m.status === 'queued' && <span className="mt-0.5 text-[11px] text-faint">{t('assistant.queued')}</span>}
         {m.status === 'cancelled' && <span className="mt-0.5 text-[11px] text-faint">{t('assistant.notSent')}</span>}
       </div>
@@ -668,6 +763,7 @@ function MessageRow({ message: m, origins }: { message: AssistantMessage; origin
   }
   return (
     <div className="text-[13px]">
+      {!!m.meta.skills?.length && <div className="mb-1.5 flex flex-wrap gap-1">{m.meta.skills.map((s) => <SkillChip key={s.id} name={s.name} by={s.by} />)}</div>}
       {m.text && <RichText doc={answerDoc(m.text, origins)} />}
       {m.status === 'failed' && <p className="mt-1 text-xs text-destructive">{t('assistant.failed')}{m.error ? `: ${m.error}` : ''}</p>}
       {m.status === 'cancelled' && <p className="mt-1 text-xs text-faint">{t('assistant.stopped')}</p>}

@@ -364,7 +364,7 @@ export async function acceptSuggestion(actor: Actor, id: string, input: Suggesti
   if (settled.state === 'run') {
     const { row } = settled;
     const outcome = await runAsPerson(actor, {
-      name: `accepted suggestion ${id}`, tool: settled.tool, arguments: settled.args,
+      name: `accepted suggestion ${id}`, purpose: 'suggestion', tool: settled.tool, arguments: settled.args,
       // The request's own permissions, not the role's: a narrow token stays narrow.
       scopes: [...actor.access.permissions], runId: actor.runId ?? null,
     }, (late) => recordOutcome(row, late)).catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }));

@@ -875,7 +875,7 @@ function ShellInner({ children }: { children: ReactNode }) {
       </div>
       <div className="assistant-slot" style={{ width: dockedWidth }} />
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onAsk={canAsk && assistantOn && assistant ? assistant.open : undefined} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onAsk={canAsk && assistantOn && assistant ? assistant.open : undefined} onRunSkill={assistant?.runSkill ?? undefined} />
       <AssistantPanel />
       <QuickCreateTask open={quickOpen} onClose={() => setQuickOpen(false)} />
       <ShortcutsDialog open={keysOpen} onClose={() => setKeysOpen(false)} />

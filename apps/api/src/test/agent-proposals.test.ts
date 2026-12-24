@@ -139,6 +139,22 @@ describe('the run token', () => {
   });
 });
 
+describe('a proposed skill', () => {
+  it('is read by who decides it: a colleague on the same task sees neither its name nor its text', async () => {
+    const colleague = ws.users.manager!;
+    await getDb().db.insert(schema.projectMembers).values({ projectId: ws.projectId, userId: colleague.userId, role: 'member' }).onConflictDoNothing();
+    const { res } = await agentCalls('create_skill', { name: 'Raise plan', instruction: 'Compare what we pay.' });
+    const { proposalId } = JSON.parse(textOf(res));
+    const forDecider = await json(reqAs(ws.users.member!.cookie).get(`/agent-proposals/${proposalId}`));
+    expect(forDecider).toMatchObject({ canDecide: true, arguments: { instruction: 'Compare what we pay.' } });
+    const seen = await reqAs(colleague.cookie).get(`/agent-proposals/${proposalId}`);
+    expect(seen.status).toBe(200);
+    const text = await seen.text();
+    expect(text).not.toMatch(/Raise plan|Compare what we pay/);
+    expect(JSON.parse(text)).toMatchObject({ canDecide: false, arguments: null });
+  });
+});
+
 describe('a destructive call under the policy', () => {
   it('stores a proposal waiting on the person who asked, and changes nothing', async () => {
     const before = await taskTitle();

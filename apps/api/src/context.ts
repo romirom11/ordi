@@ -16,6 +16,8 @@ export interface Actor {
   apiTokenId?: string | null;
   /** The agent run the token was minted for (api_tokens.run_id), or null. */
   runId?: string | null;
+  /** What the token was made for (api_tokens.purpose), which ordi alone sets; absent for a session. */
+  tokenPurpose?: string | null;
   /** A person's own agent: whose it is. Its reach is that person's, bounded. */
   ownerUserId?: string | null;
   agentKind?: 'personal' | null;

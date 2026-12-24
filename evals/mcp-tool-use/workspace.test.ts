@@ -22,7 +22,7 @@ import * as db from '@ordi/db/schema';
 import type { AgingRow, SuggestionView } from '@ordi/shared';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { MoneyByMonth, MonthMoney } from '../../apps/api/src/domains/finance/months';
-import type { financeDashboard } from '../../apps/api/src/domains/finance/service';
+import type { financeDashboard, getInvoiceFor, listInvoices } from '../../apps/api/src/domains/finance/service';
 import type { reminderPreview, sendReminder } from '../../apps/api/src/domains/finance/payment-reminder';
 import type { askForInput } from '../../apps/api/src/domains/projects/questions';
 import type { addComment, getProject, listComments, listCommentsPage, listProjects, listTasks, myTasks } from '../../apps/api/src/domains/projects/service';
@@ -402,6 +402,22 @@ describe('computed responses, held to the handler that builds them', () => {
     expect(keys(d.receivables.aging[0])).toEqual([...agingRow].sort());
     expectTypeOf<keyof AgingRow>().toEqualTypeOf<Keys<typeof agingRow>>();
     expectTypeOf<Out<typeof financeDashboard>['receivables']['aging'][number]>().toEqualTypeOf<AgingRow>();
+  });
+
+  it('invoices: the keys of a listed one and of one opened, and the list\'s filters', async () => {
+    const { api } = workspace();
+    const { data } = await api.get<{ data: Out<typeof listInvoices> }>('/invoices');
+    const listed = [...columns(db.invoices), 'is_overdue', 'amountCredited'].sort();
+    expect(Object.keys(data[0]!).sort()).toEqual(listed);
+    expect(data.map((i) => [i.number, i.is_overdue])).toEqual([['INV-0043', false], ['INV-0042', true], ['INV-0041', true]]);
+    expect((await api.get<{ data: Out<typeof listInvoices> }>('/invoices?q=0043&status=draft')).data.map((i) => i.number)).toEqual(['INV-0043']);
+    const one = await api.get<Out<typeof getInvoiceFor> & { reminders: unknown[] }>(`/invoices/${fid(401)}`);
+    const added = ['is_overdue', 'companyName', 'amountCredited', 'taxRateLabel', 'company', 'incomeAccount', 'items', 'payments', 'creditNotes', 'sends', 'quote', 'project'] as const;
+    expectTypeOf<Exclude<keyof Out<typeof getInvoiceFor>, keyof typeof db.invoices.$inferSelect>>().toEqualTypeOf<(typeof added)[number]>();
+    expect(Object.keys(one).sort()).toEqual([...columns(db.invoices), ...added, 'reminders'].sort());
+    expect(Object.keys(one.items[0]!).sort()).toEqual(columns(db.invoiceItems));
+    expect(Object.keys(one.payments[0]!).sort()).toEqual(columns(db.payments));
+    await expect(api.get(`/invoices/${fid(499)}`)).rejects.toMatchObject({ status: 404 });
   });
 
   it('payment reminder: the keys of the preview and of the send, and the refusals', async () => {
