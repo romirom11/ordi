@@ -25,7 +25,7 @@ import { err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { localDateKey, safeTimeZone } from '../../lib/timezone';
 import { OUTCOME_UNKNOWN, runAsPerson, type PersonCallOutcome } from '../agents/run-as-person';
-import { mayHave, projectVisibilities, type Needs } from './access';
+import { mayHave, projectVisibilities, projectsOf, type Needs } from './access';
 import { isLink, type DescribeContext, type Description, type FieldValues, type SuggestionAction, type SuggestionCheck, type ToolAction } from './check';
 import { CHECKS, checkOf } from './checks';
 import { LIVE, byWeight, findMatches, givePlaces, runSuggestions, stable, tellPeople, type Found, type SuggestionRow } from './engine';
@@ -58,7 +58,8 @@ const contextOf = (actor: Actor, now: Date): DescribeContext => {
   return { locale: actor.locale === 'uk' ? 'uk' : 'en', timezone, today: localDateKey(now, timezone) };
 };
 
-const needsOf = (row: SuggestionRow): Needs => ({ permissions: row.permissions, projectId: row.projectId, projectRole: row.projectRole });
+const needsOf = ({ row, check }: Pick<Shown, 'row' | 'check'>): Needs =>
+  ({ permissions: row.permissions, projectId: row.projectId, projectRole: row.projectRole, alsoNames: check.projectsOf?.(row.facts) ?? [] });
 
 /** The row as the fact stands now; what it needs of its reader comes with it. */
 const asFound = (row: SuggestionRow, m: Found): SuggestionRow => ({
@@ -91,8 +92,8 @@ async function checksOn(actor: Actor, rows: SuggestionRow[]): Promise<Suggestion
 
 /** The ones the request's actor has the access for, as it is now. */
 async function reachable(actor: Actor, rows: Stored[]): Promise<Stored[]> {
-  const visibilities = await projectVisibilities(getDb().db, rows.map((r) => r.row.projectId));
-  return rows.filter((r) => mayHave(actor.access, needsOf(r.row), visibilities));
+  const visibilities = await projectVisibilities(getDb().db, rows.flatMap((r) => projectsOf(needsOf(r))));
+  return rows.filter((r) => mayHave(actor.access, needsOf(r), visibilities));
 }
 
 /**
@@ -344,7 +345,7 @@ export async function acceptSuggestion(actor: Actor, id: string, input: Suggesti
       return { state: 'over' as const };
     }
     const fresh = asFound(row, m);
-    if (!mayHave(actor.access, m.needs, await projectVisibilities(tx, [m.needs.projectId]))) throw err.notFound('Suggestion not found');
+    if (!mayHave(actor.access, m.needs, await projectVisibilities(tx, projectsOf(m.needs)))) throw err.notFound('Suggestion not found');
     const action = toolAction(before.check.describe(fresh.facts, ctx), input.action);
     if (input.rev !== revOf(action, action.args(valuesOf(action, row.edits[action.id])))) return { state: 'changed' as const };
     const mine = withEdits(action, row.edits[action.id], input.edits);

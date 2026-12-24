@@ -137,6 +137,12 @@ export interface SuggestionCheck<Facts extends object = any> {
   events?: Partial<Record<EventType, (event: DomainEvent<any>) => (string | null | undefined)[]>>;
   /** One set-based query (or a fixed number of them): never a query per row. Skip what has been untouched for months. */
   find(input: FindInput): Promise<Match<Facts>[]>;
+  /**
+   * Every project the facts name, for a match about several: its reader has to
+   * be able to open each of them, on every read and whatever its status. A
+   * match about one project says so with `projectId`.
+   */
+  projectsOf?(facts: Facts): readonly string[];
   /** Pure: the words and the actions for facts as find() gave them. */
   describe(facts: Facts, ctx: DescribeContext): Description;
 }

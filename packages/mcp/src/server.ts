@@ -398,6 +398,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   includeUnrated: z.boolean().optional().describe('Also put hours that have no rate on the invoice, at 0; otherwise they stay unbilled'),
   expectedTotal: z.number().optional().describe('The invoice total from preview_invoice_from_time: refused if it changed since'),
   expectedHours: z.number().optional().describe('The invoice hours from preview_invoice_from_time: refused if they changed since'),
+  expectedRev: z.string().optional().describe('The invoice rev from preview_invoice_from_time: refused if its lines changed since'),
 }, (args) => wrap(() => client.post('/invoices/from-time', { ...args, grouping: args.grouping ?? 'task' })));
 
   server.tool('create_invoice_from_project', 'Create a draft invoice pre-filled from a client project', {

@@ -13,11 +13,16 @@ export interface Needs {
   permissions: readonly string[];
   projectId: string | null;
   projectRole: string;
+  /** Other projects it names, each to be at least readable. */
+  alsoNames: readonly string[];
 }
 
 const RANK: Record<string, number> = { viewer: 1, member: 2, admin: 3 };
 
 export type Visibilities = ReadonlyMap<string, 'workspace' | 'private'>;
+
+/** Every project whose visibility decides whether somebody may have it. */
+export const projectsOf = (needs: Needs): (string | null)[] => [needs.projectId, ...needs.alsoNames];
 
 /** The live projects among the ids; a deleted one is missing, so nobody gets what belongs to it. */
 export async function projectVisibilities(db: CheckReader, ids: readonly (string | null)[]): Promise<Visibilities> {
@@ -30,9 +35,11 @@ export async function projectVisibilities(db: CheckReader, ids: readonly (string
 
 export function mayHave(access: AccessContext, needs: Needs, visibilities: Visibilities): boolean {
   if (!needs.permissions.every((p) => access.permissions.has(p))) return false;
-  if (!needs.projectId) return true;
-  const visibility = visibilities.get(needs.projectId);
-  return !!visibility && projectAccessRank(access, { visibility, projectId: needs.projectId }) >= (RANK[needs.projectRole] ?? 3);
+  const opens = (projectId: string, rank: number): boolean => {
+    const visibility = visibilities.get(projectId);
+    return !!visibility && projectAccessRank(access, { visibility, projectId }) >= rank;
+  };
+  return (!needs.projectId || opens(needs.projectId, RANK[needs.projectRole] ?? 3)) && needs.alsoNames.every((id) => opens(id, RANK.viewer!));
 }
 
 /** The active people among the ids with their access now, in three queries however many they are. Agents never get suggestions (R8). */

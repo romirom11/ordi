@@ -61,7 +61,7 @@ export function presetRange(preset: Exclude<PeriodPreset, 'custom'>, now = new D
   }
 }
 
-const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+export const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 export function useFinancePeriod(key: string, fallback: Exclude<PeriodPreset, 'custom'> = 'year'): [FinancePeriod, (p: FinancePeriod) => void] {
   const [stored, setStored] = usePersistedState<{ preset: PeriodPreset; from?: string; to?: string }>(key, { preset: fallback }, (raw) => {

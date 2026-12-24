@@ -125,6 +125,8 @@ export const invoiceFromTimeSchema = timeInvoiceSelectionSchema.extend({
    */
   expectedTotal: z.number().optional(),
   expectedHours: z.number().optional(),
+  /** The preview's `rev`: the lines themselves, which the total and the hours do not tell apart. */
+  expectedRev: z.string().max(64).optional(),
 });
 export type InvoiceFromTimeInput = z.infer<typeof invoiceFromTimeSchema>;
 

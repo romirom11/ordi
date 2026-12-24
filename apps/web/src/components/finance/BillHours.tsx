@@ -9,7 +9,7 @@ import { AlertTriangle, Clock } from 'lucide-react';
 import { api, ApiError, qs } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
-import { useNavigate } from '../../lib/router';
+import { useNavigate, usePathname, useSearchParams } from '../../lib/router';
 import { useHasTeammates } from '../../lib/solo';
 import { useModules } from '../ModuleGate';
 import { ProjectRatesList } from '../project/ProjectRate';
@@ -19,7 +19,7 @@ import { Button, Checkbox, EmptySection, SegmentedControl, Skeleton, cn, fmtMone
 import { Dialog, DialogBody, DialogFooter, toast } from '../overlays';
 import { fmtBillableHours } from './hours';
 import { Money, type CurrencyAmount } from './money';
-import { PeriodPicker, presetRange, useFinancePeriod } from './period';
+import { PeriodPicker, isDay, presetRange, useFinancePeriod, type FinancePeriod } from './period';
 import { queryView } from './queryState';
 
 extendDict({
@@ -82,8 +82,41 @@ extendDict({
 type Grouping = 'task' | 'user' | 'single';
 interface UnbilledRow { companyId: string; companyName: string; hours: number }
 interface PreviewProject { projectId: string; projectName: string; hours: number; unratedHours: number; amounts: CurrencyAmount[]; canSetRate: boolean }
-interface PreviewInvoice { currency: string; hours: number; total: number; lines: { description: string; quantity: number; unitPrice: number; amount: number }[] }
+interface PreviewInvoice { currency: string; hours: number; total: number; rev: string; lines: { description: string; quantity: number; unitPrice: number; amount: number }[] }
 interface Preview { projects: PreviewProject[]; hiddenHours: number; invoices: PreviewInvoice[]; unrated: { hours: number; entries: number; included: boolean } }
+
+/** What the dialog opens with, instead of the last period looked at and every project. */
+interface Start { companyId: string; from: string; to: string; projectIds: string[]; currency: string | null }
+
+/** Whether this person may bill hours here at all. */
+function useMayBillHours(): boolean {
+  const can = useCan();
+  const modules = useModules();
+  return !modules.loading && modules.enabled('finance') && modules.enabled('time') && can('finance.read') && can('finance.write');
+}
+
+/**
+ * The dialog as a link opens it, prefilled:
+ * ?billHours=<client>&from=&to=&projects=<ids>&currency= (a suggestion's
+ * "Edit first"). Closing it takes the selection out of the address.
+ */
+export function BillHoursFromLink() {
+  const t = useT();
+  const params = useSearchParams();
+  const pathname = usePathname();
+  const navigate = useNavigate();
+  const may = useMayBillHours();
+  const companyId = params.get('billHours');
+  const [from, to] = [params.get('from'), params.get('to')];
+  const start: Start | null = may && companyId && isDay(from) && isDay(to)
+    ? { companyId, from, to, projectIds: (params.get('projects') ?? '').split(',').filter(Boolean), currency: params.get('currency') } : null;
+  const close = () => navigate(pathname, { replace: true });
+  return (
+    <Dialog open={!!start} onClose={close} title={t('billHours.title')} width={620}>
+      {start && <BillHours key={params.toString()} start={start} onClose={close} />}
+    </Dialog>
+  );
+}
 
 /** The "Bill hours" button with its dialog; nothing for someone who cannot make an invoice. */
 export function BillHoursButton({ companyId, size = 'sm', className }: {
@@ -91,10 +124,8 @@ export function BillHoursButton({ companyId, size = 'sm', className }: {
   companyId?: string; size?: 'xs' | 'sm'; className?: string;
 }) {
   const t = useT();
-  const can = useCan();
-  const modules = useModules();
   const [open, setOpen] = useState(false);
-  if (modules.loading || !modules.enabled('finance') || !modules.enabled('time') || !can('finance.read') || !can('finance.write')) return null;
+  if (!useMayBillHours()) return null;
   return (
     <>
       <Button type="button" variant="outline" size={size} className={className} onClick={() => setOpen(true)}><Clock size={size === 'xs' ? 13 : 14} /> {t('billHours.action')}</Button>
@@ -105,17 +136,23 @@ export function BillHoursButton({ companyId, size = 'sm', className }: {
   );
 }
 
-function BillHours({ companyId: fixedCompany, onClose }: { companyId?: string; onClose: () => void }) {
+function BillHours({ companyId: fixedCompany, start, onClose }: { companyId?: string; start?: Start; onClose: () => void }) {
   const t = useT();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const teammates = useHasTeammates();
-  const [period, setPeriod] = useFinancePeriod('ordi:view:billHours.period', 'all');
-  const [pickedCompany, setPickedCompany] = useState<string | null>(null);
-  // What is left out, not what is in: a project that shows up in another period starts picked.
-  const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
+  const [lastPeriod, setLastPeriod] = useFinancePeriod('ordi:view:billHours.period', 'all');
+  // A period that came with a link is for this once: the one kept for next time stays.
+  const [linkPeriod, setLinkPeriod] = useState<FinancePeriod | null>(start ? { preset: 'custom', from: start.from, to: start.to } : null);
+  const period = linkPeriod ?? lastPeriod;
+  const setPeriod = linkPeriod ? setLinkPeriod : setLastPeriod;
+  const [pickedCompany, setPickedCompany] = useState<string | null>(start?.companyId ?? null);
+  // What was ticked or cleared by hand. The rest are in, or, opened from a link, those the link names.
+  const [choice, setChoice] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const linked = start && pickedCompany === start.companyId && start.projectIds.length ? start.projectIds : null;
+  const isPicked = (id: string) => choice.get(id) ?? (linked ? linked.includes(id) : true);
   const [grouping, setGrouping] = useState<Grouping>('task');
-  const [currency, setCurrency] = useState<string | null>(null);
+  const [currency, setCurrency] = useState<string | null>(start?.currency ?? null);
   const [includeUnrated, setIncludeUnrated] = useState(false);
   const [ratesOf, setRatesOf] = useState<PreviewProject | null>(null);
 
@@ -139,11 +176,11 @@ function BillHours({ companyId: fixedCompany, onClose }: { companyId?: string; o
   const range = period.preset === 'all' ? {} : { from: period.from, to: period.to };
   const selection = { companyId, ...range, grouping };
   const previewQ = useQuery({
-    queryKey: ['bill-hours', 'preview', companyId, range.from, range.to, grouping, includeUnrated, [...excluded].sort().join()],
+    queryKey: ['bill-hours', 'preview', companyId, range.from, range.to, grouping, includeUnrated, linked?.join(), [...choice].map(([id, on]) => `${id}:${on}`).sort().join()],
     queryFn: async () => {
       const read = (projectIds?: string) => api.get<Preview>(`/invoices/from-time/preview${qs({ ...selection, includeUnrated: String(includeUnrated), projectIds })}`);
       const all = await read();
-      const picked = all.projects.filter((p) => !excluded.has(p.projectId));
+      const picked = all.projects.filter((p) => isPicked(p.projectId));
       if (picked.length === all.projects.length) return all;
       return picked.length ? read(picked.map((p) => p.projectId).join()) : { ...all, invoices: [], unrated: { hours: 0, entries: 0, included: false } };
     },
@@ -155,12 +192,12 @@ function BillHours({ companyId: fixedCompany, onClose }: { companyId?: string; o
   const { view, stale } = queryView(previewQ, (d) => !(d as Preview).projects.length);
   const invoices = preview?.invoices ?? [];
   const invoice = invoices.find((i) => i.currency === currency) ?? invoices[0];
-  const picked = (preview?.projects ?? []).filter((p) => !excluded.has(p.projectId));
+  const picked = (preview?.projects ?? []).filter((p) => isPicked(p.projectId));
   const unratedProjects = picked.filter((p) => p.unratedHours > 0);
 
   const create = useMutation({
     mutationFn: (i: PreviewInvoice) => api.post<{ id: string }>('/invoices/from-time', {
-      ...selection, projectIds: picked.map((p) => p.projectId), currency: i.currency, includeUnrated, expectedTotal: i.total, expectedHours: i.hours,
+      ...selection, projectIds: picked.map((p) => p.projectId), currency: i.currency, includeUnrated, expectedTotal: i.total, expectedHours: i.hours, expectedRev: i.rev,
     }),
     onSuccess: ({ id }) => {
       for (const queryKey of [['invoices'], ['financeDashboard'], ['bill-hours'], ['projects-without-rate']]) void qc.invalidateQueries({ queryKey });
@@ -189,7 +226,7 @@ function BillHours({ companyId: fixedCompany, onClose }: { companyId?: string; o
                   className="w-full" triggerClassName="w-full" ariaLabel={t('billHours.client')} placeholder={t('billHours.pickClient')}
                   value={companyId}
                   options={clients.map((c) => ({ value: c.id, label: c.name, hint: fmtBillableHours(c.hours) }))}
-                  onChange={(id) => { setPickedCompany(id); setExcluded(new Set()); setCurrency(null); }}
+                  onChange={(id) => { setPickedCompany(id); setChoice(new Map()); setCurrency(null); }}
                 />
               )}
           </Row>
@@ -211,8 +248,8 @@ function BillHours({ companyId: fixedCompany, onClose }: { companyId?: string; o
               {preview!.projects.map((p) => (
                 <li key={p.projectId} className="flex items-start gap-2.5 px-3 py-2">
                   <span className="mt-0.5"><Checkbox
-                    checked={!excluded.has(p.projectId)} ariaLabel={p.projectName}
-                    onChange={(on) => setExcluded((prev) => { const next = new Set(prev); if (on) next.delete(p.projectId); else next.add(p.projectId); return next; })}
+                    checked={isPicked(p.projectId)} ariaLabel={p.projectName}
+                    onChange={(on) => setChoice((prev) => new Map(prev).set(p.projectId, on))}
                   /></span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[13px]" title={p.projectName}>{p.projectName}</p>
