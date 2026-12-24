@@ -391,6 +391,8 @@ export const agentProposals = pgTable('agent_proposals', {
   waitingOn: text('waiting_on').references(() => users.id, { onDelete: 'set null' }),
   decidedBy: text('decided_by').references(() => users.id, { onDelete: 'set null' }),
   decidedAt: timestamp('decided_at', { withTimezone: true }),
+  /** The messenger it was decided in ("telegram"); null for the app. */
+  decidedIn: text('decided_in'),
   declineReason: text('decline_reason'),
   /** What the call returned when it ran, as the tool's text. */
   result: text('result'),

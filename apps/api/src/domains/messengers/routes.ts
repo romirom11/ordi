@@ -7,7 +7,7 @@
  */
 import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
-import { getDb, schema, eq, sql } from '@ordi/db';
+import { getDb } from '@ordi/db';
 import { messengerConnectInputSchema, messengerModeInputSchema, messengerSettingsInputSchema, type MessengerProvider } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { err } from '../../lib/errors';
@@ -84,11 +84,8 @@ export function messengerWebhookRoutes() {
     let update: unknown;
     try { update = JSON.parse(raw); } catch { return c.json({ ok: true }); }
     const message = adapterOf('telegram').read(update);
-    const { db } = getDb();
-    await db.transaction(async (tx) => {
-      if (message) await storeUpdates(tx, connection, [message]);
-      await tx.update(schema.messengerConnections).set({ lastSeenAt: sql`now()` }).where(eq(schema.messengerConnections.id, connection.id));
-    });
+    // Not a sign that everything before it is here: that is asked of the messenger (webhookCaughtUp).
+    if (message) await storeUpdates(getDb().db, connection, [message]);
     wakeMessengers();
     return c.json({ ok: true });
   });

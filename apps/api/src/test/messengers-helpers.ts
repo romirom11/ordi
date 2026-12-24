@@ -19,6 +19,7 @@ import { SUPPORTED_RUN_SUBJECTS } from '../domains/agents/run-backend';
 import { claimRuns } from '../domains/agents/runs';
 import { fetchOnce, takeLease, workOnce } from '../domains/messengers/worker';
 import { timing } from '../domains/messengers/inbox';
+import { approvalsSettled } from '../domains/messengers/approvals';
 import { env } from '../env';
 
 export const telegram = new TelegramStandIn();
@@ -84,7 +85,20 @@ export async function round(owner = 'worker-a'): Promise<void> {
   const row = await takeLease('telegram', owner);
   if (!row) throw new Error('no lease');
   await fetchOnce(row, owner, new AbortController().signal);
+  await work();
+}
+
+/** Everything that waits, handled and sent, what a press started included. */
+export async function work(): Promise<void> {
   await workOnce('telegram');
+  await approvalsSettled();
+  await workOnce('telegram');
+}
+
+/** The account presses the button that starts with these words, and what follows is done. */
+export async function press(from: TelegramAccount, ...args: Parameters<TelegramStandIn['press']> extends [unknown, ...infer Rest] ? Rest : never): Promise<void> {
+  telegram.press(from, ...args);
+  await round();
 }
 
 /** The account says this to the bot, and the bot has handled it. */

@@ -15,8 +15,9 @@ import { MESSENGER_PROVIDERS, type MessengerHealth, type MessengerProvider } fro
 import { logger } from '../../lib/logger';
 import { strandedChannelConversations } from '../assistant/channel';
 import { queueNextTurn, stopTurnsOfDeactivated } from '../assistant/service';
+import { approvalsSettled, followProposals, handlePresses } from './approvals';
 import { webhookUrl } from './connections';
-import { handleChat, handlingFailed, storeUpdates, waitingChats } from './inbox';
+import { caughtUpAt, handleChat, handlingFailed, LATE_MS, storeUpdates, waitingChats, webhookCaughtUp } from './inbox';
 import { deliverMessages } from './outbox';
 import { adapterOf, errorKind, liveConnection, onMessengerWake, tokenOf, type ConnectionRow } from './store';
 import { showProgress } from './turns';
@@ -26,6 +27,8 @@ const { messengerConnections, messengerUpdates, messengerMessages, messengerLink
 /** Longer than a long poll lasts, so the lease never runs out under one. */
 const LEASE_SECONDS = 75;
 const TYPING_MS = 4_500;
+/** How long stopping waits for approved actions under way. */
+const STOP_WAIT_MS = 10_000;
 const SWEEP_MS = 30_000;
 const PRUNE_MS = 3_600_000;
 /** What is kept of handled updates and settled messages: enough to know a repeat and to go on from a reply. */
@@ -69,14 +72,16 @@ export async function fetchOnce(row: ConnectionRow, owner: string, signal: Abort
     await db.update(messengerConnections).set({ lastError: got.error, lastErrorAt: sql`now()` }).where(eq(messengerConnections.id, row.id));
     return { failed: got.kind === 'conflict' ? 'conflict' : got.kind === 'token' ? 'refused' : 'unreachable', afterSeconds: got.afterSeconds };
   }
+  // After a gap, all that piled up at the messenger is late: the next pages of it too, so the gap ends with the last one.
+  const late = Date.now() - caughtUpAt(row).getTime() > LATE_MS;
   const kept = await db.transaction(async (tx) => {
     const [mine] = await tx.update(messengerConnections).set({
-      updateOffset: got.nextOffset, lastSeenAt: sql`now()`, leaseUntil: sql`now() + make_interval(secs => ${LEASE_SECONDS})`,
+      updateOffset: got.nextOffset, ...(late && got.more ? {} : { lastSeenAt: sql`now()` }), leaseUntil: sql`now() + make_interval(secs => ${LEASE_SECONDS})`,
       // Two installations each get through now and then: one good answer does not end a conflict.
       health: sql`case when ${messengerConnections.health} = 'conflict' and ${messengerConnections.lastErrorAt} > now() - interval '3 minutes' then 'conflict' else 'ok' end`,
     }).where(stillMine(row, owner)).returning({ id: messengerConnections.id });
     if (!mine) return false;
-    await storeUpdates(tx, row, got.messages);
+    await storeUpdates(tx, row, got.messages, late);
     return true;
   });
   return kept ? { stored: got.messages.length } : 'lost';
@@ -100,6 +105,8 @@ export async function workOnce(provider: MessengerProvider): Promise<number> {
   const connection = await liveConnection(provider);
   if (!connection) return 5_000;
   let again = 1_000;
+  // First, and what they start is not waited for: a button shows a wait, an approved action may take minutes.
+  await handlePresses(connection);
   const seen: string[] = [];
   for (;;) {
     const chats = await waitingChats(connection, seen);
@@ -114,6 +121,7 @@ export async function workOnce(provider: MessengerProvider): Promise<number> {
       }
     }));
   }
+  await followProposals(connection);
   await deliverMessages(provider);
   return again;
 }
@@ -220,18 +228,22 @@ export function startMessengerWorker(): () => Promise<void> {
   return async () => {
     abort.abort();
     await Promise.allSettled(loops);
+    // One that takes longer than this is left: its proposal says what is known of it.
+    await Promise.race([approvalsSettled(), new Promise((r) => { setTimeout(r, STOP_WAIT_MS).unref(); })]);
     await releaseLease(owner).catch(() => {});
   };
 }
 
 let webhookCheckedAt = 0;
-/** Every five minutes: does the messenger still send here, and does it get through? */
+/** Every two minutes, well within LATE_MS: does the messenger still send here, does it get through, and have we got it all? */
 async function checkWebhook(connection: ConnectionRow): Promise<void> {
-  if (Date.now() - webhookCheckedAt < 300_000) return;
+  if (Date.now() - webhookCheckedAt < 120_000) return;
   webhookCheckedAt = Date.now();
   const url = webhookUrl(connection.provider as MessengerProvider);
   if (!url) return showFailure(connection, 'refused', 'API_URL is no longer a public https address');
+  const asked = new Date();
   const state = await adapterOf(connection.provider).checkWebhook(tokenOf(connection), url);
+  if (state.backlog?.waiting === 0) await webhookCaughtUp(connection, asked);
   if (state.ok) await showFailure(connection, 'ok');
   else await showFailure(connection, state.kind === 'token' ? 'refused' : state.kind, state.error);
 }

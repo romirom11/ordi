@@ -18,7 +18,8 @@ import { skillOf } from './message-skill';
 const { assistantConversations: conversations, assistantMessages: messages } = schema;
 type MessageRow = typeof messages.$inferSelect;
 
-interface ChannelMeta { channel?: string; quote?: AssistantQuote }
+/** `decidedIn`: where the person made the decision a notice tells of: "app", or a messenger, which is then its channel too. */
+interface ChannelMeta { channel?: string; decidedIn?: string; quote?: AssistantQuote }
 const metaOf = (m: Pick<MessageRow, 'meta'>): ChannelMeta => (m.meta as ChannelMeta | null) ?? {};
 
 /** The messenger a message came from, or null for the app's. */
@@ -53,13 +54,15 @@ export function turnParts(waiting: MessageRow[], opts: { withoutSecrets?: boolea
 
 /**
  * The waiting messages the next turn takes: those up to the first written
- * elsewhere, so a turn is answered in one place. A notice goes with whatever
- * it stands next to.
+ * elsewhere, so a turn is answered in one place. A decision belongs where the
+ * person made it, like a message: the reason typed in the app does not go out
+ * to a messenger. Any other notice goes with whatever it stands next to.
  */
 export function sameOrigin(waiting: MessageRow[]): { taken: MessageRow[]; channel: string | null } {
-  const first = waiting.find((m) => m.role === 'user') ?? waiting[0];
+  const placed = (m: MessageRow) => m.role === 'user' || messageChannel(m) !== null || metaOf(m).decidedIn !== undefined;
+  const first = waiting.find(placed);
   const channel = first ? messageChannel(first) : null;
-  const end = waiting.findIndex((m) => m.role === 'user' && messageChannel(m) !== channel);
+  const end = waiting.findIndex((m) => placed(m) && messageChannel(m) !== channel);
   return { taken: end < 0 ? waiting : waiting.slice(0, end), channel };
 }
 

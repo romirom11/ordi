@@ -50,18 +50,23 @@ export async function listExpenses(actor: Actor, f: ExpenseFilters) {
   return rows.map(({ expense, ...names }) => ({ ...expense, ...names }));
 }
 
+/** The categories salaries are booked under: nothing about their expenses is said in a messenger. */
+export async function payrollCategories(): Promise<Set<string>> {
+  const rows = await getDb().db.execute(sql`
+    with recursive payroll as (
+      select id from accounts where code = ${PAYROLL}
+      union select a.id from accounts a join payroll p on a.parent_id = p.id)
+    select id from expense_categories where account_id in (select id from payroll)`) as unknown as { id: string }[];
+  return new Set(rows.map((c) => c.id));
+}
+
 /**
  * The list for a turn held in a messenger (plan 2026-12-24-006, KD7): without
  * the salaries, which are expenses of a category on the Payroll account or
  * under it. `payrollHidden` says some were left out, so nobody takes the rest for all.
  */
 export async function listExpensesWithoutPayroll(actor: Actor, f: ExpenseFilters) {
-  const payroll = await getDb().db.execute(sql`
-    with recursive payroll as (
-      select id from accounts where code = ${PAYROLL}
-      union select a.id from accounts a join payroll p on a.parent_id = p.id)
-    select id from expense_categories where account_id in (select id from payroll)`) as unknown as { id: string }[];
-  const hidden = new Set(payroll.map((c) => c.id));
+  const hidden = await payrollCategories();
   const all = await listExpenses(actor, f);
   const data = all.filter((e) => !e.categoryId || !hidden.has(e.categoryId));
   return { data, payrollHidden: data.length < all.length };

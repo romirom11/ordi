@@ -295,6 +295,14 @@ function withEdits(action: ToolAction, saved: Record<string, string> | undefined
   return next;
 }
 
+/** An action as accepting it with these changes would run it; refuses what accepting would refuse. */
+export async function suggestionIfAccepted(actor: Actor, id: string, actionId: string, edits: Record<string, string | null> | undefined, now = new Date()): Promise<{ action: SuggestionActionView }> {
+  const { row, text } = await readable(actor, id, now);
+  if (!isLive(row)) throw err.domain('This suggestion is already decided');
+  const action = toolAction(text, actionId);
+  return { action: actionView(action, withEdits(action, row.edits[action.id], edits)) };
+}
+
 /** Saves the draft: what accepting will use, here and for the assistant alike. */
 export async function editSuggestion(actor: Actor, id: string, input: SuggestionEditInput, now = new Date()): Promise<SuggestionView> {
   const shown = await readable(actor, id, now);

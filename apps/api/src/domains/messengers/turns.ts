@@ -10,11 +10,12 @@ import type { ChannelAnswer, ChannelHooks, ChannelRefused } from '../assistant/c
 import { openChannelConversation } from '../assistant/channel';
 import type { DbOrTx } from '../agents/runs';
 import type { OutboundText } from './adapter';
-import { conversationLink, enqueue, line } from './outbox';
-import { adapterOf, linkOfPerson, liveConnection, personWithAccess, tokenOf, wakeMessengers, type ConnectionRow } from './store';
+import { APPROVALS_AT_ONCE, enqueueApprovals } from './approval-message';
+import { enqueue, line } from './outbox';
+import { adapterOf, conversationLink, linkOfPerson, liveConnection, personWithAccess, tokenOf, wakeMessengers, type ConnectionRow } from './store';
 import { botLocale, say } from './words';
 
-const { agentRuns, agentProposals, assistantConversations, messengerLinks, users } = schema;
+const { agentRuns, agentProposals, assistantMessages, assistantConversations, messengerLinks, users } = schema;
 
 /** Why this person may no longer ask or be answered there, or null (R14). */
 async function accessRefusal(channel: string, ownerId: string, conversationId: string): Promise<string | null> {
@@ -26,28 +27,34 @@ async function accessRefusal(channel: string, ownerId: string, conversationId: s
 }
 
 /**
- * The answer as messages, written with it. Whether it may still be read is
- * asked when it is sent. An action the turn proposed is approved in ordi for
- * now, so the answer says where; the button beside it is U3.
+ * The answer as messages, written with it, and behind it what the turn left
+ * for the person to approve, each with its buttons (approvals.ts). Whether
+ * they may still be read is asked when they are sent.
  */
 async function answered(tx: DbOrTx, channel: string, answer: ChannelAnswer): Promise<void> {
-  // Stopped by the person: they know.
-  if (answer.status === 'cancelled') return;
   const connection = await liveConnection(channel, tx);
   const link = connection && await linkOfPerson(connection, answer.ownerId, tx);
   if (!connection || !link) return;
   const [person] = await tx.select({ locale: users.locale }).from(users).where(eq(users.id, answer.ownerId));
   const locale = botLocale(person?.locale);
   const here = conversationLink(answer.conversationId);
-  const [proposed] = await tx.select({ id: agentProposals.id }).from(agentProposals)
-    .where(and(eq(agentProposals.runId, answer.run.id), eq(agentProposals.status, 'pending'))).limit(1);
+  const proposed = await tx.select({ id: agentProposals.id }).from(agentProposals)
+    .where(and(eq(agentProposals.runId, answer.run.id), eq(agentProposals.status, 'pending'))).orderBy(agentProposals.createdAt, agentProposals.id);
+  const to = { connection, chatId: link.chatId, linkId: link.id, conversationId: answer.conversationId, runId: answer.run.id };
   let texts: OutboundText[] = [];
-  if (answer.status === 'sent' && answer.text.trim()) {
-    texts = adapterOf(channel).render(proposed ? `${answer.text.trim()}\n\n${say(locale, 'approve', { link: here })}` : answer.text, env.appUrl);
+  // Stopped by the person: they know.
+  if (answer.status !== 'cancelled') {
+    if (answer.status === 'sent' && answer.text.trim()) texts = adapterOf(channel).render(answer.text, env.appUrl);
+    // Failed, empty, or nothing left of it once drawn: silence would read as still working.
+    if (!texts.length) texts = line(channel, say(locale, 'failed', { link: here }));
+    await enqueue(tx, { ...to, key: `answer:${answer.run.id}`, kind: 'answer', texts });
   }
-  // Failed, empty, or nothing left of it once drawn: silence would read as still working.
-  if (!texts.length) texts = line(channel, say(locale, 'failed', { link: here }));
-  await enqueue(tx, { connection, chatId: link.chatId, linkId: link.id, key: `answer:${answer.run.id}`, kind: 'answer', texts, conversationId: answer.conversationId, runId: answer.run.id });
+  const shown = proposed.slice(0, APPROVALS_AT_ONCE);
+  await enqueueApprovals(tx, { ...to, proposalIds: shown.map((p) => p.id), part: texts.length });
+  if (proposed.length > shown.length) {
+    const more = say(locale, 'moreApprovals', { count: String(proposed.length - shown.length), link: here });
+    await enqueue(tx, { ...to, key: `approvals:${answer.run.id}`, kind: 'note', texts: line(channel, more), part: texts.length + shown.length });
+  }
 }
 
 /** What waited behind a turn is not done: said once, in the chat it was written in. */
@@ -56,7 +63,9 @@ async function refused(tx: DbOrTx, channel: string, { conversationId, ownerId, m
   const link = connection && await linkOfPerson(connection, ownerId, tx);
   const person = link && await personWithAccess(ownerId, tx);
   if (!connection || !link || !person || !await openChannelConversation(tx, { id: conversationId, ownerId, channel })) return;
-  const text = say(botLocale(person.locale), 'notStarted', { reason: assistantRefusalText(person.locale, refusal) });
+  // A decision made here waits for its turn as a notice of ordi's: the person wrote nothing.
+  const [last] = await tx.select({ role: assistantMessages.role }).from(assistantMessages).where(eq(assistantMessages.id, messageId));
+  const text = say(botLocale(person.locale), last?.role === 'notice' ? 'notContinued' : 'notStarted', { reason: assistantRefusalText(person.locale, refusal) });
   await enqueue(tx, { connection, chatId: link.chatId, linkId: link.id, key: `refused:${messageId}`, kind: 'note', texts: line(channel, text), conversationId });
 }
 

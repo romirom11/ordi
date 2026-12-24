@@ -14,7 +14,12 @@ type Answer = { status: number; body: unknown } | 'drop';
 
 export const refusal = (code: number, description: string, parameters?: object): Answer => ({ status: code, body: { ok: false, error_code: code, description, ...(parameters ? { parameters } : {}) } });
 
+/** A message the bot sent, as the chat shows it now. */
+export interface ShownMessage { id: number; chatId: string; text: string; buttons: Array<{ text: string; callback_data: string }> }
+
 export interface TelegramAccount { id: number; name: string; username?: string; language?: string }
+
+const buttonsOf = (body: Record<string, any>): ShownMessage['buttons'] => (body.reply_markup?.inline_keyboard ?? []).flat();
 
 export class TelegramStandIn {
   url = '';
@@ -23,7 +28,9 @@ export class TelegramStandIn {
   answers = new Map<string, Answer[]>();
   webhook: { url: string; secret: string } | null = null;
   webhookInfo: Record<string, unknown> = {};
-  private updates: Array<{ update_id: number; message: Record<string, any> }> = [];
+  /** What the bot's messages show now, by the id Telegram gave them. */
+  shown = new Map<number, ShownMessage>();
+  private updates: Array<{ update_id: number } & Record<string, any>> = [];
   private nextUpdate = 5000;
   private nextMessage = 100;
   private server: Server;
@@ -58,6 +65,7 @@ export class TelegramStandIn {
     this.updates = [];
     this.webhook = null;
     this.webhookInfo = {};
+    this.shown.clear();
   }
 
   next(method: string, ...answers: Answer[]): void { this.answers.set(method, [...(this.answers.get(method) ?? []), ...answers]); }
@@ -78,6 +86,18 @@ export class TelegramStandIn {
   /** The account writes to the bot. */
   write(from: TelegramAccount, message: Record<string, any> | string) {
     const update = this.update(from, message);
+    this.updates.push(update);
+    return update;
+  }
+
+  /** The messages with buttons under them now. */
+  asking(): ShownMessage[] { return [...this.shown.values()].filter((m) => m.buttons.length); }
+
+  /** The account presses a button: the one that reads so under the message, or any id under any message. */
+  press(from: TelegramAccount, button: string | { data: string }, message: Pick<ShownMessage, 'id'> & Partial<ShownMessage> = this.asking().at(-1)!): { update_id: number } {
+    const data = typeof button === 'string' ? message.buttons!.find((b) => b.text.startsWith(button))!.callback_data : button.data;
+    const user = { id: from.id, is_bot: false, first_name: from.name, username: from.username, language_code: from.language ?? 'en' };
+    const update = { update_id: this.nextUpdate++, callback_query: { id: `press-${this.nextUpdate}`, from: user, chat_instance: '1', data, message: { message_id: message.id, date: 0, chat: { id: from.id, type: 'private' } } } };
     this.updates.push(update);
     return update;
   }
@@ -109,8 +129,19 @@ export class TelegramStandIn {
       }
       case 'sendMessage':
         this.lastSentId = this.nextMessage++;
+        this.shown.set(this.lastSentId, { id: this.lastSentId, chatId: String(body.chat_id), text: body.text, buttons: buttonsOf(body) });
         ok({ message_id: this.lastSentId, chat: { id: body.chat_id, type: 'private' }, text: body.text });
         return;
+      case 'editMessageText':
+      case 'editMessageReplyMarkup': {
+        const message = this.shown.get(Number(body.message_id));
+        // Each chat counts its own messages.
+        if (message?.chatId !== String(body.chat_id)) { say(400, { ok: false, error_code: 400, description: 'Bad Request: message to edit not found' }); return; }
+        if (method === 'editMessageText') message.text = body.text;
+        message.buttons = buttonsOf(body);
+        ok({ message_id: message.id });
+        return;
+      }
       default: ok(true);
     }
   }

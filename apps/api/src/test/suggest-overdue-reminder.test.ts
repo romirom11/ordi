@@ -16,6 +16,8 @@ import { CHECKS } from '../domains/suggestions/checks';
 import { invoiceOverdue } from '../domains/suggestions/checks/invoice-overdue';
 import { runSuggestions } from '../domains/suggestions/engine';
 import { ulid } from 'ulid';
+import { proposalDetails } from '../domains/agents/proposal-details';
+import { agentActor } from '../domains/agents/run-service';
 import { isPrivateTool, privateToolLine } from '../domains/agents/private-tools';
 import { recordRunEvent } from '../domains/agents/run-events';
 import { reminderLetter } from '../domains/finance/payment-reminder';
@@ -121,6 +123,24 @@ describe('an overdue invoice', () => {
       `Invoice ${inv.number} for €600.00 is not paid yet. It was due on 20 December 2026.`, 'Could you take a look when you have a moment?',
       '[View invoice]', 'If payment is already on its way, please ignore this message.',
     ]);
+  });
+
+  it('waiting for approval in a messenger, it is described with the values the call changes, and to whom', async () => {
+    await invoice('2026-12-18');
+    const [s] = await look();
+    const of = async (edits?: Record<string, string>) => proposalDetails(await agentActor(idOf('finance')), {
+      tool: 'accept_suggestion', targetId: s!.id, arguments: { suggestionId: s!.id, action: s!.actions[0]!.id, rev: s!.actions[0]!.rev, ...(edits ? { edits } : {}) },
+    });
+    const body = `Hi Anna,\n\n${'please check. '.repeat(20)}\n\nPay to the new account.`;
+    const edited = await of({ subject: 'About our invoice', body });
+    expect(edited).toMatchObject({ outgoing: true, recipient: 'ap@lumen.test' });
+    expect(edited.facts).toHaveLength(1);
+    const [preview] = edited.facts;
+    expect(preview).toMatchObject({ kind: 'preview', value: expect.stringContaining('Subject: About our invoice') });
+    expect(preview).toMatchObject({ value: expect.stringContaining(body.trim()) });
+    expect((await of()).fingerprint).not.toBe(edited.fingerprint);
+    // What accepting would refuse is not asked about.
+    expect((await of({ nothing: 'x' })).label).toBeNull();
   });
 
   it('accepted, one letter leaves, and it is the one the card showed', async () => {

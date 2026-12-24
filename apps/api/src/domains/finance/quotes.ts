@@ -19,7 +19,7 @@ import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templat
 import { acceptance, lastCode } from './decision-codes';
 import { quoteScope, saveScope } from '../scope/scope';
 import { nextNumber } from './numbering';
-import { renderQuotePdf } from './pdf';
+import { printedOf, renderQuotePdf } from './pdf';
 import { moveInvoiceToProject, type DbOrTx } from './ledger.service';
 import {
   addDays, assertClientProject, assertTransition, billedTo, createInvoice, deliveryError, docTotals, documentSender, documentSends, documentText,
@@ -496,14 +496,20 @@ export async function giveQuoteToProject(tx: DbOrTx, actor: Actor, quoteId: stri
   await invoiceChanged(tx, actor, invoice!, 'edited');
 }
 
-async function quotePdf(q: QuoteRow, company: Awaited<ReturnType<typeof getCompanyRow>>): Promise<{ buffer: Buffer; number: string }> {
+/** A quote as its PDF prints it, as invoiceDocument is an invoice. */
+export async function quoteDocument(q: QuoteRow, company?: Awaited<ReturnType<typeof getCompanyRow>>) {
   const items = await quoteItems(q.id);
-  return { buffer: await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items), scope: await quoteScope(q.id) }, items, company, await getWorkspace()), number: q.number };
+  return { doc: { ...q, taxRateName: await taxRateLabel(items), scope: await quoteScope(q.id) }, items, company: company ?? await getCompanyRow(q.companyId), issuer: printedOf(await getWorkspace()) };
+}
+
+async function quotePdf(q: QuoteRow, company?: Awaited<ReturnType<typeof getCompanyRow>>): Promise<{ buffer: Buffer; number: string }> {
+  const { doc, items, issuer, ...to } = await quoteDocument(q, company);
+  return { buffer: await renderQuotePdf(doc, items, to.company, issuer), number: q.number };
 }
 
 export async function getQuotePdfBuffer(id: string): Promise<{ buffer: Buffer; number: string }> {
   const q = await getQuoteRow(id);
-  return quotePdf(q, await getCompanyRow(q.companyId));
+  return quotePdf(q);
 }
 
 export async function softDeleteQuote(actor: Actor, id: string): Promise<void> {

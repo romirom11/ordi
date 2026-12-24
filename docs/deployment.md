@@ -371,7 +371,9 @@ One bot can be read by one ordi. If a second one, a test copy for example, has
 the same token, Telegram gives each message to only one of them. The card then
 says that another program reads the bot's messages.
 
-What passes through Telegram: what people write to the bot, and what it answers.
+What passes through Telegram: what people write to the bot, what it answers, and
+what waits for their approval: the record's name, the address something goes to,
+the beginning of a text that replaces another.
 Telegram bots have no end-to-end encryption. ordi therefore never lets a turn
 from a messenger read project secrets, salaries, what people's hours cost or
 employees' personal data (why somebody is away, a birthday), and

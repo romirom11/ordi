@@ -385,7 +385,7 @@ describe('a turn', () => {
     expect(declined.status).toBe(200);
     const after = await json(as('owner').get(`/assistant/conversations/${body.conversation.id}`));
     const notice = after.messages.find((m: any) => m.role === 'notice');
-    expect(notice).toMatchObject({ status: 'sent', meta: { proposalId: proposed.proposalId, status: 'declined' } });
+    expect(notice).toMatchObject({ status: 'sent', meta: { proposalId: proposed.proposalId, status: 'declined', decidedIn: 'app' } });
     expect(after.conversation.activeRun).toBeTruthy();
     await runNextTurn();
     expect(seen[0]!.prompt).toContain('ordi: Owner declined your proposal');
@@ -783,7 +783,7 @@ describe('a turn that starts by itself (ORD-47 review)', () => {
       const notices = detail.messages.filter((m: any) => m.role === 'notice');
       // The decision is kept for the next turn the person starts; ordi says why none started now.
       expect(notices).toEqual([
-        expect.objectContaining({ status: 'queued', meta: { proposalId: proposed.proposalId, status: 'declined' } }),
+        expect.objectContaining({ status: 'queued', meta: { proposalId: proposed.proposalId, status: 'declined', decidedIn: 'app' } }),
         expect.objectContaining({ status: 'sent', meta: { kind: 'not_started', reason: 'turn_limit', limit: used } }),
       ]);
       expect(notices[1].text).toContain(`${used} assistant turns for this month`);

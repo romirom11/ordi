@@ -70,6 +70,10 @@ export interface PdfWorkspace {
   invoiceSettings?: unknown;
 }
 
+/** What of the workspace a document prints: who issues it, how it looks and where it is paid to. */
+export const printedOf = (ws: PdfWorkspace | null | undefined): PdfWorkspace | null =>
+  (ws ? { name: ws.name, logo: ws.logo, legalDetails: ws.legalDetails, invoiceSettings: ws.invoiceSettings } : null);
+
 interface Requisites { legalName?: string | null; taxId?: string | null; address?: string | null; email?: string | null; phone?: string | null }
 interface InvoiceSettings extends PaymentAccountSettings {
   accentColor?: string | null; footerNote?: string | null; showLogo?: boolean;

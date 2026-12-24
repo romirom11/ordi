@@ -6,7 +6,7 @@
  * The answer becomes a flat run of styled pieces first and is cut there, so a
  * message never ends inside a tag: each one opens and closes its own.
  */
-import type { OutboundText } from '../adapter';
+import type { Line, OutboundText } from '../adapter';
 
 /** Telegram takes 4096 UTF-16 units after it has read the tags; counted with them, a message is always under it. */
 export const MESSAGE_LIMIT = 4096;
@@ -132,6 +132,14 @@ function render(content: readonly Piece[]): OutboundText {
   // The addresses a plain message would otherwise lose, each once.
   const links = [...new Set(content.flatMap((p) => (p.href && p.text.trim() ? [p.href] : [])))].filter((href) => !plain.includes(href));
   return { html, plain: links.length ? `${plain}\n\n${links.join('\n')}` : plain };
+}
+
+/** ordi's own lines: what stands in them is text, whatever it looks like. */
+export function composeTelegram(lines: readonly Line[]): OutboundText {
+  return render(lines.flatMap((line, i): Piece[] => [
+    ...(i ? [bare('\n')] : []),
+    ...line.map((span) => ({ text: span.text, styles: [...(span.bold ? ['b' as const] : []), ...(span.italic ? ['i' as const] : [])], href: span.href ?? null })),
+  ]));
 }
 
 /** Joins neighbours of one style, and drops blank lines beyond one and at the ends. */

@@ -354,7 +354,7 @@ describe('a turn from Telegram', () => {
     expect(detail.conversation.preview).toBe('Make a task of this');
   });
 
-  it('proposes what cannot be undone, and links to ordi to approve it', async () => {
+  it('proposes what cannot be undone, and sends it to be approved right after its answer', async () => {
     const { ws } = await import('./messengers-helpers');
     const task = await json(as('owner').post('/tasks', { projectId: ws.projectId, title: 'Old one', statusId: ws.todoStatusId }));
     playing(async (_input, mcp) => {
@@ -365,10 +365,9 @@ describe('a turn from Telegram', () => {
     await say(ANN, 'Rename it');
     await runTurn();
     await workOnce('telegram');
-    const [conversation] = await conversationsOf('member');
-    expect(telegram.sent()).toHaveLength(1);
-    expect(telegram.sent()[0]).toContain('I prepared the change.');
-    expect(telegram.sent()[0]).toContain(`${env.appUrl.replace(/\/+$/, '')}/inbox?assistant=${conversation!.id}`);
+    // What its buttons do: messengers-approvals.test.ts.
+    expect(telegram.sent()).toEqual(['I prepared the change.', expect.stringContaining('Rewrite a task')]);
+    expect(telegram.asking()[0]!.buttons.map((b) => b.text)).toEqual(['Approve', 'Decline']);
   });
 
   it('says that a turn failed, once, with a link to the conversation', async () => {
@@ -513,12 +512,12 @@ describe('the webhook', () => {
     const { url } = telegram.webhook!;
     const check = () => adapterOf('telegram').checkWebhook(BOT_TOKEN, url);
     const failed = (minutesAgo: number) => ({ last_error_message: 'Connection timed out', last_error_date: Math.floor(Date.now() / 1000) - minutesAgo * 60 });
-    expect(await check()).toEqual({ ok: true });
+    expect(await check()).toEqual({ ok: true, backlog: { waiting: 0, failedAt: null } });
     telegram.webhookInfo = failed(1);
-    expect(await check()).toEqual({ ok: false, kind: 'refused', error: 'Connection timed out' });
+    expect(await check()).toMatchObject({ ok: false, kind: 'refused', error: 'Connection timed out' });
     // Telegram keeps the last error after it gets through again.
     telegram.webhookInfo = failed(60);
-    expect(await check()).toEqual({ ok: true });
+    expect(await check()).toMatchObject({ ok: true });
     telegram.webhook!.url = 'https://elsewhere.example.com/hook';
     expect(await check()).toMatchObject({ ok: false, kind: 'conflict' });
     telegram.webhook = null;

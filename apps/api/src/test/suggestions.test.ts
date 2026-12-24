@@ -17,6 +17,8 @@ import { defineCheck, type Match, type SuggestionCheck, type ToolAction } from '
 import { CHECKS } from '../domains/suggestions/checks';
 import { dealWonNoProject } from '../domains/suggestions/checks/deal-won-no-project';
 import { flushNoticed, givePlaces, noticeEvent, runCheckPass, runSuggestions } from '../domains/suggestions/engine';
+import { approveProposal, OUTCOME_UNKNOWN } from '../domains/agents/proposals';
+import { agentActor } from '../domains/agents/run-service';
 import { app, json, reqAs, resetDb, seedRolesAndUsers } from './helpers';
 
 const { suggestions, users: usersTable } = schema;
@@ -547,6 +549,63 @@ describe('accepting', () => {
     expect((await rowsOf('a'))[0]).toMatchObject({ status: 'open', edits: { make: { name: 'Newer' } } });
     expect((await json(as('owner').post(`/suggestions/${s.id}/accept`, run(newer)))).status).toBe('accepted');
     expect((await db().select().from(schema.projects))[0]!.name).toBe('Newer');
+  });
+
+  describe('accepted by approving a proposal', () => {
+    /** The proposal says what became of the call inside, which the accepting itself answers without an error. */
+    const approved = async (s: SuggestionView, over: Record<string, unknown> = {}) => {
+      const id = ulid();
+      await db().insert(schema.agentProposals).values({
+        id, agentUserId: idOf('owner'), subject: 'conversation', tool: 'accept_suggestion', arguments: { suggestionId: s.id, ...run(s), ...over },
+        targetId: s.id, waitingOn: idOf('owner'), expiresAt: new Date('2099-01-01T00:00:00Z'),
+      });
+      await approveProposal(await agentActor(idOf('owner')), id, { decidedIn: 'telegram' });
+      const [row] = await db().select().from(schema.agentProposals).where(eq(schema.agentProposals.id, id));
+      const log = await db().select().from(schema.activityLog).where(eq(schema.activityLog.entityId, id));
+      return { status: row!.status, error: row!.error, last: log.map((l) => l.action).filter((a) => a !== 'approved') };
+    };
+
+    it('done, it is approved', async () => {
+      expect(await approved(await one())).toEqual({ status: 'approved', error: null, last: ['executed'] });
+    });
+
+    it('refused inside, it failed with that reason', async () => {
+      const s = await one();
+      await as('owner').post('/projects', { name: 'In the way', key: 'FAKE', projectTypeId: await typeId() });
+      expect(await approved(s)).toEqual({ status: 'failed', error: 'Project key "FAKE" is already in use – pick another key.', last: ['failed'] });
+    });
+
+    it('closed by itself meanwhile, nothing was done', async () => {
+      const s = await one();
+      world.set('a', []);
+      expect(await approved(s)).toMatchObject({ status: 'failed', error: 'The suggestion was no longer open, so nothing was done.' });
+      expect(await db().select().from(schema.projects).where(eq(schema.projects.key, 'FAKE'))).toHaveLength(0);
+    });
+
+    it('without an answer inside, the outcome is unknown', async () => {
+      const s = await one();
+      const port = env.port;
+      // ordi's API, except that a project posted to it gets no answer.
+      const stub = createServer((req, res) => {
+        if (req.method === 'POST' && req.url?.endsWith('/projects')) return void req.socket.destroy();
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => void (async () => {
+          const got = await fetch(`http://127.0.0.1:${port}${req.url}`, { method: req.method, headers: { authorization: req.headers.authorization ?? '', 'content-type': 'application/json' }, ...(req.method === 'GET' ? {} : { body: Buffer.concat(chunks) }) });
+          res.writeHead(got.status, { 'content-type': 'application/json' });
+          res.end(await got.text());
+        })());
+      });
+      await new Promise<void>((resolve) => { stub.listen(0, resolve); });
+      env.port = (stub.address() as AddressInfo).port;
+      try {
+        expect(await approved(s)).toEqual({ status: 'failed', error: OUTCOME_UNKNOWN, last: ['failed'] });
+      } finally {
+        env.port = port;
+        stub.closeAllConnections();
+        await new Promise<void>((resolve) => { stub.close(() => resolve()); });
+      }
+    });
   });
 
   describe('when ordi\'s own API does not answer the call', () => {

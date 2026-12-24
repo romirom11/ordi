@@ -7,7 +7,8 @@
  * worker finds (strandedChannelConversations).
  *
  * A chat is handled by one worker at a time and in order. Messages sent one
- * after another within a moment make one turn.
+ * after another within a moment make one turn. Presses of buttons wait for
+ * none of that and are handled apart (approvals.ts).
  */
 import { getDb, schema, eq, and, asc, isNull, inArray, notInArray, gt, like, sql } from '@ordi/db';
 import { ulid } from 'ulid';
@@ -17,13 +18,13 @@ import type { DbOrTx } from '../agents/runs';
 import { openChannelConversation, storeChannelMessages, type ChannelMessage } from '../assistant/channel';
 import { notify, queueNextTurn, stopTurn } from '../assistant/service';
 import { turnRefusal } from '../assistant/settings';
-import type { InboundMessage } from './adapter';
+import type { Inbound, InboundMessage } from './adapter';
 import { announceLinked, codeOwner, readCode, redeemCode } from './links';
 import { enqueue, line } from './outbox';
 import { errorKind, liveConnection, personWithAccess, wakeMessengers, type ConnectionRow, type LinkRow, type LinkedPerson } from './store';
 import { botLocale, say, type BotLocale, type BotWord } from './words';
 
-const { messengerUpdates, messengerLinks, messengerMessages, assistantMessages, agentRuns } = schema;
+const { messengerConnections, messengerUpdates, messengerLinks, messengerMessages, assistantMessages, agentRuns } = schema;
 type UpdateRow = typeof messengerUpdates.$inferSelect;
 
 /** How long after the last message a turn starts, and how long a chat that keeps writing is waited for. */
@@ -31,19 +32,43 @@ export const timing = { joinMs: 1_500, joinAtMostMs: 10_000 };
 /** A conversation this long silent is over: the next message opens another (R12). */
 const SILENCE_MS = 12 * 3_600_000;
 /** Messages an account may send (R16). */
-const RATE = { messages: 40, minutes: 10 };
+export const RATE = { messages: 40, minutes: 10 };
 /** Codes an account that is not linked may try in an hour. */
 const CODE_TRIES = 5;
 /** An update that keeps failing is given up, so the chat behind it goes on. */
 const MAX_ATTEMPTS = 5;
 
 /** Stores the messages, each once whatever is delivered twice. */
-export async function storeUpdates(tx: Pick<DbOrTx, 'insert'>, connection: Pick<ConnectionRow, 'provider' | 'botId'>, messages: InboundMessage[]): Promise<void> {
+export async function storeUpdates(tx: Pick<DbOrTx, 'insert'>, connection: Pick<ConnectionRow, 'provider' | 'botId'>, messages: Inbound[], late = false): Promise<void> {
   if (!messages.length) return;
   await tx.insert(messengerUpdates).values(messages.map((m) => ({
-    id: ulid(), provider: connection.provider, botId: connection.botId, updateId: m.updateId, externalUserId: m.user.id, chatId: m.chatId, body: m,
+    id: ulid(), provider: connection.provider, botId: connection.botId, updateId: m.updateId, externalUserId: m.user.id, chatId: m.chatId, body: late && m.kind === 'press' ? { ...m, late } : m,
   }))).onConflictDoNothing({ target: [messengerUpdates.provider, messengerUpdates.botId, messengerUpdates.updateId] });
 }
+
+/** An update that is a press of a button. */
+export const IS_PRESS = sql`${messengerUpdates.body} ->> 'kind' = 'press'`;
+/** A press that may have waited longer than this starts nothing: the person may have moved on, or lost and got back their access. */
+export const LATE_MS = 5 * 60_000;
+
+/**
+ * When ordi last had everything the messenger had for it. An update that
+ * comes now was made after this, and nothing says how long after: the
+ * messenger does not tell when a button was pressed.
+ */
+export const caughtUpAt = (connection: Pick<ConnectionRow, 'lastSeenAt' | 'connectedAt'>): Date => connection.lastSeenAt ?? connection.connectedAt;
+
+/** A webhook with nothing waiting at the messenger: we have it all, unless a press that did wait is still to be looked at. */
+export async function webhookCaughtUp(connection: ConnectionRow, at: Date): Promise<void> {
+  const { db } = getDb();
+  const [open] = await db.select({ id: messengerUpdates.id }).from(messengerUpdates)
+    .where(and(eq(messengerUpdates.provider, connection.provider), eq(messengerUpdates.botId, connection.botId), isNull(messengerUpdates.handledAt), IS_PRESS)).limit(1);
+  if (open) return;
+  await db.update(messengerConnections).set({ lastSeenAt: at })
+    .where(and(eq(messengerConnections.id, connection.id), eq(messengerConnections.botId, connection.botId), eq(messengerConnections.mode, 'webhook')));
+}
+
+const IS_MESSAGE = sql`${messengerUpdates.body} ->> 'kind' is distinct from 'press'`;
 
 const COMMAND = /^\/(start|new|stop|help)(?:@\w+)?(?:\s+([\s\S]*))?$/i;
 /** A command the person typed: a forwarded one is somebody else's text. */
@@ -76,7 +101,7 @@ class Chat {
 const bodyOf = (u: UpdateRow): InboundMessage => u.body as InboundMessage;
 
 /** How many the account sent within the last `minutes`, up to this one: what is behind it has not had its turn. */
-async function countUpdates(tx: DbOrTx, update: UpdateRow, minutes: number, outcome?: string): Promise<number> {
+export async function countUpdates(tx: DbOrTx, update: UpdateRow, minutes: number, outcome?: string): Promise<number> {
   const [row] = await tx.select({ n: sql<number>`count(*)::int` }).from(messengerUpdates).where(and(
     eq(messengerUpdates.provider, update.provider), eq(messengerUpdates.externalUserId, update.externalUserId),
     gt(messengerUpdates.receivedAt, sql`now() - make_interval(mins => ${minutes})`),
@@ -265,7 +290,7 @@ export async function handleChat(provider: string, chatId: string): Promise<numb
     if (!connection) return;
     const rows = await tx.select({ update: messengerUpdates, ageMs: sql<number>`(extract(epoch from clock_timestamp() - ${messengerUpdates.receivedAt}) * 1000)::float8` })
       .from(messengerUpdates)
-      .where(and(eq(messengerUpdates.provider, provider), eq(messengerUpdates.botId, connection.botId), eq(messengerUpdates.chatId, chatId), isNull(messengerUpdates.handledAt)))
+      .where(and(eq(messengerUpdates.provider, provider), eq(messengerUpdates.botId, connection.botId), eq(messengerUpdates.chatId, chatId), isNull(messengerUpdates.handledAt), IS_MESSAGE))
       .orderBy(asc(sql`${messengerUpdates.updateId}::numeric`)).limit(50);
     if (!rows.length) return;
     const updates = rows.map((r) => r.update);
@@ -296,7 +321,7 @@ export async function handleChat(provider: string, chatId: string): Promise<numb
 /** The chats something waits in. */
 export async function waitingChats(connection: ConnectionRow, except: string[]): Promise<string[]> {
   const rows = await getDb().db.selectDistinct({ chatId: messengerUpdates.chatId }).from(messengerUpdates).where(and(
-    eq(messengerUpdates.provider, connection.provider), eq(messengerUpdates.botId, connection.botId), isNull(messengerUpdates.handledAt),
+    eq(messengerUpdates.provider, connection.provider), eq(messengerUpdates.botId, connection.botId), isNull(messengerUpdates.handledAt), IS_MESSAGE,
     ...(except.length ? [notInArray(messengerUpdates.chatId, except)] : []),
   )).limit(50);
   return rows.map((r) => r.chatId);
@@ -306,7 +331,7 @@ export async function waitingChats(connection: ConnectionRow, except: string[]):
 export async function handlingFailed(provider: string, chatId: string, e: unknown): Promise<void> {
   logger.error({ provider, ...errorKind(e) }, 'messenger update not handled');
   const { db } = getDb();
-  const open = and(eq(messengerUpdates.provider, provider), eq(messengerUpdates.chatId, chatId), isNull(messengerUpdates.handledAt));
+  const open = and(eq(messengerUpdates.provider, provider), eq(messengerUpdates.chatId, chatId), isNull(messengerUpdates.handledAt), IS_MESSAGE);
   await db.update(messengerUpdates).set({ attempts: sql`${messengerUpdates.attempts} + 1` }).where(open);
   const given = await db.update(messengerUpdates).set({ handledAt: sql`now()`, outcome: 'failed', body: null })
     .where(and(open, sql`${messengerUpdates.attempts} >= ${MAX_ATTEMPTS}`)).returning();

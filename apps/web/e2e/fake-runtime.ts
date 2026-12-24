@@ -5,6 +5,19 @@
  */
 import type { RuntimeAdapter } from '../../api/src/domains/agents/runtime';
 
+type McpServers = Parameters<RuntimeAdapter['run']>[0]['mcpServers'];
+
+/** One call of an ordi tool over MCP with the turn's own token, as the model's harness makes it. */
+async function callTool(servers: McpServers, name: string, args: Record<string, unknown>): Promise<string> {
+  const { url, headers } = servers.ordi as { url: string; headers?: Record<string, string> };
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  return res.text();
+}
+
 export function fakeAssistantRuntime(): RuntimeAdapter {
   return {
     runtime: 'claude_code',
@@ -71,7 +84,10 @@ export function fakeAssistantRuntime(): RuntimeAdapter {
       const said = input.prompt.split('\n\n').at(-1) ?? '';
       // "Take your time" keeps the turn running, so a test can look at it from outside the panel.
       if (/take your time/i.test(said)) await new Promise((resolve) => { setTimeout(resolve, 4000); });
-      const message = `I heard: ${said}`;
+      // "Delete the Review status of WEB, tasks go to Done": a call that waits for approval.
+      const status = /^Delete the (.+) status of (\S+), tasks go to (.+)$/.exec(said.trim());
+      const proposed = status && (await callTool(input.mcpServers, 'delete_workflow_status', { project: status[2], status: status[1], moveTasksTo: status[3] })).includes('proposed');
+      const message = proposed ? 'I proposed it: it waits for your approval.' : `I heard: ${said}`;
       await input.onEvent?.({ type: 'assistant', text: message, toolUses: [] });
       return {
         status: 'succeeded', sessionId: input.resume ?? `e2e-${Date.now()}`, message, error: null, retryAt: null, report: null,
