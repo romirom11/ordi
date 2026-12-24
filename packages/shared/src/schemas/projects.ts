@@ -53,6 +53,9 @@ export const projectResourceOrderSchema = z.object({
   ids: z.array(idSchema).min(1).max(1000),
 });
 
+/** A pin's place among the person's pins, from 0; without one a new pin goes last and an old one stays. */
+export const projectPinInputSchema = z.object({ position: z.number().int().min(0).optional() });
+
 export const projectUpdateSchema = z.object({
   name: z.string().min(1).optional(),
   status: z.enum(PROJECT_STATUSES).optional(),

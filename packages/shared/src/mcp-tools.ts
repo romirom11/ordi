@@ -81,6 +81,7 @@ export const MCP_TOOLS = {
   get_project_status: { title: 'Get a project\'s status', kind: 'read' },
   create_project: { title: 'Create a project', kind: 'write' },
   update_project: { title: 'Edit a project', kind: 'destructive', idempotent: true },
+  pin_project: { title: 'Pin a project in the left menu', kind: 'write', idempotent: true },
   get_project_rates: { title: 'Get a project\'s hourly rates', kind: 'read' },
   set_project_rate: { title: 'Set a project\'s hourly rate', kind: 'write', idempotent: true },
   create_workflow_status: { title: 'Add a task status', kind: 'write' },

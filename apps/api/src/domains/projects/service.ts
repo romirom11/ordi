@@ -16,7 +16,7 @@ import type { Actor } from '../../context';
 import { ApiException, err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { writeActivity } from '../../core/activity';
-import { emit, publishEvent } from '../../core/events';
+import { broadcaster, emit, publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { soloPerson } from '../../core/solo';
 import {
@@ -112,7 +112,7 @@ export async function listProjects(actor: Actor, filters: { typeId?: string; sta
   const { db } = getDb();
   const ids = await accessibleProjectIds(actor);
   if (!ids.length) return [];
-  const [rows, latest] = await Promise.all([
+  const [rows, latest, pins] = await Promise.all([
     db.select().from(projects).where(and(
       isNull(projects.deletedAt),
       inArray(projects.id, ids),
@@ -129,9 +129,77 @@ export async function listProjects(actor: Actor, filters: { typeId?: string; sta
     }).from(schema.projectUpdates)
       .where(inArray(schema.projectUpdates.projectId, ids))
       .orderBy(schema.projectUpdates.projectId, desc(schema.projectUpdates.createdAt)),
+    pinnedIds(actor),
   ]);
   const health = new Map(latest.map((r) => [r.projectId, { health: r.health, at: r.at }]));
-  return rows.map((p) => ({ ...p, health: health.get(p.id)?.health ?? null, healthAt: health.get(p.id)?.at ?? null }));
+  const pinned = new Map(pins.map((id, i) => [id, i]));
+  return rows.map((p) => ({
+    ...p, health: health.get(p.id)?.health ?? null, healthAt: health.get(p.id)?.at ?? null,
+    // The caller's own pin: its place in their left menu, or null.
+    pinned: pinned.get(p.id) ?? null,
+  }));
+}
+
+type PinReader = Pick<ReturnType<typeof getDb>['db'], 'select'>;
+
+/** Every pin of a person in their order, whether they can open its project now or not. */
+async function allPins(userId: string, db: PinReader = getDb().db): Promise<string[]> {
+  const rows = await db.select({ projectId: schema.projectPins.projectId }).from(schema.projectPins)
+    .where(eq(schema.projectPins.userId, userId))
+    .orderBy(asc(schema.projectPins.position), asc(schema.projectPins.createdAt));
+  return rows.map((r) => r.projectId);
+}
+
+/** The projects the actor pinned and can open now, in their order. */
+async function pinnedIds(actor: Actor): Promise<string[]> {
+  const open = new Set(await accessibleProjectIds(actor));
+  return (await allPins(actor.userId)).filter((id) => open.has(id));
+}
+
+/** Ids only, to the person alone: their other tabs and devices read the list again. */
+function pinsChanged(userId: string): void {
+  broadcaster.broadcast({ event: 'project.pins_changed', data: {}, userScope: [userId], sessionOnly: true });
+}
+
+/**
+ * Pin a project for the actor, or move its pin. `position` counts the pins
+ * they see, so a pin whose project is closed to them now keeps its place.
+ */
+export async function pinProject(actor: Actor, projectId: string, position?: number): Promise<{ projectId: string; pinned: number }> {
+  await assertProject(actor, projectId);
+  const open = new Set(await accessibleProjectIds(actor));
+  const pinned = await getDb().db.transaction(async (tx) => {
+    await lockPins(tx, actor.userId);
+    const all = await allPins(actor.userId, tx);
+    const visible = all.filter((id) => open.has(id));
+    const at = visible.indexOf(projectId);
+    const others = visible.filter((id) => id !== projectId);
+    const to = Math.min(position ?? (at === -1 ? others.length : at), others.length);
+    if (at === to) return to;
+    const order = all.filter((id) => id !== projectId);
+    order.splice(to < others.length ? order.indexOf(others[to]!) : order.length, 0, projectId);
+    await tx.insert(schema.projectPins).values(order.map((id, i) => ({ userId: actor.userId, projectId: id, position: i })))
+      .onConflictDoUpdate({ target: [schema.projectPins.userId, schema.projectPins.projectId], set: { position: sql`excluded.position` } });
+    return to;
+  });
+  pinsChanged(actor.userId);
+  return { projectId, pinned };
+}
+
+/** One change of a person's pins at a time: a move writes them all, and would bring back one taken off meanwhile. */
+async function lockPins(tx: PinReader, userId: string): Promise<void> {
+  await tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.id, userId)).for('update');
+}
+
+/** Take the actor's pin off; one that is not there, or on a project closed to them, is no error. */
+export async function unpinProject(actor: Actor, projectId: string): Promise<{ projectId: string; pinned: null }> {
+  await getDb().db.transaction(async (tx) => {
+    await lockPins(tx, actor.userId);
+    await tx.delete(schema.projectPins)
+      .where(and(eq(schema.projectPins.userId, actor.userId), eq(schema.projectPins.projectId, projectId)));
+  });
+  pinsChanged(actor.userId);
+  return { projectId, pinned: null };
 }
 
 /**

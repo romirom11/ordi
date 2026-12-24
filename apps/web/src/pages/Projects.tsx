@@ -18,6 +18,7 @@ import { Dialog, DialogBody, DialogFooter, DropdownMenu, MenuItem, MenuLabel, Me
 import { SearchMultiSelect, SearchSelect } from '../components/SearchSelect';
 import { toast } from '../components/overlays';
 import { ProjectIcon } from '../components/project/ProjectIcon';
+import { PinButton } from '../components/project/PinControls';
 import { ProjectContextMenu } from '../components/project/contextMenus';
 import { ProjectSettingsPanel } from '../components/project/ProjectSettingsPanel';
 import { DeletedProjectsPanel } from '../components/project/DeletedProjectsPanel';
@@ -25,6 +26,7 @@ import { PRIORITIES, PRIORITY_LABEL_KEY } from '../components/project/taskViewPr
 import { textToDoc, type MeResponse } from '@ordi/shared';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref } from '../lib/prefs';
+import { sectionPath } from '../lib/projectNav';
 import { QueryFeedback } from '../components/QueryFeedback';
 import { useHasTeammates, useSolo } from '../lib/solo';
 
@@ -44,6 +46,7 @@ extendDict({
     'projects.noLead': 'No lead',
     'projects.private': 'Private',
     'projects.count': 'projects',
+    'projects.openTasks': 'Open tasks – {done} of {total} done',
     'projects.type': 'Type',
     'projects.selectType': 'Select type…',
     'projects.namePlaceholder': 'Project name',
@@ -70,6 +73,7 @@ extendDict({
     'projects.noLead': 'Без керівника',
     'projects.private': 'Приватний',
     'projects.count': 'проєктів',
+    'projects.openTasks': 'Відкрити задачі – виконано {done} з {total}',
     'projects.type': 'Тип',
     'projects.selectType': 'Оберіть тип…',
     'projects.namePlaceholder': 'Назва проєкту',
@@ -120,18 +124,25 @@ function StatusPill({ status }: { status: string }) {
 }
 
 /**
- * Small completion ring. The counts come from one grouped query for the whole
- * list – each row used to pull its project's entire task list to draw this.
+ * How many of the tasks are done, and the way straight to them. The counts
+ * come from one grouped query for the whole list – each row used to pull its
+ * project's entire task list to draw this.
  */
-function ProjectProgress({ counts }: { counts?: TaskCounts }) {
-  if (!counts || counts.total === 0) return <span className="text-xs tabular-nums text-faint">–</span>;
-  const pct = Math.round((counts.done / counts.total) * 100);
+function ProjectTasksLink({ projectId, name, counts }: { projectId: string; name: string; counts?: TaskCounts }) {
+  const t = useT();
+  const { done, total } = counts ?? { done: 0, total: 0 };
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  const label = t('projects.openTasks').replace('{done}', String(done)).replace('{total}', String(total));
   return (
-    <Tooltip label={`${counts.done}/${counts.total}`} side="top">
-      <span className="inline-flex items-center gap-1.5">
-        <ProgressRing value={pct} size={16} stroke={2.5} color={pct === 100 ? '#22c55e' : undefined} />
-        <span className="w-8 text-right text-xs tabular-nums text-muted-foreground">{pct}%</span>
-      </span>
+    <Tooltip label={label} side="top">
+      <Link
+        to={sectionPath(projectId, 'tasks')}
+        aria-label={`${label}: ${name}`}
+        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs tabular-nums text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground"
+      >
+        <ProgressRing value={pct} size={16} stroke={2.5} color={total > 0 && pct === 100 ? '#22c55e' : undefined} />
+        <span className="min-w-8 text-right">{done}/{total}</span>
+      </Link>
     </Tooltip>
   );
 }
@@ -276,21 +287,20 @@ export function ProjectsPage() {
                   canDelete={canDelete}
                   onOpenSettings={() => { setSettingsFor(p.id); setSettingsOpen(true); }}
                 >
-                <button
-                  onClick={(e) => open(`/projects/${p.id}`, e)}
-                  onAuxClick={(e) => open(`/projects/${p.id}`, e)}
+                <div
                   style={{ ['--i' as string]: Math.min(i, 10) }}
                   className={cn(
                     // whitespace-nowrap: every cell right of the name is a short
                     // label – a date, a key, a status – and none of them may
                     // break over two lines when the column is a few pixels short.
-                    'row-enter group flex w-full items-center gap-3 whitespace-nowrap px-4 py-2.5 text-left transition-colors duration-150 hover:bg-muted/60',
+                    'row-enter group relative flex w-full items-center gap-3 whitespace-nowrap px-4 py-2.5 text-left transition-colors duration-150 hover:bg-muted/60',
                     i > 0 && 'border-t border-border',
                   )}
                 >
                   <ProjectIcon seed={p.key || p.id} size={26} />
                   <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="truncate text-[13px] font-medium text-foreground">{p.name}</span>
+                    {/* The link covers the row; what is clickable on its own stands above it. */}
+                    <Link to={`/projects/${p.id}`} className="truncate text-[13px] font-medium text-foreground after:absolute after:inset-0">{p.name}</Link>
                     {!solo && p.visibility === 'private' && <Lock size={12} className="shrink-0 text-faint" />}
                     {p.companyName && <span className="hidden truncate text-xs text-muted-foreground sm:inline">· {p.companyName}</span>}
                     {/* Only trouble earns a mark: an on-track project needs no badge. */}
@@ -302,6 +312,7 @@ export function ProjectsPage() {
                     )}
                   </div>
 
+                  <div className="relative z-[1] flex shrink-0"><PinButton projectId={p.id} name={p.name} quiet /></div>
                   {ptype && (
                     <span className="hidden shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground md:inline-flex">
                       <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: ptype.color ?? '#8a8f98' }} />
@@ -310,19 +321,19 @@ export function ProjectsPage() {
                   )}
                   <Badge className="hidden shrink-0 bg-muted font-mono text-[11px] text-muted-foreground sm:inline-flex">{p.key}</Badge>
                   <div className="hidden shrink-0 md:block"><StatusPill status={p.status} /></div>
-                  <div className="hidden w-20 shrink-0 justify-end sm:flex"><ProjectProgress counts={countsById.get(p.id)} /></div>
+                  <div className="relative z-[1] flex w-[4.75rem] shrink-0 justify-end"><ProjectTasksLink projectId={p.id} name={p.name} counts={countsById.get(p.id)} /></div>
                   {/* min-w so short dates still line the column up, but a long
                       one ("31 Aug 2026") widens it instead of wrapping onto a
                       second line – the name column beside it has room to give. */}
                   <div className="hidden min-w-20 shrink-0 items-center justify-end gap-1 text-xs text-muted-foreground lg:flex">
                     {p.targetDate ? (<><Target size={12} className="text-faint" /><span className="tabular-nums">{fmtDate(p.targetDate)}</span></>) : null}
                   </div>
-                  {teammates && <div className="flex w-6 shrink-0 justify-end">
+                  {teammates && <div className="relative z-[1] flex w-6 shrink-0 cursor-pointer justify-end" onClick={(e) => open(`/projects/${p.id}`, e)}>
                     {lead
                       ? <Tooltip label={lead.name} side="top"><span><Avatar name={lead.name} src={lead.avatar} size={22} /></span></Tooltip>
                       : <span className="h-[22px] w-[22px] rounded-full border border-dashed border-border" title={t('projects.noLead')} />}
                   </div>}
-                </button>
+                </div>
                 </ProjectContextMenu>
               );
             })}

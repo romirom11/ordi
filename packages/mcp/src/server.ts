@@ -106,6 +106,8 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
     id: p.id, key: p.key, name: p.name, status: p.status, priority: p.priority,
     companyId: p.companyId, leadId: p.leadId, startDate: p.startDate, targetDate: p.targetDate,
     customFields: p.customFields ?? {},
+    // Only where it says something: most projects are not pinned.
+    ...(typeof p.pinned === 'number' ? { pinned: p.pinned } : {}),
   })) };
 }));
 

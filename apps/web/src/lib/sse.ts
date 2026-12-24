@@ -17,6 +17,7 @@ import { invalidateChanged } from './invalidate';
 import { notifLink, notifText } from './notifications';
 import { useNavigate } from './router';
 import { loadPref, oneOfPref } from './prefs';
+import { PIN_MUTATION } from './projectNav';
 import { toast } from '../components/overlays';
 import { HANDLED_EVENTS } from './sseEvents';
 
@@ -109,6 +110,11 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     // comments ride along with the task detail query
     if (data?.taskId) inv(['task', data.taskId]);
     inv(['task-audit']);
+  } else if (type === 'project.pins_changed') {
+    // The person's own left menu, changed in another tab or over MCP. While
+    // this one still sends changes, it reads the list after the last of them.
+    if (!qc.isMutating({ mutationKey: PIN_MUTATION })) inv(['projects']);
+    return;
   } else if (type.startsWith('project.')) {
     inv(['projects']);
     inv(['project']); // prefix-matches every ['project', id] detail

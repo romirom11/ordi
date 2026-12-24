@@ -657,6 +657,18 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     };
   }, VERSIONED));
 
+  // ── Pins: the token owner's own left menu ──
+
+  server.tool('pin_project', 'Pin a project in the left menu of the person this token acts as, move its pin, or take it off with pinned false. '
+    + 'Pins are personal: nobody else sees them. list_projects shows which projects are pinned.', {
+    project: z.string().describe('Project key (e.g. CONTENT) or id'),
+    pinned: z.boolean().optional().describe('Default true; false takes the pin off'),
+    position: z.number().int().min(0).optional().describe('Place among the pins, 0 is the top; without it a new pin goes last'),
+  }, ({ project, pinned = true, position }) => wrap(async () => {
+    const projectId = await resolveProjectId(client, project);
+    return pinned ? client.post(apiPath`/projects/${projectId}/pin`, { position }) : client.del(apiPath`/projects/${projectId}/pin`);
+  }));
+
   // ── Hourly rate: what an hour of the project's time is billed at ──
 
   server.tool('get_project_rates', 'Hourly rates of a project: the default, and any rate set for one person, which wins over the default. '

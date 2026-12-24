@@ -1053,7 +1053,7 @@ An automation is a saved instruction and a trigger. When it fires, an agent run 
 └───────────┴─────────────────────────────────────────┘
 ```
 
-The sidebar collapses to a rail of icons (the control at its foot, or ⌘⇧\) with names and shortcuts as tooltips and counts as badges, or hides whole (⌘\); both are remembered per device. When the docked assistant leaves too little room for the names, the rail stands in for them. Active projects are pinned; a guest sees only their own projects and spaces. Mobile: the same screens, responsive, with bottom navigation; a separate mobile app is not developed.
+The sidebar collapses to a rail of icons (the control at its foot, or ⌘⇧\) with names and shortcuts as tooltips and counts as badges, or hides whole (⌘\); both are remembered per device. When the docked assistant leaves too little room for the names, the rail stands in for them. Under Work it shows the projects a person pinned, in their own order, and the three they were in last; a click returns to the section they left the project in, the first time to its tasks. Pins are kept on the server per person (also the MCP tool `pin_project`), and a pin to a project closed to them is left out. The task count in the project list opens the tasks, and the command palette offers a project's tasks beside the project; a guest sees only their own projects and spaces. Mobile: the same screens, responsive, with bottom navigation; a separate mobile app is not developed.
 
 ### 17.3. Key screens
 

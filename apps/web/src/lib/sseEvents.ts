@@ -5,7 +5,7 @@
  */
 export const HANDLED_EVENTS: ReadonlySet<string> = new Set([
   'notification.created',
-  'deal.stage_changed', 'deal.won', 'deal.lost', 'project.created', 'project.completed',
+  'deal.stage_changed', 'deal.won', 'deal.lost', 'project.created', 'project.completed', 'project.pins_changed',
   'task.created', 'task.updated', 'task.status_changed', 'task.assigned',
   'task.input_requested', 'task.input_answered', 'task.input_withdrawn',
   'comment.created', 'comment.mentioned',
