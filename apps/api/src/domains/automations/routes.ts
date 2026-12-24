@@ -6,12 +6,13 @@
  * owner's alone; a team one needs agents.manage (service.ts).
  */
 import { Hono } from 'hono';
-import { automationInputSchema, automationPatchSchema } from '@ordi/shared';
+import { automationDryRunSchema, automationInputSchema, automationMatchingEventsSchema, automationPatchSchema } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, requireSession, currentActor } from '../../core/auth';
 import { guardAny } from '../../core/rbac';
 import { registerAutomationHooks } from '../agents/automation-hooks';
 import * as service from './service';
+import * as dryRuns from './dry-run';
 
 registerAutomationHooks(service.automationRunHooks);
 
@@ -26,6 +27,14 @@ export function automationsRoutes() {
     const input = automationInputSchema.parse(await c.req.json());
     return c.json(await service.createAutomation(currentActor(c), input), 201);
   });
+
+  // Trying one out, saved or not (dry-run.ts). Before /:id, which would take these paths.
+  app.post('/dry-runs', access, requireSession, async (c) => c.json(await dryRuns.startDryRun(currentActor(c), automationDryRunSchema.parse(await c.req.json())), 201));
+  app.get('/dry-runs/:runId', access, requireSession, async (c) => c.json(await dryRuns.getDryRun(currentActor(c), c.req.param('runId'))));
+  app.post('/dry-runs/:runId/stop', access, requireSession, async (c) => c.json(await dryRuns.stopDryRun(currentActor(c), c.req.param('runId'))));
+  app.post('/matching-events', access, requireSession, async (c) =>
+    c.json({ data: await dryRuns.listMatchingEvents(currentActor(c), automationMatchingEventsSchema.parse(await c.req.json())) }));
+  app.get('/:id/dry-run', access, requireSession, async (c) => c.json({ data: await dryRuns.latestDryRun(currentActor(c), c.req.param('id')) }));
 
   app.get('/:id', access, requireSession, async (c) => c.json(await service.getAutomation(currentActor(c), c.req.param('id'))));
 

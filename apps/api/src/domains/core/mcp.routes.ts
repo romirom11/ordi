@@ -21,6 +21,10 @@
  * read on each request. Every other token – personal, OAuth, external – has
  * policy `none` and behaves as before.
  *
+ * A dry run's token (api_tokens.dry_run, plan 2026-12-24-003, R24) gets the
+ * catalog with every tool that is not a read recording its call instead of
+ * running (packages/mcp/src/dry-run.ts). It comes before any confirm policy.
+ *
  * `?tools=on-demand` on the URL lists only the core tools plus tool_search
  * and tool_call (packages/mcp/src/on-demand.ts). The option lives in the URL
  * the client was given, so every request carries it, before sign-in and
@@ -40,6 +44,7 @@ import { sha256 } from '../../lib/crypto';
 import type { AppEnv } from '../../context';
 import { env } from '../../env';
 import { proposalPolicy } from '../agents/proposals';
+import { dryRunPolicy } from '../agents/dry-run-calls';
 import { personalAgentAsking } from '../agents/external';
 import { mcpInternalHeaders } from '../../core/mcp-internal';
 
@@ -173,7 +178,7 @@ export function mcpRoutes() {
     const server = buildServer(client, {
       tools: toolsModeOfQuery(c.req.query(MCP_TOOLS_PARAM)),
       preload: preloadOfQuery(c.req.query(MCP_PRELOAD_PARAM)),
-      ...(bearer.token && (bearer.token.confirmPolicy === 'irreversible' || await personalAgentAsking(bearer.token.userId))
+      ...(bearer.token?.dryRun ? { dryRun: dryRunPolicy(bearer.token) } : bearer.token && (bearer.token.confirmPolicy === 'irreversible' || await personalAgentAsking(bearer.token.userId))
         ? { confirm: proposalPolicy(bearer.token) } : {}),
     });
     const transport = new StreamableHTTPServerTransport({

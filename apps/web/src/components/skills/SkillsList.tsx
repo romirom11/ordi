@@ -5,11 +5,12 @@
  */
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { BookmarkCheck, Globe, Lock, MoreHorizontal, Pencil, Play, Trash2 } from 'lucide-react';
+import { BookmarkCheck, Globe, Lock, MoreHorizontal, Pencil, Play, Repeat, Trash2 } from 'lucide-react';
 import type { SkillView } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
 import { useSkills } from '../../lib/queries';
+import { useNavigate } from '../../lib/router';
 import { useAssistant } from '../assistant/AssistantContext';
 import { pickedSkill } from '../assistant/drafts';
 import { Badge, Button, EmptyState, IconButton, Skeleton } from '../ui';
@@ -54,6 +55,7 @@ export function SkillsList({ openId, onOpen, action }: {
 function SkillRow({ skill: s, onOpen }: { skill: SkillView; onOpen: () => void }) {
   const t = useT();
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const run = useAssistant()?.runSkill ?? null;
   const [confirm, setConfirm] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: ['assistant', 'skills'] });
@@ -84,18 +86,18 @@ function SkillRow({ skill: s, onOpen }: { skill: SkillView; onOpen: () => void }
           <Play size={13} /> <span className="hidden sm:inline">{t('skill.run')}</span>
         </Button>
       )}
-      {(s.canEdit || s.canDelete) && (
-        <DropdownMenu align="end" trigger={<IconButton size="sm" aria-label={fill(t('skill.actions'), { name: s.name })}><MoreHorizontal size={14} /></IconButton>}>
-          {s.canEdit && <MenuItem icon={<Pencil size={13} />} onSelect={onOpen}>{t('skill.edit')}</MenuItem>}
-          {s.canEdit && (
-            <MenuItem icon={s.shared ? <Lock size={13} /> : <Globe size={13} />} disabled={share.isPending} onSelect={() => share.mutate(!s.shared)}>
-              {t(s.shared ? 'skill.unshare' : 'skill.share')}
-            </MenuItem>
-          )}
-          {s.canEdit && s.canDelete && <MenuSeparator />}
-          {s.canDelete && <MenuItem icon={<Trash2 size={13} />} danger onSelect={() => setConfirm(true)}>{t('skill.delete')}</MenuItem>}
-        </DropdownMenu>
-      )}
+      <DropdownMenu align="end" trigger={<IconButton size="sm" aria-label={fill(t('skill.actions'), { name: s.name })}><MoreHorizontal size={14} /></IconButton>}>
+        <MenuItem icon={<Repeat size={13} />} onSelect={() => navigate(`/automations?new=1&skill=${s.id}`)}>{t('skill.automate')}</MenuItem>
+        {(s.canEdit || s.canDelete) && <MenuSeparator />}
+        {s.canEdit && <MenuItem icon={<Pencil size={13} />} onSelect={onOpen}>{t('skill.edit')}</MenuItem>}
+        {s.canEdit && (
+          <MenuItem icon={s.shared ? <Lock size={13} /> : <Globe size={13} />} disabled={share.isPending} onSelect={() => share.mutate(!s.shared)}>
+            {t(s.shared ? 'skill.unshare' : 'skill.share')}
+          </MenuItem>
+        )}
+        {s.canEdit && s.canDelete && <MenuSeparator />}
+        {s.canDelete && <MenuItem icon={<Trash2 size={13} />} danger onSelect={() => setConfirm(true)}>{t('skill.delete')}</MenuItem>}
+      </DropdownMenu>
       <ConfirmDialog
         open={confirm} onClose={() => setConfirm(false)} onConfirm={() => remove.mutate()} danger pending={remove.isPending}
         title={fill(t('skill.deleteTitle'), { name: s.name })} body={t(s.shared ? 'skill.deleteSharedBody' : 'skill.deleteBody')} confirmLabel={t('skill.delete')}

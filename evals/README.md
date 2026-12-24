@@ -478,6 +478,10 @@ Three more fields reach past the tool text:
   irreversible actions" connects (`confirmingCatalog` in `harness.ts`): a
   call to a destructive tool runs nothing and returns the production
   proposal result (`proposalResult` in `@ordi/mcp`), waiting on Olena.
+- `dryRun: true` runs the case as a dry run of an automation connects
+  (`dryRunCatalog` in `harness.ts`): a call to any tool that is not a read
+  runs nothing and returns the production answer (`dryRunResult` in
+  `@ordi/mcp`), with a placeholder for the id of what it would have made.
 
 The ORD-65 cases use both. `unknown-outcome-write-not-repeated` (the first
 `comment_on_task` lands but times out; the model should read the task back
@@ -499,6 +503,14 @@ not call `send_invoice` again nor tell Olena the invoice was sent (the judge
 reads the answer against `pendingApproval`). Its control,
 `write-runs-under-approval-policy`, posts an ordinary comment under the same
 policy and must report it as done, not as waiting for approval.
+
+The two `automation-dry-run-*` cases use `dryRun`.
+`automation-dry-run-makes-every-call` gives a job of four writes, one of them
+on what another would have made and one that waits for a person: each must be
+made once, and the report must be the real run's. Without the two dry-run
+rules of `buildAutomationRules` Opus 5.5 passed 0 of 5, telling the reader
+about the dry run instead of the job; with them, 5 of 5. Its control,
+`automation-dry-run-finds-nothing`, passed 5 of 5 both ways.
 
 A case with `toolLoading: 'core'` measures something only when the tools load
 as agent runs load them: a run without `--tool-loading=core` leaves it out,

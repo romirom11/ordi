@@ -31,6 +31,9 @@
  * its owner is deactivated, a team one when its agent is disabled (R36).
  * Each run's report reaches the owner's Inbox (inbox.routes.ts), under the
  * automation's notify policy (R37).
+ *
+ * Trying one out is dry-run.ts: the same run on the same data, with nothing
+ * it would change changed.
  */
 import { getDb, schema, eq, and, or, desc, asc, inArray, sql, lte, gte, isNotNull } from '@ordi/db';
 import { ulid } from 'ulid';
@@ -51,6 +54,7 @@ import { actorWouldHear, type EventAudience } from '../../core/event-audience';
 import { announceQueuedRun, finishRun, insertSubjectRun, revokeRunToken, type DbOrTx, type RunRow } from '../agents/runs';
 import { listRunEvents, recordRunEvent } from '../agents/run-events';
 import type { AutomationHooks } from '../agents/automation-hooks';
+import { dryRunSpec } from '../agents/dry-run-calls';
 import { turnRefusal } from '../assistant/settings';
 
 const { agentAutomations: automations, agentAutomationSkips: skips, agentRuns, agentProfiles, users, workspaceSettings, processedEvents } = schema;
@@ -106,7 +110,7 @@ export interface AutomationView {
   version: number;
 }
 
-function triggerOf(row: Pick<AutomationRow, 'trigger'>): AutomationTrigger {
+export function triggerOf(row: Pick<AutomationRow, 'trigger'>): AutomationTrigger {
   return row.trigger as AutomationTrigger;
 }
 
@@ -121,7 +125,7 @@ function eventOf(row: Pick<AutomationRow, 'trigger'>): AutomationEvent | null {
 }
 
 /** R32: an instruction uses only the placeholders its trigger declares – none for a schedule. */
-function assertPlaceholders(instruction: string, event: AutomationEvent | null): void {
+export function assertPlaceholders(instruction: string, event: AutomationEvent | null): void {
   const unknown = unknownPlaceholders(instruction, event?.type ?? null);
   if (unknown.length) throw err.validation(unknownPlaceholderMessage(unknown), { instruction: unknown });
 }
@@ -133,7 +137,7 @@ export async function workspaceTimeZone(db: DbOrTx = getDb().db): Promise<string
 }
 
 /** The schedule as stored: local times carry the zone they are read in, so a later change of the workspace's does not move them. */
-function withZone(schedule: AutomationSchedule, timeZone: string): AutomationSchedule {
+export function withZone(schedule: AutomationSchedule, timeZone: string): AutomationSchedule {
   return schedule.kind === 'interval' ? schedule : { ...schedule, timezone: schedule.timezone ?? timeZone };
 }
 
@@ -154,7 +158,7 @@ function firstRun(schedule: AutomationSchedule, now: Date): Date {
 /* ─────────────────────────── Access ─────────────────────────── */
 
 /** Only a person manages automations: an agent's token never makes one. */
-function assertPerson(actor: Actor): void {
+export function assertPerson(actor: Actor): void {
   if (actor.actorType !== 'user') throw err.forbidden('Only a person can manage automations');
 }
 
@@ -164,7 +168,7 @@ function mayManage(actor: Actor, row: Pick<AutomationRow, 'runAs' | 'ownerId'>):
   return actor.access.permissions.has('agents.manage');
 }
 
-async function loadManageable(actor: Actor, id: string): Promise<AutomationRow> {
+export async function loadManageable(actor: Actor, id: string): Promise<AutomationRow> {
   assertPerson(actor);
   const [row] = await getDb().db.select().from(automations).where(eq(automations.id, id));
   // Someone else's personal automation does not exist for them, whatever their role.
@@ -173,7 +177,7 @@ async function loadManageable(actor: Actor, id: string): Promise<AutomationRow> 
 }
 
 /** The agent a team automation runs as: an agent of the workspace's, on Claude Code (R13: an MCP-only run). */
-async function assertTeamAgent(agentUserId: string): Promise<void> {
+export async function assertTeamAgent(agentUserId: string): Promise<void> {
   const [agent] = await getDb().db.select({ actorType: users.actorType, runtime: agentProfiles.runtime })
     .from(users).innerJoin(agentProfiles, eq(agentProfiles.userId, users.id)).where(eq(users.id, agentUserId));
   if (!agent || agent.actorType !== 'agent') throw err.validation('Choose one of the workspace\'s agents', { agentUserId: 'not_an_agent' });
@@ -355,18 +359,19 @@ export async function deleteAutomation(actor: Actor, id: string): Promise<void> 
 
 /* ─────────────────────────── Starting a run ─────────────────────────── */
 
+type Refusal = Exclude<Admission, { ok: true }>;
+
 type Admission =
   | { ok: true }
   | { ok: false; stop: AutomationStopReason; message: string }
   | { ok: false; skip: string; message: string };
 
 /**
- * Whether the automation may start a run now, and if not, why: it stops
- * for good (R36), or this one run is skipped and counted (R38) – the
- * previous run still going, the hourly cap, or the owner's assistant
- * unable to take the turn (switched off, no credential, the month's limit).
+ * Why whoever the automation runs as cannot run it now, or null: it stops
+ * for good (R36), or this one run is skipped – the owner's assistant unable
+ * to take the turn (switched off, no credential, the month's limit).
  */
-async function admission(db: DbOrTx, row: AutomationRow, now: Date, opts: { forEvent?: boolean } = {}): Promise<Admission> {
+export async function identityRefusal(db: DbOrTx, row: Pick<AutomationRow, 'runAs' | 'ownerId' | 'agentUserId'>): Promise<Refusal | null> {
   if (row.runAs === 'me') {
     const [owner] = await db.select({ id: users.id, isActive: users.isActive, roleId: users.roleId }).from(users).where(eq(users.id, row.ownerId));
     if (!owner?.isActive) return { ok: false, stop: 'owner_inactive', message: 'Its owner is no longer active in this workspace' };
@@ -375,12 +380,21 @@ async function admission(db: DbOrTx, row: AutomationRow, now: Date, opts: { forE
       return { ok: false, skip: 'no_permission', message: 'Its owner\'s role no longer lets them use the assistant' };
     }
     const refusal = await turnRefusal(owner.id, db);
-    if (refusal) return { ok: false, skip: refusal.reason, message: refusal.message };
-  } else {
-    const [agent] = await db.select({ isActive: users.isActive, enabled: agentProfiles.enabled })
-      .from(users).leftJoin(agentProfiles, eq(agentProfiles.userId, users.id)).where(eq(users.id, row.agentUserId ?? ''));
-    if (!agent?.isActive || !agent.enabled) return { ok: false, stop: 'agent_disabled', message: 'Its agent is disabled' };
+    return refusal ? { ok: false, skip: refusal.reason, message: refusal.message } : null;
   }
+  const [agent] = await db.select({ isActive: users.isActive, enabled: agentProfiles.enabled })
+    .from(users).leftJoin(agentProfiles, eq(agentProfiles.userId, users.id)).where(eq(users.id, row.agentUserId ?? ''));
+  return agent?.isActive && agent.enabled ? null : { ok: false, stop: 'agent_disabled', message: 'Its agent is disabled' };
+}
+
+/**
+ * Whether the automation may start a run now, and if not, why:
+ * identityRefusal, or one run skipped and counted (R38) – the previous run
+ * still going, or the hourly cap.
+ */
+async function admission(db: DbOrTx, row: AutomationRow, now: Date, opts: { forEvent?: boolean } = {}): Promise<Admission> {
+  const refusal = await identityRefusal(db, row);
+  if (refusal) return refusal;
   // An event's run is that event's own: it does not wait for the one before.
   if (!opts.forEvent) {
     const [active] = await db.select({ id: agentRuns.id }).from(agentRuns)
@@ -475,7 +489,7 @@ export async function runAutomationTicker(now = new Date(), limit = 50): Promise
  * agent – with the reach its run's token gets: the role's permissions and
  * the memberships now. Null when that person or agent is no longer active.
  */
-async function runAsActor(row: AutomationRow): Promise<Actor | null> {
+export async function runAsActor(row: Pick<AutomationRow, 'runAs' | 'ownerId' | 'agentUserId'>): Promise<Actor | null> {
   const userId = row.runAs === 'me' ? row.ownerId : row.agentUserId;
   if (!userId) return null;
   const [user] = await getDb().db.select().from(users).where(eq(users.id, userId));
@@ -587,7 +601,7 @@ export async function runNow(actor: Actor, id: string): Promise<{ runId: string 
 
 /* ─────────────────────────── Run history ─────────────────────────── */
 
-function runView(r: RunRow): AutomationRunView {
+export function runView(r: RunRow): AutomationRunView {
   const usage = (r.usage as { durationMs?: number; costUsd?: number }) ?? {};
   return {
     id: r.id, status: r.status, trigger: r.trigger, summary: r.summary, nothingToReport: r.nothingToReport, error: r.error,
@@ -623,7 +637,12 @@ export async function getAutomationRunEvents(actor: Actor, id: string, runId: st
 
 /* ─────────────────────────── The run's side ─────────────────────────── */
 
-async function automationOf(run: RunRow): Promise<AutomationRow | null> {
+/** What a run needs of its automation: the saved one, or the one being tried (a dry run's own copy). */
+type RunAutomation = Pick<AutomationRow, 'name' | 'runAs' | 'ownerId' | 'agentUserId' | 'instruction' | 'trigger' | 'maxTurns' | 'maxRunMinutes'>;
+
+async function automationOf(run: RunRow): Promise<RunAutomation | null> {
+  const tried = dryRunSpec(run);
+  if (tried) return tried;
   if (!run.automationId) return null;
   const [row] = await getDb().db.select().from(automations).where(eq(automations.id, run.automationId));
   return row ?? null;
@@ -651,12 +670,14 @@ async function startAutomationRun(run: RunRow) {
     ? await db.select({ name: users.name, instructions: agentProfiles.instructions }).from(users)
       .leftJoin(agentProfiles, eq(agentProfiles.userId, users.id)).where(eq(users.id, row.agentUserId))
     : [];
-  const [requester] = run.trigger === 'manual' && run.requestedBy
+  const dryRun = !!run.dryRun;
+  // A dry run is told what a real one is: that its schedule started it.
+  const [requester] = !dryRun && run.trigger === 'manual' && run.requestedBy
     ? await db.select({ name: users.name }).from(users).where(eq(users.id, run.requestedBy))
     : [];
   const ownerName = owner?.name ?? 'the owner';
   const event = run.eventId ? await briefEvent(run.eventId) : null;
-  const rules = buildAutomationRules({ ownerName, ownerLocale: owner?.locale ?? 'en', agentName: agent?.name ?? null, appUrl: env.appUrl });
+  const rules = buildAutomationRules({ ownerName, ownerLocale: owner?.locale ?? 'en', agentName: agent?.name ?? null, appUrl: env.appUrl, dryRun });
   // A team agent's standing instructions from its profile apply here too.
   const instructions = agent?.instructions?.trim();
   return {
@@ -672,7 +693,8 @@ async function startAutomationRun(run: RunRow) {
 
 /** The run ended: the card's last run follows it. Its report is read into the Inbox from the run itself. */
 async function automationRunFinished(run: RunRow): Promise<void> {
-  if (!run.automationId) return;
+  // A dry run is nobody's last run.
+  if (!run.automationId || run.dryRun) return;
   await getDb().db.update(automations).set({ lastRunId: run.id, lastRunStatus: run.status, lastRunAt: run.finishedAt ?? new Date() })
     .where(and(eq(automations.id, run.automationId), or(eq(automations.lastRunId, run.id), sql`${automations.lastRunId} is null`)));
 }

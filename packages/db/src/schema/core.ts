@@ -199,6 +199,12 @@ export const apiTokens = pgTable('api_tokens', {
    * call runs (plan 2026-11-28-001, R2).
    */
   confirmPolicy: text('confirm_policy').notNull().default('none'),
+  /**
+   * A dry run's token (plan 2026-12-24-003, R24): the MCP endpoint records
+   * every call that is not a read, and the API refuses the token on every
+   * request that could change something (core/auth.ts).
+   */
+  dryRun: boolean('dry_run').notNull().default(false),
   ...timestamps,
 }, (t) => ({
   hashIdx: uniqueIndex('api_tokens_hash_idx').on(t.hash),

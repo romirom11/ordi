@@ -73,6 +73,19 @@ describe('an automation\'s brief and rules', () => {
     expect(AUTOMATION_REPORT_SCHEMA.required).not.toContain('nothingToReport');
   });
 
+  it('a dry run is told to go on as if each call had worked, and to write the real run\'s report; a real run is told nothing of it', () => {
+    const input = { ownerName: 'Olena', ownerLocale: 'en', appUrl: 'https://ordi.test' };
+    const real = buildAutomationRules(input);
+    expect(buildAutomationRules({ ...input, dryRun: false })).toBe(real);
+    expect(real).not.toMatch(/dry run|dryRun/i);
+    const dry = buildAutomationRules({ ...input, dryRun: true });
+    // The real run's rules, all of them, and two more.
+    expect(dry.startsWith(`${real}\n`)).toBe(true);
+    expect(dry).toContain('Make every call the instruction leads to, all the same');
+    expect(dry).toContain('Write the report the real run would send');
+    expect(dry).toContain('Leave the dry run out of it');
+  });
+
   it('open with the context block, then the instruction as its owner wrote it', () => {
     const brief = buildAutomationBrief({
       name: 'Weekly <review>', trigger: { type: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00', timezone: 'Europe/Kyiv' } },

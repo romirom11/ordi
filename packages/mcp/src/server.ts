@@ -37,6 +37,7 @@ import { apiPath, queryOf, raw } from './paths';
 import { refuseUnknownArguments } from './arguments';
 import { enableToolsOnDemand, type ToolsMode } from './on-demand';
 import type { ConfirmPolicy } from './proposals';
+import { readingClient, type DryRunPolicy } from './dry-run';
 
 export { decodeEntities, scrub };
 export { toolErrorReason } from './format';
@@ -51,6 +52,7 @@ export { toolsMode, toolsModeOfQuery, type ToolsMode } from './on-demand';
 /** The `_meta` key a run core tool is listed with, so Claude Code loads it up front (annotations.ts). */
 export { ALWAYS_LOAD_META, MAX_RESULT_SIZE_META, RUN_MAX_RESULT_CHARS, RUN_RESULT_CUT_CHARS, preloadOfQuery, type Preload } from './annotations';
 export { proposalBody, proposalMessage, proposalResult, type ConfirmPolicy, type ProposedCall, type StoredProposal } from './proposals';
+export { dryRunBody, dryRunPlaceholder, dryRunResult, type DryRunPolicy, type DryRunRecord } from './dry-run';
 
 export interface BuildServerOptions {
   /**
@@ -72,6 +74,11 @@ export interface BuildServerOptions {
    */
   confirm?: ConfirmPolicy;
   /**
+   * The token is a dry run's: every tool that is not a read records its call
+   * instead of running, and the client sends nothing but reads (dry-run.ts).
+   */
+  dryRun?: DryRunPolicy;
+  /**
    * Set when an approved upsert_task or upsert_content proposal runs: the
    * task or publication its key named when it was proposed. The tool refuses
    * when the key now finds another.
@@ -81,7 +88,7 @@ export interface BuildServerOptions {
 
 export function buildServer(client: OrdiClient, options: BuildServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'ordi', version: '1.0.0' });
-  const registry = annotateTools(server, options.preload, options.confirm);
+  const registry = annotateTools(server, options.preload, options.confirm, options.dryRun);
   refuseUnknownArguments(server);
 
   // Every write goes through one decode pass: whatever tool the text arrives
@@ -90,6 +97,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   const rawPatch = client.patch.bind(client);
   client.post = (path, body) => rawPost(path, decodeEntities(body));
   client.patch = (path, body) => rawPatch(path, decodeEntities(body));
+  if (options.dryRun) readingClient(client);
 
   // Bodies leave with image markers resolved to fetchable urls and come back
   // relative, so stored documents stay domain-independent (see format.ts).

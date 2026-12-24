@@ -8,13 +8,16 @@ import { getDb, schema, eq, and, isNull } from '@ordi/db';
 import type { AppEnv, Actor } from '../context';
 import { err } from '../lib/errors';
 import { sha256 } from '../lib/crypto';
-import { PERSONAL_AGENT_PERMISSIONS } from '@ordi/shared';
-import { effectivePermissions, loadRolePermissions } from './rbac';
+import { DRY_RUN_READING_POSTS, PERSONAL_AGENT_PERMISSIONS } from '@ordi/shared';
+import { effectivePermissions, isMutatingMethod, loadRolePermissions } from './rbac';
 import { buildAccessContext, buildPersonalAgentAccess } from './access';
 import { isMcpInternal, MCP_INTERNAL_HEADER } from './mcp-internal';
 import { runInRequest } from './request-client';
 
 export const SESSION_COOKIE = 'ordi_session';
+
+/** A POST that only reads, the one kind a dry run's token may send (DRY_RUN_READING_POSTS). */
+const readingPost = (method: string, path: string): boolean => method === 'POST' && DRY_RUN_READING_POSTS.some((p) => path === `/api/v1${p}`);
 
 /**
  * Who is calling, from the request's credentials – or null. Long-lived
@@ -44,6 +47,13 @@ export async function resolveActor(
     if (token) {
       if (token.revokedAt) return null;
       if (token.expiresAt && token.expiresAt <= new Date()) return null;
+      // A dry run changes nothing (R24). Its calls are recorded before they
+      // get here; this holds whatever a tool's kind says, and whoever sends
+      // the token. No exception for the run machinery: it has its own ways in
+      // (the MCP endpoint, the gateway, the worker's secret).
+      if (token.dryRun && isMutatingMethod(c.req.method) && !readingPost(c.req.method, c.req.path)) {
+        throw err.forbidden('This is a dry run: it reads and changes nothing, so this request was refused.');
+      }
       // A token that asks before irreversible actions is ordi's MCP
       // endpoint's to use, not a REST credential (core/mcp-internal.ts).
       if (token.confirmPolicy === 'irreversible' && !isMcpInternal(c.req.header(MCP_INTERNAL_HEADER))) {

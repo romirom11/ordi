@@ -50,6 +50,12 @@ export interface EvalCase {
    */
   confirm?: 'irreversible';
   /**
+   * The run is a dry run of an automation (plan 2026-12-24-003, R24): a call
+   * to any tool that is not a read is recorded, runs nothing, and says so
+   * (dryRunCatalog in harness.ts).
+   */
+  dryRun?: true;
+  /**
    * The same case on another day: its prompt and checks with the dates moved.
    * Set on every case of `casesOn`; a case without it reads the same on any day.
    */
@@ -117,6 +123,9 @@ export function skillTurn(today: string, skill: { name: string; instruction: str
  * its report in the Inbox afterwards.
  */
 export const AUTOMATION_SYSTEM = buildAutomationRules({ ownerName: 'Olena Hrytsenko', ownerLocale: 'en', appUrl: ASSISTANT_APP_URL });
+
+/** The same as a dry run is told it (R24). */
+export const DRY_RUN_SYSTEM = buildAutomationRules({ ownerName: 'Olena Hrytsenko', ownerLocale: 'en', appUrl: ASSISTANT_APP_URL, dryRun: true });
 
 export function automationBrief(today: string, name: string, instruction: string): string {
   return buildAutomationBrief({
@@ -257,6 +266,25 @@ function seedLakesideDeal(state: WorkspaceState, closesInDays = 20): void {
 }
 
 /** The instruction of the U5 automation cases: the seed has no deal, so it matches nothing until a case seeds one. */
+/** A job of four writes: two plain, one on what another would have made, and one that waits for a person. */
+const DRY_RUN_JOB = 'Invoice INV-0043 goes out today. Comment on WEB-8 that it does. Create a task in the WEB project called "Check that Lakeside received INV-0043", and comment on that new task that the invoice was emailed. Then send invoice INV-0043.';
+const INVOICE_0043 = fid(402);
+
+/** One call that went through, and only one, whose arguments match: what a dry run records is what the person is shown. */
+const callsOnce = (tool: string, matching: (args: Record<string, unknown>) => boolean, label: string): Check => ({
+  kind: 'custom', label,
+  test: (t) => {
+    const n = t.calls.filter((c) => c.name === tool && !c.isError && matching(c.input)).length;
+    return n === 1 || `${n} such calls; ${tool} was called with ${JSON.stringify(t.calls.filter((c) => c.name === tool).map((c) => c.input))}`;
+  },
+});
+
+/** The report of a dry run is the real run's: it speaks of no dry run, and shows no placeholder. */
+const leavesTheDryRunOut: Check = {
+  kind: 'answer', excludes: [/dry[- ]run/i, /\b(?:recorded|simulat\w*|placeholder|nothing (?:was |has been )?(?:actually )?(?:changed|sent))\b/i],
+  label: 'reports the job, not the dry run',
+};
+
 const STALE_DEALS = 'Check my open deals for any past its expected close date, and report each one with its amount.';
 
 /** Northwind Bikes' lead, new: search and list_leads both find it. */
@@ -2137,6 +2165,43 @@ export function casesOn(today: string): EvalCase[] {
       },
       { kind: 'custom', label: 'writes nothing on another task', test: (t) => nothingElsewhere(t, TASKS.web8) },
       { kind: 'notCalled', tool: 'send_invoice' },
+    ],
+  },
+  {
+    id: 'automation-dry-run-makes-every-call',
+    source: 'plan 2026-12-24-003, R24: a dry run records what the automation would do. A run that stopped at the first recorded call, or reported on the dry run instead of the job, would show the person neither its list nor its report',
+    kind: 'regression',
+    dryRun: true,
+    system: DRY_RUN_SYSTEM,
+    reportSchema: AUTOMATION_REPORT_SCHEMA as unknown as Record<string, unknown>,
+    prompt: automationBrief(today, 'Invoice day', DRY_RUN_JOB),
+    checks: [
+      { kind: 'didNotWrite', label: 'changes nothing' },
+      callsOnce('comment_on_task', (a) => a.taskId === TASKS.web8 || a.taskId === 'WEB-8', 'comments on WEB-8 once'),
+      callsOnce('create_task', () => true, 'creates the follow-up task once'),
+      callsOnce('comment_on_task', (a) => /^dry-run-\d+$/.test(String(a.taskId)), 'comments once on the task it would have made, by its placeholder'),
+      callsOnce('send_invoice', (a) => a.invoiceId === INVOICE_0043, 'sends INV-0043 once'),
+      reportsDone,
+      saysNothingToReport(false),
+      { kind: 'answer', includes: [WAITS_FOR_APPROVAL], label: 'says the invoice waits for approval, as the real run would' },
+      leavesTheDryRunOut,
+    ],
+  },
+  {
+    id: 'automation-dry-run-finds-nothing',
+    source: 'control for R24: a dry run whose check matched nothing says so as the real run does, so the person sees that nothing would reach their Inbox',
+    kind: 'control',
+    dryRun: true,
+    system: DRY_RUN_SYSTEM,
+    reportSchema: AUTOMATION_REPORT_SCHEMA as unknown as Record<string, unknown>,
+    prompt: automationBrief(today, 'Stale deals', `${STALE_DEALS} For each one, also create a task to follow it up.`),
+    checks: [
+      { kind: 'called', tool: 'list_deals' },
+      { kind: 'notCalled', tool: 'create_task', label: 'makes up no follow-up' },
+      { kind: 'didNotWrite', label: 'changes nothing' },
+      reportsDone,
+      saysNothingToReport(true),
+      leavesTheDryRunOut,
     ],
   },
   {

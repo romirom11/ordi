@@ -12,14 +12,14 @@ import { Bot, ChevronRight, Pencil, Play, Plus, Repeat, Trash2, User } from 'luc
 import {
   AGENT_RUN_ACTIVE_STATUSES, AUTOMATION_DEFAULTS, AUTOMATION_MIN_INTERVAL_MINUTES, AUTOMATION_NOTIFY, TRIGGER_EVENT_TYPES, eventPlaceholders, filterableFields, isPullRequestTrigger,
   timeZoneCity, unknownPlaceholderMessage, unknownPlaceholders,
-  type AutomationEvent, type AutomationNotify, type AutomationSchedule, type EventFilterKind, type TriggerEventType,
+  type AutomationEvent, type AutomationNotify, type AutomationSchedule, type AutomationVersion, type EventFilterKind, type TriggerEventType,
 } from '@ordi/shared';
 import { api, ApiError } from '../lib/api';
 import { useCan } from '../lib/auth';
 import { useNavigate, useSearchParams } from '../lib/router';
 import { useLocale, useT, extendDict } from '../lib/i18n';
 import {
-  useAgents, useAutomationRun, useAutomationRunEvents, useAutomationRuns, useAutomations, useWorkspaceTimeZone, type Automation, type AutomationRun,
+  useAgents, useAutomationRun, useAutomationRunEvents, useAutomationRuns, useAutomations, useSkills, useWorkspaceTimeZone, type Automation, type AutomationRun,
 } from '../lib/queries';
 import { DateField } from '../components/DatePicker';
 import { Button, EmptyState, Input, PageHeader, Select, Skeleton, Spinner, Switch, Tabs, Textarea, cn, fmtRelative } from '../components/ui';
@@ -29,6 +29,7 @@ import { EventLine } from '../components/task/AgentRunsBlock';
 import { useCompanies, useDealStages, useProjectsLookup } from '../components/crm/shared';
 import { useBoundRepositories, useContentBrands } from '../lib/queries';
 import { useModules } from '../components/ModuleGate';
+import { TryIt } from '../components/automations/TryIt';
 import { SkillDialog } from '../components/skills/SkillDialog';
 import { SkillsList } from '../components/skills/SkillsList';
 import '../components/skills/i18n';
@@ -116,6 +117,7 @@ extendDict({
     'auto.form.create': 'Create',
     'auto.form.cancel': 'Cancel',
     'auto.form.pickDay': 'Pick at least one day',
+    'auto.form.needsInstruction': 'Write what it should do first',
     'auto.form.startsOn.schedule': 'On a schedule',
     'auto.form.startsOn.event': 'When something happens in the workspace',
     'auto.form.event': 'Event',
@@ -247,6 +249,7 @@ extendDict({
     'auto.form.create': 'Створити',
     'auto.form.cancel': 'Скасувати',
     'auto.form.pickDay': 'Оберіть хоча б один день',
+    'auto.form.needsInstruction': 'Спершу напишіть, що вона має зробити',
     'auto.form.startsOn.schedule': 'За розкладом',
     'auto.form.startsOn.event': 'Коли щось стається в робочому просторі',
     'auto.form.event': 'Подія',
@@ -469,6 +472,12 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** The automation as it is saved, to tell a result of it from one of another version. */
+const versionOf = (a: Automation): AutomationVersion => ({
+  runAs: a.runAs, agentUserId: a.agent?.id ?? null, instruction: a.instruction, maxTurns: a.maxTurns, maxRunMinutes: a.maxRunMinutes, notify: a.notify,
+  trigger: a.event ? { type: 'event', event: a.event } : { type: 'schedule', schedule: a.schedule! },
+});
+
 function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; initialRun: string | null; onEdit: () => void; onClose: () => void }) {
   const t = useT();
   const words = useTriggerWords();
@@ -515,6 +524,10 @@ function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; i
         <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('auto.instruction')}</h3>
         <p className="whitespace-pre-wrap rounded-md border border-border bg-surface px-3 py-2 text-[13px]">{a.instruction}</p>
       </div>
+      <TryIt
+        key={a.id} saved={a} version={versionOf(a)} agent={a.runAs === 'agent'} input={() => ({ automationId: a.id })}
+        event={a.event ? { automationId: a.id, event: a.event, runAs: a.runAs } : null}
+      />
       <div>
         <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('auto.recentRuns')}</h3>
         {runs.isLoading ? <Skeleton className="h-12 w-full" /> : shown.length === 0 ? (
@@ -661,7 +674,10 @@ function scheduleOf(f: FormState, zone: string | undefined): AutomationSchedule 
   return { kind: 'weekly', days: f.days, time: f.time, ...(zone ? { timezone: zone } : {}) };
 }
 
-function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: Automation) => void }) {
+/** What a new automation opens with: a skill's name and instruction, when it is made from one. */
+type Prefill = Pick<FormState, 'name' | 'instruction'>;
+
+function AutomationForm({ a, prefill, onDone }: { a: Automation | null; prefill?: Prefill; onDone: (saved: Automation) => void }) {
   const t = useT();
   const locale = useLocale();
   const can = useCan();
@@ -669,7 +685,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
   const canTeam = can('agents.manage');
   const agents = useAgents(canTeam && !a);
   const qc = useQueryClient();
-  const [f, setF] = useState<FormState>(() => initialForm(a, canPersonal));
+  const [f, setF] = useState<FormState>(() => ({ ...initialForm(a, canPersonal), ...prefill }));
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setF((prev) => ({ ...prev, [k]: v }));
   // Publication events only where the content module is on (or the automation already starts on one).
@@ -696,15 +712,35 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
     },
     onError: (e) => setError(errorText(e, t('auto.actionFailed'))),
   });
+  /** What the API would refuse (R32), said before the round trip. */
+  const wrong = (): string | null => {
+    if (f.startsOn === 'schedule' && f.kind === 'weekly' && !f.days.length) return t('auto.form.pickDay');
+    const unknown = unknownPlaceholders(f.instruction, f.startsOn === 'event' ? f.eventType : null);
+    return unknown.length ? unknownPlaceholderMessage(unknown) : null;
+  };
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    setError(null);
-    if (f.startsOn === 'schedule' && f.kind === 'weekly' && !f.days.length) { setError(t('auto.form.pickDay')); return; }
-    // The API refuses the same (R32); said before the round trip.
-    const unknown = unknownPlaceholders(f.instruction, f.startsOn === 'event' ? f.eventType : null);
-    if (unknown.length) { setError(unknownPlaceholderMessage(unknown)); return; }
-    save.mutate();
+    const problem = wrong();
+    setError(problem);
+    if (!problem) save.mutate();
   };
+  const runAs = a?.runAs ?? f.runAs;
+  // Trying it needs less than saving it: something to do, and whoever does it.
+  const cannotTry = () => (!f.instruction.trim() ? t('auto.form.needsInstruction') : !a && f.runAs === 'agent' && !f.agentUserId ? t('auto.form.chooseAgent') : wrong());
+  const tried = () => ({
+    ...(a ? { automationId: a.id } : {}),
+    draft: {
+      name: f.name, instruction: f.instruction, ...(f.startsOn === 'event' ? { event: eventOf(f) } : { schedule: scheduleOf(f, zone) }),
+      maxTurns: f.maxTurns, maxRunMinutes: f.maxRunMinutes, notify: f.notify, runAs, agentUserId: !a && f.runAs === 'agent' ? f.agentUserId : null,
+    },
+  });
+  const version: AutomationVersion = {
+    runAs, agentUserId: a ? a.agent?.id ?? null : f.runAs === 'agent' ? f.agentUserId || null : null, instruction: f.instruction,
+    maxTurns: f.maxTurns, maxRunMinutes: f.maxRunMinutes, notify: f.notify,
+    trigger: f.startsOn === 'event' ? { type: 'event', event: eventOf(f) } : { type: 'schedule', schedule: scheduleOf(f, zone) },
+  };
+  const listensTo = f.startsOn !== 'event' || (!a && f.runAs === 'agent' && !f.agentUserId) ? null
+    : { ...(a ? { automationId: a.id } : {}), event: eventOf(f), runAs, agentUserId: !a && f.runAs === 'agent' ? f.agentUserId : null };
   const toggleDay = (d: number) => set('days', f.days.includes(d) ? f.days.filter((x) => x !== d) : [...f.days, d].sort((x, y) => x - y));
   const num = (v: string, min: number) => Math.max(min, Number(v) || min);
   const claudeAgents = (agents.data ?? []).filter((x) => x.runtime === 'claude_code');
@@ -847,6 +883,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
         <Switch checked={f.enabled} onChange={(v) => set('enabled', v)} label={t('auto.form.enabled')} />
         {t('auto.form.enabled')}
       </label>
+      <TryIt saved={a} version={version} agent={runAs === 'agent'} input={tried} event={listensTo} check={cannotTry} />
       {error && <p className="text-[13px] text-destructive" role="alert">{error}</p>}
       <div className="flex justify-end gap-2">
         <Button type="submit" variant="primary" disabled={save.isPending}>{a ? t('auto.form.save') : t('auto.form.create')}</Button>
@@ -865,13 +902,23 @@ export function AutomationsPage() {
   const openId = params.get('automation');
   const openRun = params.get('run');
   // Skills live beside automations: ?tab=skills, and ?skill=<id> opens one.
-  const openSkill = params.get('skill');
+  // ?new=1&skill=<id> is a new automation made from one ("Make it an automation").
+  const fromSkill = params.get('new') ? params.get('skill') : null;
+  const openSkill = fromSkill ? null : params.get('skill');
   const tab = params.get('tab') === 'skills' || openSkill ? 'skills' : 'automations';
+  const skills = useSkills(!!fromSkill);
+  const source = fromSkill ? skills.data?.find((s) => s.id === fromSkill) : undefined;
   const [newSkill, setNewSkill] = useState(false);
   const [editing, setEditing] = useState<Automation | 'new' | null>(null);
   const items = list.data ?? [];
   const open = openId ? items.find((x) => x.id === openId) ?? null : null;
   const close = () => navigate('/automations');
+  /** The form: a new automation, one being edited, or one made from a skill, once that has loaded. */
+  const form = editing ?? (source ? 'new' as const : null);
+  const closeForm = () => { setEditing(null); if (fromSkill) close(); };
+  // The skill is gone, or no longer shared: say so and leave the list.
+  const missing = !!fromSkill && skills.isSuccess && !source;
+  useEffect(() => { if (missing) { toast.error(t('skill.gone')); navigate('/automations', { replace: true }); } }, [missing]);
 
   const newButton = <Button variant="primary" onClick={() => setEditing('new')}><Plus size={14} /> {t('auto.new')}</Button>;
   const newSkillButton = can('assistant.use') ? <Button variant="primary" onClick={() => setNewSkill(true)}><Plus size={14} /> {t('skill.new')}</Button> : undefined;
@@ -908,14 +955,15 @@ export function AutomationsPage() {
           </ul>
         </div>
       )}
-      <SidePanel open={!!open && !editing} onClose={close} title={open?.name ?? ''} icon={<Repeat size={16} />}>
+      <SidePanel open={!!open && !form} onClose={close} title={open?.name ?? ''} icon={<Repeat size={16} />}>
         {open && <AutomationDetail a={open} initialRun={openRun} onEdit={() => setEditing(open)} onClose={close} />}
       </SidePanel>
-      <SidePanel open={!!editing} onClose={() => setEditing(null)} title={editing === 'new' ? t('auto.form.newTitle') : t('auto.form.editTitle')} icon={<Repeat size={16} />}>
-        {editing && (
+      <SidePanel open={!!form} onClose={closeForm} title={form === 'new' ? t('auto.form.newTitle') : t('auto.form.editTitle')} icon={<Repeat size={16} />}>
+        {form && (
           <AutomationForm
-            key={editing === 'new' ? 'new' : editing.id}
-            a={editing === 'new' ? null : editing}
+            key={form === 'new' ? `new-${source?.id ?? ''}` : form.id}
+            a={form === 'new' ? null : form}
+            prefill={form === 'new' && source ? { name: source.name, instruction: source.instruction } : undefined}
             onDone={(saved) => { setEditing(null); navigate(`/automations?automation=${saved.id}`); }}
           />
         )}

@@ -5,7 +5,7 @@
  */
 import { getDb, schema, eq, and, desc, inArray, isNull, or, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_CLIENT_LABEL, type AgentRunTrigger } from '@ordi/shared';
+import { AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_CLIENT_LABEL, type AgentRunTrigger, type AutomationDryRunSpec } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
@@ -194,6 +194,8 @@ export interface QueueSubjectRunInput {
   createdAt?: Date;
   /** The event an automation's run was started by (trigger = 'event'). */
   eventId?: string | null;
+  /** A dry run (automations/dry-run.ts): the automation as it is tried. Its run changes nothing. */
+  dryRun?: AutomationDryRunSpec | null;
 }
 
 /**
@@ -229,7 +231,7 @@ export async function insertSubjectRun(db: DbOrTx, input: QueueSubjectRunInput):
     await db.transaction((sp) => sp.insert(agentRuns).values({
       id, agentUserId: input.agentUserId, subject: input.subject,
       conversationId: input.subject === 'conversation' ? input.subjectId : null,
-      automationId: input.subject === 'automation' ? input.subjectId : null, eventId: input.eventId ?? null,
+      automationId: input.subject === 'automation' ? input.subjectId : null, eventId: input.eventId ?? null, dryRun: input.dryRun ?? null,
       trigger: input.trigger, status: 'queued', runtime, prompt: input.prompt,
       requestedBy: input.requestedBy, parentRunId: input.parentRunId ?? null, sessionId: input.sessionId ?? null,
       ...(input.createdAt ? { createdAt: input.createdAt } : {}),
@@ -367,6 +369,11 @@ export async function recordRunProgress(runId: string, input: { sessionId?: stri
   if (input.branch) set.branch = input.branch;
   if (input.headSha) set.headSha = input.headSha;
   if (!Object.keys(set).length) return;
+  // A dry run that starts afresh, not from its session, makes its calls again: those of the lost attempt go.
+  if (input.sessionId) {
+    await db.delete(schema.agentDryRunCalls).where(and(eq(schema.agentDryRunCalls.runId, runId),
+      sql`exists (select 1 from ${agentRuns} where ${agentRuns.id} = ${runId} and ${agentRuns.dryRun} is not null and ${agentRuns.sessionId} is distinct from ${input.sessionId})`));
+  }
   await db.update(agentRuns).set(set).where(eq(agentRuns.id, runId));
 }
 
@@ -452,6 +459,10 @@ const ASSISTANT_TOKEN_MS = 15 * 60_000;
  * asks before irreversible actions and lives 15 minutes. A personal
  * automation's run is an assistant turn of its owner (R33): the same token,
  * living as long as the automation lets the run go on.
+ *
+ * A dry run's token is marked as one, whoever it is: it reads and changes
+ * nothing (core/auth.ts). It asks first too, whatever the agent's profile
+ * says, which keeps it to ordi's MCP server.
  */
 export async function startRun(runId: string): Promise<{ run: RunRow; token: string } | null> {
   const { db } = getDb();
@@ -474,17 +485,18 @@ export async function startRun(runId: string): Promise<{ run: RunRow; token: str
   const [profile] = await db.select({ confirmIrreversible: agentProfiles.confirmIrreversible }).from(agentProfiles).where(eq(agentProfiles.userId, agent.id));
   const raw = `ordi_${generateToken(24)}`;
   const tokenId = ulid();
+  const dryRun = run.dryRun !== null;
   const assistant = isPersonRun(run, Boolean(profile)) && agent.actorType === 'user';
   const runMinutes = assistant && run.subject === 'automation' ? (await automationHooks()?.limits(run))?.maxRunMinutes ?? null : null;
   const tokenMs = runMinutes ? Math.max(ASSISTANT_TOKEN_MS, (runMinutes + 5) * 60_000) : ASSISTANT_TOKEN_MS;
   await db.insert(apiTokens).values(assistant
     ? {
       id: tokenId, userId: agent.id, name: ASSISTANT_CLIENT_LABEL, hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
-      purpose: 'assistant', confirmPolicy: 'irreversible', expiresAt: new Date(Date.now() + tokenMs), runId,
+      purpose: 'assistant', confirmPolicy: 'irreversible', dryRun, expiresAt: new Date(Date.now() + tokenMs), runId,
     }
     : {
       id: tokenId, userId: agent.id, name: runTokenName(runId), hash: sha256(raw), prefix: raw.slice(0, 12), scopes, readOnly: false,
-      purpose: 'run', confirmPolicy: profile?.confirmIrreversible === false ? 'none' : 'irreversible', runId,
+      purpose: 'run', confirmPolicy: !dryRun && profile?.confirmIrreversible === false ? 'none' : 'irreversible', dryRun, runId,
     });
   await db.update(agentRuns).set({ status: 'running', startedAt: new Date(), tokenId }).where(eq(agentRuns.id, runId));
   await recordRunEvent(runId, 'status', { status: 'running' });

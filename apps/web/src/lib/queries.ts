@@ -13,7 +13,7 @@ import { compareVersions, isVersion } from './version';
 import type { AgentProposal } from './inbox';
 import { deliveryPoll } from '../components/content/delivery';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_SEARCH_MIN, type AssistantPage, type AutomationEvent, type AutomationNotify, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
+  AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_SEARCH_MIN, type AssistantPage, type AutomationDryRunView, type AutomationEvent, type AutomationMatchingEvent, type AutomationMatchingEventsInput, type AutomationNotify, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
   type ContentAssetStatus, type ContentAssetType, type SkillDraftView, type SkillView, type SuggestionKindView, type SuggestionList, type SuggestionSettings, type SuggestionWorkspaceSettings,
 } from '@ordi/shared';
 
@@ -595,6 +595,35 @@ export function useAutomationRun(automationId: string, runId: string | null, ena
     queryKey: ['automation-run', automationId, runId],
     queryFn: () => api.get<AutomationRun>(`/automations/${automationId}/runs/${runId}`),
     enabled: enabled && !!runId,
+  });
+}
+
+/** A dry run and what it would do so far; polled while it goes. `initial` is one already read elsewhere. */
+export function useAutomationDryRun(id: string | null, initial?: AutomationDryRunView): UseQueryResult<AutomationDryRunView> {
+  return useQuery({
+    queryKey: ['automation-dry-run', id],
+    queryFn: () => api.get<AutomationDryRunView>(`/automations/dry-runs/${id}`),
+    enabled: !!id,
+    initialData: initial,
+    refetchInterval: (query) => (!query.state.data || (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(query.state.data.status) ? 2000 : false),
+  });
+}
+
+/** The reader's last dry run of a saved automation as of this version of it, or null. */
+export function useLatestDryRun(automationId: string | null, version: number | null): UseQueryResult<AutomationDryRunView | null> {
+  return useQuery({
+    queryKey: ['automation-latest-dry-run', automationId, version],
+    queryFn: () => api.get<{ data: AutomationDryRunView | null }>(`/automations/${automationId}/dry-run`).then((r) => r.data),
+    enabled: !!automationId,
+  });
+}
+
+/** The recent events an automation would have started on, newest first, to try it with one. */
+export function useMatchingEvents(input: AutomationMatchingEventsInput | null): UseQueryResult<AutomationMatchingEvent[]> {
+  return useQuery({
+    queryKey: ['automation-matching-events', input],
+    queryFn: () => api.post<{ data: AutomationMatchingEvent[] }>('/automations/matching-events', input).then((r) => r.data),
+    enabled: !!input,
   });
 }
 
