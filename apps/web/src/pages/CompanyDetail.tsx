@@ -41,6 +41,7 @@ import { ContactDialog, NewDealDialog, NewLeadDialog } from '../components/crm/d
 import { NewProjectModal } from './Projects';
 import { BillHoursButton } from '../components/finance/BillHours';
 import { Money, sumByCurrency } from '../components/finance/money';
+import { NewInvoiceDialog } from '../components/finance/NewInvoiceDialog';
 import { useWorkspaceSettings, financeEnabled } from '../components/finance/workspace';
 import { AssistantHere } from '../components/assistant/AssistantContext';
 import { SocialTouchesSection } from '../components/crm/SocialTouches';
@@ -149,7 +150,7 @@ export function CompanyDetailPage({ id }: { id: string }) {
             )}
             <LeadsSection companyId={id} canWrite={canWrite} onAdd={() => setAddingLead(true)} />
             {can('deals.read') && <DealsSection companyId={id} canWrite={canAddDeal} onAdd={() => setAddingDeal(true)} />}
-            <InvoicesSection companyId={id} />
+            <InvoicesSection companyId={id} company={c} />
             <ContactsSection companyId={id} canWrite={canWrite} />
             <SocialTouchesSection companyId={id} canWrite={canWrite} />
             <NotesSection companyId={id} canWrite={canWrite} />
@@ -310,12 +311,12 @@ function InvoiceStatusPill({ status, overdue }: { status?: string | null; overdu
   );
 }
 
-function InvoicesSection({ companyId }: { companyId: string }) {
+function InvoicesSection({ companyId, company }: { companyId: string; company?: Company }) {
   const t = useT();
   const can = useCan();
-  const navigate = useNavigate();
   const open = useOpen();
   const wsQ = useWorkspaceSettings();
+  const [adding, setAdding] = useState(false);
 
   const enabled = financeEnabled(wsQ.data) && can('finance.read');
 
@@ -342,9 +343,7 @@ function InvoicesSection({ companyId }: { companyId: string }) {
         action={can('finance.write') && (
           <div className="flex gap-2">
             <BillHoursButton companyId={companyId} size="xs" />
-            <Link to="/finance">
-              <Button variant="outline" size="xs"><Plus size={13} /> {t('crm.newInvoice')}</Button>
-            </Link>
+            <Button variant="outline" size="xs" disabled={!company} onClick={() => setAdding(true)}><Plus size={13} /> {t('crm.newInvoice')}</Button>
           </div>
         )}
       />
@@ -376,6 +375,7 @@ function InvoicesSection({ companyId }: { companyId: string }) {
           </div>
         </div>
       )}
+      {company && <NewInvoiceDialog open={adding} onClose={() => setAdding(false)} company={{ id: company.id, name: company.name, defaultCurrency: company.defaultCurrency ?? undefined }} />}
     </section>
   );
 }

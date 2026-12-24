@@ -55,7 +55,9 @@ describe('which tools wait for approval', () => {
   it('every call: exactly the destructive ones but those that wait only sometimes, and openWorld alone is not enough', () => {
     expect(mcpApprovalTools()).toEqual([
       'update_project', 'delete_workflow_status', 'remove_project_resource', 'renew_client_portal_link',
-      'update_note', 'update_kb_page', 'send_invoice', 'mark_invoice_sent', 'delete_expense', 'apply_rate_to_unbilled_time',
+      'update_note', 'update_kb_page', 'send_invoice', 'mark_invoice_sent',
+      'cancel_invoice', 'delete_invoice', 'create_credit_note', 'delete_credit_note', 'delete_payment',
+      'delete_expense', 'apply_rate_to_unbilled_time',
       'delete_brand', 'delete_content', 'delete_idea', 'delete_asset',
     ]);
     const sometimes = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
@@ -116,6 +118,11 @@ describe('a destructive call under the confirm policy', () => {
       mark_invoice_sent: { invoiceId: 'inv1' },
       delete_expense: { expenseId: 'e1' },
       apply_rate_to_unbilled_time: { project: 'CONTENT' },
+      cancel_invoice: { invoiceId: 'inv1' },
+      delete_invoice: { invoiceId: 'inv1' },
+      create_credit_note: { invoiceId: 'inv1', amount: 10, reason: 'Discount', date: '2026-12-01' },
+      delete_credit_note: { creditNoteId: 'cn1' },
+      delete_payment: { paymentId: 'pay1' },
       delete_brand: { brand: BRAND_ID },
       delete_content: { id: 'i1', version: 3 },
       delete_idea: { id: 'd1', version: 2 },

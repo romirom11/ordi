@@ -77,7 +77,7 @@ export async function repairFinance(opts: { apply: boolean; releaseHours?: strin
       from payments p join invoices i on i.id = p.invoice_id
       where ${standing} and p.amount > 0 and p.currency = i.currency and not ${booked('payment', sql`p.id`)} order by p.date, p.id`);
     const notes = await rows(sql`
-      select n.id, n.amount, n.date, i.currency, i.number, i.project_id, i.company_id
+      select n.id, n.amount, n.date, n.invoice_id, i.currency, i.number, i.project_id, i.company_id, i.income_account_id
       from credit_notes n join invoices i on i.id = n.invoice_id
       where ${standing} and n.amount > 0 and not ${booked('credit_note', sql`n.id`)} order by n.date, n.id`);
     const otherCurrency = await rows(sql`
@@ -118,7 +118,7 @@ export async function repairFinance(opts: { apply: boolean; releaseHours?: strin
 
     if (opts.apply) {
       for (const i of issues) {
-        await ledger.postInvoiceSent(SYSTEM, { id: i.id, number: i.number, total: i.total, currency: i.currency, issueDate: i.issue_date, projectId: i.project_id, companyId: i.company_id }, tx, i.issued_on);
+        await ledger.postInvoiceSent(SYSTEM, { id: i.id, number: i.number, total: i.total, currency: i.currency, issueDate: i.issue_date, projectId: i.project_id, companyId: i.company_id, incomeAccountId: i.income_account_id }, tx, i.issued_on);
       }
       for (const p of payments) {
         await ledger.postPayment(SYSTEM, {
@@ -127,7 +127,7 @@ export async function repairFinance(opts: { apply: boolean; releaseHours?: strin
         }, { number: p.number, projectId: p.project_id, companyId: p.company_id }, tx);
       }
       for (const n of notes) {
-        await ledger.postCreditNote(SYSTEM, { id: n.id, amount: Number(n.amount), date: n.date }, { number: n.number, currency: n.currency, projectId: n.project_id, companyId: n.company_id }, tx);
+        await ledger.postCreditNote(SYSTEM, { id: n.id, amount: Number(n.amount), date: n.date }, { id: n.invoice_id, number: n.number, currency: n.currency, projectId: n.project_id, companyId: n.company_id, incomeAccountId: n.income_account_id }, tx);
       }
       for (const i of deleted) {
         if (i.invoice_booked) await ledger.reverseInvoice(SYSTEM, { id: i.id, number: i.number }, 'deleted', tx);

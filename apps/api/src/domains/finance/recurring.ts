@@ -58,8 +58,13 @@ async function issueDue(tx: Parameters<Parameters<ReturnType<typeof getDb>['db']
   const [company] = await tx.select({ terms: schema.companies.paymentTermsDays }).from(schema.companies).where(eq(schema.companies.id, rule.companyId));
   const items = (rule.itemsTemplate as { description: string; quantity: number; unitPrice: number; taxRateId?: string | null }[])
     .map(({ description, quantity, unitPrice, taxRateId }) => ({ description, quantity, unitPrice, taxRateId: taxRateId ?? null }));
+  // A project that went to another client since is not this one's any more: the invoice is still owed, without it.
+  const [project] = rule.projectId
+    ? await tx.select({ companyId: schema.projects.companyId }).from(schema.projects).where(eq(schema.projects.id, rule.projectId))
+    : [];
+  const moved = !!project?.companyId && project.companyId !== rule.companyId;
   const invoiceId = await createInvoice(WORKER, {
-    companyId: rule.companyId, projectId: rule.projectId, currency: rule.currency, language: rule.language,
+    companyId: rule.companyId, projectId: moved ? null : rule.projectId, currency: rule.currency, language: rule.language,
     issueDate: today, dueDate: addDays(today, company?.terms ?? 14), items,
   }, { source: 'recurring', tx });
   const next = advanceRecurringDate(rule.nextIssueDate, rule.frequency);

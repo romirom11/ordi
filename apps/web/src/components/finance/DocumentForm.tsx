@@ -5,19 +5,22 @@
  * applied to every line, a discount, and the line items. An invoice also
  * names the account it is paid to and, when the client pays the equivalent in
  * another currency (a USD invoice paid in UAH), that currency and the rate
- * typed in for it. What an invoice asks for (items, currency, tax, discount)
- * locks once it has been sent (the API refuses changes): its receivable is
+ * typed in for it, the project it bills and its category. What an invoice
+ * asks for (items, currency, tax, discount) and its category lock once it has been sent (the API refuses changes): its receivable is
  * booked. Dates, wording and where it is paid stay editable.
  * It renders as the DialogBody of the dialog it opens in.
  */
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import { paymentAccountsOf, equivalentAmount } from '@ordi/shared';
 import { api } from '../../lib/api';
+import { useCan } from '../../lib/auth';
 import { Link } from '../../lib/router';
 import { Button, Input, Select, Checkbox, fmtMoney } from '../ui';
 import { DialogBody } from '../overlays';
+import { TAX_PER_LINE, documentItems, sharedTax, type DocumentItem, type FormLine } from './documentItems';
+import { useLedgerAccounts } from './ledger';
 import { useWorkspaceSettings } from './workspace';
 import { DateField } from '../DatePicker';
 import { currencyOptions } from '../../lib/currency';
@@ -36,7 +39,7 @@ extendDict({
     'finance.discountNone': 'None',
     'finance.discountPercent': 'Percent',
     'finance.discountFixed': 'Fixed amount',
-    'finance.itemsLocked': 'Line items, currency and discount are fixed once an invoice has been sent. Cancel and duplicate it to change them.',
+    'finance.itemsLocked': 'Line items, currency, discount and category are fixed once an invoice has been sent. Cancel and duplicate it to change them.',
     'finance.editInvoice': 'Edit invoice',
     'finance.subtotal': 'Subtotal',
     'finance.taxAmount': 'Tax',
@@ -49,6 +52,11 @@ extendDict({
     'finance.paymentCurrency': 'Currency paid in',
     'finance.exchangeRate': 'Rate: {currency} for 1 {base}',
     'finance.clientPays': 'Client pays',
+    'finance.project': 'Project (optional)',
+    'finance.noProject': 'No project',
+    'finance.taxPerLine': 'Different on each line',
+    'finance.taxPerLineHint': 'Each line keeps its own tax. A new line has none.',
+    'finance.hiddenProject': 'A project you cannot open',
   },
   uk: {
     'finance.issueDate': 'Дата виставлення',
@@ -61,7 +69,7 @@ extendDict({
     'finance.discountNone': 'Немає',
     'finance.discountPercent': 'Відсоток',
     'finance.discountFixed': 'Фіксована сума',
-    'finance.itemsLocked': 'Позиції, валюта і знижка надісланого рахунку не змінюються. Скасуйте його і продублюйте, щоб змінити.',
+    'finance.itemsLocked': 'Позиції, валюта, знижка і категорія надісланого рахунку не змінюються. Скасуйте його і продублюйте, щоб змінити.',
     'finance.editInvoice': 'Редагувати рахунок',
     'finance.subtotal': 'Проміжна сума',
     'finance.taxAmount': 'Податок',
@@ -74,37 +82,46 @@ extendDict({
     'finance.paymentCurrency': 'Валюта оплати',
     'finance.exchangeRate': 'Курс: {currency} за 1 {base}',
     'finance.clientPays': 'Клієнт сплачує',
+    'finance.project': 'Проєкт (необов’язково)',
+    'finance.taxPerLine': 'Різний у позиціях',
+    'finance.taxPerLineHint': 'Кожна позиція зберігає свій податок. У нової його немає.',
+    'finance.noProject': 'Без проєкту',
+    'finance.hiddenProject': 'Проєкт, до якого у вас немає доступу',
   },
 });
 
 export interface TaxRate { id: string; name: string; ratePercent: number | string }
 export interface FormCompany { id: string; name: string; defaultCurrency?: string | null }
-export interface FormLine { id?: string; description: string; quantity: string; unitPrice: string }
 
 export interface DocumentFormValues {
   companyId: string;
+  /** Invoice only: whose work it bills, and the income account it counts under (null: the default one). */
+  projectId: string | null;
+  incomeAccountId: string | null;
   issueDate: string;
   /** Due date for an invoice, valid-until for a quote; null when left empty. */
   endDate: string | null;
   currency: string;
   language: 'uk' | 'en';
-  taxRateId: string | null;
   discountType: 'none' | 'percent' | 'fixed';
   discountValue: number;
   /** Invoice only: the account it is paid to, and the equivalent currency and rate when the client pays in another one. */
   paymentAccountId: string | null;
   paymentCurrency: string | null;
   exchangeRate: number | null;
-  items: { id?: string; description: string; quantity: number; unitPrice: number; taxRateId: string | null; position: number }[];
+  items: DocumentItem[];
 }
 
 export interface DocumentFormInitial {
   companyId?: string | null;
+  projectId?: string | null;
+  /** Its name, for a project missing from the reader's list: closed, or another client's by now. */
+  projectName?: string | null;
+  incomeAccountId?: string | null;
   issueDate?: string | null;
   endDate?: string | null;
   currency?: string | null;
   language?: string | null;
-  taxRateId?: string | null;
   discountType?: string | null;
   discountValue?: number | string | null;
   paymentAccountId?: string | null;
@@ -113,7 +130,10 @@ export interface DocumentFormInitial {
   items?: { id?: string; description?: string | null; quantity?: number | string | null; unitPrice?: number | string | null; taxRateId?: string | null }[];
 }
 
-const emptyLine: FormLine = { description: '', quantity: '1', unitPrice: '' };
+/** The system income account ("Client billing"): what an invoice counts under unless another is chosen. */
+const DEFAULT_INCOME_CODE = '4000';
+
+const emptyLine: FormLine = { description: '', quantity: '1', unitPrice: '', taxRateId: null };
 
 function todayIso(): string {
   const d = new Date();
@@ -124,6 +144,20 @@ export function useTaxRates() {
   return useQuery({ queryKey: ['taxRates'], queryFn: () => api.get<{ data: TaxRate[] }>('/tax-rates'), staleTime: 60_000 });
 }
 
+interface FormProject { id: string; name: string; companyId?: string | null; projectTypeId?: string | null }
+
+/** The projects an invoice can be for: those whose type bills a client. The server refuses any other. */
+function useBillableProjects(enabled: boolean): FormProject[] {
+  const can = useCan();
+  const on = enabled && can('projects.read');
+  const projects = useQuery({ queryKey: ['projects', 'invoice-form'], queryFn: () => api.get<{ data: FormProject[] }>('/projects').then((r) => r.data), enabled: on });
+  const types = useQuery({ queryKey: ['project-types'], queryFn: () => api.get<{ data: { id: string; revenueSource?: string }[] }>('/project-types').then((r) => r.data), enabled: on });
+  return useMemo(() => {
+    const billing = new Set((types.data ?? []).filter((x) => x.revenueSource === 'client_billing').map((x) => x.id));
+    return (projects.data ?? []).filter((p) => !!p.projectTypeId && billing.has(p.projectTypeId));
+  }, [projects.data, types.data]);
+}
+
 export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, itemsEditable = true, onSubmit, onCancel, pending, submitLabel }: {
   kind: 'invoice' | 'quote';
   mode: 'create' | 'edit';
@@ -132,7 +166,8 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
   initial?: DocumentFormInitial;
   defaultCurrency?: string;
   itemsEditable?: boolean;
-  onSubmit: (values: DocumentFormValues) => void;
+  /** `itemsChanged`: a line, or the tax on them, is not what the form opened with. */
+  onSubmit: (values: DocumentFormValues, meta: { itemsChanged: boolean }) => void;
   onCancel?: () => void;
   pending: boolean;
   submitLabel: string;
@@ -148,16 +183,17 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
   const [endDate, setEndDate] = useState<string>(initial?.endDate ?? '');
   const [currency, setCurrency] = useState(initial?.currency ?? defaultCurrency ?? 'USD');
   const [language, setLanguage] = useState<'uk' | 'en'>(initial?.language === 'uk' ? 'uk' : 'en');
-  const [taxRateId, setTaxRateId] = useState<string>(initial?.taxRateId ?? '');
   const [discountType, setDiscountType] = useState<'none' | 'percent' | 'fixed'>(
     initial?.discountType === 'percent' || initial?.discountType === 'fixed' ? initial.discountType : 'none',
   );
   const [discountValue, setDiscountValue] = useState(initial?.discountValue != null && Number(initial.discountValue) > 0 ? String(Number(initial.discountValue)) : '');
   const [items, setItems] = useState<FormLine[]>(
     initial?.items?.length
-      ? initial.items.map((it) => ({ id: it.id, description: it.description ?? '', quantity: String(Number(it.quantity ?? 1)), unitPrice: String(Number(it.unitPrice ?? 0)) }))
+      ? initial.items.map((it) => ({ id: it.id, description: it.description ?? '', quantity: String(Number(it.quantity ?? 1)), unitPrice: String(Number(it.unitPrice ?? 0)), taxRateId: it.taxRateId ?? null }))
       : [{ ...emptyLine }],
   );
+  const [opened] = useState(() => ({ items, tax: sharedTax(items) }));
+  const [taxRateId, setTaxRateId] = useState<string>(opened.tax);
 
   // Where an invoice is paid: an account in the currency the client pays in,
   // which is the invoice's own unless they pay the equivalent in another.
@@ -195,13 +231,28 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
     if (c?.defaultCurrency) setCurrency(c.defaultCurrency);
   }, [companyId, companies, mode]);
 
+  const [projectId, setProjectId] = useState(initial?.projectId ?? '');
+  const projects = useBillableProjects(kind === 'invoice');
+  const clientProjects = projects.filter((p) => !p.companyId || p.companyId === companyId);
+  const [incomeAccountId, setIncomeAccountId] = useState(initial?.incomeAccountId ?? '');
+  const ledgerAccounts = useLedgerAccounts(kind === 'invoice').data ?? [];
+  const categories = ledgerAccounts.filter((a) => a.type === 'revenue' && (!a.archived || a.id === initial?.incomeAccountId));
+  const pickCompany = (id: string) => {
+    setCompanyId(id);
+    // A project of the client chosen before is not this one's.
+    if (projects.find((p) => p.id === projectId)?.companyId) setProjectId('');
+  };
+
   const setItem = (idx: number, patch: Partial<FormLine>) => setItems((arr) => arr.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
 
   const subtotal = items.reduce((a, it) => a + Number(it.quantity || 0) * Number(it.unitPrice || 0), 0);
-  const ratePct = Number(rates.find((r) => r.id === taxRateId)?.ratePercent ?? 0);
   const discount = discountType === 'percent' ? subtotal * (Number(discountValue || 0) / 100) : discountType === 'fixed' ? Number(discountValue || 0) : 0;
   const taxable = Math.max(0, subtotal - discount);
-  const tax = taxRateId ? taxable * ratePct / 100 : 0;
+  const pctOf = (rateId: string | null) => Number(rates.find((r) => r.id === rateId)?.ratePercent ?? 0);
+  // The discount is spread over the lines, so each is taxed at its own rate on what is left of it.
+  const tax = subtotal > 0 ? documentItems(items, taxRateId).reduce((sum, it) => (
+    sum + it.quantity * it.unitPrice * (taxable / subtotal) * pctOf(it.taxRateId) / 100
+  ), 0) : 0;
   const total = taxable + tax;
 
   const equivalentOn = kind === 'invoice' && paysEquivalent;
@@ -217,34 +268,56 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
+        const documentLines = documentItems(items, taxRateId);
         onSubmit({
           companyId,
+          projectId: projectId || null,
+          incomeAccountId: incomeAccountId || null,
           issueDate,
           endDate: endDate || null,
           currency,
           language,
-          taxRateId: taxRateId || null,
           discountType,
           discountValue: discountType === 'none' ? 0 : Number(discountValue || 0),
           paymentAccountId: kind === 'invoice' ? paymentAccountId || null : null,
           paymentCurrency: equivalentOn ? paymentCurrency : null,
           exchangeRate: equivalentOn ? rateValue : null,
-          items: items.map((it, i) => ({
-            // The line an edit keeps, so the hours billed on it stay with it.
-            ...(it.id ? { id: it.id } : {}),
-            description: it.description.trim(), quantity: Number(it.quantity || 0), unitPrice: Number(it.unitPrice || 0),
-            taxRateId: taxRateId || null, position: (i + 1) * 1000,
-          })),
-        });
+          items: documentLines,
+        }, { itemsChanged: JSON.stringify(documentLines) !== JSON.stringify(documentItems(opened.items, opened.tax)) });
       }}
     >
       {mode === 'create' && (
         <div className="space-y-1">
           <label htmlFor={fid('company')} className="text-xs font-medium text-muted-foreground">{t('common.company')}</label>
-          <Select id={fid('company')} name="companyId" required value={companyId} onChange={(e) => setCompanyId(e.target.value)} className="block w-full">
+          <Select id={fid('company')} name="companyId" required value={companyId} onChange={(e) => pickCompany(e.target.value)} className="block w-full">
             <option value="">{t('common.select')}</option>
             {byName(companies ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </Select>
+        </div>
+      )}
+
+      {kind === 'invoice' && (projects.length > 0 || !!initial?.projectId || categories.length > 0) && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {(projects.length > 0 || !!initial?.projectId) && (
+            <div className="min-w-0 space-y-1">
+              <label htmlFor={fid('project')} className="text-xs font-medium text-muted-foreground">{t('finance.project')}</label>
+              <Select id={fid('project')} name="projectId" value={projectId} onChange={(e) => setProjectId(e.target.value)} className="block w-full">
+                <option value="">{t('finance.noProject')}</option>
+                {initial?.projectId && !clientProjects.some((p) => p.id === initial.projectId) && (
+                  <option value={initial.projectId}>{initial.projectName ?? t('finance.hiddenProject')}</option>
+                )}
+                {byName(clientProjects).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </Select>
+            </div>
+          )}
+          {categories.length > 0 && (
+            <div className="min-w-0 space-y-1">
+              <label htmlFor={fid('category')} className="text-xs font-medium text-muted-foreground">{t('finance.category')}</label>
+              <Select id={fid('category')} name="incomeAccountId" value={incomeAccountId || categories.find((a) => a.code === DEFAULT_INCOME_CODE)?.id} onChange={(e) => setIncomeAccountId(e.target.value)} className="block w-full" disabled={!itemsEditable}>
+                {categories.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </Select>
+            </div>
+          )}
         </div>
       )}
 
@@ -273,10 +346,12 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
         </div>
         <div className="min-w-0 space-y-1">
           <label htmlFor={fid('tax')} className="text-xs font-medium text-muted-foreground">{t('finance.taxRate')}</label>
-          <Select id={fid('tax')} name="taxRateId" value={taxRateId} onChange={(e) => setTaxRateId(e.target.value)} className="block w-full" disabled={!itemsEditable}>
+          <Select id={fid('tax')} name="taxRateId" value={taxRateId} onChange={(e) => setTaxRateId(e.target.value)} className="block w-full" disabled={!itemsEditable} aria-describedby={taxRateId === TAX_PER_LINE ? fid('taxHint') : undefined}>
+            {opened.tax === TAX_PER_LINE && <option value={TAX_PER_LINE}>{t('finance.taxPerLine')}</option>}
             <option value="">{t('finance.noTax')}</option>
             {rates.map((r) => <option key={r.id} value={r.id}>{r.name.includes(`${Number(r.ratePercent)}%`) ? r.name : `${r.name} ${Number(r.ratePercent)}%`}</option>)}
           </Select>
+          {taxRateId === TAX_PER_LINE && <p id={fid('taxHint')} className="text-xs text-muted-foreground">{t('finance.taxPerLineHint')}</p>}
         </div>
         <div className="min-w-0 space-y-1">
           <label htmlFor={fid('discountType')} className="text-xs font-medium text-muted-foreground">{t('finance.discount')}</label>
@@ -396,7 +471,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
         <dl className="space-y-0.5 text-[13px] text-muted-foreground">
           {(discount > 0 || tax > 0) && <div className="flex gap-3"><dt>{t('finance.subtotal')}</dt><dd className="tabular-nums">{fmtMoney(subtotal, currency)}</dd></div>}
           {discount > 0 && <div className="flex gap-3"><dt>{t('finance.discount')}</dt><dd className="tabular-nums">-{fmtMoney(discount, currency)}</dd></div>}
-          {tax > 0 && <div className="flex gap-3"><dt>{t('finance.taxAmount')} ({ratePct}%)</dt><dd className="tabular-nums">{fmtMoney(tax, currency)}</dd></div>}
+          {tax > 0 && <div className="flex gap-3"><dt>{t('finance.taxAmount')}{taxRateId !== TAX_PER_LINE && ` (${pctOf(taxRateId)}%)`}</dt><dd className="tabular-nums">{fmtMoney(tax, currency)}</dd></div>}
           <div className="flex gap-3"><dt>{t('common.total')}</dt><dd className="font-semibold tabular-nums text-foreground">{fmtMoney(total, currency)}</dd></div>
           {equivalentTotal != null && <div className="flex gap-3"><dt>{t('finance.clientPays')}</dt><dd className="font-semibold tabular-nums text-foreground">{fmtMoney(equivalentTotal, paymentCurrency)}</dd></div>}
         </dl>

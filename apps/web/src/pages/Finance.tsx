@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { appOrigin, api, getAllPages, qs, ApiError } from '../lib/api';
-import { useNavigate, useOpen, type OpenIntent } from '../lib/router';
+import { useOpen, type OpenIntent } from '../lib/router';
 import { useCan } from '../lib/auth';
 import { useTabs } from '../lib/tabs';
 import { useAssistantList } from '../components/assistant/AssistantContext';
@@ -11,6 +11,10 @@ import { Dialog, ContextMenu, toast, type ContextMenuEntry } from '../components
 import { Plus, Wallet, AlertTriangle, CheckCircle2, Receipt, FileStack, Copy, ExternalLink, Link2, RotateCw } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref, stringPref } from '../lib/prefs';
+import { byName } from '../lib/queries';
+import { currencyOptions } from '../lib/currency';
+import { useCompanies, type FinanceCompany } from '../components/finance/companies';
+import { InvoicesView } from '../components/finance/InvoicesView';
 import { useDefaultCurrency } from '../components/finance/workspace';
 import { ExpensesView } from '../components/finance/ExpensesView';
 import { SortHeader, sortRows, useStatusRank, useTableSort } from '../components/tableSort';
@@ -112,7 +116,7 @@ function LoadFailed({ onRetry, retrying, compact }: { onRetry: () => void; retry
 }
 
 /** A refetch failed; what is on screen is the last data that did load. */
-function StaleNotice({ onRetry, retrying, className }: { onRetry: () => void; retrying: boolean; className?: string }) {
+export function StaleNotice({ onRetry, retrying, className }: { onRetry: () => void; retrying: boolean; className?: string }) {
   const t = useT();
   return (
     <div role="status" className={cn('flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-xs', className)}>
@@ -125,8 +129,7 @@ function StaleNotice({ onRetry, retrying, className }: { onRetry: () => void; re
   );
 }
 
-interface Company { id: string; name: string; defaultCurrency?: string }
-interface DocRow {
+export interface DocRow {
   id: string;
   number?: string | null;
   companyId?: string | null;
@@ -198,11 +201,6 @@ export function FinancePage() {
       {incomeOpen && <AddIncomeDialog onClose={() => setIncomeOpen(false)} />}
     </div>
   );
-}
-
-function useCompanies() {
-  // The default page is the 50 newest companies – a picker needs all of them.
-  return useQuery({ queryKey: ['companies', 'finance'], queryFn: () => api.get<{ data: Company[] }>('/companies?limit=200') });
 }
 
 interface AgingRow { currency: string; bucket_0_30: number; bucket_31_60: number; bucket_61_90: number; bucket_90_plus: number; total: number }
@@ -399,72 +397,6 @@ function ProfitabilityView({ period: { from, to } }: { period: PeriodRange }) {
   );
 }
 
-function InvoicesView() {
-  const t = useT();
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-  const open = useOpen();
-  const can = useCan();
-  const [status, setStatus] = usePersistedState('ordi:view:finance.invoices.status', '', stringPref());
-  useAssistantList({ view: 'invoices', filters: status ? oneFilter('status', t(`finance.status.${status}`, status), status) : [] });
-  const [showForm, setShowForm] = useState(false);
-  const companies = useCompanies();
-  const invoices = useQuery({ queryKey: ['invoices', status], queryFn: () => getAllPages<DocRow>('/invoices', { status }) });
-  const defaultCurrency = useDefaultCurrency();
-  const create = useMutation({
-    mutationFn: (v: DocumentFormValues) =>
-      api.post<{ id: string }>('/invoices', {
-        companyId: v.companyId,
-        issueDate: v.issueDate,
-        dueDate: v.endDate,
-        currency: v.currency,
-        language: v.language,
-        discountType: v.discountType,
-        discountValue: v.discountValue,
-        paymentAccountId: v.paymentAccountId,
-        paymentCurrency: v.paymentCurrency,
-        exchangeRate: v.exchangeRate,
-        items: v.items,
-      }),
-    onSuccess: (r) => {
-      setShowForm(false);
-      qc.invalidateQueries({ queryKey: ['invoices'] });
-      toast(t('common.saved'));
-      if (r?.id) navigate(`/finance/invoices/${r.id}`);
-    },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('common.saveFailed')),
-  });
-  const rows = invoices.data ?? [];
-  const { view, stale } = queryView(invoices, docsEmpty);
-
-  return (
-    <div className="launcher-gap p-6">
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <Select aria-label={t('common.status')} value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">{t('common.allStatuses')}</option>
-          {['draft', 'sent', 'viewed', 'partially_paid', 'paid', 'canceled'].map((s) => <option key={s} value={s}>{t(`finance.status.${s}`, s.replace('_', ' '))}</option>)}
-        </Select>
-        {can('finance.write') && (
-          <div className="ml-auto flex gap-2">
-            <BillHoursButton />
-            <Button size="sm" onClick={() => setShowForm(true)}><Plus size={14} /> {t('finance.newInvoice')}</Button>
-          </div>
-        )}
-      </div>
-      {stale && <StaleNotice className="mb-3" onRetry={() => void invoices.refetch()} retrying={invoices.isFetching} />}
-      <DocTable rows={rows} view={view} onRetry={() => void invoices.refetch()} retrying={invoices.isFetching} kind="invoice" companies={companies.data?.data} onRow={(id, e) => open(`/finance/invoices/${id}`, e)} />
-
-      {can('finance.write') && (
-        <Dialog open={showForm} onClose={() => setShowForm(false)} title={t('finance.newInvoice')} width={560}>
-          {showForm && (
-            <DocumentForm kind="invoice" mode="create" companies={companies.data?.data ?? []} defaultCurrency={defaultCurrency} onSubmit={(v) => create.mutate(v)} onCancel={() => setShowForm(false)} pending={create.isPending} submitLabel={t('finance.createDraft')} />
-          )}
-        </Dialog>
-      )}
-    </div>
-  );
-}
-
 function QuotesView() {
   const t = useT();
   const qc = useQueryClient();
@@ -526,11 +458,11 @@ const QUOTE_STATUS_ORDER = ['draft', 'sent', 'viewed', 'accepted', 'declined', '
 
 type DocSortKey = 'number' | 'company' | 'status' | 'date' | 'total';
 
-const docsEmpty = (d: unknown): boolean => (d as DocRow[]).length === 0;
+export const docsEmpty = (d: unknown): boolean => (d as DocRow[]).length === 0;
 
-function DocTable({ rows, view, onRetry, retrying, kind, onRow, companies }: {
+export function DocTable({ rows, view, onRetry, retrying, kind, onRow, companies }: {
   rows: DocRow[]; view: QueryView; onRetry: () => void; retrying: boolean;
-  kind: 'invoice' | 'quote'; onRow?: (id: string, e?: OpenIntent) => void; companies?: Company[];
+  kind: 'invoice' | 'quote'; onRow?: (id: string, e?: OpenIntent) => void; companies?: FinanceCompany[];
 }) {
   const t = useT();
   const tabs = useTabs();

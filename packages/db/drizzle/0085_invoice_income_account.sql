@@ -1,0 +1,2 @@
+ALTER TABLE "invoices" ADD COLUMN "income_account_id" text;--> statement-breakpoint
+ALTER TABLE "invoices" ADD CONSTRAINT "invoices_income_account_id_accounts_id_fk" FOREIGN KEY ("income_account_id") REFERENCES "public"."accounts"("id") ON DELETE set null ON UPDATE no action;

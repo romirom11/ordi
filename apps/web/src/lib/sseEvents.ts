@@ -10,7 +10,7 @@ export const HANDLED_EVENTS: ReadonlySet<string> = new Set([
   'task.input_requested', 'task.input_answered', 'task.input_withdrawn',
   'comment.created', 'comment.mentioned',
   'cycle.completed', 'page.published', 'page.updated', 'page.mentioned', 'time.entry_created',
-  'quote.accepted', 'quote.declined', 'invoice.created', 'invoice.sent', 'invoice.viewed',
+  'quote.accepted', 'quote.declined', 'invoice.created', 'invoice.sent', 'invoice.updated', 'invoice.viewed',
   'invoice.overdue', 'invoice.paid', 'payment.recorded',
   'git.branch_created', 'git.pr_opened', 'git.pr_merged', 'git.pr_closed',
   // Pull requests and their reviews: the task's block and the project's list.

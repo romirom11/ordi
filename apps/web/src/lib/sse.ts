@@ -20,6 +20,7 @@ import { loadPref, oneOfPref } from './prefs';
 import { PIN_MUTATION } from './projectNav';
 import { toast } from '../components/overlays';
 import { invalidateReviews } from './reviews';
+import { refreshFinance } from './financeCache';
 import { HANDLED_EVENTS } from './sseEvents';
 
 /** Read one text/event-stream response, emitting (event, data) pairs. */
@@ -125,9 +126,7 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
   } else if (type.startsWith('deal.')) {
     inv(['deals']);
   } else if (type.startsWith('invoice.') || type.startsWith('payment.') || type.startsWith('quote.')) {
-    inv(['invoices']);
-    inv(['quotes']);
-    inv(['finance']);
+    refreshFinance(qc);
   } else if (type.startsWith('page.')) {
     inv(['pages']);
     if (data?.pageId || data?.aggregateId) inv(['page', data.pageId ?? data.aggregateId]);

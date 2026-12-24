@@ -5,7 +5,7 @@
  * `computeProfitability`/`utilization`. Status changes validate the transition maps.
  */
 import {
-  getDb, schema, eq, and, isNull, asc, desc, inArray, gte, lte, sql,
+  getDb, schema, eq, ne, and, isNull, asc, desc, inArray, gte, lte, sql,
 } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
@@ -15,7 +15,10 @@ import {
   type InvoiceFromTimeInput, type InvoiceStatus, type QuoteStatus, type PaymentAccountSettings,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { err } from '../../lib/errors';
+import { ApiException, err } from '../../lib/errors';
+import { accessibleProjectIds, assertLiveProject } from '../../core/access';
+import { mergeCustomFields } from '../../core/customfields';
+import { assertAttachable } from '../../core/file-access';
 import { writeActivity } from '../../core/activity';
 import { emit, publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
@@ -120,9 +123,13 @@ async function insertQuoteItems(quoteId: string, items: ItemInput[], db: DbOrTx 
   return ids;
 }
 
-/** Invoices/quotes may only attach to projects whose type bills a client (PRD §5.4). */
-async function assertClientProject(projectId: string, db: DbOrTx = getDb().db): Promise<void> {
-  const [p] = await db.select({ revenueSource: schema.projectTypes.revenueSource, typeName: schema.projectTypes.name })
+/**
+ * Invoices/quotes may only attach to projects whose type bills a client (PRD
+ * §5.4). With `companyId`, to that client's or to one that has no client: the
+ * money of one client is not another's project.
+ */
+async function assertClientProject(projectId: string, db: DbOrTx = getDb().db, companyId?: string): Promise<void> {
+  const [p] = await db.select({ revenueSource: schema.projectTypes.revenueSource, typeName: schema.projectTypes.name, companyId: schema.projects.companyId })
     .from(schema.projects)
     .innerJoin(schema.projectTypes, eq(schema.projects.projectTypeId, schema.projectTypes.id))
     .where(and(eq(schema.projects.id, projectId), isNull(schema.projects.deletedAt)));
@@ -130,6 +137,22 @@ async function assertClientProject(projectId: string, db: DbOrTx = getDb().db): 
   if (p.revenueSource !== 'client_billing') {
     throw err.domain(`An invoice cannot be attached to a "${p.typeName}" project – its type does not bill a client (PRD §5.4)`, { projectId });
   }
+  if (companyId && p.companyId && p.companyId !== companyId) {
+    throw err.domain('This project belongs to another client', { projectId, field: 'projectId' });
+  }
+}
+
+/** One the person cannot open reads as one that is not there: its name and type are not theirs to know. */
+async function assertOpenProject(actor: Actor, projectId: string): Promise<void> {
+  if (!(await accessibleProjectIds(actor)).includes(projectId)) throw err.validation('Project not found', { field: 'projectId' });
+}
+
+/** An invoice's category is an income account still in use: what it earns lands there. */
+async function assertIncomeAccount(accountId: string, db: DbOrTx = getDb().db): Promise<void> {
+  const [account] = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId));
+  if (!account) throw err.validation('Category not found', { field: 'incomeAccountId' });
+  if (account.type !== 'revenue') throw err.validation('An invoice needs an income account as its category', { field: 'incomeAccountId' });
+  if (account.archived) throw err.validation('This category is archived. Choose another one', { field: 'incomeAccountId' });
 }
 
 async function getWorkspace(db: DbOrTx = getDb().db) {
@@ -244,8 +267,7 @@ export async function invoiceCredited(id: string): Promise<number> {
   return (await creditedByInvoice([id])).get(id) ?? 0;
 }
 
-export async function getInvoiceRow(id: string) {
-  const { db } = getDb();
+export async function getInvoiceRow(id: string, db: DbOrTx = getDb().db) {
   const [inv] = await db.select().from(schema.invoices)
     .where(and(eq(schema.invoices.id, id), isNull(schema.invoices.deletedAt)));
   if (!inv) throw err.notFound('Invoice not found');
@@ -268,7 +290,7 @@ async function lockInvoice(tx: DbOrTx, id: string) {
 export async function getInvoice(id: string) {
   const { db } = getDb();
   const inv = await getInvoiceRow(id);
-  const [items, pays, credits, company, sendRows] = await Promise.all([
+  const [items, pays, credits, company, sendRows, incomeAccount] = await Promise.all([
     db.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id)).orderBy(schema.invoiceItems.position),
     db.select().from(schema.payments).where(eq(schema.payments.invoiceId, id)).orderBy(desc(schema.payments.date)),
     db.select().from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, id)).orderBy(desc(schema.creditNotes.date)),
@@ -280,6 +302,7 @@ export async function getInvoice(id: string) {
       .from(schema.activityLog)
       .where(and(eq(schema.activityLog.entityType, 'invoice'), eq(schema.activityLog.entityId, id), eq(schema.activityLog.action, 'sent')))
       .orderBy(desc(schema.activityLog.createdAt)),
+    ledger.invoiceIncomeAccount(inv),
   ]);
   const sends = sendRows.map((r) => {
     // The diff is per field, { field: { from: old, to: new } }: the address
@@ -301,8 +324,31 @@ export async function getInvoice(id: string) {
     amountCredited: Math.round(credits.reduce((sum, cn) => sum + Number(cn.amount), 0) * 100) / 100,
     taxRateLabel: await taxRateLabel(items),
     company: company[0] ? { name: company[0].name, billingEmail: company[0].billingEmail, legalName: billing.legalName ?? null, taxId: billing.taxId ?? null, address: billing.address ?? null } : null,
+    incomeAccount: incomeAccount && { id: incomeAccount.id, name: incomeAccount.name, code: incomeAccount.code },
     items, payments: pays, creditNotes: credits, sends,
   };
+}
+
+/** The invoice with its project's name, for a reader who may open that project. */
+export async function getInvoiceFor(actor: Actor, id: string) {
+  const inv = await getInvoice(id);
+  const { db } = getDb();
+  const [project] = inv.projectId && (await accessibleProjectIds(actor)).includes(inv.projectId)
+    ? await db.select({ id: schema.projects.id, name: schema.projects.name, key: schema.projects.key }).from(schema.projects)
+        .where(and(eq(schema.projects.id, inv.projectId), isNull(schema.projects.deletedAt)))
+    : [];
+  return { ...inv, project: project ?? null };
+}
+
+/** News for whoever has the invoice, or a total it is part of, on screen. */
+async function invoiceChanged(tx: DbOrTx, actor: By, inv: { id: string; number: string; companyId: string }, change: 'edited' | 'canceled' | 'deleted' | 'payment_updated' | 'payment_deleted' | 'credit_note_created' | 'credit_note_deleted'): Promise<void> {
+  await publishEvent(tx, { type: 'invoice.updated', aggregateType: 'invoice', aggregateId: inv.id, payload: { number: inv.number, companyId: inv.companyId, change }, actorId: actor.userId, actorType: actor.actorType });
+}
+
+/** A new draft a person or an agent asked for: on a project they can open. */
+export async function createInvoiceFor(actor: Actor, input: any): Promise<string> {
+  if (input.projectId) await assertOpenProject(actor, input.projectId);
+  return createInvoice(actor, input);
 }
 
 /**
@@ -310,8 +356,9 @@ export async function getInvoice(id: string) {
  * have the same taxes, terms and history: `source` says so, and `tx` commits
  * the invoice together with the rule that made it.
  */
-export async function createInvoice(actor: By, input: any, opts: { source?: 'recurring'; tx?: DbOrTx } = {}) {
-  if (input.projectId) await assertClientProject(input.projectId, opts.tx);
+export async function createInvoice(actor: By, input: any, opts: { source?: 'recurring'; duplicatedFrom?: string; tx?: DbOrTx } = {}) {
+  if (input.projectId) await assertClientProject(input.projectId, opts.tx, input.companyId);
+  if (input.incomeAccountId) await assertIncomeAccount(input.incomeAccountId, opts.tx);
   await getCompanyRow(input.companyId, opts.tx);
   const items: ItemInput[] = input.items ?? [];
   const rateMap = await resolveTaxRates(items, opts.tx);
@@ -330,13 +377,14 @@ export async function createInvoice(actor: By, input: any, opts: { source?: 'rec
       id, companyId: input.companyId, projectId: input.projectId ?? null, quoteId: input.quoteId ?? null,
       number, status: 'draft', currency: input.currency, issueDate: input.issueDate, dueDate: input.dueDate ?? null,
       paymentAccountId: pay.paymentAccountId, paymentCurrency: pay.paymentCurrency, exchangeRate: pay.exchangeRate,
+      incomeAccountId: input.incomeAccountId ?? null,
       language: input.language, discountType: input.discountType, discountValue: String(input.discountValue ?? 0),
       discountBeforeTax: input.discountBeforeTax ?? true, subtotal: String(totals.subtotal),
       taxTotal: String(totals.taxTotal), total: String(totals.total), notes: text.notes, terms: text.terms,
       publicToken: ulid(), source: opts.source ?? 'manual', customFields: input.customFields ?? {}, createdBy: actor.userId,
     });
     await insertInvoiceItems(id, items, tx);
-    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'created', after: { number, total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
+    await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'created', after: { number, total: totals.total, ...(opts.duplicatedFrom ? { duplicatedFrom: opts.duplicatedFrom } : {}) }, actorId: actor.userId, actorType: actor.actorType });
     await publishEvent(tx, { type: 'invoice.created', aggregateType: 'invoice', aggregateId: id, payload: { number, companyId: input.companyId, ...(opts.source ? { source: opts.source } : {}) }, actorId: actor.userId, actorType: actor.actorType });
   };
   await (opts.tx ? write(opts.tx) : getDb().db.transaction(write));
@@ -351,11 +399,18 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
   if (itemsChanged && before.status !== 'draft') {
     throw err.domain('Items are immutable after an invoice is sent; cancel and duplicate instead', { status: before.status });
   }
-  if (before.status !== 'draft') assertAmountsUntouched(before, input);
-  if (input.projectId) await assertClientProject(input.projectId);
+  if (before.status !== 'draft') await assertAmountsUntouched(before, input);
+  // The form sends the project and category back as they are: only a new one
+  // is checked, so a project closed or an account archived since holds nothing up.
+  const newProject = input.projectId !== undefined && input.projectId !== before.projectId;
+  if (newProject && input.projectId) {
+    await assertOpenProject(actor, input.projectId);
+    await assertClientProject(input.projectId, db, before.companyId);
+  }
+  if (input.incomeAccountId && input.incomeAccountId !== before.incomeAccountId && before.status === 'draft') await assertIncomeAccount(input.incomeAccountId);
 
   const patch: Record<string, unknown> = {};
-  for (const k of ['projectId', 'currency', 'issueDate', 'dueDate', 'language', 'notes', 'terms', 'customFields']) {
+  for (const k of ['projectId', 'currency', 'issueDate', 'dueDate', 'language', 'notes', 'terms', 'customFields', 'remindersPaused', ...(before.status === 'draft' ? ['incomeAccountId'] : [])]) {
     if (input[k] !== undefined) patch[k] = input[k];
   }
 
@@ -395,6 +450,8 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
     patch.total = String(totals.total);
   }
 
+  if (!Object.keys(patch).length && !itemsChanged) return getInvoiceFor(actor, id);
+
   // A new due date ends the overdue spell announced for the old one, and is
   // reminded about anew (scheduled.ts runOverdueInvoices, runReminders).
   const newDueDate = 'dueDate' in patch && patch.dueDate !== before.dueDate;
@@ -403,14 +460,18 @@ export async function updateInvoice(actor: Actor, id: string, input: any) {
     // edited in between is refused rather than written over.
     const locked = await lockInvoice(tx, id);
     if (locked.version !== before.version) throw err.conflict('The record was modified by someone else', withOverdue(locked));
+    if (input.customFields !== undefined) patch.customFields = mergeCustomFields(locked.customFields, input.customFields);
     if (itemsChanged) {
       await replaceInvoiceItems(tx, id, input.items);
     }
     await tx.update(schema.invoices).set({ ...patch, ...(newDueDate ? { overdueAnnouncedAt: null } : {}) }).where(eq(schema.invoices.id, id));
     if (newDueDate) await tx.delete(schema.reminderLog).where(eq(schema.reminderLog.invoiceId, id));
+    // What was booked goes with the invoice, so a project's journal and its profit tell the same.
+    if (newProject) await ledger.moveInvoiceToProject(id, input.projectId, tx);
     await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
+    await invoiceChanged(tx, actor, before, 'edited');
   });
-  return getInvoice(id);
+  return getInvoiceFor(actor, id);
 }
 
 type InvoiceItemRow = typeof schema.invoiceItems.$inferSelect;
@@ -476,7 +537,7 @@ async function replaceInvoiceItems(tx: DbOrTx, invoiceId: string, items: ItemInp
  * client has the document. The edit form sends every field back, so only a
  * value that really differs is refused.
  */
-function assertAmountsUntouched(before: typeof schema.invoices.$inferSelect, input: any): void {
+async function assertAmountsUntouched(before: typeof schema.invoices.$inferSelect, input: any): Promise<void> {
   const changed = [
     input.currency !== undefined && input.currency !== before.currency && 'currency',
     input.discountType !== undefined && input.discountType !== before.discountType && 'discountType',
@@ -485,6 +546,13 @@ function assertAmountsUntouched(before: typeof schema.invoices.$inferSelect, inp
   ].filter((f): f is string => !!f);
   if (changed.length) {
     throw err.domain('The currency and discount are fixed once an invoice is sent; add a credit note, or cancel and duplicate it', { status: before.status, field: changed[0] });
+  }
+  if (input.incomeAccountId !== undefined && input.incomeAccountId !== before.incomeAccountId) {
+    // Null and the default account's own id are the same category.
+    const asked = input.incomeAccountId ?? (await ledger.systemAccount(ledger.SYS.clientBilling)).id;
+    if (asked !== (await ledger.invoiceIncomeAccount(before))?.id) {
+      throw err.domain('The category is fixed once an invoice is sent: its income is booked there. Cancel and duplicate it to change it', { status: before.status, field: 'incomeAccountId' });
+    }
   }
 }
 
@@ -677,35 +745,47 @@ export async function cancelInvoice(actor: Actor, id: string) {
     await releaseInvoiceTime(tx, id);
     await reverseInvoicePostings(tx, actor, inv, 'canceled');
     await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'canceled', before: { status: inv.status }, after: { status: 'canceled' }, actorId: actor.userId, actorType: actor.actorType });
+    await invoiceChanged(tx, actor, inv, 'canceled');
   });
   return getInvoice(id);
 }
 
+/**
+ * A new draft with the same lines and terms, dated today and due as many days
+ * later as the original was. A project or category that can take no more
+ * invoices, or a project this person cannot open, is left out rather than
+ * holding the copy up.
+ */
 export async function duplicateInvoice(actor: Actor, id: string) {
   const { db } = getDb();
-  const src = await getInvoiceRow(id);
-  const items = await db.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id)).orderBy(schema.invoiceItems.position);
-  const newId = ulid();
-  const number = await nextNumber('invoice');
-  await db.insert(schema.invoices).values({
-    id: newId, companyId: src.companyId, projectId: src.projectId, quoteId: null, number, status: 'draft',
-    currency: src.currency, issueDate: today(), dueDate: src.dueDate, language: src.language,
-    paymentAccountId: src.paymentAccountId, paymentCurrency: src.paymentCurrency, exchangeRate: src.exchangeRate,
-    discountType: src.discountType, discountValue: src.discountValue, discountBeforeTax: src.discountBeforeTax,
-    subtotal: src.subtotal, taxTotal: src.taxTotal, total: src.total, notes: src.notes, terms: src.terms,
-    publicToken: ulid(), source: 'manual', customFields: src.customFields, createdBy: actor.userId,
+  return db.transaction(async (tx) => {
+    const src = await getInvoiceRow(id, tx);
+    const items = await tx.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id)).orderBy(schema.invoiceItems.position);
+    const usable = async (value: string | null, check: (v: string) => Promise<void>) => {
+      if (!value) return null;
+      try { await check(value); return value; } catch (e) { if (e instanceof ApiException) return null; throw e; }
+    };
+    const newId = await createInvoice(actor, {
+      companyId: src.companyId,
+      projectId: await usable(src.projectId, async (v) => { await assertOpenProject(actor, v); await assertClientProject(v, tx, src.companyId); }),
+      incomeAccountId: await usable(src.incomeAccountId, (v) => assertIncomeAccount(v, tx)),
+      currency: src.currency, language: src.language, issueDate: today(),
+      dueDate: src.dueDate ? addDays(today(), Math.max(0, daysBetween(src.issueDate, src.dueDate))) : null,
+      discountType: src.discountType, discountValue: Number(src.discountValue), discountBeforeTax: src.discountBeforeTax,
+      notes: src.notes, terms: src.terms, customFields: src.customFields,
+      items: items.map((r) => ({ description: r.description, quantity: Number(r.quantity), unitPrice: Number(r.unitPrice), taxRateId: r.taxRateId, position: Number(r.position) })),
+    }, { tx, duplicatedFrom: id });
+    // Where it is paid, as far as Settings still has it: an account removed since is dropped, not refused.
+    const pay = await resolvePaymentTerms(src, { account: false, payment: false }, tx);
+    await tx.update(schema.invoices).set({ paymentAccountId: pay.paymentAccountId, paymentCurrency: pay.paymentCurrency, exchangeRate: pay.exchangeRate }).where(eq(schema.invoices.id, newId));
+    // The copy bills the same work: it keeps where that came from.
+    const sources = await tx.select({ projectId: schema.invoiceSourceProjects.projectId }).from(schema.invoiceSourceProjects)
+      .where(eq(schema.invoiceSourceProjects.invoiceId, id));
+    if (sources.length) {
+      await tx.insert(schema.invoiceSourceProjects).values(sources.map((r) => ({ invoiceId: newId, projectId: r.projectId }))).onConflictDoNothing();
+    }
+    return newId;
   });
-  await insertInvoiceItems(newId, items.map((r) => ({
-    description: r.description, quantity: Number(r.quantity), unitPrice: Number(r.unitPrice), taxRateId: r.taxRateId, position: Number(r.position), source: 'manual',
-  })));
-  // The copy bills the same work: it keeps where that came from.
-  const sources = await db.select({ projectId: schema.invoiceSourceProjects.projectId }).from(schema.invoiceSourceProjects)
-    .where(eq(schema.invoiceSourceProjects.invoiceId, id));
-  if (sources.length) {
-    await db.insert(schema.invoiceSourceProjects).values(sources.map((r) => ({ invoiceId: newId, projectId: r.projectId }))).onConflictDoNothing();
-  }
-  await writeActivity(db, { entityType: 'invoice', entityId: newId, action: 'created', after: { duplicatedFrom: id, number }, actorId: actor.userId, actorType: actor.actorType });
-  return newId;
 }
 
 export async function getInvoicePdfBuffer(id: string): Promise<{ buffer: Buffer; number: string }> {
@@ -723,11 +803,16 @@ export async function softDeleteInvoice(actor: Actor, id: string) {
     const inv = await lockInvoice(tx, id);
     const [paid] = await tx.select({ id: schema.payments.id }).from(schema.payments).where(eq(schema.payments.invoiceId, id)).limit(1);
     // The money came in: deleting the invoice would leave it in the bank with nothing to explain it.
-    if (paid) throw err.domain('This invoice has payments. Delete them first, or cancel the invoice instead', { code: 'has_payments' });
+    if (paid) {
+      throw err.domain(inv.status === 'partially_paid'
+        ? 'This invoice has payments. Delete them first, or cancel the invoice instead'
+        : 'This invoice has payments. Delete them first', { code: 'has_payments' });
+    }
     await tx.update(schema.invoices).set({ deletedAt: new Date() }).where(eq(schema.invoices.id, id));
     await releaseInvoiceTime(tx, id);
     await reverseInvoicePostings(tx, actor, inv, 'deleted');
     await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'deleted', before: { number: inv.number }, actorId: actor.userId, actorType: actor.actorType });
+    await invoiceChanged(tx, actor, inv, 'deleted');
   });
 }
 
@@ -872,6 +957,76 @@ export async function recordPayment(actor: Actor, invoiceId: string, input: Paym
   return id;
 }
 
+type PaymentRow = typeof schema.payments.$inferSelect;
+const paymentFields = (p: Pick<PaymentRow, 'amount' | 'receivedAmount' | 'receivedCurrency' | 'date' | 'method' | 'reference' | 'notes'>) => ({
+  amount: Number(p.amount), receivedAmount: p.receivedAmount === null ? null : Number(p.receivedAmount), receivedCurrency: p.receivedCurrency,
+  date: p.date, method: p.method, reference: p.reference, notes: p.notes,
+});
+
+/**
+ * Correct a payment entered wrong, under the rules it was recorded by. What
+ * the input leaves out stays. The ledger keeps the first entry, voided, its
+ * reversal and the corrected one.
+ */
+export async function updatePayment(actor: Actor, paymentId: string, input: Partial<PaymentInput>) {
+  const { db } = getDb();
+  await db.transaction(async (tx) => {
+    const [found] = await tx.select({ invoiceId: schema.payments.invoiceId }).from(schema.payments).where(eq(schema.payments.id, paymentId));
+    if (!found) throw err.notFound('Payment not found');
+    const inv = await lockInvoice(tx, found.invoiceId);
+    // Read under the invoice's lock: another correction, or the payment's removal, may have come first.
+    const [pay] = await tx.select().from(schema.payments).where(eq(schema.payments.id, paymentId));
+    if (!pay) throw err.notFound('Payment not found');
+    assertSettleable(inv, 'payment');
+
+    const next = { ...pay, ...Object.fromEntries((['date', 'method', 'reference', 'notes'] as const).filter((k) => input[k] !== undefined).map((k) => [k, input[k]])) } as PaymentRow;
+    if (input.amount !== undefined || input.currency !== undefined || input.received !== undefined) {
+      const others = await tx.select({ amount: schema.payments.amount }).from(schema.payments).where(and(eq(schema.payments.invoiceId, inv.id), ne(schema.payments.id, paymentId)));
+      const { creditNotes } = await settlement(tx, inv.id);
+      const payments = others.map((p) => Number(p.amount));
+      const { outstanding } = computePaidState({ total: Number(inv.total), payments, creditNotes });
+      const had = pay.receivedCurrency ? { amount: Number(pay.receivedAmount), currency: pay.receivedCurrency } : null;
+      if (input.currency !== undefined && input.currency !== inv.currency && input.amount === undefined) {
+        throw err.validation(`Say how much ${input.currency} came`, { field: 'amount' });
+      }
+      const received = input.received === undefined ? had : input.received;
+      const settled = settledBy(
+        // The currency this payment came in stays good for it after the invoice moved to another one.
+        received && received.currency === had?.currency && (input.currency ?? inv.currency) === inv.currency ? { ...inv, paymentCurrency: had.currency } : inv,
+        { ...next, amount: input.amount ?? Number(pay.amount), currency: input.currency ?? inv.currency, received }, outstanding,
+      );
+      if (!(settled.amount > 0)) throw err.validation('The amount is less than a cent', { field: 'amount' });
+      if (wouldOverpay({ total: Number(inv.total), existingPayments: payments, existingCreditNotes: creditNotes, newAmount: settled.amount })) {
+        throw err.domain('Payment would overpay the invoice', { total: Number(inv.total), outstanding });
+      }
+      next.amount = String(settled.amount);
+      next.receivedAmount = settled.received ? String(settled.received.amount) : null;
+      next.receivedCurrency = settled.received?.currency ?? null;
+    }
+
+    const [before, after] = [paymentFields(pay), paymentFields(next)];
+    if (JSON.stringify(before) === JSON.stringify(after)) return;
+    const [saved] = await tx.update(schema.payments).set({
+      amount: next.amount, receivedAmount: next.receivedAmount, receivedCurrency: next.receivedCurrency,
+      date: next.date, method: next.method, reference: next.reference, notes: next.notes,
+    }).where(eq(schema.payments.id, paymentId)).returning();
+    const rec = await reconcileInvoice(tx, inv);
+    if (before.amount !== after.amount || before.receivedAmount !== after.receivedAmount || before.receivedCurrency !== after.receivedCurrency || before.date !== after.date) {
+      await ledger.repostPayment(actor, {
+        id: paymentId, amount: after.amount, currency: saved!.currency, date: after.date,
+        received: after.receivedCurrency ? { amount: after.receivedAmount!, currency: after.receivedCurrency } : null,
+      }, inv, tx);
+    }
+    await writeActivity(tx, { entityType: 'invoice', entityId: inv.id, action: 'payment_updated', before: { ...before, status: inv.status }, after: { ...after, status: rec.status, paymentId }, actorId: actor.userId, actorType: actor.actorType });
+    await invoiceChanged(tx, actor, inv, 'payment_updated');
+    if (rec.isFullyPaid && inv.status !== 'paid') {
+      await publishEvent(tx, { type: 'invoice.paid', aggregateType: 'invoice', aggregateId: inv.id, payload: { number: inv.number, companyId: inv.companyId }, actorId: actor.userId, actorType: actor.actorType });
+    }
+  });
+  const [payment] = await db.select().from(schema.payments).where(eq(schema.payments.id, paymentId));
+  return payment;
+}
+
 export async function deletePayment(actor: Actor, paymentId: string) {
   const { db } = getDb();
   await db.transaction(async (tx) => {
@@ -884,6 +1039,7 @@ export async function deletePayment(actor: Actor, paymentId: string) {
     // Ledger mirror: deleting a payment reverses its Bank/AR posting.
     await ledger.reversePayment(actor, paymentId, inv.number, tx);
     await writeActivity(tx, { entityType: 'invoice', entityId: pay.invoiceId, action: 'payment_deleted', before: { paymentId, amount: pay.amount }, after: { status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
+    await invoiceChanged(tx, actor, inv, 'payment_deleted');
   });
 }
 
@@ -914,6 +1070,7 @@ export async function createCreditNote(actor: Actor, invoiceId: string, raw: { a
     // Ledger mirror: the client owes less and we earned less.
     await ledger.postCreditNote(actor, { id, amount: input.amount, date: input.date }, inv, tx);
     await writeActivity(tx, { entityType: 'invoice', entityId: invoiceId, action: 'credit_note_created', after: { creditNoteId: id, amount: input.amount, status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
+    await invoiceChanged(tx, actor, inv, 'credit_note_created');
     if (rec.isFullyPaid) {
       await publishEvent(tx, { type: 'invoice.paid', aggregateType: 'invoice', aggregateId: invoiceId, payload: { number: inv.number, companyId: inv.companyId, viaCreditNote: true }, actorId: actor.userId, actorType: actor.actorType });
     }
@@ -933,6 +1090,7 @@ export async function deleteCreditNote(actor: Actor, creditNoteId: string) {
     const rec = await reconcileInvoice(tx, inv);
     await ledger.reverseCreditNote(actor, creditNoteId, inv.number, tx);
     await writeActivity(tx, { entityType: 'invoice', entityId: note.invoiceId, action: 'credit_note_deleted', before: { creditNoteId, amount: note.amount }, after: { status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
+    await invoiceChanged(tx, actor, inv, 'credit_note_deleted');
   });
 }
 
@@ -1126,7 +1284,10 @@ function assertMaySend(actor: Actor, rule: { autoSend: boolean; status: string }
 export async function createRecurring(actor: Actor, input: any) {
   const { db } = getDb();
   assertMaySend(actor, { autoSend: input.autoSend ?? false, status: 'active' });
-  if (input.projectId) await assertClientProject(input.projectId);
+  if (input.projectId) {
+    await assertOpenProject(actor, input.projectId);
+    await assertClientProject(input.projectId, db, input.companyId);
+  }
   await getCompanyRow(input.companyId);
   const id = ulid();
   await db.insert(schema.recurringInvoices).values({
@@ -1413,6 +1574,9 @@ function addDays(date: string, days: number): string {
   const d = new Date(date + 'T00:00:00Z');
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
+}
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(to.slice(0, 10) + 'T00:00:00Z') - Date.parse(from.slice(0, 10) + 'T00:00:00Z')) / 86_400_000) || 0;
 }
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
