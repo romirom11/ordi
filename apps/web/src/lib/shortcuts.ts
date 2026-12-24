@@ -101,7 +101,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { id: 'palette', group: 'general', keys: [MOD, 'K'], labelKey: 'keys.palette', match: (e) => isMod(e, 'KeyK') },
   { id: 'assistant', group: 'general', keys: [MOD, 'J'], labelKey: 'keys.assistant', match: (e) => isMod(e, 'KeyJ') },
   { id: 'sidebar', group: 'general', keys: [MOD, '\\'], labelKey: 'keys.sidebar', match: (e) => isMod(e, 'Backslash') },
-  { id: 'sidebarRail', group: 'general', keys: [MOD, SHIFT, '\\'], labelKey: 'keys.sidebarRail', match: (e) => isModShift(e, 'Backslash') },
+  { id: 'sidebarHide', group: 'general', keys: [MOD, SHIFT, '\\'], labelKey: 'keys.sidebarHide', match: (e) => isModShift(e, 'Backslash') },
   { id: 'preferences', group: 'general', keys: [MOD, ','], labelKey: 'keys.preferences', match: (e) => isMod(e, 'Comma') },
   { id: 'quickAdd', group: 'general', keys: ['C'], labelKey: 'keys.quickAdd' },
   { id: 'stopTimer', group: 'general', keys: ['T'], labelKey: 'keys.stopTimer' },

@@ -65,7 +65,7 @@ test('a created task is announced once and its toast has a named Close', async (
 
 test('notifications close before the compact sidebar and keep keyboard focus', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const toggle = page.getByRole('button', { name: 'Show sidebar', exact: true });
+  const toggle = page.getByRole('button', { name: 'Show menu', exact: true });
   await toggle.click();
   const sidebar = page.getByRole('dialog', { name: 'Sidebar', exact: true });
   const bell = sidebar.getByRole('button', { name: /^Notifications(?: \(\d+\))?$/ });
