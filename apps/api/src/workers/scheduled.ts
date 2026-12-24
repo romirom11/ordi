@@ -269,14 +269,11 @@ export async function runCycleActivation(): Promise<void> {
       notInDeletedProject(schema.cycles.projectId)));
 }
 
+/** A quote can be accepted through its last day; one the client has answered meanwhile is left alone. */
 export async function runQuoteExpiry(): Promise<void> {
   const { db } = getDb();
-  const expired = await db.select().from(schema.quotes)
-    .where(and(inArray(schema.quotes.status, ['sent', 'viewed']), lte(schema.quotes.validUntil, today())));
-  for (const q of expired) {
-    if (!q.validUntil) continue;
-    await db.update(schema.quotes).set({ status: 'expired' }).where(eq(schema.quotes.id, q.id));
-  }
+  await db.update(schema.quotes).set({ status: 'expired' })
+    .where(and(isNull(schema.quotes.deletedAt), inArray(schema.quotes.status, ['sent', 'viewed']), lt(schema.quotes.validUntil, today())));
 }
 
 export async function runAllDailyJobs(): Promise<void> {

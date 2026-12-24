@@ -10,12 +10,14 @@ import type {
 } from '@ordi/shared';
 import type { z } from 'zod';
 import type { Actor } from '../../context';
+import { env } from '../../env';
 import { err } from '../../lib/errors';
 import { pickDefined } from './common';
 import { writeActivity } from '../../core/activity';
 import { assertUpdated, assertVersion } from '../../core/locking';
 import { buildCustomFieldFilter, mergeCustomFields } from '../../core/customfields';
 import { accessibleProjectIds } from '../../core/access';
+import { hasPerm } from '../../core/rbac';
 import { isUnbilled } from '../time/billing';
 import { isIssued } from '../finance/revenue';
 
@@ -106,51 +108,64 @@ export async function updateCompany(actor: Actor, id: string, input: CompanyUpda
       .where(and(eq(schema.companies.id, id), isNull(schema.companies.deletedAt)))
       .for('update');
     if (!before) throw err.notFound('Company not found');
-    assertVersion(before, input.version, before);
+    const shown = hidePortalToken(actor, before);
+    assertVersion(before, input.version, shown);
     const patch = pickDefined(input, COMPANY_UPDATE_FIELDS);
     if (input.customFields !== undefined) patch.customFields = mergeCustomFields(before.customFields, input.customFields);
-    if (!Object.keys(patch).length) return before;
+    if (!Object.keys(patch).length) return shown;
     const [after] = await tx.update(schema.companies).set(patch)
       .where(and(eq(schema.companies.id, id), eq(schema.companies.version, before.version)))
       .returning();
-    assertUpdated(after, before);
+    assertUpdated(after, shown);
     await writeActivity(tx, { entityType: 'company', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
-    return after;
+    return hidePortalToken(actor, after!);
   });
 }
 
+/** The portal link opens the client's invoices, so without the right to read them it is left out. */
+export function hidePortalToken<T extends { portalToken: string | null }>(actor: Actor, row: T): T {
+  return hasPerm(actor, 'finance.read') ? row : { ...row, portalToken: null };
+}
+
+/** The client's portal as a caller sees it: whether it opens, and the address to give the client. */
+export interface CompanyPortal { portalToken: string; portalEnabled: boolean; url: string }
+
 /**
- * Rotating the portal token revokes every link handed out so far, so it is a
- * real state change: check the company exists first (the route used to update
- * by id and report a token for anything, including a deleted or invented id)
- * and leave an audit trail. The token itself never enters the audit diff.
+ * Switches the client portal on or off, or gives it a new address. Switching
+ * keeps the address, so a client whose portal was off for a while finds it
+ * where it was. A new address (`newLink`) revokes every link handed out so far.
+ * Both are real state changes: check the company exists first (the route used
+ * to update by id and report a token for anything, including a deleted or
+ * invented id) and leave an audit trail. The token itself never enters the
+ * audit diff.
  */
-export async function rotatePortalToken(
+export async function setCompanyPortal(
   actor: Actor,
   id: string,
-  enabled?: boolean,
-): Promise<{ portalToken: string }> {
+  change: { enabled?: boolean; newLink?: boolean },
+): Promise<CompanyPortal> {
   const { db } = getDb();
   return db.transaction(async (tx) => {
     const [before] = await tx.select().from(schema.companies)
       .where(and(eq(schema.companies.id, id), isNull(schema.companies.deletedAt)))
       .for('update');
     if (!before) throw err.notFound('Company not found');
-    const portalToken = ulid();
-    await tx.update(schema.companies).set({
-      portalToken,
-      ...(enabled !== undefined ? { portalEnabled: enabled } : {}),
-    }).where(eq(schema.companies.id, id));
+    const newLink = change.newLink || !before.portalToken;
+    const portalToken = newLink ? ulid() : before.portalToken!;
+    const portalEnabled = change.enabled ?? before.portalEnabled;
+    const result = { portalToken, portalEnabled, url: `${env.appUrl}/portal/${portalToken}` };
+    if (!newLink && portalEnabled === before.portalEnabled) return result;
+    await tx.update(schema.companies).set({ portalToken, portalEnabled }).where(eq(schema.companies.id, id));
     await writeActivity(tx, {
       entityType: 'company',
       entityId: id,
-      action: 'portal_token_rotated',
+      action: change.newLink ? 'portal_token_rotated' : 'updated',
       before: { portalEnabled: before.portalEnabled },
-      after: { portalEnabled: enabled ?? before.portalEnabled },
+      after: { portalEnabled },
       actorId: actor.userId,
       actorType: actor.actorType,
     });
-    return { portalToken };
+    return result;
   });
 }
 
@@ -208,7 +223,7 @@ export async function softDeleteCompany(actor: Actor, id: string) {
 /** Company overview (PRD §7.2). Finance tiles omitted (not just hidden) without finance.read. */
 export async function companyOverview(actor: Actor, id: string) {
   const { db } = getDb();
-  const company = await getCompany(id);
+  const company = hidePortalToken(actor, await getCompany(id));
   const canFinance = actor.access.permissions.has('finance.read');
   // Only the projects the caller can open count: a private project's tasks
   // are not theirs to tally, and neither is the project itself.

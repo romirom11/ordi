@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { getDb, schema, eq, and, isNull, desc, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  companyInputSchema, companyUpdateSchema, contactInputSchema, contactUpdateSchema,
+  companyInputSchema, companyUpdateSchema, companyPortalSchema, contactInputSchema, contactUpdateSchema,
   dealStageInputSchema, dealInputSchema, dealUpdateSchema, dealMoveSchema, noteInputSchema,
   leadInputSchema, leadUpdateSchema, leadBulkUpdateSchema, salesActivityInputSchema,
   salesActivityUpdateSchema, salesActivityCancelSchema, salesActivityCompleteSchema, leadConvertSchema,
@@ -37,7 +37,7 @@ export function crmRoutes() {
       q: c.req.query('q'), status: c.req.query('status'), ownerId: c.req.query('ownerId'),
       cfFilters: parseCfFilters(c), cursor, limit,
     });
-    return c.json(pageById(rows, limit));
+    return c.json(pageById(rows.map((row) => svc.hidePortalToken(currentActor(c), row)), limit));
   });
 
   app.post('/companies', guard('crm.write'), async (c) => {
@@ -46,7 +46,8 @@ export function crmRoutes() {
     return c.json({ id }, 201);
   });
 
-  app.get('/companies/:id', guard('crm.read'), async (c) => c.json(await svc.getCompany(c.req.param('id'))));
+  app.get('/companies/:id', guard('crm.read'), async (c) =>
+    c.json(svc.hidePortalToken(currentActor(c), await svc.getCompany(c.req.param('id')))));
 
   app.get('/companies/:id/overview', guard('crm.read'), async (c) =>
     c.json(await svc.companyOverview(currentActor(c), c.req.param('id'))));
@@ -61,9 +62,16 @@ export function crmRoutes() {
     return c.json({ ok: true });
   });
 
-  app.post('/companies/:id/portal', guard('crm.write'), async (c) => {
-    const enabled = (await c.req.json().catch(() => ({}))).enabled;
-    return c.json(await svc.rotatePortalToken(currentActor(c), c.req.param('id'), enabled));
+  // The portal shows the client's invoices and quotes to whoever holds its
+  // link, so it is opened, and its address read, only by someone who may see
+  // those documents. POST gives it a new address, PATCH keeps the one it has.
+  app.post('/companies/:id/portal', guardAll('crm.write', 'finance.read'), async (c) => {
+    const { enabled } = companyPortalSchema.partial().parse(await c.req.json().catch(() => ({})));
+    return c.json(await svc.setCompanyPortal(currentActor(c), c.req.param('id'), { enabled, newLink: true }));
+  });
+  app.patch('/companies/:id/portal', guardAll('crm.write', 'finance.read'), async (c) => {
+    const { enabled } = companyPortalSchema.parse(await c.req.json());
+    return c.json(await svc.setCompanyPortal(currentActor(c), c.req.param('id'), { enabled }));
   });
 
   // ── Contacts ──

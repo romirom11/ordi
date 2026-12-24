@@ -94,6 +94,9 @@ export interface Company {
   address?: CompanyBillingDetails | null;
   defaultCurrency?: string | null;
   paymentTermsDays?: number | null;
+  portalEnabled?: boolean;
+  /** Null for people who may not see invoices. */
+  portalToken?: string | null;
   createdAt?: string | null;
   version?: number;
   customFields?: Record<string, unknown>;

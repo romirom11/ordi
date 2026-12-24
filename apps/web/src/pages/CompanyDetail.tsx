@@ -35,6 +35,7 @@ import {
 } from '../components/crm/detail';
 import { FilesSection } from '../components/FilesSection';
 import { DealRows } from '../components/crm/DealRows';
+import { ClientPortalSection } from '../components/crm/ClientPortal';
 import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { ContactDialog, NewDealDialog, NewLeadDialog } from '../components/crm/dialogs';
 import { NewProjectModal } from './Projects';
@@ -74,6 +75,7 @@ export function CompanyDetailPage({ id }: { id: string }) {
   const qc = useQueryClient();
   const can = useCan();
   const canWrite = can('crm.write');
+  const seesFinance = financeEnabled(useWorkspaceSettings().data) && can('finance.read');
 
   const companyQ = useQuery<Company>({ queryKey: ['company', id], queryFn: () => api.get<Company>(`/companies/${id}`) });
   const usersQ = useUsersLookup();
@@ -161,6 +163,7 @@ export function CompanyDetailPage({ id }: { id: string }) {
             users={usersQ.data ?? []}
             onPatch={(body) => patch.mutate(body)}
           />
+          {c && seesFinance && <ClientPortalSection company={c} editable={canWrite} />}
           <ProjectsRail companyId={id} />
           <FilesSection entityType="company" entityId={id} canWrite={canWrite} variant="rail" />
           <RailResizeHandle width={rail.width} base={rail.base} onWidth={rail.onWidth} className="!mt-0 min-[1100px]:block" />

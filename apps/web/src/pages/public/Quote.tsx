@@ -6,8 +6,8 @@ import { Check, X, Download } from 'lucide-react';
 import { useT, extendDict, I18nProvider, guessLocale } from '../../lib/i18n';
 
 extendDict({
-  en: { 'public.taxId': 'Tax ID', 'public.discount': 'Discount' },
-  uk: { 'public.taxId': 'Код', 'public.discount': 'Знижка' },
+  en: { 'public.taxId': 'Tax ID', 'public.discount': 'Discount', 'public.decisionFailed': 'Your answer was not saved. Please try again.' },
+  uk: { 'public.taxId': 'Код', 'public.discount': 'Знижка', 'public.decisionFailed': 'Відповідь не збережено. Спробуйте ще раз.' },
 });
 
 const STATUS_COLORS: Record<string, string> = {
@@ -61,8 +61,9 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
   const [showDecline, setShowDecline] = useState(false);
   const [comment, setComment] = useState('');
   const decide = useMutation({
-    mutationFn: (decision: 'accepted' | 'declined') => api.post(`/q/${token}/decision`, { decision, comment: decision === 'declined' ? comment : undefined }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['publicQuote', token] }),
+    mutationFn: (decision: 'accept' | 'decline') => api.post(`/q/${token}/decision`, { decision, comment: decision === 'decline' ? comment : undefined }),
+    // Also when it failed: the quote may have been answered or have expired meanwhile.
+    onSettled: () => qc.invalidateQueries({ queryKey: ['publicQuote', token] }),
   });
 
   const { quote: q, items = [], company, workspace, invoiceSettings } = data;
@@ -152,22 +153,23 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
         <div className="mt-8 border-t border-border pt-6">
           {decided || decide.isSuccess ? (
             <div className="rounded-md bg-muted/60 p-4 text-center text-sm">
-              {q.status === 'declined' || decide.variables === 'declined'
+              {q.status === 'declined' || (q.status !== 'accepted' && decide.variables === 'decline')
                 ? t('public.quoteDeclined')
                 : t('public.quoteAccepted')}
             </div>
           ) : canDecide ? (
             <div>
               <div className="flex gap-3">
-                <Button onClick={() => decide.mutate('accepted')} disabled={decide.isPending}><Check size={15} /> {t('public.accept')}</Button>
+                <Button onClick={() => decide.mutate('accept')} disabled={decide.isPending}><Check size={15} /> {t('public.accept')}</Button>
                 <Button variant="outline" onClick={() => setShowDecline((v) => !v)} disabled={decide.isPending}><X size={15} /> {t('public.decline')}</Button>
               </div>
               {showDecline && (
                 <div className="mt-3 space-y-2">
                   <Textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={3} placeholder={t('public.declineCommentPlaceholder')} />
-                  <Button variant="destructive" size="sm" onClick={() => decide.mutate('declined')} disabled={decide.isPending}>{t('public.confirmDecline')}</Button>
+                  <Button variant="destructive" size="sm" onClick={() => decide.mutate('decline')} disabled={decide.isPending}>{t('public.confirmDecline')}</Button>
                 </div>
               )}
+              {decide.isError && <p role="alert" className="mt-3 text-sm text-destructive">{t('public.decisionFailed')}</p>}
             </div>
           ) : (
             <p className="text-center text-sm text-muted-foreground">{t('public.quoteClosed')}</p>

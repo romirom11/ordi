@@ -89,6 +89,19 @@ describe('tool catalog', () => {
     }]);
   });
 
+  it('the portal tools switch, renew, and give back the url to send to the client', async () => {
+    const requests: string[] = [];
+    const api = fakeApi({});
+    const answer = { portalToken: 'super-secret', portalEnabled: true, url: 'https://ordi.test/portal/abc' };
+    api.patch = async (path: string, body?: unknown): Promise<any> => { requests.push(`PATCH ${path} ${JSON.stringify(body)}`); return answer; };
+    api.post = async (path: string, body?: unknown): Promise<any> => { requests.push(`POST ${path} ${JSON.stringify(body)}`); return answer; };
+    const client = await connect(api);
+    for (const call of [{ name: 'set_client_portal', arguments: { companyId: 'c1', enabled: true } }, { name: 'renew_client_portal_link', arguments: { companyId: 'c1' } }]) {
+      expect(JSON.parse(((await client.callTool(call)).content as any)[0].text)).toEqual({ portalEnabled: true, url: answer.url });
+    }
+    expect(requests).toEqual(['PATCH /companies/c1/portal {"enabled":true}', 'POST /companies/c1/portal {}']);
+  });
+
   it('list_companies never leaks the portal token', async () => {
     const client = await connect(fakeApi({ '/companies': { data: [FULL_COMPANY_ROW], nextCursor: null } }));
     const res = await client.callTool({ name: 'list_companies', arguments: {} });

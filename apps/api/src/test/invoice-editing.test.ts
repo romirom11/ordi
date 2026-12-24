@@ -86,6 +86,7 @@ describe('tax and discount', () => {
     expect(Number(inv.taxTotal)).toBe(20);
     expect(Number(inv.total)).toBe(120);
     expect(inv.taxRateLabel).toBe('VAT 20%');
+    await owner.post(`/invoices/${id}/mark-sent`);
     const pub = await json(owner.get(`/i/${inv.publicToken}`));
     expect(pub.invoice.taxRateLabel).toBe('VAT 20%');
     expect(pub.items[0].taxRateId).toBeUndefined();

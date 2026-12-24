@@ -19,7 +19,7 @@ export {
   createCompany,
   getCompany,
   updateCompany,
-  rotatePortalToken,
+  setCompanyPortal, hidePortalToken,
   softDeleteCompany,
   companyOverview,
   listContacts,
