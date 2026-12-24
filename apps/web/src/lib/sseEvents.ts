@@ -15,7 +15,7 @@ export const HANDLED_EVENTS: ReadonlySet<string> = new Set([
   'git.branch_created', 'git.pr_opened', 'git.pr_merged', 'git.pr_closed',
   // Pull requests and their reviews: the task's block and the project's list.
   'pull_request.opened', 'pull_request.updated', 'pull_request.merged', 'pull_request.closed', 'pull_request.ci_failed',
-  'pull_request.ready_for_review', 'pull_request.reviewed',
+  'pull_request.ready_for_review', 'pull_request.reviewed', 'pull_request.build_read',
   'employee.onboarded', 'employee.exited', 'leave.requested', 'leave.decided',
   'applicant.hired', 'role.updated',
   'agent.run_queued', 'agent.run_started', 'agent.run_finished', 'agent.needs_input',

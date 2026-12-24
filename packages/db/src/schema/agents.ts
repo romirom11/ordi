@@ -186,6 +186,11 @@ export const agentRuns = pgTable('agent_runs', {
   pullRequestId: text('pull_request_id'),
   reviewId: text('review_id'),
   /**
+   * The failed build (pull_request_builds) the run explains, or was sent to
+   * fix (trigger `ci`). A plain id, as above.
+   */
+  buildId: text('build_id'),
+  /**
    * A follow-up on the agent's own pull request (trigger `review` or `ci`,
    * plan 2026-12-24-001, KD6): which of the pull request's rounds it took,
    * and null when a person sent it, which takes none, or when the round was
@@ -277,6 +282,9 @@ export const agentRuns = pgTable('agent_runs', {
   /** One active run per review: its second pass starts when the first has ended. */
   reviewActiveIdx: uniqueIndex('agent_runs_review_active_idx').on(t.reviewId)
     .where(sql`review_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
+  /** One active run per failed build. */
+  buildActiveIdx: uniqueIndex('agent_runs_build_active_idx').on(t.buildId)
+    .where(sql`build_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
   pullRequestIdx: index('agent_runs_pull_request_idx').on(t.pullRequestId, t.createdAt).where(sql`pull_request_id is not null`),
   /** A round is taken once; the pull request's row orders those who want one (KD6). */
   roundIdx: uniqueIndex('agent_runs_pull_request_round_idx').on(t.pullRequestId, t.round).where(sql`round is not null`),

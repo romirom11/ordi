@@ -46,9 +46,10 @@ export const EVENT_TYPES = [
   'pull_request.merged',
   'pull_request.closed',
   'pull_request.ci_failed',
-  // Both for ordi itself, not automations: a draft became ready (a review may start), and a review ended (pages refresh).
+  // For ordi itself, not automations: a draft became ready (a review may start), a review ended, and what is known of a failed build changed (pages refresh).
   'pull_request.ready_for_review',
   'pull_request.reviewed',
+  'pull_request.build_read',
   'employee.onboarded',
   'employee.exited',
   'leave.requested',

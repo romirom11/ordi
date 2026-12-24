@@ -34,6 +34,8 @@ export * from './assistant-prompt';
 export * from './automation-prompt';
 export * from './review-diff';
 export * from './review-prompt';
+export * from './build-log';
+export * from './build-prompt';
 
 // Pure business calc (single source of truth, unit-tested)
 export * from './calc/money';

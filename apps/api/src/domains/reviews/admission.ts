@@ -25,20 +25,22 @@ export async function projectsOfRepository(repositoryId: string): Promise<Array<
 
 /**
  * Of several projects that could review, the one that does: the project of
- * the task the pull request names, else the one that switched review on
- * first (R9).
+ * the task the pull request names, else the one that switched it on first
+ * (R9): review, or the reaction to failed checks.
  */
-export async function pickProject<T extends { projectId: string; settings: SettingsRow | null }>(pr: PullRequestRow, candidates: readonly T[]): Promise<T | null> {
+export async function pickProject<T extends { projectId: string; settings: SettingsRow | null }>(
+  pr: PullRequestRow, candidates: readonly T[], switchedOn: 'reviewEnabledAt' | 'ciEnabledAt' = 'reviewEnabledAt',
+): Promise<T | null> {
   if (candidates.length < 2) return candidates[0] ?? null;
   for (const projectId of (await pullRequestTasks(pr)).keys()) {
     const linked = candidates.find((c) => c.projectId === projectId);
     if (linked) return linked;
   }
-  const since = (c: T) => c.settings?.reviewEnabledAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
+  const since = (c: T) => c.settings?.[switchedOn]?.getTime() ?? Number.MAX_SAFE_INTEGER;
   return [...candidates].sort((a, b) => since(a) - since(b) || a.projectId.localeCompare(b.projectId))[0]!;
 }
 
-/** What stops the project's agent from reviewing; null when nothing does. */
+/** What stops the project's agent from reading a pull request; null when nothing does. */
 export async function agentBlocker(db: DbOrTx, projectId: string, agentUserId: string | null): Promise<Extract<ReviewBlocker, ReviewReason> | null> {
   if (!agentUserId) return 'no_agent';
   const [agent] = await db.select({ profile: agentProfiles, isActive: users.isActive, member: projectMembers.userId }).from(agentProfiles)
@@ -61,7 +63,7 @@ export async function agentBlocker(db: DbOrTx, projectId: string, agentUserId: s
 export interface MonthSpend { spentUsd: number; reservedUsd: number }
 
 /**
- * The month's cost of the project's reviews, by the workspace's calendar,
+ * The month's cost of the project's reviews and build reports, by the workspace's calendar,
  * and what the runs still going may add: each counts at the limit it was
  * admitted with until it reports (R38).
  */

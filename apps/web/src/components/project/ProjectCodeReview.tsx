@@ -13,7 +13,7 @@ import { useCan } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
 import { Link, useSearchParams } from '../../lib/router';
 import {
-  useCodeReviewEdits, useCodeReviewSettings, useProjectReviews, type CodeReviewSettings, type ListedReview,
+  useCodeReviewEdits, useCodeReviewSettings, useProjectBuilds, useProjectReviews, type CodeReviewSettings, type ListedBuild, type ListedReview,
 } from '../../lib/reviews';
 import { useScrollInto } from '../../lib/useScrollInto';
 import { draftState, type Basis, type SettingsField, type SettingsValues } from '../../lib/reviewSettings';
@@ -21,6 +21,8 @@ import { DropdownMenu, MenuItem, toast } from '../overlays';
 import { QueryFeedback } from '../QueryFeedback';
 import { ReviewBadge, ReviewDetails, reviewOutcome } from '../reviews/ReviewDetails';
 import { agentProblem, LIMIT_TOP, readLimit, webAddress, type LimitField } from '../reviews/reviewText';
+import { BuildBadge, BuildDetails } from '../reviews/BuildDetails';
+import { buildLine, latestOf, looksUnrelated } from '../reviews/buildText';
 import { NeedsDecision } from '../reviews/FollowUp';
 import { canAskForReview, giveWorkRule, reviewerRefusal, useAskForReview, type GiveWork } from '../reviews/useAskForReview';
 import { Avatar, Button, EmptySection, Input, ProgressBar, Skeleton, Spinner, Switch, Textarea, appLocale, cn, fmtMoney, fmtRelative } from '../ui';
@@ -48,12 +50,14 @@ extendDict({
     'codeReview.agent.policy': 'You cannot give it work',
     'codeReview.enabled': 'Review pull requests',
     'codeReview.enabledHint': 'Every pull request that opens, leaves draft or gets new commits. While this is off, you can still ask for a review by hand.',
+    'codeReview.ci': 'Explain failed builds',
+    'codeReview.ciHint': 'When the checks of an open pull request fail, the agent reads the logs and explains the likely cause on the task, or the ordi agent that wrote the pull request fixes it; the agent, the budget and the limits are the same as for reviews.',
     'codeReview.maxLines': 'Largest change',
     'codeReview.maxLinesHint': 'Added plus deleted lines. A larger pull request is not reviewed.',
     'codeReview.lines': 'lines',
     'codeReview.monthly': 'Monthly budget',
     'codeReview.spent': 'Spent this month: {spent} of {budget}',
-    'codeReview.reserved': 'Reviews still going may add up to {amount}.',
+    'codeReview.reserved': 'Work still going may add up to {amount}.',
     'codeReview.perReview': 'Limit per review',
     'codeReview.perReviewHint': 'The agent stops when a review has cost this much. The comparison with the task in a public repository is a run of its own, with the same limit.',
     'codeReview.instructions': 'What to pay attention to',
@@ -75,8 +79,8 @@ extendDict({
     'codeReview.openIntegrations': 'Open Integrations',
     'codeReview.byAddress': 'Review one pull request',
     'codeReview.byAddressHint': 'Paste its address: also a draft, or one that names no task.',
-    'codeReview.latest': 'Latest reviews',
-    'codeReview.none': 'No reviews yet',
+    'codeReview.latest': 'Latest reviews and failed builds',
+    'codeReview.none': 'No reviews or failed builds yet',
     'codeReview.more': 'Show more',
   },
   uk: {
@@ -100,12 +104,14 @@ extendDict({
     'codeReview.agent.policy': 'Ви не можете давати йому роботу',
     'codeReview.enabled': 'Перевіряти пулреквести',
     'codeReview.enabledHint': 'Кожен пулреквест, який відкрили, вивели з чернеток або доповнили комітами. Коли вимкнено, ревʼю можна попросити вручну.',
+    'codeReview.ci': 'Пояснювати невдалі збірки',
+    'codeReview.ciHint': 'Коли перевірки відкритого пулреквеста падають, агент читає журнали й пояснює в задачі ймовірну причину, або її виправляє агент ordi, який написав пулреквест; агент, бюджет і ліміти ті самі, що й для ревʼю.',
     'codeReview.maxLines': 'Найбільші зміни',
     'codeReview.maxLinesHint': 'Додані й видалені рядки разом. Більший пулреквест не перевіряється.',
     'codeReview.lines': 'рядків',
     'codeReview.monthly': 'Бюджет на місяць',
     'codeReview.spent': 'Витрачено цього місяця: {spent} із {budget}',
-    'codeReview.reserved': 'Ревʼю, що тривають, можуть додати до {amount}.',
+    'codeReview.reserved': 'Робота, що триває, може додати до {amount}.',
     'codeReview.perReview': 'Ліміт на одне ревʼю',
     'codeReview.perReviewHint': 'Агент зупиняється, коли ревʼю коштувало стільки. У публічному репозиторії порівняння із задачею – окремий запуск із таким самим лімітом.',
     'codeReview.instructions': 'На що зважати',
@@ -127,8 +133,8 @@ extendDict({
     'codeReview.openIntegrations': 'Відкрити «Інтеграції»',
     'codeReview.byAddress': 'Перевірити один пулреквест',
     'codeReview.byAddressHint': 'Вставте його адресу: можна й чернетку або такий, що не називає задачі.',
-    'codeReview.latest': 'Останні ревʼю',
-    'codeReview.none': 'Ревʼю ще не було',
+    'codeReview.latest': 'Останні ревʼю та невдалі збірки',
+    'codeReview.none': 'Ревʼю та невдалих збірок ще не було',
     'codeReview.more': 'Показати ще',
   },
 });
@@ -144,7 +150,7 @@ function Blockers({ settings: s }: { settings: CodeReviewSettings }) {
   const can = useCan();
   if (!s.blockers.length) return null;
   // Nothing chosen yet is a first step, not a fault.
-  const broken = !!s.agent || s.reviewEnabled;
+  const broken = !!s.agent || s.reviewEnabled || s.ciEnabled;
   const fix = (b: ReviewBlocker): { to: string; label: string } | null => {
     if (b === 'no_repository') return can('integrations.manage') ? { to: '/settings/integrations', label: t('codeReview.openIntegrations') } : null;
     const atAgents = b === 'agent_disabled' || b === 'wrong_runtime' || b === 'no_credential' || (b === 'no_agent' && !s.agents.length);
@@ -203,8 +209,8 @@ function AgentPicker({ settings: s, onSave }: { settings: CodeReviewSettings; on
       {s.agent && (
         <>
           <div className="mx-1 my-1 h-px bg-border" />
-          {/* Automatic review needs an agent, so it goes off with it. */}
-          <MenuItem onSelect={() => onSave({ agentUserId: null, reviewEnabled: false })}>{t('codeReview.nobody')}</MenuItem>
+          {/* What runs on its own needs an agent, so it goes off with it. */}
+          <MenuItem onSelect={() => onSave({ agentUserId: null, reviewEnabled: false, ciEnabled: false })}>{t('codeReview.nobody')}</MenuItem>
         </>
       )}
     </DropdownMenu>
@@ -359,27 +365,23 @@ function AskByAddress({ projectId }: { projectId: string }) {
   );
 }
 
-function ReviewRow({ review: r, mayGiveWork }: { review: ListedReview; mayGiveWork: GiveWork }) {
+/** A row of the list: the pull request, what became of it, and the whole of it behind a click. */
+function LatestRow({ pullRequest: pr, page, costUsd, line, children }: {
+  pullRequest: ListedReview['pullRequest']; page: string | null; costUsd: number; line: ReactNode; children: ReactNode;
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const outcome = reviewOutcome(r, t);
-  const page = webAddress(r.postedUrl) ?? webAddress(r.pullRequest.url);
   return (
     <li className="border-b border-border px-3 py-2.5 last:border-0">
       <div className="flex items-start gap-2">
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 items-start gap-2 text-left">
           <ChevronRight size={14} aria-hidden className={cn('mt-0.5 shrink-0 text-faint transition-transform duration-[250ms] ease-smooth-out', open && 'rotate-90')} />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] font-medium"><span className="text-muted-foreground">#{r.pullRequest.number}</span> {r.pullRequest.title}</span>
-            <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              <ReviewBadge status={r.status} />
-              <NeedsDecision reviews={[r]} pr={r.pullRequest} />
-              {outcome && <span>{outcome}</span>}
-              <span className="text-faint">{fmtRelative(r.finishedAt ?? r.createdAt)}</span>
-            </span>
+            <span className="block truncate text-[13px] font-medium"><span className="text-muted-foreground">#{pr.number}</span> {pr.title}</span>
+            <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">{line}</span>
           </span>
         </button>
-        {r.costUsd > 0 && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{fmtMoney(r.costUsd, 'USD')}</span>}
+        {costUsd > 0 && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{fmtMoney(costUsd, 'USD')}</span>}
         {page && (
           <a
             href={page} target="_blank" rel="noreferrer noopener" aria-label={t('reviews.openPullRequest')} title={t('reviews.openPullRequest')}
@@ -389,34 +391,75 @@ function ReviewRow({ review: r, mayGiveWork }: { review: ListedReview; mayGiveWo
           </a>
         )}
       </div>
-      {open && <div className="mt-3 pl-[22px]"><ReviewDetails reviewId={r.id} mayGiveWork={mayGiveWork} /></div>}
+      {open && <div className="mt-3 pl-[22px]">{children}</div>}
     </li>
+  );
+}
+
+function ReviewRow({ review: r, mayGiveWork }: { review: ListedReview; mayGiveWork: GiveWork }) {
+  const outcome = reviewOutcome(r, useT());
+  return (
+    <LatestRow
+      pullRequest={r.pullRequest} page={webAddress(r.postedUrl) ?? webAddress(r.pullRequest.url)} costUsd={r.costUsd}
+      line={<>
+        <ReviewBadge status={r.status} />
+        <NeedsDecision reviews={[r]} pr={r.pullRequest} />
+        {outcome && <span>{outcome}</span>}
+        <span className="text-faint">{fmtRelative(r.finishedAt ?? r.createdAt)}</span>
+      </>}
+    >
+      <ReviewDetails reviewId={r.id} mayGiveWork={mayGiveWork} />
+    </LatestRow>
+  );
+}
+
+function BuildRow({ build: b }: { build: ListedBuild }) {
+  const t = useT();
+  return (
+    <LatestRow
+      pullRequest={b.pullRequest} page={webAddress(b.pullRequest.url)} costUsd={b.costUsd}
+      line={<>
+        <BuildBadge build={b} />
+        {looksUnrelated(b) && <span>{t('builds.unrelated')}</span>}
+        <span className="line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere]">{buildLine(b, null, t)}</span>
+        <span className="text-faint">{fmtRelative(b.finishedAt ?? b.createdAt)}</span>
+      </>}
+    >
+      <BuildDetails buildId={b.id} />
+    </LatestRow>
   );
 }
 
 const PAGE = 10;
 const MOST = 100;
 
-function LatestReviews({ projectId, mayGiveWork }: { projectId: string; mayGiveWork: GiveWork }) {
+/** Reviews and failed builds in one list by date, so that the section is no longer with both. */
+function Latest({ projectId, mayGiveWork }: { projectId: string; mayGiveWork: GiveWork }) {
   const t = useT();
   const [limit, setLimit] = useState(PAGE);
-  const q = useProjectReviews(projectId, { limit });
-  const reviews = q.data?.data ?? [];
+  const reviews = useProjectReviews(projectId, { limit });
+  const builds = useProjectBuilds(projectId, { limit });
+  const failed = [reviews, builds].filter((q) => q.isError && !q.data);
+  const rows = latestOf(reviews.data?.data ?? [], builds.data?.data ?? [], limit);
+  const loading = reviews.isPlaceholderData || builds.isPlaceholderData;
+  const more = !!reviews.data?.nextCursor || !!builds.data?.nextCursor || (reviews.data?.data.length ?? 0) + (builds.data?.data.length ?? 0) > limit;
   return (
     <div>
       <h3 className="mb-1.5 text-[13px] font-semibold">{t('codeReview.latest')}</h3>
-      {q.isPending ? (
+      {failed.length ? (
+        <QueryFeedback pending={failed.some((q) => q.isFetching)} onRetry={() => { for (const q of failed) void q.refetch(); }} />
+      ) : reviews.isPending || builds.isPending ? (
         <Skeleton className="h-14" />
-      ) : !q.data ? (
-        <QueryFeedback pending={q.isFetching} onRetry={() => { void q.refetch(); }} />
-      ) : reviews.length === 0 ? (
+      ) : rows.length === 0 ? (
         <EmptySection icon={<ScanSearch size={14} />} title={t('codeReview.none')} />
       ) : (
         <>
-          <ul className="rounded-lg border border-border bg-card">{reviews.map((r) => <ReviewRow key={r.id} review={r} mayGiveWork={mayGiveWork} />)}</ul>
-          {q.data.nextCursor && limit < MOST && (
-            <Button size="sm" variant="ghost" className="mt-1.5" disabled={q.isPlaceholderData} onClick={() => setLimit((n) => Math.min(MOST, n + 20))}>
-              {q.isPlaceholderData && <Spinner className="h-3 w-3" />} {t('codeReview.more')}
+          <ul className="rounded-lg border border-border bg-card">
+            {rows.map((r) => (r.kind === 'review' ? <ReviewRow key={r.review.id} review={r.review} mayGiveWork={mayGiveWork} /> : <BuildRow key={r.build.id} build={r.build} />))}
+          </ul>
+          {more && limit < MOST && (
+            <Button size="sm" variant="ghost" className="mt-1.5" disabled={loading} onClick={() => setLimit((n) => Math.min(MOST, n + 20))}>
+              {loading && <Spinner className="h-3 w-3" />} {t('codeReview.more')}
             </Button>
           )}
         </>
@@ -492,6 +535,17 @@ export function ProjectCodeReview({ projectId, canWrite }: {
                     />
                   </div>
                 </SettingRow>
+                <SettingRow
+                  label={t('codeReview.ci')}
+                  hint={<>{t('codeReview.ciHint')}{s.canEdit && !s.ciEnabled && s.reviewEnabled && refusal === 'policy' && <span className="mt-1 block text-foreground">{t('reviews.refused.policy')}</span>}</>}
+                >
+                  <div className="flex sm:justify-end">
+                    <Switch
+                      checked={s.ciEnabled} disabled={!s.canEdit || !s.agent || (!s.ciEnabled && !!refusal)} label={t('codeReview.ci')}
+                      onChange={(v) => onSave({ ciEnabled: v }, v ? ['ciEnabled', 'agentUserId'] : undefined)}
+                    />
+                  </div>
+                </SettingRow>
                 <SettingRow label={t('codeReview.maxLines')} hint={t('codeReview.maxLinesHint')}>
                   <LimitInput field="maxChangedLines" settings={s} label={t('codeReview.maxLines')} unit={t('codeReview.lines')} edits={edits} />
                 </SettingRow>
@@ -514,7 +568,7 @@ export function ProjectCodeReview({ projectId, canWrite }: {
                   <p className="mt-0.5 text-xs text-muted-foreground">{t(`reviews.refused.${refusal}`)}</p>
                 </div>
               )}
-              <LatestReviews projectId={projectId} mayGiveWork={giveWorkRule(s, canWrite)} />
+              <Latest projectId={projectId} mayGiveWork={giveWorkRule(s, canWrite)} />
             </div>
           )}
         </>

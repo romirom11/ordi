@@ -7,7 +7,7 @@
 import { useRef } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, type ReviewBlocker, type ReviewComparison, type ReviewFinding, type ReviewFollowUpStatus,
+  AGENT_RUN_ACTIVE_STATUSES, type BuildReport, type ReviewBlocker, type ReviewComparison, type ReviewFinding, type ReviewFollowUpStatus,
 } from '@ordi/shared';
 import { api, ApiError, qs } from './api';
 import { basisOf, planSave, type Basis, type SettingsField, type SettingsValues } from './reviewSettings';
@@ -66,6 +66,41 @@ export interface PullRequest {
   tasks: Array<{ id: string; ref: string; title: string }>;
   updatedAt: string;
   lastReview: Review | null;
+  /** The latest failed build ordi took up; its `headSha` says whether it is of the present commit. */
+  lastBuild: Build | null;
+}
+
+/** What ordi did about the failed checks of one commit (U4). */
+export interface Build {
+  id: string;
+  pullRequestId: string;
+  projectId: string;
+  headSha: string;
+  status: string;
+  /** Why it was skipped or broke off. */
+  reason: string | null;
+  /** While it waits for other checks to fail with it; null also while it waits for the author. */
+  dueAt: string | null;
+  checks: Array<{ name: string; url: string | null }>;
+  /** The project's agent that reads the logs; null when the author has it. */
+  agent: { id: string; name: string } | null;
+  runId: string | null;
+  report: { cause: string; origin: string; confidence: string } | null;
+  followUp: FollowUp | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface BuildDetail extends Omit<Build, 'report'> {
+  report: BuildReport | null;
+  costUsd: number;
+  pullRequest: PullRequest;
+}
+
+/** A row of the project's list of failed builds. */
+export interface ListedBuild extends Build {
+  costUsd: number;
+  pullRequest: ListedReview['pullRequest'];
 }
 
 export interface ReviewDetail extends Omit<Review, 'comparison'> {
@@ -88,6 +123,8 @@ export interface CodeReviewSettings {
   projectId: string;
   agent: { id: string; name: string } | null;
   reviewEnabled: boolean;
+  /** Reacting to failed checks (U4). */
+  ciEnabled: boolean;
   maxChangedLines: number;
   monthlyBudgetUsd: number;
   maxRunUsd: number;
@@ -104,7 +141,11 @@ export const reviewIsActive = (r: { status: string } | null | undefined): boolea
 
 /** Whether what the page says of a review is about to change: it goes on, or its author is at work. */
 const reviewMoves = (r: Pick<Review, 'status' | 'followUp'> | null | undefined): boolean => reviewIsActive(r)
-  || r?.followUp?.status === 'waiting' || (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(r?.followUp?.run?.status ?? '');
+  || r?.followUp?.status === 'waiting' || runs(r?.followUp);
+
+const runs = (f: FollowUp | null | undefined) => (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(f?.run?.status ?? '');
+/** The same of a failed build. */
+const buildMoves = (b: Pick<Build, 'status' | 'followUp'> | null | undefined): boolean => b?.status === 'waiting' || b?.status === 'queued' || b?.status === 'running' || runs(b?.followUp);
 
 /** The live stream refreshes these; while a review goes they also poll, for a stream that dropped. */
 const POLL_MS = 5_000;
@@ -116,7 +157,7 @@ export function useTaskPullRequests(taskId: string, watch = false): UseQueryResu
   return useQuery({
     queryKey: ['task-pull-requests', taskId],
     queryFn: () => api.get<{ data: PullRequest[] }>(`/tasks/${taskId}/pull-requests`).then((r) => r.data),
-    refetchInterval: (q) => ((q.state.data ?? []).some((pr) => reviewMoves(pr.lastReview)) ? POLL_MS : watch ? WATCH_MS : false),
+    refetchInterval: (q) => ((q.state.data ?? []).some((pr) => reviewMoves(pr.lastReview) || buildMoves(pr.lastBuild)) ? POLL_MS : watch ? WATCH_MS : false),
     refetchOnWindowFocus: watch,
   });
 }
@@ -140,6 +181,27 @@ export function useReview(id: string): UseQueryResult<ReviewDetail> {
     queryKey: ['pull-request-review', id],
     queryFn: () => api.get<ReviewDetail>(`/pull-request-reviews/${id}`),
     refetchInterval: (q) => (reviewMoves(q.state.data) ? POLL_MS : false),
+  });
+}
+
+export interface BuildPage { data: ListedBuild[]; nextCursor: string | null }
+
+/** The project's failed builds, newest first. */
+export function useProjectBuilds(projectId: string, opts: { limit: number }): UseQueryResult<BuildPage> {
+  const q = qs({ limit: opts.limit });
+  return useQuery({
+    queryKey: ['project-builds', projectId, q],
+    queryFn: () => api.get<BuildPage>(`/projects/${projectId}/pull-request-builds${q}`),
+    placeholderData: keepPreviousData,
+    refetchInterval: (query) => ((query.state.data?.data ?? []).some(buildMoves) ? POLL_MS : false),
+  });
+}
+
+export function useBuild(id: string): UseQueryResult<BuildDetail> {
+  return useQuery({
+    queryKey: ['pull-request-build', id],
+    queryFn: () => api.get<BuildDetail>(`/pull-request-builds/${id}`),
+    refetchInterval: (q) => (buildMoves(q.state.data) ? POLL_MS : false),
   });
 }
 
@@ -219,9 +281,9 @@ export function useCodeReviewEdits(projectId: string, onFailed: (e: Error) => vo
   };
 }
 
-/** Everything that shows a review: after one was asked for, and on news of the live stream. */
+/** Everything that shows a review or a failed build: after one was asked for, and on news of the live stream. */
 export function invalidateReviews(qc: QueryClient): void {
-  for (const key of ['task-pull-requests', 'project-reviews', 'pull-request-review', 'code-review']) void qc.invalidateQueries({ queryKey: [key] });
+  for (const key of ['task-pull-requests', 'project-reviews', 'pull-request-review', 'project-builds', 'pull-request-build', 'code-review']) void qc.invalidateQueries({ queryKey: [key] });
 }
 
 /** Asks for a review: of a pull request ordi knows, or of one named by its address. */

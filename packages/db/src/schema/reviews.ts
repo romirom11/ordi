@@ -22,6 +22,13 @@ export const codeReviewSettings = pgTable('code_review_settings', {
    * pull request names a task of another.
    */
   reviewEnabledAt: timestamp('review_enabled_at', { withTimezone: true }),
+  /**
+   * Reacting to failed checks (U4), apart from reviews: with the same agent,
+   * instructions and budget. The time says which project of a shared
+   * repository does it, as above.
+   */
+  ciEnabled: boolean('ci_enabled').notNull().default(false),
+  ciEnabledAt: timestamp('ci_enabled_at', { withTimezone: true }),
   /** Added plus deleted lines, as the forge counts them; a larger pull request is skipped. */
   maxChangedLines: integer('max_changed_lines').notNull().default(3000),
   monthlyBudgetUsd: numeric('monthly_budget_usd', { precision: 10, scale: 2 }).notNull().default('25'),
@@ -99,4 +106,52 @@ export const pullRequestReviews = pgTable('pull_request_reviews', {
   pullRequestIdx: index('pull_request_reviews_pr_idx').on(t.pullRequestId, t.createdAt),
   projectIdx: index('pull_request_reviews_project_idx').on(t.projectId, t.createdAt),
   waitingIdx: index('pull_request_reviews_waiting_idx').on(t.pullRequestId).where(sql`follow_up = 'waiting'`),
+}));
+
+/**
+ * A failed build of a pull request (U4, R32-R35): one row per commit whose
+ * checks failed while a project reacts to them, whatever comes of it. Not a
+ * kind of review: it is once per commit, never follows the head, and is
+ * never posted.
+ */
+export const pullRequestBuilds = pgTable('pull_request_builds', {
+  id: pk(),
+  pullRequestId: text('pull_request_id').notNull().references(() => gitPullRequests.id, { onDelete: 'cascade' }),
+  /** The project that reacts: its agent, its budget, its task. */
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  /** The commit whose checks failed. */
+  headSha: text('head_sha').notNull(),
+  status: text('status').notNull().default('waiting'), // waiting | queued | running | done | sent | skipped | failed (BUILD_STATUSES)
+  /** Why it was skipped or failed (BUILD_REASONS). */
+  reason: text('reason'),
+  /**
+   * When the forge is asked again. Whoever takes the row moves it on, which
+   * is its claim: after a crash the row is due again. Null while it waits
+   * for the author's run to end.
+   */
+  dueAt: timestamp('due_at', { withTimezone: true }),
+  attempts: integer('attempts').notNull().default(0),
+  /** The agent that reads the logs; null while nobody does, or when the author fixes it. */
+  agentUserId: text('agent_user_id').references(() => users.id, { onDelete: 'set null' }),
+  /** Its run (agent_runs.id, a plain id). */
+  runId: text('run_id'),
+  /** The failing checks, each by its name and page. */
+  checks: jsonb('checks').notNull().default([]),
+  /** What the run was given: the excerpts of the logs and the diff. Cleared when it ends. */
+  snapshot: jsonb('snapshot'),
+  /** What the agent found (BuildReport). */
+  report: jsonb('report'),
+  /** When the agent told the task about it: at most once. */
+  taskCommentedAt: timestamp('task_commented_at', { withTimezone: true }),
+  /** What became of it with the pull request's author, an agent: as on a review. */
+  followUp: text('follow_up'),
+  followUpReason: text('follow_up_reason'),
+  followUpRunId: text('follow_up_run_id'),
+  finishedAt: timestamp('finished_at', { withTimezone: true }),
+  ...timestamps,
+}, (t) => ({
+  /** Once per commit (R32). */
+  commitIdx: uniqueIndex('pull_request_builds_commit_idx').on(t.pullRequestId, t.headSha),
+  projectIdx: index('pull_request_builds_project_idx').on(t.projectId, t.createdAt),
+  openIdx: index('pull_request_builds_open_idx').on(t.dueAt).where(sql`status in ('waiting', 'queued', 'running')`),
 }));

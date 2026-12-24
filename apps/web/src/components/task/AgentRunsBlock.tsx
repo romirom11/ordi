@@ -132,6 +132,8 @@ export interface AgentRun {
   /** For a run back on the agent's own pull request: which round, and who sent it (a user's id). */
   round: number | null;
   sentBy: string | null;
+  /** The failed build it was sent to fix: looked at once per commit, so there is no Retry. */
+  buildId: string | null;
   commentId: string | null;
   attempts: number;
   nextAttemptAt: string | null;
@@ -477,7 +479,7 @@ export function AgentRunsBlock({ taskId, canWrite, showWhenEmpty, jump }: {
             {runs.map((run, i) => (
               <RunRow
                 key={run.id} run={run} sentBy={run.sentBy ? users.find((u) => u.id === run.sentBy)?.name : undefined}
-                canAct={canAct} canRetry={i === 0} hasActive={hasActive} jump={jump?.runId === run.id ? jump : undefined}
+                canAct={canAct} canRetry={i === 0 && !run.buildId} hasActive={hasActive} jump={jump?.runId === run.id ? jump : undefined}
               />
             ))}
           </div>

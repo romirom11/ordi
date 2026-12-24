@@ -23,6 +23,7 @@ import { sweepCredentialExpiry } from '../domains/agents/credentials';
 import { runSecretExpiry } from '../domains/secrets/service';
 import { writeActivity } from '../core/activity';
 import { runAutomationTicker } from '../domains/automations/service';
+import { sweepBuilds } from '../domains/reviews/builds';
 import { sweepReviews } from '../domains/reviews/service';
 import { pruneFailedCommits } from '../domains/integrations/pull-requests';
 
@@ -396,7 +397,8 @@ export async function runAutomations(now = new Date()): Promise<void> {
   await runAutomationTicker(now);
 }
 
-/** Every minute: reviews of pull requests left halfway – by a restart, or a forge that did not answer – go on. */
+/** Every minute: reviews of pull requests left halfway – by a restart, or a forge that did not answer – go on, and failed builds whose time has come are looked at. */
 export async function runReviewSweep(): Promise<void> {
   await sweepReviews();
+  await sweepBuilds();
 }
