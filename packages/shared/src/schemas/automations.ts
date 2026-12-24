@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { idSchema } from './common';
+import type { McpCallApproval } from '../mcp-tools';
 import { EVENT_TRIGGERS, TRIGGER_EVENT_TYPES, filterableFields, isPullRequestTrigger, type TriggerEventType } from '../events';
 
 /** "09:00": a time of day on the 24-hour clock. */
@@ -130,3 +131,130 @@ export const automationPatchSchema = z.object({
   version: z.number().int(),
 }).refine((v) => !(v.schedule && v.event), { message: 'Give the automation a schedule or an event to start on, not both', path: ['schedule'] });
 export type AutomationPatch = z.infer<typeof automationPatchSchema>;
+
+/* ─────────────────────────── Trying it out ─────────────────────────── */
+
+/**
+ * "Try it" (plan 2026-12-24-003, R24): a dry run of a saved automation, or of
+ * the form as it stands (`draft`, which wins over what is saved). Of a saved
+ * one, who it runs as is the automation's, whatever the draft says. For an
+ * event automation `eventId` is one of its matching events; without it, the
+ * latest.
+ */
+export const automationDryRunSchema = z.object({
+  automationId: idSchema.optional(),
+  draft: z.object({
+    /** Not named yet is no reason not to try it. */
+    name: z.string().trim().max(120).default(''),
+    instruction: fields.instruction,
+    schedule: fields.schedule.optional(),
+    event: fields.event.optional(),
+    maxTurns: fields.maxTurns.default(AUTOMATION_DEFAULTS.maxTurns),
+    maxRunMinutes: fields.maxRunMinutes.default(AUTOMATION_DEFAULTS.maxRunMinutes),
+    notify: fields.notify.default(AUTOMATION_DEFAULTS.notify),
+    runAs: z.enum(AUTOMATION_RUN_AS).default('me'),
+    agentUserId: idSchema.nullable().optional(),
+  }).refine(oneTrigger, { message: 'Give the automation a schedule or an event to start on', path: ['schedule'] }).optional(),
+  eventId: idSchema.optional(),
+}).refine((v) => !!v.automationId || !!v.draft, { message: 'Name an automation, or say what to try', path: ['draft'] })
+  .refine((v) => !!v.automationId || v.draft?.runAs !== 'agent' || !!v.draft?.agentUserId, { message: 'Choose the agent a team automation runs as', path: ['draft', 'agentUserId'] });
+export type AutomationDryRunInput = z.infer<typeof automationDryRunSchema>;
+
+/** The recent events an automation would have started on, to try it with one. */
+export const automationMatchingEventsSchema = z.object({
+  automationId: idSchema.optional(),
+  event: automationEventSchema,
+  runAs: z.enum(AUTOMATION_RUN_AS).default('me'),
+  agentUserId: idSchema.nullable().optional(),
+});
+export type AutomationMatchingEventsInput = z.infer<typeof automationMatchingEventsSchema>;
+
+/** The automation as it was tried, kept with the run (agent_runs.dry_run). */
+export interface AutomationDryRunSpec {
+  /** The saved automation, when it is one. */
+  automationId: string | null;
+  name: string;
+  runAs: AutomationRunAs;
+  /** Whose Inbox a real run's report would reach. */
+  ownerId: string;
+  agentUserId: string | null;
+  instruction: string;
+  trigger: AutomationTrigger;
+  maxTurns: number;
+  maxRunMinutes: number;
+  notify: AutomationNotify;
+  /** Whether a real run's irreversible calls wait for a person's approval. */
+  asksFirst: boolean;
+  /** The event the person picked to try it with; null for the latest one there was. */
+  eventId?: string | null;
+}
+
+/** What makes one version of an automation: a result belongs to exactly this, and its name is no part of it. */
+export type AutomationVersion = Pick<AutomationDryRunSpec, 'runAs' | 'agentUserId' | 'instruction' | 'trigger' | 'maxTurns' | 'maxRunMinutes' | 'notify'>;
+
+/** What it starts on, its keys and days in one order and its time zone left out. */
+function startsOn(trigger: AutomationTrigger): unknown[] {
+  if (trigger.type === 'event') return [trigger.event.type, Object.entries(trigger.event.filters).filter(([, v]) => v).sort(([a], [b]) => (a < b ? -1 : 1)), !!trigger.event.forks];
+  const { schedule: s } = trigger;
+  return s.kind === 'interval' ? [s.kind, s.minutes] : s.kind === 'once' ? [s.kind, s.date, s.time] : [s.kind, [...s.days].sort(), s.time];
+}
+
+/** Whether two are the same version. A time zone not chosen yet is the workspace's, so only two named ones can differ. */
+export function sameAutomationVersion(a: AutomationVersion, b: AutomationVersion): boolean {
+  const key = (v: AutomationVersion) =>
+    JSON.stringify([v.runAs, v.agentUserId ?? null, v.instruction.trim(), v.maxTurns, v.maxRunMinutes, v.notify, startsOn(v.trigger)]);
+  const zone = ({ trigger: x }: AutomationVersion) => (x.type === 'schedule' && x.schedule.kind !== 'interval' ? x.schedule.timezone : undefined);
+  const [za, zb] = [zone(a), zone(b)];
+  return key(a) === key(b) && (!za || !zb || za === zb);
+}
+
+/** An event an automation can be tried with, as its person reads it. */
+export interface AutomationMatchingEvent {
+  id: string;
+  occurredAt: string;
+  /** Who caused it; null for ordi itself. */
+  actorName: string | null;
+  /** The record it is about, by a name the reader may see; null when it has none. */
+  label: string | null;
+}
+
+/** One thing a real run would have done. */
+export interface DryRunCallView {
+  id: string;
+  seq: number;
+  /** The tool's name: an ordi tool's, or the connector's own. */
+  tool: string;
+  /** The connector's slug, for a connector's tool. */
+  connector: string | null;
+  approval: McpCallApproval;
+  /**
+   * The record it is about. `label` null: one the call names and the reader
+   * cannot open, or that is not there. The whole null: it names none.
+   */
+  target: { label: string | null; context: string | null; link: string | null } | null;
+  /** What it would become, by name: the status, the stage, the people. */
+  becomes: string | null;
+  /** The start of the text it would write. */
+  text: string | null;
+  /** Everything it was called with; null where that is not the reader's to see. */
+  arguments: Record<string, unknown> | null;
+}
+
+export interface AutomationDryRunView {
+  id: string;
+  automationId: string | null;
+  name: string;
+  /** What was tried: the result is of this version, with this event, and of nothing else. */
+  tried: AutomationVersion & { eventId: string | null };
+  status: string;
+  /** The report a real run would have sent. */
+  summary: string | null;
+  error: string | null;
+  /** Whether that report would reach the owner's Inbox under the automation's own setting. */
+  wouldReport: boolean;
+  calls: DryRunCallView[];
+  createdAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  costUsd: number | null;
+}

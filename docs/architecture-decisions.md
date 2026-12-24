@@ -629,6 +629,19 @@ Plan: `docs/plans/2026-11-28-001-feature-ai-assistant-and-automations-plan.md`
   before the sweep existed and announcing them all at upgrade would start a
   burst of runs and webhooks.
 
+- **A dry run is a run whose token cannot write (plan 2026-12-24-003, R24).**
+  "Try it" queues an ordinary automation run with a snapshot of what is
+  tried (`agent_runs.dry_run`) and an `automation_id` that names no
+  automation, so nothing that reads or moves an automation's runs finds it,
+  and an api replica of an older version fails it instead of running it for
+  real. The rule sits where the confirm policy does: the MCP endpoint swaps
+  the handler of every tool that is not a read, which holds for a new tool
+  without anybody adding it to a list. It is enforced a second time on the
+  token (`api_tokens.dry_run`): the API refuses it on every mutating request,
+  so a wrong kind on one tool is a failed read, not a write. Simulating
+  writes inside a transaction rolled back at the end was rejected: mail,
+  Slack, webhooks and files do not roll back.
+
 ## 16. Pull requests as records
 
 Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`

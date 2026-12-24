@@ -246,6 +246,13 @@ export const agentRuns = pgTable('agent_runs', {
   summary: text('summary'),
   /** An automation's run that checked, matched nothing and changed nothing: kept out of the Inbox under `when_found`. */
   nothingToReport: boolean('nothing_to_report').notNull().default(false),
+  /**
+   * Set for a dry run of an automation (plan 2026-12-24-003, R24): the
+   * automation as it was tried, saved or not (AutomationDryRunSpec). Such a
+   * run changes nothing. Its automation_id is an id of its own that names no
+   * automation, so it is in no automation's history, limits or Inbox.
+   */
+  dryRun: jsonb('dry_run'),
   error: text('error'),
   /** { inputTokens, outputTokens, costUsd, turns, durationMs } as reported by the runtime. */
   usage: jsonb('usage').notNull().default({}),
@@ -277,6 +284,8 @@ export const agentRuns = pgTable('agent_runs', {
    */
   automationActiveIdx: uniqueIndex('agent_runs_automation_active_idx').on(t.automationId)
     .where(sql`automation_id is not null and event_id is null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
+  /** The dry runs a person started, newest first. */
+  dryRunIdx: index('agent_runs_dry_run_idx').on(t.requestedBy, t.createdAt).where(sql`dry_run is not null`),
   headShaIdx: index('agent_runs_head_sha_idx').on(t.headSha).where(sql`head_sha is not null`),
   automationIdx: index('agent_runs_automation_idx').on(t.automationId, t.createdAt).where(sql`automation_id is not null`),
   /** One active run per review: its second pass starts when the first has ended. */
@@ -309,6 +318,26 @@ export const agentRunEvents = pgTable('agent_run_events', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   runSeqIdx: uniqueIndex('agent_run_events_run_seq_idx').on(t.runId, t.seq),
+}));
+
+/**
+ * What a dry run would have done (plan 2026-12-24-003, R24): each call to a
+ * tool that is not a read, recorded instead of run. The arguments are the
+ * validated ones, cleaned of the run's secret values, with long texts cut.
+ */
+export const agentDryRunCalls = pgTable('agent_dry_run_calls', {
+  id: pk(),
+  runId: text('run_id').notNull().references(() => agentRuns.id, { onDelete: 'cascade' }),
+  seq: integer('seq').notNull(),
+  tool: text('tool').notNull(),
+  /** The connector whose tool it is (its slug); null for an ordi tool. */
+  connector: text('connector'),
+  arguments: jsonb('arguments').notNull().default({}),
+  /** always | maybe | never: whether a real run's call would wait for a person's approval. */
+  approval: text('approval').notNull().default('never'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  runSeqIdx: uniqueIndex('agent_dry_run_calls_run_seq_idx').on(t.runId, t.seq),
 }));
 
 /** Heartbeat of each agent worker process, so Settings can show it online. */

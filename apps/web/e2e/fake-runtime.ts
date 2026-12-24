@@ -45,6 +45,24 @@ export function fakeAssistantRuntime(): RuntimeAdapter {
         const message = read.needsConfirm ? `"${read.name}" was written by ${read.owner}. Read it and run it below.` : `I follow: ${read.instruction}`;
         return { status: 'succeeded', sessionId: `e2e-${Date.now()}`, message, error: null, retryAt: null, report: null, usage };
       }
+      // An automation told to comment on a task does, through ordi's own MCP
+      // server, and reports it (automation-dry-run.spec.ts).
+      const comment = /Comment on (\w+-\d+): ([^\n]+)/.exec(input.prompt);
+      if (comment && !input.resume) {
+        const [, ref, text] = comment as unknown as [string, string, string];
+        const { url, headers } = input.mcpServers.ordi as { url: string; headers: Record<string, string> };
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'comment_on_task', arguments: { taskId: ref, text } } }),
+        });
+        if (!res.ok) throw new Error(`comment_on_task: ${res.status} ${await res.text()}`);
+        const summary = `Commented on ${ref}.`;
+        return {
+          status: 'succeeded', sessionId: `e2e-${Date.now()}`, message: summary, error: null, retryAt: null, usage,
+          report: { status: 'done', summary, verification: null, risks: null, prUrl: null, branch: null, question: null, nothingToReport: false },
+        };
+      }
       // The person's message is the turn's last paragraph, after ordi's context block.
       const said = input.prompt.split('\n\n').at(-1) ?? '';
       // "Take your time" keeps the turn running, so a test can look at it from outside the panel.

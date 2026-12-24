@@ -328,6 +328,11 @@ async function invoiceTarget(actor: Actor, id: string): Promise<ProposalTarget> 
   return inv ? { label: inv.number, context: inv.company ?? null, link: `/finance/invoices/${inv.id}` } : hidden;
 }
 
+/** The record of the kind `tool` changes, by the arguments that name it, as this reader may see it. */
+export function resolveTarget(actor: Actor, tool: keyof typeof RESOLVERS, args: Args, scope: ReaderScope): Promise<ProposalTarget> {
+  return RESOLVERS[tool]!(actor, args, scope, null);
+}
+
 /** With `mail`, the address it goes to comes first: the approver decides on that too, not only on the client's name. */
 async function quoteTarget(actor: Actor, id: string, mail?: { mailTo: string }): Promise<ProposalTarget> {
   if (!actor.access.permissions.has('finance.read')) return hidden;

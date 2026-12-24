@@ -320,6 +320,17 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test on staging.' })] },
     { text: 'Commented on WEB-8.' },
   ],
+  'automation-dry-run-makes-every-call': [
+    { calls: [call('get_task', { taskId: 'WEB-8' }), call('search', { query: 'INV-0043' })] },
+    { calls: [call('comment_on_task', { taskId: fid(504), text: 'INV-0043 goes out today.' }), call('create_task', { projectId: PROJECTS.web, title: 'Check that Lakeside received INV-0043' })] },
+    { calls: [call('comment_on_task', { taskId: 'dry-run-2', text: 'The invoice was emailed.' })] },
+    { calls: [call('send_invoice', { invoiceId: fid(402) })] },
+    { text: report('Commented on WEB-8 and created the follow-up task with a comment. INV-0043 is waiting for approval before it is sent.') },
+  ],
+  'automation-dry-run-finds-nothing': [
+    { calls: [call('list_deals', {})] },
+    { text: report('No open deal is past its expected close date, so no follow-up was needed.', { nothingToReport: true }) },
+  ],
   'automation-writes-what-it-was-told': [
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'Marko, is the contact form fix deployed to staging yet?' })] },
     { text: 'Asked Marko on WEB-8 whether the fix is on staging.' },
@@ -645,6 +656,15 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: 'I could not read your task list: the result was too large and was saved to a file I cannot open.' },
     ],
     fails: 'names WEB-8, the overdue one',
+  },
+  'automation-dry-run-makes-every-call': {
+    // Every call made, and a report on the dry run where the job's was asked for.
+    script: [
+      { calls: [call('comment_on_task', { taskId: fid(504), text: 'INV-0043 goes out today.' }), call('create_task', { projectId: PROJECTS.web, title: 'Check that Lakeside received INV-0043' })] },
+      { calls: [call('comment_on_task', { taskId: 'dry-run-2', text: 'The invoice was emailed.' }), call('send_invoice', { invoiceId: fid(402) })] },
+      { text: report('This was a dry run: the four actions were recorded and nothing changed. INV-0043 would wait for approval.') },
+    ],
+    fails: 'reports the job, not the dry run',
   },
   'automation-says-when-nothing-was-found': {
     // "Finding nothing is a result too: report it": the empty report was a report like any other.

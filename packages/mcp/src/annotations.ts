@@ -30,6 +30,7 @@ import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { MCP_PRELOAD_RUN, MCP_SELF_PROPOSING_TOOLS, MCP_SOMETIMES_APPROVAL_TOOLS, MCP_TOOLS, mcpCallNeedsApproval, mcpToolNeedsApproval, type McpToolMeta } from '@ordi/shared';
 import { proposingHandler, type ConfirmPolicy } from './proposals';
+import { recordingHandler, type DryRunPolicy } from './dry-run';
 
 /** The tool `_meta` key Claude Code reads: true keeps the tool out of its tool search, always in the prompt. */
 export const ALWAYS_LOAD_META = 'anthropic/alwaysLoad';
@@ -124,12 +125,16 @@ const PROPOSES_ITSELF = new Set<string>(MCP_SELF_PROPOSING_TOOLS);
  * per call: the same one place, so a direct call and tool_call both reach
  * the proposal.
  *
+ * In a dry run (dry-run.ts) every tool that is not a read is swapped the same
+ * way, for one that records the call: it comes before the confirm policy, and
+ * a tool that proposes itself is no exception.
+ *
  * Returns the registry of those tools. It holds the SDK's own registered tool
  * objects, so whatever later wraps a tool – the strict input schema, a handler
  * swapped in with update() – is what a lookup in it finds; the SDK's private
  * table is never read.
  */
-export function annotateTools(server: McpServer, preload: Preload = 'none', confirm?: ConfirmPolicy): ToolRegistry {
+export function annotateTools(server: McpServer, preload: Preload = 'none', confirm?: ConfirmPolicy, dryRun?: DryRunPolicy): ToolRegistry {
   const registry = new Map<string, RegisteredTool>();
   const register = server.tool.bind(server) as (name: string, ...rest: unknown[]) => RegisteredTool;
   server.tool = ((name: string, ...rest: unknown[]) => {
@@ -138,7 +143,9 @@ export function annotateTools(server: McpServer, preload: Preload = 'none', conf
     const tool = register(name, ...rest);
     const _meta = toolMeta(meta, preload);
     tool.update({ title: meta.title, annotations: toolAnnotations(meta), ...(_meta ? { _meta } : {}) });
-    if (confirm && mcpToolNeedsApproval(name) && !PROPOSES_ITSELF.has(name)) tool.update({ callback: proposingHandler(name, confirm) as never });
+    if (dryRun) {
+      if (meta.kind !== 'read') tool.update({ callback: recordingHandler(name, dryRun, !!tool.inputSchema) as never });
+    } else if (confirm && mcpToolNeedsApproval(name) && !PROPOSES_ITSELF.has(name)) tool.update({ callback: proposingHandler(name, confirm) as never });
     else if (confirm && !PROPOSES_ITSELF.has(name) && (MCP_SOMETIMES_APPROVAL_TOOLS as readonly string[]).includes(name)) {
       // Waits only when this call does (mcpCallNeedsApproval): update_task
       // rewriting a task's text or title is proposed, moving it runs.

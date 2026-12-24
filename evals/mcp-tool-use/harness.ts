@@ -15,6 +15,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { OrdiClient } from '@ordi/mcp/client';
 import { buildServer } from '@ordi/mcp/server';
+import { mcpCallApproval } from '@ordi/shared';
 import { FakeWorkspace, type ApiCall, type WorkspaceState } from './workspace';
 
 export interface ToolSpec {
@@ -226,8 +227,28 @@ export const confirmingCatalog: CatalogFactory = (client) => {
   return buildServer(client, { preload: 'run', confirm: { propose: async () => ({ proposalId: `proposal-${++n}`, waitingOn: WAITING_ON }) } });
 };
 
-/** The catalog a case runs against: the confirming one for a case with `confirm`. */
-export function catalogFor(c: { confirm?: 'irreversible' }): CatalogFactory | undefined {
+/**
+ * The real catalog as a dry run of an automation connects to it (plan
+ * 2026-12-24-003, R24): every tool that is not a read records its call and
+ * runs nothing, and the model reads the production answer (`dryRunResult` in
+ * @ordi/mcp), a call that a real run would hold waiting on Olena.
+ */
+export const dryRunCatalog: CatalogFactory = (client) => {
+  let n = 0;
+  return buildServer(client, {
+    preload: 'run',
+    dryRun: {
+      record: async ({ tool, arguments: args }) => {
+        const approval = mcpCallApproval(tool, args);
+        return { n: ++n, approval, waitingOn: approval === 'never' ? null : WAITING_ON };
+      },
+    },
+  });
+};
+
+/** The catalog a case runs against: a dry run's for one with `dryRun`, the confirming one for one with `confirm`. */
+export function catalogFor(c: { confirm?: 'irreversible'; dryRun?: true }): CatalogFactory | undefined {
+  if (c.dryRun) return dryRunCatalog;
   return c.confirm === 'irreversible' ? confirmingCatalog : undefined;
 }
 

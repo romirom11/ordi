@@ -57,6 +57,8 @@ export interface AutomationRulesInput {
   /** A team automation's agent; absent for a personal one, which acts as the owner. */
   agentName?: string | null;
   appUrl: string;
+  /** Somebody tries it out: writes are recorded instead of run (plan 2026-12-24-003, R24). */
+  dryRun?: boolean;
 }
 
 /**
@@ -87,6 +89,10 @@ export function buildAutomationRules(input: AutomationRulesInput): string {
     `- "nothingToReport" keeps an empty report out of ${owner}'s Inbox. Set it to true when you checked everything the instruction names, nothing matched ("no open deals", "nothing due this week") and you changed nothing. Leave it false when you found something, when you did something (a comment, an edit, an action that waits for approval), and when a check could not be made: a tool that answered forbidden or failed found nothing out. An instruction that asks for a report every time does not change it: whether an empty report is delivered is ${owner}'s setting, not yours. Write the summary in every case: the automation's run history shows it.`,
     `- ${linkRule(app, 'Link each record the report names')}`,
     '- You have the ordi tools and nothing else: no shell, files or web.',
+    ...(input.dryRun ? [
+      '- This is a dry run: somebody is checking what this automation does before it is left to run. Reads give today\'s data. A tool that would change something answers with "dryRun": true: the call was recorded for them and nothing changed. Make every call the instruction leads to, all the same, and go on after each as if it had worked: the calls you leave out are missing from what they see.',
+      '- Write the report the real run would send, word for word: what it did, and what waits for approval where an answer says "proposed": true. Leave the dry run out of it, and link only records that exist. The one thing to report differently is a real failure: a read that was refused or failed.',
+    ] : []),
   ].join('\n');
 }
 
@@ -119,7 +125,7 @@ export interface AutomationBriefInput {
   trigger: AutomationTrigger;
   /** The instruction, its placeholders already filled from the event (fillPlaceholders). */
   instruction: string;
-  /** What started this run: its schedule, a person's Run now, or an event. */
+  /** What started this run: its schedule, a person's Run now, or an event. A dry run is told what the real one would be. */
   startedBy: { kind: 'schedule' } | { kind: 'manual'; personName: string } | { kind: 'event'; event: AutomationBriefEvent };
   /** The workspace zone the brief tells the time in, when the schedule has none of its own. */
   timeZone: string;

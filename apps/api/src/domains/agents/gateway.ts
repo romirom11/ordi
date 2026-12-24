@@ -10,6 +10,7 @@
 import { Hono } from 'hono';
 import { getDb, schema, eq, and, inArray } from '@ordi/db';
 import { AGENT_RUN_ACTIVE_STATUSES } from '@ordi/shared';
+import { dryRunResult } from '@ordi/mcp/server';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
@@ -20,24 +21,27 @@ import {
   ConnectorNeedsAuthError, loadConnectorBySlug, markNeedsAuth, openUpstream, type ConnectorRow, type UpstreamClient,
 } from './connectors';
 import { recordRunEvent } from './run-events';
+import { recordDryRunCall } from './dry-run-calls';
 
 const { apiTokens, agentRuns, agentConnectors } = schema;
 
 interface RunContext {
   runId: string;
   agentUserId: string;
+  /** Set for a dry run (plan 2026-12-24-003, R24): only the connector's read-only tools run. */
+  dryRunTokenId: string | null;
 }
 
 /** The per-run token identifies the run; anything else is refused. */
 async function resolveRun(bearer: string): Promise<RunContext | null> {
   const { db } = getDb();
-  const [token] = await db.select({ id: apiTokens.id, revokedAt: apiTokens.revokedAt, expiresAt: apiTokens.expiresAt })
+  const [token] = await db.select({ id: apiTokens.id, revokedAt: apiTokens.revokedAt, expiresAt: apiTokens.expiresAt, dryRun: apiTokens.dryRun })
     .from(apiTokens).where(eq(apiTokens.hash, sha256(bearer)));
   if (!token || token.revokedAt || (token.expiresAt && token.expiresAt <= new Date())) return null;
-  const [run] = await db.select({ id: agentRuns.id, agentUserId: agentRuns.agentUserId, status: agentRuns.status })
+  const [run] = await db.select({ id: agentRuns.id, agentUserId: agentRuns.agentUserId, status: agentRuns.status, dryRun: agentRuns.dryRun })
     .from(agentRuns).where(eq(agentRuns.tokenId, token.id));
   if (!run || !(AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(run.status)) return null;
-  return { runId: run.id, agentUserId: run.agentUserId };
+  return { runId: run.id, agentUserId: run.agentUserId, dryRunTokenId: token.dryRun || run.dryRun ? token.id : null };
 }
 
 async function allowed(agentUserId: string, connectorId: string): Promise<boolean> {
@@ -99,15 +103,20 @@ export function pooledConnectionCount(): number {
   return pool.size;
 }
 
+/** The upstream's tools, and which of them it marks read-only, noted for the calls that follow. */
+async function listUpstream(run: RunContext, connector: ConnectorRow) {
+  const { tools } = await (await upstreamFor(run, connector)).listTools();
+  const pooled = pool.get(poolKey(run.runId, connector.id));
+  if (pooled) pooled.reads = new Set(tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name));
+  return tools;
+}
+
 function bridgeServer(run: RunContext, connector: ConnectorRow): Server {
   const server = new Server({ name: `ordi-connector-${connector.slug}`, version: '1.0.0' }, { capabilities: { tools: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     try {
-      const upstream = await upstreamFor(run, connector);
-      const { tools } = await upstream.listTools();
-      const pooled = pool.get(poolKey(run.runId, connector.id));
-      if (pooled) pooled.reads = new Set(tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name));
+      const tools = await listUpstream(run, connector);
       return { tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: (t.inputSchema as { type: 'object' }) ?? { type: 'object' } })) };
     } catch (e) {
       throw await translate(run, connector, e);
@@ -121,6 +130,15 @@ function bridgeServer(run: RunContext, connector: ConnectorRow): Server {
     const readOnly = () => ({ readOnly: pool.get(poolKey(run.runId, connector.id))?.reads?.has(name) ?? false });
     try {
       const upstream = await upstreamFor(run, connector);
+      if (run.dryRunTokenId) {
+        // Asked of the upstream when this process has not listed it yet: a tool nobody vouched for does not run.
+        if (!pool.get(poolKey(run.runId, connector.id))?.reads) await listUpstream(run, connector);
+        if (!readOnly().readOnly) {
+          const recorded = await recordDryRunCall(run.dryRunTokenId, { tool: name, connector: connector.slug, arguments: (request.params.arguments ?? {}) as Record<string, unknown> });
+          await recordRunEvent(run.runId, 'connector_call', { connector: connector.slug, tool: name, ms: Date.now() - startedAt, ok: true, readOnly: false, dryRun: true });
+          return dryRunResult(recorded) as Record<string, unknown>;
+        }
+      }
       const result = await upstream.callTool({ name, arguments: (request.params.arguments ?? {}) as Record<string, unknown> });
       const isError = Boolean((result as { isError?: boolean })?.isError);
       await recordRunEvent(run.runId, 'connector_call', { connector: connector.slug, tool: name, ms: Date.now() - startedAt, ok: !isError, ...readOnly() });

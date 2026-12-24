@@ -344,6 +344,9 @@ export const MCP_TOOLS = {
 
 export type McpToolName = keyof typeof MCP_TOOLS;
 
+/** The tools that change something: every one a dry run records instead of running. */
+export type McpWriteToolName = { [K in McpToolName]: (typeof MCP_TOOLS)[K]['kind'] extends 'read' ? never : K }[McpToolName];
+
 /** The tools a connection with tools on demand lists, in catalog order. */
 export function mcpCoreTools(): McpToolName[] {
   return (Object.keys(MCP_TOOLS) as McpToolName[]).filter((name) => (MCP_TOOLS[name] as McpToolMeta).core === true);
@@ -472,3 +475,19 @@ export function mcpCallNeedsApproval(name: string, args: Record<string, unknown>
   if (name === 'create_recurring_invoice') return args?.autoSend === true;
   return false;
 }
+
+/** Whether a call waits for approval under that policy: every time, never, or as the record it names turns out to be. */
+export type McpCallApproval = 'always' | 'maybe' | 'never';
+
+export function mcpCallApproval(name: string, args: Record<string, unknown> | undefined): McpCallApproval {
+  if (mcpCallNeedsApproval(name, args)) return 'always';
+  return (MCP_SELF_PROPOSING_TOOLS as readonly string[]).includes(name) && SOMETIMES.has(name) ? 'maybe' : 'never';
+}
+
+/**
+ * The requests that are not a GET and still only read: the writing brief,
+ * whose text comes in the body. A dry run may make these (get_writing_brief
+ * needs it) and no other: packages/mcp/src/dry-run.ts keeps its client to
+ * them, and the API its token (core/auth.ts).
+ */
+export const DRY_RUN_READING_POSTS: readonly string[] = ['/content/writing-brief'];
