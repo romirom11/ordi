@@ -18,6 +18,7 @@ import { ATTACHMENT_READ_PERM } from './activity';
 import { ApiException, err } from '../lib/errors';
 import { getPage } from '../domains/kb/service';
 import { canReadAssetVersionFile } from '../domains/content/access';
+import { withoutPayroll } from '../domains/finance/payroll';
 
 /** Which permission covers files hanging off each entity type (shared with the activity feed's rule). */
 export const READ_PERM: Record<string, Permission> = ATTACHMENT_READ_PERM;
@@ -93,7 +94,7 @@ async function readableThroughRecord(actor: Actor, attachmentId: string): Promis
 
   if (perms.has('finance.read')) {
     const [expense] = await db.select({ id: schema.expenses.id }).from(schema.expenses)
-      .where(and(eq(schema.expenses.attachmentId, attachmentId), isNull(schema.expenses.deletedAt))).limit(1);
+      .where(and(eq(schema.expenses.attachmentId, attachmentId), isNull(schema.expenses.deletedAt), withoutPayroll(actor, 'expense', schema.expenses.id))).limit(1);
     if (expense) return true;
   }
 

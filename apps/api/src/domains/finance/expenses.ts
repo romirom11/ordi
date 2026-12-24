@@ -5,7 +5,7 @@
  * together: a change locks the row first, so two at once run one after the
  * other and the entry is reversed and posted again exactly once for each.
  */
-import { getDb, schema, eq, and, isNull, isNotNull, asc, desc, inArray, gte, lte, sql } from '@ordi/db';
+import { getDb, schema, eq, and, isNull, isNotNull, desc, inArray, gte, lte, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import type { ExpenseInput } from '@ordi/shared';
 import type { Actor } from '../../context';
@@ -13,9 +13,9 @@ import { err } from '../../lib/errors';
 import { accessibleProjectIds, assertLiveProject } from '../../core/access';
 import { assertAttachable } from '../../core/file-access';
 import { writeActivity } from '../../core/activity';
-import { PAYROLL } from './months';
 import * as ledger from './ledger.service';
 import type { DbOrTx } from './ledger.service';
+import { categoryNamed, isHiddenPayroll, onPayrollBooks, payrollHidden, seesPayroll, withoutPayroll } from './payroll';
 
 type ExpenseRow = typeof schema.expenses.$inferSelect;
 type Refs = Pick<Partial<ExpenseInput>, 'categoryId' | 'projectId' | 'companyId'>;
@@ -28,6 +28,7 @@ export interface ExpenseFilters { id?: string; projectId?: string; companyId?: s
 /**
  * Every matching expense, newest first, with the names of what it is for. A
  * project the reader cannot open keeps its id, as on invoices, and no name.
+ * Payroll is left out for a reader who may not see it (payroll.ts).
  */
 export async function listExpenses(actor: Actor, f: ExpenseFilters) {
   const { db } = getDb();
@@ -40,6 +41,7 @@ export async function listExpenses(actor: Actor, f: ExpenseFilters) {
     .leftJoin(schema.companies, eq(schema.companies.id, schema.expenses.companyId))
     .where(and(
       isNull(schema.expenses.deletedAt),
+      withoutPayroll(actor, 'expense', schema.expenses.id),
       f.id ? eq(schema.expenses.id, f.id) : undefined,
       f.projectId ? eq(schema.expenses.projectId, f.projectId) : undefined,
       f.companyId ? eq(schema.expenses.companyId, f.companyId) : undefined,
@@ -50,26 +52,10 @@ export async function listExpenses(actor: Actor, f: ExpenseFilters) {
   return rows.map(({ expense, ...names }) => ({ ...expense, ...names }));
 }
 
-/** The categories salaries are booked under: nothing about their expenses is said in a messenger. */
-export async function payrollCategories(): Promise<Set<string>> {
-  const rows = await getDb().db.execute(sql`
-    with recursive payroll as (
-      select id from accounts where code = ${PAYROLL}
-      union select a.id from accounts a join payroll p on a.parent_id = p.id)
-    select id from expense_categories where account_id in (select id from payroll)`) as unknown as { id: string }[];
-  return new Set(rows.map((c) => c.id));
-}
-
-/**
- * The list for a turn held in a messenger (plan 2026-12-24-006, KD7): without
- * the salaries, which are expenses of a category on the Payroll account or
- * under it. `payrollHidden` says some were left out, so nobody takes the rest for all.
- */
-export async function listExpensesWithoutPayroll(actor: Actor, f: ExpenseFilters) {
-  const hidden = await payrollCategories();
-  const all = await listExpenses(actor, f);
-  const data = all.filter((e) => !e.categoryId || !hidden.has(e.categoryId));
-  return { data, payrollHidden: data.length < all.length };
+/** The list as the screen reads it, saying whether payroll was left out of it. */
+export async function expensesPage(actor: Actor, f: ExpenseFilters) {
+  const [data, hidden] = await Promise.all([listExpenses(actor, f), payrollHidden(actor, 'expense')]);
+  return { data, payrollHidden: hidden };
 }
 
 /**
@@ -93,11 +79,11 @@ async function assertRefs(tx: DbOrTx, actor: Actor, next: Refs, before?: Expense
   }
 }
 
-/** The expense, locked until the transaction ends. */
-async function lockExpense(tx: DbOrTx, id: string): Promise<ExpenseRow> {
+/** The expense, locked until the transaction ends. Payroll the person may not see is not there for them. */
+async function lockExpense(tx: DbOrTx, actor: Actor, id: string): Promise<ExpenseRow> {
   const [row] = await tx.select().from(schema.expenses)
     .where(and(eq(schema.expenses.id, id), isNull(schema.expenses.deletedAt))).for('update');
-  if (!row) throw err.notFound('Expense not found');
+  if (!row || await isHiddenPayroll(actor, 'expense', id, tx)) throw err.notFound('Expense not found');
   return row;
 }
 
@@ -126,11 +112,12 @@ export async function updateExpense(actor: Actor, id: string, input: Partial<Exp
   const { db } = getDb();
   if (input.attachmentId) {
     // The receipt it names already is fine; a new one has to be the caller's own upload.
-    const [now] = await db.select({ attachmentId: schema.expenses.attachmentId }).from(schema.expenses).where(eq(schema.expenses.id, id));
+    const [now] = await db.select({ attachmentId: schema.expenses.attachmentId }).from(schema.expenses)
+      .where(and(eq(schema.expenses.id, id), withoutPayroll(actor, 'expense', schema.expenses.id)));
     await assertAttachable(actor, input.attachmentId, now?.attachmentId);
   }
   await db.transaction(async (tx) => {
-    const before = await lockExpense(tx, id);
+    const before = await lockExpense(tx, actor, id);
     await assertRefs(tx, actor, input, before);
     const { amount, markup, ...rest } = input;
     const patch: Partial<ExpenseRow> = Object.fromEntries(Object.entries({
@@ -145,12 +132,13 @@ export async function updateExpense(actor: Actor, id: string, input: Partial<Exp
     const sent = (row: ExpenseRow) => Object.fromEntries((Object.keys(patch) as (keyof ExpenseRow)[]).map((k) => [k, row[k]]));
     await writeActivity(tx, { entityType: 'expense', entityId: id, action: 'updated', before: sent(before), after: sent(after!), actorId: actor.userId, actorType: actor.actorType });
   });
-  return (await listExpenses(actor, { id }))[0];
+  // Moved to a payroll category, it is out of this person's sight from now on.
+  return (await listExpenses(actor, { id }))[0] ?? { id, payrollHidden: !seesPayroll(actor) };
 }
 
 export async function deleteExpense(actor: Actor, id: string): Promise<void> {
   await getDb().db.transaction(async (tx) => {
-    await lockExpense(tx, id);
+    await lockExpense(tx, actor, id);
     await tx.update(schema.expenses).set({ deletedAt: new Date() }).where(eq(schema.expenses.id, id));
     await ledger.reverseExpense(actor, id, tx);
     await writeActivity(tx, { entityType: 'expense', entityId: id, action: 'deleted', actorId: actor.userId, actorType: actor.actorType });
@@ -158,16 +146,29 @@ export async function deleteExpense(actor: Actor, id: string): Promise<void> {
 }
 
 // ─── Categories ──────────────────────────────────────────────────────────────
+/** `payroll`: what is filed here is shown only to those who may see costs. */
 export async function listExpenseCategories() {
-  return getDb().db.select().from(schema.expenseCategories).orderBy(schema.expenseCategories.name);
+  const rows = await getDb().db.select({ category: schema.expenseCategories, payroll: onPayrollBooks(schema.expenseCategories.accountId) })
+    .from(schema.expenseCategories).orderBy(schema.expenseCategories.name);
+  return rows.map(({ category, payroll }) => ({ ...category, payroll }));
+}
+
+/**
+ * Renaming a payroll category, booking it elsewhere or deleting it would show
+ * its amounts to people without access to costs, so it takes that access.
+ */
+async function assertMayChangeCategory(actor: Actor, id: string | null): Promise<void> {
+  if (!id || seesPayroll(actor)) return;
+  const [category] = await getDb().db.select({ payroll: onPayrollBooks(schema.expenseCategories.accountId) })
+    .from(schema.expenseCategories).where(eq(schema.expenseCategories.id, id));
+  if (category?.payroll) throw err.forbidden('This category is for payroll. Changing it requires finance.read_costs', 'finance.read_costs');
 }
 
 /** The category of this name in any case, the oldest when there are several. */
 export async function categoryIdByName(name: string | null, db: DbOrTx = getDb().db): Promise<string | null> {
   if (!name?.trim()) return null;
   const [row] = await db.select({ id: schema.expenseCategories.id }).from(schema.expenseCategories)
-    .where(sql`lower(trim(${schema.expenseCategories.name})) = lower(${name.trim()})`)
-    .orderBy(asc(schema.expenseCategories.id)).limit(1);
+    .where(sql`${schema.expenseCategories.id} = ${categoryNamed(name)}`);
   return row?.id ?? null;
 }
 
@@ -178,8 +179,11 @@ export async function createExpenseCategory(input: { name: string; accountId?: s
   return id;
 }
 
-export async function updateExpenseCategory(id: string, input: { name?: string; accountId?: string | null }) {
+export async function updateExpenseCategory(actor: Actor, id: string, input: { name?: string; accountId?: string | null }) {
   const { db } = getDb();
+  await assertMayChangeCategory(actor, id);
+  // An older category given the name of a payroll one would take its subscriptions over.
+  if (input.name !== undefined) await assertMayChangeCategory(actor, await categoryIdByName(input.name));
   const [before] = await db.select().from(schema.expenseCategories).where(eq(schema.expenseCategories.id, id));
   if (!before) throw err.notFound('Expense category not found');
   const patch: Record<string, unknown> = {};
@@ -191,7 +195,8 @@ export async function updateExpenseCategory(id: string, input: { name?: string; 
 }
 
 /** Refused while an expense is in it: the expense would lose its category without anyone saying so. */
-export async function deleteExpenseCategory(id: string): Promise<void> {
+export async function deleteExpenseCategory(actor: Actor, id: string): Promise<void> {
+  await assertMayChangeCategory(actor, id);
   await getDb().db.transaction(async (tx) => {
     // Locked: an expense being put in this category waits, then finds it gone.
     await tx.select({ id: schema.expenseCategories.id }).from(schema.expenseCategories).where(eq(schema.expenseCategories.id, id)).for('update');

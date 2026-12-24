@@ -251,10 +251,10 @@ export function financeRoutes() {
 
   // ── Recurring payments / subscriptions ──
   app.get('/recurring-payments/summary', guard('finance.read'), async (c) =>
-    c.json(await svc.recurringPaymentsSummary()));
+    c.json(await svc.recurringPaymentsSummary(currentActor(c))));
 
   app.get('/recurring-payments', guard('finance.read'), async (c) =>
-    c.json({ data: await svc.listRecurringPayments({ active: c.req.query('active') }) }));
+    c.json(await svc.listRecurringPayments(currentActor(c), { active: c.req.query('active') })));
 
   app.post('/recurring-payments', guard('finance.write'), async (c) => {
     const body = recurringPaymentInputSchema.parse(await c.req.json());
@@ -273,15 +273,11 @@ export function financeRoutes() {
   });
 
   // ── Expenses ──
-  app.get('/expenses', guard('finance.read'), async (c) => {
-    const actor = currentActor(c);
-    const filters = {
+  app.get('/expenses', guard('finance.read'), async (c) =>
+    c.json(await expenses.expensesPage(currentActor(c), {
       projectId: c.req.query('projectId'), companyId: c.req.query('companyId'), categoryId: c.req.query('categoryId'),
       from: c.req.query('from'), to: c.req.query('to'),
-    };
-    if (actor.restriction) return c.json(await expenses.listExpensesWithoutPayroll(actor, filters));
-    return c.json({ data: await expenses.listExpenses(actor, filters) });
-  });
+    })));
 
   app.post('/expenses', guard('finance.write'), async (c) => {
     const body = expenseInputSchema.parse(await c.req.json());
@@ -311,11 +307,11 @@ export function financeRoutes() {
 
   app.patch('/expense-categories/:id', guard('finance.settings'), async (c) => {
     const body = expenseCategoryUpdateSchema.parse(await c.req.json());
-    return c.json(await expenses.updateExpenseCategory(c.req.param('id'), body));
+    return c.json(await expenses.updateExpenseCategory(currentActor(c), c.req.param('id'), body));
   });
 
   app.delete('/expense-categories/:id', guard('finance.settings'), async (c) => {
-    await expenses.deleteExpenseCategory(c.req.param('id'));
+    await expenses.deleteExpenseCategory(currentActor(c), c.req.param('id'));
     return c.json({ ok: true });
   });
 

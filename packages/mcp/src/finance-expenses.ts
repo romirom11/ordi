@@ -12,6 +12,9 @@ interface Expense {
   categoryName: string | null; projectId: string | null; projectName: string | null; companyId: string | null; companyName: string | null;
 }
 
+/** What the API answers when a correction made the expense payroll and the caller may not see payroll. */
+type Hidden = { id: string; payrollHidden: true };
+
 const DEFAULT_LIMIT = 100;
 
 /** One of the rows by id, key or name in any case; an unknown one is answered with what there is. */
@@ -58,7 +61,7 @@ export function registerExpenseTools(server: McpServer, client: OrdiClient): voi
     const { data, payrollHidden } = await client.get<{ data: Expense[]; payrollHidden?: boolean }>(apiPath`/expenses${queryOf({ from, to, categoryId, projectId, companyId })}`);
     return {
       count: data.length, totals: totals(data), expenses: data.slice(0, limit ?? DEFAULT_LIMIT).map(view),
-      ...(payrollHidden ? { note: 'Payroll expenses are left out, of the count and the totals too: salaries are not shown in messengers.' } : {}),
+      ...(payrollHidden ? { note: 'Payroll expenses are not in the list or the totals: they are shown in ordi to people with finance.read_costs, and never in a messenger.' } : {}),
     };
   }));
 
@@ -93,12 +96,14 @@ export function registerExpenseTools(server: McpServer, client: OrdiClient): voi
   }, ({ expenseId, category: cat, project: proj, companyId, description, ...rest }) => wrap(async () => {
     const onProject = proj ? await project(proj) : null;
     const forClient = companyId !== undefined ? companyId : onProject?.companyId ?? undefined;
-    return view(await client.patch<Expense>(apiPath`/expenses/${expenseId}`, {
+    const saved = await client.patch<Expense | Hidden>(apiPath`/expenses/${expenseId}`, {
       ...rest, ...(description === undefined ? {} : { description: decodeEntities(description) }),
       ...(cat === undefined ? {} : { categoryId: cat === null ? null : (await category(cat)).id }),
       ...(proj === undefined ? {} : { projectId: onProject?.id ?? null }),
       ...(forClient === undefined ? {} : { companyId: forClient }),
-    }));
+    });
+    if (!('payrollHidden' in saved)) return view(saved);
+    return { id: saved.id, note: 'Saved. The expense is payroll now, so this token no longer sees it: that needs finance.read_costs.' };
   }));
 
   server.tool('delete_expense', 'Delete an expense. It leaves every list and total, and its ledger entry is reversed. To correct one, use update_expense.', { expenseId: z.string().describe('See list_expenses') },

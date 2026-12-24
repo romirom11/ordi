@@ -13,6 +13,7 @@ import { requireAuth, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
 import { page } from '../../lib/http';
 import * as ledger from './ledger.service';
+import { payrollHidden } from './payroll';
 
 export function ledgerRoutes() {
   const app = new Hono<AppEnv>();
@@ -39,7 +40,7 @@ export function ledgerRoutes() {
   });
 
   app.get('/ledger/accounts/:id/balance', guard('finance.read'), async (c) =>
-    c.json(await ledger.accountBalance(c.req.param('id'), { from: c.req.query('from'), to: c.req.query('to') })));
+    c.json(await ledger.accountBalance(currentActor(c), c.req.param('id'), { from: c.req.query('from'), to: c.req.query('to') })));
 
   // ── Journal ──
   app.get('/ledger/transactions', guard('finance.read'), async (c) => {
@@ -47,8 +48,9 @@ export function ledgerRoutes() {
       accountId: c.req.query('accountId'), projectId: c.req.query('projectId'), sourceType: c.req.query('sourceType'),
       from: c.req.query('from'), to: c.req.query('to'), limit: c.req.query('limit'),
     });
-    const rows = await ledger.listTransactions(q);
-    return c.json(page(rows, q.limit, (r) => ({ date: r.date, id: r.id })));
+    const actor = currentActor(c);
+    const rows = await ledger.listTransactions(actor, q);
+    return c.json({ ...page(rows, q.limit, (r) => ({ date: r.date, id: r.id })), payrollHidden: await payrollHidden(actor, 'ledger_transaction') });
   });
 
   app.post('/ledger/transactions', guard('finance.write'), async (c) => {

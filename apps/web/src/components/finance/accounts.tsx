@@ -39,6 +39,7 @@ extendDict({
     'coa.deleteBody': 'Delete “{name}”? Only accounts without ledger entries can be deleted.',
     'coa.categories': 'Expense categories',
     'coa.categoriesDesc': 'Each category posts to a ledger account. Unmapped categories use “Other expenses”.',
+    'coa.categoriesPayroll': 'Mapping a category to Payroll hides its amounts from people without access to costs.',
     'coa.addCategory': 'Add category',
     'coa.defaultAccount': 'Other expenses (default)',
     'coa.categoryCreated': 'Category created',
@@ -69,6 +70,7 @@ extendDict({
     'coa.deleteBody': 'Видалити «{name}»? Видаляти можна лише рахунки без проведень.',
     'coa.categories': 'Категорії витрат',
     'coa.categoriesDesc': 'Кожна категорія проводиться на рахунок леджера. Без мапінгу – «Інші витрати».',
+    'coa.categoriesPayroll': 'Якщо категорія проводиться на рахунок зарплат (Payroll), її суми не бачать люди без доступу до собівартості.',
     'coa.addCategory': 'Додати категорію',
     'coa.defaultAccount': 'Інші витрати (за замовчуванням)',
     'coa.categoryCreated': 'Категорію створено',
@@ -287,7 +289,7 @@ export function ExpenseCategoriesBlock() {
       <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
         <Tags size={13} /> {t('coa.categories')}
       </div>
-      <p className="mb-3 text-xs text-muted-foreground">{t('coa.categoriesDesc')}</p>
+      <p className="mb-3 text-xs text-muted-foreground">{t('coa.categoriesDesc')} {t('coa.categoriesPayroll')}</p>
 
       <form
         className="mb-3 flex items-center gap-2"

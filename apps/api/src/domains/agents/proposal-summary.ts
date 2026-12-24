@@ -15,6 +15,7 @@ import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 import { userCanSeeContentItem } from '../content/access';
 import { itemLabel } from '../content/items';
+import { withoutPayroll } from '../finance/payroll';
 import { findRecurring } from '../finance/recurring-rules';
 import { resumeDate } from '../finance/schedule';
 import { getSuggestion } from '../suggestions/service';
@@ -255,11 +256,11 @@ const RESOLVERS: Record<string, Resolver> = {
     const preview = action?.preview?.kind === 'text' ? action.preview.text.split('\n')[0]! : null;
     return { label: s.title, context: [s.reasons[0]?.text, preview].filter(Boolean).join(' · ') || null, link: '/inbox' };
   },
-  // The Expenses list shows the same to every finance reader; its project may be closed to them and is not named.
+  // The Expenses list shows the same to every finance reader, less payroll; its project may be closed to them and is not named.
   delete_expense: async (actor, args) => {
     if (!actor.access.permissions.has('finance.read')) return hidden;
     const { db } = getDb();
-    const [e] = await db.select().from(expenses).where(and(eq(expenses.id, str(args.expenseId)), isNull(expenses.deletedAt)));
+    const [e] = await db.select().from(expenses).where(and(eq(expenses.id, str(args.expenseId)), isNull(expenses.deletedAt), withoutPayroll(actor, 'expense', expenses.id)));
     return e ? { label: e.description || 'Expense', context: `${e.amount} ${e.currency}, ${e.date}`, link: '/finance' } : hidden;
   },
   // Opens on the project settings, where the rates and the hours they would price are.

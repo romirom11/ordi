@@ -10,11 +10,10 @@
 import { getDb, sql } from '@ordi/db';
 import { addMonthsIso } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { hasPerm } from '../../core/rbac';
 import { SYS } from './ledger.service';
+import { payrollExpenses, payrollTransactions, seesPayroll } from './payroll';
 import { isIssued, receivedPayments } from './revenue';
 
-export const PAYROLL = '5000';
 /** The longest table: a mistyped year must not draw thousands of rows. */
 const MAX_MONTHS = 240;
 
@@ -55,22 +54,23 @@ function moves(p: { from: string; to: string }) {
   return sql`
     select date, currency, amount as payment, 0::numeric as income, 0::numeric as expense, false as payroll from (${receivedPayments(p)}) r
     union all
-    select e.date, e.currency, 0, 0, e.amount, coalesce(c.account_id in (select id from payroll), false)
-    from expenses e left join expense_categories c on c.id = e.category_id
+    select e.date, e.currency, 0, 0, e.amount, pe.id is not null
+    from expenses e left join ${payrollExpenses} pe on pe.id = e.id
     where e.deleted_at is null and e.date >= ${p.from} and e.date <= ${p.to}
     union all
     -- By hand: income or a cost against a bank account. Against receivables no money has moved yet.
     select t.date, l.currency, 0,
       sum(case when a.type <> 'revenue' then 0 when l.direction = 'credit' then l.amount else -l.amount end),
       sum(case when a.type <> 'expense' then 0 when l.direction = 'debit' then l.amount else -l.amount end),
-      a.id in (select id from payroll)
+      pt.id is not null
     from ledger_transactions t join ledger_postings l on l.transaction_id = t.id join accounts a on a.id = l.account_id
+      left join ${payrollTransactions} pt on pt.id = t.id
     where t.status = 'posted' and t.source_type in ('income', 'manual') and a.type in ('revenue', 'expense')
       and t.date >= ${p.from} and t.date <= ${p.to}
       and exists (
         select 1 from ledger_postings m join accounts b on b.id = m.account_id
         where m.transaction_id = t.id and m.currency = l.currency and b.type = 'asset' and b.code is distinct from ${SYS.receivable})
-    group by t.id, t.date, l.currency, a.id
+    group by t.id, t.date, l.currency, a.id, pt.id
     union all
     select i.issue_date, i.currency, 0, 0, 0, false from invoices i
     where ${isIssued} and i.issue_date >= ${p.from} and i.issue_date <= ${p.to}`;
@@ -103,21 +103,18 @@ export async function moneyByMonth(actor: Actor, q: { from?: string; to?: string
   const thisMonth = monthOf(new Date().toISOString());
   const to = q.to ?? later(lastDay(thisMonth), q.from ?? '');
   const from = q.from ?? `${addMonths(monthOf(sooner(to, lastDay(thisMonth))), -11)}-01`;
-  const seesPayroll = hasPerm(actor, 'finance.read_costs') || hasPerm(actor, 'people.read_compensation');
+  const all = seesPayroll(actor);
 
   // One snapshot: a payment recorded in between must not be in one half only.
   const [flows, debt] = await db.transaction(async (tx) => [
     await tx.execute(sql`
-      with recursive payroll as (
-        select id from accounts where code = ${PAYROLL}
-        union select a.id from accounts a join payroll p on a.parent_id = p.id)
       select substring(date, 1, 7) as month, currency, payroll, count(*) as documents,
         sum(payment) as payments, sum(income) as income, sum(expense) as expenses
       from (${moves({ from, to })}) m group by 1, 2, 3`) as any[],
     await tx.execute(debts(to)) as any[],
   ], { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-  const seen = flows.filter((r) => seesPayroll || !r.payroll);
+  const seen = flows.filter((r) => all || !r.payroll);
   const activity = [...seen, ...debt].map((r) => r.month as string);
   // Up to today, or to what is already dated later.
   const end = sooner(monthOf(to), sooner(activity.reduce(later, thisMonth), addMonths(thisMonth, 12)));
@@ -158,6 +155,6 @@ export async function moneyByMonth(actor: Actor, q: { from?: string; to?: string
     currencies: [...documents].map(([currency, n]) => ({ currency, documents: n }))
       .sort((a, b) => b.documents - a.documents || a.currency.localeCompare(b.currency)),
     months: months.sort((a, b) => a.month.localeCompare(b.month) || a.currency.localeCompare(b.currency)),
-    payrollHidden: flows.some((r) => r.payroll && !seesPayroll),
+    payrollHidden: flows.some((r) => r.payroll && !all),
   };
 }

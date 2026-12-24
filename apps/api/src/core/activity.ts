@@ -9,6 +9,7 @@ import { ulid } from 'ulid';
 import type { Actor } from '../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds, effectiveProjectRole, isGuest } from './access';
 import { clientVia } from './request-client';
+import { dropPayrollActivity } from '../domains/finance/payroll';
 
 /**
  * Cross-entity feeds (home dashboard): the permission required to see activity
@@ -343,6 +344,8 @@ async function attachmentParents(ids: string[], projectOf: Map<string, string>):
  * nothing about *which* tasks, so the home feed used to narrate private
  * projects – names, titles and all – to anyone holding projects.read. Full
  * audit access (audit.read) is exempt: seeing everything is the point of it.
+ * Payroll is no exception to finance.read_costs: neither audit.read nor having
+ * recorded it shows its trail, which names people and what they were paid for.
  */
 export async function scopeActivityToResources<T extends { entityType: string; entityId: string; action: string }>(
   actor: Actor,
@@ -352,8 +355,8 @@ export async function scopeActivityToResources<T extends { entityType: string; e
   const money = actor.access.permissions.has('finance.read');
   // A budget is the team's: somebody who set one and is a guest by now does not read it in their own feed, nor a guest who sees money.
   const team = !isGuest(actor);
-  const rows = all.filter((r) => !PRIVATE_ACTIVITY.has(r.entityType) && ((money && team) || r.entityType !== 'project_budget')
-    && (team || r.entityType !== 'project' || !r.action.startsWith('budget_'))).map((r) => redactEntryCost(r, actor));
+  const rows = (await dropPayrollActivity(actor, all.filter((r) => !PRIVATE_ACTIVITY.has(r.entityType) && ((money && team) || r.entityType !== 'project_budget')
+    && (team || r.entityType !== 'project' || !r.action.startsWith('budget_'))))).map((r) => redactEntryCost(r, actor));
   if (actor.access.permissions.has('audit.read')) return rows;
   const scoped = rows.filter((r) => PROJECT_SCOPED.has(r.entityType) || SPACE_SCOPED.has(r.entityType)
     || r.entityType === 'attachment' || r.entityType === 'custom_field');

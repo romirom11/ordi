@@ -18,6 +18,7 @@ import type { AccountType } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
+import { isHiddenPayroll, isPayrollAccount, payrollHidden, seesPayroll, withoutPayroll } from './payroll';
 
 /** The default connection or a transaction: a document and its mirror commit together. */
 type Db = ReturnType<typeof getDb>['db'];
@@ -412,7 +413,7 @@ export async function createManualTransaction(actor: Actor, input: {
 export async function voidTransaction(actor: Actor, id: string): Promise<{ reversalId: string }> {
   const { db } = getDb();
   const [tx] = await db.select().from(schema.ledgerTransactions).where(eq(schema.ledgerTransactions.id, id));
-  if (!tx) throw err.notFound('Transaction not found');
+  if (!tx || await isHiddenPayroll(actor, 'ledger_transaction', id)) throw err.notFound('Transaction not found');
   if (tx.status !== 'posted') throw err.domain('Transaction is already void');
   if (tx.sourceType && !['manual', 'income'].includes(tx.sourceType)) {
     throw err.domain('This entry mirrors a document – cancel or delete the document instead', { sourceType: tx.sourceType });
@@ -488,6 +489,11 @@ export async function updateAccount(actor: Actor, id: string, input: {
     if (!parent) throw err.validation('Parent account not found');
     if (parent.type !== before.type) throw err.domain('A sub-account must have the same type as its parent');
   }
+  // Taken from under Payroll, or without its code, its entries would show to people without access to costs.
+  const moved = (['parentId', 'code'] as const).some((k) => input[k] !== undefined && input[k] !== before[k]);
+  if (moved && !seesPayroll(actor) && await isPayrollAccount(id)) {
+    throw err.forbidden('This account is for payroll. Changing its code or parent requires finance.read_costs', 'finance.read_costs');
+  }
   const patch: Record<string, unknown> = {};
   for (const k of ['name', 'code', 'currency', 'parentId', 'archived', 'position'] as const) {
     if (input[k] !== undefined) patch[k] = input[k];
@@ -514,12 +520,14 @@ export async function deleteAccount(actor: Actor, id: string): Promise<void> {
 /**
  * Sign-adjusted balance per currency: assets/expenses grow with debits, the
  * rest with credits. `balance` is the one number older clients read; it is
- * null when the account holds more than one currency.
+ * null when the account holds more than one currency. Payroll is not in the
+ * balance, of the bank either, for a reader who may not see it.
  */
-export async function accountBalance(id: string, params: { from?: string; to?: string }): Promise<{ accountId: string; balance: number | null; balances: { currency: string; balance: number }[] }> {
+export async function accountBalance(actor: Actor, id: string, params: { from?: string; to?: string }): Promise<{ accountId: string; balance: number | null; balances: { currency: string; balance: number }[]; payrollHidden: boolean }> {
   const { db } = getDb();
   const [acc] = await db.select().from(schema.accounts).where(eq(schema.accounts.id, id));
   if (!acc) throw err.notFound('Account not found');
+  const shown = withoutPayroll(actor, 'ledger_transaction', sql`t.id`);
   const debitPositive = acc.type === 'asset' || acc.type === 'expense';
   const rows = await db.execute(sql`
     select p.currency, sum(case when p.direction = 'debit' then p.amount else -p.amount end) as net
@@ -528,19 +536,24 @@ export async function accountBalance(id: string, params: { from?: string; to?: s
     where p.account_id = ${id}
       ${params.from ? sql`and t.date >= ${params.from}` : sql``}
       ${params.to ? sql`and t.date <= ${params.to}` : sql``}
+      ${shown ? sql`and ${shown}` : sql``}
     group by p.currency order by p.currency
   `) as any[];
   const balances = rows.map((r) => ({ currency: r.currency as string, balance: round2(debitPositive ? Number(r.net) : -Number(r.net)) }))
     .filter((b) => b.balance !== 0);
-  return { accountId: id, balance: balances.length > 1 ? null : balances[0]?.balance ?? 0, balances };
+  return {
+    accountId: id, balance: balances.length > 1 ? null : balances[0]?.balance ?? 0, balances,
+    payrollHidden: await payrollHidden(actor, 'ledger_transaction'),
+  };
 }
 
 // ─── journal ──────────────────────────────────────────────────────────────────
-export async function listTransactions(params: {
+export async function listTransactions(actor: Actor, params: {
   accountId?: string; projectId?: string; sourceType?: string; from?: string; to?: string; limit: number;
 }) {
   const { db } = getDb();
   const filters = and(
+    withoutPayroll(actor, 'ledger_transaction', schema.ledgerTransactions.id),
     params.projectId ? eq(schema.ledgerTransactions.projectId, params.projectId) : undefined,
     params.sourceType ? eq(schema.ledgerTransactions.sourceType, params.sourceType) : undefined,
     params.from ? sql`${schema.ledgerTransactions.date} >= ${params.from}` : undefined,

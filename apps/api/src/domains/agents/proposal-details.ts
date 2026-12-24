@@ -19,7 +19,7 @@ import { sha256 } from '../../lib/crypto';
 import { unratedHours } from '../time/rates';
 import { quoteDocument, quoteSendPreview } from '../finance/quotes';
 import { reminderPreview } from '../finance/payment-reminder';
-import { payrollCategories } from '../finance/expenses';
+import { isPayroll } from '../finance/payroll';
 import { formatMoney, invoiceDocument, invoiceSendPreview } from '../finance/service';
 import { findRecurring } from '../finance/recurring-rules';
 import { itemLabels } from '../content/items';
@@ -404,7 +404,7 @@ const READERS: Record<string, Reader> = {
   // A salary's name and amount are never said in a messenger.
   delete_expense: async (_actor, args) => {
     const row = await rowOf(expenses, str(args.expenseId));
-    return { facts: [], state: still(row), hidden: !!row?.categoryId && (await payrollCategories()).has(row.categoryId) };
+    return { facts: [], state: still(row), hidden: !!row && await isPayroll('expense', row.id) };
   },
   apply_rate_to_unbilled_time: async (_actor, args) => {
     const wanted = str(args.project);

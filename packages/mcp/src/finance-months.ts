@@ -22,7 +22,7 @@ export function registerFinanceMonthsTools(server: McpServer, client: OrdiClient
       period: res.period,
       currencies: res.currencies.map((c) => c.currency),
       months: only ? res.months.filter((m) => m.currency === only) : res.months,
-      ...(res.payrollHidden ? { note: 'Payroll was recorded in this period and is not in moneyOut: that needs finance.read_costs or people.read_compensation.' } : {}),
+      ...(res.payrollHidden ? { note: 'Payroll was recorded in this period and is not in moneyOut: that needs finance.read_costs.' } : {}),
     };
   }));
 

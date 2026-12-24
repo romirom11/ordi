@@ -24,6 +24,7 @@ import { byName } from '../../lib/queries';
 import { currencyOptions } from '../../lib/currency';
 import { useDefaultCurrency } from './workspace';
 import { useExpenseCategories } from './expenseCategories';
+import { PayrollHidden } from './notices';
 import {
   Badge, Button, EmptyState, Input, Select, Skeleton, Switch, Spinner,
   cn, fmtMoney, fmtDate,
@@ -145,6 +146,7 @@ interface Subscription {
 interface Summary {
   monthlyTotal: Record<string, number>;
   upcoming: { id: string; name: string; amount: number; currency: string; date: string }[];
+  payrollHidden?: boolean;
 }
 interface CompanyLite { id: string; name: string; defaultCurrency?: string | null }
 
@@ -163,7 +165,7 @@ export function RecurringExpensesSection() {
 
   const listQ = useQuery({
     queryKey: ['recurring-payments'],
-    queryFn: () => api.get<{ data: Subscription[] }>('/recurring-payments'),
+    queryFn: () => api.get<{ data: Subscription[]; payrollHidden?: boolean }>('/recurring-payments'),
   });
   const summaryQ = useQuery({
     queryKey: ['recurring-payments', 'summary'],
@@ -263,6 +265,7 @@ export function RecurringExpensesSection() {
           ))}
         </div>
       )}
+      {(listQ.data?.payrollHidden || summary?.payrollHidden) && <PayrollHidden />}
 
       {rows.length === 0 && !listQ.isLoading && !listQ.isError && (
         <Hint id="subs-intro" title={t('subs.hintTitle')}>{t('subs.hintBody')}</Hint>
