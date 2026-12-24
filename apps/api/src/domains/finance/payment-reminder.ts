@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import { getDb, schema, eq, and, desc } from '@ordi/db';
 import { ulid } from 'ulid';
-import type { InvoiceReminderInput } from '@ordi/shared';
+import { documentDate, documentMoney, type InvoiceReminderInput } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { writeActivity } from '../../core/activity';
 import { err } from '../../lib/errors';
@@ -21,7 +21,6 @@ import { pickSender, runtimeConfig } from '../../lib/runtime-config';
 import { enqueueEmail } from '../../workers/email-delivery';
 import type { DbOrTx } from './ledger.service';
 import { BY_HAND, listReminders, OPEN_INVOICE_STATUSES, owedOn, QUIET_DAYS } from './reminder-letters';
-import { formatDate, formatMoney } from './service';
 
 const DAY_MS = 86_400_000;
 const daysLate = (dueDate: string, today: string): number => Math.round((Date.parse(today) - Date.parse(dueDate)) / DAY_MS);
@@ -65,7 +64,7 @@ export function reminderLetter(f: ReminderFacts, today: string): ReminderLetter 
   const late = daysLate(f.dueDate, today);
   const tone = late > 30 ? 'veryLate' : late > 14 ? 'late' : 'early';
   const vars = {
-    number: f.number, dueDate: formatDate(f.dueDate, locale), amount: formatMoney(f.owed, f.currency), total: formatMoney(f.total, f.currency),
+    number: f.number, dueDate: documentDate(f.dueDate, locale), amount: documentMoney(f.owed, f.currency, locale), total: documentMoney(f.total, f.currency, locale),
   };
   return {
     subject: tr(locale, `reminder.${tone}.subject`, vars),

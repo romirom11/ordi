@@ -5,7 +5,7 @@
  */
 import { getDb, schema, eq, and, isNull, desc, inArray, lte, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { changeEndText, lineAmount, quotedProject, quoteLineTitle, QUOTE_TRANSITIONS, type QuoteKind } from '@ordi/shared';
+import { changeEndText, documentMoney, lineAmount, quotedProject, quoteLineTitle, QUOTE_TRANSITIONS, type QuoteKind } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { env } from '../../env';
 import { err } from '../../lib/errors';
@@ -26,7 +26,7 @@ import { printedOf, renderQuotePdf } from './pdf';
 import { moveInvoiceToProject, type DbOrTx } from './ledger.service';
 import {
   addDays, assertClientProject, assertTransition, billedTo, createInvoice, deliveryError, docTotals, documentSender, documentSends, documentText,
-  formatMoney, getCompanyRow, getWorkspace, insertInvoiceItems, invoiceChanged, resolveTaxRates, senderChoices, taxRateLabel, today,
+  getCompanyRow, getWorkspace, insertInvoiceItems, invoiceChanged, resolveTaxRates, senderChoices, taxRateLabel, today,
   type ItemInput,
 } from './service';
 
@@ -333,7 +333,7 @@ async function quoteMail(q: QuoteRow, company: { billingEmail: string | null }, 
   const locale = asLocale(q.language);
   const when = change && changeEndText(change, locale);
   const vars = {
-    number: q.number, workspace: branding.workspaceName, amount: formatMoney(q.total, q.currency), project: quotedProject(change?.project, locale),
+    number: q.number, workspace: branding.workspaceName, amount: documentMoney(q.total, q.currency, locale), project: quotedProject(change?.project, locale),
     title: change ? quoteLineTitle((await quoteItems(q.id))[0]?.description ?? '').replace(/\.$/, '') : '',
     // A Ukrainian date ends in a full stop of its own.
     end: when ? tr(locale, 'change.end', { when }).replace(/\.\.$/, '.') : '',

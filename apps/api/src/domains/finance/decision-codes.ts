@@ -10,7 +10,7 @@
 import { randomInt } from 'node:crypto';
 import { getDb, schema, eq, and, asc, desc, gt, isNull, lt, ne, or, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { quotedProject } from '@ordi/shared';
+import { documentMoney, quotedProject } from '@ordi/shared';
 import { z } from 'zod';
 import { env } from '../../env';
 import { hmacSha256, hmacSha256Matches } from '../../lib/crypto';
@@ -21,7 +21,6 @@ import { logger } from '../../lib/logger';
 import { pickSender, runtimeConfig } from '../../lib/runtime-config';
 import { changeForClient } from './change-orders';
 import type { DbOrTx } from './ledger.service';
-import { formatMoney } from './service';
 
 type QuoteRow = typeof schema.quotes.$inferSelect;
 
@@ -175,7 +174,7 @@ export async function sendDecisionCode(quoteId: string, input: { address: string
 
   const [branding, change] = await Promise.all([loadBranding(), changeForClient(q)]);
   const locale = asLocale(q.language);
-  const vars = { code, number: q.number, workspace: branding.workspaceName, amount: formatMoney(q.total, q.currency), project: quotedProject(change?.project, locale) };
+  const vars = { code, number: q.number, workspace: branding.workspaceName, amount: documentMoney(q.total, q.currency, locale), project: quotedProject(change?.project, locale) };
   const text = change ? 'changeCode' : 'quoteCode';
   const rendered = renderEmail({ locale, branding, heading: code, paragraphs: [tr(locale, `${text}.body`, vars)], note: tr(locale, 'quoteCode.note') });
   try {

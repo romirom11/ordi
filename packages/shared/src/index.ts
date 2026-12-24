@@ -69,6 +69,7 @@ export * from './calc/markdown';
 export * from './calc/intake';
 export * from './calc/numbering';
 export * from './calc/change-order';
+export * from './calc/document-format';
 export * from './calc/recurring';
 export * from './calc/project-key';
 export * from './calc/scope';

@@ -8,9 +8,9 @@
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import { Skeleton, fmtMoney, fmtDate, cn } from '../../components/ui';
+import { Skeleton, cn } from '../../components/ui';
 import { Download, Landmark, CheckCircle2, AlertTriangle } from 'lucide-react';
-import { equivalentAmount } from '@ordi/shared';
+import { documentDate, documentMoney, documentNumber, equivalentAmount } from '@ordi/shared';
 import { useT, extendDict, I18nProvider, guessLocale } from '../../lib/i18n';
 
 extendDict({
@@ -92,6 +92,10 @@ function InvoiceDocument({ token, data }: { token: string; data: PublicPayload }
   const t = useT();
   const { invoice: iv, items = [], company, workspace, invoiceSettings } = data;
   const cur = iv.currency ?? 'USD';
+  // As its PDF and the emails write them, whatever language this browser speaks.
+  const money = (amount: number | string, currency = cur) => documentMoney(amount, currency, iv.language);
+  const day = (date?: string | null) => documentDate(date, iv.language);
+  const number = (n?: number | string | null) => documentNumber(n, iv.language);
   const total = Number(iv.total ?? 0);
   const paid = Number(data.amountPaid ?? 0);
   const outstanding = Number(data.outstanding ?? total - paid);
@@ -156,8 +160,8 @@ function InvoiceDocument({ token, data }: { token: string; data: PublicPayload }
                 <Requisites taxId={company?.taxId} address={company?.address} taxLabel={t('public.taxId')} />
               </div>
               <div className="col-span-2 space-y-0.5 sm:col-span-1 sm:text-right">
-                <div className="text-slate-500">{t('public.issued')} <span className="font-medium text-slate-700">{fmtDate(iv.issueDate)}</span></div>
-                {iv.dueDate && <div className="text-slate-500">{t('public.due')} <span className="font-medium text-slate-700">{fmtDate(iv.dueDate)}</span></div>}
+                <div className="text-slate-500">{t('public.issued')} <span className="font-medium text-slate-700">{day(iv.issueDate)}</span></div>
+                {iv.dueDate && <div className="text-slate-500">{t('public.due')} <span className="font-medium text-slate-700">{day(iv.dueDate)}</span></div>}
               </div>
             </div>
 
@@ -175,9 +179,9 @@ function InvoiceDocument({ token, data }: { token: string; data: PublicPayload }
                 {items.map((it, i) => (
                   <tr key={String(i)} className="border-b border-slate-100">
                     <td className="py-2.5 pr-4 text-slate-800">{it.description ?? '–'}</td>
-                    <td className="whitespace-nowrap py-2.5 pl-4 text-right tabular-nums sm:pl-6 text-slate-600">{Number(it.quantity ?? 0)}</td>
-                    <td className="whitespace-nowrap py-2.5 pl-4 text-right tabular-nums sm:pl-6 text-slate-600">{fmtMoney(it.unitPrice ?? 0, cur)}</td>
-                    <td className="whitespace-nowrap py-2.5 pl-4 text-right font-medium tabular-nums sm:pl-6 text-slate-900">{fmtMoney(it.amount ?? Number(it.quantity ?? 0) * Number(it.unitPrice ?? 0), cur)}</td>
+                    <td className="whitespace-nowrap py-2.5 pl-4 text-right tabular-nums sm:pl-6 text-slate-600">{number(it.quantity)}</td>
+                    <td className="whitespace-nowrap py-2.5 pl-4 text-right tabular-nums sm:pl-6 text-slate-600">{money(it.unitPrice ?? 0)}</td>
+                    <td className="whitespace-nowrap py-2.5 pl-4 text-right font-medium tabular-nums sm:pl-6 text-slate-900">{money(it.amount ?? Number(it.quantity ?? 0) * Number(it.unitPrice ?? 0))}</td>
                   </tr>
                 ))}
               </tbody>
@@ -189,29 +193,29 @@ function InvoiceDocument({ token, data }: { token: string; data: PublicPayload }
                 {/* Rows that repeat the number above them are left out: the
                     subtotal only next to a discount or tax, the total only
                     next to a payment, else the amount due stands alone. */}
-                {(hasDiscount || hasTax) && <SumRow label={t('public.subtotal')} value={fmtMoney(iv.subtotal ?? 0, cur)} />}
+                {(hasDiscount || hasTax) && <SumRow label={t('public.subtotal')} value={money(iv.subtotal ?? 0)} />}
                 {hasDiscount && (
-                  <SumRow label={t('public.discount')} value={iv.discountType === 'percent' ? `${Number(iv.discountValue)}%` : fmtMoney(iv.discountValue ?? 0, cur)} />
+                  <SumRow label={t('public.discount')} value={iv.discountType === 'percent' ? `${number(iv.discountValue)}%` : money(iv.discountValue ?? 0)} />
                 )}
                 {hasTax && (
-                  <SumRow label={iv.taxRateLabel ? `${t('public.tax')} (${iv.taxRateLabel})` : t('public.tax')} value={fmtMoney(iv.taxTotal ?? 0, cur)} />
+                  <SumRow label={iv.taxRateLabel ? `${t('public.tax')} (${iv.taxRateLabel})` : t('public.tax')} value={money(iv.taxTotal ?? 0)} />
                 )}
                 {paid > 0 && (
                   <>
                     {(hasDiscount || hasTax) && <div className="my-1 border-t border-slate-200" />}
-                    <SumRow label={t('common.total')} value={fmtMoney(total, cur)} bold />
-                    <SumRow label={t('public.paid')} value={fmtMoney(paid, cur)} />
+                    <SumRow label={t('common.total')} value={money(total)} bold />
+                    <SumRow label={t('public.paid')} value={money(paid)} />
                   </>
                 )}
                 <div className="mt-1 flex items-center justify-between border-t-2 px-3 pt-2 text-[15px] font-semibold text-slate-900" style={{ borderColor: accent }}>
                   <span>{isPaid ? t('public.paidInFull') : t('public.amountDue')}</span>
-                  <span className="tabular-nums" style={{ color: accent }}>{fmtMoney(Math.max(0, outstanding), cur)}</span>
+                  <span className="tabular-nums" style={{ color: accent }}>{money(Math.max(0, outstanding))}</span>
                 </div>
                 {equivalent != null && (
                   <div className="px-3 pt-1">
-                    <SumRow label={t('public.payableIn').replace('{currency}', iv.paymentCurrency!)} value={fmtMoney(equivalent, iv.paymentCurrency!)} bold />
+                    <SumRow label={t('public.payableIn').replace('{currency}', iv.paymentCurrency!)} value={money(equivalent, iv.paymentCurrency!)} bold />
                     <p className="text-right text-xs text-slate-400">
-                      {t('public.rateNote').replace('{rate}', String(Number(iv.exchangeRate))).replace('{currency}', iv.paymentCurrency!).replace('{base}', cur)}
+                      {t('public.rateNote').replace('{rate}', number(iv.exchangeRate)).replace('{currency}', iv.paymentCurrency!).replace('{base}', cur)}
                     </p>
                   </div>
                 )}

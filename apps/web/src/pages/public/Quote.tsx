@@ -1,12 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
-import { Button, Badge, Card, Textarea, Skeleton, fmtMoney, fmtDate } from '../../components/ui';
+import { Button, Badge, Card, Textarea, Skeleton } from '../../components/ui';
 import { Check, X, Download } from 'lucide-react';
 import { ScopeLines, type ScopeText } from '../../components/scope/ScopeLines';
 import { useT, extendDict, I18nProvider, guessLocale } from '../../lib/i18n';
-import { changeEndText, quotedProject } from '@ordi/shared';
-import { fmtBillableHours } from '../../components/finance/hours';
+import { changeEndText, documentDate, documentMoney, documentNumber, quotedProject } from '@ordi/shared';
 import { AcceptByCode, refusalOf, type MaskedAddress } from './AcceptByCode';
 
 extendDict({
@@ -97,8 +96,12 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
   const { quote: q, items = [], company, workspace, invoiceSettings, acceptance, questionsTo, change } = data;
   /** The same line said of a change order. */
   const said = (key: 'quote' | 'quoteAccepted' | 'quoteDeclined' | 'quoteClosed' | 'quoteChanged') => t(`public.${change ? key.replace('quote', 'change') : key}`);
-  const changes = change ? ([[t('public.changeEnd'), changeEndText(change, q.language ?? 'en')], [t('public.changeHours'), change.hours === null ? null : fmtBillableHours(change.hours)]] as const).filter(([, value]) => value) : [];
   const cur = q.currency ?? 'USD';
+  // As its PDF and the emails write them, whatever language this browser speaks.
+  const money = (amount: number | string) => documentMoney(amount, cur, q.language);
+  const day = (date?: string | null) => documentDate(date, q.language);
+  const number = (n?: number | string | null) => documentNumber(n, q.language);
+  const changes = change ? ([[t('public.changeEnd'), changeEndText(change, q.language ?? 'en')], [t('public.changeHours'), change.hours === null ? null : number(change.hours)]] as const).filter(([, value]) => value) : [];
   const client = company?.name ?? t('public.client');
   const issuer = workspace?.name ?? '';
   const from = workspace?.legalDetails ?? {};
@@ -140,8 +143,8 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
             {requisites(company).map((l, i) => <div key={i} className="whitespace-pre-line text-xs text-muted-foreground">{l}</div>)}
           </div>
           <div className="col-span-2 sm:col-span-1 sm:text-right">
-            <div className="text-muted-foreground">{t('public.issued')} {fmtDate(q.issueDate)}</div>
-            {q.validUntil && <div className="text-muted-foreground">{t('public.validUntil')} {fmtDate(q.validUntil)}</div>}
+            <div className="text-muted-foreground">{t('public.issued')} {day(q.issueDate)}</div>
+            {q.validUntil && <div className="text-muted-foreground">{t('public.validUntil')} {day(q.validUntil)}</div>}
           </div>
         </div>
 
@@ -167,25 +170,25 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
               <tr key={String(i)} className="border-b border-border align-top last:border-0">
                 <td className="py-2 pr-4">
                   <span className="whitespace-pre-line break-words">{it.description ?? '–'}</span>
-                  <div className="mt-0.5 text-xs tabular-nums text-muted-foreground sm:hidden">{Number(it.quantity ?? 0)} × {fmtMoney(it.unitPrice ?? 0, cur)}</div>
+                  <div className="mt-0.5 text-xs tabular-nums text-muted-foreground sm:hidden">{number(it.quantity)} × {money(it.unitPrice ?? 0)}</div>
                 </td>
-                <td className="hidden whitespace-nowrap py-2 pl-6 text-right tabular-nums sm:table-cell">{Number(it.quantity ?? 0)}</td>
-                <td className="hidden whitespace-nowrap py-2 pl-6 text-right tabular-nums sm:table-cell">{fmtMoney(it.unitPrice ?? 0, cur)}</td>
-                <td className="whitespace-nowrap py-2 pl-4 text-right tabular-nums sm:pl-6">{fmtMoney(it.amount ?? Number(it.quantity ?? 0) * Number(it.unitPrice ?? 0), cur)}</td>
+                <td className="hidden whitespace-nowrap py-2 pl-6 text-right tabular-nums sm:table-cell">{number(it.quantity)}</td>
+                <td className="hidden whitespace-nowrap py-2 pl-6 text-right tabular-nums sm:table-cell">{money(it.unitPrice ?? 0)}</td>
+                <td className="whitespace-nowrap py-2 pl-4 text-right tabular-nums sm:pl-6">{money(it.amount ?? Number(it.quantity ?? 0) * Number(it.unitPrice ?? 0))}</td>
               </tr>
             ))}
           </tbody>
         </table>
 
         <div className="ml-auto max-w-xs space-y-1.5 text-sm">
-          {(hasDiscount || hasTax) && <SumRow label={t('public.subtotal')} value={fmtMoney(q.subtotal ?? 0, cur)} />}
+          {(hasDiscount || hasTax) && <SumRow label={t('public.subtotal')} value={money(q.subtotal ?? 0)} />}
           {hasDiscount && (
-            <SumRow label={t('public.discount')} value={q.discountType === 'percent' ? `${Number(q.discountValue)}%` : fmtMoney(q.discountValue ?? 0, cur)} />
+            <SumRow label={t('public.discount')} value={q.discountType === 'percent' ? `${number(q.discountValue)}%` : money(q.discountValue ?? 0)} />
           )}
           {hasTax && (
-            <SumRow label={q.taxRateLabel ? `${t('public.tax')} (${q.taxRateLabel})` : t('public.tax')} value={fmtMoney(q.taxTotal ?? 0, cur)} />
+            <SumRow label={q.taxRateLabel ? `${t('public.tax')} (${q.taxRateLabel})` : t('public.tax')} value={money(q.taxTotal ?? 0)} />
           )}
-          <SumRow label={t('common.total')} value={fmtMoney(q.total ?? 0, cur)} bold />
+          <SumRow label={t('common.total')} value={money(q.total ?? 0)} bold />
         </div>
 
         {q.scope && <div className="mt-8 border-t border-border pt-6"><ScopeLines scope={q.scope} className="text-sm" /></div>}

@@ -50,7 +50,7 @@ describe('before mail is configured', () => {
     expect(preview.from).toBeNull();
     expect(preview.to).toBe('billing@appricotsoft.test');
     expect(preview.subject).toMatch(/^Рахунок INV-.* від kdn\.agency$/);
-    expect(preview.body).toContain('34.00');
+    expect(preview.body.replace(/\u00a0/g, ' ')).toContain('на суму 34,00 USD. Термін оплати – 30 вересня 2026 р.');
     expect(preview.attachment).toMatch(/^INV-.*\.pdf$/);
     expect(preview.link).toContain('/i/');
     expect(preview.canSend).toBe(true);

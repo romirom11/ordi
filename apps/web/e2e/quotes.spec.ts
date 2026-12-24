@@ -63,3 +63,22 @@ test('with no mail server the client accepts from the link, and the team sees th
   await page.goto(`/finance/quotes/${id}`);
   await expect(page.getByText('from the link, the address was not confirmed')).toBeVisible();
 });
+
+test('a client reads a quote and an invoice in the language they were written in, whatever their phone speaks', async ({ page, browser }) => {
+  await login(page);
+  const company = await api<{ id: string }>(page, 'post', '/companies', { name: `Клієнт ${Date.now()}`, status: 'active' });
+  const phone = await (await browser.newContext({ locale: 'en-US', viewport: { width: 375, height: 812 } })).newPage();
+  for (const [kind, path, until] of [['quotes', 'q', 'validUntil'], ['invoices', 'i', 'dueDate']] as const) {
+    const { id } = await api<{ id: string }>(page, 'post', `/${kind}`, {
+      companyId: company.id, issueDate: '2026-12-01', [until]: '2027-01-10', currency: 'UAH', language: 'uk',
+      items: [{ description: 'Дизайн і верстка сайту клініки з онлайн-записом', quantity: 1.5, unitPrice: 833000 }],
+    });
+    await api(page, 'post', `/${kind}/${id}/mark-sent`);
+    const { publicToken } = await api<{ publicToken: string }>(page, 'get', `/${kind}/${id}`);
+    await phone.goto(`/${path}/${publicToken}`);
+    await expect(phone.getByRole('cell', { name: '1 249 500,00 грн' })).toBeVisible();
+    await expect(phone.getByText('10 січня 2027 р.')).toBeVisible();
+    await expect(phone.getByText(/UAH|January/)).toHaveCount(0);
+  }
+  await phone.context().close();
+});

@@ -4,10 +4,11 @@
  * authenticated), both parties' requisites travel with the payload, and new
  * documents start from the workspace's default notes/terms.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import PDFDocument from 'pdfkit';
 import { getDb, schema, eq } from '@ordi/db';
 import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { seedChartOfAccounts } from '../seed-baseline';
@@ -226,6 +227,24 @@ describe('renderInvoicePdf', () => {
     expect(buf.subarray(0, 5).toString()).toBe('%PDF-');
     // 60 wrapped lines cannot fit one A4 page: the table paginated.
     expect((buf.toString('latin1').match(/\/Type \/Page[^s]/g) ?? []).length).toBeGreaterThan(1);
+  });
+
+  it('writes amounts, dates and numbers by the language of the document', async () => {
+    const text = vi.spyOn(PDFDocument.prototype, 'text');
+    const drawn = async (language: string) => {
+      text.mockClear();
+      await renderInvoicePdf(
+        {
+          number: 'INV-3', currency: 'EUR', issueDate: '2026-09-28', dueDate: '2026-10-05', status: 'sent', subtotal: 33120, taxTotal: 0, total: 30636,
+          discountType: 'percent', discountValue: 7.5, paymentCurrency: 'UAH', exchangeRate: '41.5237', publicToken: 'T', language,
+        },
+        [{ description: 'Site', quantity: 1.5, unitPrice: 22080, amount: 33120 }], { name: 'Acme' }, { name: 'ordi', legalDetails: {}, invoiceSettings: {} },
+      );
+      return text.mock.calls.map((c) => String(c[0]).replace(/\u00a0/g, ' '));
+    };
+    expect(await drawn('uk')).toEqual(expect.arrayContaining(['28 вересня 2026 р.', '5 жовтня 2026 р.', '1,5', '22 080,00 EUR', '33 120,00 EUR', '7,5%', '30 636,00 EUR', '1 272 120,07 грн', 'за курсом 41,5237 UAH за 1 EUR']));
+    expect(await drawn('en')).toEqual(expect.arrayContaining(['28 September 2026', '5 October 2026', '1.5', '€22,080.00', '€33,120.00', '7.5%', '€30,636.00', 'UAH 1,272,120.07', 'at 41.5237 UAH per 1 EUR']));
+    text.mockRestore();
   });
 
   it('skips a truncated PNG logo instead of hanging the process on it', async () => {
