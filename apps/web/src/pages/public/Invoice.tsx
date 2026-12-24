@@ -118,7 +118,7 @@ function InvoiceDocument({ token, data }: { token: string; data: PublicPayload }
           {/* Accent top rule */}
           <div className="h-1.5 w-full" style={{ backgroundColor: accent }} />
 
-          <div className="p-8 sm:p-10">
+          <div className="p-5 sm:p-10">
             {/* Header: brand + invoice meta */}
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0">
@@ -165,22 +165,26 @@ function InvoiceDocument({ token, data }: { token: string; data: PublicPayload }
               </div>
             </div>
 
-            {/* Line items */}
+            {/* Line items. On a phone, as on the quote's page, the quantity and the price go under the description. */}
             <table className="mt-8 w-full text-sm">
               <thead>
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-400" style={{ borderBottom: `2px solid ${accent}` }}>
                   <th className="pb-2 pr-4 font-medium">{t('public.description')}</th>
-                  <th className="whitespace-nowrap pb-2 pl-4 text-right font-medium sm:pl-6">{t('public.qty')}</th>
-                  <th className="whitespace-nowrap pb-2 pl-4 text-right font-medium sm:pl-6">{t('public.price')}</th>
+                  <th className="hidden whitespace-nowrap pb-2 pl-6 text-right font-medium sm:table-cell">{t('public.qty')}</th>
+                  <th className="hidden whitespace-nowrap pb-2 pl-6 text-right font-medium sm:table-cell">{t('public.price')}</th>
                   <th className="whitespace-nowrap pb-2 pl-4 text-right font-medium sm:pl-6">{t('public.amount')}</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((it, i) => (
-                  <tr key={String(i)} className="border-b border-slate-100">
-                    <td className="py-2.5 pr-4 text-slate-800">{it.description ?? '–'}</td>
-                    <td className="whitespace-nowrap py-2.5 pl-4 text-right tabular-nums sm:pl-6 text-slate-600">{number(it.quantity)}</td>
-                    <td className="whitespace-nowrap py-2.5 pl-4 text-right tabular-nums sm:pl-6 text-slate-600">{money(it.unitPrice ?? 0)}</td>
+                  <tr key={String(i)} className="border-b border-slate-100 align-top">
+                    <td className="py-2.5 pr-4 text-slate-800">
+                      {/* Anywhere: a long link must not push the amount off the page. */}
+                      <span className="whitespace-pre-line [overflow-wrap:anywhere]">{it.description ?? '–'}</span>
+                      <div className="mt-0.5 text-xs tabular-nums text-slate-500 sm:hidden">{number(it.quantity)} × {money(it.unitPrice ?? 0)}</div>
+                    </td>
+                    <td className="hidden whitespace-nowrap py-2.5 pl-6 text-right tabular-nums text-slate-600 sm:table-cell">{number(it.quantity)}</td>
+                    <td className="hidden whitespace-nowrap py-2.5 pl-6 text-right tabular-nums text-slate-600 sm:table-cell">{money(it.unitPrice ?? 0)}</td>
                     <td className="whitespace-nowrap py-2.5 pl-4 text-right font-medium tabular-nums sm:pl-6 text-slate-900">{money(it.amount ?? Number(it.quantity ?? 0) * Number(it.unitPrice ?? 0))}</td>
                   </tr>
                 ))}

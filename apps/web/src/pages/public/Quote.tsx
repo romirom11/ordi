@@ -169,7 +169,7 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
             {items.map((it, i) => (
               <tr key={String(i)} className="border-b border-border align-top last:border-0">
                 <td className="py-2 pr-4">
-                  <span className="whitespace-pre-line break-words">{it.description ?? '–'}</span>
+                  <span className="whitespace-pre-line [overflow-wrap:anywhere]">{it.description ?? '–'}</span>
                   <div className="mt-0.5 text-xs tabular-nums text-muted-foreground sm:hidden">{number(it.quantity)} × {money(it.unitPrice ?? 0)}</div>
                 </td>
                 <td className="hidden whitespace-nowrap py-2 pl-6 text-right tabular-nums sm:table-cell">{number(it.quantity)}</td>
