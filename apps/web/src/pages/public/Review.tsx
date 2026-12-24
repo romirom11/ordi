@@ -46,8 +46,9 @@ interface ReviewPayload {
   items: ReviewItem[];
 }
 type Decision = 'approve' | 'return';
-/** What this visitor decided on this page, kept on screen once the post has left the list. */
-interface Decided { item: ReviewItem; decision: Decision }
+/** What this visitor decided on this page: the post stays in its place with it until a reload. */
+interface Answer { decision: Decision; comment: string }
+interface Decided extends Answer { item: ReviewItem }
 
 export function PublicReviewPage({ token }: { token: string }) {
   const t = useT();
@@ -60,6 +61,10 @@ export function PublicReviewPage({ token }: { token: string }) {
   });
   const [name, setName] = useState('');
   const [decided, setDecided] = useState<Decided[]>([]);
+  /** Every post shown here, in the order it first was: a second tap must never find another post under the finger. */
+  const seen = useRef(new Map<string, ReviewItem>());
+  /** The page has just moved under a tap: nothing is answered for a moment, for a second tap was aimed at what stood there before. */
+  const [held, setHeld] = useState(false);
 
   if (q.isLoading) return <Frame><Skeleton className="h-96 w-full" /></Frame>;
   const dead = q.error instanceof ApiError && q.error.status === 404;
@@ -74,8 +79,13 @@ export function PublicReviewPage({ token }: { token: string }) {
     );
   }
   const { brand, workspace, items, settled, expiresAt } = q.data;
-  // Sent back, corrected and in review again: it is for them to read, no longer "decided".
-  const answered = decided.filter((d) => !items.some((i) => i.id === d.item.id));
+  for (const i of items) seen.current.set(i.id, i);
+  const posts = [...seen.current.values()].map((item) => {
+    // By version: sent back, corrected and in review again, it is for them to read, no longer "decided".
+    const answer = decided.find((d) => d.item.id === item.id && d.item.version === item.version);
+    return { item, answer, gone: !answer && !items.some((i) => i.id === item.id) };
+  });
+  const left = posts.filter((p) => !p.answer && !p.gone).length;
   return (
     <Frame>
       <header className="mb-6">
@@ -84,42 +94,34 @@ export function PublicReviewPage({ token }: { token: string }) {
         </div>
         <p className="flex items-center gap-2 text-sm font-medium"><BrandDot color={brand.color} /> {brand.name}</p>
         <h1 className="mt-1 text-2xl font-semibold">{t('review.title')}</h1>
-        {items.length > 0 && <p className="mt-1 text-sm text-muted-foreground">{t('review.intro')} {fill(t('review.left'), { n: items.length })}.</p>}
+        {posts.length > 0 && <p className="mt-1 text-sm text-muted-foreground">{t('review.intro')} {fill(t('review.left'), { n: left })}.</p>}
       </header>
 
-      {items.length > 0 && (
+      {posts.length > 0 && (
         <label className="mb-6 block max-w-sm">
           <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('review.name')}</span>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('review.namePlaceholder')} maxLength={80} autoComplete="name" className="w-full" />
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('review.namePlaceholder')} maxLength={80} autoComplete="name" className="w-full" disabled={left === 0} />
         </label>
       )}
 
       <div className="space-y-5">
-        {items.map((i) => (
+        {posts.map(({ item, answer, gone }) => (
           <Post
-            key={i.id} token={token} item={i} color={brand.color} name={name}
-            onDecided={(decision) => { setDecided((d) => [...d.filter((x) => x.item.id !== i.id), { item: i, decision }]); void q.refetch(); }}
-            onStale={() => q.refetch()}
+            key={item.id} token={token} item={item} answer={answer} gone={gone} held={held} color={brand.color} name={name}
+            onDecided={(a) => { setDecided((d) => [...d.filter((x) => x.item.id !== item.id), { item, ...a }]); void q.refetch(); }}
+            onStale={async () => {
+              const { data } = await q.refetch();
+              setHeld(true);
+              setTimeout(() => setHeld(false), 700);
+              return !!data?.items.some((i) => i.id === item.id);
+            }}
           />
         ))}
-        {items.length === 0 && (
+        {left === 0 && (
           <Card className="p-8 text-center">
             <p className="font-medium">{t('review.doneTitle')}</p>
-            <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{t(settled || answered.length ? 'review.done' : 'review.empty')}</p>
+            <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{t(settled || decided.length ? 'review.done' : 'review.empty')}</p>
           </Card>
-        )}
-        {answered.length > 0 && (
-          <ul className="divide-y divide-border rounded-lg border border-border bg-card" data-testid="review-answered">
-            {answered.map(({ item, decision }) => (
-              <li key={item.id} className="flex items-start gap-2.5 px-4 py-3 text-sm">
-                {decision === 'approve' ? <Check size={16} className="mt-0.5 shrink-0 text-success" aria-hidden /> : <MessageSquare size={16} className="mt-0.5 shrink-0 text-warning" aria-hidden />}
-                <span className="min-w-0">
-                  <span className="font-medium">{t(decision === 'approve' ? 'review.approved' : 'review.returned')}</span>
-                  <span className="block truncate text-muted-foreground">{item.account.network.name}: {item.parts[0]?.body}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
         )}
       </div>
       <footer className="mt-8 text-center text-xs text-faint">{fill(t('review.until'), { date: fmtDate(expiresAt) })}</footer>
@@ -133,9 +135,14 @@ function whenLabel(iso: string): string {
   return zone ? `${fmtWhen(iso)} (${zone})` : fmtWhen(iso);
 }
 
-function Post({ token, item: i, color, name, onDecided, onStale }: {
-  token: string; item: ReviewItem; color: string; name: string;
-  onDecided: (d: Decision) => void; onStale: () => Promise<unknown>;
+function Post({ token, item: i, answer, gone, held, color, name, onDecided, onStale }: {
+  token: string; item: ReviewItem; answer?: Answer; color: string; name: string;
+  /** It left the list without an answer from here: given in another tab or by a colleague, or taken back by the team. */
+  gone: boolean;
+  held: boolean;
+  onDecided: (a: Answer) => void;
+  /** Reads the list again; whether the post is still in it. */
+  onStale: () => Promise<boolean>;
 }) {
   const t = useT();
   const [asking, setAsking] = useState(false);
@@ -145,21 +152,37 @@ function Post({ token, item: i, color, name, onDecided, onStale }: {
   const [read, setRead] = useState(i.shown);
   const changed = read !== i.shown;
   const top = useRef<HTMLElement>(null);
+  /** Set at the tap itself: a second one can come before the buttons are drawn as disabled. */
+  const sending = useRef(false);
   const decide = useMutation({
     mutationFn: (decision: Decision) => api.post(`/r/${encodeURIComponent(token)}/items/${i.id}/decision`, {
       decision, version: i.version, shown: i.shown,
       ...(decision === 'return' ? { comment: comment.trim() } : {}), ...(name.trim() ? { name: name.trim() } : {}),
     }),
     onMutate: () => setError(null),
-    onSuccess: (_r, decision) => onDecided(decision),
+    onSuccess: (_r, decision) => {
+      onDecided({ decision, comment: decision === 'return' ? comment.trim() : '' });
+      setAsking(false);
+      setComment('');
+    },
     onError: (e) => {
       const status = e instanceof ApiError ? e.status : 0;
-      // The version moved: the page shows what is there now, or drops the post when the team took it back.
-      if (status === 409 || status === 404) { setRead(''); void onStale().then(() => top.current?.scrollIntoView({ block: 'start' })); return; }
+      // The version moved: the page shows what is there now, to be read again, or says that it no longer waits.
+      if (status === 409 || status === 404) {
+        setRead('');
+        void onStale().then((still) => { if (still) top.current?.scrollIntoView({ block: 'start' }); });
+        return;
+      }
       setError(t(status === 422 ? 'review.notReady' : 'review.failed'));
     },
+    onSettled: () => { sending.current = false; },
   });
-  const busy = decide.isPending;
+  const send = (decision: Decision) => {
+    if (sending.current) return;
+    sending.current = true;
+    decide.mutate(decision);
+  };
+  const busy = decide.isPending || held;
   return (
     <article ref={top} className="scroll-mt-4 rounded-xl border border-border bg-card" aria-label={`${i.account.network.name} ${i.account.handle}`} data-testid="review-post">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 text-[13px]">
@@ -171,21 +194,31 @@ function Post({ token, item: i, color, name, onDecided, onStale }: {
         )}
       </div>
       <div className="space-y-3 bg-muted/30 px-4 py-4">
-        {changed && (
+        {changed && !gone && (
           <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[13px]">
             <span className="min-w-0 flex-1 basis-56">{t('review.changed')}</span>
-            <Button size="xs" variant="outline" onClick={() => setRead(i.shown)}>{t('review.readAgain')}</Button>
+            <Button size="xs" variant="outline" disabled={held} onClick={() => setRead(i.shown)}>{t('review.readAgain')}</Button>
           </div>
         )}
         <NetworkPreview parts={i.parts} network={i.account.network} handle={i.account.handle} color={color} folded={false} />
         {i.media.length > 0 && <Media media={i.media} />}
       </div>
       <div className="space-y-3 border-t border-border px-4 py-3">
-        {asking ? (
-          <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (comment.trim() && !busy) decide.mutate('return'); }}>
+        {answer ? (
+          <div role="status" className="flex items-start gap-2.5 py-1.5 text-sm" data-testid="review-answer">
+            {answer.decision === 'approve' ? <Check size={16} className="mt-0.5 shrink-0 text-success" aria-hidden /> : <MessageSquare size={16} className="mt-0.5 shrink-0 text-warning" aria-hidden />}
+            <span className="min-w-0">
+              <span className="font-medium">{t(answer.decision === 'approve' ? 'review.approved' : 'review.returned')}</span>
+              {answer.comment && <span className="block whitespace-pre-wrap break-words text-muted-foreground">{answer.comment}</span>}
+            </span>
+          </div>
+        ) : gone ? (
+          <p role="status" className="py-1.5 text-sm text-muted-foreground" data-testid="review-gone">{t('review.gone')}</p>
+        ) : asking ? (
+          <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (comment.trim()) send('return'); }}>
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-muted-foreground">{t('review.comment')}</span>
-              <Textarea autoFocus rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('review.commentPlaceholder')} maxLength={5000} />
+              <Textarea autoFocus rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('review.commentPlaceholder')} maxLength={5000} readOnly={busy} />
             </label>
             <div className="flex gap-2">
               <Button type="submit" variant="primary" disabled={!comment.trim() || busy || changed}>{t('review.send')}</Button>
@@ -194,11 +227,11 @@ function Post({ token, item: i, color, name, onDecided, onStale }: {
           </form>
         ) : (
           <div className="flex flex-wrap gap-2">
-            <Button variant="primary" disabled={busy || changed} onClick={() => decide.mutate('approve')}><Check size={15} /> {t('review.approve')}</Button>
+            <Button variant="primary" disabled={busy || changed} onClick={() => send('approve')}><Check size={15} /> {t('review.approve')}</Button>
             <Button variant="outline" disabled={busy || changed} onClick={() => setAsking(true)}><MessageSquare size={15} /> {t('review.change')}</Button>
           </div>
         )}
-        {error && <p role="alert" className="text-[13px] text-destructive">{error}</p>}
+        {error && !gone && <p role="alert" className="text-[13px] text-destructive">{error}</p>}
       </div>
     </article>
   );
