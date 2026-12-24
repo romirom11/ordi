@@ -485,6 +485,8 @@ describe('accepting', () => {
     const [project] = await db().select().from(schema.projects).where(eq(schema.projects.key, 'FAKE'));
     expect(project).toMatchObject({ name: 'My name', createdBy: idOf('owner') });
     expect(done).toMatchObject({ status: 'accepted', canUndo: false, outcome: { state: 'done', text: 'Made FAKE', href: `/projects/${project!.id}` } });
+    // Closed, it is its title and what came of it: no reasons, fields or drafts to read back.
+    for (const v of [done, await json(as('owner').get(`/suggestions/${done.id}`))]) expect(v).toMatchObject({ title: expect.any(String), reasons: [], actions: [] });
     expect(await mine()).toMatchObject({ today: [], unseen: 0 });
     for (const path of ['reopen', 'dismiss', 'accept']) expect(await code(as('owner').post(`/suggestions/${s.id}/${path}`, run(edited))), path).toBe('domain_rule');
   });
@@ -515,7 +517,7 @@ describe('accepting', () => {
 
     world.set('a', []);
     const gone = await json(as('owner').post(`/suggestions/${s.id}/accept`, run(s)));
-    expect(gone).toMatchObject({ status: 'resolved', outcome: null });
+    expect(gone).toMatchObject({ status: 'resolved', outcome: null, reasons: [], actions: [] });
     expect(await db().select().from(schema.projects)).toHaveLength(0);
   });
 

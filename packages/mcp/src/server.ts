@@ -7,7 +7,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
   COMPANY_STATUSES, CUSTOM_FIELD_ENTITIES, CUSTOM_FIELD_TYPES, LEAD_STATUSES,
-  LEAD_ACTIVITY_OUTCOME_STATUSES, SALES_ACTIVITY_TYPES, WRITABLE_LEAD_STATUSES,
+  LEAD_ACTIVITY_OUTCOME_STATUSES, LEAD_SENT_STATUSES, SALES_ACTIVITY_TYPES, WRITABLE_LEAD_STATUSES,
   dateOnlySchema, docToText, textToDoc,
 } from '@ordi/shared';
 import { OrdiClient } from './client';
@@ -524,13 +524,16 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   return client.patch(apiPath`/leads/${leadId}`, patch);
 }));
 
-  server.tool('schedule_sales_activity', 'Schedule the next sales action for exactly one lead or deal', {
+  server.tool('schedule_sales_activity', 'Schedule the next sales action for exactly one lead or deal. With completed: true it records one that is already done instead – a message the person has sent, a call they made. It sends nothing.', {
   leadId: z.string().optional(), dealId: z.string().optional(), type: z.enum(SALES_ACTIVITY_TYPES),
-  dueAt: z.string().describe('ISO date-time'), channel: z.string().optional(),
-  subject: z.string().optional(), context: z.string().optional(), ownerId: z.string().optional(),
+  dueAt: z.string().optional().describe('ISO date-time; required unless completed, and then when it was done (now if left out)'), channel: z.string().optional(),
+  subject: z.string().optional(), context: z.string().optional().describe('The message or the notes'), ownerId: z.string().optional(), contactId: z.string().optional(),
+  completed: z.boolean().optional().describe('It is already done: record it instead of planning it'),
+  leadStatus: z.enum(LEAD_SENT_STATUSES).optional().describe('With completed, where that leaves the lead: waiting_reply after a message'),
   templateId: z.string().optional().describe('Optional reusable message template; placeholders are rendered by the API'),
 }, (args) => wrap(async () => {
   if ((args.leadId ? 1 : 0) + (args.dealId ? 1 : 0) !== 1) throw new Error('Exactly one of leadId or dealId is required');
+  if (!args.completed && !args.dueAt) throw new Error('dueAt is required for a planned activity');
   return client.post('/sales-activities', args);
 }));
 

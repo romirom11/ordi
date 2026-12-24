@@ -21,5 +21,18 @@ export function draftBody(d: Draft, values: Readonly<Record<string, string>>): {
   return { action: d.action, rev: d.rev, edits };
 }
 
+/** The first line still waiting for the person to write it, with where it stands in the text. */
+export function unwritten(d: Draft, values: Readonly<Record<string, string>>): { key: string; from: number; to: number } | null {
+  for (const f of d.fields) {
+    if (!f.fillIn) continue;
+    const text = values[f.key] ?? '';
+    const bracketed = text.indexOf(`[${f.fillIn}]`);
+    if (bracketed >= 0) return { key: f.key, from: bracketed, to: bracketed + f.fillIn.length + 2 };
+    const at = text.indexOf(f.fillIn);
+    if (at >= 0) return { key: f.key, from: at, to: at + f.fillIn.length };
+  }
+  return null;
+}
+
 /** The action became another one while the form was open: sending is refused until the person looks. */
 export const isOutdated = (d: Draft, now: Pick<SuggestionActionView, 'rev'>): boolean => d.rev !== now.rev;

@@ -46,6 +46,8 @@ export interface SuggestionFieldView {
   value: string;
   edited: boolean;
   optional: boolean;
+  /** A line of the draft only the person can write, as it stands there in brackets: accepting is refused while it does. */
+  fillIn: string | null;
 }
 
 export interface SuggestionActionView {
@@ -58,6 +60,10 @@ export interface SuggestionActionView {
   fields: SuggestionFieldView[];
   /** The button opens the form instead of running: a value has to be chosen by the person. */
   editFirst: boolean;
+  /** The form's own button, when opening the form and sending it are not the same thing. */
+  submitLabel: string | null;
+  /** The field whose text is copied when the form is sent: the person takes it to where they write. */
+  copyField: string | null;
   preview: SuggestionPreview | null;
   /** On a connection that asks before irreversible actions, accepting it waits for the person's approval. */
   needsApproval: boolean;
@@ -72,6 +78,8 @@ export interface SuggestionOutcome {
   text: string | null;
   /** The record it made or changed. */
   href: string | null;
+  /** A text the person now sends themselves: ordi writes to no client. */
+  copy: string | null;
   at: string;
 }
 

@@ -46,7 +46,7 @@ export interface Match<Facts extends object> {
    * lead's last reply, never a count of days.
    */
   fingerprint: string;
-  /** 0-100, how much it matters. About 80: money or a client is waiting. 50: someone's work is. 30: worth a look. */
+  /** How much it matters, 0 to 100, from the one scale in scores.ts, which also says what may pass 100. */
   score: number;
 }
 
@@ -66,6 +66,8 @@ export interface ActionField {
   value: string;
   /** May be left empty. Otherwise an empty value is refused. */
   optional?: boolean;
+  /** What stands in brackets in `value` for the person to write themselves. Accepting is refused while it is still there. */
+  fillIn?: string;
 }
 
 /** Field key -> its value, the person's edits applied. */
@@ -89,8 +91,16 @@ export interface ToolAction {
   preview?(values: FieldValues): SuggestionPreview | null;
   /** The button opens the form instead of running: the person has to choose a value (a new deadline). */
   editFirst?: boolean;
-  /** One line on what it did, and where that is. `result` is the tool's JSON answer (its text when it is not JSON). */
-  done?(result: any, values: FieldValues): { text: string; href?: string };
+  /** The form's button, when it says more than the card's: "Answer" opens, "Copy and record as sent" does it. */
+  submitLabel?: string;
+  /** The field whose text the form copies as it is sent. For what the person sends themselves; pair it with `done().copy`. */
+  copyField?: string;
+  /**
+   * One line on what it did, and where that is. `copy`: a text the person now
+   * takes elsewhere, a message ordi cannot send itself; the line has a button
+   * for it. `result` is the tool's JSON answer (its text when it is not JSON).
+   */
+  done?(result: any, values: FieldValues): { text: string; href?: string; copy?: string };
 }
 
 /** Opens a page and decides nothing. */

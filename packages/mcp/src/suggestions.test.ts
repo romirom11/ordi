@@ -9,7 +9,7 @@ import { buildServer } from './server';
 import type { ProposedCall } from './proposals';
 
 const action = (over: Partial<SuggestionActionView>): SuggestionActionView => ({
-  id: 'run', label: 'Run', href: null, tool: 'create_project', fields: [], editFirst: false, preview: null, needsApproval: false, rev: 'r1', ...over,
+  id: 'run', label: 'Run', href: null, tool: 'create_project', fields: [], editFirst: false, submitLabel: null, copyField: null, preview: null, needsApproval: false, rev: 'r1', ...over,
 });
 const view = (actions: SuggestionActionView[]): SuggestionView => ({
   id: 's1', kind: 'k', kindLabel: 'K', status: 'open', title: 'T', href: '/x', reasons: [], actions, today: true, seen: false,
@@ -80,5 +80,34 @@ describe('toolErrorReason', () => {
     expect(toolErrorReason(toolErrorText(new OrdiApiError(400, 'validation_error', 'Validation failed', { field: 'name' })))).toBe('Validation failed (field: name).');
     expect(toolErrorReason(toolErrorText(new OrdiApiError(409, 'version_conflict', 'It has changed', { version: 4 })))).toBe('It has changed.');
     expect(toolErrorReason('Something plain')).toBe('Something plain');
+  });
+
+  it('shows the line the person has to write, and that recording as sent sends nothing', async () => {
+    const answer = action({
+      id: 'answer', label: 'Answer', editFirst: true, submitLabel: 'Copy and record as sent', copyField: 'text',
+      fields: [{ key: 'text', kind: 'long_text', label: 'Your message', value: 'Hi. [Your answer]', edited: false, optional: false, fillIn: 'Your answer' }],
+    });
+    const { accept } = await connect([answer], false);
+    const [shown] = JSON.parse((await accept({ action: 'answer' })).text).actions;
+    expect(shown.fields).toEqual([{ key: 'text', label: 'Your message', kind: 'long_text', value: 'Hi. [Your answer]', writeFirst: '[Your answer]' }]);
+    expect(shown.note).toBe('Copy and record as sent: ordi sends nothing itself. Accept only when the person has the text and sends it.');
+  });
+});
+
+describe('schedule_sales_activity', () => {
+  it('plans with a date, records with completed, and asks for one of the two', async () => {
+    const posts: unknown[] = [];
+    const api = new OrdiClient({ baseUrl: 'http://test', token: 't' });
+    api.post = async <T>(path: string, body: unknown) => { posts.push([path, body]); return { id: 'a1' } as T; };
+    const client = new Client({ name: 'test', version: '0' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await buildServer(api, {}).connect(b);
+    await client.connect(a);
+    const call = async (args: Record<string, unknown>) => (await client.callTool({ name: 'schedule_sales_activity', arguments: args })).isError === true;
+    const done = { leadId: 'l1', contactId: 'c1', type: 'follow_up', channel: 'Email', context: 'Hi', completed: true, leadStatus: 'waiting_reply' };
+    expect(await call(done)).toBe(false);
+    expect(posts).toEqual([['/sales-activities', done]]);
+    expect(await call({ leadId: 'l1', type: 'follow_up' })).toBe(true);
+    expect(await call({ leadId: 'l1', type: 'follow_up', dueAt: '2026-12-28T10:00:00Z' })).toBe(false);
   });
 });

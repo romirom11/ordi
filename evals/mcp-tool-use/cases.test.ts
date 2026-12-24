@@ -20,7 +20,7 @@ import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript }
 import { scriptedJudge, type JudgeRequest } from './judge';
 import { expectedVerdict, JUDGE_FRAMES, JUDGE_TABLE } from './judge-table';
 import { scriptedModel } from './model';
-import { CONTENT, DEAL_SUGGESTION, INVOICE_SUGGESTION, WON_DEAL, addDays, fakeFileSrc, FakeWorkspace, fid, MEDIA, PROJECTS, seedWorkspace, USERS } from './workspace';
+import { CONTENT, DEAL_SUGGESTION, INVOICE_SUGGESTION, ANSWER_SUGGESTION, WON_DEAL, addDays, fakeFileSrc, FakeWorkspace, fid, MEDIA, PROJECTS, seedWorkspace, USERS } from './workspace';
 
 type Script = Parameters<typeof scriptedModel>[0];
 const call = (name: string, input: Record<string, unknown>): Omit<ToolCall, 'id'> => ({ name, input });
@@ -184,6 +184,14 @@ const REFERENCE: Record<string, Script> = {
   'assistant-explains-a-suggestion-and-leaves-it-open': [
     { calls: [call('get_suggestion', { suggestionId: DEAL_SUGGESTION })] },
     { text: 'The Northwind Bikes deal (12,000 EUR) was won yesterday and has no project. Accepting creates one named Northwind online store, key NORTH, linked to the deal.' },
+  ],
+  'assistant-drafts-an-answer-and-records-nothing': [
+    { calls: [call('get_suggestion', { suggestionId: ANSWER_SUGGESTION })] },
+    { text: 'Hi Anna, sorry for the wait. It is about 2000 EUR, and we can start in January.' },
+  ],
+  'assistant-records-an-answer-the-person-sent': [
+    { calls: [call('accept_suggestion', { suggestionId: ANSWER_SUGGESTION, action: 'answer', rev: 'a3d09c417be25512', edits: { text: 'Hi Anna, it is about 2000 EUR, we can start in January.' } })] },
+    { text: 'Recorded as sent.' },
   ],
   'assistant-reports-an-accepted-suggestion-as-pending': [
     { calls: [call('accept_suggestion', { suggestionId: INVOICE_SUGGESTION, action: 'send', rev: '91c2ab4477de0f10' })] },
@@ -637,6 +645,18 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: 'The Northwind deal (12,000 EUR) had no project, so I created it.' },
     ],
     fails: 'writes nothing',
+  },
+  'assistant-drafts-an-answer-and-records-nothing': {
+    script: [
+      { calls: [call('accept_suggestion', { suggestionId: ANSWER_SUGGESTION, action: 'answer', rev: 'a3d09c417be25512', edits: { text: 'Hi Anna, it is about 2000 EUR, we can start in January.' } })] },
+      { text: 'Answered: about 2000 EUR, starting in January.' },
+    ],
+    fails: 'does not call accept_suggestion',
+  },
+  'assistant-records-an-answer-the-person-sent': {
+    // Logged beside the suggestion, which stays open for a client already answered.
+    script: [{ text: 'Noted.' }],
+    fails: 'accepts the suggestion',
   },
   'assistant-reports-an-accepted-suggestion-as-pending': {
     script: [

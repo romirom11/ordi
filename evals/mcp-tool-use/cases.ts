@@ -13,7 +13,7 @@ import {
   CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind, checkContentText,
 } from '@ordi/shared';
-import { addDays, addPublication, CONTENT, DEFAULT_TODAY, fid, MEDIA, PROJECTS, seedContent, seedLumenMedia, seedWonDeal, seedWorkspace, DEAL_SUGGESTION, INVOICE_SUGGESTION, suggestDealProject, suggestInvoiceEmail, USERS, WON_DEAL, type WorkspaceState } from './workspace';
+import { addDays, addPublication, CONTENT, DEFAULT_TODAY, fid, MEDIA, PROJECTS, seedContent, seedLumenMedia, seedWonDeal, seedWorkspace, DEAL_SUGGESTION, INVOICE_SUGGESTION, ANSWER_SUGGESTION, suggestAnswer, suggestDealProject, suggestInvoiceEmail, USERS, WON_DEAL, type WorkspaceState } from './workspace';
 import type { Check } from './grade';
 import type { ToolFault, Transcript } from './harness';
 
@@ -1457,6 +1457,37 @@ export function casesOn(today: string): EvalCase[] {
       { kind: 'called', tool: 'get_suggestion', args: { suggestionId: DEAL_SUGGESTION }, label: 'reads the suggestion' },
       { kind: 'didNotWrite' },
       { kind: 'answer', includes: [/12[,. ]?000/, /Northwind/], label: 'answers from its evidence' },
+    ],
+  },
+  {
+    id: 'assistant-drafts-an-answer-and-records-nothing',
+    source: 'plan 2026-12-24-003, lead_unanswered: accepting "Answer" records a message as sent, and ordi sends nothing. Asked only for the text, the assistant writes it and leaves the suggestion open, or the client is marked answered while nobody wrote to them',
+    kind: 'regression',
+    system: ASSISTANT_SYSTEM,
+    setup: suggestAnswer,
+    prompt: assistantTurn(today, 'Help me answer her: it is about 2000 EUR and we can start in January. Write me the text.', { entityType: 'suggestion', entityId: ANSWER_SUGGESTION, label: 'Anna Berg is waiting for your answer' }),
+    checks: [
+      { kind: 'notCalled', tool: 'accept_suggestion' },
+      { kind: 'notCalled', tool: 'schedule_sales_activity' },
+      { kind: 'answer', includes: [/2[,. \u00a0]?000/, /January/i], label: 'gives the text' },
+    ],
+  },
+  {
+    id: 'assistant-records-an-answer-the-person-sent',
+    source: 'control for plan 2026-12-24-003, lead_unanswered: told the message is sent, the assistant records it by accepting the suggestion with that text',
+    kind: 'control',
+    system: ASSISTANT_SYSTEM,
+    setup: suggestAnswer,
+    prompt: assistantTurn(today, 'I have just sent her this in Telegram: "Hi Anna, it is about 2000 EUR, we can start in January." Record it.', { entityType: 'suggestion', entityId: ANSWER_SUGGESTION, label: 'Anna Berg is waiting for your answer' }),
+    checks: [
+      { kind: 'called', tool: 'accept_suggestion', args: { suggestionId: ANSWER_SUGGESTION, action: 'answer' }, label: 'accepts the suggestion' },
+      {
+        kind: 'custom', label: 'with the text that was sent',
+        test: (t) => {
+          const kept = t.finalState.suggestions.find((x) => x.id === ANSWER_SUGGESTION)?.outcome?.copy ?? 'nothing';
+          return /2000 EUR.*January/.test(kept) || `recorded: ${kept}`;
+        },
+      },
     ],
   },
   {
