@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { idSchema, customFieldsSchema } from './common';
 import { dateOnlySchema } from './crm';
+import { scopeInputSchema } from './scope';
 import { numberPatternProblem, type NumberPatternProblem } from '../calc/numbering';
 import { PAYMENT_METHODS, RECURRING_FREQUENCIES, DISCOUNT_TYPES, DOC_LANGUAGES } from '../constants';
 
@@ -30,6 +31,8 @@ export const quoteInputSchema = z.object({
   notes: z.string().optional(),
   terms: z.string().optional(),
   items: z.array(lineItemInputSchema).default([]),
+  /** What the client gets and does not get. null: the quote says nothing of it. */
+  scope: scopeInputSchema.nullable().optional(),
   customFields: customFieldsSchema.optional(),
 });
 export const quoteUpdateSchema = quoteInputSchema.partial().extend({ version: z.number().int().optional() });

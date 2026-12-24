@@ -21,7 +21,7 @@ import { assertVersion } from '../../core/locking';
 import { moduleEnabled } from '../../core/modules';
 import { giveToSoloPerson, soloPerson } from '../../core/solo';
 import {
-  assertProject, accessibleProjectIds, effectiveProjectRole, effectiveProjectRolesIncludingDeleted, userCanOpenProject,
+  assertProject, accessibleProjectIds, effectiveProjectRole, effectiveProjectRolesIncludingDeleted, userCanOpenProject, isGuest,
 } from '../../core/access';
 import { closeProjectTimers, closeTimersOfOutsiders } from '../time/service';
 import { giveQuoteToProject } from '../finance/quotes';
@@ -36,6 +36,8 @@ import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templat
 import { decodeCursor, encodeCursor, pageById } from '../../lib/http';
 import { agentsOnTasks, delegationOf, responsibleBeside } from './delegation';
 import { intakeTaskDescription } from './intake';
+import { assertTeam, guestCommentEdited, guestCommented, intakeDecided, markTask, moveRequests } from '../scope/requests';
+import { copyQuoteScope } from '../scope/scope';
 import { answerByComment, moveQuestions, openQuestionView, tasksWaitingOn, waitingOnFor, withdrawQuestionsWaitingOn } from './questions';
 import { isStorageConfigured } from '../../lib/s3';
 
@@ -383,7 +385,10 @@ export async function createProject(actor: Actor, input: any): Promise<{ id: str
         actorId: actor.userId, actorType: actor.actorType,
       });
     }
-    if (input.quoteId) await giveQuoteToProject(tx, actor, input.quoteId, { projectId: id, dealId: deal?.id ?? null, companyId });
+    if (input.quoteId) {
+      await giveQuoteToProject(tx, actor, input.quoteId, { projectId: id, dealId: deal?.id ?? null, companyId });
+      await copyQuoteScope(tx, input.quoteId, id, actor.userId);
+    }
     if (input.budget) {
       const { period, amount, currency, hours } = input.budget;
       await tx.insert(schema.projectBudgets).values({
@@ -979,8 +984,9 @@ export async function createTask(actor: Actor, input: any) {
  * the writer that creates it inside the caller's transaction – so a task can
  * be created together with other writes (accepting an intake item).
  */
-async function prepareTask(actor: Actor, input: any): Promise<(tx: any) => Promise<{ id: string; ref: string }>> {
+async function prepareTask(actor: Actor, { clientRequest, ...input }: any): Promise<(tx: any) => Promise<{ id: string; ref: string }>> {
   const project = await assertProject(actor, input.projectId, 'member');
+  if (clientRequest) await assertTeam(actor, input.projectId, 'member');
   if (input.parentId) await assertParent(input.parentId, input.projectId);
   if (input.cycleId) await assertCycleInProject(input.cycleId, input.projectId);
   const assigneeIds: string[] = input.assigneeIds ?? [];
@@ -1034,6 +1040,7 @@ async function prepareTask(actor: Actor, input: any): Promise<(tx: any) => Promi
       await publishEvent(tx, { type: 'task.assigned', aggregateType: 'task', aggregateId: id, payload: { assigneeIds, ref, taskId: id, projectId: input.projectId }, actorId: actor.userId, actorType: actor.actorType });
     }
     await writeActivity(tx, { entityType: 'task', entityId: id, action: 'created', after: input, actorId: actor.userId, actorType: actor.actorType });
+    if (clientRequest) await markTask(tx, actor, { id, projectId: input.projectId, title: input.title, description: input.description }, true);
     return { id, ref };
   };
 }
@@ -1547,6 +1554,7 @@ export async function moveTask(actor: Actor, id: string, targetProjectId: string
     for (const [oldId, mappedId] of newIdOf) {
       await tx.update(schema.comments).set({ taskId: mappedId }).where(eq(schema.comments.taskId, oldId));
       await moveQuestions(tx, actor, oldId, { id: mappedId, projectId: targetProjectId, projectKey: targetKey });
+      await moveRequests(tx, oldId, { taskId: mappedId, projectId: targetProjectId });
       await tx.update(schema.taskRelations).set({ taskId: mappedId }).where(eq(schema.taskRelations.taskId, oldId));
       await tx.update(schema.taskRelations).set({ relatedTaskId: mappedId }).where(eq(schema.taskRelations.relatedTaskId, oldId));
       await tx.update(schema.taskLinks).set({ taskId: mappedId }).where(eq(schema.taskLinks.taskId, oldId));
@@ -1774,6 +1782,7 @@ export async function addComment(
       actorId: actor.userId, actorType: actor.actorType,
     });
     await writeActivity(tx, { entityType: 'comment', entityId: id, action: 'created', actorId: actor.userId, actorType: actor.actorType });
+    await guestCommented(tx, actor, { id, body: input.body }, task);
   });
   return { id, agentsNotStarted };
 }
@@ -1827,7 +1836,10 @@ export async function editComment(actor: Actor, commentId: string, body: unknown
   // wrote what, they are simply not in it.
   await assertProject(actor, task.projectId, 'member');
   if (comment.authorId !== actor.userId) throw err.forbidden('Only the author can edit a comment');
-  await db.update(schema.comments).set({ body: body ?? {}, editedAt: new Date() }).where(eq(schema.comments.id, commentId));
+  await db.transaction(async (tx) => {
+    await tx.update(schema.comments).set({ body: body ?? {}, editedAt: new Date() }).where(eq(schema.comments.id, commentId));
+    await guestCommentEdited(tx, commentId, body);
+  });
   // A mention added by the edit notifies like a fresh one; the mentions that
   // were already in the comment stay quiet instead of pinging twice.
   const before = new Set(extractMentions(comment.body).users);
@@ -2114,8 +2126,17 @@ export async function cycleSnapshots(actor: Actor, id: string) {
 
 // ─────────────────────────── Intake (PRD §8.6) ───────────────────────────
 
+/**
+ * Who sees and triages the queue: the project's members, and of its guests
+ * only an admin of it. Clients come in as guests, and the queue holds what
+ * everybody else wrote.
+ */
+async function assertTriage(actor: Actor, projectId: string): Promise<void> {
+  await assertProject(actor, projectId, isGuest(actor) ? 'admin' : 'member');
+}
+
 export async function listIntake(actor: Actor, projectId: string) {
-  await assertProject(actor, projectId, 'member');
+  await assertTriage(actor, projectId);
   const { db } = getDb();
   const rows = await db.select().from(schema.intakeItems)
     .where(and(eq(schema.intakeItems.projectId, projectId), eq(schema.intakeItems.status, 'pending')))
@@ -2133,7 +2154,7 @@ async function loadIntakeItem(itemId: string) {
 
 export async function acceptIntake(actor: Actor, itemId: string, input: any) {
   const item = await loadIntakeItem(itemId);
-  await assertProject(actor, item.projectId, 'member');
+  await assertTriage(actor, item.projectId);
   if (item.status !== 'pending') throw err.domain('Intake item already triaged');
   const description = intakeTaskDescription(item.description, (item.answers ?? []) as IntakeAnswer[]);
   const writeTask = await prepareTask(actor, {
@@ -2151,6 +2172,7 @@ export async function acceptIntake(actor: Actor, itemId: string, input: any) {
     if (!locked || locked.status !== 'pending') throw err.domain('Intake item already triaged');
     const created = await writeTask(tx);
     await tx.update(schema.intakeItems).set({ status: 'accepted', createdTaskId: created.id }).where(eq(schema.intakeItems.id, itemId));
+    await intakeDecided(tx, itemId, { taskId: created.id }, actor);
     // The request's files travel with it: re-bind them to the created task so
     // they appear in the task's Files section under the task's access rules.
     await tx.update(schema.attachments).set({ entityType: 'task', entityId: created.id })
@@ -2168,13 +2190,16 @@ export async function acceptIntake(actor: Actor, itemId: string, input: any) {
 
 export async function declineIntake(actor: Actor, itemId: string, input: any) {
   const item = await loadIntakeItem(itemId);
-  await assertProject(actor, item.projectId, 'member');
+  await assertTriage(actor, item.projectId);
   if (item.status !== 'pending') throw err.domain('Intake item already triaged');
   const { db } = getDb();
   // Only a pending item: an accept that committed in between keeps its task.
-  const declined = await db.update(schema.intakeItems).set({ status: 'declined', declineReason: input.reason ?? '' })
-    .where(and(eq(schema.intakeItems.id, itemId), eq(schema.intakeItems.status, 'pending'))).returning({ id: schema.intakeItems.id });
-  if (!declined.length) throw err.domain('Intake item already triaged');
+  await db.transaction(async (tx) => {
+    const declined = await tx.update(schema.intakeItems).set({ status: 'declined', declineReason: input.reason ?? '' })
+      .where(and(eq(schema.intakeItems.id, itemId), eq(schema.intakeItems.status, 'pending'))).returning({ id: schema.intakeItems.id });
+    if (!declined.length) throw err.domain('Intake item already triaged');
+    await intakeDecided(tx, itemId, 'declined', actor);
+  });
   if (input.notify && item.requesterEmail) {
     await sendIntakeMail(item.requesterEmail, 'intakeDeclined', item.title, input.reason ?? null)
       .catch((e) => logger.warn({ err: e, itemId }, 'intake declined mail failed'));

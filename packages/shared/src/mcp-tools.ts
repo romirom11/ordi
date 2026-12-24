@@ -120,6 +120,14 @@ export const MCP_TOOLS = {
   upload_attachment: { title: 'Upload a file', kind: 'write', openWorld: true, core: true },
   rename_attachment: { title: 'Rename a file', kind: 'write', idempotent: true },
 
+  // ── Scope and client requests (plan 2026-12-24-005) ──
+  get_scope: { title: 'Get what was agreed with the client', kind: 'read' },
+  set_scope: { title: 'Write what was agreed with the client', kind: 'write', idempotent: true },
+  list_client_requests: { title: 'List a client\'s requests', kind: 'read' },
+  create_client_request: { title: 'Record a client\'s request', kind: 'write' },
+  get_scope_check: { title: 'Get what a request is compared by', kind: 'read' },
+  set_request_verdict: { title: 'Decide about a client\'s request', kind: 'write', idempotent: true },
+
   // ── Pull requests and their reviews by an agent (plan 2026-12-24-001) ──
   get_code_review_settings: { title: 'Get a project\'s code review settings', kind: 'read' },
   update_code_review_settings: { title: 'Change a project\'s code review settings', kind: 'write', idempotent: true },

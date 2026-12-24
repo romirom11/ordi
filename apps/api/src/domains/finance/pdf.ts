@@ -44,6 +44,8 @@ export interface PdfDoc {
   /** Invoice only: the client pays the equivalent in this currency, at this rate. */
   paymentCurrency?: string | null;
   exchangeRate?: string | number | null;
+  /** Quote only: what the client gets, what they do not, and how many rounds of revisions. */
+  scope?: { lines: { kind: 'included' | 'excluded'; text: string }[]; revisions: number | null } | null;
 }
 
 export interface PdfLine {
@@ -82,6 +84,7 @@ const LABELS = {
     subtotal: 'Subtotal', discount: 'Discount', tax: 'Tax', total: 'Total',
     paid: 'Amount paid', credited: 'Credited', balance: 'Balance due', paidInFull: 'Paid in full', notes: 'Notes', terms: 'Terms',
     paymentDetails: 'Payment details', payableIn: 'Payable in {currency}', rate: 'at {rate} {currency} per 1 {base}', taxId: 'Tax ID', viewOnline: 'View online', page: 'Page',
+    included: 'Included', excluded: 'Not included', revisions: 'Rounds of revisions',
     status_draft: 'Draft', status_sent: 'Sent', status_viewed: 'Viewed', status_partially_paid: 'Partially paid',
     status_paid: 'Paid', status_overdue: 'Overdue', status_canceled: 'Canceled', status_accepted: 'Accepted',
     status_declined: 'Declined', status_expired: 'Expired',
@@ -93,6 +96,7 @@ const LABELS = {
     subtotal: 'Проміжна сума', discount: 'Знижка', tax: 'Податок', total: 'Разом',
     paid: 'Сплачено', credited: 'Зараховано кредит-нотами', balance: 'До сплати', paidInFull: 'Оплачено повністю', notes: 'Примітки', terms: 'Умови',
     paymentDetails: 'Реквізити для оплати', payableIn: 'До сплати в {currency}', rate: 'за курсом {rate} {currency} за 1 {base}', taxId: 'Код', viewOnline: 'Переглянути онлайн', page: 'Сторінка',
+    included: 'Входить', excluded: 'Не входить', revisions: 'Раундів правок',
     status_draft: 'Чернетка', status_sent: 'Надіслано', status_viewed: 'Переглянуто', status_partially_paid: 'Частково оплачено',
     status_paid: 'Оплачено', status_overdue: 'Прострочено', status_canceled: 'Скасовано', status_accepted: 'Прийнято',
     status_declined: 'Відхилено', status_expired: 'Прострочено',
@@ -473,6 +477,28 @@ function render(
     w.text(L.paymentDetails.toUpperCase(), MARGIN.x + 12, w.y + 10, innerW, { size: 7.5, bold: true, color: MUTED });
     w.text(payment, MARGIN.x + 12, w.y + 23, innerW, { size: 9 });
     w.y += h + 14;
+  }
+
+  /* ── Scope: what is agreed besides the price ── */
+  for (const [label, kind] of [[L.included, 'included'], [L.excluded, 'excluded']] as const) {
+    const lines = doc.scope?.lines.filter((l) => l.kind === kind) ?? [];
+    if (!lines.length) continue;
+    w.ensure(34);
+    w.text(label.toUpperCase(), MARGIN.x, w.y, CONTENT_W, { size: 7.5, bold: true, color: MUTED });
+    w.y += 12;
+    for (const { text } of lines) {
+      const h = w.textHeight(text, CONTENT_W - 10, 9) + 3;
+      w.ensure(h);
+      w.text('–', MARGIN.x, w.y, 10, { size: 9, color: MUTED });
+      w.text(text, MARGIN.x + 10, w.y, CONTENT_W - 10, { size: 9, color: '#374151' });
+      w.y += h;
+    }
+    w.y += 10;
+  }
+  if (doc.scope && doc.scope.revisions !== null) {
+    w.ensure(24);
+    w.text(`${L.revisions}: ${doc.scope.revisions}`, MARGIN.x, w.y, CONTENT_W, { size: 9, color: '#374151' });
+    w.y += 20;
   }
 
   /* ── Notes / terms ── */

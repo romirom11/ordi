@@ -17,6 +17,7 @@ import { assertVersion } from '../../core/locking';
 import { sendEmailNow } from '../../lib/email';
 import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templates';
 import { acceptance, lastCode } from './decision-codes';
+import { quoteScope, saveScope } from '../scope/scope';
 import { nextNumber } from './numbering';
 import { renderQuotePdf } from './pdf';
 import { moveInvoiceToProject, type DbOrTx } from './ledger.service';
@@ -118,8 +119,9 @@ export async function getQuoteFor(actor: Actor, id: string) {
 export async function getQuote(id: string) {
   const { db } = getDb();
   const q = await getQuoteRow(id);
-  const [items, [company], sends, steps, invoice] = await Promise.all([
+  const [items, scope, [company], sends, steps, invoice] = await Promise.all([
     quoteItems(id),
+    quoteScope(id),
     db.select({ name: schema.companies.name, billingEmail: schema.companies.billingEmail, address: schema.companies.address })
       .from(schema.companies).where(eq(schema.companies.id, q.companyId)),
     documentSends('quote', id),
@@ -138,7 +140,7 @@ export async function getQuote(id: string) {
     companyName: company?.name ?? null,
     company: company ? billedTo(company) : null,
     taxRateLabel: await taxRateLabel(items),
-    items, sends, invoice,
+    items, scope, sends, invoice,
     /** Opens for nobody while the quote is a draft, so there is no link to hand out yet. */
     publicUrl: q.status === 'draft' ? null : publicUrl(q),
     markedSentAt: step('marked_sent')?.at ?? null,
@@ -188,6 +190,7 @@ export async function createQuote(actor: Actor, input: any) {
       publicToken: ulid(), customFields: input.customFields ?? {}, createdBy: actor.userId,
     });
     await insertQuoteItems(id, items, tx);
+    if (input.scope) await saveScope(tx, { quoteId: id }, input.scope, actor.userId);
     await writeActivity(tx, { entityType: 'quote', entityId: id, action: 'created', after: { number, total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
   });
   return id;
@@ -200,10 +203,11 @@ export async function createQuote(actor: Actor, input: any) {
  */
 function assertOfferUntouched(before: QuoteRow, input: any): void {
   const field = input.items !== undefined ? 'items'
+    : input.scope !== undefined ? 'scope'
     : input.currency !== undefined && input.currency !== before.currency ? 'currency'
       : input.discountType !== undefined && input.discountType !== before.discountType ? 'discountType'
         : input.discountValue !== undefined && Number(input.discountValue) !== Number(before.discountValue) ? 'discountValue' : null;
-  if (field) throw err.domain('The line items, currency and discount are fixed once a quote is sent; make a new quote to change them', { status: before.status, field });
+  if (field) throw err.domain('The line items, the scope, currency and discount are fixed once a quote is sent; make a new quote to change them', { status: before.status, field });
 }
 
 export async function updateQuote(actor: Actor, id: string, input: any) {
@@ -239,9 +243,15 @@ export async function updateQuote(actor: Actor, id: string, input: any) {
         await insertQuoteItems(id, items, tx);
       }
     }
+    if (input.scope !== undefined) {
+      await saveScope(tx, { quoteId: id }, input.scope ?? { lines: [], revisions: null }, actor.userId);
+      // Part of the offer: the quote's version moves with it, for a send or an answer at the same moment.
+      patch.updatedAt = new Date();
+    }
     if (!Object.keys(patch).length) return;
     await tx.update(schema.quotes).set(patch).where(eq(schema.quotes.id, id));
-    await writeActivity(tx, { entityType: 'quote', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
+    const { updatedAt: _now, ...changed } = patch;
+    await writeActivity(tx, { entityType: 'quote', entityId: id, action: 'updated', before, after: { ...changed, ...(input.scope !== undefined ? { fields: ['scope'] } : {}) }, actorId: actor.userId, actorType: actor.actorType });
   });
   return getQuote(id);
 }
@@ -488,7 +498,7 @@ export async function giveQuoteToProject(tx: DbOrTx, actor: Actor, quoteId: stri
 
 async function quotePdf(q: QuoteRow, company: Awaited<ReturnType<typeof getCompanyRow>>): Promise<{ buffer: Buffer; number: string }> {
   const items = await quoteItems(q.id);
-  return { buffer: await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items) }, items, company, await getWorkspace()), number: q.number };
+  return { buffer: await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items), scope: await quoteScope(q.id) }, items, company, await getWorkspace()), number: q.number };
 }
 
 export async function getQuotePdfBuffer(id: string): Promise<{ buffer: Buffer; number: string }> {

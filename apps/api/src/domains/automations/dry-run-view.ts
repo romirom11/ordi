@@ -14,11 +14,12 @@
  * hides nothing.
  */
 import { getDb, schema, eq, and, isNull, inArray, sql } from '@ordi/db';
-import { companyPath, dealPath, leadPath, type DryRunCallView, type McpCallApproval, type McpWriteToolName, type Permission } from '@ordi/shared';
+import { clientRequestPath, companyPath, dealPath, leadPath, type DryRunCallView, type McpCallApproval, type McpWriteToolName, type Permission } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { assertProject } from '../../core/access';
+import { assertProject, isGuest } from '../../core/access';
 import { readerScope, resolveTarget, type ProposalTarget, type ReaderScope } from '../agents/proposal-summary';
 import { findRecurring } from '../finance/recurring-rules';
+import { loadRequest } from '../scope/requests';
 
 const {
   agentDryRunCalls, companies, contacts, leads, deals, dealStages, kbSpaces, milestones, cycles, taskStatuses, users, applicants, applicantStages, salesActivities, projects,
@@ -35,7 +36,7 @@ const isId = (v: string): boolean => /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(v);
 export type RecordKind =
   | 'task' | 'project' | 'company' | 'contact' | 'lead' | 'deal' | 'quote' | 'invoice' | 'note' | 'page' | 'space' | 'milestone' | 'cycle' | 'resource'
   | 'activity' | 'applicant' | 'brand' | 'account' | 'content' | 'idea' | 'asset' | 'assetVersion' | 'suggestion' | 'skill'
-  | 'expense' | 'payment' | 'creditNote' | 'recurringInvoice' | 'reminderRule' | 'pullRequest' | 'review';
+  | 'expense' | 'payment' | 'creditNote' | 'recurringInvoice' | 'reminderRule' | 'pullRequest' | 'review' | 'clientRequest';
 
 const may = (actor: Actor, permission: Permission): boolean => actor.access.permissions.has(permission);
 
@@ -120,6 +121,12 @@ const RECORDS: Record<RecordKind, (actor: Actor, id: string, scope: ReaderScope)
     const [r] = await getDb().db.select({ pullRequestId: pullRequestReviews.pullRequestId }).from(pullRequestReviews).where(eq(pullRequestReviews.id, id));
     return r ? RECORDS.pullRequest(a, r.pullRequestId, s) : HIDDEN;
   },
+  // The team's alone: a guest of the project finds none.
+  clientRequest: async (a, id, s) => {
+    const r = await loadRequest(a, id).catch(() => null);
+    const project = r ? await RECORDS.project(a, r.projectId, s) : HIDDEN;
+    return !r || project.label === null ? HIDDEN : { label: r.title || textOf({ text: r.text }) || null, context: project.label, link: clientRequestPath(r.projectId, id) };
+  },
   space: async (_a, id, s) => {
     if (!(await s.spaceIds()).has(id)) return HIDDEN;
     const [r] = await getDb().db.select({ name: kbSpaces.name }).from(kbSpaces).where(eq(kbSpaces.id, id));
@@ -171,7 +178,7 @@ interface Shape {
    * sees. Left out when opening the record is all it takes, and then a call
    * that names no record is withheld.
    */
-  needs?: Permission | 'anyone' | 'rates' | 'budget';
+  needs?: Permission | 'anyone' | 'rates' | 'budget' | 'team';
 }
 
 /** A project's rates, as GET /time/rates has it: `time.read_all`, or its own admin. `project` is its id or key. */
@@ -189,6 +196,7 @@ function hasMoney(args: Args): boolean {
 
 async function mayReadWritten(actor: Actor, shape: Shape, args: Args): Promise<boolean> {
   if (!shape.needs || shape.needs === 'anyone') return true;
+  if (shape.needs === 'team') return !isGuest(actor);
   if (shape.needs === 'budget') return may(actor, 'projects.read') && (!hasMoney(args) || may(actor, 'finance.read'));
   return shape.needs === 'rates' ? mayReadRates(actor, str(args.project)) : may(actor, shape.needs);
 }
@@ -202,6 +210,8 @@ const SHAPES: Record<McpWriteToolName, Shape> = {
   create_project: { names: 'name', on: [['dealId', 'deal'], ['companyId', 'company']], needs: 'budget' }, update_project: { on: [['project', 'project']] },
   set_project_rate: { on: [['project', 'project']], needs: 'rates' }, set_person_rate: { on: [['project', 'project']], needs: 'rates' }, apply_rate_to_unbilled_time: { on: [['project', 'project']], needs: 'rates' },
   set_project_budget: { on: [['project', 'project']], needs: 'budget' }, remove_project_budget: { on: [['project', 'project']] },
+  set_scope: { on: [['projectId', 'project'], ['quoteId', 'quote']] },
+  create_client_request: { on: [['projectId', 'project'], ['taskId', 'task']], needs: 'team' }, set_request_verdict: { on: [['requestId', 'clientRequest']] },
   pin_project: { on: [['project', 'project']] }, update_code_review_settings: { on: [['projectId', 'project']] },
   send_review_to_author: { on: [['reviewId', 'review']] },
   request_pull_request_review: { on: [['pullRequestId', 'pullRequest'], ['url', 'pullRequest'], ['projectId', 'project']] },

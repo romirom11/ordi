@@ -12,6 +12,7 @@ export * from './schemas/crm';
 export * from './schemas/projects';
 export * from './schemas/kb';
 export * from './schemas/time';
+export * from './schemas/scope';
 export * from './schemas/finance';
 export * from './schemas/people';
 export * from './schemas/integrations';
@@ -39,6 +40,7 @@ export * from './review-diff';
 export * from './review-prompt';
 export * from './build-log';
 export * from './build-prompt';
+export * from './scope-prompt';
 
 // Pure business calc (single source of truth, unit-tested)
 export * from './calc/money';
@@ -60,3 +62,4 @@ export * from './calc/intake';
 export * from './calc/numbering';
 export * from './calc/recurring';
 export * from './calc/project-key';
+export * from './calc/scope';

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle, Ban, CalendarDays, Diamond, Inbox, Plus,
-  LayoutDashboard, ListChecks, Milestone as MilestoneIcon, Repeat, Settings, ChevronRight,
+  Handshake, LayoutDashboard, ListChecks, Milestone as MilestoneIcon, Repeat, Settings, ChevronRight,
 } from 'lucide-react';
 import { api, qs, getAllPages, ApiError } from '../lib/api';
 import { Link, useNavigate, useOpen, useSearchParams, type OpenIntent } from '../lib/router';
@@ -31,6 +31,8 @@ import { LinkedQuotes } from '../components/finance/LinkedQuotes';
 import { ProjectSettingsPanel, useProjectPatch } from '../components/project/ProjectSettingsPanel';
 import { ProjectContextMenu, TaskContextMenu } from '../components/project/contextMenus';
 import { ProjectIntakeTab, useIntakeItems } from '../components/project/ProjectIntake';
+import { AddScopeLine, ProjectScopeTab } from '../components/scope/ProjectScopeTab';
+import { useProjectScope } from '../components/scope/data';
 import { PlanTab, currentCycle, cyclePhase, useCycles } from '../components/project/PlanTab';
 import { type UserLite } from '../components/project/pickers';
 import { TasksToolbar } from '../components/project/TasksToolbar';
@@ -169,7 +171,7 @@ function isOverdue(due: string | null | undefined, cat?: string): boolean {
 
 /* ───────────────────────── Page ───────────────────────── */
 
-const TABS = ['overview', 'tasks', 'plan', 'intake'] as const;
+const TABS = ['overview', 'tasks', 'plan', 'scope', 'intake'] as const;
 type Tab = typeof TABS[number];
 
 export function ProjectDetailPage({ id }: { id: string; taskId?: string }) {
@@ -213,9 +215,15 @@ export function ProjectDetailPage({ id }: { id: string; taskId?: string }) {
   const isAdmin = role === 'admin';
   const canDelete = isAdmin && can('projects.delete');
 
-  // Pending intake requests: members triage them, the tab badge says how many wait.
-  const intakeQ = useIntakeItems(id, canWrite);
+  // Pending intake requests: members triage them, and of the guests only an
+  // admin of the project, as the queue holds what everybody wrote. The tab
+  // badge says how many wait.
+  const canTriage = can('projects.read') ? canWrite : isAdmin;
+  const intakeQ = useIntakeItems(id, canTriage);
   const intakeCount = intakeQ.data?.length ?? 0;
+
+  // The scope has its tab once there is one.
+  const hasScope = !!useProjectScope(id).data?.scope;
 
   usePageTitle(project ? `${project.key} · ${project.name}` : null);
 
@@ -235,7 +243,8 @@ export function ProjectDetailPage({ id }: { id: string; taskId?: string }) {
         onDeleted={() => navigate('/projects')}
         onPatch={(b) => patchProject.mutate(b)}
         // Intake earns a tab once it is switched on or something is waiting in it.
-        intakeCount={canWrite && (project?.intakeEnabled || intakeCount > 0 || tab === 'intake') ? intakeCount : undefined}
+        intakeCount={canTriage && (project?.intakeEnabled || intakeCount > 0 || tab === 'intake') ? intakeCount : undefined}
+        scope={hasScope || tab === 'scope'}
         settingsOpen={settingsOpen}
         onSettings={() => setSettingsOpen(true)}
       />
@@ -264,7 +273,8 @@ export function ProjectDetailPage({ id }: { id: string; taskId?: string }) {
             onOpenTask={openTask}
           />
         )}
-        {tab === 'intake' && (canWrite
+        {tab === 'scope' && <ProjectScopeTab projectId={id} visibility={project?.visibility} />}
+        {tab === 'intake' && (canTriage
           ? <ProjectIntakeTab projectId={id} statuses={statuses} users={users} />
           : <EmptyState icon={<Inbox size={20} />} title={t('common.noAccess')} />)}
       </Reveal>
@@ -276,12 +286,13 @@ export function ProjectDetailPage({ id }: { id: string; taskId?: string }) {
 
 /* ───────────────────────── Header ───────────────────────── */
 
-function ProjectHeader({ project, loading, canWrite, canDelete, tab, onTab, onDeleted, onPatch, intakeCount, settingsOpen, onSettings }: {
+function ProjectHeader({ project, loading, canWrite, canDelete, tab, onTab, onDeleted, onPatch, intakeCount, scope, settingsOpen, onSettings }: {
   project?: Project; loading: boolean; canWrite: boolean; canDelete: boolean;
   tab: Tab; onTab: (t: Tab) => void; onDeleted: () => void;
   onPatch: (body: Record<string, unknown>) => void;
   /** undefined hides the tab (viewer role); a number shows it with a badge. */
   intakeCount?: number;
+  scope: boolean;
   settingsOpen: boolean; onSettings: () => void;
 }) {
   const t = useT();
@@ -313,6 +324,7 @@ function ProjectHeader({ project, loading, canWrite, canDelete, tab, onTab, onDe
     { key: 'overview', label: t('projects.overview'), icon: <LayoutDashboard size={14} /> },
     { key: 'tasks', label: t('common.tasks'), icon: <ListChecks size={14} /> },
     { key: 'plan', label: t('plan.title'), icon: <MilestoneIcon size={14} /> },
+    ...(scope ? [{ key: 'scope' as Tab, label: t('scope.title'), icon: <Handshake size={14} /> }] : []),
     ...(intakeCount !== undefined
       ? [{ key: 'intake' as Tab, label: t('intake.title'), icon: <Inbox size={14} />, badge: intakeCount }]
       : []),
@@ -357,7 +369,7 @@ function ProjectHeader({ project, loading, canWrite, canDelete, tab, onTab, onDe
             {project.name}
           </h1>
         )}
-        <span className="shrink-0 font-mono text-[11px] text-faint">{project.key}</span>
+        <span className="hidden shrink-0 font-mono text-[11px] text-faint sm:block">{project.key}</span>
         <PinButton projectId={project.id} name={project.name} className="-ml-1" />
 
         <nav className="ml-auto flex shrink-0 items-center gap-0.5">
@@ -1250,6 +1262,7 @@ function OverviewTab({ id, project, users, canWrite, isAdmin, onPatch, onManageM
               <div className="project-description">
                 <RichEditor key={project.id} value={doc} onChange={onDescChange} editable={canWrite} placeholder={t('projects.aboutPlaceholder')} compact />
               </div>
+              {project.companyId && <AddScopeLine projectId={id} />}
             </div>
 
             <ProjectResources projectId={id} canWrite={canWrite} users={users} />

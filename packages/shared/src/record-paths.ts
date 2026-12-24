@@ -44,6 +44,8 @@ export const taskPath = (projectId: string, id: string): string => fill(RECORD_R
 export const projectPath = (id: string): string => fill(RECORD_ROUTES.project.pattern, { id });
 /** A project with the details of its budget open: /projects/<id>?budget=details. */
 export const projectBudgetPath = (projectId: string): string => `${projectPath(projectId)}?budget=details`;
+/** A client's request beside the project's scope: /projects/<projectId>?section=scope&request=<id>. */
+export const clientRequestPath = (projectId: string, id: string): string => `${projectPath(projectId)}?section=scope&request=${encodeURIComponent(id)}`;
 /** A company: /companies/<id>. */
 export const companyPath = (id: string): string => fill(RECORD_ROUTES.company.pattern, { id });
 /** A lead: /leads/<id>. */

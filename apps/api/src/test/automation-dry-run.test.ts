@@ -171,6 +171,7 @@ async function fixtures(): Promise<void> {
     create_custom_field: { entityType: 'companies', key: 'tier', label: 'Tier', type: 'text' }, update_custom_field: { fieldId: none, label: 'Tier' },
     create_project: { name: 'New site', key: 'NEW' }, update_project: { project: 'AUT', name: 'Renamed' }, set_project_rate: { project: 'AUT', hourlyRate: 50 },
     set_project_budget: { project: 'AUT', amount: 5000, currency: 'EUR' }, remove_project_budget: { project: 'AUT' },
+    set_scope: { projectId: p, lines: [{ kind: 'included', text: 'Up to 5 pages' }], revisions: 2 }, create_client_request: { projectId: p, text: 'Add a blog' }, set_request_verdict: { requestId: none, basis: 'person', verdict: 'inside' },
     set_person_rate: { project: 'AUT', userId: member, hourlyRate: 60 }, apply_rate_to_unbilled_time: { project: 'AUT' }, pin_project: { project: 'AUT' },
     update_code_review_settings: { projectId: p, instructions: 'Look at the tests.' }, request_pull_request_review: { projectId: p, number: 7 }, send_review_to_author: { reviewId: none },
     create_workflow_status: { project: 'AUT', name: 'Blocked', category: 'in_progress' }, update_workflow_status: { project: 'AUT', status: done.name, name: 'Shipped' },
@@ -477,6 +478,14 @@ describe('what the person sees', () => {
     const all = await describeCalls(reader, rows, false);
     // The records there are read by name; the ids made up for this test name nothing, so those stay closed.
     expect(all.filter((c) => c.arguments).length).toBeGreaterThan(105);
+    // What a client asked for is the team's: a guest reads none of it, though they open the project and its scope.
+    const [request] = await getDb().db.insert(schema.clientRequests).values({ projectId: ws.projectId, source: 'manual', sourceId: ulid(), title: 'Add a blog', text: 'Please' }).returning();
+    const about = [{ tool: 'create_client_request', arguments: args.create_client_request }, { tool: 'set_request_verdict', arguments: { requestId: request!.id, basis: 'person', verdict: 'outside', reason: 'SECRET' } }, { tool: 'set_scope', arguments: args.set_scope }]
+      .map((r, i) => ({ id: ulid(), seq: i + 1, connector: null, approval: 'never', ...r }));
+    await getDb().db.insert(schema.projectMembers).values({ projectId: ws.projectId, userId: users.member!.userId, role: 'member' }).onConflictDoNothing();
+    const guest: Actor = { ...await agentActor(users.member!.userId), access: await buildAccessContext(users.member!.userId, new Set(['agents.manage']), false, 'user') };
+    expect((await describeCalls(reader, about, false)).map((c) => c.target?.label)).toEqual(['Project AUT', 'Add a blog', 'Project AUT']);
+    expect((await describeCalls(guest, about, false)).map((c) => [c.target?.label ?? null, c.text, !!c.arguments])).toEqual([[null, null, false], [null, null, false], ['Project AUT', null, true]]);
     // Somebody in no project, with no part of the workspace to read. Made afresh: a request's actor carries what it has already looked up.
     const none: Actor = { ...await agentActor(users.sales!.userId), access: await buildAccessContext(users.sales!.userId, new Set(['agents.manage']), false, 'user') };
     // What is nobody's record: the workspace's own vocabulary and settings.

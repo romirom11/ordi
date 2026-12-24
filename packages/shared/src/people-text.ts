@@ -45,7 +45,9 @@ export type PeopleTextSource =
   // What a review found, on its way to the pull request's author (prompt.ts of the API).
   | 'review_findings' | 'review_comparison'
   // A failed build (build-prompt.ts): what a check calls itself and says, and what its job printed.
-  | 'failed_check' | 'check_annotations' | 'build_log';
+  | 'failed_check' | 'check_annotations' | 'build_log'
+  // A client's request compared with a project's scope (scope-prompt.ts).
+  | 'project_state' | 'request_title' | 'request';
 
 /**
  * Who wrote a comment: a person on the team (`member`), a workspace guest,

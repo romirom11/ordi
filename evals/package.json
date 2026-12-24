@@ -9,6 +9,7 @@
     "test": "vitest run",
     "eval": "tsx mcp-tool-use/run.ts",
     "eval:review": "tsx code-review/run.ts",
+    "eval:scope": "tsx scope-check/run.ts",
     "judge:calibrate": "tsx mcp-tool-use/calibrate.ts",
     "lint": "echo 'no lint'"
   },

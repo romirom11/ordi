@@ -6,7 +6,8 @@
  * the old link. Storage is mocked in-memory (./s3-mock).
  */
 import { describe, it, expect, beforeAll, vi } from 'vitest';
-import { getDb, schema, eq } from '@ordi/db';
+import { ulid } from 'ulid';
+import { getDb, schema, and, eq } from '@ordi/db';
 import { resetDb, seedRolesAndUsers, reqAs, json, app } from './helpers';
 
 vi.mock('../lib/s3', () => import('./s3-mock'));
@@ -254,6 +255,32 @@ describe('rotating the link', () => {
     expect((await app.request(`/api/v1/intake/${token}`)).status).toBe(404);
     expect((await app.request(`/api/v1/intake/${rotated.formToken}`)).status).toBe(200);
     token = rotated.formToken;
+  });
+});
+
+describe('who triages the queue', () => {
+  it('the project\'s members, and of its guests only an admin of it', async () => {
+    const owner = reqAs(users.owner!.cookie);
+    const add = async (who: string, role: string) => expect((await owner.post(`/projects/${projectId}/members`, { userId: users[who]!.userId, role, canWriteTasks: true })).status).toBeLessThan(300);
+    const { db } = getDb();
+    const file = async () => {
+      const id = ulid();
+      await db.insert(schema.intakeItems).values({ id, projectId, source: 'form', title: 'From somebody else', requesterEmail: null });
+      return id;
+    };
+    const status = async (who: string, method: 'get' | 'accept' | 'decline', id = '') => (method === 'get'
+      ? await reqAs(users[who]!.cookie).get(`/projects/${projectId}/intake`)
+      : await reqAs(users[who]!.cookie).post(`/intake/${id}/${method}`, {})).status;
+    await add('guest', 'member');
+    await add('member', 'member');
+    const id = await file();
+    // The project is theirs to work in; what others wrote to it is not theirs to read.
+    expect((await reqAs(users.guest!.cookie).get(`/projects/${projectId}`)).status).toBe(200);
+    expect([await status('guest', 'get'), await status('guest', 'accept', id), await status('guest', 'decline', id)]).toEqual([403, 403, 403]);
+    expect((await db.select().from(schema.intakeItems).where(eq(schema.intakeItems.id, id)))[0]!.status).toBe('pending');
+    expect([await status('member', 'get'), await status('member', 'accept', id)]).toEqual([200, 201]);
+    await db.update(schema.projectMembers).set({ role: 'admin' }).where(and(eq(schema.projectMembers.projectId, projectId), eq(schema.projectMembers.userId, users.guest!.userId)));
+    expect([await status('guest', 'get'), await status('guest', 'decline', await file())]).toEqual([200, 200]);
   });
 });
 

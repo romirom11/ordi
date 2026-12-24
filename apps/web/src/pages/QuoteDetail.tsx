@@ -2,7 +2,7 @@
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, CheckCheck, Clock, Download, Eye, FilePlus2, Pencil, Receipt, Send, Trash2 } from 'lucide-react';
-import { dealPath, invoicePath, projectPath } from '@ordi/shared';
+import { dealPath, invoicePath, projectPath, type ScopeInput } from '@ordi/shared';
 import { api, ApiError } from '../lib/api';
 import { useCan } from '../lib/auth';
 import { useT, extendDict } from '../lib/i18n';
@@ -22,6 +22,7 @@ import {
 } from '../components/finance/document';
 import { SendButton, SendDialog, sendPreviewKey, useSendPreview } from '../components/finance/SendDialog';
 import { DocumentStatus } from '../components/finance/status';
+import { ScopeLines } from '../components/scope/ScopeLines';
 import { useWorkspaceSettings } from '../components/finance/workspace';
 
 extendDict({
@@ -147,6 +148,7 @@ interface Quote {
   items: DocumentItem[];
   notes?: string | null;
   terms?: string | null;
+  scope?: ScopeInput | null;
   customFields?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
@@ -328,6 +330,7 @@ export function QuoteDetailPage({ id }: { id: string }) {
 
       <Parties client={q.company} companyId={q.companyId} companyName={q.companyName} />
       <LineItems items={q.items} currency={cur} />
+      {q.scope && <Card className="mb-6 p-4"><ScopeLines scope={q.scope} className="text-[13px]" /></Card>}
 
       <div className="grid gap-6 md:grid-cols-2">
         <Timeline events={quoteTimeline(q, t)} />
@@ -360,7 +363,7 @@ export function QuoteDetailPage({ id }: { id: string }) {
             itemsEditable={draft}
             initial={{
               companyId: q.companyId, issueDate: q.issueDate, endDate: q.validUntil, currency: cur, language: q.language,
-              discountType: q.discountType, discountValue: q.discountValue, items: q.items,
+              discountType: q.discountType, discountValue: q.discountValue, items: q.items, scope: q.scope,
             }}
             pending={save.isPending}
             submitLabel={t('finance.saveChanges')}
@@ -368,7 +371,7 @@ export function QuoteDetailPage({ id }: { id: string }) {
             onSubmit={(v, { itemsChanged }) => save.mutate({
               issueDate: v.issueDate, validUntil: v.endDate, language: v.language,
               // The offer travels only while it may change; the API refuses it afterwards.
-              ...(draft ? { currency: v.currency, discountType: v.discountType, discountValue: v.discountValue, ...(itemsChanged ? { items: v.items } : {}) } : {}),
+              ...(draft ? { currency: v.currency, discountType: v.discountType, discountValue: v.discountValue, scope: v.scope, ...(itemsChanged ? { items: v.items } : {}) } : {}),
             })}
           />
         )}

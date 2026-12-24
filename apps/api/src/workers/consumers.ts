@@ -27,6 +27,7 @@ import { userCanSeeContentItem } from '../domains/content/access';
 import { itemLabel } from '../domains/content/items';
 import { contentDigestFor } from '../domains/content/digest';
 import { publishFailureFor, publishReminderFor } from '../domains/content/publishing';
+import { compareReceived } from '../domains/scope/comparison';
 import { noticeEvent } from '../domains/suggestions/engine';
 
 export interface Consumer {
@@ -986,6 +987,12 @@ const suggestions: Consumer = {
   async handle(ev) { noticeEvent(ev); },
 };
 
+/** A client's request came in: it is compared with the project's scope (plan 2026-12-24-005, R17). */
+const scopeCheck: Consumer = {
+  name: 'scope_check',
+  async handle(ev) { if (ev.type === 'client_request.received') await compareReceived(ev.aggregateId); },
+};
+
 /**
  * Reviews by an agent (plan 2026-12-24-001, R10): the pull request opened,
  * reopened, left draft or has a new head, or a review of it just ended and
@@ -1028,7 +1035,7 @@ const reviews: Consumer = {
  * round the bell refetched too early and kept showing nothing until its next
  * poll a minute later.
  */
-export const consumers: Consumer[] = [notifications, sse, automations, webhooks, slack, agents, agentAutomations, reviews, suggestions];
+export const consumers: Consumer[] = [notifications, sse, automations, webhooks, slack, agents, agentAutomations, reviews, scopeCheck, suggestions];
 
 export function logConsumers(): void {
   logger.info({ consumers: consumers.map((c) => c.name) }, 'event consumers registered');

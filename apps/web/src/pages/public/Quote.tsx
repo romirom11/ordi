@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
 import { Button, Badge, Card, Textarea, Skeleton, fmtMoney, fmtDate } from '../../components/ui';
 import { Check, X, Download } from 'lucide-react';
+import { ScopeLines, type ScopeText } from '../../components/scope/ScopeLines';
 import { useT, extendDict, I18nProvider, guessLocale } from '../../lib/i18n';
 import { AcceptByCode, refusalOf, type MaskedAddress } from './AcceptByCode';
 
@@ -39,6 +40,7 @@ interface PubQuotePayload {
     taxRateLabel?: string | null;
     notes?: string | null;
     terms?: string | null;
+    scope?: ScopeText | null;
   };
   /** What accepting takes; null once the quote is decided. */
   acceptance?: { code: boolean; addresses: MaskedAddress[] } | null;
@@ -163,6 +165,8 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
           )}
           <SumRow label={t('common.total')} value={fmtMoney(q.total ?? 0, cur)} bold />
         </div>
+
+        {q.scope && <div className="mt-8 border-t border-border pt-6"><ScopeLines scope={q.scope} className="text-sm" /></div>}
 
         {(q.notes || q.terms) && (
           <div className="mt-8 space-y-2 border-t border-border pt-4 text-xs text-muted-foreground">

@@ -11,10 +11,10 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { CalendarDays, ChevronDown, Tag, UserRound, X } from 'lucide-react';
+import { CalendarDays, ChevronDown, MessageSquareQuote, Tag, UserRound, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useNavigate, usePathname } from '../lib/router';
-import { useMe } from '../lib/auth';
+import { useCan, useMe } from '../lib/auth';
 import { draftStorageKey } from '../lib/draftSync';
 import { appDraftStore } from '../lib/useDraftSync';
 import { Avatar, Button, Kbd, PriorityIcon, Spinner, StatusIcon, Switch, cn, fmtDate } from './ui';
@@ -28,6 +28,7 @@ import { Calendar } from './DatePicker';
 import { LabelsMenu } from './LabelsMenu';
 import { useHasTeammates } from '../lib/solo';
 import { AssigneeOptions, assigneeText, splitAssignees } from './task/Delegation';
+import './scope/i18n';
 
 extendDict({
   en: {
@@ -68,7 +69,7 @@ extendDict({
   },
 });
 
-interface ProjectLite { id: string; name: string; key: string }
+interface ProjectLite { id: string; name: string; key: string; companyId?: string | null }
 interface UserLite { id: string; name?: string | null; email?: string | null; avatar?: string | null; isActive?: boolean; actorType?: string }
 interface CreatedTask { id: string; ref?: string; title: string }
 
@@ -116,7 +117,7 @@ function ChipButton({ children, muted, label, value, disabled }: {
 /** Everything the composer holds, as kept between openings. */
 interface QuickDraft {
   title: string; desc: unknown; priority: string; assigneeIds: string[]; labelIds: string[];
-  dueDate: string; projectId: string; statusId: string;
+  dueDate: string; projectId: string; statusId: string; clientRequest?: boolean;
 }
 
 function readQuickDraft(key: string): QuickDraft | null {
@@ -176,6 +177,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
   const [assigneeIds, setAssigneeIds] = useState<string[]>([]);
   const [labelIds, setLabelIds] = useState<string[]>([]);
   const [dueDate, setDueDate] = useState('');
+  const [clientRequest, setClientRequest] = useState(false);
   const [title, setTitle] = useState('');
   const [desc, setDesc] = useState<any>(EMPTY_DOC);
   const [descKey, setDescKey] = useState(0); // remount editor to reset content
@@ -188,6 +190,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
   });
   const projects = projectsQ.data ?? [];
   const project = projects.find((p) => p.id === projectId);
+  const forClient = useCan()('projects.read') && !!project?.companyId;
 
   const statusesQ = useTaskStatuses(projectId, open);
   const statuses = statusesQ.data ?? [];
@@ -244,6 +247,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
     setAssigneeIds([]);
     setLabelIds([]);
     setDueDate('');
+    setClientRequest(false);
   };
 
   // On open: the unfinished draft if there is one, else a fresh form (the
@@ -259,6 +263,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
     setAssigneeIds(draft.assigneeIds ?? []);
     setLabelIds(draft.labelIds ?? []);
     setDueDate(draft.dueDate ?? '');
+    setClientRequest(!!draft.clientRequest);
     if (draft.projectId) {
       routeApplied.current = true; // the draft's project wins over the route's
       setProjectId(draft.projectId);
@@ -274,11 +279,11 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
     if (!open) return;
     try {
       if (!hasText) { appDraftStore.removeItem(draftKey); setDraftStored(true); return; }
-      const draft: QuickDraft = { title, desc, priority, assigneeIds, labelIds, dueDate, projectId, statusId };
+      const draft: QuickDraft = { title, desc, priority, assigneeIds, labelIds, dueDate, projectId, statusId, clientRequest };
       appDraftStore.setItem(draftKey, JSON.stringify(draft));
       setDraftStored(true);
     } catch { setDraftStored(false); }
-  }, [open, hasText, title, desc, priority, assigneeIds, labelIds, dueDate, projectId, statusId, draftKey]);
+  }, [open, hasText, title, desc, priority, assigneeIds, labelIds, dueDate, projectId, statusId, clientRequest, draftKey]);
 
   useEffect(() => {
     if (!hasText || draftStored) return;
@@ -309,6 +314,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
       if (statusId) body.statusId = statusId;
       if (!docIsEmpty(desc)) body.description = desc;
       if (dueDate) body.dueDate = dueDate;
+      if (forClient && clientRequest) body.clientRequest = true;
       return api.post<CreatedTask>('/tasks', body);
     },
     onSuccess: (created) => {
@@ -327,6 +333,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
         setTitle('');
         setDesc(EMPTY_DOC);
         setDescKey((k) => k + 1);
+        setClientRequest(false);
         requestAnimationFrame(() => titleRef.current?.focus());
       } else {
         resetForm();
@@ -582,6 +589,16 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
                 </>
               )}
             </DropdownMenu>
+
+            {forClient && (
+              <button
+                type="button" aria-pressed={clientRequest} onClick={() => setClientRequest((on) => !on)}
+                className={cn('flex h-7 items-center gap-1.5 rounded-md border px-2 text-[13px] transition-colors duration-150 hover:bg-muted',
+                  clientRequest ? 'border-primary/60 bg-primary/10' : 'border-border text-muted-foreground hover:border-border-strong')}
+              >
+                <MessageSquareQuote size={13} /> {t('request.fromClient')}
+              </button>
+            )}
           </div>
 
           {hasText && (restored || !draftStored) && (

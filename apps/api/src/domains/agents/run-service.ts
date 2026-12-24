@@ -533,7 +533,7 @@ async function startPrepared(runId: string, input: StartInput): Promise<RunStart
       // A turn that only answers with a text holds no token either: a worker
       // from before `noTools` would still connect it to ordi, and is refused.
       if (turn.noTools) await revokeRunToken(started.run);
-      return { token: turn.noTools ? '' : started.token, prompt: turn.prompt, promptIfSessionLost: turn.promptIfSessionLost, systemAppend: turn.systemAppend, blockIds: [], titleSource: turn.titleSource, ...(turn.noTools ? { noTools: true } : {}) };
+      return { token: turn.noTools ? '' : started.token, prompt: turn.prompt, promptIfSessionLost: turn.promptIfSessionLost, systemAppend: turn.systemAppend, blockIds: [], titleSource: turn.titleSource, ...(turn.noTools ? { noTools: true } : {}), ...(turn.answerSchema ? { answerSchema: turn.answerSchema } : {}) };
     }
     const automation = started.run.subject === 'automation' ? automationHooks() : null;
     if (automation) {

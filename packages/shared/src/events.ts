@@ -21,6 +21,9 @@ export const EVENT_TYPES = [
   'task.input_withdrawn',
   'comment.mentioned',
   'comment.created',
+  // What a client asked for (plan 2026-12-24-005, U3): came in, to be compared with the scope; its verdict or status changed. Ids only.
+  'client_request.received',
+  'client_request.updated',
   'cycle.completed',
   'page.published',
   'page.updated',
@@ -104,6 +107,7 @@ export const AGGREGATE_TYPES = [
   'agent_run',
   'content_item',
   'pull_request',
+  'client_request',
 ] as const;
 
 export type AggregateType = (typeof AGGREGATE_TYPES)[number];

@@ -20,7 +20,7 @@
 import { getDb, schema, eq, and, or, asc, isNull, inArray } from '@ordi/db';
 import { contentItemVisibleToGuest, projectAccessRank } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { assertProjectRank, buildAccessContext, effectiveProjectRole, userCanOpenProject } from '../../core/access';
+import { assertProjectRank, buildAccessContext, effectiveProjectRole, isGuest, userCanOpenProject } from '../../core/access';
 import { loadRolePermissions } from '../../core/rbac';
 import { err } from '../../lib/errors';
 import { moduleEnabled } from '../../core/modules';
@@ -29,10 +29,7 @@ export type BrandRow = typeof schema.contentBrands.$inferSelect;
 export type ItemRow = typeof schema.contentItems.$inferSelect;
 type ProjectRole = 'viewer' | 'member' | 'admin';
 
-/** A guest: reaches projects only by membership, and the card is not theirs to read. */
-export function isGuest(actor: Actor): boolean {
-  return !actor.access.permissions.has('projects.read');
-}
+export { isGuest };
 
 /**
  * Who writes a brand, its accounts and rubrics, on top of the project role:

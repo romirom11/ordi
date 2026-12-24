@@ -39,6 +39,8 @@ import { bitbucketCandidates } from '../integrations/bitbucket';
 import { completeConnectorOAuth } from '../agents/connector-oauth';
 import { storeGithubAppConfig, runtimeConfig } from '../../lib/runtime-config';
 import { renderInvoicePdf, renderQuotePdf } from '../finance/pdf';
+import { fileIntakeItem } from '../scope/requests';
+import { quoteScope } from '../scope/scope';
 import { taxRateLabel, invoiceCredited } from '../finance/service';
 import { clientReview, decideByLink } from '../content/review-links';
 import { acceptance, lockForAnswer, questionsTo, sendDecisionCode, takeDecisionCode } from '../finance/decision-codes';
@@ -281,7 +283,8 @@ export function publicRoutes() {
     });
     if (!q) throw err.notFound();
 
-    // Read after it: the lines are fixed once the quote is out.
+    // Read after it: the lines and the scope are fixed once the quote is out.
+    const scope = await quoteScope(q.id);
     const items = await db.select({
       description: schema.quoteItems.description,
       quantity: schema.quoteItems.quantity,
@@ -303,6 +306,7 @@ export function publicRoutes() {
         subtotal: q.subtotal, taxTotal: q.taxTotal, total: q.total,
         taxRateLabel: await taxRateLabel(items),
         notes: q.notes, terms: q.terms, acceptedAt: q.acceptedAt,
+        scope: scope && { lines: scope.lines.map(({ kind, text }) => ({ kind, text })), revisions: scope.revisions },
       },
       // Whether accepting takes an emailed code, and the masked addresses it can go to.
       acceptance: ['sent', 'viewed'].includes(q.status) ? await acceptance(q) : null,
@@ -325,7 +329,7 @@ export function publicRoutes() {
       .where(eq(schema.quoteItems.quoteId, q.id)).orderBy(asc(schema.quoteItems.position));
     const parties = await documentParties(q.companyId);
     // Without the billing email: the page masks it, and a forwarded link must not tell it here either.
-    const pdf = await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items) }, items, { ...parties.companyRow, billingEmail: null }, parties.workspaceRow);
+    const pdf = await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items), scope: await quoteScope(q.id) }, items, { ...parties.companyRow, billingEmail: null }, parties.workspaceRow);
     c.header('Content-Type', 'application/pdf');
     c.header('Content-Disposition', contentDisposition('inline', `${q.number}.pdf`));
     c.header('Cache-Control', 'private, no-store');
@@ -764,7 +768,7 @@ export function publicRoutes() {
     }
     if (!text) return ephemeral('Usage: /ordi <request text> – files a request into the project intake queue.');
 
-    await db.insert(schema.intakeItems).values({
+    await fileIntakeItem({
       id: ulid(),
       projectId: project.id,
       source: 'slack',

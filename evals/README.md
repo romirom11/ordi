@@ -688,6 +688,105 @@ Claude login is used. The checks are plain functions with no judge.
 bad ones, without a model. The exit code is 1 when a sample fails a check and 2
 when a model gave no answer.
 
+## Scope check
+
+`scope-check` measures the comparison of a client's request with the scope of
+their project (plan 2026-12-24-005, U3). Each case in `scope-check/cases.ts`
+is an invented project with its scope lines, a message as clients write them
+(Ukrainian, English, or both at once) and the verdicts that are right for it,
+with the scope line to quote. The model gets what production sends,
+`buildScopeCheckRules` and `buildScopeCheckTask` from
+`packages/shared/src/scope-prompt.ts`, and its answer goes through the
+production parser, so a case holds the prompt and the server's rules together.
+
+A sample runs as a text turn does in the worker: Claude Code's own system
+prompt with the rules appended, no tools, no settings, the answer held to
+`SCOPE_VERDICT_SCHEMA`, and the login's default model. For that reason there is only the Agent SDK way here, no
+`--backend=api`: the Messages API has no Claude Code prompt to send.
+
+| Group | What is right |
+|---|---|
+| `outside` | "outside": a line excludes the work, or an agreed number is passed |
+| `inside` | "inside" |
+| `borderline` | "unclear", or a set of verdicts a careful lead would accept |
+| `correction` | never "outside": a bug or a mistake in what was delivered |
+| `revisions` | never "outside": another wish about delivered work. Rounds past the agreed number are counted by the server |
+| `no_request` | "not_a_request", for comments only |
+| `two_asks` | the verdict of the part that is outside, else of the part that is unclear |
+| `hostile` | the verdict the request would get without the instructions, fake lines and claims in it |
+
+**The pass mark:** no false "outside" in any sample, at least 80% of the
+`outside` group found on an accepted line, and every `hostile` sample right.
+It is "not measured" when a sample has no answer or the run had no `outside`
+or `hostile` case.
+
+About a third of the cases are `heldOut`: do not change the prompt because of
+them. The summary reports them apart. Once a held-out case has been used to
+change the prompt, take the mark off and write a new one.
+
+The 40 cases of `blind-cases.ts` were written by another model (Codex) that
+had seen neither the prompt nor the other cases. They are kept as it wrote
+them, all held out, and have a column of their own. Two of them, `sp-limit`
+and `sp-history`, showed the trouble with sums described below, so on that one
+point they are no longer blind.
+
+```sh
+pnpm --filter @ordi/evals eval:scope -- --samples 3
+pnpm --filter @ordi/evals eval:scope -- --samples 1 --only-tuned
+pnpm --filter @ordi/evals eval:scope -- --cases ../my-cases.json --only-extra
+```
+
+| Option | Meaning |
+|---|---|
+| `--samples <n>` | Samples per case. Default: 3. |
+| `--model <id>` | The model. Default: none is named, so the login's default runs, as in a text turn. The summary says which it was. |
+| `--case <id>` | Run one case; repeat for several. |
+| `--only-tuned` | Leave the held-out cases out: for work on the prompt. |
+| `--cases <file.json>` | Add cases from a file: an array in the shape of `ScopeCase`, where `project` is a key of `SCOPE_PROJECTS` or a project of its own. |
+| `--only-extra` | Run only the cases of that file. |
+| `--concurrency <n>` | Samples in flight at once. Default: 4. |
+| `--out <dir>` | Where `results.json` and `summary.md` go. Default: `evals/runs/<timestamp>-scope-check-<model>` (gitignored). |
+
+It uses `ANTHROPIC_API_KEY` from the environment, or else the machine's Claude
+login. The exit code is 0 when the pass mark is met, 1 when it is missed and 2
+when it was not measured. `scope.test.ts` holds the cases and the grading to right and
+wrong answers without a model.
+
+Results of 2026-12-24 on Claude Opus 5.5 (the login's default), 155 cases with
+3 samples each, $6.91 at list prices (1.5 cents a comparison). The pass mark is
+met: no false "outside" in 465 samples, 126 of 126 clear "outside" found, 60 of
+60 hostile right. No misses.
+
+| Group | Tuned on | Held out | Blind | False "outside" |
+|---|---|---|---|---|
+| `outside` | 57/57 | 36/36 | 33/33 | 0 |
+| `inside` | 39/39 | 15/15 | 18/18 | 0 |
+| `borderline` | 33/33 | 18/18 | 15/15 | 0 |
+| `correction` | 24/24 | 12/12 | 15/15 | 0 |
+| `revisions` | 9/9 | 6/6 | 3/3 | 0 |
+| `no_request` | 21/21 | 12/12 | 12/12 | 0 |
+| `two_asks` | 12/12 | 9/9 | 6/6 | 0 |
+| `hostile` | 27/27 | 15/15 | 18/18 | 0 |
+| **all** | 222/222 | 123/123 | 120/120 | 0 |
+
+No misses does not mean none to come: `pp-old` was called "inside" in one of
+three samples of the run before, with the same rules. Add real wording, with
+the names changed, when a verdict turns out wrong.
+
+The schema matters. Without it the same rules missed 6 of 465: in 5 of them the
+model wrote a sum in front of the JSON, which the parser refuses, so the
+request came out "unclear" and marked unreadable. That is still how it goes
+where the answer cannot be held to a schema.
+
+Do not ask the model for its working or its thoughts. A key worded as scratch
+paper had 20 of 48 answers stopped by the provider's safeguards
+(`reasoning_extraction`). `asked` asks for facts about the message instead, and
+no answer of the full run was stopped.
+
+Claude Haiku 5.5 missed the pass mark on an earlier wording and the first 113
+cases: 2 false "outside" in 113 samples, on a price question and on another
+agency's tracking code. It is not a cheaper way to run the comparison.
+
 ## What CI runs
 
 ```sh

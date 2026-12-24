@@ -52,6 +52,7 @@ import { automationsRoutes } from './domains/automations/routes';
 import { reviewsRoutes } from './domains/reviews/routes';
 import { contentRoutes } from './domains/content/routes';
 import { skillsRoutes } from './domains/assistant/skills.routes';
+import { scopeRoutes } from './domains/scope/routes';
 import { suggestionsRoutes } from './domains/suggestions/routes';
 import { mountWeb, mountPublicPages, webDistDir } from './web';
 
@@ -182,6 +183,7 @@ export function createApp() {
   api.route('/skills', skillsRoutes());
   api.route('/automations', automationsRoutes());
   api.route('/', reviewsRoutes()); // /projects/:id/code-review, /projects/:id/pull-requests, /pull-request-reviews…
+  api.route('/', scopeRoutes()); // /projects/:id/scope, /client-requests
   api.route('/suggestions', suggestionsRoutes());
   api.route('/', contentRoutes()); // /content/brands, /content/networks…
 

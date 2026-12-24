@@ -9,9 +9,10 @@ import { ulid } from 'ulid';
 import { getDb, schema, eq, and, inArray } from '@ordi/db';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { addCredential, addProjectMember } from './agents-helpers';
-import { setRuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput } from '../domains/agents/runtime';
+import { runtimeAdapter, setRuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput } from '../domains/agents/runtime';
+import { startTextTurn, textTurn } from '../domains/assistant/service';
 import { executeRun } from '../workers/agent-runs';
-import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
+import { agentActor, localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { SUPPORTED_RUN_SUBJECTS } from '../domains/agents/run-backend';
 import { claimRuns } from '../domains/agents/runs';
 import { env } from '../env';
@@ -206,6 +207,42 @@ describe('a suggestion', () => {
       body: JSON.stringify({ action: 'tone', accountId: account, parts: [{ body: 'x' }] }),
     });
     expect(viaToken.status).toBe(403);
+  });
+});
+
+describe('a text turn with a shape of its own', () => {
+  const shape = { type: 'object', additionalProperties: false, required: ['verdict'], properties: { verdict: { type: 'string' } } };
+  const start = async (answerSchema?: Record<string, unknown>) => {
+    const actor = await agentActor(users.member!.userId);
+    const { id } = await startTextTurn(actor, { prompt: 'Compare', systemAppend: 'Rules', title: 'Scope', ...(answerSchema ? { answerSchema } : {}) });
+    return { id, read: () => textTurn(actor, id) };
+  };
+
+  it('hands the schema to the runtime, and the answer becomes the turn\'s text', async () => {
+    const seen = answering('{"verdict":"inside"}');
+    const turn = await start(shape);
+    await runNext();
+    expect(seen[0]).toMatchObject({ answerSchema: shape, structuredReport: false, mcpServers: {} });
+    expect(await turn.read()).toEqual({ id: turn.id, status: 'ready', text: '{"verdict":"inside"}', error: null });
+    // A turn that asks for none is run as before.
+    await start();
+    await runNext();
+    expect('answerSchema' in seen[1]!).toBe(false);
+  });
+
+  it('is asked again in the model\'s own words when it could not be held to the shape, and both are counted', async () => {
+    const seen = answering('outside, I think');
+    const failing = { status: 'failed' as const, failure: 'answer_shape' as const, error: 'error_max_structured_output_retries' };
+    const adapter = runtimeAdapter('claude_code');
+    const plain = adapter.run;
+    adapter.run = async (input) => ({ ...await plain(input), ...(input.answerSchema ? failing : {}) });
+    const turn = await start(shape);
+    await runNext();
+    expect(seen.map((i) => Boolean(i.answerSchema))).toEqual([true, false]);
+    expect(seen[1]!.resume).toBeNull();
+    expect(await turn.read()).toMatchObject({ status: 'ready', text: 'outside, I think' });
+    const [run] = await getDb().db.select().from(schema.agentRuns).where(eq(schema.agentRuns.conversationId, turn.id));
+    expect(run!.usage).toMatchObject({ turns: 2, costUsd: 0.02 });
   });
 });
 

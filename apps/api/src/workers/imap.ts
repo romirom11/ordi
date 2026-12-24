@@ -12,6 +12,7 @@ import { logger } from '../lib/logger';
 import { decrypt } from '../lib/crypto';
 import { notInDeletedProject } from '../core/access';
 import { storeIntakeFiles } from '../domains/projects/intake';
+import { fileIntakeItem } from '../domains/scope/requests';
 
 interface MailboxConfig {
   host: string;
@@ -75,7 +76,7 @@ async function pollMailbox(projectId: string, cfg: MailboxConfig): Promise<numbe
         const from = parsed.from?.value?.[0];
         const itemId = ulid();
         const stored = await storeIntakeFiles(itemId, mailFiles(parsed.attachments ?? []));
-        await db.insert(schema.intakeItems).values({
+        await fileIntakeItem({
           id: itemId,
           projectId,
           source: 'email',
