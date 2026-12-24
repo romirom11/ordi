@@ -10,6 +10,10 @@
  * after another within a moment make one turn. A voice message holds the chat
  * until it was listened to, which happens elsewhere (voices.ts). Presses of buttons wait for
  * none of that and are handled apart (approvals.ts).
+ *
+ * Where a messenger has threads, each keeps to one conversation and is
+ * answered in itself; what is written outside of any goes on as in a chat
+ * without them.
  */
 import { getDb, schema, eq, and, asc, isNull, inArray, notInArray, gt, like, sql } from '@ordi/db';
 import { ulid } from 'ulid';
@@ -17,19 +21,19 @@ import { assistantRefusalText } from '@ordi/shared';
 import { logger } from '../../lib/logger';
 import type { DbOrTx } from '../agents/runs';
 import { channelConversationAbout, openChannelConversation, storeChannelMessages, type ChannelMessage } from '../assistant/channel';
-import { notify, queueNextTurn, stopTurn } from '../assistant/service';
+import { notify, queueNextTurn, stopTurnAt } from '../assistant/service';
 import { turnRefusal } from '../assistant/settings';
 import { voiceDestination } from '../assistant/voice-settings';
 import { markSeen } from '../suggestions/service';
-import type { Inbound, InboundMessage, OutboundText } from './adapter';
-import { announceLinked, codeOwner, readCode, redeemCode } from './links';
+import type { Inbound, InboundMessage, MessengerAdapter, OutboundText } from './adapter';
+import { announceLinked, codeOwner, readCode, redeemCode, wantSuggestions } from './links';
 import { enqueue, line, VOICE_NOTICE } from './outbox';
 import { suggestionsOnText } from './suggestions';
 import { adapterOf, errorKind, liveConnection, personWithAccess, wakeMessengers, type ConnectionRow, type LinkRow, type LinkedPerson } from './store';
 import { claimHearing, heardBack, keepRoom, leaveRoom, MOST_TRIES, startHearing, stopHearing, unheardOf, whyNot, wordsOf, type Hearing } from './voices';
-import { botLocale, say, type BotLocale, type BotWord } from './words';
+import { botLocale, say, wordsFor, type BotLocale, type BotWord } from './words';
 
-const { messengerConnections, messengerUpdates, messengerLinks, messengerMessages, assistantMessages, agentRuns } = schema;
+const { messengerConnections, messengerUpdates, messengerLinks, messengerMessages, messengerThreads } = schema;
 type UpdateRow = typeof messengerUpdates.$inferSelect;
 /** `beingHeard`: somebody listens to it now. */
 type WaitingRow = UpdateRow & { beingHeard: boolean };
@@ -49,9 +53,12 @@ const MAX_ATTEMPTS = 5;
 export async function storeUpdates(tx: Pick<DbOrTx, 'insert'>, connection: Pick<ConnectionRow, 'provider' | 'botId'>, messages: Inbound[], late = false): Promise<void> {
   if (!messages.length) return;
   await tx.insert(messengerUpdates).values(messages.map((m) => ({
-    id: ulid(), provider: connection.provider, botId: connection.botId, updateId: m.updateId, externalUserId: m.user.id, chatId: m.chatId, body: late && m.kind === 'press' ? { ...m, late } : m,
+    id: ulid(), provider: connection.provider, botId: connection.botId, updateId: m.updateId, place: m.place ?? null, externalUserId: m.user.id, chatId: m.chatId, body: late && m.kind === 'press' ? { ...m, late } : m,
   }))).onConflictDoNothing({ target: [messengerUpdates.provider, messengerUpdates.botId, messengerUpdates.updateId] });
 }
+
+/** The order the updates of a chat were made in. */
+const PLACE = sql`coalesce(${messengerUpdates.place}, ${messengerUpdates.updateId}::numeric)`;
 
 /** An update that is a press of a button. */
 export const IS_PRESS = sql`${messengerUpdates.body} ->> 'kind' = 'press'`;
@@ -103,20 +110,21 @@ interface After {
 class Chat {
   private written = 0;
   private replies = new Map<string, number>();
+  readonly adapter: MessengerAdapter;
   constructor(
     readonly tx: DbOrTx, readonly connection: ConnectionRow, readonly chatId: string, readonly after: After,
-  ) {}
+  ) { this.adapter = adapterOf(connection.provider); }
 
   /**
-   * One of the bot's own lines, once per update: keyed by the update and which
+   * One of the bot's own lines, once per update and where the update came from: keyed by the update and which
    * of its lines this is. An update that waits is looked at again beside others
    * than before, so what else a pass writes must not be in the key.
    */
-  async reply(update: Pick<UpdateRow, 'updateId'>, linkId: string | null, text: string | OutboundText[], key?: string): Promise<void> {
+  async reply(update: Pick<UpdateRow, 'updateId' | 'body'>, linkId: string | null, text: string | OutboundText[], key?: string): Promise<void> {
     const texts = typeof text === 'string' ? line(this.connection.provider, text) : text;
     const nth = this.replies.get(update.updateId) ?? 0;
     if (!key) this.replies.set(update.updateId, nth + 1);
-    await enqueue(this.tx, { connection: this.connection, chatId: this.chatId, linkId, key: key ?? `reply:${update.updateId}:${nth}`, kind: 'note', texts, part: this.written });
+    await enqueue(this.tx, { connection: this.connection, chatId: this.chatId, thread: threadOf(update), linkId, key: key ?? `reply:${update.updateId}:${nth}`, kind: 'note', texts, part: this.written });
     this.written += texts.length;
   }
 
@@ -126,14 +134,15 @@ class Chat {
   }
 }
 
-const bodyOf = (u: UpdateRow): InboundMessage => u.body as InboundMessage;
+const bodyOf = (u: Pick<UpdateRow, 'body'>): InboundMessage => u.body as InboundMessage;
+const threadOf = (u: Pick<UpdateRow, 'body'>): string | null => bodyOf(u).thread ?? null;
 
 /** How many the account sent within the last `minutes`, up to this one: what is behind it has not had its turn. */
 export async function countUpdates(tx: DbOrTx, update: UpdateRow, minutes: number, outcome?: string): Promise<number> {
   const [row] = await tx.select({ n: sql<number>`count(*)::int` }).from(messengerUpdates).where(and(
     eq(messengerUpdates.provider, update.provider), eq(messengerUpdates.externalUserId, update.externalUserId),
     gt(messengerUpdates.receivedAt, sql`now() - make_interval(mins => ${minutes})`),
-    sql`${messengerUpdates.updateId}::numeric <= ${update.updateId}::numeric`, ...(outcome ? [eq(messengerUpdates.outcome, outcome)] : []),
+    sql`${PLACE} <= ${update.place ?? update.updateId}::numeric`, ...(outcome ? [eq(messengerUpdates.outcome, outcome)] : []),
   ));
   return Number(row?.n ?? 0);
 }
@@ -163,18 +172,21 @@ async function stranger(chat: Chat, updates: UpdateRow[], linked: boolean): Prom
       const done = tried < CODE_TRIES ? await redeem(chat, code, m) : null;
       if (done) {
         await chat.done([update], 'linked');
-        await chat.reply(update, done.link.id, say(botLocale(done.locale), 'linked', { name: done.name }));
+        await chat.reply(update, done.link.id, say(botLocale(done.locale), 'linked', { ...wordsFor(chat.adapter, botLocale(done.locale)), name: done.name }));
         chat.after.linked.push(done.link.userId);
         // What came after the code is the person's: the next look finds them linked.
         return;
       }
     }
     if (!await saidLately(chat, 'stranger', 60)) {
-      await chat.reply(update, null, say(botLocale(m.user.language), 'stranger'), `stranger:${update.updateId}`);
+      await chat.reply(update, null, strangerLine(m.user.language), `stranger:${update.updateId}`);
     }
     await chat.done([update], code ? 'bad_code' : 'stranger');
   }
 }
+
+/** In their language; where the messenger does not tell it, in both. */
+const strangerLine = (language: string | null): string => (language ? say(botLocale(language), 'stranger') : `${say('en', 'stranger')}\n\n${say('uk', 'stranger')}`);
 
 /** In a savepoint: a code that cannot be used is not used up. */
 async function redeem(chat: Chat, code: string, m: InboundMessage): Promise<Awaited<ReturnType<typeof redeemCode>>> {
@@ -205,12 +217,14 @@ async function repliedConversation(chat: Chat, link: LinkRow, m: InboundMessage)
  * the app. Its id only: the title was written under the settings and the access
  * of that moment, and the assistant reads it under today's.
  */
-async function repliedSuggestion(chat: Chat, link: LinkRow, m: InboundMessage): Promise<ChannelMessage['about']> {
+async function repliedSuggestion(chat: Chat, link: LinkRow, m: InboundMessage): Promise<NonNullable<ChannelMessage['about']> | null> {
   if (!m.replyTo) return null;
   const [sent] = await chat.tx.select({ id: messengerMessages.suggestionId }).from(messengerMessages)
     .where(and(eq(messengerMessages.linkId, link.id), eq(messengerMessages.externalMessageId, m.replyTo))).limit(1);
   return sent?.id ? { entityType: 'suggestion', entityId: sent.id } : null;
 }
+
+const conversationAbout = (chat: Chat, link: LinkRow, about: { entityId: string }) => channelConversationAbout(chat.tx, { ownerId: link.userId, channel: link.provider, entityId: about.entityId });
 
 /** Where a message with no reply goes: the conversation at hand, unless it has been silent for long. */
 async function currentConversation(chat: Chat, link: LinkRow): Promise<string | null> {
@@ -253,7 +267,7 @@ async function listen(chat: Chat, link: LinkRow, who: LinkedPerson, update: Wait
   const refusal = await turnRefusal(link.userId, tx);
   const to = refusal ? null : await voiceDestination(tx);
   const unheard = unheardOf(recording);
-  let why = refusal ? assistantRefusalText(who.locale, refusal) : !to ? whyNot(who, 'voice_off') : unheard ? whyNot(who, unheard)
+  let why = refusal ? assistantRefusalText(who.locale, refusal) : !to ? whyNot(who, link.provider, 'voice_off') : unheard ? whyNot(who, link.provider, unheard)
     : update.attempts >= MOST_TRIES ? say(locale, 'broken') : null;
   if (!why && to) {
     chat.after.room = keepRoom();
@@ -267,20 +281,44 @@ async function listen(chat: Chat, link: LinkRow, who: LinkedPerson, update: Wait
     await chat.done([update], refusal ? 'refused' : 'unread');
     return false;
   }
-  chat.after.hear = { connection: chat.connection, updateId: update.id, claim: await claimHearing(tx, update.id), linkId: link.id, chatId: chat.chatId, userId: link.userId, recording: recording!, destination: to.id };
+  chat.after.hear = { connection: chat.connection, updateId: update.id, claim: await claimHearing(tx, update.id), linkId: link.id, chatId: chat.chatId, thread: threadOf(update), userId: link.userId, locale, recording: recording!, destination: to.id };
   return true;
+}
+
+/** The conversation of the thread a message is in: the one it keeps to, or that of the message it hangs on. Null: another starts. */
+async function threadConversation(chat: Chat, link: LinkRow, m: InboundMessage): Promise<string | null> {
+  const [kept] = await chat.tx.select({ conversationId: messengerThreads.conversationId }).from(messengerThreads)
+    .where(and(eq(messengerThreads.linkId, link.id), eq(messengerThreads.threadId, m.thread!)));
+  if (!kept) {
+    const about = await repliedSuggestion(chat, link, m);
+    return about ? conversationAbout(chat, link, about) : repliedConversation(chat, link, m);
+  }
+  if (!kept.conversationId) return null;
+  return (await openChannelConversation(chat.tx, { id: kept.conversationId, ownerId: link.userId, channel: link.provider }))?.id ?? null;
+}
+
+async function keepThreads(chat: Chat, link: LinkRow, threadIds: string[], conversationId: string | null): Promise<void> {
+  if (!threadIds.length) return;
+  await chat.tx.insert(messengerThreads).values([...new Set(threadIds)].map((threadId) => ({ id: ulid(), linkId: link.id, threadId, conversationId })))
+    .onConflictDoUpdate({ target: [messengerThreads.linkId, messengerThreads.threadId], set: { conversationId } });
 }
 
 /** A person's messages, in order: commands at once, words gathered into one turn per conversation. */
 async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: WaitingRow[]): Promise<void> {
   const { tx, after } = chat;
   const locale: BotLocale = botLocale(who.locale);
-  const tell = (update: UpdateRow, word: BotWord) => chat.reply(update, link.id, say(locale, word));
+  const words = wordsFor(chat.adapter, locale);
+  const tell = (update: UpdateRow, word: BotWord) => chat.reply(update, link.id, say(locale, word, words));
+  /** The thread the messages at hand are in; null: the chat itself. `current` is the conversation there. */
+  let thread: string | null = null;
   let current = await currentConversation(chat, link);
+  let outside = current;
   let gathered: { updates: UpdateRow[]; messages: ChannelMessage[] } = { updates: [], messages: [] };
 
   const move = async (to: string | null) => {
     current = to;
+    if (thread) return keepThreads(chat, link, [thread], to);
+    outside = to;
     await tx.update(messengerLinks).set({ conversationId: to }).where(eq(messengerLinks.id, link.id));
   };
   const flush = async () => {
@@ -293,15 +331,16 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Wai
       await chat.done(from, 'refused');
       return;
     }
-    const id = await storeChannelMessages(tx, { ownerId: link.userId, channel: link.provider, conversationId: current, messages });
-    if (id !== current) await move(id);
+    const id = await storeChannelMessages(tx, { ownerId: link.userId, channel: link.provider, thread, conversationId: current, messages });
+    if (id !== current || thread) await move(id);
+    if (!thread) await keepThreads(chat, link, from.flatMap((u) => bodyOf(u).messageId ?? []), id);
     after.turns.push({ userId: link.userId, conversationId: id });
     await chat.done(from, 'turn');
   };
 
-  /** A voice message nobody listened to was in what the next /stop stops. */
-  let unheard = false;
-  const stopFollows = (i: number) => updates.slice(i + 1).map((u) => commandOf(bodyOf(u))).find(Boolean)?.name === 'stop';
+  /** The threads where a voice message nobody listened to is in what the next /stop stops. */
+  const unheard = new Set<string | null>();
+  const stopFollows = (i: number) => updates.slice(i + 1).filter((u) => threadOf(u) === thread).map((u) => commandOf(bodyOf(u))).find(Boolean)?.name === 'stop';
 
   for (const [i, update] of updates.entries()) {
     const m = bodyOf(update);
@@ -310,7 +349,14 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Wai
       await chat.done([update], 'limited');
       continue;
     }
-    const command = commandOf(m);
+    if ((m.thread ?? null) !== thread) {
+      await flush();
+      thread = m.thread ?? null;
+      current = thread ? await threadConversation(chat, link, m) : outside;
+    }
+    // Somebody's code that still works is no message for the model: it opens a way in.
+    const pasted = m.kind === 'text' && !m.forwardedFrom ? readCode(m.text) : null;
+    const command = commandOf(m) ?? (pasted && await codeOwner(tx, link.provider, pasted) ? { name: 'start', rest: pasted } : null);
     if (command) {
       if (command.name === 'stop') {
         // It stops what is committed: what this pass has stored is not yet, so the next one starts here.
@@ -320,39 +366,37 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Wai
         }
         // What was gathered is part of what is stopped.
         await chat.done(gathered.updates, 'stopped');
-        const waited = gathered.messages.length > 0 || unheard;
-        unheard = false;
+        const waited = unheard.delete(thread) || gathered.messages.length > 0;
         gathered = { updates: [], messages: [] };
-        const running = !!current && await isBusy(current);
         // Not in this transaction, and harmless twice: a repeat finds nothing to stop.
-        if (running) await stopTurn({ userId: link.userId }, current!);
+        const running = !!current && await stopTurnAt({ userId: link.userId }, current, { channel: link.provider, thread });
         await tell(update, waited || running ? 'stopped' : 'nothingToStop');
       } else if (command.name === 'new') {
         await flush();
         await move(null);
         if (command.rest) {
-          gathered = { updates: [update], messages: [{ text: command.rest, quote: null }] };
+          gathered = { updates: [update], messages: [{ text: command.rest, quote: null, messageId: m.messageId }] };
           continue;
         }
         await tell(update, 'fresh');
       } else if (command.name === 'suggestions_on' || command.name === 'suggestions_off') {
         link.suggestions = command.name === 'suggestions_on';
-        await tx.update(messengerLinks).set({ suggestions: link.suggestions }).where(eq(messengerLinks.id, link.id));
-        await chat.reply(update, link.id, link.suggestions ? await suggestionsOnText(link.userId, locale) : say(locale, 'suggestionsOff'));
+        const before = await wantSuggestions(tx, link, link.suggestions);
+        await chat.reply(update, link.id, link.suggestions ? await suggestionsOnText(link.userId, locale, words, before) : say(locale, 'suggestionsOff', words));
       } else if (command.name === 'start' && command.rest) {
         const code = readCode(command.rest);
         const owner = code ? await codeOwner(tx, link.provider, code) : null;
         await tell(update, owner && owner !== link.userId ? 'otherAccount' : 'alreadyLinked');
       } else {
         const voice = await voiceDestination(tx) ? `\n\n${say(locale, 'helpVoice')}` : '';
-        await chat.reply(update, link.id, `${say(locale, 'help')}\n${say(locale, link.suggestions ? 'helpSuggestionsOn' : 'helpSuggestionsOff')}${voice}`);
+        await chat.reply(update, link.id, `${say(locale, 'help', words)}\n${say(locale, link.suggestions ? 'helpSuggestionsOn' : 'helpSuggestionsOff', words)}${voice}`);
       }
       await chat.done([update], 'command');
       continue;
     }
     if (m.kind === 'voice' && !m.heard) {
       if (stopFollows(i)) {
-        unheard = true;
+        unheard.add(thread);
         after.stopped.push(update.id);
         await chat.done([update], 'stopped');
         continue;
@@ -364,7 +408,7 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Wai
     }
     if (m.heard) {
       if ('failed' in m.heard || !m.heard.text) {
-        await chat.reply(update, link.id, 'failed' in m.heard ? whyNot(who, m.heard.failed) : say(locale, 'voiceNothing'));
+        await chat.reply(update, link.id, 'failed' in m.heard ? whyNot(who, link.provider, m.heard.failed) : say(locale, 'voiceNothing'));
         await chat.done([update], 'unread');
         continue;
       }
@@ -375,28 +419,18 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Wai
       continue;
     }
     const about = await repliedSuggestion(chat, link, m);
-    const replied = about ? await channelConversationAbout(tx, { ownerId: link.userId, channel: link.provider, entityId: about.entityId }) : await repliedConversation(chat, link, m);
+    // A thread has its conversation already.
+    const replied = thread ? current : about ? await conversationAbout(chat, link, about) : await repliedConversation(chat, link, m);
     // About a suggestion for the first time: a conversation of its own, as "Discuss" opens one in the app.
-    if (about ? replied !== current || !replied : replied && replied !== current) {
+    if (!thread && (about ? replied !== current || !replied : replied && replied !== current)) {
       await flush();
       await move(replied);
     }
     if (about) after.seen.push({ userId: link.userId, id: about.entityId });
     gathered.updates.push(update);
-    gathered.messages.push({ ...wordsOf(m), about });
+    gathered.messages.push({ ...wordsOf(m), messageId: m.messageId, about });
   }
   await flush();
-}
-
-/** A turn is running or waiting in the conversation, or a message waits for one. */
-async function isBusy(conversationId: string): Promise<boolean> {
-  const { db } = getDb();
-  const [run] = await db.select({ id: agentRuns.id }).from(agentRuns)
-    .where(and(eq(agentRuns.conversationId, conversationId), inArray(agentRuns.status, ['queued', 'claimed', 'running', 'waiting_quota']))).limit(1);
-  if (run) return true;
-  const [message] = await db.select({ id: assistantMessages.id }).from(assistantMessages)
-    .where(and(eq(assistantMessages.conversationId, conversationId), eq(assistantMessages.status, 'queued'))).limit(1);
-  return !!message;
 }
 
 /**
@@ -417,7 +451,7 @@ export async function handleChat(provider: string, chatId: string): Promise<numb
       const rows = await tx.select({ update: messengerUpdates, ageMs: sql<number>`(extract(epoch from clock_timestamp() - ${messengerUpdates.receivedAt}) * 1000)::float8`, beingHeard: sql<boolean>`coalesce(${messengerUpdates.hearingUntil} > clock_timestamp(), false)` })
         .from(messengerUpdates)
         .where(and(eq(messengerUpdates.provider, provider), eq(messengerUpdates.botId, connection.botId), eq(messengerUpdates.chatId, chatId), isNull(messengerUpdates.handledAt), IS_MESSAGE))
-        .orderBy(asc(sql`${messengerUpdates.updateId}::numeric`)).limit(50);
+        .orderBy(asc(PLACE)).limit(50);
       if (!rows.length) return;
       const updates = rows.map((r) => ({ ...r.update, beingHeard: r.beingHeard }));
       const last = rows.at(-1)!;

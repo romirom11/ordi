@@ -11,7 +11,7 @@
  * then handled like written ones, once. The sound is held in memory only.
  */
 import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
-import { ASSISTANT_MESSAGE_MAX, DICTATION_MAX_BYTES, DICTATION_MAX_SECONDS, TRANSCRIPTION_REASONS, type TranscriptionReason } from '@ordi/shared';
+import { ASSISTANT_MESSAGE_MAX, DICTATION_MAX_BYTES, DICTATION_MAX_SECONDS, MESSENGER_NAMES, TRANSCRIPTION_REASONS, type MessengerProvider, type TranscriptionReason } from '@ordi/shared';
 import { logger } from '../../lib/logger';
 import { ApiException } from '../../lib/errors';
 import { env } from '../../env';
@@ -32,7 +32,7 @@ export const MOST_TRIES = 3;
 const AT_ONCE = 4;
 
 /** What a listener needs, read when it claimed the message. */
-export interface Hearing { connection: ConnectionRow; updateId: string; claim: Date; linkId: string; chatId: string; userId: string; recording: Recording; destination: string }
+export interface Hearing { connection: ConnectionRow; updateId: string; claim: Date; linkId: string; chatId: string; thread: string | null; userId: string; locale: BotLocale; recording: Recording; destination: string }
 
 const underWay = new Map<string, { claim: Date; stop: AbortController; work: Promise<void> }>();
 
@@ -87,10 +87,10 @@ async function stillWanted({ updateId, claim, linkId, chatId, userId }: Hearing)
 }
 
 async function hear(hearing: Hearing, stopped: AbortSignal): Promise<void> {
-  const { connection, updateId, claim, chatId, userId, recording, destination } = hearing;
+  const { connection, updateId, claim, chatId, thread, userId, locale, recording, destination } = hearing;
   const adapter = adapterOf(connection.provider);
   const token = tokenOf(connection);
-  void adapter.typing(token, chatId);
+  void adapter.typing(token, chatId, { thread, locale });
   const file = await adapter.fetchFile(token, recording.file, DICTATION_MAX_BYTES, stopped);
   if (stopped.aborted) return;
   let heard: Heard;
@@ -145,14 +145,14 @@ export function unheardOf(recording: Recording | undefined): 'too_large' | 'bad_
 }
 
 /** Why there are no words, for the person. */
-export function whyNot(who: LinkedPerson, reason: TranscriptionReason | 'not_fetched'): string {
+export function whyNot(who: LinkedPerson, provider: string, reason: TranscriptionReason | 'not_fetched'): string {
   const locale = botLocale(who.locale);
   switch (reason) {
     case 'voice_off': return who.managesAgents ? say(locale, 'voiceOffManager', { link: `${env.appUrl.replace(/\/+$/, '')}/settings/agents` }) : say(locale, 'voiceOff');
     case 'too_large': return say(locale, 'voiceTooLong');
     case 'bad_type': return say(locale, 'voiceBadType');
     case 'hourly_limit': return say(locale, 'voiceLimit');
-    case 'not_fetched': return say(locale, 'voiceNotFetched');
+    case 'not_fetched': return say(locale, 'voiceNotFetched', { name: MESSENGER_NAMES[provider as MessengerProvider] });
     case 'provider_unreachable': case 'provider_timeout': case 'provider_limit': case 'destination_changed': return say(locale, 'voiceDown');
     case 'provider_key': case 'provider_model': case 'provider_refused': return say(locale, 'voiceRefused');
   }

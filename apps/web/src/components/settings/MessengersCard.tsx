@@ -1,24 +1,27 @@
 /**
  * Settings → Agents → Messengers (plan 2026-12-24-006, R9): the workspace's
- * own bot, through which people write to the assistant. Its token goes in and
- * is never shown again; whether the bot answers is read back while the page
- * is open.
+ * own bot in Telegram, through which people write to the assistant, and the
+ * Slack app beside it (SlackMessenger.tsx). The bot's token goes in and is
+ * never shown again; whether the bot answers is read back while the page is
+ * open.
  */
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CircleAlert, CircleCheck, Send } from 'lucide-react';
-import type { MessengerConnectionView, MessengerMode, MessengersSettingsView } from '@ordi/shared';
+import { Send } from 'lucide-react';
+import type { MessengerMode, MessengersSettingsView } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT, extendDict } from '../../lib/i18n';
 import { MESSENGERS_KEY, useMessengersSettings } from '../../lib/queries';
-import { Button, Input, Select, Skeleton, Spinner, Switch, cn, fmtRelative } from '../ui';
+import { Button, Input, Select, Skeleton, Spinner, Switch } from '../ui';
 import { ConfirmDialog, toast } from '../overlays';
+import { Health, textLink, withLink } from './messengerParts';
 import { Disclosure, Field, RowList, SubHead } from './primitives';
+import { SlackMessenger } from './SlackMessenger';
 
 extendDict({
   en: {
     'messengers.title': 'Messengers',
-    'messengers.desc': 'People write to the assistant from Telegram, and it works in ordi with their own access.',
+    'messengers.desc': 'People write to the assistant from Telegram or Slack, and it works in ordi with their own access.',
     'messengers.step1': 'In Telegram, open {link}, send /newbot and choose a name and a username for the bot.',
     'messengers.step2': 'Copy the token it answers with and paste it here.',
     'messengers.step3': 'Everyone then links their own account in their profile, under “Assistant in messengers”.',
@@ -33,16 +36,17 @@ extendDict({
     'messengers.failed': 'Could not save the change',
     'messengers.health.ok': 'Works. Last answer from Telegram {when}',
     'messengers.health.waiting': 'Connected. Waiting for the first answer from Telegram',
-    'messengers.health.webhook': 'Works. Telegram sends the messages to ordi',
+    'messengers.health.webhook': 'Works. {name} sends the messages to ordi',
     'messengers.health.conflict': 'Another program reads the messages of this bot, so some of them do not reach ordi. It may be a second ordi or a restored copy of it with the same token. Stop it there, or connect another bot here.',
     'messengers.health.refused': 'Telegram refuses the bot. Get a new token from @BotFather and replace it below.',
     'messengers.health.refusedWebhook': 'Telegram cannot deliver messages to ordi. Check that API_URL opens from the internet, or let ordi fetch them itself.',
-    'messengers.health.unreachable': 'Telegram does not answer. ordi keeps trying.',
+    'messengers.health.refusedSlack': 'Slack does not let the app work as it is.',
+    'messengers.health.unreachable': '{name} does not answer. ordi keeps trying.',
     'messengers.said': 'Telegram said: {error}',
     'messengers.people.0': 'Nobody has linked an account yet',
     'messengers.people': 'Accounts linked: {n}',
     'messengers.amounts': 'Show amounts in messengers',
-    'messengers.amountsHint': 'Off, the assistant sees no invoices, rates, deal values or other amounts in conversations from messengers. On, it sees what the person’s role allows, and the figures it names pass through Telegram. Switching it off ends the conversations open there; they stay in ordi.',
+    'messengers.amountsHint': 'Off, the assistant sees no invoices, rates, deal values or other amounts in conversations from messengers. On, it sees what the person’s role allows, and the figures it names pass through the messenger. Switching it off ends the conversations open there; they stay in ordi.',
     'messengers.never': 'Project secrets, salaries and personal data of employees are never in reach from a messenger.',
     'messengers.setup': 'Bot settings',
     'messengers.mode': 'How messages arrive',
@@ -57,7 +61,7 @@ extendDict({
   },
   uk: {
     'messengers.title': 'Месенджери',
-    'messengers.desc': 'Люди пишуть асистентові з Telegram, а він працює в ordi з їхнім власним доступом.',
+    'messengers.desc': 'Люди пишуть асистентові з Telegram або Slack, а він працює в ordi з їхнім власним доступом.',
     'messengers.step1': 'У Telegram відкрийте {link}, надішліть /newbot і виберіть назву та юзернейм бота.',
     'messengers.step2': 'Скопіюйте токен, який він надішле у відповідь, і вставте сюди.',
     'messengers.step3': 'Далі кожен підключає свій акаунт у профілі, у «Асистент у месенджерах».',
@@ -72,16 +76,17 @@ extendDict({
     'messengers.failed': 'Не вдалося зберегти зміну',
     'messengers.health.ok': 'Працює. Остання відповідь Telegram {when}',
     'messengers.health.waiting': 'Підключено. Чекає на першу відповідь Telegram',
-    'messengers.health.webhook': 'Працює. Telegram надсилає повідомлення в ordi',
+    'messengers.health.webhook': 'Працює. {name} надсилає повідомлення в ordi',
     'messengers.health.conflict': 'Повідомлення цього бота читає ще одна програма, тож частина їх не доходить до ordi. Можливо, це другий ordi або його відновлена копія з тим самим токеном. Зупиніть її там або підключіть тут іншого бота.',
     'messengers.health.refused': 'Telegram не приймає бота. Візьміть новий токен у @BotFather і замініть його нижче.',
     'messengers.health.refusedWebhook': 'Telegram не може доставити повідомлення в ordi. Перевірте, що API_URL відкривається з інтернету, або нехай ordi забирає їх сам.',
-    'messengers.health.unreachable': 'Telegram не відповідає. ordi пробує далі.',
+    'messengers.health.refusedSlack': 'Slack не дає застосунку працювати в такому стані.',
+    'messengers.health.unreachable': '{name} не відповідає. ordi пробує далі.',
     'messengers.said': 'Відповідь Telegram: {error}',
     'messengers.people.0': 'Ще ніхто не підключив акаунт',
     'messengers.people': 'Підключено акаунтів: {n}',
     'messengers.amounts': 'Показувати суми в месенджерах',
-    'messengers.amountsHint': 'Якщо вимкнено, у розмовах із месенджерів асистент не бачить рахунків, ставок, сум угод та інших грошей. Якщо ввімкнено, бачить те, що дозволяє роль людини, і названі ним суми проходять через Telegram. Вимкнення завершує відкриті там розмови, вони лишаються в ordi.',
+    'messengers.amountsHint': 'Якщо вимкнено, у розмовах із месенджерів асистент не бачить рахунків, ставок, сум угод та інших грошей. Якщо ввімкнено, бачить те, що дозволяє роль людини, і названі ним суми проходять через месенджер. Вимкнення завершує відкриті там розмови, вони лишаються в ordi.',
     'messengers.never': 'Секрети проєктів, зарплати й особисті дані працівників із месенджера недоступні ніколи.',
     'messengers.setup': 'Налаштування бота',
     'messengers.mode': 'Як надходять повідомлення',
@@ -95,8 +100,6 @@ extendDict({
     'messengers.disconnected': 'Бота відключено',
   },
 });
-
-const link = 'text-foreground underline underline-offset-2 hover:no-underline';
 
 export function MessengersCard() {
   const t = useT();
@@ -146,8 +149,9 @@ export function MessengersCard() {
       <SubHead title={<span id="agents-messengers">{t('messengers.title')}</span>} desc={t('messengers.desc')} />
       {!settings ? <Skeleton className="h-24 w-full" /> : !bot ? (
         <RowList className="space-y-4 px-3 py-3">
+          <div className="flex items-center gap-3 text-[13px] font-medium"><Send size={16} aria-hidden className="shrink-0 text-muted-foreground" />Telegram</div>
           <ol className="list-decimal space-y-1 pl-4 text-[13px]">
-            <li>{withLink(t('messengers.step1'), <a href="https://t.me/BotFather" target="_blank" rel="noreferrer noopener" className={link}>@BotFather</a>)}</li>
+            <li>{withLink(t('messengers.step1'), <a href="https://t.me/BotFather" target="_blank" rel="noreferrer noopener" className={textLink}>@BotFather</a>)}</li>
             <li>{t('messengers.step2')}</li>
             <li>{t('messengers.step3')}</li>
           </ol>
@@ -165,13 +169,6 @@ export function MessengersCard() {
               <Health bot={bot} />
               <p className="mt-0.5 text-xs text-muted-foreground">{bot.linkedPeople ? t('messengers.people').replace('{n}', String(bot.linkedPeople)) : t('messengers.people.0')}</p>
             </div>
-          </div>
-          <div className="flex items-start gap-3 border-t border-border pt-3">
-            <div className="min-w-0 flex-1">
-              <div className="text-[13px] font-medium">{t('messengers.amounts')}</div>
-              <p className="mt-0.5 text-xs text-muted-foreground">{t('messengers.amountsHint')} {t('messengers.never')}</p>
-            </div>
-            <Switch checked={settings.showAmounts} disabled={change.isPending} onChange={(showAmounts) => change.mutate({ showAmounts })} label={t('messengers.amounts')} />
           </div>
           <Disclosure label={t('messengers.setup')} className="border-t border-border pt-2">
             <div className="space-y-4 pb-1 pt-2">
@@ -195,28 +192,16 @@ export function MessengersCard() {
           />
         </RowList>
       )}
+      {settings && <SlackMessenger settings={settings} onDone={done} onError={failed} />}
+      {settings && (settings.telegram || settings.slack) && (
+        <RowList className="mt-3 flex items-start gap-3 px-3 py-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-medium">{t('messengers.amounts')}</div>
+            <p className="mt-0.5 text-xs text-muted-foreground">{t('messengers.amountsHint')} {t('messengers.never')}</p>
+          </div>
+          <Switch checked={settings.showAmounts} disabled={change.isPending} onChange={(showAmounts) => change.mutate({ showAmounts })} label={t('messengers.amounts')} />
+        </RowList>
+      )}
     </section>
   );
-}
-
-/** Whether the bot works, in words; what Telegram said when it does not. */
-function Health({ bot }: { bot: MessengerConnectionView }) {
-  const t = useT();
-  const ok = bot.health === 'ok';
-  const words = !ok ? t(`messengers.health.${bot.health === 'refused' && bot.mode === 'webhook' ? 'refusedWebhook' : bot.health}`)
-    : bot.mode === 'webhook' ? t('messengers.health.webhook')
-      : bot.lastSeenAt ? t('messengers.health.ok').replace('{when}', fmtRelative(bot.lastSeenAt)) : t('messengers.health.waiting');
-  const Icon = ok ? CircleCheck : CircleAlert;
-  return (
-    <p role={ok ? undefined : 'status'} className={cn('mt-0.5 flex items-start gap-1.5 text-xs', ok ? 'text-muted-foreground' : 'text-foreground')}>
-      <Icon size={13} aria-hidden className={cn('mt-px shrink-0', ok ? 'text-success' : 'text-warning')} />
-      <span>{words}{!ok && bot.lastError && <span className="block text-muted-foreground">{t('messengers.said').replace('{error}', bot.lastError)}</span>}</span>
-    </p>
-  );
-}
-
-/** The sentence with `node` where it says {link}. */
-function withLink(text: string, node: ReactNode): ReactNode {
-  const [before, after] = text.split('{link}');
-  return <>{before}{node}{after}</>;
 }

@@ -77,6 +77,8 @@ export const env = {
   desktopReleasesRepo: process.env.DESKTOP_RELEASES_REPO ?? 'romirom11/ordi',
   /** The Telegram Bot API: Telegram's own, or a Bot API server you run (docs/deployment.md). Content publishes and the assistant talks through it. */
   telegramApiUrl: (process.env.TELEGRAM_API_URL ?? 'https://api.telegram.org').replace(/\/+$/, ''),
+  /** Slack's Web API. Another address is for a stand-in, in tests. */
+  slackApiUrl: (process.env.SLACK_API_URL ?? 'https://slack.com/api').replace(/\/+$/, ''),
   /** disable workers (e.g. in tests) */
   workersEnabled: process.env.WORKERS_ENABLED !== 'false',
   /** AI agent employees (plan 2026-09-05-001): the in-process run worker. */

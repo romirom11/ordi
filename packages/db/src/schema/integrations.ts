@@ -144,6 +144,11 @@ export const slackConnections = pgTable('slack_connections', {
   teamName: text('team_name').notNull().default(''),
   botToken: jsonb('bot_token').notNull().default({}), // AES-GCM encrypted blob, never returned
   scope: text('scope').notNull().default(''),
+  /** The Slack app's id: links to it, and tells its events from another app's. Null until Slack has told it (a connection made before the assistant). */
+  appId: text('app_id'),
+  /** When Slack last sent a direct message, and a press of a button, here: what proves the app's own settings. */
+  messagesSeenAt: timestamp('messages_seen_at', { withTimezone: true }),
+  pressesSeenAt: timestamp('presses_seen_at', { withTimezone: true }),
   createdBy: createdBy(),
   ...timestamps,
 });

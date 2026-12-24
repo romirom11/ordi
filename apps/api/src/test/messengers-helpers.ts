@@ -8,6 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { getDb, schema, eq, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
+import type { MessengerProvider } from '@ordi/shared';
 import { app, json, reqAs, resetDb, seedRolesAndUsers } from './helpers';
 import { addCredential, setupWorkspace, type Workspace } from './agents-helpers';
 import { BOT_TOKEN, TelegramStandIn, type TelegramAccount } from './telegram-stand-in';
@@ -71,7 +72,7 @@ export async function clean(): Promise<void> {
   restore = null;
   telegram.reset();
   await db.update(schema.agentRuns).set({ status: 'cancelled' }).where(inArray(schema.agentRuns.status, ['queued', 'waiting_quota', 'claimed', 'running']));
-  for (const table of [schema.messengerMessages, schema.messengerUpdates, schema.messengerLinkCodes, schema.messengerLinks, schema.messengerConnections, schema.assistantMessages, schema.assistantConversations, schema.notifications]) await db.delete(table);
+  for (const table of [schema.messengerMessages, schema.messengerUpdates, schema.messengerLinkCodes, schema.messengerLinks, schema.messengerConnections, schema.assistantMessages, schema.assistantConversations, schema.notifications, schema.suggestionDeliveries]) await db.delete(table);
   await db.update(schema.assistantSettings).set({ messengerAmounts: false });
   await db.update(schema.users).set({ isActive: true });
 }
@@ -90,15 +91,15 @@ export async function round(owner = 'worker-a'): Promise<void> {
 }
 
 /** Everything that waits, handled and sent, what a press started and what a voice message said included. */
-export async function work(): Promise<void> {
+export async function work(provider: MessengerProvider = 'telegram'): Promise<void> {
   // One voice message of a chat is listened to at a time.
   for (let i = 0; i < 6; i += 1) {
-    await workOnce('telegram');
+    await workOnce(provider);
     await approvalsSettled();
     await voicesHeard();
     if (!(await inbox()).some((u) => !u.handledAt && (u.body as { kind?: string } | null)?.kind === 'voice')) break;
   }
-  await workOnce('telegram');
+  await workOnce(provider);
 }
 
 /** The account presses the button that starts with these words, and what follows is done. */

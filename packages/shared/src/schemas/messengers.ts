@@ -4,10 +4,10 @@
  */
 import { z } from 'zod';
 
-export const MESSENGER_PROVIDERS = ['telegram'] as const;
+export const MESSENGER_PROVIDERS = ['telegram', 'slack'] as const;
 export type MessengerProvider = (typeof MESSENGER_PROVIDERS)[number];
 /** What the messenger calls itself, the same in every language. */
-export const MESSENGER_NAMES: Record<MessengerProvider, string> = { telegram: 'Telegram' };
+export const MESSENGER_NAMES: Record<MessengerProvider, string> = { telegram: 'Telegram', slack: 'Slack' };
 
 export const MESSENGER_MODES = ['polling', 'webhook'] as const;
 export type MessengerMode = (typeof MESSENGER_MODES)[number];
@@ -22,6 +22,11 @@ export const messengerConnectInputSchema = z.object({
 });
 export type MessengerConnectInput = z.infer<typeof messengerConnectInputSchema>;
 
+/** What the assistant needs of the Slack app, beside what its notifications and /ordi do. */
+export const SLACK_ASSISTANT_SCOPES = ['chat:write', 'im:history'] as const;
+/** Without it everything works but voice clips. */
+export const SLACK_VOICE_SCOPE = 'files:read';
+
 export const messengerModeInputSchema = z.object({ mode: z.enum(MESSENGER_MODES) });
 export const messengerSettingsInputSchema = z.object({ showAmounts: z.boolean() });
 
@@ -30,8 +35,8 @@ export const messengerLinkPatchSchema = z.object({ suggestions: z.boolean() });
 
 /**
  * ok: it answers. conflict: another installation reads the same bot's
- * messages. refused: Telegram no longer takes the token, or refuses the
- * webhook. unreachable: no answer from Telegram.
+ * messages. refused: the messenger no longer takes the token, or refuses the
+ * webhook. unreachable: no answer from the messenger.
  */
 export type MessengerHealth = 'ok' | 'conflict' | 'refused' | 'unreachable';
 
@@ -50,8 +55,28 @@ export interface MessengerConnectionView {
   connectedAt: string;
 }
 
+/** The Slack app connected in Settings → Integrations, as far as the assistant needs to know it. */
+export interface SlackAppView {
+  teamName: string;
+  /** Scopes the assistant needs and the app has not been given. */
+  missingScopes: string[];
+  /** False: ordi has no signing secret, so it can believe nothing Slack sends. */
+  signed: boolean;
+  /** When a direct message, and a press of a button, last came from Slack. Null: never, so the app's settings may lack them. */
+  messagesSeenAt: string | null;
+  pressesSeenAt: string | null;
+  /** The app's own settings at Slack. */
+  settingsUrl: string;
+}
+
 export interface MessengersSettingsView {
   telegram: MessengerConnectionView | null;
+  /** The assistant in Slack, when it is switched on. */
+  slack: MessengerConnectionView | null;
+  /** Null: no Slack app is connected in Settings → Integrations. */
+  slackApp: SlackAppView | null;
+  /** The settings the Slack app should have, to paste at Slack. */
+  slackManifest: string;
   showAmounts: boolean;
   /** Where a webhook would go; null when this ordi has no public https address. */
   webhookUrl: string | null;

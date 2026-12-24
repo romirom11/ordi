@@ -7,6 +7,7 @@ import {
 import { api, ApiError } from '../../lib/api';
 import { BitbucketIcon } from '../BitbucketIcon';
 import { isTauri, startExternalFlow } from '../../lib/desktop';
+import { MESSENGERS_KEY } from '../../lib/queries';
 import { useCan } from '../../lib/auth';
 import {
   Button, IconButton, Input, Select, Badge, Skeleton, Spinner, fmtDate, cn,
@@ -104,13 +105,15 @@ extendDict({
     'settings.slackDesc': 'Get notified about events (tasks, deals, invoices) in Slack.',
     'settings.connectSlack': 'Connect Slack',
     'settings.slackConnectedTo': 'Connected to {team}',
-    'settings.slackChannelHint': 'The notification channel is chosen in each project’s settings.',
+    'settings.slackChannelHint': 'The notification channel is chosen in each project’s settings. The assistant in direct messages is switched on in Agents.',
+    'settings.slackReconnect': 'Connect again',
     'settings.slackDisconnect': 'Disconnect',
     'settings.slackDisconnectTitle': 'Disconnect Slack',
-    'settings.slackDisconnectBody': 'Disconnect Slack? Projects will stop sending notifications until you reconnect.',
+    'settings.slackDisconnectBody': 'Disconnect Slack? Projects will stop sending notifications until you reconnect, and the assistant stops answering in Slack.',
     'settings.slackConnected': 'Slack connected',
     'settings.slackConnectError': 'Could not connect Slack – please try again.',
     'settings.slackDisconnected': 'Slack disconnected',
+    'settings.slackCredentials': 'Credentials of the app',
     'settings.slackAdvanced': 'Advanced (legacy webhook)',
     'settings.slackWebhook': 'Default webhook URL',
     'settings.slackPlaceholder': 'https://hooks.slack.com/services/…',
@@ -212,13 +215,15 @@ extendDict({
     'settings.slackDesc': 'Отримуйте сповіщення про події (задачі, угоди, інвойси) у Slack.',
     'settings.connectSlack': 'Підключити Slack',
     'settings.slackConnectedTo': 'Підключено до {team}',
-    'settings.slackChannelHint': 'Канал для сповіщень обирається в налаштуваннях кожного проєкту.',
+    'settings.slackChannelHint': 'Канал для сповіщень обирається в налаштуваннях кожного проєкту. Асистент в особистих повідомленнях вмикається в «Агентах».',
+    'settings.slackReconnect': 'Підключити знову',
     'settings.slackDisconnect': 'Відключити',
     'settings.slackDisconnectTitle': 'Відключити Slack',
-    'settings.slackDisconnectBody': 'Відключити Slack? Проєкти перестануть надсилати сповіщення, доки ви не підключите знову.',
+    'settings.slackDisconnectBody': 'Відключити Slack? Проєкти перестануть надсилати сповіщення, доки ви не підключите знову, а асистент перестане відповідати в Slack.',
     'settings.slackConnected': 'Slack підключено',
     'settings.slackConnectError': 'Не вдалося підключити Slack – спробуйте ще раз.',
     'settings.slackDisconnected': 'Slack відключено',
+    'settings.slackCredentials': 'Облікові дані застосунку',
     'settings.slackAdvanced': 'Розширено (застарілий webhook)',
     'settings.slackWebhook': 'Типовий webhook URL',
     'settings.slackPlaceholder': 'https://hooks.slack.com/services/…',
@@ -771,7 +776,8 @@ function BitbucketCard() {
 
 interface SlackStatus { configured: boolean; connected: boolean; teamName?: string | null }
 
-function SlackCard() {
+/** `credentials`: come for the app's credentials, so they are open. */
+function SlackCard({ credentials }: { credentials: boolean }) {
   const t = useT();
   const can = useCan();
   const qc = useQueryClient();
@@ -805,6 +811,7 @@ function SlackCard() {
     onSuccess: () => {
       setConfirmDisconnect(false);
       qc.invalidateQueries({ queryKey: ['slackStatus'] });
+      qc.invalidateQueries({ queryKey: MESSENGERS_KEY });
       toast(t('settings.slackDisconnected'));
     },
     onError: () => { setConfirmDisconnect(false); toast.error(t('settings.saveFailed')); },
@@ -849,7 +856,6 @@ function SlackCard() {
           <OAuthCredentials provider="slack" callbackPath="/api/v1/integrations/slack/oauth/callback" />
         </Disclosure>
       )}
-
       {/* Connected state */}
       {connected && (
         <div className="mt-3">
@@ -859,13 +865,20 @@ function SlackCard() {
               {t('settings.slackConnectedTo').replace('{team}', teamName || 'Slack')}
             </span>
             {canManage && (
-              <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setConfirmDisconnect(true)}>
-                <Trash2 size={14} /> {t('settings.slackDisconnect')}
-              </Button>
+              <span className="ml-auto flex flex-wrap justify-end gap-1">
+                <Button size="sm" variant="ghost" onClick={connect} disabled={connecting}>{connecting ? <Spinner /> : <RefreshCw size={14} />} {t('settings.slackReconnect')}</Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirmDisconnect(true)}><Trash2 size={14} /> {t('settings.slackDisconnect')}</Button>
+              </span>
             )}
           </div>
           <p className="mt-2 text-[11px] text-faint">{t('settings.slackChannelHint')}</p>
         </div>
+      )}
+
+      {configured && can('settings.manage') && (
+        <Disclosure label={t('settings.slackCredentials')} className="mt-3 border-t border-border pt-3" defaultOpen={credentials}>
+          <OAuthCredentials provider="slack" callbackPath="/api/v1/integrations/slack/oauth/callback" edit />
+        </Disclosure>
       )}
 
       {/* Advanced: legacy webhook accordion */}
@@ -1048,15 +1061,18 @@ type IntegrationKey = 'github' | 'bitbucket' | 'slack' | 'doppler' | 'webhooks';
 export function IntegrationsPanel() {
   const t = useT();
   const [open, setOpen] = useState<IntegrationKey | null>(null);
+  const [toCredentials, setToCredentials] = useState(false);
 
   // Handle the OAuth return redirect (?git=connected|error). Read from the raw
   // URL on mount, toast, then strip the param via history.replaceState. The
   // integration it came back from opens, so its new state is in view.
+  // ?credentials=slack is a link to the app's credentials (SlackMessenger.tsx).
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const git = params.get('git');
     const slack = params.get('slack');
     const ghApp = params.get('githubApp');
+    const credentials = params.get('credentials') === 'slack';
     if (git === 'connected') toast(t('settings.githubConnected'));
     else if (git === 'error') toast.error(t('settings.githubConnectError'));
     if (slack === 'connected') toast(t('settings.slackConnected'));
@@ -1065,8 +1081,10 @@ export function IntegrationsPanel() {
     else if (ghApp === 'installed') toast(t('settings.ghAppInstalled'));
     else if (ghApp === 'error') toast.error(t('settings.ghAppError'));
     if (git || ghApp) setOpen('github');
-    else if (slack) setOpen('slack');
-    if (git || slack || ghApp) {
+    else if (slack || credentials) setOpen('slack');
+    if (credentials) setToCredentials(true);
+    if (git || slack || ghApp || credentials) {
+      params.delete('credentials');
       params.delete('git');
       params.delete('slack');
       params.delete('githubApp');
@@ -1155,10 +1173,10 @@ export function IntegrationsPanel() {
         ))}
       </RowList>
 
-      <SidePanel open={!!current} onClose={() => setOpen(null)} title={current?.title ?? ''} subtitle={current?.desc} icon={current?.icon}>
+      <SidePanel open={!!current} onClose={() => { setOpen(null); setToCredentials(false); }} title={current?.title ?? ''} subtitle={current?.desc} icon={current?.icon}>
         {open === 'github' && <GitHubCard />}
         {open === 'bitbucket' && <BitbucketCard />}
-        {open === 'slack' && <SlackCard />}
+        {open === 'slack' && <SlackCard credentials={toCredentials} />}
         {open === 'doppler' && <DopplerCard />}
         {open === 'webhooks' && <WebhooksSection />}
       </SidePanel>

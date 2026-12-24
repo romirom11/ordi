@@ -14,7 +14,7 @@ import { err } from '../../lib/errors';
 import { contentDisposition } from '../../lib/http';
 import { logger } from '../../lib/logger';
 import { emit, publishEvent } from '../../core/events';
-import { hmacSha256, hmacSha256Matches, encrypt, generateToken } from '../../lib/crypto';
+import { hmacSha256Matches, encrypt, generateToken } from '../../lib/crypto';
 import { fileTokenSecondsLeft } from '../../lib/file-tokens';
 import { signFileLinksOut, vetFileLinksIn, vetFilePaths } from '../../core/file-links';
 import { assertAttachable } from '../../core/file-access';
@@ -37,7 +37,9 @@ import { handlePullRequestDelivery } from '../integrations/git-webhook';
 import { forgetGithubAppAccess } from '../integrations/github-app-access';
 import { bitbucketCandidates } from '../integrations/bitbucket';
 import { completeConnectorOAuth } from '../agents/connector-oauth';
-import { storeGithubAppConfig, runtimeConfig } from '../../lib/runtime-config';
+import { storeGithubAppConfig } from '../../lib/runtime-config';
+import { isSignedBySlack } from '../../lib/slack-signature';
+import { connectSlackApp } from '../messengers/slack/app';
 import { renderInvoicePdf, renderQuotePdf } from '../finance/pdf';
 import { fileIntakeItem } from '../scope/requests';
 import { quoteScope } from '../scope/scope';
@@ -677,64 +679,25 @@ export function publicRoutes() {
 
   // ── Slack OAuth callback – public; Slack redirects the browser here. ──
   app.get('/integrations/slack/oauth/callback', async (c) => {
-    const appUrl = env.appUrl.replace(/\/$/, '');
+    const state = verifyOAuthState(c.req.query('state'));
+    const back = `${env.appUrl.replace(/\/$/, '')}/settings/${state?.back ?? 'integrations'}`;
     try {
       const code = c.req.query('code');
-      const state = verifyOAuthState(c.req.query('state'));
-      if (!code || !state) return c.redirect(`${appUrl}/settings/integrations?slack=error`);
-      const conn = await exchangeSlackCode(code);
-      const { db } = getDb();
-      // Single-row semantics: replace any existing connection on reconnect.
-      await db.delete(schema.slackConnections);
-      const id = ulid();
-      await db.insert(schema.slackConnections).values({
-        id,
-        teamId: conn.teamId,
-        teamName: conn.teamName,
-        botToken: encrypt(conn.botToken),
-        scope: conn.scope,
-        createdBy: state.userId,
-      });
-      await writeActivity(db, {
-        entityType: 'slack_connection', entityId: id, action: 'created',
-        after: { teamId: conn.teamId, teamName: conn.teamName }, actorId: state.userId, actorType: 'user',
-      });
-      return c.redirect(`${appUrl}/settings/integrations?slack=connected`);
+      if (!code || !state) return c.redirect(`${back}?slack=error`);
+      await connectSlackApp(state.userId, await exchangeSlackCode(code));
+      return c.redirect(`${back}?slack=connected`);
     } catch {
-      return c.redirect(`${appUrl}/settings/integrations?slack=error`);
+      return c.redirect(`${back}?slack=error`);
     }
   });
 
-  // ── Inbound Slack (events + slash commands) – signed with the app's signing secret. ──
-
-  /** Slack v0 request signature: v0=HMAC(secret, "v0:<ts>:<raw>"), ±5 min replay window. */
-  async function slackSignatureOk(ts: string | undefined, signature: string | undefined, raw: string): Promise<boolean> {
-    const secret = (await runtimeConfig()).slack?.signingSecret;
-    if (!secret || !ts || !signature) return false;
-    if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false;
-    return signature === `v0=${hmacSha256(secret, `v0:${ts}:${raw}`)}`;
-  }
-
-  // Events API: today only the URL-verification handshake and an ack – the
-  // subscription exists so the Slack app can be wired up once and richer
-  // event handling can land without another app-config round.
-  app.post('/api/v1/integrations/slack/events', async (c) => {
-    const raw = await c.req.text();
-    if (!(await slackSignatureOk(c.req.header('x-slack-request-timestamp'), c.req.header('x-slack-signature'), raw))) {
-      return c.json({ error: 'bad signature' }, 401);
-    }
-    let payload: any;
-    try { payload = JSON.parse(raw); } catch { return c.json({ ok: true }); }
-    if (payload?.type === 'url_verification') return c.json({ challenge: payload.challenge });
-    return c.json({ ok: true });
-  });
-
+  // ── Inbound Slack – signed with the app's signing secret. Messages to the app and presses of its buttons are the assistant's (messengers/slack/inbound.ts). ──
   // Slash command (`/ordi <request text>`): files an intake item on the project
   // whose Slack channel this is – the same triage queue the public form and the
   // mailbox feed, so no actor/permission question arises for the Slack user.
   app.post('/api/v1/integrations/slack/commands', async (c) => {
     const raw = await c.req.text();
-    if (!(await slackSignatureOk(c.req.header('x-slack-request-timestamp'), c.req.header('x-slack-signature'), raw))) {
+    if (!await isSignedBySlack(c, raw)) {
       return c.json({ error: 'bad signature' }, 401);
     }
     const form = new URLSearchParams(raw);

@@ -32,6 +32,8 @@ const apiEnv = {
   AGENT_WORK_DIR: '../../.e2e-agent-work',
   // e2e/fake-telegram.ts listens here.
   TELEGRAM_API_URL: 'http://127.0.0.1:4569',
+  // e2e/fake-slack.ts listens here.
+  SLACK_API_URL: 'http://127.0.0.1:4570/api',
 };
 
 export default defineConfig({

@@ -48,7 +48,11 @@ export async function offerSuggestions(connection: ConnectionRow): Promise<boole
     .where(and(
       eq(messengerLinks.provider, connection.provider), eq(messengerLinks.botId, connection.botId), eq(messengerLinks.suggestions, true), eq(users.isActive, true),
       eq(suggestions.status, 'open'), isNull(suggestions.seenAt), isNotNull(suggestions.shownOn),
-      sql`not exists (select 1 from messenger_messages m where m.provider = ${messengerLinks.provider} and m.chat_id = ${messengerLinks.chatId} and m.key = 'suggestion:' || ${suggestions.id} || ':' || ${suggestions.shownOn})`,
+      // Once a day to a person, whichever messenger brought it, linked still or not. What did not reach them in the other comes to this one.
+      sql`not exists (select 1 from suggestion_deliveries d where d.user_id = ${users.id} and d.suggestion_id = ${suggestions.id} and d.day = ${suggestions.shownOn})`,
+      sql`not exists (select 1 from messenger_messages m left join messenger_links l on l.id = m.link_id
+        where m.suggestion_id = ${suggestions.id} and m.key = 'suggestion:' || ${suggestions.id} || ':' || ${suggestions.shownOn}
+          and ((m.provider = ${messengerLinks.provider} and m.chat_id = ${messengerLinks.chatId}) or (l.user_id = ${users.id} and m.status in ('pending', 'sending'))))`,
     ));
   if (!rows.length) return false;
   const [ws, now] = [await workspaceRules(), clock.now()];
@@ -63,11 +67,14 @@ export async function offerSuggestions(connection: ConnectionRow): Promise<boole
 const hour = (h: number): string => `${String(h).padStart(2, '0')}:00`;
 
 /** What switching them on in the chat answers: how many, when, and what will not come. */
-export async function suggestionsOnText(userId: string, locale: BotLocale): Promise<string> {
+export async function suggestionsOnText(userId: string, locale: BotLocale, words: Record<string, string>, before: MessengerProvider[]): Promise<string> {
   const [mine, ws, { messengerAmounts }] = await Promise.all([mySettings(userId), workspaceRules(), loadSettings()]);
   if (!mine.enabled || !ws.enabled) return say(locale, 'suggestionsNowhere', { link: `${env.appUrl.replace(/\/+$/, '')}/profile` });
-  const on = say(locale, 'suggestionsOn', { limit: String(mine.dailyLimit), from: hour(mine.fromHour), to: hour(mine.toHour) });
-  return messengerAmounts ? on : `${on}\n\n${say(locale, 'suggestionsNoAmounts')}`;
+  const on = say(locale, 'suggestionsOn', { ...words, limit: String(mine.dailyLimit), from: hour(mine.fromHour), to: hour(mine.toHour) });
+  return [
+    on, ...(before.length ? [say(locale, 'suggestionsMoved', { other: before.map((p) => MESSENGER_NAMES[p]).join(', ') })] : []),
+    ...(messengerAmounts ? [] : [say(locale, 'suggestionsNoAmounts')]),
+  ].join('\n\n');
 }
 
 /* ── What the message shows ── */

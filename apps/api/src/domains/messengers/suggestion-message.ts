@@ -8,7 +8,7 @@
  * messengers, a suggestion that needs finance is not sent at all, and out of
  * the others every amount goes, whichever check wrote it.
  */
-import { getDb, schema, eq } from '@ordi/db';
+import { getDb, schema, and, eq } from '@ordi/db';
 import { messengerScopes, type SuggestionActionView, type SuggestionPreview, type SuggestionSnooze, type SuggestionView } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { env } from '../../env';
@@ -27,7 +27,7 @@ import { mint, type MessageRow, type Shown } from './shown';
 import { adapterOf, errorKind, personWithAccess } from './store';
 import { botLocale, type BotLocale } from './words';
 
-const { messengerLinks, users } = schema;
+const { messengerLinks, suggestionDeliveries, users } = schema;
 
 /** The tests move it, as they do for the checks. */
 export const clock = { now: () => new Date() };
@@ -219,7 +219,7 @@ function yesText(a: SuggestionActionView, reach: Reach, clean: (text: string, ma
  * that takes the place of a message the person pressed is their answer: it
  * says how things stand, whatever the hour.
  */
-export async function drawFirstSuggestion(message: MessageRow): Promise<{ text: OutboundText; buttons: Button[][]; then: Partial<MessageRow> } | null> {
+export async function drawFirstSuggestion(message: MessageRow): Promise<{ text: OutboundText; buttons: Button[][]; then: Partial<MessageRow>; delivery?: Delivery } | null> {
   const [person] = await getDb().db.select({ on: messengerLinks.suggestions, timezone: users.timezone, settings: users.suggestionSettings }).from(messengerLinks)
     .innerJoin(users, eq(users.id, messengerLinks.userId)).where(eq(messengerLinks.id, message.linkId ?? ''));
   // Its check does not work now: nothing is said here that nobody could look at. The Inbox still has it.
@@ -227,12 +227,27 @@ export async function drawFirstSuggestion(message: MessageRow): Promise<{ text: 
   if (!person || !o) return null;
   const now = standing(o.own.view);
   let drawn: DrawnSuggestion;
+  let delivery: Delivery | undefined;
   if (PLACE.test(message.key)) {
     const today = openDay(person, await workspaceRules(), clock.now());
     if (!today || message.key !== placeKey(message.suggestionId!, today) || o.own.shownOn !== today || now !== 'open' || o.own.view.seen) return null;
     drawn = await drawSuggestion(o, { keepOld: true });
+    delivery = { userId: o.actor.userId, suggestionId: message.suggestionId!, day: today };
   } else drawn = now === 'open' ? await drawSuggestion(o, { note: NOTES.find((n) => n === message.view), keepOld: true }) : drawEnding(o, now);
-  return { text: drawn.text, buttons: drawn.buttons, then: { view: drawn.view, body: drawn.head, attempts: 0, nextAttemptAt: new Date() } };
+  return { text: drawn.text, buttons: drawn.buttons, then: { view: drawn.view, body: drawn.head, attempts: 0, nextAttemptAt: new Date() }, delivery };
+}
+
+/** That a suggestion comes to its person on a day (suggestion_deliveries). */
+export type Delivery = Pick<typeof suggestionDeliveries.$inferInsert, 'userId' | 'suggestionId' | 'day'>;
+
+/** Right before it is sent. False: it came to them that day already. */
+export async function noteDelivery(delivery: Delivery): Promise<boolean> {
+  return (await getDb().db.insert(suggestionDeliveries).values(delivery).onConflictDoNothing().returning({ day: suggestionDeliveries.day })).length > 0;
+}
+
+/** It certainly was not sent. */
+export async function forgetDelivery(d: Delivery): Promise<void> {
+  await getDb().db.delete(suggestionDeliveries).where(and(eq(suggestionDeliveries.userId, d.userId), eq(suggestionDeliveries.suggestionId, d.suggestionId), eq(suggestionDeliveries.day, d.day)));
 }
 
 /* ── How it ended ── */

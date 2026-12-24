@@ -37,7 +37,7 @@ const NOT_MONEY: Record<string, string> = {
   'project_budgets.hours': 'hours', 'quotes.hours': 'hours', 'invoice_items.position': 'order', 'invoice_items.quantity': 'a count', 'quote_items.position': 'order', 'quote_items.quantity': 'a count',
   'kb_pages.position': 'order', 'tasks.position': 'order', 'tasks.estimate': 'hours',
   'leave_balances.allocated': 'days', 'leave_balances.carried': 'days', 'leave_balances.used': 'days', 'leave_types.annual_quota': 'days', 'leave_types.carry_forward_limit': 'days',
-  'overhead_settings.working_hours_per_week': 'hours', 'overhead_settings.monthly_base': 'money, on the finance settings page only',
+  'messenger_updates.place': 'order', 'overhead_settings.working_hours_per_week': 'hours', 'overhead_settings.monthly_base': 'money, on the finance settings page only',
 };
 
 async function numericColumns(): Promise<Column[]> {

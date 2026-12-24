@@ -122,7 +122,7 @@ export function registerSuggestionTools(server: McpServer, client: OrdiClient, o
     dailyLimit: z.number().int().min(1).max(SUGGESTION_DAILY_LIMIT_MAX).optional().describe('How many a day; mine only'),
     fromHour: z.number().int().min(0).max(23).optional().describe('New ones appear from this hour, in the person\'s time zone; mine only'),
     toHour: z.number().int().min(1).max(24).optional().describe('…and until this one; mine only'),
-    messengers: z.record(z.string(), z.boolean()).optional().describe('messenger ("telegram") -> whether suggestions also go to the person\'s chat there; they stay in ordi either way. Only a linked account (get_suggestion_settings); mine only'),
+    messengers: z.record(z.string(), z.boolean()).optional().describe('messenger ("telegram", "slack") -> whether suggestions also go to the person\'s chat there; they stay in ordi either way. They go to one messenger at a time: on in one is off in the other. Only a linked account (get_suggestion_settings); mine only'),
   }, ({ scope, messengers, ...patch }) => wrap(async () => {
     const own = Object.values(patch).some((v) => v !== undefined);
     const chats = Object.entries(messengers ?? {});

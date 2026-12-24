@@ -4,17 +4,22 @@
  * the returned credentials (client id/secret, signing secret) are stored
  * encrypted with no manual copying.
  */
-import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll, afterEach, vi } from 'vitest';
 import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { buildSlackManifest, slackCommandsUrl } from '../domains/integrations/slack-app';
 import { invalidateRuntimeConfig, runtimeConfig } from '../lib/runtime-config';
+import { env } from '../env';
 
+const { apiUrl } = env;
 let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
 
 beforeAll(async () => {
   await resetDb();
   users = await seedRolesAndUsers();
+  // Slack makes no app for a plain http address (messengers-slack-app.test.ts).
+  env.apiUrl = 'https://localhost:3000';
 });
+afterAll(() => { env.apiUrl = apiUrl; });
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -23,15 +28,16 @@ afterEach(() => {
 
 describe('manifest content', () => {
   it('registers the slash command, OAuth redirect and bot scopes for this instance', () => {
-    const m = buildSlackManifest('KDN') as any;
+    const m = buildSlackManifest('KDN', { assistant: false }) as any;
     expect(m.features.slash_commands[0].command).toBe('/ordi');
     expect(m.features.slash_commands[0].url).toBe(slackCommandsUrl());
     expect(m.features.slash_commands[0].url).toContain('/api/v1/integrations/slack/commands');
     expect(m.oauth_config.redirect_urls[0]).toContain('/api/v1/integrations/slack/oauth/callback');
     expect(m.oauth_config.scopes.bot).toEqual(['channels:read', 'groups:read', 'chat:write', 'commands']);
-    // Slack verifies an events URL at save time – before the signing secret
-    // could be stored – so the manifest must not declare event subscriptions.
+    // Without a public https address Slack has nowhere to send messages to:
+    // the part for the assistant is left out (messengers-slack-app.test.ts).
     expect(m.settings.event_subscriptions).toBeUndefined();
+    expect(m.settings.interactivity).toBeUndefined();
   });
 });
 
@@ -72,7 +78,7 @@ describe('POST /settings/integrations-config/slack-app', () => {
     vi.unstubAllGlobals();
     invalidateRuntimeConfig();
     const cfg = await runtimeConfig();
-    expect(cfg.slack).toEqual({ clientId: '1234.5678', clientSecret: 'shhh-client', signingSecret: 'shhh-signing' });
+    expect(cfg.slack).toEqual({ clientId: '1234.5678', clientSecret: 'shhh-client', signingSecret: 'shhh-signing', assistant: false });
     expect(cfg.slackSource).toBe('db');
 
     const shown = await json(owner.get('/settings/integrations-config'));

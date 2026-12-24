@@ -5,12 +5,13 @@
  */
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Mail, KeyRound } from 'lucide-react';
+import { CircleAlert, Mail, KeyRound } from 'lucide-react';
 import { appOrigin, api, ApiError } from '../../lib/api';
 import { Button, Input, Card, Switch, Spinner, cn } from '../ui';
 import { toast } from '../overlays';
 import { Field, Disclosure, StatusChip } from './primitives';
 import { useT, extendDict } from '../../lib/i18n';
+import { MESSENGERS_KEY } from '../../lib/queries';
 
 extendDict({
   en: {
@@ -47,7 +48,9 @@ extendDict({
     'settings.slackAutoHint2': ', scroll down to "Your App Configuration Tokens", press Generate for your workspace and paste the token below. ordi creates the app and fills in all credentials by itself.',
     'settings.slackAutoCreate': 'Create Slack app',
     'settings.slackAutoCreated': 'Slack app created and credentials saved. Now press "Connect Slack".',
+    'settings.slackAutoCreatedBasic': 'Slack app created for notifications and /ordi. Slack could not reach this ordi over https, so the assistant is not part of it. Now press "Connect Slack".',
     'settings.slackAutoFailed': 'Could not create the Slack app',
+    'settings.slackNeedsHttps': 'Slack makes an app only for an https address, and API_URL of this ordi is not one. Put ordi behind https and set API_URL to that address first.',
     'settings.slackAutoNote': 'The token is used once to create the app and is not stored.',
     'settings.slackGuide': 'Manual setup: create the Slack app yourself',
     'settings.slackGuide1': 'Open',
@@ -60,9 +63,6 @@ extendDict({
     'settings.slackManifestCopy': 'Copy',
     'settings.slackManifestCopied': 'Manifest copied',
     'settings.slackManifestCopyFailed': 'Could not copy – select and copy the text manually',
-    'settings.slackAppDesc': 'Notifications and intake from ordi',
-    'settings.slackCmdDesc': 'File a request to this channel\'s project',
-    'settings.slackCmdHint': '[request text]',
   },
   uk: {
     'settings.emailTitle': 'Пошта',
@@ -98,7 +98,9 @@ extendDict({
     'settings.slackAutoHint2': ', прокрутіть до "Your App Configuration Tokens", натисніть Generate для свого воркспейсу і вставте токен нижче. ordi сам створить застосунок і заповнить усі облікові дані.',
     'settings.slackAutoCreate': 'Створити застосунок',
     'settings.slackAutoCreated': 'Slack-застосунок створено, облікові дані збережено. Тепер натисніть "Підключити Slack".',
+    'settings.slackAutoCreatedBasic': 'Slack-застосунок створено для сповіщень і /ordi. Slack не може звернутися до цього ordi через https, тож асистента в ньому немає. Тепер натисніть "Підключити Slack".',
     'settings.slackAutoFailed': 'Не вдалося створити Slack-застосунок',
+    'settings.slackNeedsHttps': 'Slack створює застосунок лише для https-адреси, а API_URL цього ordi такою не є. Спершу відкрийте ordi через https і вкажіть цю адресу в API_URL.',
     'settings.slackAutoNote': 'Токен використовується один раз для створення застосунку і не зберігається.',
     'settings.slackGuide': 'Ручне налаштування: створити Slack-застосунок самостійно',
     'settings.slackGuide1': 'Відкрийте',
@@ -111,9 +113,6 @@ extendDict({
     'settings.slackManifestCopy': 'Копіювати',
     'settings.slackManifestCopied': 'Маніфест скопійовано',
     'settings.slackManifestCopyFailed': 'Не вдалося скопіювати – виділіть і скопіюйте текст вручну',
-    'settings.slackAppDesc': 'Сповіщення та запити з ordi',
-    'settings.slackCmdDesc': 'Створити запит у проект цього каналу',
-    'settings.slackCmdHint': '[текст запиту]',
   },
 });
 
@@ -126,6 +125,10 @@ interface ConfigResponse {
   githubSource: Source;
   slack: { clientId: string; hasSecret: boolean; hasSigningSecret?: boolean } | null;
   slackSource: Source;
+  /** The Slack app this ordi would make, to paste at Slack. */
+  slackManifest: string;
+  /** API_URL is no https address: Slack would refuse the app. */
+  slackNeedsHttps: boolean;
 }
 
 export function useIntegrationsConfig() {
@@ -142,8 +145,8 @@ function EnvNote({ source }: { source: Source }) {
   return <p className="mb-3 rounded-md bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground">{t('settings.fromEnv')}</p>;
 }
 
-/** Client id/secret for a provider's OAuth app, folded under its own card. */
-export function OAuthCredentials({ provider, callbackPath }: { provider: 'github' | 'slack'; callbackPath: string }) {
+/** Client id/secret for a provider's OAuth app, folded under its own card. `edit`: there is an app already, so nothing about making one. */
+export function OAuthCredentials({ provider, callbackPath, edit = false }: { provider: 'github' | 'slack'; callbackPath: string; edit?: boolean }) {
   const t = useT();
   const qc = useQueryClient();
   const cfg = useIntegrationsConfig();
@@ -152,6 +155,7 @@ export function OAuthCredentials({ provider, callbackPath }: { provider: 'github
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
   const [signingSecret, setSigningSecret] = useState('');
+  const makes = provider === 'slack' && !edit;
   const slackStored = provider === 'slack' ? cfg.data?.slack : null;
 
   useEffect(() => { setClientId(stored?.clientId ?? ''); }, [stored?.clientId]);
@@ -169,6 +173,8 @@ export function OAuthCredentials({ provider, callbackPath }: { provider: 'github
       setSigningSecret('');
       qc.invalidateQueries({ queryKey: ['integrations-config'] });
       qc.invalidateQueries({ queryKey: provider === 'github' ? ['gitOAuthStatus'] : ['slackStatus'] });
+      // Whether the assistant in Slack can be switched on (Settings → Agents).
+      if (provider === 'slack') qc.invalidateQueries({ queryKey: MESSENGERS_KEY });
       toast(t('common.saved'));
     },
     onError: () => toast.error(t('settings.saveFailed')),
@@ -176,11 +182,15 @@ export function OAuthCredentials({ provider, callbackPath }: { provider: 'github
 
   return (
     <div className="mt-3 rounded-md border border-border bg-muted/30 p-3">
-      <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-        <KeyRound size={12} /> {t('settings.credentials')}
-      </div>
+      {!edit && (
+        <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+          <KeyRound size={12} /> {t('settings.credentials')}
+        </div>
+      )}
       <EnvNote source={source} />
-      {provider === 'slack' && <SlackAppAutoCreate />}
+      {makes && cfg.data && (cfg.data.slackNeedsHttps
+        ? <p className="mb-4 flex items-start gap-1.5 rounded-md border border-border bg-card p-3 text-xs"><CircleAlert size={13} aria-hidden className="mt-px shrink-0 text-warning" /> {t('settings.slackNeedsHttps')}</p>
+        : <SlackAppAutoCreate />)}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={t('settings.oauthClientId')}>
           <Input value={clientId} onChange={(e) => setClientId(e.target.value)} />
@@ -206,12 +216,12 @@ export function OAuthCredentials({ provider, callbackPath }: { provider: 'github
       )}
       <p className="mt-2.5 text-xs text-muted-foreground">
         {t('settings.oauthCallback')}{' '}
-        <code className="font-mono text-[11px] text-foreground">{appOrigin()}{callbackPath}</code>
+        <code className="break-all font-mono text-[11px] text-foreground">{appOrigin()}{callbackPath}</code>
       </p>
       <Button className="mt-3" size="sm" disabled={!clientId || save.isPending} onClick={() => save.mutate()}>
         {save.isPending ? <Spinner /> : t('common.save')}
       </Button>
-      {provider === 'slack' && <SlackAppGuide />}
+      {makes && !cfg.data?.slackNeedsHttps && <SlackAppGuide />}
     </div>
   );
 }
@@ -226,12 +236,12 @@ function SlackAppAutoCreate() {
   const qc = useQueryClient();
   const [token, setToken] = useState('');
   const create = useMutation({
-    mutationFn: () => api.post<{ ok: boolean; appId: string }>('/settings/integrations-config/slack-app', { configToken: token.trim() }),
-    onSuccess: () => {
+    mutationFn: () => api.post<{ ok: boolean; appId: string; assistant: boolean }>('/settings/integrations-config/slack-app', { configToken: token.trim() }),
+    onSuccess: ({ assistant }) => {
       setToken('');
       qc.invalidateQueries({ queryKey: ['integrations-config'] });
       qc.invalidateQueries({ queryKey: ['slackStatus'] });
-      toast(t('settings.slackAutoCreated'));
+      toast(t(assistant ? 'settings.slackAutoCreated' : 'settings.slackAutoCreatedBasic'));
     },
     onError: (e: unknown) => toast.error(e instanceof ApiError ? e.message : t('settings.slackAutoFailed')),
   });
@@ -267,24 +277,7 @@ function SlackAppAutoCreate() {
  */
 function SlackAppGuide() {
   const t = useT();
-  const manifest = JSON.stringify({
-    display_information: { name: 'ordi', description: t('settings.slackAppDesc') },
-    features: {
-      bot_user: { display_name: 'ordi', always_online: true },
-      slash_commands: [{
-        command: '/ordi',
-        url: `${appOrigin()}/api/v1/integrations/slack/commands`,
-        description: t('settings.slackCmdDesc'),
-        usage_hint: t('settings.slackCmdHint'),
-        should_escape: false,
-      }],
-    },
-    oauth_config: {
-      redirect_urls: [`${appOrigin()}/api/v1/integrations/slack/oauth/callback`],
-      scopes: { bot: ['channels:read', 'groups:read', 'chat:write', 'commands'] },
-    },
-    settings: { org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false },
-  }, null, 2);
+  const manifest = useIntegrationsConfig().data?.slackManifest ?? '';
 
   const copy = async () => {
     try {

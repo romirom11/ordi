@@ -4,8 +4,10 @@
  * started the flow without a session. Signed with AUTH_SECRET.
  */
 import { timingSafeEqual } from 'node:crypto';
+import { SLACK_ASSISTANT_SCOPES, SLACK_VOICE_SCOPE } from '@ordi/shared';
 import { env } from '../../env';
 import { hmacSha256 } from '../../lib/crypto';
+import { publicApiUrl } from '../../lib/public-url';
 import { runtimeConfig } from '../../lib/runtime-config';
 
 const STATE_TTL_MS = 10 * 60_000; // 10 minutes
@@ -14,16 +16,17 @@ export async function githubOAuthConfigured(): Promise<boolean> {
   return Boolean((await runtimeConfig()).github);
 }
 
-interface StatePayload { userId: string; exp: number }
+/** `back`: the settings page the browser returns to, where it is not Integrations. */
+interface StatePayload { userId: string; exp: number; back?: 'agents' }
 
-export function signOAuthState(userId: string): string {
-  const payload: StatePayload = { userId, exp: Date.now() + STATE_TTL_MS };
+export function signOAuthState(userId: string, back?: StatePayload['back']): string {
+  const payload: StatePayload = { userId, exp: Date.now() + STATE_TTL_MS, ...(back ? { back } : {}) };
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = hmacSha256(env.authSecret, body);
   return `${body}.${sig}`;
 }
 
-export function verifyOAuthState(state: string | undefined | null): { userId: string } | null {
+export function verifyOAuthState(state: string | undefined | null): Pick<StatePayload, 'userId' | 'back'> | null {
   if (!state) return null;
   const [body, sig] = state.split('.');
   if (!body || !sig) return null;
@@ -34,7 +37,7 @@ export function verifyOAuthState(state: string | undefined | null): { userId: st
   try {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as StatePayload;
     if (!payload.userId || typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
-    return { userId: payload.userId };
+    return { userId: payload.userId, back: payload.back };
   } catch {
     return null;
   }
@@ -80,8 +83,10 @@ export async function exchangeGithubCode(code: string): Promise<{ token: string;
 // Slack OAuth v2 (workspace connection). Reuses the same HMAC-signed `state`.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Bot scopes requested from Slack (read channels + post messages). */
-export const SLACK_SCOPES = 'channels:read,groups:read,chat:write';
+/** What the app is for without the assistant: read channels, post messages, take /ordi. */
+export const SLACK_BASIC_SCOPES = ['channels:read', 'groups:read', 'chat:write', 'commands'];
+/** With the direct messages of the assistant, which Slack brings only to a public address. */
+export const slackScopes = (assistant: boolean): string[] => (assistant ? [...new Set([...SLACK_BASIC_SCOPES, ...SLACK_ASSISTANT_SCOPES, SLACK_VOICE_SCOPE])] : SLACK_BASIC_SCOPES);
 
 export async function slackOAuthConfigured(): Promise<boolean> {
   return Boolean((await runtimeConfig()).slack);
@@ -92,11 +97,12 @@ export function slackCallbackUrl(): string {
   return `${env.apiUrl}/api/v1/integrations/slack/oauth/callback`;
 }
 
-export async function buildSlackAuthorizeUrl(state: string): Promise<string> {
+/** `assistant`: ask for what the assistant needs too. An app that was not made for it would look ready, and get no messages. */
+export async function buildSlackAuthorizeUrl(state: string, { assistant }: { assistant: boolean }): Promise<string> {
   const app = (await runtimeConfig()).slack;
   const params = new URLSearchParams({
     client_id: app?.clientId ?? '',
-    scope: SLACK_SCOPES,
+    scope: slackScopes(assistant && publicApiUrl() !== null).join(','),
     state,
     redirect_uri: slackCallbackUrl(),
   });
@@ -108,12 +114,14 @@ export interface SlackConnectionResult {
   teamName: string;
   botToken: string;
   scope: string;
+  /** Which app it is; null when Slack did not say. */
+  appId: string | null;
 }
 
 /** Exchange an OAuth code for a bot token via oauth.v2.access. Throws on failure. */
 export async function exchangeSlackCode(code: string): Promise<SlackConnectionResult> {
   const app = (await runtimeConfig()).slack;
-  const res = await fetch('https://slack.com/api/oauth.v2.access', {
+  const res = await fetch(`${env.slackApiUrl}/oauth.v2.access`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -126,7 +134,7 @@ export async function exchangeSlackCode(code: string): Promise<SlackConnectionRe
   });
   if (!res.ok) throw new Error(`slack token exchange failed: ${res.status}`);
   const data = (await res.json()) as {
-    ok?: boolean; error?: string; access_token?: string; scope?: string;
+    ok?: boolean; error?: string; access_token?: string; scope?: string; app_id?: string;
     team?: { id?: string; name?: string };
   };
   if (!data.ok || !data.access_token) throw new Error(`slack token exchange error: ${data.error ?? 'no access_token'}`);
@@ -135,6 +143,7 @@ export async function exchangeSlackCode(code: string): Promise<SlackConnectionRe
     teamName: data.team?.name ?? '',
     botToken: data.access_token,
     scope: data.scope ?? '',
+    appId: data.app_id ?? null,
   };
 }
 
@@ -151,7 +160,7 @@ export async function listSlackChannels(botToken: string): Promise<SlackChannel[
       exclude_archived: 'true',
     });
     if (cursor) params.set('cursor', cursor);
-    const res = await fetch(`https://slack.com/api/conversations.list?${params.toString()}`, {
+    const res = await fetch(`${env.slackApiUrl}/conversations.list?${params.toString()}`, {
       headers: { Authorization: `Bearer ${botToken}` },
       signal: AbortSignal.timeout(10_000),
     });
@@ -174,7 +183,7 @@ export async function listSlackChannels(botToken: string): Promise<SlackChannel[
 
 /** Post a message to a channel via chat.postMessage. Throws on API error. */
 export async function postSlackMessage(botToken: string, channel: string, text: string): Promise<void> {
-  const res = await fetch('https://slack.com/api/chat.postMessage', {
+  const res = await fetch(`${env.slackApiUrl}/chat.postMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=utf-8', Authorization: `Bearer ${botToken}` },
     body: JSON.stringify({ channel, text }),

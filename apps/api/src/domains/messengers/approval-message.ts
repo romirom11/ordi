@@ -56,11 +56,11 @@ export const approvalKey = (proposalId: string): string => `approval:${proposalI
 
 /** Writes the messages that ask, once per proposal. What they say is worked out when they are sent. */
 export async function enqueueApprovals(tx: Pick<DbOrTx, 'insert'>, out: {
-  connection: Pick<ConnectionRow, 'provider' | 'botId'>; chatId: string; linkId: string; conversationId: string | null; runId: string | null; proposalIds: string[]; part?: number;
+  connection: Pick<ConnectionRow, 'provider' | 'botId'>; chatId: string; thread: string | null; linkId: string; conversationId: string | null; runId: string | null; proposalIds: string[]; part?: number;
 }): Promise<void> {
   if (!out.proposalIds.length) return;
   await tx.insert(messengerMessages).values(out.proposalIds.map((proposalId, i) => ({
-    id: ulid(), provider: out.connection.provider, botId: out.connection.botId, chatId: out.chatId, linkId: out.linkId, key: approvalKey(proposalId), kind: 'approval',
+    id: ulid(), provider: out.connection.provider, botId: out.connection.botId, chatId: out.chatId, threadId: out.thread, linkId: out.linkId, key: approvalKey(proposalId), kind: 'approval',
     proposalId, view: 'question', part: (out.part ?? 0) + i, conversationId: out.conversationId, runId: out.runId,
   }))).onConflictDoNothing({ target: [messengerMessages.provider, messengerMessages.chatId, messengerMessages.key] });
 }

@@ -20,6 +20,8 @@ import {
   syncInstallationRepos,
 } from './github-app';
 import { forgetGithubAppAccess, githubAppAccess } from './github-app-access';
+import { disconnectSlackApp } from '../messengers/slack/app';
+import { appHasAssistant } from '../messengers/slack/install';
 import { BitbucketApiError, bitbucketWebhookUrl, listBitbucketRepos } from './bitbucket';
 import { connectBitbucketWorkspace, ensureBitbucketHooksForConnection, openBitbucketCredentials } from './bitbucket-sync';
 
@@ -208,19 +210,15 @@ export function integrationsRoutes() {
   app.get('/integrations/slack/oauth/start', guard('integrations.manage'), async (c) => {
     if (!await slackOAuthConfigured()) throw err.domain('Slack OAuth is not configured');
     const actor = currentActor(c);
-    const url = await buildSlackAuthorizeUrl(signOAuthState(actor.userId));
+    // From the assistant's card it is the last step of bringing the app up to date (Settings → Agents → Messengers).
+    const updated = c.req.query('back') === 'agents';
+    const url = await buildSlackAuthorizeUrl(signOAuthState(actor.userId, updated ? 'agents' : undefined), { assistant: updated || await appHasAssistant() });
     return c.json({ url });
   });
 
-  // Disconnect Slack (removes the stored bot token; webhooks remain as fallback).
+  // Disconnect Slack (removes the stored bot token, and switches the assistant there off; webhooks remain as fallback).
   app.delete('/integrations/slack', guard('integrations.manage'), async (c) => {
-    const { db } = getDb();
-    await db.delete(schema.slackConnections);
-    const actor = currentActor(c);
-    await writeActivity(db, {
-      entityType: 'slack_connection', entityId: 'workspace', action: 'deleted',
-      actorId: actor.userId, actorType: actor.actorType,
-    });
+    await disconnectSlackApp(currentActor(c));
     return c.json({ ok: true });
   });
 

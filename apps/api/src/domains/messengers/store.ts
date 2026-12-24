@@ -6,6 +6,7 @@ import { decrypt } from '../../lib/crypto';
 import { loadRolePermissions } from '../../core/rbac';
 import type { DbOrTx } from '../agents/runs';
 import type { MessengerAdapter } from './adapter';
+import { slack } from './slack';
 import { telegram } from './telegram';
 
 const { messengerConnections, messengerLinks, users } = schema;
@@ -14,7 +15,7 @@ export type ConnectionRow = typeof messengerConnections.$inferSelect;
 export type LinkRow = typeof messengerLinks.$inferSelect;
 export type Reader = Pick<DbOrTx, 'select'>;
 
-const ADAPTERS: Record<MessengerProvider, MessengerAdapter> = { telegram };
+const ADAPTERS: Record<MessengerProvider, MessengerAdapter> = { telegram, slack };
 export const adapterOf = (provider: string): MessengerAdapter => ADAPTERS[provider as MessengerProvider];
 export const isProvider = (value: string): value is MessengerProvider => value in ADAPTERS;
 

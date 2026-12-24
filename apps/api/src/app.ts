@@ -49,6 +49,7 @@ import { gatewayRoutes } from './domains/agents/gateway';
 import { agentWorkerRoutes } from './domains/agents/worker-routes';
 import { assistantRoutes } from './domains/assistant/routes';
 import { messengerWebhookRoutes, messengersRoutes } from './domains/messengers/routes';
+import { slackInboundRoutes } from './domains/messengers/slack/inbound';
 import { automationsRoutes } from './domains/automations/routes';
 import { reviewsRoutes } from './domains/reviews/routes';
 import { contentRoutes } from './domains/content/routes';
@@ -126,6 +127,8 @@ export function createApp() {
 
   // A messenger's updates (webhook mode): the bot's own secret, checked there.
   app.route('/api/v1/messengers', messengerWebhookRoutes());
+  // Messages to the Slack app and presses of its buttons: signed, checked there.
+  app.route('/api/v1/integrations/slack', slackInboundRoutes());
 
   // Public routes (no auth): invoices/quotes/portal/intake/careers/git webhooks.
   // Mounted twice: at the root (direct API access) and under /api/v1, because the

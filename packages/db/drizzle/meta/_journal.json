@@ -750,6 +750,13 @@
       "when": 1798093652971,
       "tag": "0106_nice_preak",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1798095256664,
+      "tag": "0107_assistant_in_slack",
+      "breakpoints": true
     }
   ]
 }

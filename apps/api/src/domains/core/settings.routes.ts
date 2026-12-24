@@ -10,7 +10,8 @@ import {
   type MailSender, type StoredMailSender,
 } from '../../lib/runtime-config';
 import { ulid } from 'ulid';
-import { createSlackApp, SlackManifestError } from '../integrations/slack-app';
+import { createSlackApp, currentSlackManifest, SlackManifestError } from '../integrations/slack-app';
+import { hasHttps } from '../../lib/public-url';
 import { invalidateModuleCache } from '../../core/modules';
 import { enterSoloMode, leaveSoloMode, withSoloMode } from '../../core/solo';
 import { integrationsConfigSchema, mailRolesSchema, mailSenderInputSchema, mailSenderUpdateSchema } from '@ordi/shared';
@@ -285,6 +286,10 @@ export function settingsRoutes() {
         : null,
       slack: cfg.slack ? { clientId: cfg.slack.clientId, hasSecret: !!cfg.slack.clientSecret, hasSigningSecret: !!cfg.slack.signingSecret } : null,
       slackSource: cfg.slackSource,
+      /** What to paste at Slack to make the app by hand, or to bring one made earlier up to date. */
+      slackManifest: await currentSlackManifest(),
+      /** Slack makes no app for an address without https. */
+      slackNeedsHttps: !hasHttps(),
     });
   });
 
@@ -326,6 +331,8 @@ export function settingsRoutes() {
           else delete next[secretKey];
         }
       }
+      // Another app: how the last one was made says nothing of it.
+      if (key === 'slack' && next.clientId !== prev.clientId) delete next.assistant;
       merged[key] = next;
     }
 
@@ -367,13 +374,14 @@ export function settingsRoutes() {
       clientId: created.clientId,
       clientSecret: created.clientSecret,
       signingSecret: created.signingSecret,
+      assistant: created.assistant,
     });
     await writeActivity(db, {
       entityType: 'workspace', entityId: 'workspace', action: 'integrations_config_updated',
       actorId: currentActor(c).userId, actorType: currentActor(c).actorType,
       diff: { keys: ['slack'], slackAppId: created.appId },
     });
-    return c.json({ ok: true, appId: created.appId });
+    return c.json({ ok: true, appId: created.appId, assistant: created.assistant });
   });
 
   // Trash (PRD §14.7): list soft-deleted across the main business entities.

@@ -383,7 +383,7 @@ describe('its token', () => {
   it('is refused by every write route there is but the writing brief', async () => {
     const raw = await token(true);
     // These take no person's token at all: they check their own credentials, or none.
-    const elsewhere = ['/api/v1/oauth/', '/api/v1/mcp', '/api/v1/agent-worker/', '/api/v1/messengers/telegram/webhook'];
+    const elsewhere = ['/api/v1/oauth/', '/api/v1/mcp', '/api/v1/agent-worker/', '/api/v1/messengers/telegram/webhook', '/api/v1/integrations/slack/events', '/api/v1/integrations/slack/interactivity'];
     const open = new Set(publicRoutes().routes.flatMap((r) => [`${r.method} ${r.path}`, `${r.method} /api/v1${r.path}`]));
     const routes = [...new Set(app.routes.filter((r) => !['GET', 'ALL'].includes(r.method)).map((r) => `${r.method} ${r.path}`))]
       .filter((r) => !open.has(r) && !elsewhere.some((p) => r.split(' ')[1]!.startsWith(p)));

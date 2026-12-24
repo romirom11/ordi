@@ -90,7 +90,7 @@ describe('suggestion settings', () => {
       const out = await client.callTool({ name, arguments: args }) as { isError?: boolean; content: { text: string }[] };
       return out.isError ? out.content[0]!.text : JSON.parse(out.content[0]!.text);
     };
-    return { call, patches };
+    return { call, patches, client };
   }
 
   it('say whether they go to a messenger too, and change that apart from the rest', async () => {
@@ -103,6 +103,14 @@ describe('suggestion settings', () => {
     expect(await call('update_suggestion_settings', { scope: 'workspace', messengers: { telegram: true } })).toContain('each person');
     expect(await call('update_suggestion_settings', {})).toContain('Nothing to change');
     expect(patches).toHaveLength(2);
+  });
+
+  it('name both messengers they can go to, and say that it is one at a time', async () => {
+    const { client } = await settings(() => linked(false));
+    const { tools } = await client.listTools();
+    const { description } = (tools.find((t) => t.name === 'update_suggestion_settings')!.inputSchema.properties as Record<string, { description: string }>).messengers!;
+    expect(description).toContain('"telegram", "slack"');
+    expect(description).toContain('one messenger at a time');
   });
 
   it('are read without the messengers by somebody who may not use the assistant', async () => {

@@ -10,6 +10,8 @@ export interface ChannelAnswer {
   run: RunRow;
   conversationId: string;
   ownerId: string;
+  /** The thread of the chat it was asked for in, or null. */
+  thread: string | null;
   /** sent, failed or cancelled, as the panel's message. */
   status: string;
   text: string;
@@ -19,8 +21,9 @@ export interface ChannelAnswer {
 export interface ChannelRefused {
   conversationId: string;
   ownerId: string;
-  /** The last of the messages. */
+  /** The last of the messages, and the thread it was written in, if any. */
   messageId: string;
+  thread: string | null;
   refusal: TurnRefusal;
 }
 
@@ -31,6 +34,8 @@ export interface ChannelHooks {
   answered(tx: DbOrTx, channel: string, answer: ChannelAnswer): Promise<void>;
   /** The reason, in the transaction that drops the messages; nothing when the person may not be answered there either. */
   refused(tx: DbOrTx, channel: string, refused: ChannelRefused): Promise<void>;
+  /** The thread the approval of this proposal was asked in, or null: the assistant goes on there. */
+  approvalThread(channel: string, proposalId: string): Promise<string | null>;
   /** Something may be waiting to go out. */
   wake(): void;
 }

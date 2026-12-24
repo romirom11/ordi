@@ -24,7 +24,7 @@ import { followSuggestions, offerSuggestions } from './suggestions';
 import { showProgress } from './turns';
 import { releaseHearings, voicesHeard } from './voices';
 
-const { messengerConnections, messengerUpdates, messengerMessages, messengerLinkCodes } = schema;
+const { messengerConnections, messengerUpdates, messengerMessages, messengerThreads, messengerLinkCodes, suggestionDeliveries } = schema;
 
 /** Longer than a long poll lasts, so the lease never runs out under one. */
 const LEASE_SECONDS = 75;
@@ -101,6 +101,9 @@ async function prune(): Promise<void> {
   const { db } = getDb();
   await db.delete(messengerUpdates).where(and(isNotNull(messengerUpdates.handledAt), lt(messengerUpdates.receivedAt, sql`now() - make_interval(days => ${KEEP_UPDATES_DAYS})`)));
   await db.delete(messengerMessages).where(and(notInArray(messengerMessages.status, ['pending', 'sending']), lt(messengerMessages.createdAt, sql`now() - make_interval(days => ${KEEP_MESSAGES_DAYS})`)));
+  await db.delete(messengerThreads).where(lt(messengerThreads.createdAt, sql`now() - make_interval(days => ${KEEP_MESSAGES_DAYS})`));
+  // Asked of the day they are of, whatever the time zone.
+  await db.delete(suggestionDeliveries).where(lt(suggestionDeliveries.createdAt, sql`now() - interval '7 days'`));
   await db.delete(messengerLinkCodes).where(lt(messengerLinkCodes.expiresAt, sql`now() - interval '1 day'`));
 }
 
@@ -229,7 +232,7 @@ export function startMessengerWorker(): () => Promise<void> {
         if (!stopped()) await pause.wait(TYPING_MS);
       }
     };
-    return [fetchLoop(), workLoop(), roundsLoop()];
+    return [...(adapterOf(provider).modes.includes('polling') ? [fetchLoop()] : []), workLoop(), roundsLoop()];
   });
   logger.info('messenger worker started');
   return async () => {
@@ -242,11 +245,11 @@ export function startMessengerWorker(): () => Promise<void> {
   };
 }
 
-let webhookCheckedAt = 0;
+const webhookCheckedAt = new Map<string, number>();
 /** Every two minutes, well within LATE_MS: does the messenger still send here, does it get through, and have we got it all? */
-async function checkWebhook(connection: ConnectionRow): Promise<void> {
-  if (Date.now() - webhookCheckedAt < 120_000) return;
-  webhookCheckedAt = Date.now();
+export async function checkWebhook(connection: ConnectionRow, now = false): Promise<void> {
+  if (!now && Date.now() - (webhookCheckedAt.get(connection.provider) ?? 0) < 120_000) return;
+  webhookCheckedAt.set(connection.provider, Date.now());
   const url = webhookUrl(connection.provider as MessengerProvider);
   if (!url) return showFailure(connection, 'refused', 'API_URL is no longer a public https address');
   const asked = new Date();

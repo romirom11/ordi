@@ -45,21 +45,23 @@ beforeAll(async () => {
 });
 
 describe('Slack events endpoint', () => {
-  it('answers the url_verification handshake when the signature is valid', async () => {
+  it('answers the url_verification handshake, signed or not: Slack asks before anybody has the signing secret', async () => {
     const raw = JSON.stringify({ type: 'url_verification', challenge: 'chal-42' });
-    const res = await slackPost('/api/v1/integrations/slack/events', raw, { contentType: 'application/json' });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ challenge: 'chal-42' });
+    for (const secret of [SECRET, 'wrong']) {
+      const res = await slackPost('/api/v1/integrations/slack/events', raw, { secret, contentType: 'application/json' });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ challenge: 'chal-42' });
+    }
   });
 
   it('rejects a wrong signature', async () => {
-    const raw = JSON.stringify({ type: 'url_verification', challenge: 'x' });
+    const raw = JSON.stringify({ type: 'event_callback', event: { type: 'message' } });
     const res = await slackPost('/api/v1/integrations/slack/events', raw, { secret: 'wrong', contentType: 'application/json' });
     expect(res.status).toBe(401);
   });
 
   it('rejects a stale timestamp (replay window)', async () => {
-    const raw = JSON.stringify({ type: 'url_verification', challenge: 'x' });
+    const raw = JSON.stringify({ type: 'event_callback', event: { type: 'message' } });
     const res = await slackPost('/api/v1/integrations/slack/events', raw, {
       ts: String(Math.floor(Date.now() / 1000) - 3600), contentType: 'application/json',
     });
@@ -91,6 +93,13 @@ describe('/ordi slash command', () => {
     expect(res.status).toBe(200);
     const body = await res.json() as { text: string };
     expect(body.text).toContain('not linked');
+  });
+
+  it('rejects a command signed with another secret, of another body, or long ago', async () => {
+    const raw = new URLSearchParams({ channel_id: 'C123', text: 'spoof' }).toString();
+    expect((await slackPost('/api/v1/integrations/slack/commands', raw, { secret: 'wrong' })).status).toBe(401);
+    expect((await slackPost('/api/v1/integrations/slack/commands', raw, { ts: String(Math.floor(Date.now() / 1000) - 400) })).status).toBe(401);
+    expect((await slackPost('/api/v1/integrations/slack/commands', raw, { ts: 'soon' })).status).toBe(401);
   });
 
   it('rejects an unsigned command', async () => {

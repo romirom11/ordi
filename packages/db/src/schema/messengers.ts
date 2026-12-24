@@ -8,7 +8,7 @@
  * few seconds, and that is no edit of anybody's.
  */
 import { sql } from 'drizzle-orm';
-import { boolean, pgTable, text, timestamp, integer, bigint, jsonb, index, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, pgTable, text, timestamp, integer, bigint, numeric, jsonb, index, uniqueIndex } from 'drizzle-orm/pg-core';
 import { pk, timestamps } from './_shared';
 import { users } from './core';
 import { assistantConversations } from './assistant';
@@ -93,6 +93,8 @@ export const messengerUpdates = pgTable('messenger_updates', {
   provider: text('provider').notNull(),
   botId: text('bot_id').notNull(),
   updateId: text('update_id').notNull(),
+  /** Its place among the others of its chat, where the update's id is no number that tells it (Slack). */
+  place: numeric('place'),
   externalUserId: text('external_user_id').notNull(),
   chatId: text('chat_id').notNull(),
   /** The adapter's reading of it (InboundMessage), with what was heard in a voice; null once handled. */
@@ -120,6 +122,8 @@ export const messengerMessages = pgTable('messenger_messages', {
   provider: text('provider').notNull(),
   botId: text('bot_id').notNull(),
   chatId: text('chat_id').notNull(),
+  /** The thread of the chat it goes to; null: the chat itself. */
+  threadId: text('thread_id'),
   /** Whose account it goes to. Null: the one line an account that is not linked gets. */
   linkId: text('link_id').references(() => messengerLinks.id, { onDelete: 'cascade' }),
   /** What it is for, once: `answer:<run>:<part>`, `reply:<update>`. */
@@ -158,6 +162,23 @@ export const messengerMessages = pgTable('messenger_messages', {
   replyIdx: index('messenger_messages_reply_idx').on(t.linkId, t.externalMessageId),
   approvalIdx: index('messenger_messages_approval_idx').on(t.nextAttemptAt).where(sql`kind = 'approval' and status = 'sent'`),
   suggestionIdx: index('messenger_messages_suggestion_idx').on(t.suggestionId).where(sql`suggestion_id is not null`),
+}));
+
+/**
+ * Where a messenger has threads: which conversation goes on under a message.
+ * A thread keeps its conversation; a message written outside of any is here
+ * too, since a thread may start under it later.
+ */
+export const messengerThreads = pgTable('messenger_threads', {
+  id: pk(),
+  linkId: text('link_id').notNull().references(() => messengerLinks.id, { onDelete: 'cascade' }),
+  /** The provider's id of the message the thread hangs on. */
+  threadId: text('thread_id').notNull(),
+  /** Null: the next message there starts another. */
+  conversationId: text('conversation_id').references(() => assistantConversations.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  threadIdx: uniqueIndex('messenger_threads_thread_idx').on(t.linkId, t.threadId),
 }));
 
 /**
