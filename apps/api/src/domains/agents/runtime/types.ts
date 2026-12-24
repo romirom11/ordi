@@ -84,6 +84,12 @@ export interface RuntimeRunInput {
    */
   reportSchema?: Record<string, unknown>;
   /**
+   * With `structuredReport: false`: the shape of the answer when it is not
+   * prose. The answer comes back as JSON in `outcome.message`. A runtime that
+   * does not know it answers in its own words, so the caller still parses.
+   */
+  answerSchema?: Record<string, unknown>;
+  /**
    * True: the text the model is writing streams as `partial` events while
    * it writes (an assistant conversation, where a person watches the answer
    * come). Absent: only whole messages.
@@ -154,9 +160,9 @@ export interface RuntimeReport {
  * Why a run stopped, read from the provider's own codes rather than its
  * wording (ORD-60): Claude's result subtypes, Codex's errors.
  */
-export type RuntimeFailure = 'max_turns' | 'max_budget' | 'rate_limit' | 'session_lost';
+export type RuntimeFailure = 'max_turns' | 'max_budget' | 'rate_limit' | 'session_lost' | 'answer_shape';
 
-export const RUNTIME_FAILURES: readonly RuntimeFailure[] = ['max_turns', 'max_budget', 'rate_limit', 'session_lost'];
+export const RUNTIME_FAILURES: readonly RuntimeFailure[] = ['max_turns', 'max_budget', 'rate_limit', 'session_lost', 'answer_shape'];
 
 export interface RuntimeOutcome {
   status: 'succeeded' | 'failed' | 'rate_limited' | 'needs_input';

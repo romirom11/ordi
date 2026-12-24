@@ -1030,9 +1030,10 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     title: z.string(),
     ...writeSchema,
     links: z.array(linkSchema).optional().describe('External links: trend sources, references, the published post'),
+    clientRequest: z.boolean().optional().describe('The client asked for it: recorded as their request too, to be compared with the project\'s scope'),
     externalKey: z.string().optional().describe('Your own unique id for this item, stored in a custom field'),
     keyField: z.string().optional().describe(`Custom field key holding externalKey; defaults to ${DEFAULT_KEY_FIELD}`),
-  }, ({ projectId, title, links, externalKey, keyField, ...args }) => wrap(async () => {
+  }, ({ projectId, title, links, externalKey, keyField, clientRequest, ...args }) => wrap(async () => {
     if (args.text !== undefined) args.text = fromAgent(args.text);
     const project = await resolveProjectId(client, projectId);
     const vocab = vocabLoader(client, project);
@@ -1070,6 +1071,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
       priority: args.priority ?? 'none',
       assigneeIds: args.assigneeIds ?? [],
       labelIds: body.labelIds ?? [],
+      ...(clientRequest ? { clientRequest } : {}),
       ...(Object.keys(customFields).length ? { customFields } : {}),
     });
     const added = links?.length ? await appendLinks(client, created.id, links, []) : [];

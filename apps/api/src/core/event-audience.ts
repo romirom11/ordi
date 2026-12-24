@@ -58,6 +58,8 @@ export async function eventAudience(ev: DomainEvent): Promise<EventAudience | nu
   // A guest of the project sees publications only from review on, which the
   // stream cannot tell apart, so guests read them when they ask (content/items).
   if (t.startsWith('content.')) return p.projectId ? { projectScope: [p.projectId], permissionScope: ['projects.read'] } : null;
+  // What a client asked for and how it compares with the scope is the team's: no guest hears of it.
+  if (t.startsWith('client_request.')) return p.projectId ? { projectScope: [p.projectId], permissionScope: ['projects.read'] } : null;
   if (p.projectId) return { projectScope: [p.projectId] };
   if (t.startsWith('page.')) {
     const pageId = p.pageId ?? ev.aggregateId;

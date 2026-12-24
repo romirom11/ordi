@@ -19,6 +19,7 @@ import { GitBlock } from './GitBlock';
 import { useT, extendDict } from '../../lib/i18n';
 import { TaskTimer } from './TaskTimer';
 import { TaskTimeRow } from './TaskTime';
+import { TaskRequestRow } from '../scope/TaskRequestRow';
 import { assigneeChange, labelChange, type MilestoneLite, type TaskDetail, type TaskPatch, type TaskStatus, type UserLite } from './types';
 import { activeUsers, useProjectMembers } from '../../lib/queries';
 import { Calendar } from '../DatePicker';
@@ -245,9 +246,9 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
   const milestone = milestones.find((m) => m.id === task.milestoneId);
 
   // Cycles, only where the project uses them (the project query is shared with the project page).
-  const { data: projectRow } = useQuery<{ cyclesEnabled?: boolean; visibility?: string; settings?: { estimateUnit?: string } }>({
+  const { data: projectRow } = useQuery<{ cyclesEnabled?: boolean; visibility?: string; companyId?: string | null; settings?: { estimateUnit?: string } }>({
     queryKey: ['project', task.projectId],
-    queryFn: () => api.get<{ cyclesEnabled?: boolean; visibility?: string; settings?: { estimateUnit?: string } }>(`/projects/${task.projectId}`),
+    queryFn: () => api.get<{ cyclesEnabled?: boolean; visibility?: string; companyId?: string | null; settings?: { estimateUnit?: string } }>(`/projects/${task.projectId}`),
     staleTime: 60_000,
   });
   const membersQ = useProjectMembers(task.projectId);
@@ -595,6 +596,8 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
 
       {/* Time spent */}
       <TaskTimeRow task={task} estimateSeconds={estimateSeconds} Row={Row} Chip={Chip} />
+
+      <TaskRequestRow taskId={task.id} projectId={task.projectId} project={projectRow} Row={Row} />
 
       <div className="mx-3 my-2 h-px bg-border" />
 

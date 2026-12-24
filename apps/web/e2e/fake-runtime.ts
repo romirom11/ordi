@@ -23,6 +23,10 @@ export function fakeAssistantRuntime(): RuntimeAdapter {
           const draft = `NAME: From a chat\nDESCRIPTION: Drafted by the e2e model\nINSTRUCTION:\nDo again: ${asked}`;
           return { status: 'succeeded', sessionId: `e2e-${Date.now()}`, message: draft, error: null, retryAt: null, report: null, usage };
         }
+        if (input.prompt.includes('Compare the request with the scope')) {
+          if (/take your time/i.test(input.prompt)) await new Promise((resolve) => { setTimeout(resolve, 4000); });
+          return { status: 'succeeded', sessionId: `e2e-${Date.now()}`, message: scopeVerdict(input.prompt), error: null, retryAt: null, report: null, usage };
+        }
         const about = /<about>\n([\s\S]*?)\n<\/about>/.exec(input.prompt)?.[1];
         const text = /<text>\n([\s\S]*?)\n<\/text>/.exec(input.prompt)?.[1] ?? '';
         const message = about ? `A post about ${about}.\n===\nIts second part.` : `${text.split('. ')[0]!.replace(/\.$/, '')}.`;
@@ -75,4 +79,16 @@ export function fakeAssistantRuntime(): RuntimeAdapter {
       };
     },
   };
+}
+
+/** The first scope line that shares a word with the client's request decides; thanks ask for nothing. */
+function scopeVerdict(prompt: string): string {
+  const request = [...prompt.matchAll(/<people_text [^>]*source="request(?:_title)?"[^>]*>\n([\s\S]*?)\n<\/people_text/g)].map((m) => m[1]).join(' ').toLowerCase();
+  const stems = (text: string) => (text.toLowerCase().match(/\p{L}{5,}/gu) ?? []).map((w) => w.slice(0, 5));
+  const lines = [...prompt.matchAll(/^([IX]\d+)\. (.+)$/gm)].map((m) => ({ id: m[1]!, text: m[2]! }));
+  const hit = lines.reverse().find((l) => stems(l.text).some((w) => request.includes(w)));
+  if (/^(thank|дякую)/.test(request)) return JSON.stringify({ asked: '', reason: '', verdict: 'not_a_request', line: null });
+  if (!hit) return JSON.stringify({ asked: '', reason: 'The scope says nothing about it.', verdict: 'unclear', line: null });
+  const outside = hit.id.startsWith('X');
+  return JSON.stringify({ asked: '', reason: `They ask for ${hit.text.toLowerCase()}, which the scope lists as ${outside ? 'not included' : 'included'}.`, verdict: outside ? 'outside' : 'inside', line: hit.id });
 }

@@ -22,7 +22,7 @@ export function NewQuoteDialog({ open, onClose, deal }: { open: boolean; onClose
   const create = useMutation({
     mutationFn: (v: DocumentFormValues) => api.post<{ id: string }>('/quotes', {
       companyId: v.companyId, issueDate: v.issueDate, validUntil: v.endDate, currency: v.currency, language: v.language,
-      discountType: v.discountType, discountValue: v.discountValue, items: v.items,
+      discountType: v.discountType, discountValue: v.discountValue, items: v.items, scope: v.scope,
       // Another client picked in the form is not this deal's any more.
       ...(deal && v.companyId === deal.companyId ? { dealId: deal.id } : {}),
     }),

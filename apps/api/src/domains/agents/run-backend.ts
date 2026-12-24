@@ -167,6 +167,8 @@ export interface RunStart {
   titleSource?: string | null;
   /** The run gets no MCP server either: a text asked for in an editor (plan 2026-12-24-004, U2). */
   noTools?: boolean;
+  /** An assistant turn's: the shape of its answer, when it is not prose. A worker that does not know it gets prose. */
+  answerSchema?: Record<string, unknown>;
 }
 
 export interface PublishOutcome {

@@ -17,7 +17,7 @@
  * A conversation is its owner's alone: every read and write here answers
  * "not found" to anyone else, whatever their role.
  */
-import { getDb, schema, eq, and, desc, asc, gt, inArray, or, sql, isNull, isNotNull } from '@ordi/db';
+import { getDb, schema, eq, and, desc, asc, gt, lt, inArray, or, sql, isNull, isNotNull } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
   AGENT_RUN_ACTIVE_STATUSES, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
@@ -442,9 +442,22 @@ export interface TextTurnView {
 }
 
 /** What the turn needs at its start, kept on its message. */
-interface TextTurnMeta { kind: 'text'; systemAppend: string }
+interface TextTurnMeta { kind: 'text'; systemAppend: string; answerSchema?: Record<string, unknown>; end?: TextTurnEnd }
 
-export async function startTextTurn(actor: Actor, input: { prompt: string; systemAppend: string; title: string }): Promise<TextTurnView> {
+/**
+ * For a turn whose answer ordi itself waits for: which hook is told how it
+ * ended, and what it was about. Kept with the turn, so a restart meanwhile
+ * changes nothing.
+ */
+export interface TextTurnEnd { hook: string; ref: string }
+type TextTurnEndHook = (ref: string, turn: TextTurnView) => Promise<void>;
+const endHooks = new Map<string, TextTurnEndHook>();
+export function onTextTurnEnd(name: string, hook: TextTurnEndHook): void {
+  endHooks.set(name, hook);
+}
+
+/** `answerSchema`: the turn's text is then JSON of that shape, or whatever the model wrote where the runtime cannot hold it to one. */
+export async function startTextTurn(actor: Actor, input: { prompt: string; systemAppend: string; title: string; answerSchema?: Record<string, unknown>; end?: TextTurnEnd }): Promise<TextTurnView> {
   assertPerson(actor);
   await assertCanTurn(actor);
   const { db } = getDb();
@@ -457,7 +470,7 @@ export async function startTextTurn(actor: Actor, input: { prompt: string; syste
     if (!queued) throw err.domain('The text could not be asked for. Try again.');
     await tx.insert(messages).values({
       id: ulid(), conversationId: id, role: 'user', text: input.prompt, status: 'sent', runId: queued,
-      meta: { kind: 'text', systemAppend: input.systemAppend } satisfies TextTurnMeta,
+      meta: { kind: 'text', systemAppend: input.systemAppend, answerSchema: input.answerSchema, end: input.end } satisfies TextTurnMeta,
     });
     return queued;
   });
@@ -473,6 +486,11 @@ async function loadOwnText(actor: Actor, id: string): Promise<void> {
 
 export async function textTurn(actor: Actor, id: string): Promise<TextTurnView> {
   await loadOwnText(actor, id);
+  return readTextTurn(id);
+}
+
+/** How the turn stands, for ordi itself: a person goes through textTurn. */
+export async function readTextTurn(id: string): Promise<TextTurnView> {
   const { db } = getDb();
   const [answer] = await db.select().from(messages).where(and(eq(messages.conversationId, id), eq(messages.role, 'assistant')));
   if (!answer) {
@@ -494,6 +512,28 @@ export async function stopTextTurn(actor: Actor, id: string): Promise<TextTurnVi
   return textTurn(actor, id);
 }
 
+/** A turn due this long and not taken up, or not heard of: no worker is there to run it. */
+const UNCLAIMED_MS = 60 * 60_000;
+/** …and this long since it was asked for, whatever it waits for (a provider's limit can be days away). */
+const WAITED_MS = 6 * 60 * 60_000;
+
+/** Ends a turn nobody will run, so what waits for it does not wait for ever. For ordi's own turns: a person stops theirs. */
+export async function dropUnclaimedTextTurn(id: string, now = new Date()): Promise<void> {
+  const { db } = getDb();
+  const run = await activeRunOf(id);
+  if (!run) return;
+  const started = run.status === 'claimed' || run.status === 'running';
+  const [person] = await db.select({ isActive: users.isActive }).from(users).where(eq(users.id, run.agentUserId));
+  const since = started ? run.updatedAt : run.nextAttemptAt ?? run.createdAt;
+  const nobody = now.getTime() - since.getTime() > UNCLAIMED_MS
+    || (!started && (!person?.isActive || now.getTime() - run.createdAt.getTime() > WAITED_MS));
+  if (!nobody) return;
+  // Only as it was read: a worker may be taking it up right now. The database keeps microseconds, a date does not.
+  const ended = await db.update(agentRuns).set({ status: 'cancelled' })
+    .where(and(eq(agentRuns.id, run.id), eq(agentRuns.status, run.status), lt(agentRuns.updatedAt, new Date(run.updatedAt.getTime() + 1)))).returning({ id: agentRuns.id });
+  if (ended.length) await finishRun(run.id, { status: 'cancelled', error: 'Nobody ran it' });
+}
+
 /* ─────────────────────────── The run's side ─────────────────────────── */
 
 /** What the turn's runtime is told: the rules, the turn, and the conversation so far for a lost session. */
@@ -503,9 +543,10 @@ async function startTurn(run: RunRow) {
   const [conv] = run.conversationId ? await db.select().from(conversations).where(eq(conversations.id, run.conversationId)) : [];
   if (conv?.kind === 'text') {
     const [asked] = await db.select({ meta: messages.meta }).from(messages).where(and(eq(messages.conversationId, conv.id), eq(messages.role, 'user')));
+    const meta = asked?.meta as TextTurnMeta | undefined;
     return {
-      prompt: run.prompt, promptIfSessionLost: run.prompt, systemAppend: (asked?.meta as TextTurnMeta | undefined)?.systemAppend ?? '',
-      titleSource: null, noTools: true,
+      prompt: run.prompt, promptIfSessionLost: run.prompt, systemAppend: meta?.systemAppend ?? '',
+      titleSource: null, noTools: true, ...(meta?.answerSchema ? { answerSchema: meta.answerSchema } : {}),
     };
   }
   const name = owner?.name ?? 'the person';
@@ -575,8 +616,15 @@ async function turnFinished(run: RunRow, extra: { title: string | null }): Promi
     sessionId: run.sessionId ?? conv.sessionId, lastMessageAt: new Date(),
     ...(extra.title && conv.titleSource === 'auto' && !conv.title ? { title: extra.title } : {}),
   }).where(eq(conversations.id, conv.id));
+  if (conv.kind === 'text') await tellTextTurnEnded(conv.id);
   await queueNextTurn(conv.id, { automatic: true });
   notify(conv.ownerId, conv.id);
+}
+
+async function tellTextTurnEnded(id: string): Promise<void> {
+  const [asked] = await getDb().db.select({ meta: messages.meta }).from(messages).where(and(eq(messages.conversationId, id), eq(messages.role, 'user')));
+  const end = (asked?.meta as TextTurnMeta | undefined)?.end;
+  if (end) await endHooks.get(end.hook)?.(end.ref, await readTextTurn(id));
 }
 
 /** R5: a decided proposal is told to the assistant as the conversation's next turn. */

@@ -28,6 +28,8 @@ async function openIntakeAttachment(attachmentId: string): Promise<void> {
     toast.error(e instanceof ApiError ? e.message : String(e));
   }
 }
+import { RequestChip } from '../scope/RequestChip';
+import { useClientRequests } from '../scope/data';
 
 extendDict({
   en: {
@@ -160,6 +162,7 @@ export function ProjectIntakeTab({ projectId, statuses, users }: {
   const open = useOpen();
   const qc = useQueryClient();
   const itemsQ = useIntakeItems(projectId, true);
+  const requests = useClientRequests(projectId, { inQueue: true }).data ?? [];
   const [accepting, setAccepting] = useState<IntakeItem | null>(null);
   const [declining, setDeclining] = useState<IntakeItem | null>(null);
 
@@ -190,6 +193,7 @@ export function ProjectIntakeTab({ projectId, statuses, users }: {
                 )}
                 {item.createdAt && <span className="text-faint">· {fmtDate(item.createdAt)}</span>}
               </p>
+              {requests.filter((r) => r.source === 'intake' && r.sourceId === item.id).map((r) => <div key={r.id} className="mt-2"><RequestChip request={r} /></div>)}
               {item.description && (
                 <p className="mt-2 whitespace-pre-wrap text-[13px] leading-relaxed text-muted-foreground">{item.description}</p>
               )}

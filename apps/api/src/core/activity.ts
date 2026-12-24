@@ -20,6 +20,7 @@ const FEED_VISIBILITY: Record<string, Permission> = {
   task: 'projects.read',
   comment: 'projects.read',
   cycle: 'projects.read',
+  client_request: 'projects.read',
   company: 'crm.read',
   contact: 'crm.read',
   note: 'crm.read',
@@ -89,12 +90,13 @@ export const PRIVATE_ACTIVITY_TYPES: readonly string[] = ['project_secret', 'con
 const PRIVATE_ACTIVITY = new Set(PRIVATE_ACTIVITY_TYPES);
 
 /** Where an activity record lives: entity type -> the project or space that owns it. */
-const PROJECT_SCOPED = new Set(['project', 'task', 'comment', 'cycle', 'time_entry', 'project_rate', 'project_budget', 'allocation']);
+const PROJECT_SCOPED = new Set(['project', 'task', 'comment', 'cycle', 'client_request', 'time_entry', 'project_rate', 'project_budget', 'allocation']);
 /** Project-owned rows that may be hard-deleted: their project is also read from their own trail. */
-const ROW_PROJECT: Record<string, { table: typeof schema.timeEntries | typeof schema.projectRates | typeof schema.allocations }> = {
+const ROW_PROJECT: Record<string, { table: typeof schema.timeEntries | typeof schema.projectRates | typeof schema.allocations | typeof schema.clientRequests }> = {
   time_entry: { table: schema.timeEntries },
   project_rate: { table: schema.projectRates },
   allocation: { table: schema.allocations },
+  client_request: { table: schema.clientRequests },
 };
 const SPACE_SCOPED = new Set(['kb_space', 'kb_page', 'kb_page_comment']);
 

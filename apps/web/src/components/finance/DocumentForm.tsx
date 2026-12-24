@@ -12,10 +12,11 @@
  */
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { paymentAccountsOf, equivalentAmount } from '@ordi/shared';
+import { paymentAccountsOf, equivalentAmount, scopeFromQuoteLines, type ScopeInput } from '@ordi/shared';
 import { api } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { Link } from '../../lib/router';
+import { Plus } from 'lucide-react';
 import { Button, Input, Select, Checkbox, fmtMoney } from '../ui';
 import { LineItemsEditor, emptyLine } from './LineItemsEditor';
 import { DialogBody } from '../overlays';
@@ -26,9 +27,11 @@ import { DateField } from '../DatePicker';
 import { currencyOptions } from '../../lib/currency';
 import { byName } from '../../lib/queries';
 import { useT, extendDict } from '../../lib/i18n';
+import { ScopeEditor, scopeDraft, scopeIsEmpty, scopeOf } from '../scope/ScopeEditor';
 
 extendDict({
   en: {
+    'finance.addScope': 'Write what is included and what is not',
     'finance.issueDate': 'Issue date',
     'finance.dueDateOptional': 'Due date (optional)',
     'finance.validUntilOptional': 'Valid until (optional)',
@@ -60,6 +63,7 @@ extendDict({
     'finance.hiddenProject': 'A project you cannot open',
   },
   uk: {
+    'finance.addScope': 'Записати, що входить, а що ні',
     'finance.issueDate': 'Дата виставлення',
     'finance.dueDateOptional': 'Термін оплати (необов’язково)',
     'finance.validUntilOptional': 'Дійсна до (необов’язково)',
@@ -112,9 +116,12 @@ export interface DocumentFormValues {
   paymentCurrency: string | null;
   exchangeRate: number | null;
   items: DocumentItem[];
+  /** Quote only: what is agreed with it; null when nothing is written. */
+  scope?: ScopeInput | null;
 }
 
 export interface DocumentFormInitial {
+  scope?: ScopeInput | null;
   companyId?: string | null;
   projectId?: string | null;
   /** Its name, for a project missing from the reader's list: closed, or another client's by now. */
@@ -192,6 +199,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
       ? initial.items.map((it) => ({ id: it.id, description: it.description ?? '', quantity: String(Number(it.quantity ?? 1)), unitPrice: String(Number(it.unitPrice ?? 0)), taxRateId: it.taxRateId ?? null }))
       : [{ ...emptyLine }],
   );
+  const [scope, setScope] = useState(() => (initial?.scope ? scopeDraft(initial.scope) : null));
   const [opened] = useState(() => ({ items, tax: sharedTax(items) }));
   const [taxRateId, setTaxRateId] = useState<string>(opened.tax);
 
@@ -283,6 +291,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
           paymentCurrency: equivalentOn ? paymentCurrency : null,
           exchangeRate: equivalentOn ? rateValue : null,
           items: documentLines,
+          ...(kind === 'quote' ? { scope: scope && !scopeIsEmpty(scopeOf(scope)) ? scopeOf(scope) : null } : {}),
         }, { itemsChanged: JSON.stringify(documentLines) !== JSON.stringify(documentItems(opened.items, opened.tax)) });
       }}
     >
@@ -425,6 +434,23 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
       )}
 
       <LineItemsEditor items={items} onChange={setItems} editable={itemsEditable} lockedNote={t(kind === 'invoice' ? 'finance.itemsLocked' : 'finance.quoteItemsLocked')} />
+
+      {kind === 'quote' && itemsEditable && (scope ? (
+        <div className="space-y-3 border-t border-border pt-4">
+          <p className="text-xs text-muted-foreground">{t('scope.quoteHint')}</p>
+          {!scope.lines.some((l) => l.text.trim()) && items.some((it) => it.description.trim()) && (
+            <Button
+              type="button" size="sm" variant="outline"
+              onClick={() => setScope({ ...scopeDraft({ lines: scopeFromQuoteLines(items.map((it) => ({ description: it.description, quantity: Number(it.quantity) || 1 }))), revisions: null }), revisions: scope.revisions })}
+            >
+              {t('scope.fromLines')}
+            </Button>
+          )}
+          <ScopeEditor draft={scope} onChange={setScope} />
+        </div>
+      ) : (
+        <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={() => setScope(scopeDraft())}><Plus size={13} /> {t('finance.addScope')}</Button>
+      ))}
 
       <div className="flex flex-wrap items-end justify-between gap-4 border-t border-border pt-3">
         <dl className="space-y-0.5 text-[13px] text-muted-foreground">

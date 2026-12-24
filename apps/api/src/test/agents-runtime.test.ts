@@ -145,6 +145,22 @@ describe('claude adapter', () => {
     expect(await callHook(task.options!.hooks!.PreToolUse!, 'Bash')).toBe('none');
   });
 
+  it('holds the answer of a run without a report to a schema when given one, and returns it as the text', async () => {
+    const schema = { type: 'object', properties: { verdict: { type: 'string' } } };
+    const text = (over: Partial<RuntimeRunInput> = {}) => input({ builtInTools: false, structuredReport: false, answerSchema: schema, ...over });
+    const seen: { options?: Options } = {};
+    // Even an answer that looks like a task's report is only an answer.
+    const answer = { status: 'needs_input', summary: 'x', verdict: 'outside' };
+    const held = await createClaudeCodeAdapter(scripted([resultOk({ result: 'Compared.', structured_output: answer })], seen)).run(text());
+    expect(seen.options!.outputFormat).toEqual({ type: 'json_schema', schema });
+    expect(held).toMatchObject({ status: 'succeeded', report: null, message: JSON.stringify(answer) });
+    // An endpoint that ignores the schema: the text as it came.
+    expect(await createClaudeCodeAdapter(scripted([resultOk({ result: 'outside, I think' })])).run(text())).toMatchObject({ status: 'succeeded', message: 'outside, I think' });
+    const failed = msg({ type: 'result', subtype: 'error_max_structured_output_retries', is_error: true, num_turns: 5, duration_ms: 1, total_cost_usd: 0.1, usage: {}, errors: [] } as never);
+    expect(await createClaudeCodeAdapter(scripted([failed])).run(text())).toMatchObject({ status: 'failed', failure: 'answer_shape' });
+    expect((await createClaudeCodeAdapter(scripted([failed])).run(input())).failure).toBeNull();
+  });
+
   it('streams a conversation\'s answer as it is written, coalesced, and only when asked to', async () => {
     const delta = (text: string) => msg({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } } as never);
     const start = msg({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: {} } } as never);

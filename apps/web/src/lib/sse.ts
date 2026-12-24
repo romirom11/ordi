@@ -203,6 +203,11 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
       inv(['content-item-comments', itemId]);
       inv(['content-item-activity', itemId]);
     }
+  } else if (type.startsWith('client_request.')) {
+    // It came in, was compared or decided: the chips, the list and the rounds used.
+    inv(['client-requests', data?.projectId]);
+    inv(['project-scope', data?.projectId]);
+    return;
   } else if (type === 'role.updated') {
     inv(['me']);
   }

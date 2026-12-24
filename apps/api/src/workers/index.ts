@@ -18,6 +18,7 @@ import { runPublishReminders } from '../domains/content/publishing';
 import { startAgentRunsWorker } from './agent-runs';
 import { localRunBackend } from '../domains/agents/run-service';
 import { sweepAgentProposals } from '../domains/agents/proposals';
+import { sweepComparisons } from '../domains/scope/comparison';
 import { runSuggestions } from '../domains/suggestions/engine';
 import { sendHeartbeat } from '../core/telemetry';
 
@@ -90,6 +91,11 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(reviewQueue);
     await boss.work(reviewQueue, async () => { await runReviewSweep(); });
     await boss.schedule(reviewQueue, '* * * * *');
+    // Comparisons with a project's scope whose end a restart swallowed.
+    const scopeQueue = 'scope-check-sweep';
+    await boss.createQueue(scopeQueue);
+    await boss.work(scopeQueue, async () => { await sweepComparisons(); });
+    await boss.schedule(scopeQueue, '* * * * *');
     // Suggestions (plan 2026-12-24-003): what has not happened, and the places of each person's day.
     const suggestionQueue = 'suggestions';
     await boss.createQueue(suggestionQueue);
@@ -114,6 +120,7 @@ export async function startWorkers(): Promise<void> {
     setInterval(() => { sweepAgentProposals().catch((err) => logger.error({ err }, 'proposal sweep failed')); }, 60 * 60_000);
     setInterval(() => { runAutomations().catch((err) => logger.error({ err }, 'automation ticker failed')); }, 60_000);
     setInterval(() => { runReviewSweep().catch((err) => logger.error({ err }, 'review sweep failed')); }, 60_000);
+    setInterval(() => { sweepComparisons().catch((err) => logger.error({ err }, 'scope comparison sweep failed')); }, 60_000);
     setInterval(() => { runSuggestions().catch((err) => logger.error({ err }, 'suggestions failed')); }, 60 * 60_000);
     setInterval(() => { void sendHeartbeat(); }, 24 * 3600_000);
   }

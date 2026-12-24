@@ -346,6 +346,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // A review starts afresh every time (R25).
     let resume = review ? null : claimed.sessionId ?? null;
     let prompt = started.prompt;
+    let answerSchema = started.answerSchema;
     /**
      * The brand tools' calls in this run (private-tools.ts): their results
      * are not sent at all, and the API rewrites their arguments again.
@@ -394,7 +395,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
           ...(review ? { readOnly: true, reportSchema: started.reportSchema } : {}),
           // An assistant turn ends with free text; an automation with its
           // report, which its owner reads in the Inbox (R14).
-          ...(mcpOnly ? { builtInTools: false, ...(subject?.kind === 'automation' ? { reportSchema: AUTOMATION_REPORT_SCHEMA } : { structuredReport: false }) } : {}),
+          ...(mcpOnly ? { builtInTools: false, ...(subject?.kind === 'automation' ? { reportSchema: AUTOMATION_REPORT_SCHEMA } : { structuredReport: false, ...(answerSchema ? { answerSchema } : {}) }) } : {}),
           // A person watches a conversation's answer come: it streams.
           ...(subject?.kind === 'conversation' ? { streamText: true } : {}),
           // A failed log write (a DB blip, a payload Postgres rejects, the
@@ -428,6 +429,16 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
         resume = null;
         prompt = started.promptIfSessionLost;
         outcome = await attempt();
+      }
+      // The model could not be held to the answer's shape: ask once more, in its own words.
+      if (answerSchema && outcome.status === 'failed' && outcome.failure === 'answer_shape' && !controller.signal.aborted) {
+        await log('The answer did not take the shape asked for; asking again without it');
+        answerSchema = undefined;
+        resume = null;
+        prompt = started.promptIfSessionLost;
+        const spent = outcome.usage;
+        outcome = await attempt();
+        outcome = { ...outcome, usage: addUsage(spent, outcome.usage) };
       }
       // The pull request carries the report: never a brief's block id.
       for (const id of blockIds) if (outcome) outcome = withoutValue(outcome, id);

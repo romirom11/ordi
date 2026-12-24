@@ -46,7 +46,7 @@ const NETWORK_STYLE: Record<string, string> = {
 };
 
 /** "uk" as "Ukrainian"; a language written out stays as it is. */
-function languageName(language: string): string {
+export function languageName(language: string): string {
   try {
     return new Intl.DisplayNames(['en'], { type: 'language' }).of(language) ?? language;
   } catch {

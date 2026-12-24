@@ -19,6 +19,7 @@ import { hmacSha256 } from '../../lib/crypto';
 import { isStorageConfigured, putObject } from '../../lib/s3';
 import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templates';
 import { enqueueEmail } from '../../workers/email-delivery';
+import { fileIntakeItem } from '../scope/requests';
 
 export interface IntakeFile {
   filename: string;
@@ -223,8 +224,7 @@ export async function submitPublicIntake(input: PublicSubmission): Promise<void>
 
   const itemId = ulid();
   const attachments = input.files.length ? await storeIntakeFiles(itemId, input.files) : [];
-  const { db } = getDb();
-  await db.insert(schema.intakeItems).values({
+  await fileIntakeItem({
     id: itemId,
     projectId: input.projectId,
     source: 'form',

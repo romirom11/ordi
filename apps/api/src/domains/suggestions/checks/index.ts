@@ -7,6 +7,7 @@ import { dealWonNoProject } from './deal-won-no-project';
 import { hoursNotInvoiced } from './hours-not-invoiced';
 import { invoiceOverdue } from './invoice-overdue';
 import { leadUnanswered } from './lead-unanswered';
+import { requestOutsideScope } from './request-outside-scope';
 import { salesStalled } from './sales-stalled';
 import { taskDueNotStarted } from './task-due-not-started';
 import { taskStuckInReview } from './task-stuck-in-review';
@@ -16,6 +17,7 @@ export const CHECKS: SuggestionCheck[] = [
   hoursNotInvoiced,
   budgetRunningOut,
   invoiceOverdue,
+  requestOutsideScope,
   leadUnanswered,
   salesStalled,
   taskStuckInReview,

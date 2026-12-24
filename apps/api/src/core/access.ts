@@ -71,6 +71,11 @@ export async function accessibleProjectIds(
   return ids;
 }
 
+/** A guest: a client or a contractor who reaches projects only by membership. The agency's working notes are not theirs to read. */
+export function isGuest(actor: Actor): boolean {
+  return !actor.access.permissions.has('projects.read');
+}
+
 /**
  * SQL guard for rows hanging off a project: true unless that project is soft-
  * deleted. NOT EXISTS rather than a join, so a row with no project (a client-

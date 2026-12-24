@@ -20,6 +20,8 @@ export const HANDLED_EVENTS: ReadonlySet<string> = new Set([
   'applicant.hired', 'role.updated',
   'agent.run_queued', 'agent.run_started', 'agent.run_finished', 'agent.needs_input',
   'agent.run_event', 'agent.proposal', 'assistant.conversation', 'suggestion.updated',
+  // What the client asked for, against the project's scope. The team's stream only.
+  'client_request.received', 'client_request.updated',
   // Publications (content plan): the plan, the open card and the Inbox review queue.
   'content.submitted', 'content.approved', 'content.returned', 'content.published', 'content.publish_failed', 'content.mentioned',
 ]);

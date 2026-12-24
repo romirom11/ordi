@@ -300,6 +300,7 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
     async run(input): Promise<RuntimeOutcome> {
       const readOnly = input.readOnly === true;
       const mcpOnly = !readOnly && input.builtInTools === false;
+      const answerSchema = input.structuredReport === false ? input.answerSchema : undefined;
       const env = readOnly
         ? { ...buildRuntimeEnv(input.credential, input.configDir), ...READ_ONLY_ENV }
         : withExtraEnv({ ...buildRuntimeEnv(input.credential, input.configDir), ...(mcpOnly ? MCP_ONLY_RESULT_ENV : {}) }, input.extraEnv);
@@ -370,7 +371,8 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
         // The structured report is a task run's (summary, verification, risks
         // for the comment and the pull request) or an automation's (its own
         // schema). Without it the run ends with free text: an assistant turn.
-        ...(input.structuredReport === false ? {} : { outputFormat: { type: 'json_schema' as const, schema: input.reportSchema ?? AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> } }),
+        ...(answerSchema ? { outputFormat: { type: 'json_schema' as const, schema: answerSchema } }
+          : input.structuredReport === false ? {} : { outputFormat: { type: 'json_schema' as const, schema: input.reportSchema ?? AGENT_REPORT_SCHEMA as unknown as Record<string, unknown> } }),
         ...(input.streamText ? { includePartialMessages: true } : {}),
         abortController: controller,
         spawnClaudeCodeProcess: procs.spawnClaudeCodeProcess,
@@ -507,9 +509,9 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
               sessionId = message.session_id ?? sessionId;
               if (message.subtype === 'success') {
                 const structured = (message as { structured_output?: unknown }).structured_output;
-                const report = readOnly ? null : parseReport(structured);
+                const report = readOnly || answerSchema ? null : parseReport(structured);
                 const answered = readOnly && structured != null;
-                const text = message.result || lastText;
+                const text = answerSchema && structured != null ? JSON.stringify(structured) : message.result || lastText;
                 // A task run ends with its report: a success without one after
                 // a rejected rate-limit event is the limit. A run without a
                 // report (structuredReport: false) never has one, so a turn
@@ -547,7 +549,8 @@ export function createClaudeCodeAdapter(queryFn: QueryFn = sdkQuery as unknown a
                 const reason = detail ? `${message.subtype}: ${detail}` : message.subtype;
                 outcome = {
                   status: rateLimited ? 'rate_limited' : 'failed',
-                  failure: rateLimited ? 'rate_limit' : failureOfSubtype(message.subtype, detail),
+                  // Named only where the worker acts on it: an API from before the code would refuse the report of any other run.
+                  failure: rateLimited ? 'rate_limit' : answerSchema && message.subtype === 'error_max_structured_output_retries' ? 'answer_shape' : failureOfSubtype(message.subtype, detail),
                   sessionId, report: null,
                   message: lastText, error: reason, usage, retryAt,
                 };

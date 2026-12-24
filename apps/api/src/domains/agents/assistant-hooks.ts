@@ -24,6 +24,8 @@ export interface AssistantTurnStart {
   titleSource: string | null;
   /** The turn only answers with a text: it is given no tools at all, ordi's included. */
   noTools?: boolean;
+  /** The shape of the answer, when it is JSON for the server to read and not prose. */
+  answerSchema?: Record<string, unknown>;
 }
 
 export interface AssistantHooks {

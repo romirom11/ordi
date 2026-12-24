@@ -13,6 +13,8 @@ import { RichEditor, EMPTY_DOC } from '../richtext/RichEditor';
 import { useT, extendDict } from '../../lib/i18n';
 import { RichBody } from './RichBody';
 import type { AuditEntry, TaskComment, UserLite } from './types';
+import { RequestChip } from '../scope/RequestChip';
+import { useClientRequests, type ClientRequest } from '../scope/data';
 
 extendDict({
   en: {
@@ -196,8 +198,11 @@ function canEditComment(comment: TaskComment, role: ProjectRole, myId?: string):
  * inline editor that swaps the rendered body for the same composer the thread
  * posts with. ⌘↵ saves, Esc leaves the comment as it was.
  */
-function CommentCard({ taskId, comment, users, authorName, canEdit }: {
+function CommentCard({ taskId, comment, users, authorName, canEdit, request, canAnswer }: {
   taskId: string; comment: TaskComment; users: UserLite[]; authorName: string; canEdit: boolean;
+  /** What a client's comment asks for, against the project's scope. */
+  request?: ClientRequest;
+  canAnswer?: boolean;
 }) {
   const t = useT();
   const author = users.find((u) => u.id === comment.authorId);
@@ -263,6 +268,7 @@ function CommentCard({ taskId, comment, users, authorName, canEdit }: {
       ) : (
         <>
           <RichBody doc={comment.body} className="text-[13px]" />
+          {request && <div className="mt-1.5"><RequestChip request={request} canAnswer={canAnswer} /></div>}
           <ReactionBar taskId={taskId} comment={comment} users={users} />
         </>
       )}
@@ -270,8 +276,8 @@ function CommentCard({ taskId, comment, users, authorName, canEdit }: {
   );
 }
 
-export function ActivityFeed({ taskId, comments, users, projectRole }: {
-  taskId: string; comments: TaskComment[]; users: UserLite[]; projectRole: ProjectRole;
+export function ActivityFeed({ taskId, projectId, comments, users, projectRole }: {
+  taskId: string; projectId: string; comments: TaskComment[]; users: UserLite[]; projectRole: ProjectRole;
 }) {
   const t = useT();
   const me = useMe();
@@ -279,6 +285,7 @@ export function ActivityFeed({ taskId, comments, users, projectRole }: {
   const [draft, setDraft] = useState<unknown>(EMPTY_DOC);
   const [composerKey, setComposerKey] = useState(0);
 
+  const requests = useClientRequests(projectId, { taskId }).data ?? [];
   const auditQ = useQuery({
     queryKey: ['task-audit', taskId],
     queryFn: () => api.get<{ data: AuditEntry[] }>(`/audit/entity/task/${taskId}`).then((r) => r.data),
@@ -354,6 +361,8 @@ export function ActivityFeed({ taskId, comments, users, projectRole }: {
                 users={users}
                 authorName={item.comment.authorName ?? nameOf(item.comment.authorId)}
                 canEdit={canEditComment(item.comment, projectRole, me.user?.id)}
+                request={requests.find((r) => r.source === 'comment' && r.sourceId === item.comment.id)}
+                canAnswer={projectRole === 'member' || projectRole === 'admin'}
               />
             </div>
           ) : (

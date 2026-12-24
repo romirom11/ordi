@@ -29,6 +29,9 @@ const within = (base: number, spread: number, share: number): number => base + M
 
 export const SCORE = {
   dealWonNoProject: 80,
+  /** Work about to be done for free. Nobody has put a price on it yet, so it opens its band. */
+  requestOutsideScope: 90,
+  requestUnclear: 48,
   /**
    * By how far over it is (1.2: a fifth more than there is), which compares
    * across currencies and hours. Used up, every further hour is given away.

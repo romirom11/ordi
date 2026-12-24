@@ -43,6 +43,9 @@
  * private until its owner shares it, and a task's run is read by everyone on
  * its project. A line names a skill only by its id, which opens nothing.
  *
+ * The scope and client request tools (plan 2026-12-24-005) too: what a client
+ * asked for and whether it is outside the scope is never a guest's to read.
+ *
  * Pure, so the worker and the API share it: the worker keeps the result of
  * such a call out of what it sends, and the API (run-events.ts) rewrites the
  * events again before they are stored or streamed, whoever sent them.
@@ -122,6 +125,12 @@ const LINES: Record<string, (input: unknown) => string> = {
   update_deal: (input) => byId(input, 'changed deal', 'changed a deal', 'dealId'),
   move_deal: (input) => byId(input, 'moved deal', 'moved a deal', 'dealId'),
   ...Object.fromEntries(Object.entries(FINANCE_LINES).map(([name, line]) => [name, () => line])),
+  get_scope: () => 'read a scope',
+  set_scope: () => 'changed a scope',
+  list_client_requests: () => 'listed client requests',
+  create_client_request: () => 'recorded a client request',
+  get_scope_check: () => 'read a client request',
+  set_request_verdict: () => 'decided about a client request',
   list_brands: () => 'listed brands',
   get_brand: (input) => {
     const ref = typeof (input as { brand?: unknown } | null)?.brand === 'string' ? (input as { brand: string }).brand.trim() : '';
@@ -240,4 +249,4 @@ export function privateToolLine(name: unknown, input: unknown): string | null {
 }
 
 /** What stands for such a call's result. */
-export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, a deal, the media library, a client portal\'s link, a skill or finance figures.';
+export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, a deal, the media library, a client portal\'s link, a skill, a client\'s request or finance figures.';

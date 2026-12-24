@@ -270,6 +270,8 @@ export const taskInputSchema = z.object({
   /** Who set the task; defaults to the caller, null files it without one. */
   reporterId: idSchema.nullable().optional(),
   customFields: customFieldsSchema.optional(),
+  /** The client asked for it: recorded as their request, for the team only. */
+  clientRequest: z.boolean().optional(),
 });
 
 export const taskUpdateSchema = z.object({

@@ -351,7 +351,7 @@ function TaskPageView({ projectId, taskId }: { projectId: string; taskId: string
 
             <AgentRunsBlock taskId={taskId} canWrite={canWriteTasks} showWhenEmpty={hasAgentAssignee} jump={jump} />
 
-            <ActivityFeed taskId={taskId} comments={task.comments ?? []} users={usersQ.data ?? []} projectRole={projectRole} />
+            <ActivityFeed taskId={taskId} projectId={projectId} comments={task.comments ?? []} users={usersQ.data ?? []} projectRole={projectRole} />
           </div>
         </div>
 
