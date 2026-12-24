@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ulid } from 'ulid';
-import { getDb, schema, eq, and, asc, desc, inArray } from '@ordi/db';
+import { getDb, schema, eq, ne, and, asc, desc, inArray } from '@ordi/db';
 import { docToText, type ReviewFinding } from '@ordi/shared';
 import { env } from '../env';
 import { generateToken, sha256 } from '../lib/crypto';
@@ -903,6 +903,8 @@ describe('one send, two rounds', () => {
       await db().delete(notifications);
       const alone = await asked(58, async (x) => {
         await db().update(tasks).set({ reporterId: null }).where(eq(tasks.id, x.task.id));
+        // Beside the agent the task keeps a responsible person: whoever gave it.
+        await db().delete(schema.taskAssignees).where(and(eq(schema.taskAssignees.taskId, x.task.id), ne(schema.taskAssignees.userId, coder.id)));
         await db().update(agentRuns).set({ requestedBy: null }).where(eq(agentRuns.taskId, x.task.id));
       });
       expect(alone.decisionAskedAt).toBeNull();
