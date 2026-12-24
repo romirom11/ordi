@@ -63,8 +63,8 @@ export async function loadVoiceConnection(): Promise<VoiceConnection | null> {
 }
 
 /** For everyone who may dictate: whether there is transcription, and whom their voice goes to. */
-export async function voiceDestination(): Promise<{ id: string; provider: VoiceProvider; name: string } | null> {
-  const row = await loadRow();
+export async function voiceDestination(reader?: Pick<Database, 'select'>): Promise<{ id: string; provider: VoiceProvider; name: string } | null> {
+  const row = await loadRow(reader);
   if (!row?.enabled || !isConnected(row)) return null;
   const provider = row.provider as VoiceProvider;
   return { id: destinationId({ provider, baseUrl: row.baseUrl }), provider, name: provider === 'openai' ? 'OpenAI' : new URL(row.baseUrl!).host };

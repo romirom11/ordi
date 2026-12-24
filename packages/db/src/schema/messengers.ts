@@ -58,6 +58,8 @@ export const messengerLinks = pgTable('messenger_links', {
   username: text('username'),
   /** Where the next message goes, until /new or a long silence. */
   conversationId: text('conversation_id').references(() => assistantConversations.id, { onDelete: 'set null' }),
+  /** Where the person was told their voice messages go: the id of the transcription service (transcription.ts). */
+  voiceTold: text('voice_told'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   accountIdx: uniqueIndex('messenger_links_account_idx').on(t.provider, t.externalUserId),
@@ -90,13 +92,15 @@ export const messengerUpdates = pgTable('messenger_updates', {
   updateId: text('update_id').notNull(),
   externalUserId: text('external_user_id').notNull(),
   chatId: text('chat_id').notNull(),
-  /** The adapter's reading of it (InboundMessage); null once handled. */
+  /** The adapter's reading of it (InboundMessage), with what was heard in a voice; null once handled. */
   body: jsonb('body'),
   receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
   handledAt: timestamp('handled_at', { withTimezone: true }),
   /** What came of it: turn, command, linked, bad_code, stranger, limited, refused, failed… */
   outcome: text('outcome'),
   attempts: integer('attempts').notNull().default(0),
+  /** A voice message somebody listens to now, and until when nobody else does (domains/messengers/voices.ts). */
+  hearingUntil: timestamp('hearing_until', { withTimezone: true }),
 }, (t) => ({
   updateIdx: uniqueIndex('messenger_updates_update_idx').on(t.provider, t.botId, t.updateId),
   openIdx: index('messenger_updates_open_idx').on(t.chatId, t.receivedAt).where(sql`handled_at is null`),

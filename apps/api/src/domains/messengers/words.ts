@@ -26,7 +26,29 @@ const WORDS = {
   fresh: { en: 'A new conversation. What needs to be done?', uk: 'Нова розмова. Що треба зробити?' },
   stopped: { en: 'Stopped.', uk: 'Зупинено.' },
   nothingToStop: { en: 'Nothing is running now.', uk: 'Зараз нічого не виконується.' },
-  noVoice: { en: 'Voice is not set up here yet. Please write it.', uk: 'Голос тут ще не налаштовано. Напишіть, будь ласка.' },
+  /** Added to the help where voice messages are understood. */
+  helpVoice: { en: 'You can also send a voice message.', uk: 'Можна й надіслати голосове повідомлення.' },
+  heard: { en: 'Heard: ', uk: 'Розпізнано: ' },
+  /** Once per link and service, before the first recording goes there. */
+  voiceTold: {
+    en: 'Your voice messages go to {name}, the service your workspace connected, with the names of your projects as hints. ordi does not keep the recordings.',
+    uk: 'Ваші голосові повідомлення отримує {name}, сервіс, який підключив ваш воркспейс, разом із назвами ваших проєктів як підказками. ordi записів не зберігає.',
+  },
+  voiceOff: {
+    en: 'I cannot listen to voice messages: your workspace has not connected speech recognition. Someone who manages agents in ordi can do it. Please write it for now.',
+    uk: 'Я не можу слухати голосові: у вашому воркспейсі не підключено розпізнавання мовлення. Це може зробити той, хто керує агентами в ordi. А поки напишіть, будь ласка.',
+  },
+  voiceOffManager: {
+    en: 'I cannot listen to voice messages yet: speech recognition is not connected. You can connect it on the Voice card: {link}. Please write it for now.',
+    uk: 'Я ще не можу слухати голосові: розпізнавання мовлення не підключено. Підключити його можна в картці «Голос»: {link}. А поки напишіть, будь ласка.',
+  },
+  voiceTooLong: { en: 'This recording is too long. I can listen to at most 3 minutes and 10 MB.', uk: 'Цей запис завеликий. Я можу прослухати щонайбільше 3 хвилини і 10 МБ.' },
+  voiceBadType: { en: 'I cannot listen to a file of this type. Send a voice message or write it.', uk: 'Я не можу прослухати файл такого типу. Надішліть голосове повідомлення або напишіть.' },
+  voiceNothing: { en: 'I heard nothing in this recording. Please try again or write it.', uk: 'У цьому записі нічого не чути. Спробуйте ще раз або напишіть.' },
+  voiceLimit: { en: 'You have sent too many recordings within an hour. Please write it, or try again later.', uk: 'Забагато записів за годину. Напишіть, будь ласка, або спробуйте пізніше.' },
+  voiceDown: { en: 'Speech recognition does not answer right now, so I have not heard this message. Send it again in a few minutes or write it.', uk: 'Розпізнавання мовлення зараз не відповідає, тож це повідомлення не прослухано. Надішліть його ще раз за кілька хвилин або напишіть.' },
+  voiceRefused: { en: 'Speech recognition refused this message, so I have not heard it. Please write it. If this keeps happening, tell someone who manages agents in ordi.', uk: 'Сервіс розпізнавання не прийняв це повідомлення, тож його не прослухано. Напишіть, будь ласка. Якщо це повторюється, скажіть тому, хто керує агентами в ordi.' },
+  voiceNotFetched: { en: 'I could not get this recording from Telegram. Please send it again.', uk: 'Не вдалося отримати цей запис із Telegram. Надішліть його ще раз, будь ласка.' },
   noFiles: { en: 'I cannot open files here yet. Please write what needs to be done.', uk: 'Я поки не відкриваю тут файли. Напишіть, будь ласка, що треба зробити.' },
   tooMany: { en: 'That is too many messages at once. Please wait a few minutes: the last ones were not read.', uk: 'Забагато повідомлень одразу. Зачекайте кілька хвилин: останні не прочитано.' },
   broken: { en: 'I could not read this message. Please send it again.', uk: 'Не вдалося прочитати це повідомлення. Надішліть його ще раз.' },

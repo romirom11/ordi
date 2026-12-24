@@ -433,7 +433,7 @@ describe('a turn from Telegram', () => {
 
   it('asks to write what it cannot read yet, and limits a flood (R16)', async () => {
     await say(ANN, { voice: { file_id: 'v', duration: 3 } }, { photo: [{ file_id: 'p' }], caption: 'Look' });
-    expect(telegram.sent()).toEqual([expect.stringContaining('Voice is not set up here yet'), expect.stringContaining('cannot open files')]);
+    expect(telegram.sent()).toEqual([expect.stringContaining('I cannot listen to voice messages'), expect.stringContaining('cannot open files')]);
     expect(await conversationsOf('member')).toHaveLength(0);
     telegram.calls = [];
     for (let i = 0; i < 45; i += 1) telegram.write(ANN, `Message ${i}`);

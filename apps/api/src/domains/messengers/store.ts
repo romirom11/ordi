@@ -29,7 +29,7 @@ export const tokenOf = (connection: ConnectionRow): string => decrypt(connection
 /** Where the panel opens at a conversation (AssistantContext reads the parameter). */
 export const conversationLink = (conversationId: string): string => `${env.appUrl.replace(/\/+$/, '')}/inbox?assistant=${conversationId}`;
 
-export interface LinkedPerson { userId: string; name: string; locale: string; timezone: string }
+export interface LinkedPerson { userId: string; name: string; locale: string; timezone: string; managesAgents: boolean }
 
 /**
  * The person, if they may use the assistant at this moment: active, and with
@@ -40,8 +40,9 @@ export async function personWithAccess(userId: string, reader: Reader = getDb().
   const [user] = await reader.select({ id: users.id, name: users.name, locale: users.locale, timezone: users.timezone, roleId: users.roleId, isActive: users.isActive, actorType: users.actorType })
     .from(users).where(eq(users.id, userId));
   if (!user?.isActive || user.actorType !== 'user') return null;
-  if (!(await loadRolePermissions(user.roleId, reader)).has('assistant.use')) return null;
-  return { userId: user.id, name: user.name, locale: user.locale, timezone: user.timezone };
+  const permissions = await loadRolePermissions(user.roleId, reader);
+  if (!permissions.has('assistant.use')) return null;
+  return { userId: user.id, name: user.name, locale: user.locale, timezone: user.timezone, managesAgents: permissions.has('agents.manage') };
 }
 
 /** The account a person linked through the bot that is connected now. */

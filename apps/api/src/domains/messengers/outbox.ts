@@ -17,7 +17,7 @@ import { notify } from '../assistant/service';
 import type { DbOrTx } from '../agents/runs';
 import type { Button, OutboundText } from './adapter';
 import { drawFirst } from './approval-message';
-import { adapterOf, conversationLink, errorKind, liveConnection, personWithAccess, tokenOf, type ConnectionRow } from './store';
+import { adapterOf, conversationLink, errorKind, liveConnection, personWithAccess, tokenOf, wakeMessengers, type ConnectionRow } from './store';
 import { botLocale, say } from './words';
 
 const { messengerMessages, messengerLinks, assistantConversations, users } = schema;
@@ -31,6 +31,8 @@ const GIVE_UP_MS = { answer: 24 * 3_600_000, approval: 24 * 3_600_000, note: 3_6
 const STALE_CLAIM_SECONDS = 120;
 /** How often an answer may be sent when nobody knows whether it arrived. */
 const ANSWER_ATTEMPTS = 2;
+/** How the key of the notice begins that says where a voice goes: the recording waits for it (inbox.ts). */
+export const VOICE_NOTICE = 'voice-told:';
 const sentAgain = (kind: string): boolean => kind === 'answer' || kind === 'approval';
 
 export interface Outgoing {
@@ -179,5 +181,6 @@ export async function deliverMessages(provider: string): Promise<number> {
       // It stays claimed, and is recovered as one whose process is gone.
       logger.error({ ...errorKind(e), messageId: m.id }, 'messenger message not sent');
     })));
+    if (batch.some((m) => m.key.startsWith(VOICE_NOTICE))) wakeMessengers();
   }
 }

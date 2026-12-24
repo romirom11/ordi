@@ -70,8 +70,10 @@ export type AssistantViewPage = z.infer<typeof assistantViewPageSchema>;
 export const assistantPageSchema = z.union([assistantRecordPageSchema, assistantViewPageSchema]);
 export type AssistantPage = z.infer<typeof assistantPageSchema>;
 
+/** The longest message a person sends, typed or spoken. */
+export const ASSISTANT_MESSAGE_MAX = 8000;
 export const assistantMessageInputSchema = z.object({
-  text: z.string().trim().max(8000).default(''),
+  text: z.string().trim().max(ASSISTANT_MESSAGE_MAX).default(''),
   page: assistantPageSchema.nullable().optional(),
   /** The skill this message runs; the text is then what the person adds for this run, and may be empty. */
   skillId: idSchema.nullable().optional(),
