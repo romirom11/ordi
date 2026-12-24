@@ -118,10 +118,13 @@ you switch "Tomorrow's publications" off under Profile → Notifications.
   approves them with `approve_content`, each against the version you read,
   and returns the others with `return_content`.
 - Or approve in the app: Inbox → In review lists every publication waiting in the brands you
-  approve in, with its full text.
-- Tick the ones that are right and approve them in bulk, or open one and
-  approve it on its card. A publication someone changed since you loaded
-  the list is not approved: the result names it, so you can read it again.
+  approve in, one row each. A row opens in place to the full text.
+- Open the ones to read, tick those that are right and approve them in bulk
+  with "Approve selected", or press "Approve" under one opened post. A post
+  cannot be ticked before it was opened. A publication someone changed since
+  you opened it is not approved: the result names it, it loses its tick, and
+  you open and read it again. To return one with a comment, follow "Open in
+  the content plan" under its text.
 - To ask for a correction, return it with a comment. It goes back to draft,
   marked returned, and the writer gets a notification.
 - Approving freezes a snapshot: the text part by part, the media in order,

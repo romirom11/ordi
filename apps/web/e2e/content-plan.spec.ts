@@ -1,15 +1,15 @@
 /**
  * The content plan end to end (plan 2026-11-30-001, U3): a brand with an
  * account and a rubric, a thread drafted in the publication's card with the
- * brand's checks live as it is typed, submitted for review, approved in bulk
- * from the Inbox queue, its approved snapshot on the card, and marked
+ * brand's checks live as it is typed, submitted for review, opened and
+ * approved in bulk from the Inbox queue, its approved snapshot on the card, and marked
  * published against that snapshot. Then the media library (U6): an image
  * uploaded to a brand's library, attached on a card, and pinned into the
  * approved snapshot.
  */
 import { deflateSync } from 'node:zlib';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { login, api } from './utils';
+import { login, api, wholeReviewQueue } from './utils';
 
 /** Tomorrow, typed into a date field as yyyy-MM-dd. */
 function tomorrow(): string {
@@ -71,15 +71,23 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await expect(card.getByText('In review', { exact: true })).toBeVisible();
   const itemId = new URL(page.url()).searchParams.get('item')!;
 
-  // The Inbox queue lists it with its whole text; approve it in bulk.
+  // The Inbox queue lists it as one row, which says it is a thread of two parts and cannot be ticked unread.
   // The count next to Inbox holds it too: what the app is told on the way in.
   const counted = page.waitForResponse((r) => r.url().endsWith('/inbox/count') && r.ok());
   await page.goto('/inbox');
   const inReview = ((await (await counted).json()) as { review: number }).review;
   expect(inReview).toBeGreaterThan(0);
+  await wholeReviewQueue(page);
   const queue = page.getByTestId('review-queue');
-  await expect(queue.getByText('Approval is by a person, always.')).toBeVisible();
-  await queue.getByRole('checkbox', { name: 'Select "Launch thread"' }).click();
+  const row = queue.getByTestId('review-row').filter({ hasText: 'Launch thread' });
+  await expect(row).toContainText('2 parts');
+  await expect(queue.getByText('Approval is by a person, always.')).toHaveCount(0);
+  await expect(row.getByRole('checkbox', { name: 'Select "Launch thread"' })).toBeDisabled();
+  // Opened, it shows every part of the thread; then it is ticked and approved in bulk.
+  await row.getByRole('button', { name: /Launch thread/, expanded: false }).click();
+  await expect(row.getByText('We are launching ordi content planning today.')).toBeVisible();
+  await expect(row.getByText('Approval is by a person, always.')).toBeVisible();
+  await row.getByRole('checkbox', { name: 'Select "Launch thread"' }).click();
   // Approved, it leaves the count without waiting for the next minute's poll.
   const recounted = page.waitForResponse(
     async (r) => r.url().endsWith('/inbox/count') && r.ok() && ((await r.json()) as { review: number }).review === inReview - 1,
@@ -89,7 +97,7 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await expect(page.getByTestId('review-result')).toContainText('Approved: Launch thread');
   await recounted;
   // The answer stays after the approved item has left the queue, until it is dismissed.
-  await expect(queue.getByText('Approval is by a person, always.')).toHaveCount(0);
+  await expect(row).toHaveCount(0);
   await expect(page.getByTestId('review-result')).toContainText('Approved: Launch thread');
   await page.getByTestId('review-result').getByRole('button', { name: 'Dismiss' }).click();
   await expect(page.getByTestId('review-result')).toHaveCount(0);

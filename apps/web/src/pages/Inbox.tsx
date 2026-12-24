@@ -2,14 +2,24 @@
  * Inbox ("Вхідні"): everything waiting on me, in one place – questions put to
  * me on tasks, agents' irreversible actions waiting for my approval, agent
  * runs that stopped on my work, my mentions and the leave requests waiting on
- * my decision, publications whose time to go out has come, and what my automations reported. Each row links to the thing itself; the work is done there,
- * not here – except a proposal, which is approved or declined on its card,
+ * my decision, publications to approve and those whose time to go out has
+ * come, and what my automations reported. Each row links to the thing itself;
+ * the work is done there, not here – except a proposal, which is approved or
+ * declined on its card, a publication, which is read and approved in its row,
  * and what ordi noticed, which is decided on its own.
- * The data and the links live in lib/inbox.ts.
+ *
+ * One column, kept short enough that the next section is on screen: a strip
+ * under the header names every section drawn and jumps to it, a section folds
+ * on its heading (remembered on this device), and a section of up to six rows
+ * is shown whole, one of seven or more as five with the rest behind "Show N
+ * more". Folding hides rows and never unmounts
+ * them, so a tick, an Undo or a draft typed on a card is kept.
+ * The data, the links and the order of sections live in lib/inbox.ts; the
+ * pieces a section is built from in components/inbox/InboxSection.tsx.
  */
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type CSSProperties, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AtSign, Bot, CalendarCheck, Inbox, Megaphone, MessageCircleQuestion, Repeat, Send, ShieldAlert, UserRound } from 'lucide-react';
+import { AtSign, Bot, CalendarCheck, Inbox, Lightbulb, Megaphone, MessageCircleQuestion, Repeat, Send, ShieldAlert, UserRound } from 'lucide-react';
 import { MESSENGER_NAMES } from '@ordi/shared';
 import { api } from '../lib/api';
 import { useCan } from '../lib/auth';
@@ -20,12 +30,13 @@ import { ProposalCard } from '../components/task/ProposalCard';
 import { useModules } from '../components/ModuleGate';
 import { ReviewQueue, type ReviewResult } from '../components/content/ReviewQueue';
 import { InboxSuggestions, useInboxSuggestions } from '../components/suggestions/InboxSuggestions';
+import { InboxSection, STRIP_HEIGHT, SectionRows, SectionStrip, jumpToSection } from '../components/inbox/InboxSection';
 import { useContentReviewQueue, usePublishQueue, useSuggestions } from '../lib/queries';
 import { PublishRow } from '../components/content/PublishRow';
 import '../components/content/publishI18n';
 import {
-  approvalLink, automationRunLink, mentionLink, taskLink, useInbox,
-  type InboxAccountNote, type InboxApproval, type InboxAutomationReport, type InboxMention, type InboxQuestion, type InboxStoppedRun,
+  approvalLink, automationRunLink, inboxSectionOrder, loadFoldedSections, mentionLink, noticedCount, saveFoldedSections, taskLink, useInbox,
+  type InboxAccountNote, type InboxApproval, type InboxAutomationReport, type InboxMention, type InboxQuestion, type InboxSectionKey, type InboxStoppedRun,
 } from '../lib/inbox';
 
 extendDict({
@@ -85,34 +96,16 @@ extendDict({
 
 const fill = (s: string, vars: Record<string, string>) => s.replace(/\{(\w+)\}/g, (_m, k: string) => vars[k] ?? '');
 
-/** Drawn only when something is in it: an empty box is one more thing to read past. */
-function Section({ icon, title, count, children }: {
-  icon: ReactNode; title: string; count: number; children: ReactNode;
-}) {
-  if (count === 0) return null;
-  return (
-    <section className="px-6 pt-5">
-      <header className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        {icon}
-        <h2>{title}</h2>
-        <span className="font-normal tabular-nums text-faint">{count}</span>
-      </header>
-      <ul className="divide-y divide-border rounded-lg border border-border bg-card">{children}</ul>
-    </section>
-  );
-}
-
+/** A row that opens the thing itself. The section's list wraps it in its `<li>`. */
 function Row({ to, onOpen, unread, children }: { to: string; onOpen?: () => void; unread?: boolean; children: ReactNode }) {
   return (
-    <li>
-      <Link
-        to={to}
-        onClick={onOpen}
-        className={cn('flex min-w-0 items-start gap-3 px-3 py-2.5 text-[13px] transition-colors duration-150 hover:bg-muted/60', unread && 'bg-primary/5')}
-      >
-        {children}
-      </Link>
-    </li>
+    <Link
+      to={to}
+      onClick={onOpen}
+      className={cn('flex min-w-0 items-start gap-3 px-3 py-2.5 text-[13px] transition-colors duration-150 hover:bg-muted/60', unread && 'bg-primary/5')}
+    >
+      {children}
+    </Link>
   );
 }
 
@@ -259,8 +252,79 @@ export function InboxPage() {
   const someoneWaits = !!d && d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.approvals.length + review.length + toPublish.length > 0;
   const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length + accountNotes.length + review.length + toPublish.length : 0;
 
+  // The sections this person folded, remembered on this device like the nav's.
+  const [folded, setFolded] = useState(loadFoldedSections);
+  const toggle = (key: InboxSectionKey) => setFolded((f) => {
+    const next = { ...f, [key]: !f[key] };
+    saveFoldedSections(next);
+    return next;
+  });
+  const fold = (key: InboxSectionKey) => ({ folded: !!folded[key], onToggle: () => toggle(key) });
+  const jump = (key: InboxSectionKey) => {
+    if (folded[key]) toggle(key);
+    // A frame later: the section has opened by then, so there is room to bring it under the strip.
+    requestAnimationFrame(() => jumpToSection(key));
+  };
+
+  /** Every section the page knows; one is drawn only when something is in it: an empty box is one more thing to read past. */
+  const sections: Array<{ key: InboxSectionKey; title: string; icon: ReactNode; count: number | null; drawn: boolean; rows?: ReactNode; node?: ReactNode }> = d ? [
+    {
+      key: 'waiting', title: t('inbox.waitingOnYou'), icon: <MessageCircleQuestion size={13} />,
+      count: Math.max(d.totals?.waitingOnYou ?? 0, d.waitingOnYou.length), drawn: true,
+      rows: d.waitingOnYou.map((x) => <QuestionRow key={x.id} q={x} />),
+    },
+    {
+      key: 'proposals', title: t('inbox.proposals'), icon: <ShieldAlert size={13} />,
+      count: Math.max(d.totals?.proposals ?? 0, d.proposals?.length ?? 0), drawn: true,
+      rows: (d.proposals ?? []).map((x) => <ProposalCard key={x.id} proposal={x} showTask />),
+    },
+    {
+      // Only for someone who reviews publications, like the automation reports below.
+      key: 'review', title: t('content.review.section'), icon: <Megaphone size={13} />, count: review.length, drawn: showReview,
+      node: <ReviewQueue items={review} result={reviewResult} onResult={setReviewResult} {...fold('review')} />,
+    },
+    {
+      key: 'publish', title: t('content.publish.section'), icon: <Send size={13} />, count: toPublish.length, drawn: true,
+      rows: toPublish.map((i) => <PublishRow key={i.id} item={i} />),
+    },
+    {
+      key: 'approvals', title: t('inbox.approvals'), icon: <CalendarCheck size={13} />, count: d.approvals.length, drawn: true,
+      rows: d.approvals.map((x) => <ApprovalRow key={x.id} a={x} to={approvalLink(d.approverEmployeeId)} />),
+    },
+    {
+      key: 'noticed', title: t('suggestion.section'), icon: <Lightbulb size={13} />, count: noticedCount(noticed.data), drawn: noticed.shown,
+      node: <InboxSuggestions {...noticed} {...fold('noticed')} />,
+    },
+    {
+      key: 'stopped', title: t('inbox.agentStopped'), icon: <Bot size={13} />, count: d.agentStopped.length, drawn: true,
+      rows: d.agentStopped.map((x) => <StoppedRow key={x.id} r={x} />),
+    },
+    {
+      key: 'mentions', title: t('inbox.mentions'), icon: <AtSign size={13} />, count: d.mentions.length, drawn: true,
+      rows: d.mentions.map((x) => <MentionRow key={x.id} m={x} />),
+    },
+    {
+      key: 'account', title: t('inbox.account'), icon: <UserRound size={13} />, count: accountNotes.length, drawn: true,
+      rows: accountNotes.map((x) => <AccountNoteRow key={x.id} n={x} />),
+    },
+    {
+      key: 'reports', title: t('inbox.automationReports'), icon: <Repeat size={13} />, count: reports.length, drawn: true,
+      rows: reports.map((x) => <ReportRow key={x.id} r={x} />),
+    },
+  ] : [];
+  // A section of rows is drawn by its count; the two that draw themselves say so.
+  const drawn = sections.filter((x) => (x.node ? x.drawn : (x.count ?? 0) > 0));
+  const order = inboxSectionOrder(new Set(drawn.map((x) => x.key)), someoneWaits).map((key) => drawn.find((x) => x.key === key)!);
+  // With one section there is nowhere to jump.
+  const strip = order.length > 1;
+
   return (
-    <div className="launcher-gap flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div
+      // Named for the sections' sticky headers, which watch where they are in it.
+      data-inbox-scroll
+      className="launcher-gap flex min-h-0 flex-1 flex-col overflow-y-auto"
+      style={{ '--inbox-strip': strip ? STRIP_HEIGHT : '0px' } as CSSProperties}
+    >
       <PageHeader title={t('nav.inbox')} subtitle={t('inbox.subtitle')} />
       {q.isLoading ? (
         <div className="space-y-3 px-6 pt-5">
@@ -271,45 +335,21 @@ export function InboxPage() {
       ) : total === 0 && !showReview && !noticed.shown ? (
         <EmptyState icon={<Inbox size={20} />} title={t('inbox.allClear')} hint={t('inbox.allClearHint')} />
       ) : (
-        <div className="pb-10">
-          {noticed.shown && !someoneWaits && <InboxSuggestions {...noticed} />}
-          <Section icon={<MessageCircleQuestion size={13} />} title={t('inbox.waitingOnYou')} count={Math.max(d.totals?.waitingOnYou ?? 0, d.waitingOnYou.length)}>
-            {d.waitingOnYou.map((x) => <QuestionRow key={x.id} q={x} />)}
-          </Section>
-          <Section icon={<ShieldAlert size={13} />} title={t('inbox.proposals')} count={Math.max(d.totals?.proposals ?? 0, d.proposals?.length ?? 0)}>
-            {(d.proposals ?? []).map((x) => <li key={x.id}><ProposalCard proposal={x} showTask /></li>)}
-          </Section>
-          {/* Only for someone who reviews publications, like the automation reports below. */}
-          {showReview && (
-            <section className="px-6 pt-5">
-              <header className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                <Megaphone size={13} />
-                <h2>{t('content.review.section')}</h2>
-                <span className="font-normal tabular-nums text-faint">{review.length}</span>
-              </header>
-              <ReviewQueue items={review} result={reviewResult} onResult={setReviewResult} />
-            </section>
-          )}
-          <Section icon={<Send size={13} />} title={t('content.publish.section')} count={toPublish.length}>
-            {toPublish.map((i) => <PublishRow key={i.id} item={i} />)}
-          </Section>
-          <Section icon={<CalendarCheck size={13} />} title={t('inbox.approvals')} count={d.approvals.length}>
-            {d.approvals.map((x) => <ApprovalRow key={x.id} a={x} to={approvalLink(d.approverEmployeeId)} />)}
-          </Section>
-          {noticed.shown && someoneWaits && <InboxSuggestions {...noticed} />}
-          <Section icon={<Bot size={13} />} title={t('inbox.agentStopped')} count={d.agentStopped.length}>
-            {d.agentStopped.map((x) => <StoppedRow key={x.id} r={x} />)}
-          </Section>
-          <Section icon={<AtSign size={13} />} title={t('inbox.mentions')} count={d.mentions.length}>
-            {d.mentions.map((x) => <MentionRow key={x.id} m={x} />)}
-          </Section>
-          <Section icon={<UserRound size={13} />} title={t('inbox.account')} count={accountNotes.length}>
-            {accountNotes.map((x) => <AccountNoteRow key={x.id} n={x} />)}
-          </Section>
-          <Section icon={<Repeat size={13} />} title={t('inbox.automationReports')} count={reports.length}>
-            {reports.map((x) => <ReportRow key={x.id} r={x} />)}
-          </Section>
-        </div>
+        <>
+          {strip && <SectionStrip sections={order} onJump={jump} />}
+          <div className="pb-10 pt-2">
+            {/* Keyed, so a section that changes place (what ordi noticed does) is moved, not made anew. */}
+            {order.map((x) => (
+              <Fragment key={x.key}>
+                {x.node ?? (
+                  <InboxSection id={x.key} icon={x.icon} title={x.title} count={x.count} {...fold(x.key)}>
+                    <SectionRows>{x.rows}</SectionRows>
+                  </InboxSection>
+                )}
+              </Fragment>
+            ))}
+          </div>
+        </>
       )}
     </div>
   );

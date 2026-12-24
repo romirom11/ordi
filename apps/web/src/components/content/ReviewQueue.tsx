@@ -1,28 +1,41 @@
 /**
  * The Inbox's "In review" section (plan 2026-11-30-001, R13): the
- * publications waiting for review that this person may approve, grouped by
- * the day they go out, each with its whole text and a checkbox.
+ * publications waiting for review that this person may approve, one compact
+ * row each, in the order they go out. A row opens in place to the whole text,
+ * with every part of a thread.
  *
- * Bulk approval ("1-3 yes", KD6) sends each selected item with the version
- * shown here. The API approves those still at that version and lists the
- * ones that changed meanwhile instead of approving them; the section shows
- * that answer as it is, so nothing changed is approved unseen.
+ * Nothing is approved unseen. A post can be ticked, or approved on its own,
+ * only after its row was opened at the version now shown; until then its
+ * checkbox is disabled. Bulk approval ("1-3 yes", KD6) sends each selected
+ * item with the version that was opened. The API approves those still at
+ * that version and lists the ones that changed meanwhile instead of approving
+ * them; the section shows that answer as it is. A post that changes loses its
+ * tick, closes, and has to be opened again. One refused as changed stays
+ * closed and marked until its new text has arrived: what the page holds until
+ * then is the old one, and opening it would pass that off as read.
+ *
+ * "Approve selected" sits in the section's header, which stays under the
+ * page's strip while the section is on screen. The last answer stays above
+ * the rows until dismissed, also when the queue is empty or folded.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CheckCheck, X } from 'lucide-react';
+import { CheckCheck, ChevronDown, Megaphone, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
-import { Link, useNavigate } from '../../lib/router';
-import { toDayValue } from '../../lib/dates';
+import { Link } from '../../lib/router';
 import type { ContentItem } from '../../lib/queries';
-import { Button, Checkbox } from '../ui';
+import { InboxSection, SectionRows } from '../inbox/InboxSection';
+import { Button, Checkbox, Spinner, Tooltip, cn } from '../ui';
 import { toast } from '../overlays';
 import { fill } from './i18n';
-import { fmtDayHeading, itemTitle } from './itemBits';
+import { AccountLabel, fmtWhen, itemTitle } from './itemBits';
 import { FullItem } from './PlanViews';
-import { localDay } from './schedule';
-import { approveInBatches, reconcilePicked, togglePicked, type BulkResult, type Picked } from './reviewSelection';
+import { BrandDot } from './shared';
+import {
+  approveInBatches, awaitsNewer, reconcileRefused, reconcileReview, togglePicked, wasOpened, withRefused,
+  type BulkResult, type Opened, type Picked, type Refused,
+} from './reviewSelection';
 import './planI18n';
 
 /**
@@ -32,44 +45,59 @@ import './planI18n';
  */
 export interface ReviewResult { approved: string[]; changed: string[]; refused: Array<{ title: string; reason: string }> }
 
-/** Items by the local day they go out, in time order; those with no date last. */
-function groupByDay(items: ContentItem[]): Array<{ key: string; day: Date | null; items: ContentItem[] }> {
-  const groups = new Map<string, { key: string; day: Date | null; items: ContentItem[] }>();
-  const sorted = [...items].sort((a, b) => (a.publishAt ?? '9999').localeCompare(b.publishAt ?? '9999'));
-  for (const it of sorted) {
-    const day = it.publishAt ? localDay(it.publishAt) : null;
-    const key = day ? toDayValue(day) : 'none';
-    const g = groups.get(key) ?? { key, day, items: [] };
-    g.items.push(it);
-    groups.set(key, g);
-  }
-  return [...groups.values()];
-}
+const without = <T,>(set: ReadonlySet<T>, drop: Iterable<T>): ReadonlySet<T> => {
+  const next = new Set(set);
+  for (const x of drop) next.delete(x);
+  return next.size === set.size ? set : next;
+};
 
-export function ReviewQueue({ items, result, onResult }: {
+export function ReviewQueue({ items, result, onResult, folded, onToggle }: {
   items: ContentItem[];
   result: ReviewResult | null;
   onResult: (r: ReviewResult | null) => void;
+  /** The section's own fold, kept by the page with the others. */
+  folded: boolean;
+  onToggle: () => void;
 }) {
   const t = useT();
   const qc = useQueryClient();
-  const navigate = useNavigate();
+  // Rows that were opened, each at the version whose text was shown: only those may be ticked.
+  const [opened, setOpened] = useState<Opened>(new Map());
   // Each tick keeps the version shown when it was ticked: that is what is approved.
   const [picked, setPicked] = useState<Picked>(new Map());
-  // Items that changed after they were ticked: unticked, to be read again.
+  // Rows open now. A closed row stays opened: it was read.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // Posts that changed after they were opened: closed and unticked, to be read again.
   const [moved, setMoved] = useState<ReadonlySet<string>>(new Set());
-  const groups = useMemo(() => groupByDay(items), [items]);
+  // Posts the API refused as changed, at the version refused: closed until a newer one has arrived.
+  const [refused, setRefused] = useState<Refused>(new Map());
+  // In the order they go out; those with no date last.
+  const sorted = useMemo(() => [...items].sort((a, b) => (a.publishAt ?? '9999').localeCompare(b.publishAt ?? '9999')), [items]);
   useEffect(() => {
-    const r = reconcilePicked(picked, items);
-    if (r.picked === picked) return;
+    const r = reconcileReview({ opened, picked }, items);
+    if (r.opened === opened && r.picked === picked) return;
+    setOpened(r.opened);
     setPicked(r.picked);
+    // What is no longer opened is closed: its text is another one now.
+    setExpanded((e) => without(e, [...e].filter((id) => !r.opened.has(id))));
     if (r.changed.length) setMoved((m) => new Set([...m, ...r.changed]));
-  }, [items, picked]);
-  const toggle = (sel: ContentItem[], on: boolean) => {
-    setPicked((p) => togglePicked(p, sel, on));
-    // Ticked again at the version now shown: read, so no longer marked.
-    if (on) setMoved((m) => { const next = new Set(m); for (const i of sel) next.delete(i.id); return next; });
+  }, [items, opened, picked]);
+  useEffect(() => { setRefused((r) => reconcileRefused(r, items)); }, [items]);
+
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['content-items'] });
+    qc.invalidateQueries({ queryKey: ['content-item'] });
   };
+  const toggleOpen = (it: ContentItem) => {
+    // The text held is the one the API refused as out of date: ask for the new one, and show nothing as read.
+    if (awaitsNewer(refused, it)) { refresh(); return; }
+    if (expanded.has(it.id) && wasOpened(opened, it)) { setExpanded((e) => without(e, [it.id])); return; }
+    setExpanded((e) => new Set([...e, it.id]));
+    setOpened((o) => new Map(o).set(it.id, it.version));
+    // Opened again at the version now shown: read, so no longer marked.
+    setMoved((m) => without(m, [it.id]));
+  };
+  const tick = (it: ContentItem, on: boolean) => setPicked((p) => togglePicked(p, [it], on, opened));
 
   const approve = useMutation({
     mutationFn: (sel: Array<{ item: ContentItem; version: number }>) =>
@@ -84,20 +112,42 @@ export function ReviewQueue({ items, result, onResult }: {
         changed: r.changed.map(title),
         refused: r.refused.map((x) => ({ title: title(x.id), reason: x.reason })),
       });
-      // Everything sent leaves the selection. What changed meanwhile is marked, to be read and ticked again.
+      // Everything sent leaves the selection. What changed meanwhile is closed and marked, to be opened and read
+      // again once its new text is here: until the queue is loaded again the page holds the old one.
       setPicked((p) => { const next = new Map(p); for (const s of sel) next.delete(s.item.id); return next; });
-      if (r.changed.length) setMoved((m) => new Set([...m, ...r.changed]));
-      qc.invalidateQueries({ queryKey: ['content-items'] });
-      qc.invalidateQueries({ queryKey: ['content-item'] });
+      if (r.changed.length) {
+        setRefused((x) => withRefused(x, sel.map((s) => ({ id: s.item.id, version: s.version })), r.changed));
+        setOpened((o) => { const next = new Map(o); for (const id of r.changed) next.delete(id); return next; });
+        setExpanded((e) => without(e, r.changed));
+        setMoved((m) => new Set([...m, ...r.changed]));
+      }
+      refresh();
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.review.failed')),
   });
+  // One post or many: the same request, each at the version that was opened.
+  const send = (posts: ContentItem[]) => {
+    const sel = posts.filter((i) => wasOpened(opened, i)).map((item) => ({ item, version: opened.get(item.id)! }));
+    if (sel.length) approve.mutate(sel);
+  };
 
-  const selected = items.filter((i) => picked.get(i.id) === i.version);
+  const selected = sorted.filter((i) => picked.get(i.id) === i.version);
   return (
-    <div className="space-y-3" data-testid="review-queue">
-      {result && (
-        <div role="status" className="space-y-1 rounded-lg border border-border bg-card px-3 py-2 text-xs" data-testid="review-result">
+    <InboxSection
+      id="review"
+      testId="review-queue"
+      icon={<Megaphone size={13} />}
+      title={t('content.review.section')}
+      count={items.length}
+      folded={folded}
+      onToggle={onToggle}
+      actions={items.length > 0 && (
+        <Button size="sm" variant="primary" disabled={!selected.length || approve.isPending} onClick={() => send(selected)}>
+          <CheckCheck size={14} /> {fill(t('content.review.approveSelected'), { n: selected.length })}
+        </Button>
+      )}
+      pinned={result && (
+        <div role="status" className="mb-1 mt-1 space-y-1 rounded-lg border border-border bg-card px-3 py-2 text-xs" data-testid="review-result">
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1 space-y-1">
               {result.approved.length > 0 && <p className="text-success">{fill(t('content.review.approved'), { list: result.approved.join(', ') })}</p>}
@@ -106,53 +156,111 @@ export function ReviewQueue({ items, result, onResult }: {
                 <p className="text-destructive">{fill(t('content.review.refused'), { list: result.refused.map((x) => `${x.title} (${x.reason})`).join('; ') })}</p>
               )}
             </div>
-            <button type="button" onClick={() => onResult(null)} aria-label={t('content.review.dismiss')} className="text-faint hover:text-foreground"><X size={13} /></button>
+            <button type="button" onClick={() => onResult(null)} aria-label={t('content.review.dismiss')} className="grid h-6 w-6 shrink-0 place-items-center rounded text-faint hover:text-foreground"><X size={13} /></button>
           </div>
         </div>
       )}
-      {groups.map((g) => {
-        const all = g.items.every((i) => picked.get(i.id) === i.version);
-        const label = g.day ? fmtDayHeading(g.day) : t('content.review.noDate');
-        return (
-          <section key={g.key}>
-            <div className="mb-1.5 flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <Checkbox checked={all} onChange={(on) => toggle(g.items, on)} ariaLabel={fill(t('content.review.selectDay'), { day: label })} />
-              <span className="inline-block first-letter:uppercase">{label}</span>
-            </div>
-            <div className="space-y-2">
-              {g.items.map((it) => (
-                <FullItem
-                  key={it.id}
-                  item={it}
-                  onOpen={(id) => navigate(`/content?item=${id}`)}
-                  lead={(
-                    <>
-                      <Checkbox
-                        checked={picked.get(it.id) === it.version}
-                        onChange={(on) => toggle([it], on)}
-                        ariaLabel={fill(t('content.review.select'), { topic: itemTitle(it, t('content.untitled')) })}
-                      />
-                      {moved.has(it.id) && (
-                        <span className="rounded bg-warning/15 px-1.5 py-px text-[11px] font-medium text-warning" data-testid="review-moved">
-                          {t('content.review.moved')}
-                        </span>
-                      )}
-                    </>
-                  )}
-                />
-              ))}
-            </div>
-          </section>
-        );
-      })}
-      {items.length > 0 && <div className="flex items-center justify-end gap-2 pt-1">
-        {selected.length === 1 && (
-          <Link to={`/content?item=${selected[0]!.id}`} className="text-xs text-primary hover:underline">{t('content.review.open')}</Link>
-        )}
-        <Button size="sm" variant="primary" disabled={!selected.length || approve.isPending} onClick={() => approve.mutate(selected.map((item) => ({ item, version: picked.get(item.id)! })))}>
-          <CheckCheck size={14} /> {fill(t('content.review.approveSelected'), { n: selected.length })}
-        </Button>
-      </div>}
+    >
+      {sorted.length > 0 && (
+        <SectionRows>
+          {sorted.map((it) => (
+            <ReviewRow
+              key={it.id}
+              item={it}
+              open={expanded.has(it.id) && wasOpened(opened, it) && !awaitsNewer(refused, it)}
+              canTick={wasOpened(opened, it) && !awaitsNewer(refused, it)}
+              refreshing={awaitsNewer(refused, it)}
+              ticked={picked.get(it.id) === it.version}
+              moved={moved.has(it.id)}
+              busy={approve.isPending}
+              onToggleOpen={() => toggleOpen(it)}
+              onTick={(on) => tick(it, on)}
+              onApprove={() => send([it])}
+            />
+          ))}
+        </SectionRows>
+      )}
+    </InboxSection>
+  );
+}
+
+/** One post: a row that says when, where and what, and opens in place to the whole text. */
+function ReviewRow({ item, open, canTick, ticked, moved, refreshing, busy, onToggleOpen, onTick, onApprove }: {
+  item: ContentItem; open: boolean; canTick: boolean; ticked: boolean; moved: boolean; busy: boolean;
+  /** Refused as changed, and the new text is not here yet: the row stays closed, and a press asks for it again. */
+  refreshing: boolean;
+  onToggleOpen: () => void; onTick: (on: boolean) => void; onApprove: () => void;
+}) {
+  const t = useT();
+  const bodyId = useId();
+  const title = itemTitle(item, t('content.untitled'));
+  return (
+    <div data-testid="review-row" data-item={item.id}>
+      <div className="flex min-h-12 items-stretch">
+        {/* The label makes the whole corner the checkbox's target, not its 16 pixels. */}
+        <label className={cn('flex shrink-0 items-center pl-3 pr-2', canTick && 'cursor-pointer')}>
+          <Tooltip label={canTick ? null : t(refreshing ? 'content.review.refreshing' : 'content.review.openFirst')}>
+            <Checkbox
+              checked={ticked}
+              disabled={!canTick}
+              onChange={onTick}
+              ariaLabel={canTick ? fill(t('content.review.select'), { topic: title }) : `${fill(t('content.review.select'), { topic: title })}. ${t('content.review.openFirst')}`}
+            />
+          </Tooltip>
+        </label>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? bodyId : undefined}
+          onClick={onToggleOpen}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-r-lg py-2 pl-1 pr-3 text-left text-[13px] transition-colors duration-150 hover:bg-muted/50"
+        >
+          {/* A phone stacks it: the title, then what is known about it. */}
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-0.5 md:grid md:grid-cols-[9.5rem_minmax(0,14rem)_4.5rem_minmax(0,1fr)_auto]">
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.publishAt ? fmtWhen(item.publishAt) : t('content.review.noDate')}</span>
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <BrandDot color={item.brand.color} size={8} />
+              <span className="truncate">{item.brand.name}</span>
+              <AccountLabel account={item.account} />
+            </span>
+            <span className="text-xs text-faint">{t(`content.type.${item.type}`)}</span>
+            <span className="order-first min-w-0 basis-full truncate font-medium md:order-none">{title}</span>
+            <span className="inline-flex items-center gap-2">
+              {item.parts.length > 1 && <span className="text-xs text-faint">{fill(t('content.review.parts'), { n: item.parts.length })}</span>}
+              {moved && (
+                <span className="rounded bg-warning/15 px-1.5 py-px text-[11px] font-medium text-warning" title={t('content.review.movedHint')} data-testid="review-moved">
+                  {t('content.review.moved')}
+                </span>
+              )}
+            </span>
+          </span>
+          {refreshing ? (
+            <span role="status" className="inline-flex shrink-0" data-testid="review-refreshing">
+              <Spinner className="h-3.5 w-3.5" />
+              <span className="sr-only">{t('content.review.refreshing')}</span>
+            </span>
+          ) : <ChevronDown size={15} aria-hidden className={cn('shrink-0 text-faint transition-transform duration-150', open && 'rotate-180')} />}
+        </button>
+      </div>
+      {open && (
+        <div id={bodyId} className="pb-3 pl-7">
+          <FullItem
+            item={item}
+            inline
+            footer={(
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <Button size="sm" variant="primary" disabled={busy} onClick={onApprove}>{t('content.review.approveOne')}</Button>
+                <label className="inline-flex min-h-8 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                  <Checkbox checked={ticked} onChange={onTick} ariaLabel={fill(t('content.review.addOne'), { topic: title })} />
+                  <span>{t('content.review.add')}</span>
+                </label>
+                {/* Where it is returned with a comment, or edited. */}
+                <Link to={`/content?item=${item.id}`} className="inline-flex min-h-8 items-center text-xs text-primary hover:underline">{t('content.review.open')}</Link>
+              </div>
+            )}
+          />
+        </div>
+      )}
     </div>
   );
 }

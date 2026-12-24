@@ -2,6 +2,8 @@
 import { Lightbulb } from 'lucide-react';
 import type { SuggestionList as Suggestions } from '@ordi/shared';
 import { useT } from '../../lib/i18n';
+import { noticedCount } from '../../lib/inbox';
+import { InboxSection } from '../inbox/InboxSection';
 import { Disclosure } from '../settings/primitives';
 import { SuggestionList, useFolded } from './SuggestionList';
 
@@ -13,18 +15,17 @@ export function useInboxSuggestions(data: Suggestions | undefined) {
   return { data, today, more, shown };
 }
 
-export function InboxSuggestions({ data, today, more }: ReturnType<typeof useInboxSuggestions>) {
+export function InboxSuggestions({ data, today, more, folded, onToggle }: ReturnType<typeof useInboxSuggestions> & {
+  /** The section's own fold, kept by the page. Folded, the cards stay mounted: a draft being edited on one is kept. */
+  folded: boolean;
+  onToggle: () => void;
+}) {
   const t = useT();
   const total = data?.moreTotal ?? 0;
   const listed = data?.more ?? [];
   return (
-    <section className="px-6 pt-5">
-      <header className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        <Lightbulb size={13} />
-        {/* The product's name keeps its small letters. */}
-        <h2 className="normal-case tracking-normal">{t('suggestion.section')}</h2>
-        <span className="font-normal tabular-nums text-faint">{data?.today.length ?? 0}</span>
-      </header>
+    // The product's name keeps its small letters.
+    <InboxSection id="noticed" icon={<Lightbulb size={13} />} title={t('suggestion.section')} plainTitle count={noticedCount(data)} folded={folded} onToggle={onToggle}>
       {(data?.today.length ?? 0) + today.folded.length > 0 && <SuggestionList items={data?.today ?? []} state={today} today />}
       {total + more.folded.length > 0 && (
         <Disclosure label={t('suggestion.more').replace('{n}', String(total))} className="mt-1.5">
@@ -34,6 +35,6 @@ export function InboxSuggestions({ data, today, more }: ReturnType<typeof useInb
           </div>
         </Disclosure>
       )}
-    </section>
+    </InboxSection>
   );
 }
