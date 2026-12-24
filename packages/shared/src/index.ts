@@ -9,6 +9,7 @@ export * from './errors';
 export * from './schemas/common';
 export * from './schemas/auth';
 export * from './schemas/crm';
+export * from './schemas/client-portal';
 export * from './schemas/projects';
 export * from './schemas/kb';
 export * from './schemas/time';

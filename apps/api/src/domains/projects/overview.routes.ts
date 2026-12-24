@@ -7,12 +7,13 @@
 import { Hono } from 'hono';
 import { getDb, schema, eq, and, asc, desc, inArray, isNull, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { milestoneInputSchema, milestonePatchSchema, projectBudgetChangeSchema, projectUpdatePostSchema, projectUpdatePatchSchema } from '@ordi/shared';
+import { clientNoteSchema, milestoneInputSchema, milestonePatchSchema, projectBudgetChangeSchema, projectUpdatePostSchema, projectUpdatePatchSchema } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { assertProject } from '../../core/access';
 import { writeActivity } from '../../core/activity';
 import { err } from '../../lib/errors';
+import { readClientNote, writeClientNote } from '../crm/portal';
 import { readBudget, removeBudget, setBudget } from './budget';
 
 const { milestones, projectUpdates, projects, tasks, taskStatuses, activityLog, users } = schema;
@@ -298,6 +299,12 @@ export function projectOverviewRoutes() {
   // ── Progress (burnup) ──
   app.get('/projects/:id/progress', async (c) =>
     c.json(await projectProgress(currentActor(c), c.req.param('id'))));
+
+  // ── The note for the client, while the project is on their page (PRD §11.8) ──
+  app.get('/projects/:id/client-note', async (c) => c.json(await readClientNote(currentActor(c), c.req.param('id'))));
+
+  app.put('/projects/:id/client-note', async (c) =>
+    c.json(await writeClientNote(currentActor(c), c.req.param('id'), clientNoteSchema.parse(await c.req.json()).note)));
 
   // ── Budget: who may read and set which part of it is decided in budget.ts ──
   app.get('/projects/:id/budget', async (c) => c.json(await readBudget(currentActor(c), c.req.param('id'))));

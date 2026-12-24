@@ -489,6 +489,10 @@ export async function updateProject(actor: Actor, id: string, input: any) {
       if (nextLabels.length) await tx.insert(schema.projectLabels).values(nextLabels.map((labelId) => ({ projectId: id, labelId })));
     }
     if (Object.keys(patch).length) await tx.update(projects).set(patch).where(eq(projects.id, id));
+    // Off the client's page for good: open again, or back with the client, it takes a new choice to show it.
+    if (patch.visibility === 'private' || (patch.companyId !== undefined && patch.companyId !== before.companyId)) {
+      await tx.delete(schema.clientPortalProjects).where(eq(schema.clientPortalProjects.projectId, id));
+    }
     if (input.status === 'completed' && before.status !== 'completed') {
       await publishEvent(tx, { type: 'project.completed', aggregateType: 'project', aggregateId: id, payload: { key: before.key, companyId: before.companyId }, actorId: actor.userId, actorType: actor.actorType });
     }

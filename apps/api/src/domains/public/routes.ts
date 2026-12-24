@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { getDb, schema, eq, and, or, ne, isNull, isNotNull, asc, desc, inArray, sql } from '@ordi/db';
+import { getDb, schema, eq, and, isNull, asc, inArray, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
   publicQuoteCodeSchema, publicQuoteDecisionSchema, careersApplySchema,
@@ -46,18 +46,9 @@ import { taxRateLabel, invoiceCredited } from '../finance/service';
 import { clientReview, decideByLink } from '../content/review-links';
 import { acceptance, lockForAnswer, questionsTo, sendDecisionCode, takeDecisionCode } from '../finance/decision-codes';
 import { emailConfigured } from '../../lib/email';
-
-/**
- * The invoices and quotes a client may open by link. A draft has a token from
- * its first minute but is not theirs to see yet: to the client it does not
- * exist, and neither does an invoice canceled before it was ever sent.
- */
-const invoiceForClient = and(
-  isNull(schema.invoices.deletedAt),
-  ne(schema.invoices.status, 'draft'),
-  or(ne(schema.invoices.status, 'canceled'), isNotNull(schema.invoices.sentAt)),
-)!;
-const quoteForClient = and(isNull(schema.quotes.deletedAt), ne(schema.quotes.status, 'draft'))!;
+import { resolveActor } from '../../core/auth';
+import { hasPerm } from '../../core/rbac';
+import { clientPage, companyOfPortal, invoiceForClient, portalOpened, quoteForClient } from './client-page';
 
 /**
  * What a public invoice/quote page (and its PDF) may know about the parties:
@@ -401,34 +392,17 @@ export function publicRoutes() {
     return c.json(await decideByLink(c.req.param('token'), c.req.param('id'), contentClientDecisionSchema.parse(await c.req.json())));
   });
 
-  // ── Light client portal (PRD §11.8) ──
+  // ── The client's page (PRD §11.8) ──
   app.get('/portal/:token', async (c) => {
-    const { db } = getDb();
-    const token = c.req.param('token');
-    const [company] = await db.select().from(schema.companies)
-      .where(and(eq(schema.companies.portalToken, token), isNull(schema.companies.deletedAt)));
-    if (!company || !company.portalEnabled) throw err.notFound();
-
-    const invoices = await db.select().from(schema.invoices)
-      .where(and(eq(schema.invoices.companyId, company.id), invoiceForClient))
-      .orderBy(desc(schema.invoices.issueDate));
-    const quotes = await db.select().from(schema.quotes)
-      .where(and(eq(schema.quotes.companyId, company.id), quoteForClient))
-      .orderBy(desc(schema.quotes.issueDate));
-
-    return c.json({
-      company: { name: company.name },
-      invoices: invoices.map((i) => ({
-        number: i.number, status: i.status, total: Number(i.total),
-        amountPaid: Number(i.amountPaid), currency: i.currency,
-        issueDate: i.issueDate, dueDate: i.dueDate, link: `/i/${i.publicToken}`,
-      })),
-      quotes: quotes.map((q) => ({
-        number: q.number, status: q.status, total: Number(q.total),
-        currency: q.currency, issueDate: q.issueDate, validUntil: q.validUntil,
-        link: `/q/${q.publicToken}`,
-      })),
-    });
+    c.header('Cache-Control', 'private, no-store');
+    c.header('X-Robots-Tag', 'noindex, nofollow');
+    if (!rateLimitOk(`portal:${clientIp(c)}`, 60)) throw err.rateLimited();
+    const company = await companyOfPortal(c.req.param('token'));
+    const page = await clientPage(company);
+    // The team looks at its clients' pages too, and that is not the client opening it.
+    const reader = await resolveActor(c, { touch: false }).catch(() => null);
+    if (!reader || !hasPerm(reader, 'crm.read')) await portalOpened(company.id);
+    return c.json(page);
   });
 
   // ── Intake form (PRD §8.6) ──

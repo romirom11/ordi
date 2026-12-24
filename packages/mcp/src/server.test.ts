@@ -89,17 +89,51 @@ describe('tool catalog', () => {
     }]);
   });
 
-  it('the portal tools switch, renew, and give back the url to send to the client', async () => {
+  it('the portal tools read, change and renew, and give back the url to send to the client', async () => {
     const requests: string[] = [];
-    const api = fakeApi({});
-    const answer = { portalToken: 'super-secret', portalEnabled: true, url: 'https://ordi.test/portal/abc' };
+    const answer: any = { portalToken: 'super-secret', portalEnabled: true, url: 'https://ordi.test/portal/abc', sections: ['invoices'] };
+    const api = fakeApi({ '/companies/c1/portal/preview': { company: 'Kdnx' }, '/companies/c1/portal': answer, '/projects': { data: [{ id: 'p1', key: 'WEB', name: 'Website' }], nextCursor: null } });
     api.patch = async (path: string, body?: unknown): Promise<any> => { requests.push(`PATCH ${path} ${JSON.stringify(body)}`); return answer; };
     api.post = async (path: string, body?: unknown): Promise<any> => { requests.push(`POST ${path} ${JSON.stringify(body)}`); return answer; };
+    const call = async (client: Client, name: string, args: Record<string, unknown>) => {
+      const text = ((await client.callTool({ name, arguments: { companyId: 'c1', ...args } })).content as any)[0].text as string;
+      expect(text).not.toContain('super-secret');
+      return JSON.parse(text);
+    };
     const client = await connect(api);
-    for (const call of [{ name: 'set_client_portal', arguments: { companyId: 'c1', enabled: true } }, { name: 'renew_client_portal_link', arguments: { companyId: 'c1' } }]) {
-      expect(JSON.parse(((await client.callTool(call)).content as any)[0].text)).toEqual({ portalEnabled: true, url: answer.url });
+    const seen = { portalEnabled: true, url: answer.url, sections: ['invoices'], settings: '/companies/c1' };
+    expect(await call(client, 'set_client_portal', { enabled: true })).toEqual(seen);
+    expect(await call(client, 'set_client_portal', { sections: ['status'], projects: ['WEB'], endsOn: '2027-03-01' })).toEqual(seen);
+    expect(await call(client, 'renew_client_portal_link', {})).toEqual(seen);
+    expect(await call(client, 'get_client_portal', { preview: true })).toEqual({ ...seen, preview: { company: 'Kdnx' } });
+    expect(requests).toEqual([
+      'PATCH /companies/c1/portal {"enabled":true}',
+      'PATCH /companies/c1/portal {"sections":["status"],"endsOn":"2027-03-01","projectIds":["p1"]}',
+      'POST /companies/c1/portal {}',
+    ]);
+
+    // The page can lead to a link that approves posts, which a run under approval must not hold.
+    const asking = buildServer(api, { confirm: { propose: async () => ({ proposalId: 'x', waitingOn: null }) } });
+    const careful = new Client({ name: 'test', version: '0' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await asking.connect(b);
+    await careful.connect(a);
+    for (const [name, args] of [['get_client_portal', {}], ['set_client_portal', { enabled: true }]] as const) {
+      const said = await call(careful, name, args);
+      expect(said.url, name).toBeUndefined();
+      expect(said.note, name).toContain('copies it in ordi');
     }
-    expect(requests).toEqual(['PATCH /companies/c1/portal {"enabled":true}', 'POST /companies/c1/portal {}']);
+  });
+
+  it('the portal tools say which links stay open, and whether the client reads the note', async () => {
+    const view = { shown: true, note: { text: 'Hello', at: '2026-12-24T10:00:00Z' }, noteShown: false, canWrite: false, settingsOf: 'c1' };
+    const client = await connect(fakeApi({ '/projects/p1/client-note': view, '/projects': { data: [{ id: 'p1', key: 'WEB', name: 'Website' }], nextCursor: null } }));
+    const { tools } = await client.listTools();
+    for (const name of ['set_client_portal', 'renew_client_portal_link']) {
+      expect(tools.find((x) => x.name === name)!.description, name).toMatch(/post approvals keep working\. An approval link is ended with revoke_review_link/);
+    }
+    const said = JSON.parse(((await client.callTool({ name: 'get_client_note', arguments: { project: 'WEB' } })).content as any)[0].text);
+    expect(said).toEqual({ shownToClient: true, note: view.note, noteShownToClient: false, canWrite: false });
   });
 
   it('list_companies never leaks the portal token', async () => {

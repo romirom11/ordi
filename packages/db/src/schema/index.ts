@@ -17,3 +17,4 @@ export * from './content';
 export * from './reviews';
 export * from './suggestions';
 export * from './scopes';
+export * from './client-portal';

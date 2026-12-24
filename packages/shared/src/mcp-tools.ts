@@ -121,6 +121,8 @@ export const MCP_TOOLS = {
   rename_attachment: { title: 'Rename a file', kind: 'write', idempotent: true },
 
   // ── Scope and client requests (plan 2026-12-24-005) ──
+  get_client_note: { title: 'Get the note a client reads about a project', kind: 'read' },
+  set_client_note: { title: 'Write the note a client reads about a project', kind: 'write', idempotent: true },
   get_scope: { title: 'Get what was agreed with the client', kind: 'read' },
   set_scope: { title: 'Write what was agreed with the client', kind: 'write', idempotent: true },
   list_client_requests: { title: 'List a client\'s requests', kind: 'read' },
@@ -145,7 +147,8 @@ export const MCP_TOOLS = {
   get_company_overview: { title: 'Get a company overview', kind: 'read' },
   create_company: { title: 'Create a company', kind: 'write' },
   update_company: { title: 'Edit a company', kind: 'write', idempotent: true },
-  set_client_portal: { title: 'Turn a client portal on or off', kind: 'write', idempotent: true },
+  get_client_portal: { title: 'Get a client portal and what it shows', kind: 'read' },
+  set_client_portal: { title: 'Turn a client portal on or off, or change what it shows', kind: 'write', idempotent: true },
   // The old address stops working for everyone who has it, for good.
   renew_client_portal_link: { title: 'Replace a client portal link', kind: 'destructive' },
   list_contacts: { title: 'List contacts', kind: 'read' },

@@ -137,7 +137,8 @@ export function PropertiesRail({ project, users, canWrite, canManageMembers, onP
           <CompanyPicker value={project.companyId} companyName={project.companyName} companies={companies}
             disabled={!canWrite} onSelect={(cid) => onPatch({ companyId: cid })} />
         </RailField>
-        {!solo && <RailField label={t('projects.visibility')}>
+        {/* One left private from before solo mode still needs its way out. */}
+        {(!solo || project.visibility === 'private') && <RailField label={t('projects.visibility')}>
           <VisibilityPicker value={project.visibility} disabled={!can('projects.write')}
             onSelect={(v) => onPatch({ visibility: v })} />
         </RailField>}

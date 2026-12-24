@@ -2,7 +2,8 @@
  * The CRM service surface, re-exported from one place so routes and workers keep
  * a single import. The implementations live per entity:
  *
- *   companies.ts  – companies, contacts, overview, portal token
+ *   companies.ts  – companies, contacts, overview
+ *   portal.ts     – the client portal's settings, the note for the client
  *   deals.ts      – pipeline stages, deals, stage moves
  *   leads.ts      – leads and lead → deal conversion
  *   lead-export.ts – the full leads spreadsheet
@@ -19,7 +20,7 @@ export {
   createCompany,
   getCompany,
   updateCompany,
-  setCompanyPortal, hidePortalToken,
+  hidePortalToken,
   softDeleteCompany,
   companyOverview,
   listContacts,
@@ -28,6 +29,8 @@ export {
   updateContact,
   softDeleteContact,
 } from './companies';
+
+export { readClientPortal, previewClientPage, setClientPortal } from './portal';
 
 export {
   requirePipelineStage,

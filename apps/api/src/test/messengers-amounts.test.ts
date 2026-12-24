@@ -137,7 +137,7 @@ const READS = (): Record<string, Record<string, unknown> | null> => ({
   list_companies: {}, get_company: { companyId: ids.company }, get_company_overview: { companyId: ids.company }, list_contacts: { companyId: ids.company }, get_contact: { contactId: ids.contact },
   list_notes: { companyId: ids.company }, list_leads: {}, get_lead: { leadId: ids.lead }, list_deals: {}, get_deal: { dealId: ids.deal }, list_deal_stages: {},
   get_sales_work: {}, list_sales_activities: { leadId: ids.lead }, list_sales_playbooks: {}, list_kb_spaces: {}, list_kb_pages: { spaceId: ids.space }, find_kb_page: { query: 'work' }, get_kb_page: { pageId: ids.page },
-  get_project_draft: { dealId: ids.deal }, get_project_budget: { project: ws.projectId }, get_scope: { projectId: ws.projectId }, list_client_requests: { projectId: ws.projectId }, get_scope_check: { requestId: ids.request },
+  get_project_draft: { dealId: ids.deal }, get_project_budget: { project: ws.projectId }, get_scope: { projectId: ws.projectId }, list_client_requests: { projectId: ws.projectId }, get_scope_check: { requestId: ids.request }, get_client_note: { project: ws.projectId },
   list_skills: {}, get_skill: { skillId: ids.skill }, get_team_availability: {}, list_pending_leave: {}, get_recruitment_pipeline: {}, list_brands: {}, get_brand: { brand: ids.brand }, list_networks: {}, list_content: {}, list_to_publish: {},
   get_writing_brief: null, list_review_links: { brand: ids.brand }, list_ideas: { brand: ids.brand }, get_rubric_balance: { brand: ids.brand, from: '2026-12-01', to: '2026-12-31' },
   list_lead_touches: { leadId: ids.lead }, list_assets: { brand: ids.brand }, list_suggestions: {}, get_suggestion: { suggestionId: ids.suggestion }, get_suggestion_settings: {},

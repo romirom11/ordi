@@ -188,6 +188,7 @@ const LINES: Record<string, (input: unknown) => string> = {
   reject_asset_version: () => 'rejected a version of a media asset',
   delete_asset: () => 'deleted a media asset',
   attach_asset_to_content: (input) => byId(input, 'attached media to publication', 'attached media to a publication'),
+  get_client_portal: () => 'read a client portal',
   set_client_portal: () => 'switched a client portal',
   renew_client_portal_link: () => 'replaced a client portal link',
   preview_invoice_reminder: (input) => byId(input, 'read the reminder about invoice', 'read a payment reminder', 'invoiceId'),
@@ -236,7 +237,7 @@ const WRITTEN = new RegExp(`^(${[
   'linked a publication to the CRM', 'unlinked a publication from the CRM', 'listed social touches', "logged a lead's reply",
   'uploaded a media asset', 'listed media assets', 'changed a media asset', 'rejected a version of a media asset', 'deleted a media asset',
   '(?:attached media to|detached media from) publication [0-9a-hjkmnp-tv-z]{26}',
-  'attached media to a publication', 'detached media from a publication', 'switched a client portal', 'replaced a client portal link',
+  'attached media to a publication', 'detached media from a publication', 'read a client portal', 'switched a client portal', 'replaced a client portal link',
   '(?:read the|sent a) reminder about invoice [0-9a-hjkmnp-tv-z]{26}', 'read a payment reminder', 'sent a payment reminder',
   'listed skills', '(?:read|changed|deleted) skill [0-9a-hjkmnp-tv-z]{26}', 'read a skill', 'saved a skill', 'changed a skill', 'deleted a skill',
 ].join('|')})$`, 'i');

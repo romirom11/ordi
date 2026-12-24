@@ -22,6 +22,7 @@ import { registerInvoiceTools } from './finance-invoices';
 import { registerQuoteTools } from './finance-quotes';
 import { registerRecurringInvoiceTools } from './finance-recurring';
 import { registerReminderTools } from './finance-reminders';
+import { registerClientPortalTools } from './client-portal';
 import { registerProjectBudgetTools } from './project-budget';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
@@ -505,14 +506,6 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   customFields: z.record(z.string(), z.unknown()).optional().describe('Keyed by custom field key (see list_custom_fields); null clears one'),
 }, ({ companyId, ...patch }) => wrap(() => client.patch(apiPath`/companies/${companyId}`, patch)));
 
-  server.tool('set_client_portal', 'Turn a client\'s portal on or off. The portal is a page without a login that lists the invoices and quotes already sent to this client. Returns its url to give to the client; the url stays the same when the portal is turned off and on again.', {
-  companyId: z.string(), enabled: z.boolean(),
-}, ({ companyId, enabled }) => wrap(() => client.patch(apiPath`/companies/${companyId}/portal`, { enabled })));
-
-  server.tool('renew_client_portal_link', 'Give a client\'s portal a new url, for when the old one reached someone it should not have. The old url stops working at once and cannot be restored.', {
-  companyId: z.string(),
-}, ({ companyId }) => wrap(() => client.post(apiPath`/companies/${companyId}/portal`, {})));
-
   server.tool('update_contact', 'Update a contact. customFields merge by key.', {
   contactId: z.string(),
   firstName: z.string().optional(), lastName: z.string().optional(), email: z.string().optional(),
@@ -740,6 +733,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerRecurringInvoiceTools(server, client, { confirm: options.confirm });
   registerReminderTools(server, client, { confirm: options.confirm });
   registerProjectBudgetTools(server, client);
+  registerClientPortalTools(server, client, { confirm: options.confirm });
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentBrandTools(server, client, { confirm: options.confirm });

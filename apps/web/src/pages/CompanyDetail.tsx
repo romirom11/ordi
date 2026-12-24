@@ -165,7 +165,7 @@ export function CompanyDetailPage({ id }: { id: string }) {
             users={usersQ.data ?? []}
             onPatch={(body) => patch.mutate(body)}
           />
-          {c && seesFinance && <ClientPortalSection company={c} editable={canWrite} />}
+          {c && seesFinance && <ClientPortalSection companyId={id} editable={canWrite} />}
           <ProjectsRail companyId={id} />
           <FilesSection entityType="company" entityId={id} canWrite={canWrite} variant="rail" />
           <RailResizeHandle width={rail.width} base={rail.base} onWidth={rail.onWidth} className="!mt-0 min-[1100px]:block" />

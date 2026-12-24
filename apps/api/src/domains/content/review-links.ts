@@ -160,6 +160,50 @@ export async function revokeReviewLink(actor: Actor, id: string): Promise<Review
   return (await linkViews(actor, [now!]))[0]!;
 }
 
+/** A link that opens now and has posts waiting. */
+export interface LiveReviewLink { brand: string; waiting: number; token: string }
+
+/**
+ * For the client's page (domains/public/client-page): the live links of these
+ * projects' brands, those that add nothing to a fuller one left out, and by
+ * brand how many posts in review no live link holds. The page makes no link of
+ * its own: what a link holds and how long it works stays the team's choice.
+ */
+export async function liveReviewLinks(projectIds: string[]): Promise<{ links: LiveReviewLink[]; without: { brand: string; projectId: string; posts: number }[] }> {
+  if (!projectIds.length || !(await moduleEnabled('content'))) return { links: [], without: [] };
+  const { db } = getDb();
+  const posts = await db.select({ id: contentItems.id, brandId: contentBrands.id, brand: contentBrands.name, projectId: contentBrands.projectId }).from(contentItems)
+    .innerJoin(contentBrands, and(eq(contentBrands.id, contentItems.brandId), isNull(contentBrands.deletedAt), inArray(contentBrands.projectId, projectIds)))
+    .where(and(eq(contentItems.status, 'in_review'), isNull(contentItems.deletedAt))).orderBy(asc(contentBrands.name), asc(contentItems.id));
+  if (!posts.length) return { links: [], without: [] };
+  const held = await db.select({ id: contentReviewLinks.id, brandId: contentReviewLinks.brandId, token: contentReviewLinks.token, itemId: contentReviewLinkItems.itemId })
+    .from(contentReviewLinks).innerJoin(contentReviewLinkItems, eq(contentReviewLinkItems.linkId, contentReviewLinks.id))
+    .where(and(inArray(contentReviewLinkItems.itemId, posts.map((p) => p.id)), isNull(contentReviewLinks.revokedAt), gt(contentReviewLinks.expiresAt, new Date())))
+    .orderBy(desc(contentReviewLinks.id));
+
+  const links: LiveReviewLink[] = [];
+  const without: { brand: string; projectId: string; posts: number }[] = [];
+  for (const brandId of new Set(posts.map((p) => p.brandId))) {
+    const ofBrand = posts.filter((p) => p.brandId === brandId);
+    const { brand, projectId } = ofBrand[0]!;
+    const byLink = new Map<string, { token: string; items: string[] }>();
+    for (const h of held.filter((x) => x.brandId === brandId)) {
+      const link = byLink.get(h.id) ?? { token: h.token, items: [] };
+      link.items.push(h.itemId);
+      byLink.set(h.id, link);
+    }
+    const covered = new Set<string>();
+    for (const l of [...byLink.values()].sort((a, b) => b.items.length - a.items.length)) {
+      if (l.items.every((i) => covered.has(i))) continue;
+      l.items.forEach((i) => covered.add(i));
+      links.push({ brand, waiting: l.items.length, token: decrypt(l.token) });
+    }
+    const left = ofBrand.filter((p) => !covered.has(p.id)).length;
+    if (left) without.push({ brand, projectId, posts: left });
+  }
+  return { links, without };
+}
+
 // ── The page: whoever holds the token ──
 
 export interface ClientReviewItem {
