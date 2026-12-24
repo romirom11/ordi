@@ -32,6 +32,7 @@ import { ContentBalanceSetting } from '../components/settings/ContentBalanceSett
 import { ContentDigestSetting } from '../components/settings/ContentDigestSetting';
 import { TelemetrySection } from '../components/settings/TelemetrySection';
 import { SoloSection } from '../components/settings/SoloSection';
+import { SuggestionSection } from '../components/settings/SuggestionSettings';
 import { useModules } from '../components/ModuleGate';
 import { useSolo } from '../lib/solo';
 import { ProjectsWithoutRateBlock } from '../components/settings/ProjectsWithoutRate';
@@ -609,6 +610,7 @@ function WorkspacePanel() {
         {dirty && <Button size="sm" onClick={saveForm} disabled={patch.isPending}>{patch.isPending ? <Spinner /> : null} {t('common.save')}</Button>}
       </div>
 
+      <SuggestionSection />
       <SoloSection />
       <TelemetrySection />
     </div>

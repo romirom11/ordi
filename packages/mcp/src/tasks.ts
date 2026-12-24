@@ -537,12 +537,14 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
   }));
 
   server.tool('create_project', 'Create a project – the container tasks, milestones and cycles live in. Needs a name and a short key (2-5 uppercase letters, becomes the task prefix: KEY-12). '
+    + 'For the project of a won deal pass dealId: the deal is linked to it in the same step, and its title and client are the defaults. '
     + 'type is a project type by name or id; omitted, the workspace default is used. Some types require a client (companyId, see list_companies). '
     + 'You become the project admin; leadId and memberIds (ids from list_users) join as members. Returns the id and key the other project tools take.', {
-    name: z.string().min(1),
+    name: z.string().min(1).optional().describe('Required unless dealId is given'),
     key: z.string().regex(/^[A-Z]{2,5}$/, '2-5 uppercase letters').describe('e.g. MKT; must be unused'),
     type: z.string().optional().describe('Project type name or id; defaults to the workspace default'),
     companyId: z.string().optional().describe('Client company id (list_companies)'),
+    dealId: z.string().optional().describe('The deal this project delivers (list_deals); refused when that deal has a project already'),
     leadId: z.string().optional().describe('User id of the project lead (list_users)'),
     memberIds: z.array(z.string()).optional().describe('User ids to add as members (list_users)'),
     visibility: z.enum(['workspace', 'private']).optional().describe('workspace (default): everyone with project access sees it; private: members only'),
@@ -553,6 +555,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     targetDate: z.string().optional().describe('YYYY-MM-DD'),
     customFields: z.record(z.string(), z.unknown()).optional().describe('Project custom field values by key (list_custom_fields entityType=projects)'),
   }, (args) => wrap(async () => {
+    if (!args.name && !args.dealId) throw new Error('Pass name, or dealId to name the project after the deal.');
     const types = (await client.get<{ data: Row[] }>('/project-types')).data;
     let type: Row | undefined;
     if (args.type) {
@@ -563,15 +566,16 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
       type = types.find((x) => x.isDefault) ?? types[0];
       if (!type) throw new Error('This workspace has no project types yet – create one in Settings → Projects first.');
     }
-    if (type.requiresClient && !args.companyId) {
+    if (type.requiresClient && !args.companyId && !args.dealId) {
       throw new Error(`Project type "${type.name}" requires a client – pass companyId (see list_companies), or pick another type: ${types.filter((x) => !x.requiresClient).map((x) => x.name).join(', ') || '(none)'}.`);
     }
 
-    const created = await client.post<{ id: string; key: string }>('/projects', {
-      name: args.name,
+    const created = await client.post<{ id: string; key: string; name?: string; companyId?: string | null }>('/projects', {
+      ...(args.name ? { name: args.name } : {}),
       key: args.key,
       projectTypeId: type.id,
       ...(args.companyId ? { companyId: args.companyId } : {}),
+      ...(args.dealId ? { dealId: args.dealId } : {}),
       ...(args.visibility ? { visibility: args.visibility } : {}),
       ...(args.leadId ? { leadId: args.leadId } : {}),
       ...(args.startDate ? { startDate: args.startDate } : {}),
@@ -603,8 +607,8 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     return {
       action: 'created',
       project: {
-        id: created.id, key: created.key, name: args.name, type: type.name,
-        companyId: args.companyId ?? null, leadId: args.leadId ?? null,
+        id: created.id, key: created.key, name: created.name ?? args.name, type: type.name,
+        companyId: created.companyId ?? args.companyId ?? null, ...(args.dealId ? { dealId: args.dealId } : {}), leadId: args.leadId ?? null,
         visibility: args.visibility ?? 'workspace',
       },
       members: { added: invite.filter((id) => !failed.some((f) => f.userId === id)), ...(failed.length ? { failed } : {}) },

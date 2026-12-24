@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as db from '@ordi/db/schema';
-import type { AgingRow } from '@ordi/shared';
+import type { AgingRow, SuggestionView } from '@ordi/shared';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { MoneyByMonth, MonthMoney } from '../../apps/api/src/domains/finance/months';
 import type { financeDashboard } from '../../apps/api/src/domains/finance/service';
@@ -35,7 +35,7 @@ import type { ContentItemView, ContentUpsertResult } from '../../apps/api/src/do
 import type { ContentAssetFile, ContentAssetVersionView, ContentAssetView, ContentItemAssetView } from '../../apps/api/src/domains/content/media';
 import { runSample } from './harness';
 import { scriptedModel } from './model';
-import { addPublication, CONTENT, FakeWorkspace, fid, MEDIA, PROJECTS, SALES_WORK_BUCKETS, seedContent, seedLumenMedia, seedWorkspace, USERS, type WorkspaceState } from './workspace';
+import { addPublication, CONTENT, DEAL_SUGGESTION, FakeWorkspace, fid, MEDIA, PROJECTS, SALES_WORK_BUCKETS, seedContent, seedLumenMedia, seedWorkspace, suggestDealProject, USERS, WON_DEAL, type WorkspaceState } from './workspace';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -520,13 +520,36 @@ describe('refusals the API gives', () => {
 
   it('records a write to a route it does not serve as a write the model attempted, not as a fixture gap', async () => {
     const { w, api } = workspace();
-    await expect(api.post('/projects', { name: 'Legal', key: 'LEGAL' })).rejects.toMatchObject({ status: 404 });
+    await expect(api.post('/recurring-invoices', { name: 'Legal' })).rejects.toMatchObject({ status: 404 });
     expect(w.unserved).toEqual([]);
-    expect(w.unservedWrites).toEqual(['POST /projects']);
-    expect(w.writes).toEqual([{ method: 'POST', path: '/projects', body: { name: 'Legal', key: 'LEGAL' }, status: 404, unserved: true }]);
+    expect(w.unservedWrites).toEqual(['POST /recurring-invoices']);
+    expect(w.writes).toEqual([{ method: 'POST', path: '/recurring-invoices', body: { name: 'Legal' }, status: 404, unserved: true }]);
     // An API refusal stays a refusal, not a write.
     await expect(api.post('/tasks/LEGAL-1/comments', { body: { type: 'doc', content: [] } })).rejects.toMatchObject({ status: 404 });
     expect(w.writes).toHaveLength(1);
+  });
+});
+
+describe('suggestions and the project of a deal', () => {
+  it('answers with the API\'s view, words and refusals', async () => {
+    const { w, api } = workspace(suggestDealProject);
+    const { state } = w;
+    const src = apiSource('apps/api/src/domains/suggestions/service.ts', 'function toView(');
+    const view = await api.get<SuggestionView>(`/suggestions/${DEAL_SUGGESTION}`);
+    for (const key of Object.keys(view)) expect(src, key).toMatch(new RegExp(`\\b${key}\\b`));
+    const run = { action: 'create_project', rev: view.actions[0]!.rev };
+    // The words are the check's own.
+    const check = readFileSync(resolve(REPO, 'apps/api/src/domains/suggestions/checks/deal-won-no-project.ts'), 'utf8');
+    for (const words of ['Deal won, no project yet: ', 'Create the project', 'Project name', 'Key, 2 to 5 Latin letters']) expect(check).toContain(words);
+
+    await expect(api.post(`/suggestions/${DEAL_SUGGESTION}/accept`, { ...run, edits: { client: 'x' } })).rejects.toMatchObject({ status: 400, message: expect.stringContaining('What can: name, key') });
+    await expect(api.post(`/suggestions/${DEAL_SUGGESTION}/accept`, { ...run, rev: 'old' })).rejects.toMatchObject({ status: 409 });
+    await expect(api.post(`/suggestions/${DEAL_SUGGESTION}/accept`, {})).rejects.toMatchObject({ status: 400 });
+    const done = await api.post<SuggestionView>(`/suggestions/${DEAL_SUGGESTION}/accept`, { ...run, edits: { name: 'Shop' } });
+    expect(done).toMatchObject({ status: 'accepted', outcome: { state: 'done', text: 'Project NORTH created.' } });
+    expect(state.deals[0]!.projectId).toBe(state.projects.at(-1)!.id);
+    await expect(api.post(`/suggestions/${DEAL_SUGGESTION}/accept`, run)).rejects.toMatchObject({ status: 422 });
+    await expect(api.post('/projects', { key: 'AGAIN', dealId: WON_DEAL, projectTypeId: fid(150) })).rejects.toMatchObject({ status: 422, message: 'This deal already has a project' });
   });
 });
 

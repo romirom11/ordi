@@ -17,6 +17,7 @@ import { userCanSeeContentItem } from '../content/access';
 import { itemLabel } from '../content/items';
 import { findRecurring } from '../finance/recurring-rules';
 import { resumeDate } from '../finance/schedule';
+import { getSuggestion } from '../suggestions/service';
 
 const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, quotes, expenses, contentBrands, contentIdeas, contentAssets, reminderRules } = schema;
 
@@ -263,6 +264,11 @@ const RESOLVERS: Record<string, Resolver> = {
   delete_recurring_invoice: async (actor, args) => recurringTarget(actor, str(args.recurringInvoiceId)),
   set_reminder_rule: async (actor, args) => reminderTarget(actor, str(args.ruleId), args),
   delete_reminder_rule: async (actor, args) => reminderTarget(actor, str(args.ruleId)),
+  // A suggestion is one person's: anybody else who reads the proposal sees a hidden record.
+  accept_suggestion: async (actor, args) => {
+    const s = await getSuggestion(actor, str(args.suggestionId)).catch(() => null);
+    return s ? { label: s.title, context: null, link: '/inbox' } : hidden;
+  },
 };
 
 /** A payment or a credit note reads as its invoice with the amount and day, so of several the approver knows which. */

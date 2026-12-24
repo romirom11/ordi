@@ -9,6 +9,7 @@
  * so the app listens on a real port for this file and env.port points at it.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { serve, type ServerType } from '@hono/node-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -16,6 +17,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { getDb, schema, eq } from '@ordi/db';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { setupWorkspace, type Workspace } from './agents-helpers';
+import { OUTCOME_UNKNOWN } from '../domains/agents/run-as-person';
 import { env } from '../env';
 
 let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
@@ -125,6 +127,35 @@ describe('switched on', () => {
     const approved = await json(owner().post(`/agent-proposals/${proposalId}/approve`));
     expect(approved).toMatchObject({ status: 'approved', decidedBy: { id: users.owner!.userId } });
     expect(await taskTitle()).toBe('Renamed after asking');
+  });
+
+  it('says the outcome is unknown when the change went through and its answer was lost', async () => {
+    const asked = JSON.parse(textOf(await agentCalls('update_task', { taskId: ws.taskId, title: 'Renamed, answer lost' })));
+    const real = env.port;
+    // In front of the real API: a write reaches it, and the connection drops before the answer.
+    const lossy = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const answer = await fetch(`http://127.0.0.1:${real}${req.url}`, {
+        method: req.method, headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
+        ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+      });
+      const text = await answer.text();
+      if (req.method !== 'GET') return void req.socket.destroy();
+      res.writeHead(answer.status, { 'content-type': 'application/json' });
+      res.end(text);
+    });
+    await new Promise<void>((resolve) => { lossy.listen(0, resolve); });
+    env.port = (lossy.address() as AddressInfo).port;
+    try {
+      const decided = await json(owner().post(`/agent-proposals/${asked.proposalId}/approve`));
+      expect(decided).toMatchObject({ status: 'failed', error: OUTCOME_UNKNOWN });
+    } finally {
+      env.port = real;
+      lossy.closeAllConnections();
+      await new Promise<void>((resolve) => { lossy.close(() => resolve()); });
+    }
+    expect(await taskTitle()).toBe('Renamed, answer lost');
   });
 
   it('refuses the agent\'s token outside the MCP server, so the question cannot be gone around', async () => {

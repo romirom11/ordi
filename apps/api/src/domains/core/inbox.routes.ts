@@ -16,6 +16,9 @@
  *   one that needs a person. A run that failed, asked or proposed something
  *   shows under each.
  *
+ * Suggestions (plan 2026-12-24-003) are the Inbox's too, but read on their own
+ * (GET /suggestions); here only the badge counts the ones not seen yet.
+ *
  * Every row is checked against what the person can open *now*: a project
  * they were removed from, a private one, a deleted task or a page closed to
  * them drops out, however the row was addressed when it was written.
@@ -30,6 +33,7 @@ import { err } from '../../lib/errors';
 import { employeeOfUser, listLeaveRequests } from '../people/service';
 import { visibleToCaller } from './notifications.routes';
 import { countPendingProposalsFor, pendingProposalsFor } from '../agents/proposals';
+import { countUnseenSuggestions } from '../suggestions/service';
 
 const { taskQuestions, tasks, projects, users, agentRuns, taskAssignees, externalAgents, notifications, agentAutomations, agentProposals } = schema;
 
@@ -270,15 +274,16 @@ async function countWaiting(actor: Actor, projectIds: string[]): Promise<number>
   return Number(q?.n ?? 0);
 }
 
-/** The nav badge: what needs the person to act – questions, approvals and agents' proposals. */
+/** The nav badge: what needs the person to act – questions, approvals and agents' proposals – and today's suggestions until they are seen. */
 export async function inboxCount(actor: Actor) {
   const projectIds = await accessibleProjectIds(actor);
-  const [waiting, approvalsCount, proposalsCount] = await Promise.all([
+  const [waiting, approvalsCount, proposalsCount, suggestions] = await Promise.all([
     countWaiting(actor, projectIds),
     approvals(actor).then((a) => a.length),
     countPendingProposalsFor(actor),
+    countUnseenSuggestions(actor),
   ]);
-  return { waitingOnYou: waiting, approvals: approvalsCount, proposals: proposalsCount, total: waiting + approvalsCount + proposalsCount };
+  return { waitingOnYou: waiting, approvals: approvalsCount, proposals: proposalsCount, suggestions, total: waiting + approvalsCount + proposalsCount + suggestions };
 }
 
 export function inboxRoutes() {

@@ -11,6 +11,7 @@ import { extendDict, useT } from '../lib/i18n';
 import { Link, useNavigate } from '../lib/router';
 import { usePageTitle } from '../lib/tabs';
 import { McpPanel } from '../components/settings/McpPanel';
+import { MySuggestionsCard } from '../components/settings/SuggestionSettings';
 import { SectionHead } from '../components/settings/primitives';
 import { DesktopCard } from '../components/settings/DesktopCard';
 import {
@@ -173,7 +174,10 @@ export function ProfilePage({ section }: { section?: string }) {
             {active.id === 'notifications' && (
               <>
                 <SectionHead title={t('profile.notifications')} desc={t('profile.notificationsDesc')} />
-                <NotificationsSection />
+                <div className="space-y-4">
+                  <NotificationsSection />
+                  <MySuggestionsCard />
+                </div>
               </>
             )}
             {active.id === 'security' && (

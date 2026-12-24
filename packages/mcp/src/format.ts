@@ -155,6 +155,16 @@ export function toolErrorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * The same failure for a person: toolErrorText without the code in front and
+ * the advice to a model behind it.
+ */
+export function toolErrorReason(failure: string): string {
+  let reason = failure.replace(/^\[[a-z_]+\] /, '');
+  for (const hint of Object.values(HINTS)) if (reason.endsWith(` ${hint}`)) reason = reason.slice(0, -hint.length - 1);
+  return reason.replace(/ Current version: \d+\.$/, '').replace(/([.!?])\.$/, '$1').trim();
+}
+
 export function wrap<T>(fn: () => Promise<T>, opts?: TextOptions) {
   return fn()
     .then((data) => text(data, opts))

@@ -9,8 +9,9 @@
  * reporter or creator, else whoever set the agent up – and shows in their
  * Inbox and in the task's run block.
  *
- * Approving runs the stored call through the same catalog (buildServer, over
- * an in-memory MCP client) with a five-minute token of the approver: the
+ * Approving runs the stored call through the same catalog (run-as-person.ts:
+ * buildServer, over an in-memory MCP client) with a five-minute token of the
+ * approver: the
  * approval path is the tool path, with the approver's own permissions and
  * project access, so approving never grants more than the approver has. A
  * call they may not make fails as it would for them, and the proposal is
@@ -20,17 +21,12 @@
  * Deciding needs a signed-in person (the route takes no API token): an agent
  * never approves its own proposal, whatever token it holds.
  */
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import { buildServer, type ConfirmPolicy, type ProposedCall, type StoredProposal } from '@ordi/mcp/server';
-import { OrdiClient } from '@ordi/mcp/client';
+import type { ConfirmPolicy, ProposedCall, StoredProposal } from '@ordi/mcp/server';
 import { getDb, schema, eq, and, desc, sql, inArray, lte, lt, isNull, or, asc } from '@ordi/db';
 import { ulid } from 'ulid';
 import { AGENT_PROPOSAL_TTL_DAYS, ASSISTANT_CLIENT_LABEL, MCP_PINNED_UPSERT_TOOLS, type AgentProposalStatus } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
-import { generateToken, sha256 } from '../../lib/crypto';
 import { writeActivity } from '../../core/activity';
 import { broadcaster } from '../../core/events';
 import { loadRolePermissions } from '../../core/rbac';
@@ -38,12 +34,14 @@ import { accessibleProjectIds, assertProject } from '../../core/access';
 import { activeRunSecrets, scrubDeep, stillCarriesSecret } from '../../core/agent-write-scrub';
 import { MARKER_WRITE_REFUSAL } from '../../core/agent-run-reads';
 import { PASTED_SECRET_MARKER } from './pasted-secrets';
-import { env } from '../../env';
 import { recordRunEvent } from './run-events';
 import { agentActor } from './run-service';
+import { OUTCOME_UNKNOWN, runAsPerson, type PersonCallOutcome } from './run-as-person';
 import { describeProposal, readerScope, type ProposalTarget, type ReaderScope } from './proposal-summary';
 import { personalAgentAsking } from './external';
 import { assistantHooks } from './assistant-hooks';
+
+export { OUTCOME_UNKNOWN, setApprovalTimeoutForTests } from './run-as-person';
 
 const { agentProposals, agentRuns, agentProfiles, apiTokens, users, tasks, projects, externalAgents, rolePermissions } = schema;
 
@@ -56,13 +54,10 @@ type TokenRow = typeof apiTokens.$inferSelect;
  */
 const PERSONAL_AGENT_SUBJECT = 'personal_agent';
 
-/** How long the approver's token for one approved call lives. */
-const APPROVAL_TOKEN_MS = 5 * 60_000;
 /** The longest result text kept on the proposal. */
 const RESULT_MAX = 20_000;
 /** An approved call with no outcome recorded after this long lost its process. */
 const OUTCOME_LOST_MS = 15 * 60_000;
-export const OUTCOME_UNKNOWN = 'outcome unknown: the call may or may not have run';
 /** Approval tokens are kept this long after they end, then deleted. */
 const APPROVAL_TOKEN_KEEP_MS = 86_400_000;
 
@@ -429,130 +424,32 @@ async function writeExpired(tx: Parameters<typeof writeActivity>[0], row: Pick<P
   });
 }
 
-/** Text of a tool result, as the agent would have read it. */
-function resultText(res: unknown): string {
-  const content = (res as { content?: unknown }).content;
-  if (!Array.isArray(content)) return JSON.stringify(res);
-  return content.map((b: any) => (b?.type === 'text' ? String(b.text) : `[${b?.type ?? 'content'}]`)).join('\n');
-}
-
-/** How long an approved call may take before its outcome is recorded as unknown. */
-let approvalTimeoutMs = APPROVAL_TOKEN_MS;
-/** The approver's token outlives the call's timeout by this much, so expiry never decides a call near the limit. */
-const APPROVAL_TOKEN_MARGIN_MS = 60_000;
-
-/** For tests: a shorter wait for a slow approved call. Returns the restore. */
-export function setApprovalTimeoutForTests(ms: number): () => void {
-  const before = approvalTimeoutMs;
-  approvalTimeoutMs = ms;
-  return () => { approvalTimeoutMs = before; };
-}
-
-type Outcome = { ok: boolean; text: string; unknown?: true };
-
-/** The outcome a tools/call answer carries: its result, or the protocol error. */
-function outcomeOf(answer: { result?: unknown; error?: { message?: string } }): Outcome {
-  if (answer.error) return { ok: false, text: answer.error.message ?? 'The call failed' };
-  const result = answer.result as { isError?: boolean } | undefined;
-  return { ok: result?.isError !== true, text: resultText(result ?? {}) };
-}
-
 /**
- * Runs one call of the catalog as the approver: a token of theirs, the same
- * buildServer an MCP client gets (no confirm policy: the person is the
- * confirmation), over an in-memory transport. A proposed upsert_task or
- * upsert_content is pinned to the record its key found, so the tool itself
- * refuses once the key names another one – in the same lookup it writes by.
- *
- * A call that does not answer within the timeout has an unknown outcome: it
- * may still be running. Its token is revoked only once the handler has
- * answered – and that late answer is handed to `late`, to replace the
- * unknown with what happened – or once the token has expired anyway.
+ * Runs the approved call as the approver, with everything their role holds
+ * now (run-as-person.ts). A proposed upsert_task or upsert_content is pinned
+ * to the record its key found, so the tool itself refuses once the key names
+ * another one – in the same lookup it writes by.
  */
 async function runAsApprover(
   actor: Actor,
   proposal: Pick<ProposalRow, 'id' | 'tool' | 'arguments' | 'targetId'>,
-  late: (outcome: Outcome) => Promise<void>,
-): Promise<Outcome> {
+  late: (outcome: PersonCallOutcome) => Promise<void>,
+): Promise<PersonCallOutcome> {
   const { db } = getDb();
-  const args = proposal.arguments as Record<string, unknown>;
   const [me] = await db.select({ roleId: users.roleId }).from(users).where(eq(users.id, actor.userId));
   if (!me) throw err.notFound('User not found');
-  const timeout = approvalTimeoutMs;
-  const raw = `ordi_${generateToken(24)}`;
-  const tokenId = ulid();
-  const expiresAt = new Date(Date.now() + timeout + APPROVAL_TOKEN_MARGIN_MS);
-  await db.insert(apiTokens).values({
-    id: tokenId, userId: actor.userId, name: `approved proposal ${proposal.id}`, hash: sha256(raw), prefix: raw.slice(0, 12),
-    scopes: [...(await loadRolePermissions(me.roleId))], readOnly: actor.readOnly,
-    purpose: 'approval', confirmPolicy: 'none', expiresAt,
-  });
-  const revoke = () => db.update(apiTokens).set({ revokedAt: new Date() }).where(eq(apiTokens.id, tokenId)).then(() => {}, () => {});
-  const api = new OrdiClient({ baseUrl: `http://localhost:${env.port}`, token: raw, publicUrl: env.appUrl });
-  const server = buildServer(api, (MCP_PINNED_UPSERT_TOOLS as readonly string[]).includes(proposal.tool) ? { pinnedUpsertTarget: proposal.targetId } : {});
-  const client = new Client({ name: 'ordi-approval', version: '1.0.0' });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  // The handler is done when the server answers the tools/call request. On
-  // a timeout the client would cancel it, and a cancelled request is never
-  // answered – the handler runs on regardless – so that one cancellation is
-  // not passed on: the answer then still arrives, and is kept.
-  let callId: string | number | undefined;
-  let answered!: (answer: { result?: unknown; error?: { message?: string } }) => void;
-  const finished = new Promise<{ result?: unknown; error?: { message?: string } }>((resolve) => { answered = resolve; });
-  const sendRequest = clientTransport.send.bind(clientTransport);
-  clientTransport.send = (message, options) => {
-    if ('method' in message && message.method === 'tools/call' && 'id' in message) callId = message.id;
-    if ('method' in message && message.method === 'notifications/cancelled' && (message.params as { requestId?: unknown } | undefined)?.requestId === callId) return Promise.resolve();
-    return sendRequest(message, options);
-  };
-  const sendAnswer = serverTransport.send.bind(serverTransport);
-  serverTransport.send = (message, options) => {
-    if ('id' in message && message.id === callId && ('result' in message || 'error' in message)) {
-      answered(message as { result?: unknown; error?: { message?: string } });
-    }
-    return sendAnswer(message, options);
-  };
-  // The late answer is for a request the client gave up on: not an error.
-  client.onerror = () => {};
-  const close = async () => {
-    await client.close().catch(() => {});
-    await server.close().catch(() => {});
-  };
-  let timedOut = false;
-  try {
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
-    const res = await client.callTool({ name: proposal.tool, arguments: args }, undefined, { timeout });
-    return { ok: res.isError !== true, text: resultText(res) };
-  } catch (e) {
-    if (e instanceof McpError && e.code === ErrorCode.RequestTimeout) {
-      timedOut = true;
-      return { ok: false, text: OUTCOME_UNKNOWN, unknown: true };
-    }
-    return { ok: false, text: e instanceof Error ? e.message : String(e) };
-  } finally {
-    if (timedOut) {
-      // Still running: wait for its answer, or for the token to expire.
-      let timer: NodeJS.Timeout | undefined;
-      const expired = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, expiresAt.getTime() - Date.now())); timer.unref(); });
-      void Promise.race([finished, expired]).then(async (answer) => {
-        clearTimeout(timer);
-        if (answer) await late(outcomeOf(answer)).catch(() => {});
-        await revoke();
-        await close();
-      });
-    } else {
-      await close();
-      await revoke();
-    }
-  }
+  return runAsPerson(actor, {
+    name: `approved proposal ${proposal.id}`, tool: proposal.tool, arguments: proposal.arguments as Record<string, unknown>,
+    scopes: [...(await loadRolePermissions(me.roleId))],
+    ...((MCP_PINNED_UPSERT_TOOLS as readonly string[]).includes(proposal.tool) ? { pinnedUpsertTarget: proposal.targetId } : {}),
+  }, late);
 }
 
 /**
  * A timed-out call answered after all: what it did replaces "outcome
  * unknown", unless the row has moved on since.
  */
-async function recordLateOutcome(actor: Actor, row: ProposalRow, outcome: Outcome): Promise<void> {
+async function recordLateOutcome(actor: Actor, row: ProposalRow, outcome: PersonCallOutcome): Promise<void> {
   const text = outcome.text.length > RESULT_MAX ? `${outcome.text.slice(0, RESULT_MAX)}…` : outcome.text;
   const { db } = getDb();
   const changed = await db.transaction(async (tx) => {
@@ -581,7 +478,7 @@ async function projectOf(taskId: string | null): Promise<string | null> {
 export async function approveProposal(actor: Actor, id: string): Promise<ProposalView> {
   const row = await decide(actor, id, 'approved');
   // Whatever stops the call before it runs is its outcome: the row never stays approved for the sweep to guess at.
-  const outcome: Outcome = await runAsApprover(actor, row, (lateOutcome) => recordLateOutcome(actor, row, lateOutcome))
+  const outcome: PersonCallOutcome = await runAsApprover(actor, row, (lateOutcome) => recordLateOutcome(actor, row, lateOutcome))
     .catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }));
   const text = outcome.text.length > RESULT_MAX ? `${outcome.text.slice(0, RESULT_MAX)}…` : outcome.text;
   const { db } = getDb();

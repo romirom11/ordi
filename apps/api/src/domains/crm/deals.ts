@@ -10,7 +10,7 @@ import { publishEvent } from '../../core/events';
 import { assertUpdated, assertVersion } from '../../core/locking';
 import { mergeCustomFields } from '../../core/customfields';
 import { stopActiveDealSequence } from './playbooks';
-import { boundedLimit, pickDefined, type DbReader } from './common';
+import { boundedLimit, pickDefined, type DbReader, type DbWriter } from './common';
 import { nextSalesActivities } from './activities';
 
 type DealInput = z.infer<typeof dealInputSchema>;
@@ -86,6 +86,58 @@ export async function createDeal(actor: Actor, input: DealInput): Promise<string
   return id;
 }
 
+/** What follows a move to another stage, however it was made: planned work of a closed deal stops, and the move is recorded and announced. */
+async function stageChanged(
+  tx: DbWriter, actor: Actor, deal: typeof schema.deals.$inferSelect, stage: typeof schema.dealStages.$inferSelect, lostReason: string | null,
+): Promise<void> {
+  if (stage.isWon || stage.isLost) {
+    await tx.update(schema.salesActivities).set({ status: 'cancelled' }).where(and(
+      eq(schema.salesActivities.dealId, deal.id),
+      eq(schema.salesActivities.status, 'planned'),
+      isNull(schema.salesActivities.deletedAt),
+    ));
+    await stopActiveDealSequence(tx, deal.id);
+  }
+  await writeActivity(tx, {
+    entityType: 'deal', entityId: deal.id, action: 'stage_changed',
+    before: { stageId: deal.stageId }, after: { stageId: stage.id }, actorId: actor.userId, actorType: actor.actorType,
+  });
+  await publishEvent(tx, {
+    type: 'deal.stage_changed',
+    aggregateType: 'deal',
+    aggregateId: deal.id,
+    payload: { stageId: stage.id, companyId: deal.companyId },
+    actorId: actor.userId,
+    actorType: actor.actorType,
+  });
+  if (stage.isWon) {
+    await publishEvent(tx, {
+      type: 'deal.won',
+      aggregateType: 'deal',
+      aggregateId: deal.id,
+      payload: {
+        companyId: deal.companyId,
+        title: deal.title,
+        amount: deal.amount,
+        currency: deal.currency,
+        ownerId: deal.ownerId,
+      },
+      actorId: actor.userId,
+      actorType: actor.actorType,
+    });
+  }
+  if (stage.isLost) {
+    await publishEvent(tx, {
+      type: 'deal.lost',
+      aggregateType: 'deal',
+      aggregateId: deal.id,
+      payload: { companyId: deal.companyId, lostReason },
+      actorId: actor.userId,
+      actorType: actor.actorType,
+    });
+  }
+}
+
 /** Lock-and-confirm, like updateCompany. moveDeal already worked this way. */
 export async function updateDeal(actor: Actor, id: string, input: DealUpdate) {
   const { db } = getDb();
@@ -96,8 +148,11 @@ export async function updateDeal(actor: Actor, id: string, input: DealUpdate) {
     if (!before) throw err.notFound('Deal not found');
     assertVersion(before, input.version, before);
     if (input.projectId) await assertProjectExists(tx, input.projectId);
-    if (input.stageId) await requirePipelineStage(tx, input.stageId);
-    const patch = pickDefined(input, DEAL_UPDATE_FIELDS);
+    const stage = input.stageId ? await requirePipelineStage(tx, input.stageId) : null;
+    const moved = !!stage && stage.id !== before.stageId;
+    const patch: Partial<typeof schema.deals.$inferInsert> = pickDefined(input, DEAL_UPDATE_FIELDS);
+    // As a move does; a loss through here may come without its reason.
+    if (moved) patch.lostReason = null;
     // money() is a numeric column; drizzle wants it as a string.
     if (patch.amount != null) patch.amount = String(patch.amount);
     if (input.customFields !== undefined) {
@@ -108,15 +163,20 @@ export async function updateDeal(actor: Actor, id: string, input: DealUpdate) {
       .where(and(eq(schema.deals.id, id), eq(schema.deals.version, before.version)))
       .returning();
     assertUpdated(after, before);
-    await writeActivity(tx, {
-      entityType: 'deal',
-      entityId: id,
-      action: 'updated',
-      before: { version: before.version },
-      after: { fields: Object.keys(patch) },
-      actorId: actor.userId,
-      actorType: actor.actorType,
-    });
+    const fields = Object.keys(patch).filter((k) => !moved || (k !== 'stageId' && k !== 'lostReason'));
+    if (fields.length) {
+      await writeActivity(tx, {
+        entityType: 'deal',
+        entityId: id,
+        action: 'updated',
+        before: { version: before.version },
+        after: { fields },
+        actorId: actor.userId,
+        actorType: actor.actorType,
+      });
+    }
+    // The deal as it is now: its title and owner may have changed in the same call.
+    if (moved) await stageChanged(tx, actor, { ...after!, stageId: before.stageId }, stage, null);
     return after;
   });
 }
@@ -136,52 +196,7 @@ export async function moveDeal(actor: Actor, id: string, stageId: string, lostRe
       .where(and(eq(schema.deals.id, id), eq(schema.deals.version, deal.version)))
       .returning({ id: schema.deals.id });
     assertUpdated(updated, deal);
-    if (stage.isWon || stage.isLost) {
-      await tx.update(schema.salesActivities).set({ status: 'cancelled' }).where(and(
-        eq(schema.salesActivities.dealId, id),
-        eq(schema.salesActivities.status, 'planned'),
-        isNull(schema.salesActivities.deletedAt),
-      ));
-      await stopActiveDealSequence(tx, id);
-    }
-    await writeActivity(tx, {
-      entityType: 'deal', entityId: id, action: 'stage_changed',
-      before: { stageId: deal.stageId }, after: { stageId }, actorId: actor.userId, actorType: actor.actorType,
-    });
-    await publishEvent(tx, {
-      type: 'deal.stage_changed',
-      aggregateType: 'deal',
-      aggregateId: id,
-      payload: { stageId, companyId: deal.companyId },
-      actorId: actor.userId,
-      actorType: actor.actorType,
-    });
-    if (stage.isWon) {
-      await publishEvent(tx, {
-        type: 'deal.won',
-        aggregateType: 'deal',
-        aggregateId: id,
-        payload: {
-          companyId: deal.companyId,
-          title: deal.title,
-          amount: deal.amount,
-          currency: deal.currency,
-          ownerId: deal.ownerId,
-        },
-        actorId: actor.userId,
-        actorType: actor.actorType,
-      });
-    }
-    if (stage.isLost) {
-      await publishEvent(tx, {
-        type: 'deal.lost',
-        aggregateType: 'deal',
-        aggregateId: id,
-        payload: { companyId: deal.companyId, lostReason },
-        actorId: actor.userId,
-        actorType: actor.actorType,
-      });
-    }
+    await stageChanged(tx, actor, deal, stage, lostReason ?? null);
   });
   return getDeal(id);
 }

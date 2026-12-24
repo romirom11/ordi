@@ -1,6 +1,6 @@
 /**
  * Event consumers (PRD §3.3 subscribers): notifications, SSE, git status
- * automations, outbound webhooks, Slack, agent runs, agent automations. All idempotent – dedup is handled by the relay via
+ * automations, outbound webhooks, Slack, agent runs, agent automations, suggestions. All idempotent – dedup is handled by the relay via
  * processed_events, and each handler is safe to re-run.
  */
 import { getDb, schema, eq, and, desc, isNull, inArray } from '@ordi/db';
@@ -25,6 +25,7 @@ import { userCanSeeContentItem } from '../domains/content/access';
 import { itemLabel } from '../domains/content/items';
 import { contentDigestFor } from '../domains/content/digest';
 import { publishReminderFor } from '../domains/content/publishing';
+import { noticeEvent } from '../domains/suggestions/engine';
 
 export interface Consumer {
   name: string;
@@ -962,6 +963,12 @@ const agentAutomations: Consumer = {
   },
 };
 
+/** Suggestions look at what an event touched a moment later, once for a burst (plan 2026-12-24-003, KTD3). */
+const suggestions: Consumer = {
+  name: 'suggestions',
+  async handle(ev) { noticeEvent(ev); },
+};
+
 /**
  * Reviews by an agent (plan 2026-12-24-001, R10): the pull request opened,
  * reopened, left draft or has a new head, or a review of it just ended and
@@ -987,7 +994,7 @@ const reviews: Consumer = {
  * round the bell refetched too early and kept showing nothing until its next
  * poll a minute later.
  */
-export const consumers: Consumer[] = [notifications, sse, automations, webhooks, slack, agents, agentAutomations, reviews];
+export const consumers: Consumer[] = [notifications, sse, automations, webhooks, slack, agents, agentAutomations, reviews, suggestions];
 
 export function logConsumers(): void {
   logger.info({ consumers: consumers.map((c) => c.name) }, 'event consumers registered');

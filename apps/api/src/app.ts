@@ -51,6 +51,7 @@ import { assistantRoutes } from './domains/assistant/routes';
 import { automationsRoutes } from './domains/automations/routes';
 import { reviewsRoutes } from './domains/reviews/routes';
 import { contentRoutes } from './domains/content/routes';
+import { suggestionsRoutes } from './domains/suggestions/routes';
 import { mountWeb, mountPublicPages, webDistDir } from './web';
 
 async function readyz(c: Context) {
@@ -179,6 +180,7 @@ export function createApp() {
   api.route('/assistant', assistantRoutes());
   api.route('/automations', automationsRoutes());
   api.route('/', reviewsRoutes()); // /projects/:id/code-review, /projects/:id/pull-requests, /pull-request-reviews…
+  api.route('/suggestions', suggestionsRoutes());
   api.route('/', contentRoutes()); // /content/brands, /content/networks…
 
   app.route('/api/v1', api);

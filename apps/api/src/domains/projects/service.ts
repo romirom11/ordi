@@ -5,7 +5,7 @@
  * settings.manage. Money/numeric columns are strings.
  */
 import {
-  getDb, schema, eq, and, or, isNull, isNotNull, inArray, notInArray, lte, desc, asc, sql, type SQL,
+  getDb, schema, eq, and, or, isNull, isNotNull, inArray, notInArray, lte, desc, asc, sql, type Database, type SQL,
 } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
@@ -18,6 +18,7 @@ import { logger } from '../../lib/logger';
 import { writeActivity } from '../../core/activity';
 import { broadcaster, emit, publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
+import { moduleEnabled } from '../../core/modules';
 import { soloPerson } from '../../core/solo';
 import {
   assertProject, accessibleProjectIds, effectiveProjectRole, effectiveProjectRolesIncludingDeleted, userCanOpenProject,
@@ -229,8 +230,7 @@ export async function projectTaskCounts(actor: Actor) {
  * project may be linked to a client (the CRM Projects card and the project
  * rail both offer it), so a provided companyId is kept as-is.
  */
-async function resolveTypeCompany(projectTypeId: string, companyId: string | null | undefined): Promise<{ typeId: string; companyId: string | null }> {
-  const { db } = getDb();
+async function resolveTypeCompany(projectTypeId: string, companyId: string | null | undefined, db: Pick<Database, 'select'> = getDb().db): Promise<{ typeId: string; companyId: string | null }> {
   const [type] = await db.select().from(schema.projectTypes).where(eq(schema.projectTypes.id, projectTypeId));
   if (!type) throw err.validation('Project type not found', { projectTypeId });
   if (type.requiresClient && !companyId) {
@@ -239,64 +239,95 @@ async function resolveTypeCompany(projectTypeId: string, companyId: string | nul
   return { typeId: type.id, companyId: companyId ?? null };
 }
 
-export async function createProject(actor: Actor, input: any): Promise<{ id: string; key: string }> {
-  const { db } = getDb();
-  // Friendly duplicate-key guard – otherwise the unique index surfaces as a 500.
-  const [dupe] = await db
-    .select({ id: projects.id })
-    .from(projects)
-    .where(and(eq(projects.key, input.key), isNull(projects.deletedAt)));
-  if (dupe) throw err.domain(`Project key "${input.key}" is already in use – pick another key.`);
-  const { typeId, companyId } = await resolveTypeCompany(input.projectTypeId, input.companyId);
-  const id = ulid();
-  await db.insert(projects).values({
-    id,
-    companyId,
-    name: input.name,
-    key: input.key,
-    projectTypeId: typeId,
-    templateSourceId: input.templateSourceId ?? null,
-    status: 'active',
-    visibility: input.visibility ?? 'workspace',
-    leadId: input.leadId ?? null,
-    startDate: input.startDate ?? null,
-    targetDate: input.targetDate ?? null,
-    description: input.description ?? null,
-    settings: { estimateUnit: input.estimateUnit ?? 'hours' },
-    customFields: input.customFields ?? {},
-    createdBy: actor.userId,
-  });
-
-  // Seed statuses: from template definition if provided, else workspace default.
-  let statusSeed = DEFAULT_STATUSES;
-  if (input.templateSourceId) {
-    const [tpl] = await db.select().from(schema.projectTemplates).where(eq(schema.projectTemplates.id, input.templateSourceId));
-    const def = (tpl?.definition ?? {}) as any;
-    if (Array.isArray(def.taskStatuses) && def.taskStatuses.length) {
-      statusSeed = def.taskStatuses.map((s: any, i: number) => ({
-        name: String(s.name ?? `Status ${i + 1}`),
-        category: String(s.category ?? 'todo'),
-        color: String(s.color ?? '#6b7280'),
-        isDefault: !!s.isDefault,
-      }));
-      const first = statusSeed[0];
-      if (first && !statusSeed.some((s) => s.isDefault)) first.isDefault = true;
-    }
+/**
+ * The deal a new project delivers, locked: two people creating its project at
+ * once make one, and the second hears there is one already.
+ */
+async function lockDealForProject(tx: Pick<Database, 'select'>, actor: Actor, dealId: string) {
+  if (!(await moduleEnabled('crm'))) throw err.domain('The crm module is turned off for this workspace');
+  for (const p of ['deals.read', 'deals.write'] as const) {
+    if (!actor.access.permissions.has(p)) throw err.forbidden(`Missing permission ${p}`, p);
   }
-  await db.insert(taskStatuses).values(statusSeed.map((s, i) => ({
-    id: ulid(), projectId: id, name: s.name, category: s.category, color: s.color,
-    position: (i + 1) * 1000, isDefault: s.isDefault,
-  })));
+  const [deal] = await tx.select({ id: schema.deals.id, title: schema.deals.title, companyId: schema.deals.companyId, projectId: schema.deals.projectId, version: schema.deals.version })
+    .from(schema.deals).where(and(eq(schema.deals.id, dealId), isNull(schema.deals.deletedAt))).for('update');
+  if (!deal) throw err.validation('Unknown deal', { field: 'dealId' });
+  if (deal.projectId) throw err.domain('This deal already has a project');
+  return deal;
+}
 
-  // Creator is a project admin (PRD §4.4).
-  await db.insert(projectMembers).values({ projectId: id, userId: actor.userId, role: 'admin', canWriteTasks: true });
+/** One transaction: a project without its statuses, or a deal left unlinked, never stays behind. */
+export async function createProject(actor: Actor, input: any): Promise<{ id: string; key: string; name: string; companyId: string | null }> {
+  const { db } = getDb();
+  return db.transaction(async (tx) => {
+    const deal = input.dealId ? await lockDealForProject(tx, actor, input.dealId) : null;
+    if (deal && input.companyId && input.companyId !== deal.companyId) {
+      throw err.validation("The project's client is not the deal's", { field: 'companyId' });
+    }
+    // Friendly duplicate-key guard – otherwise the unique index surfaces as a 500.
+    const [dupe] = await tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.key, input.key), isNull(projects.deletedAt)));
+    if (dupe) throw err.domain(`Project key "${input.key}" is already in use – pick another key.`);
+    const name: string = input.name ?? deal?.title;
+    const { typeId, companyId } = await resolveTypeCompany(input.projectTypeId, deal?.companyId ?? input.companyId, tx);
+    const id = ulid();
+    await tx.insert(projects).values({
+      id,
+      companyId,
+      name,
+      key: input.key,
+      projectTypeId: typeId,
+      templateSourceId: input.templateSourceId ?? null,
+      status: 'active',
+      visibility: input.visibility ?? 'workspace',
+      leadId: input.leadId ?? null,
+      startDate: input.startDate ?? null,
+      targetDate: input.targetDate ?? null,
+      description: input.description ?? null,
+      settings: { estimateUnit: input.estimateUnit ?? 'hours' },
+      customFields: input.customFields ?? {},
+      createdBy: actor.userId,
+    });
 
-  // Intake settings row with a random form token, disabled by default (PRD §8.6).
-  await db.insert(schema.intakeSettings).values({ projectId: id, formToken: generateToken(), formEnabled: false });
+    // Seed statuses: from template definition if provided, else workspace default.
+    let statusSeed = DEFAULT_STATUSES;
+    if (input.templateSourceId) {
+      const [tpl] = await tx.select().from(schema.projectTemplates).where(eq(schema.projectTemplates.id, input.templateSourceId));
+      const def = (tpl?.definition ?? {}) as any;
+      if (Array.isArray(def.taskStatuses) && def.taskStatuses.length) {
+        statusSeed = def.taskStatuses.map((s: any, i: number) => ({
+          name: String(s.name ?? `Status ${i + 1}`),
+          category: String(s.category ?? 'todo'),
+          color: String(s.color ?? '#6b7280'),
+          isDefault: !!s.isDefault,
+        }));
+        const first = statusSeed[0];
+        if (first && !statusSeed.some((s) => s.isDefault)) first.isDefault = true;
+      }
+    }
+    await tx.insert(taskStatuses).values(statusSeed.map((s, i) => ({
+      id: ulid(), projectId: id, name: s.name, category: s.category, color: s.color,
+      position: (i + 1) * 1000, isDefault: s.isDefault,
+    })));
 
-  await emit({ type: 'project.created', aggregateType: 'project', aggregateId: id, payload: { key: input.key, typeId, companyId }, actorId: actor.userId, actorType: actor.actorType });
-  await writeActivity(db, { entityType: 'project', entityId: id, action: 'created', after: input, actorId: actor.userId, actorType: actor.actorType });
-  return { id, key: input.key };
+    // Creator is a project admin (PRD §4.4).
+    await tx.insert(projectMembers).values({ projectId: id, userId: actor.userId, role: 'admin', canWriteTasks: true });
+
+    // Intake settings row with a random form token, disabled by default (PRD §8.6).
+    await tx.insert(schema.intakeSettings).values({ projectId: id, formToken: generateToken(), formEnabled: false });
+
+    if (deal) {
+      await tx.update(schema.deals).set({ projectId: id }).where(eq(schema.deals.id, deal.id));
+      await writeActivity(tx, {
+        entityType: 'deal', entityId: deal.id, action: 'updated', before: { version: deal.version }, after: { fields: ['projectId'] },
+        actorId: actor.userId, actorType: actor.actorType,
+      });
+    }
+    await publishEvent(tx, { type: 'project.created', aggregateType: 'project', aggregateId: id, payload: { key: input.key, typeId, companyId, ...(deal ? { dealId: deal.id } : {}) }, actorId: actor.userId, actorType: actor.actorType });
+    await writeActivity(tx, { entityType: 'project', entityId: id, action: 'created', after: input, actorId: actor.userId, actorType: actor.actorType });
+    return { id, key: input.key as string, name, companyId };
+  });
 }
 
 export async function getProject(actor: Actor, id: string) {

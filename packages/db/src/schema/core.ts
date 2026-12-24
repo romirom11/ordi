@@ -38,6 +38,8 @@ export const users = pgTable('users', {
   failedLogins: integer('failed_logins').notNull().default(0),
   lockedUntil: timestamp('locked_until', { withTimezone: true }),
   emailNotificationPrefs: jsonb('email_notification_prefs').notNull().default({}),
+  /** What they changed about suggestions: { enabled?, dailyLimit?, fromHour?, toHour?, off?: kinds } (domains/suggestions/settings.ts). */
+  suggestionSettings: jsonb('suggestion_settings').notNull().default({}),
   ...timestamps,
   version: version(),
 }, (t) => ({
@@ -462,5 +464,7 @@ export const workspaceSettings = pgTable('workspace_settings', {
    * publications goes out (content plan 2026-11-30-001, R23).
    */
   contentDigestHour: integer('content_digest_hour').notNull().default(17),
+  /** Suggestions in the workspace: { enabled?, off?: kinds } (domains/suggestions/settings.ts). */
+  suggestionSettings: jsonb('suggestion_settings').notNull().default({}),
   ...timestamps,
 });

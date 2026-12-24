@@ -13,7 +13,7 @@ import { compareVersions, isVersion } from './version';
 import type { AgentProposal } from './inbox';
 import {
   AGENT_RUN_ACTIVE_STATUSES, type AssistantPage, type AutomationEvent, type AutomationNotify, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
-  type ContentAssetStatus, type ContentAssetType,
+  type ContentAssetStatus, type ContentAssetType, type SuggestionKindView, type SuggestionList, type SuggestionSettings, type SuggestionWorkspaceSettings,
 } from '@ordi/shared';
 
 export interface UserLookup {
@@ -364,6 +364,31 @@ export interface AssistantConversationDetail {
 
 /** One row of a run's live log, as ['agent-run-events', runId] stores it everywhere (lib/sse.ts appends to it). */
 export interface RunEventRow { id: string; seq: number; type: string; payload: Record<string, unknown>; createdAt: string }
+
+/** What ordi noticed for me (plan 2026-12-24-003). The stream refreshes it; the interval covers what no event says. */
+export function useSuggestions(enabled = true): UseQueryResult<SuggestionList> {
+  return useQuery({
+    queryKey: ['suggestions', 'list'],
+    queryFn: () => api.get<SuggestionList>('/suggestions'),
+    enabled,
+    refetchInterval: 5 * 60_000,
+  });
+}
+
+export function useSuggestionSettings(): UseQueryResult<{ mine: SuggestionSettings; workspace: SuggestionWorkspaceSettings }> {
+  return useQuery({
+    queryKey: ['suggestions', 'settings'],
+    queryFn: () => api.get<{ mine: SuggestionSettings; workspace: SuggestionWorkspaceSettings }>('/suggestions/settings'),
+  });
+}
+
+/** The kinds with their switches: those I could get, or all of them for the workspace's settings. */
+export function useSuggestionKinds(scope: 'mine' | 'workspace'): UseQueryResult<SuggestionKindView[]> {
+  return useQuery({
+    queryKey: ['suggestions', 'kinds', scope],
+    queryFn: () => api.get<{ data: SuggestionKindView[] }>(`/suggestions/kinds${scope === 'workspace' ? '?scope=workspace' : ''}`).then((r) => r.data),
+  });
+}
 
 export function useAssistantStatus(enabled = true): UseQueryResult<AssistantStatus> {
   return useQuery({

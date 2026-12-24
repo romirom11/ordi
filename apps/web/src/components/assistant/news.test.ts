@@ -20,4 +20,10 @@ describe('what the launcher says', () => {
     expect(assistantNews([working, answered])).toMatchObject({ state: 'answer', count: 1, conversationId: 'n' });
     expect(assistantNews([working, answered, asking, conv('q', { pendingApprovals: 1 })])).toEqual({ state: 'approval', count: 3, conversationId: 'p' });
   });
+
+  it('mentions what ordi noticed only when nothing of the assistant\'s own is going on', () => {
+    expect(assistantNews([conv('a')], 2)).toEqual({ state: 'suggestion', count: 2, conversationId: null });
+    expect(assistantNews([conv('w', { activeRun: { id: 'r', status: 'running' } })], 2)).toMatchObject({ state: 'working' });
+    expect(assistantNews([conv('n', { unread: true })], 2)).toMatchObject({ state: 'answer', count: 1 });
+  });
 });

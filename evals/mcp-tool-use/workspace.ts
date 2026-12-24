@@ -27,7 +27,7 @@ export { fakeFileSrc } from './workspace-content';
 import {
   addMonthsIso,
   commentInputSchema, computeAging, LABEL_SCOPES, taskInputSchema, taskQuestionInputSchema, taskUpdateSchema,
-  textToDoc, timeEntryInputSchema, type AgingRow,
+  suggestionAcceptSchema, suggestionEditSchema, suggestionSnoozeSchema, projectInputSchema, textToDoc, timeEntryInputSchema, type AgingRow, type SuggestionView,
 } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -51,6 +51,49 @@ export const TODAY = DEFAULT_TODAY;
 /** `day` (YYYY-MM-DD) moved by `n` calendar days. */
 export function addDays(day: string, n: number): string {
   return new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** The deal Northwind won, with no project yet, and the suggestion ordi makes of it. */
+export const WON_DEAL = fid(330);
+export const DEAL_SUGGESTION = fid(340);
+export const INVOICE_SUGGESTION = fid(341);
+
+export function seedWonDeal(s: WorkspaceState): void {
+  const won = s.dealStages.find((x) => x.isWon)!;
+  s.deals.push({
+    id: WON_DEAL, companyId: fid(301), projectId: null, title: 'Northwind online store', amount: '12000.00', currency: 'EUR', stageId: won.id,
+    expectedCloseDate: null, ownerId: USERS.olena, lostReason: null, customFields: {}, createdBy: USERS.olena,
+    createdAt: `${addDays(s.today, -20)}T09:00:00.000Z`, updatedAt: `${addDays(s.today, -1)}T09:00:00.000Z`, version: 3, deletedAt: null,
+  });
+}
+
+/** As describe() of deal-won-no-project.ts writes it. */
+export function suggestDealProject(s: WorkspaceState): void {
+  seedWonDeal(s);
+  s.suggestions.push({
+    id: DEAL_SUGGESTION, kind: 'deal_won_no_project', kindLabel: 'Won deal without a project', status: 'open',
+    title: 'Deal won, no project yet: Northwind online store', href: `/deals/${WON_DEAL}`,
+    reasons: [{ text: 'Northwind Bikes · 12,000 EUR · won yesterday', href: `/deals/${WON_DEAL}` }],
+    actions: [{
+      id: 'create_project', label: 'Create the project', href: null, tool: 'create_project', editFirst: false, preview: null, needsApproval: false, rev: '5b1f0c9d2e7a4433',
+      fields: [
+        { key: 'name', kind: 'text', label: 'Project name', value: 'Northwind online store', edited: false, optional: false },
+        { key: 'key', kind: 'text', label: 'Key, 2 to 5 Latin letters', value: 'NORTH', edited: false, optional: false },
+      ],
+    }],
+    today: true, seen: true, createdAt: `${s.today}T07:00:00.000Z`, snoozedUntil: null, error: null, outcome: null, canUndo: false,
+  });
+}
+
+/** One whose action sends something out: on a connection that asks first, accepting it waits. */
+export function suggestInvoiceEmail(s: WorkspaceState): void {
+  s.suggestions.push({
+    id: INVOICE_SUGGESTION, kind: 'invoice_not_sent', kindLabel: 'Invoice not sent', status: 'open',
+    title: 'Invoice INV-0043 is ready and not sent: Lakeside Hotels', href: `/finance/invoices/${fid(402)}`,
+    reasons: [{ text: 'A draft for a week. Nothing has gone to the client.' }],
+    actions: [{ id: 'send', label: 'Send the invoice', href: null, tool: 'send_invoice', editFirst: false, preview: null, needsApproval: true, rev: '91c2ab4477de0f10', fields: [] }],
+    today: true, seen: true, createdAt: `${s.today}T07:00:00.000Z`, snoozedUntil: null, error: null, outcome: null, canUndo: false,
+  });
 }
 
 export interface ApiCall {
@@ -104,6 +147,8 @@ export interface WorkspaceState extends ContentState {
   timeEntries: Row[];
   /** What the agents on a task are doing (`agentsOnTasks`): taskId, agentId, state, waitingOn. None by default: no agent works here until a case adds one. */
   agentWork: Row[];
+  /** What ordi noticed for Olena, as the API describes it to her. None by default; a case adds them (suggestDealProject). */
+  suggestions: SuggestionView[];
 }
 
 export const USERS = {
@@ -217,6 +262,7 @@ export function seedWorkspace(today: string = DEFAULT_TODAY): WorkspaceState {
     })),
     leads: [],
     deals: [],
+    suggestions: [],
     invoices: [
       invoice(400, 'INV-0041', fid(300), 'sent', '4200.00', '0.00', day(-32), day(-18)),
       // Half paid: the API marks such an invoice partially_paid and counts what is left.
@@ -682,6 +728,12 @@ export class FakeWorkspace {
         const anyCycle = s.cycles.some((c) => c.projectId === p.id);
         return { ...this.projectRow(p), labelIds: [], cyclesEnabled: p.settings.cycles ?? anyCycle, intakeEnabled: false };
       }
+      case 'POST /projects': // createProject (projects/service.ts), with the deal it links
+        return created(this.createProject(body));
+      case 'GET /project-types':
+        return { data: s.projectTypes };
+      case 'GET /projects/:/members':
+        return { data: this.project(seg[1]!).memberIds.map((userId: string) => ({ userId, role: userId === s.me ? 'admin' : 'member' })) };
       case 'GET /projects/:/task-statuses':
         this.project(seg[1]!);
         return { data: s.statuses.filter((x) => x.projectId === seg[1]).sort((a, b) => a.position - b.position) };
@@ -827,6 +879,24 @@ export class FakeWorkspace {
       case 'POST /time/:': // /time/entries
         if (seg[1] === 'entries') return created(this.createTimeEntry(body));
         break;
+      // Olena's suggestions (suggestions/routes.ts). The verb is read off the path: POST /suggestions/:/accept.
+      case 'GET /suggestions': {
+        const today = s.suggestions.filter((x) => x.status === 'open' && x.today);
+        return { enabled: true, today, more: [], moreTotal: 0, unseen: today.filter((x) => !x.seen).length };
+      }
+      case 'GET /suggestions/:':
+        return this.suggestion(seg[1]!);
+      case 'PATCH /suggestions/:':
+        return this.editSuggestion(seg[1]!, parse(suggestionEditSchema, body));
+      case 'POST /suggestions/:/accept':
+        return this.acceptSuggestion(seg[1]!, parse(suggestionAcceptSchema, body));
+      case 'POST /suggestions/:/snooze':
+        parse(suggestionSnoozeSchema, body);
+        return Object.assign(this.suggestion(seg[1]!), { status: 'snoozed', canUndo: true, snoozedUntil: `${addDays(s.today, 1)}T00:00:00.000Z` });
+      case 'POST /suggestions/:/dismiss':
+        return Object.assign(this.suggestion(seg[1]!), { status: 'dismissed', canUndo: true });
+      case 'POST /suggestions/:/reopen':
+        return Object.assign(this.suggestion(seg[1]!), { status: 'open', canUndo: false, snoozedUntil: null });
       case 'POST /invoices/:/send':
         return this.sendInvoice(seg[1]!, body);
       case 'POST /invoices/:/mark-sent':
@@ -837,6 +907,61 @@ export class FakeWorkspace {
     // grade() voids the sample only when no check of the case refuses it.
     (method === 'GET' ? this.unserved : this.unservedWrites).push(`${method} ${rawPath}`);
     throw new UnservedRoute(404, 'not_found', `Route ${method} ${path} not found`);
+  }
+
+  // ── Projects and suggestions ──
+
+  private createProject(body: any): Row {
+    const s = this.state;
+    const input = parse(projectInputSchema, body);
+    const deal = input.dealId ? s.deals.find((d) => d.id === input.dealId && !d.deletedAt) : null;
+    if (input.dealId && !deal) throw validation('Unknown deal');
+    if (deal?.projectId) throw domainRule('This deal already has a project');
+    if (s.projects.some((p) => p.key === input.key && !p.deletedAt)) throw domainRule(`Project key "${input.key}" is already in use – pick another key.`);
+    const row: Row = {
+      ...s.projects[0]!, id: fid(110 + s.projects.length), companyId: deal?.companyId ?? input.companyId ?? null, name: input.name ?? deal!.title, key: input.key,
+      projectTypeId: input.projectTypeId, visibility: input.visibility ?? 'workspace', leadId: input.leadId ?? null, startDate: input.startDate ?? null, targetDate: input.targetDate ?? null,
+      description: input.description ?? null, memberIds: [s.me],
+    };
+    s.projects.push(row);
+    if (deal) deal.projectId = row.id;
+    return { id: row.id, key: row.key, name: row.name, companyId: row.companyId };
+  }
+
+  private suggestion(id: string): SuggestionView {
+    const found = this.state.suggestions.find((x) => x.id === id);
+    if (!found) throw notFound('Suggestion');
+    return found;
+  }
+
+  /** What `withEdits` (suggestions/service.ts) refuses: a key the action does not declare. */
+  private editSuggestion(id: string, input: { action?: string; edits?: Record<string, string | null> }): SuggestionView {
+    const found = this.suggestion(id);
+    const action = found.actions.find((a) => (input.action ? a.id === input.action : !a.href));
+    if (!action) throw validation(`This suggestion has no action "${input.action}"`);
+    for (const [key, value] of Object.entries(input.edits ?? {})) {
+      const field = action.fields.find((f) => f.key === key);
+      if (!field) throw validation(`"${key}" cannot be changed here. What can: ${action.fields.map((f) => f.key).join(', ') || 'nothing'}`);
+      if (value !== null) Object.assign(field, { value, edited: true });
+      // What it would do is another thing now, and so is its rev.
+      action.rev = `${action.rev!.slice(0, 15)}${Number.parseInt(action.rev!.slice(15), 16) % 9 + 1}`;
+    }
+    return found;
+  }
+
+  private acceptSuggestion(id: string, input: { action: string; edits?: Record<string, string | null>; rev: string }): SuggestionView {
+    const found = this.suggestion(id);
+    if (found.status !== 'open') throw domainRule('This suggestion is already decided');
+    if (found.actions.some((a) => a.id === input.action && a.rev !== input.rev)) throw new OrdiApiError(409, 'version_conflict', 'This suggestion has changed since you read it');
+    const action = this.editSuggestion(id, input).actions.find((a) => a.id === input.action)!;
+    const at = `${this.state.today}T10:00:00.000Z`;
+    const value = (key: string) => action.fields.find((f) => f.key === key)?.value;
+    const made = action.tool === 'create_project'
+      ? this.createProject({ name: value('name'), key: value('key'), projectTypeId: this.state.projectTypes[0]!.id, dealId: found.href.split('/').pop() }) : null;
+    return Object.assign(found, {
+      status: 'accepted', seen: true,
+      outcome: { state: 'done', text: made ? `Project ${made.key} created.` : null, href: made ? `/projects/${made.id}` : null, at },
+    });
   }
 
   // ── Tasks (projects/service.ts) ──
