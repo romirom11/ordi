@@ -1,18 +1,20 @@
 import { Hono } from 'hono';
 import {
   invoiceInputSchema, invoiceUpdateSchema, sendDocumentSchema, paymentInputSchema, creditNoteInputSchema,
-  invoiceFromTimeSchema, quoteInputSchema, quoteUpdateSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
+  invoiceFromTimeSchema, invoiceFromTimePreviewSchema, quoteInputSchema, quoteUpdateSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
   recurringPaymentInputSchema, recurringPaymentUpdateSchema,
   expenseInputSchema, expenseCategoryInputSchema, expenseCategoryUpdateSchema, taxRateInputSchema, reminderRuleInputSchema,
   emailTemplateInputSchema, numberSequenceInputSchema, profitabilityQuerySchema, moneyByMonthQuerySchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
-import { guard } from '../../core/rbac';
+import { guard, hasPerm } from '../../core/rbac';
+import { err } from '../../lib/errors';
 import { contentDisposition, idPage, pageById } from '../../lib/http';
 import * as svc from './service';
 import * as expenses from './expenses';
 import { moneyByMonth } from './months';
+import { previewTimeInvoice } from './time-invoice';
 import { profitability } from './profitability';
 import { listNumberSequences, updateNumberSequence } from './numbering';
 import { ledgerRoutes } from './ledger.routes';
@@ -47,8 +49,16 @@ export function financeRoutes() {
 
   app.post('/invoices/from-time', guard('finance.write'), async (c) => {
     const body = invoiceFromTimeSchema.parse(await c.req.json());
-    const id = await svc.invoiceFromTime(currentActor(c), body);
-    return c.json({ id }, 201);
+    return c.json(await svc.invoiceFromTime(currentActor(c), body), 201);
+  });
+
+  // What the same selection would make: the exact lines and total, before anything is created.
+  app.get('/invoices/from-time/preview', guard('finance.read'), async (c) => {
+    const sel = invoiceFromTimePreviewSchema.parse(c.req.query());
+    const actor = currentActor(c);
+    // Who worked how long is for those who read everyone's time, or who bill it.
+    if (sel.grouping === 'user' && !hasPerm(actor, 'time.read_all') && !hasPerm(actor, 'finance.write')) throw err.forbidden('Missing permission time.read_all', 'time.read_all');
+    return c.json(await previewTimeInvoice(actor, sel));
   });
 
   app.get('/invoices/:id', guard('finance.read'), async (c) => c.json(await svc.getInvoice(c.req.param('id'))));

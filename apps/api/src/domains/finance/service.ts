@@ -12,7 +12,7 @@ import {
   computeDocumentTotals, computePaidState, settledAmount, wouldOverpay, computeAging,
   lineAmount, addMonthsIso, INVOICE_TRANSITIONS, QUOTE_TRANSITIONS,
   paymentAccountsOf, invoicePayCurrency, invoicePaymentDetails,
-  type InvoiceStatus, type QuoteStatus, type PaymentAccountSettings,
+  type InvoiceFromTimeInput, type InvoiceStatus, type QuoteStatus, type PaymentAccountSettings,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
@@ -26,8 +26,9 @@ import { nextNumber } from './numbering';
 import { resumeDate } from './schedule';
 import { env } from '../../env';
 import { renderInvoicePdf, renderQuotePdf } from './pdf';
-import { entryCurrency, isUnbilled } from '../time/billing';
 import { receivedPayments, revenueInvoices } from './revenue';
+import { isUnbilled } from '../time/billing';
+import { billableProjects, pickTimeInvoice, unbilledTime, unratedTime } from './time-invoice';
 import { hasPerm } from '../../core/rbac';
 import * as ledger from './ledger.service';
 import type { By, DbOrTx } from './ledger.service';
@@ -731,89 +732,22 @@ export async function softDeleteInvoice(actor: Actor, id: string) {
 }
 
 // ─── Invoice from time (PRD §10.3) ───────────────────────────────────────────
-interface TimeInvoiceInput {
-  companyId: string; from: string; to: string; projectIds: string[]; grouping: 'task' | 'user' | 'single'; currency?: string;
-}
-interface UnbilledRow {
-  id: string; task_id: string; project_id: string; user_id: string; duration_seconds: number;
-  hourly_rate: string; currency: string; task_title: string; user_name: string;
-}
-
-/** The unbilled hours of the selection, locked: a request billing the same ones waits, then finds them taken. */
-async function lockUnbilledTime(tx: DbOrTx, input: TimeInvoiceInput): Promise<UnbilledRow[]> {
-  // Restrict to the company's projects whose type bills a client.
-  const projRows = await tx.select({ id: schema.projects.id })
-    .from(schema.projects)
-    .innerJoin(schema.projectTypes, eq(schema.projects.projectTypeId, schema.projectTypes.id))
-    .where(and(inArray(schema.projects.id, input.projectIds), eq(schema.projects.companyId, input.companyId), eq(schema.projectTypes.revenueSource, 'client_billing'), isNull(schema.projects.deletedAt)));
-  if (!projRows.length) throw err.validation('No client projects for this company in the selection');
-  return await tx.execute(sql`
-    select te.id, te.task_id, te.project_id, te.user_id, te.duration_seconds, te.hourly_rate, ${entryCurrency} as currency,
-           t.title as task_title, u.name as user_name
-    from time_entries te
-    join tasks t on t.id = te.task_id
-    join users u on u.id = te.user_id
-    where te.project_id in (${sql.join(projRows.map((p) => sql`${p.id}`), sql`, `)})
-      and te.billable = true and te.invoice_item_id is null
-      and te.started_at >= ${input.from} and te.started_at < ${input.to + 'T23:59:59.999Z'}
-    order by te.started_at, te.id
-    for update of te`) as unknown as UnbilledRow[];
-}
-
-/** The invoice lines hours make, each with the entries it bills: grouped as asked, and by rate, so a line keeps one unit price. */
-function timeLines(rows: UnbilledRow[], input: Pick<TimeInvoiceInput, 'grouping' | 'from' | 'to'>): { item: ItemInput; entryIds: string[] }[] {
-  const groups = new Map<string, { description: string; seconds: number; rate: number; entryIds: string[] }>();
-  for (const r of rows) {
-    const rate = Number(r.hourly_rate);
-    const [dimKey, description] = input.grouping === 'user' ? [`u:${r.user_id}`, `${r.user_name} – time`]
-      : input.grouping === 'single' ? ['single', `Billable time ${input.from} – ${input.to}`]
-      : [`t:${r.task_id}`, r.task_title];
-    const key = `${dimKey}|${rate}`;
-    const g = groups.get(key) ?? { description, seconds: 0, rate, entryIds: [] };
-    g.seconds += Number(r.duration_seconds); g.entryIds.push(r.id);
-    groups.set(key, g);
-  }
-  return [...groups.values()].map((g) => ({
-    item: { description: g.description, quantity: round2(g.seconds / 3600), unitPrice: g.rate, taxRateId: null, source: 'time' },
-    entryIds: g.entryIds,
-  }));
-}
-
-/**
- * The hours one invoice can bill: an invoice has one currency, so hours whose
- * rates are in several need the caller to say which. Hours with no rate go
- * with any of them.
- */
-function timeInOneCurrency(rows: UnbilledRow[], input: TimeInvoiceInput, fallback: string): { rows: UnbilledRow[]; currency: string } {
-  const rated = (currency: string) => rows.filter((r) => Number(r.hourly_rate) > 0 && r.currency === currency);
-  const found = [...new Set(rows.filter((r) => Number(r.hourly_rate) > 0).map((r) => r.currency))].sort();
-  const picked = input.currency ?? (found.length > 1 ? undefined : found[0] ?? fallback);
-  if (!picked) {
-    // The totals the invoices would have, so they are worked out the same way.
-    const amounts = Object.fromEntries(found.map((c) => [c, docTotals(timeLines(rated(c), input).map((l) => l.item), new Map()).total]));
-    throw err.domain(`These hours are billed in ${found.join(' and ')}. Choose one currency: each gets an invoice of its own`, { code: 'several_currencies', amounts });
-  }
-  const billed = rows.filter((r) => !(Number(r.hourly_rate) > 0) || r.currency === picked);
-  if (!billed.length) throw err.domain(`No unbilled billable time in ${picked} in this period`);
-  return { rows: billed, currency: picked };
-}
-
-export async function invoiceFromTime(actor: Actor, input: TimeInvoiceInput) {
+/** A draft from the selection's unbilled hours. Hours with no rate stay unbilled unless asked for, and are counted in the answer. */
+export async function invoiceFromTime(actor: Actor, input: InvoiceFromTimeInput): Promise<{ id: string; unratedHoursLeftOut: number }> {
   const { db } = getDb();
   const company = await getCompanyRow(input.companyId);
   const text = await documentText({});
-  const fallback = company.defaultCurrency ?? (await getWorkspace())?.defaultCurrency ?? 'USD';
+  const projectIds = await billableProjects(actor, input.projectIds);
   const id = ulid();
-  await db.transaction(async (tx) => {
-    const unbilled = await lockUnbilledTime(tx, input);
-    if (!unbilled.length) throw err.domain('No unbilled billable time entries in this period');
-    const { rows, currency } = timeInOneCurrency(unbilled, input, fallback);
-
-    const lines = timeLines(rows, input);
+  return db.transaction(async (tx) => {
+    const unbilled = await unbilledTime(tx, input, projectIds, true);
+    const { lines, totals, hours, currency, projectIds: billedFrom } = pickTimeInvoice(unbilled, input, company.defaultCurrency);
+    const differs = (expected: number | undefined, actual: number) => expected !== undefined && Math.abs(expected - actual) >= 0.005;
+    if (differs(input.expectedTotal, totals.total) || differs(input.expectedHours, hours)) {
+      throw err.domain('These hours changed since the preview. Look at it again before creating the invoice', { code: 'preview_changed', total: totals.total, hours });
+    }
     const items = lines.map((l) => l.item);
-    const totals = docTotals(items, new Map());
 
-    const billedFrom = [...new Set(rows.map((r) => r.project_id))];
     const number = await nextNumber('invoice', tx);
     await tx.insert(schema.invoices).values({
       id, companyId: input.companyId, projectId: billedFrom.length === 1 ? billedFrom[0] : null, number,
@@ -830,8 +764,8 @@ export async function invoiceFromTime(actor: Actor, input: TimeInvoiceInput) {
     }
     await writeActivity(tx, { entityType: 'invoice', entityId: id, action: 'created', after: { number, source: 'time', total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
     await publishEvent(tx, { type: 'invoice.created', aggregateType: 'invoice', aggregateId: id, payload: { number, source: 'time', companyId: input.companyId }, actorId: actor.userId, actorType: actor.actorType });
+    return { id, unratedHoursLeftOut: input.includeUnrated ? 0 : unratedTime(unbilled).hours };
   });
-  return id;
 }
 
 // ─── Payments ────────────────────────────────────────────────────────────────

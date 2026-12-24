@@ -17,6 +17,7 @@ import { SortHeader, sortRows, useStatusRank, useTableSort } from '../components
 import { TransactionsTab, AddIncomeDialog } from '../components/finance/ledger';
 import { MoneyByMonth } from '../components/finance/MoneyByMonth';
 import { DocumentForm, type DocumentFormValues } from '../components/finance/DocumentForm';
+import { BillHoursButton } from '../components/finance/BillHours';
 import { queryView, type QueryView } from '../components/finance/queryState';
 import { Money, sumByCurrency, type CurrencyAmount } from '../components/finance/money';
 import { PeriodPicker, useFinancePeriod, type PeriodRange } from '../components/finance/period';
@@ -310,6 +311,7 @@ function DashboardView({ onOpenTransactions }: { onOpenTransactions: () => void 
           <div className="text-[13px] font-medium text-muted-foreground">{t('finance.unbilledHours')}</div>
           <div className="mt-1 text-2xl font-semibold tabular-nums">{Number(d?.unbilledBillableHours ?? 0).toFixed(1)}h</div>
           <p className="mt-1 text-xs text-muted-foreground">{t('finance.unbilledHint')}</p>
+          {Number(d?.unbilledBillableHours ?? 0) > 0 && <BillHoursButton className="mt-3" />}
         </Card>
       </div>
       </>}
@@ -442,7 +444,12 @@ function InvoicesView() {
           <option value="">{t('common.allStatuses')}</option>
           {['draft', 'sent', 'viewed', 'partially_paid', 'paid', 'canceled'].map((s) => <option key={s} value={s}>{t(`finance.status.${s}`, s.replace('_', ' '))}</option>)}
         </Select>
-        {can('finance.write') && <Button size="sm" className="ml-auto" onClick={() => setShowForm(true)}><Plus size={14} /> {t('finance.newInvoice')}</Button>}
+        {can('finance.write') && (
+          <div className="ml-auto flex gap-2">
+            <BillHoursButton />
+            <Button size="sm" onClick={() => setShowForm(true)}><Plus size={14} /> {t('finance.newInvoice')}</Button>
+          </div>
+        )}
       </div>
       {stale && <StaleNotice className="mb-3" onRetry={() => void invoices.refetch()} retrying={invoices.isFetching} />}
       <DocTable rows={rows} view={view} onRetry={() => void invoices.refetch()} retrying={invoices.isFetching} kind="invoice" companies={companies.data?.data} onRow={(id, e) => open(`/finance/invoices/${id}`, e)} />

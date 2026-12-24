@@ -178,6 +178,7 @@ export const MCP_TOOLS = {
   list_unbilled_time: { title: 'List unbilled time', kind: 'read' },
   get_project_profitability: { title: 'Get project profitability', kind: 'read' },
   get_labor_cost: { title: 'Get labor cost', kind: 'read' },
+  preview_invoice_from_time: { title: 'Preview an invoice from unbilled time', kind: 'read' },
   create_invoice_from_time: { title: 'Draft an invoice from unbilled time', kind: 'write' },
   create_invoice_from_project: { title: 'Draft an invoice from a project', kind: 'write' },
   send_invoice: { title: 'Email an invoice to the client', kind: 'destructive', openWorld: true },
@@ -193,6 +194,10 @@ export const MCP_TOOLS = {
   create_expense: { title: 'Record an expense', kind: 'write' },
   update_expense: { title: 'Edit an expense', kind: 'write', idempotent: true },
   delete_expense: { title: 'Delete an expense', kind: 'destructive' },
+  list_projects_without_rate: { title: 'List client projects with no hourly rate', kind: 'read' },
+  set_person_rate: { title: 'Set one person\'s hourly rate on a project', kind: 'write', idempotent: true },
+  // Nothing takes a rate off logged hours again.
+  apply_rate_to_unbilled_time: { title: 'Price unbilled hours that have no rate', kind: 'destructive', idempotent: true },
 
   // ── People ──
   get_team_availability: { title: 'Get team availability', kind: 'read' },

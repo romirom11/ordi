@@ -39,6 +39,7 @@ import { ClientPortalSection } from '../components/crm/ClientPortal';
 import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { ContactDialog, NewDealDialog, NewLeadDialog } from '../components/crm/dialogs';
 import { NewProjectModal } from './Projects';
+import { BillHoursButton } from '../components/finance/BillHours';
 import { Money, sumByCurrency } from '../components/finance/money';
 import { useWorkspaceSettings, financeEnabled } from '../components/finance/workspace';
 import { AssistantHere } from '../components/assistant/AssistantContext';
@@ -339,9 +340,12 @@ function InvoicesSection({ companyId }: { companyId: string }) {
         title={t('crm.invoices')}
         count={invoices.length}
         action={can('finance.write') && (
-          <Link to="/finance">
-            <Button variant="outline" size="xs"><Plus size={13} /> {t('crm.newInvoice')}</Button>
-          </Link>
+          <div className="flex gap-2">
+            <BillHoursButton companyId={companyId} size="xs" />
+            <Link to="/finance">
+              <Button variant="outline" size="xs"><Plus size={13} /> {t('crm.newInvoice')}</Button>
+            </Link>
+          </div>
         )}
       />
       {invoicesQ.isLoading ? (

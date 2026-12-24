@@ -233,6 +233,11 @@ const RESOLVERS: Record<string, Resolver> = {
     const [e] = await db.select().from(expenses).where(and(eq(expenses.id, str(args.expenseId)), isNull(expenses.deletedAt)));
     return e ? { label: e.description || 'Expense', context: `${e.amount} ${e.currency}, ${e.date}`, link: '/finance' } : hidden;
   },
+  // Opens on the project settings, where the rates and the hours they would price are.
+  apply_rate_to_unbilled_time: async (_actor, args, scope) => {
+    const p = await visibleProject(scope, str(args.project));
+    return p ? { ...projectTarget(p), link: `/projects/${p.id}?section=settings` } : hidden;
+  },
 };
 
 async function invoiceTarget(actor: Actor, id: string): Promise<ProposalTarget> {

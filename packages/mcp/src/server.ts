@@ -16,6 +16,7 @@ import { registerAttachmentTools } from './attachments';
 import { registerFinanceTools } from './finance';
 import { registerExpenseTools } from './finance-expenses';
 import { registerFinanceMonthsTools } from './finance-months';
+import { registerFinanceHoursTools } from './finance-hours';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
 import { registerContentTools } from './content';
@@ -384,6 +385,9 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   server.tool('create_invoice_from_time', 'Create a draft invoice from unbilled time, in the currency of the hours\' rate. Hours with rates in several currencies need one invoice per currency.', {
   companyId: z.string(), from: z.string(), to: z.string(), projectIds: z.array(z.string()), grouping: z.enum(['task', 'user', 'single']).optional(),
   currency: z.string().length(3).optional().describe('Bill only the hours whose rate is in this currency, e.g. EUR'),
+  includeUnrated: z.boolean().optional().describe('Also put hours that have no rate on the invoice, at 0; otherwise they stay unbilled'),
+  expectedTotal: z.number().optional().describe('The invoice total from preview_invoice_from_time: refused if it changed since'),
+  expectedHours: z.number().optional().describe('The invoice hours from preview_invoice_from_time: refused if they changed since'),
 }, (args) => wrap(() => client.post('/invoices/from-time', { ...args, grouping: args.grouping ?? 'task' })));
 
   server.tool('create_invoice_from_project', 'Create a draft invoice pre-filled from a client project', {
@@ -687,6 +691,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerFinanceTools(server, client);
   registerExpenseTools(server, client);
   registerFinanceMonthsTools(server, client);
+  registerFinanceHoursTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentBrandTools(server, client, { confirm: options.confirm });

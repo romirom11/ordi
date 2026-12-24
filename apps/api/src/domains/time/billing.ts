@@ -14,6 +14,12 @@ export const entryCurrency = sql`coalesce(
   'USD')`;
 
 /**
+ * Hours logged when nobody had set a rate. A rate of 0 that someone did set
+ * keeps its currency on the entry: those hours are free on purpose.
+ */
+export const hasNoRate = sql`(te.hourly_rate = 0 and te.rate_currency is null)`;
+
+/**
  * Hours an invoice could still take: billable, on no invoice, in a live
  * project of a client whose type bills one. Hours on an internal project are
  * nobody's unbilled work.

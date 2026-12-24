@@ -13,7 +13,7 @@ import { ProjectAutomationSection } from './ProjectAutomation';
 import { ProjectCodeReview } from './ProjectCodeReview';
 import { ProjectIntegrations } from './ProjectIntegrations';
 import { SettingRow } from './SettingRow';
-import { ProjectRateField, useProjectRates } from './ProjectRate';
+import { ProjectRatesList, useProjectRates } from './ProjectRate';
 import { TaskStatusesSection } from './ProjectStatuses';
 import { PROJECT_STATUSES, STATUS_META } from './pickers';
 import { useT, extendDict } from '../../lib/i18n';
@@ -183,11 +183,6 @@ function ProjectSettings({ projectId, project, onDeleted }: {
               ))}
             </div>
           </SettingRow>
-          {showRate && ratesQ.data && (
-            <SettingRow label={t('projects.hourlyRate')} hint={t('projects.hourlyRateHint')}>
-              <ProjectRateField projectId={projectId} companyId={project.companyId} isAdmin={isAdmin} label={t('projects.hourlyRate')} />
-            </SettingRow>
-          )}
           {/* Cycles are opt-in: projects that do not work in sprints never see them. */}
           <SettingRow label={t('plan.cycles')} hint={t('projects.cyclesToggleHint')}>
             <div className="flex justify-end">
@@ -199,6 +194,13 @@ function ProjectSettings({ projectId, project, onDeleted }: {
         {!isAdmin && <p className="mt-2 text-xs text-muted-foreground">{t('projects.adminRightsHint')}</p>}
         {patch.isPending && <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground"><Spinner className="h-3 w-3" /> {t('common.loading')}</p>}
       </section>
+
+      {/* Only once they load: a role that may not read them sees no section. */}
+      {showRate && ratesQ.data && <section>
+        <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('projects.hourlyRates')}</h2>
+        <p className="mb-2 mt-0.5 text-xs text-muted-foreground">{t('projects.hourlyRatesHint')}</p>
+        <ProjectRatesList projectId={projectId} companyId={project.companyId} isAdmin={isAdmin} />
+      </section>}
 
       {/* Access */}
       {teammates && <section>

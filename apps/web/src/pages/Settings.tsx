@@ -33,6 +33,7 @@ import { TelemetrySection } from '../components/settings/TelemetrySection';
 import { SoloSection } from '../components/settings/SoloSection';
 import { useModules } from '../components/ModuleGate';
 import { useSolo } from '../lib/solo';
+import { ProjectsWithoutRateBlock } from '../components/settings/ProjectsWithoutRate';
 import { ChartOfAccountsBlock, ExpenseCategoriesBlock } from '../components/finance/accounts';
 import { ProjectTypesPanel } from '../components/settings/ProjectTypesPanel';
 import { LeaveTypesPanel } from '../components/settings/LeaveTypesPanel';
@@ -1295,6 +1296,9 @@ function FinancePanel() {
         </RowList>
       )}
 
+      <div className="mt-8">
+        <ProjectsWithoutRateBlock />
+      </div>
       <div className="mt-8">
         <NumberingBlock />
       </div>
