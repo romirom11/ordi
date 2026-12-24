@@ -17,6 +17,7 @@ import { CONTENT_ITEM_TYPES_WITH_TARGET, checkContentText } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
+import { Link } from '../../lib/router';
 import { useContentBrands, useContentItem, type ContentBrand, type ContentItem } from '../../lib/queries';
 import { Button, Input, SegmentedControl, Skeleton, Textarea } from '../ui';
 import { DateTimeField } from '../DatePicker';
@@ -276,6 +277,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
       <ItemSiblings item={item} dirty={dirty} canAdd={!guest && !!brand?.access.edit} onAdd={() => setDialog('add')} />
 
       {/* What goes out, when it is approved: read and copied before anything is edited. */}
+      {status === 'approved' && edit && <NextStep item={item} />}
       {item.snapshot && <Snapshot item={item} />}
 
       {/* The text first, then where and when, then the rest folded (plan 2026-12-24-004, R3). */}
@@ -428,6 +430,7 @@ function StatusActions({ item, guest, disabled, onSubmit, onApprove, onReturn, o
 }) {
   const t = useT();
   const { edit, review } = item.access;
+  const due = useDue(item.publishAt);
   const s = item.status;
   const buttons: ReactNode[] = [];
   const menu: ReactNode[] = [];
@@ -440,7 +443,7 @@ function StatusActions({ item, guest, disabled, onSubmit, onApprove, onReturn, o
     buttons.push(<Button key="approve" size="sm" variant="primary" onClick={onApprove} disabled={disabled}>{t('content.action.approve')}</Button>);
     buttons.push(<Button key="return" size="sm" variant="outline" onClick={onReturn} disabled={disabled}>{t('content.action.return')}</Button>);
   }
-  if (s === 'approved' && edit && publishedByHand(item)) buttons.push(<Button key="pub" size="sm" variant={item.delivery?.canPublishNow ? 'outline' : 'primary'} onClick={onPublished} disabled={disabled}>{t('content.action.published')}</Button>);
+  if (s === 'approved' && edit && publishedByHand(item)) buttons.push(<Button key="pub" size="sm" variant={item.delivery?.canPublishNow || !due ? 'outline' : 'primary'} onClick={onPublished} disabled={disabled}>{t('content.action.published')}</Button>);
   if (s === 'approved' && review) buttons.push(<Button key="return" size="sm" variant="outline" onClick={onReturn} disabled={disabled}>{t('content.action.return')}</Button>);
   if (s === 'in_review' && edit) menu.push(<MenuItem key="client" onSelect={onClientLink}>{t('content.links.open')}</MenuItem>);
   if ((s === 'in_review' || s === 'approved') && edit) menu.push(<MenuItem key="withdraw" onSelect={() => onStatus('draft')}>{t('content.action.withdraw')}</MenuItem>);
@@ -467,6 +470,32 @@ function StatusActions({ item, guest, disabled, onSubmit, onApprove, onReturn, o
   );
 }
 
+/** Whether its time has come, turning by itself on a card left open. */
+function useDue(publishAt: string | null): boolean {
+  const [now, setNow] = useState(() => Date.now());
+  const left = publishAt ? new Date(publishAt).getTime() - now : 0;
+  useEffect(() => {
+    if (left <= 0) return;
+    // A timer holds 24 days at most; a card open for longer sets it again.
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(left, 86_400_000));
+    return () => clearTimeout(timer);
+  }, [left]);
+  return !!publishAt && left <= 0;
+}
+
+/** What happens now that it is approved, where a person publishes it by hand; a connected channel says its own (DeliveryStatus). */
+function NextStep({ item }: { item: ContentItem }) {
+  const t = useT();
+  const due = useDue(item.publishAt);
+  if (item.delivery || !item.publishAt || item.assignee?.actorType === 'agent') return null;
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground" data-testid="next-step">
+      <span className="min-w-0 flex-1 basis-64">{due ? t('content.next.due') : fill(t('content.next.later'), { when: fmtWhen(item.publishAt) })}</span>
+      <Link to="/content/publish" className="font-medium text-primary hover:underline">{t('content.next.open')}</Link>
+    </p>
+  );
+}
+
 /** The approved snapshot, read-only: what the publisher copies, part by part (KD7). */
 function Snapshot({ item }: { item: ContentItem }) {
   const t = useT();
@@ -488,11 +517,6 @@ function Snapshot({ item }: { item: ContentItem }) {
       </div>
       <SnapshotParts parts={snap.parts} />
       <SnapshotMedia item={item} className="mt-3" />
-      {item.snapshotHash && (
-        <p className="mt-2 truncate font-mono text-[11px] text-faint" title={item.snapshotHash}>
-          {t('content.snapshot.hash')}: {item.snapshotHash}
-        </p>
-      )}
     </section>
   );
 }

@@ -181,7 +181,7 @@ extendDict({
     'content.asset.presetsNone': 'Виберіть мережу, щоб побачити її розміри.',
     'content.asset.usePreset': 'Взяти «{label}», {w}×{h}',
     'content.asset.pixels': 'Зображення має {w}×{h} px.',
-    'content.asset.sizeMismatch': 'Зображення має {w}×{h} px, а вибраний розмір — {ew}×{eh}. Завантажте версію потрібного розміру.',
+    'content.asset.sizeMismatch': 'Зображення має {w}×{h} px, а вибрано розмір {ew}×{eh}. Завантажте версію потрібного розміру.',
     'content.asset.sizeMatches': 'Зображення відповідає вибраному розміру.',
     'content.asset.tags': 'Теги',
     'content.asset.description': 'Опис',

@@ -67,3 +67,21 @@ test('what is approved and due is copied, published and marked from the queue', 
   await page.getByRole('button', { name: /^Next 7 days/ }).click();
   await expect(page.getByRole('link', { name: new RegExp(`Next week ${stamp}`) })).toBeVisible();
 });
+
+test('a card left open turns to "publish it" when its time comes', async ({ page }) => {
+  await login(page);
+  const stamp = Date.now().toString(36).toUpperCase().replace(/[^A-Z]/g, '').slice(-3).padEnd(3, 'D');
+  const types = await api<{ data: { id: string; requiresClient: boolean }[] }>(page, 'get', '/project-types');
+  const project = await api<{ id: string }>(page, 'post', '/projects', { name: `Due ${stamp}`, key: `D${stamp}`, projectTypeId: types.data.find((ty) => !ty.requiresClient)!.id });
+  const brand = await api<{ accounts: { id: string }[] }>(page, 'post', '/content/brands', { projectId: project.id, name: `Due ${stamp}`, accounts: [{ networkId: 'cnet_linkedin', handle: `Due ${stamp}` }] });
+  const item = await api<{ id: string; version: number }>(page, 'post', '/content/items', { accountId: brand.accounts[0]!.id, topic: `Due ${stamp}`, publishAt: new Date(Date.now() + 3_600_000).toISOString(), parts: [{ body: 'Soon.' }] });
+  const sent = await api<{ version: number }>(page, 'post', `/content/items/${item.id}/submit`, { version: item.version });
+  await api(page, 'post', `/content/items/${item.id}/approve`, { version: sent.version });
+
+  await page.clock.install();
+  await page.goto(`/content?item=${item.id}`);
+  const next = page.getByTestId('next-step');
+  await expect(next).toContainText('It is published by hand');
+  await page.clock.fastForward('01:01:00');
+  await expect(next).toContainText('It is time to publish it');
+});

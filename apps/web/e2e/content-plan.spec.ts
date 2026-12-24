@@ -92,7 +92,8 @@ test('a thread goes from draft through bulk approval in Inbox to its snapshot', 
   await expect(snapshot.getByTestId('snapshot-part-0')).toHaveText('We are launching ordi content planning today.');
   await expect(snapshot.getByTestId('snapshot-part-1')).toHaveText('Approval is by a person, always.');
   await expect(snapshot.getByRole('button', { name: 'Copy the text of part 2' })).toBeVisible();
-  await expect(snapshot.getByText(/Hash: [0-9a-f]{64}/)).toBeVisible();
+  // It says what happens next: nobody posts it but a person, at its time.
+  await expect(approved.getByTestId('next-step')).toContainText('That day the text waits in "To publish"');
 
   // Marking it published sends the snapshot hash the dialog was opened on.
   await approved.getByRole('button', { name: 'Mark published' }).click();

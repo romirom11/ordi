@@ -222,7 +222,7 @@ export function IdeasView({ brands, brandsLoading, toolbarSlot }: {
           ) : ideas.isError ? (
             <p className="text-sm text-destructive">{t('idea.loadFailed')}</p>
           ) : groups.length === 0 ? (
-            <EmptyState icon={<Lightbulb size={20} />} title={t('idea.empty')} hint={t('idea.emptyHint')} />
+            <EmptyState icon={<Lightbulb size={20} />} title={t('idea.empty')} hint={t(chips.length || text.trim() ? 'idea.emptyHint' : 'idea.startHint')} />
           ) : (
             <div className="space-y-4" data-testid="idea-list">
               {groups.map((g) => (
@@ -601,7 +601,7 @@ function MakePublicationDialog({ idea, brands, onClose }: { idea: ContentIdea | 
               />
             </Field>
           )}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-3">
             <Field label={t('content.new.startAs')}>
               <SearchSelect
                 className="w-full"

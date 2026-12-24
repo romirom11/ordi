@@ -117,7 +117,7 @@ export function ReviewQueue({ items, result, onResult }: {
           <section key={g.key}>
             <div className="mb-1.5 flex items-center gap-2 text-xs font-medium text-muted-foreground">
               <Checkbox checked={all} onChange={(on) => toggle(g.items, on)} ariaLabel={fill(t('content.review.selectDay'), { day: label })} />
-              <span className="capitalize">{label}</span>
+              <span className="inline-block first-letter:uppercase">{label}</span>
             </div>
             <div className="space-y-2">
               {g.items.map((it) => (

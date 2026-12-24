@@ -33,11 +33,13 @@ export function ToPublish({ brands }: { brands: ContentBrand[] }) {
   const t = useT();
   const q = usePublishQueue();
   const focus = useSearchParams().get('item');
-  const [later, setLater] = useState(false);
+  /** What comes next: folded under today's, open when it is all there is, unless the person says otherwise. */
+  const [unfold, setUnfold] = useState<boolean | null>(null);
 
   if (q.isLoading) return <div className="mx-auto w-full max-w-3xl space-y-3 p-4">{[0, 1].map((i) => <Skeleton key={i} className="h-40 w-full" />)}</div>;
   if (!q.data) return <p className="p-4 text-sm text-muted-foreground">{t('content.publish.failed')}</p>;
   const { due, moreDue, later: next } = q.data;
+  const later = unfold ?? due.length === 0;
   const accountUrl = (i: ContentItem) => brands.find((b) => b.id === i.brand.id)?.accounts.find((a) => a.id === i.account.id)?.url;
 
   return (
@@ -50,7 +52,7 @@ export function ToPublish({ brands }: { brands: ContentBrand[] }) {
           <section>
             <button
               type="button"
-              onClick={() => setLater((v) => !v)}
+              onClick={() => setUnfold(!later)}
               aria-expanded={later}
               className="inline-flex items-center gap-1 rounded-md px-1 py-1 text-[13px] font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
             >
