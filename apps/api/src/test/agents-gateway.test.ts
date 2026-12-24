@@ -79,8 +79,8 @@ describe('gateway', () => {
     const events = await eventsForRun(runId);
     const calls = events.filter((e) => e.type === 'connector_call').map((e) => e.payload as { connector: string; tool: string; ok: boolean });
     expect(calls).toEqual(expect.arrayContaining([
-      expect.objectContaining({ connector: 'allowed', tool: 'echo', ok: true }),
-      expect.objectContaining({ connector: 'allowed', tool: 'boom', ok: false }),
+      expect.objectContaining({ connector: 'allowed', tool: 'echo', ok: true, readOnly: true }),
+      expect.objectContaining({ connector: 'allowed', tool: 'boom', ok: false, readOnly: false }),
     ]));
     expect(JSON.stringify(events)).not.toContain('upstream-secret-abc');
     // The upstream saw the real bearer; the agent never did.

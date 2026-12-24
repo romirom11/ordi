@@ -49,7 +49,8 @@ async function allowed(agentUserId: string, connectorId: string): Promise<boolea
 
 // ── Upstream pool: one client per (run, connector), closed when the run ends ──
 
-interface Pooled { client: UpstreamClient; lastUsed: number; connectorId: string }
+/** `reads`: the tools the connector marks read-only, once the run has listed them. */
+interface Pooled { client: UpstreamClient; lastUsed: number; connectorId: string; reads?: Set<string> }
 const pool = new Map<string, Pooled>();
 const IDLE_MS = 10 * 60_000;
 let reaper: NodeJS.Timeout | null = null;
@@ -105,6 +106,8 @@ function bridgeServer(run: RunContext, connector: ConnectorRow): Server {
     try {
       const upstream = await upstreamFor(run, connector);
       const { tools } = await upstream.listTools();
+      const pooled = pool.get(poolKey(run.runId, connector.id));
+      if (pooled) pooled.reads = new Set(tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name));
       return { tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: (t.inputSchema as { type: 'object' }) ?? { type: 'object' } })) };
     } catch (e) {
       throw await translate(run, connector, e);
@@ -114,14 +117,16 @@ function bridgeServer(run: RunContext, connector: ConnectorRow): Server {
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const startedAt = Date.now();
     const name = request.params.name;
+    // As the connector itself marks the tool; unmarked or never listed counts as one that may write.
+    const readOnly = () => ({ readOnly: pool.get(poolKey(run.runId, connector.id))?.reads?.has(name) ?? false });
     try {
       const upstream = await upstreamFor(run, connector);
       const result = await upstream.callTool({ name, arguments: (request.params.arguments ?? {}) as Record<string, unknown> });
       const isError = Boolean((result as { isError?: boolean })?.isError);
-      await recordRunEvent(run.runId, 'connector_call', { connector: connector.slug, tool: name, ms: Date.now() - startedAt, ok: !isError });
+      await recordRunEvent(run.runId, 'connector_call', { connector: connector.slug, tool: name, ms: Date.now() - startedAt, ok: !isError, ...readOnly() });
       return result as Record<string, unknown>;
     } catch (e) {
-      await recordRunEvent(run.runId, 'connector_call', { connector: connector.slug, tool: name, ms: Date.now() - startedAt, ok: false, error: (e as Error).message?.slice(0, 300) });
+      await recordRunEvent(run.runId, 'connector_call', { connector: connector.slug, tool: name, ms: Date.now() - startedAt, ok: false, ...readOnly(), error: (e as Error).message?.slice(0, 300) });
       throw await translate(run, connector, e);
     }
   });

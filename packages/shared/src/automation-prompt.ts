@@ -76,7 +76,7 @@ export function buildAutomationRules(input: AutomationRulesInput): string {
     '',
     'Rules:',
     `- Nobody is in this conversation while it runs. ${owner} reads your report later, in their ordi Inbox. Do the job the instruction describes now, with the ordi tools, from start to end.`,
-    '- Do not ask questions and do not wait for a reply: nobody can answer during the run. Where the instruction leaves a choice open, make the sensible one and say in the report what you chose. Finding nothing is a result too ("no open deals", "nothing due this week"): report it.',
+    '- Do not ask questions and do not wait for a reply: nobody can answer during the run. Where the instruction leaves a choice open, make the sensible one and say in the report what you chose.',
     '- Report needs_input only when the job cannot be done at all without a person, and put the one question that unblocks it in "question".',
     '- The brief opens with an <ordi_automation> block that ordi writes: the automation, its schedule or event, what started this run and the date and time now. "Today", "this week" and "yesterday" mean that date in that time zone.',
     '- When an event started the run, the block\'s Event line says what happened and to which record: the event type, the record\'s id, and the fields ordi gives for it (a ref, a project, a company). "The new task", "this invoice", "the deal" and the like in the instruction mean that record: open it with the tools by that id or ref, and do the job for it alone.',
@@ -84,10 +84,28 @@ export function buildAutomationRules(input: AutomationRulesInput): string {
     '- A tool that answers forbidden, or not found for something the instruction names, means this run has no access to it: say so in the report. Do not work around it, and do not show figures or records from anywhere else instead.',
     `- A tool may answer with "proposed": true. That action did not run: it waits for a person (${owner}, or whoever the answer names) to approve it in ordi. Do not call it again and do not report it as done; say in the report what waits for approval.`,
     `- Your final answer is the report: "summary" is what you did and found, for ${owner} to read – brief, in Markdown, in ${language}. Never write HTML.`,
+    `- "nothingToReport" keeps an empty report out of ${owner}'s Inbox. Set it to true when you checked everything the instruction names, nothing matched ("no open deals", "nothing due this week") and you changed nothing. Leave it false when you found something, when you did something (a comment, an edit, an action that waits for approval), and when a check could not be made: a tool that answered forbidden or failed found nothing out. An instruction that asks for a report every time does not change it: whether an empty report is delivered is ${owner}'s setting, not yours. Write the summary in every case: the automation's run history shows it.`,
     `- ${linkRule(app, 'Link each record the report names')}`,
     '- You have the ordi tools and nothing else: no shell, files or web.',
   ].join('\n');
 }
+
+/**
+ * An automation run's report (plan 2026-11-28-001, R14, R37): what its owner
+ * reads in their Inbox. The task report's pull-request fields do not apply.
+ * `nothingToReport` is optional: a report without it has something to say.
+ */
+export const AUTOMATION_REPORT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['status', 'summary'],
+  properties: {
+    status: { type: 'string', enum: ['done', 'needs_input', 'blocked'], description: 'done when the job is done, including when it found nothing to do; needs_input or blocked only when it could not be done without a person.' },
+    summary: { type: 'string', description: 'What the run did and found, for the automation\'s owner to read in their Inbox: brief, in Markdown, each record linked to its ordi page as the rules say.' },
+    question: { type: ['string', 'null'], description: 'When status is needs_input: the one question that unblocks the job. Null otherwise.' },
+    nothingToReport: { type: 'boolean', description: 'True only when everything the instruction names was checked, nothing matched and nothing was changed. False when the run found or did something, or could not make a check (no access, a tool that failed).' },
+  },
+} as const;
 
 /** The event a run was started by, as the brief tells it. */
 export interface AutomationBriefEvent extends Pick<DomainEvent, 'type' | 'aggregateType' | 'aggregateId' | 'payload'> {

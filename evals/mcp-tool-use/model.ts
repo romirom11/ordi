@@ -37,7 +37,7 @@ export function claudeModel(opts: { model: string; effort: Effort; client?: Anth
   const client = opts.client ?? new Anthropic({ maxRetries: 4 });
   return {
     id: opts.model,
-    start({ system, prompt, tools }): ModelSession {
+    start({ system, prompt, tools, reportSchema }): ModelSession {
       const apiTools: Anthropic.Tool[] = tools.map((t) => ({
         name: t.name,
         description: t.description,
@@ -60,7 +60,7 @@ export function claudeModel(opts: { model: string; effort: Effort; client?: Anth
             tools: apiTools,
             messages,
             thinking: { type: 'adaptive' },
-            output_config: { effort: opts.effort },
+            output_config: { effort: opts.effort, ...(reportSchema ? { format: { type: 'json_schema' as const, schema: reportSchema } } : {}) },
             // Tools and system are identical across samples and turns: cache the prefix.
             cache_control: { type: 'ephemeral' },
           });

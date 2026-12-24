@@ -10,9 +10,9 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronRight, Pencil, Play, Plus, Repeat, Trash2, User } from 'lucide-react';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, AUTOMATION_DEFAULTS, AUTOMATION_MIN_INTERVAL_MINUTES, TRIGGER_EVENT_TYPES, eventPlaceholders, filterableFields,
+  AGENT_RUN_ACTIVE_STATUSES, AUTOMATION_DEFAULTS, AUTOMATION_MIN_INTERVAL_MINUTES, AUTOMATION_NOTIFY, TRIGGER_EVENT_TYPES, eventPlaceholders, filterableFields,
   timeZoneCity, unknownPlaceholderMessage, unknownPlaceholders,
-  type AutomationEvent, type AutomationSchedule, type EventFilterKind, type TriggerEventType,
+  type AutomationEvent, type AutomationNotify, type AutomationSchedule, type EventFilterKind, type TriggerEventType,
 } from '@ordi/shared';
 import { api, ApiError } from '../lib/api';
 import { useCan } from '../lib/auth';
@@ -71,7 +71,9 @@ extendDict({
     'auto.limits': 'Limits',
     'auto.limitsValue': '{turns} steps · {minutes} min a run · {perHour} runs an hour',
     'auto.notify': 'Inbox',
-    'auto.notify.always': 'Every report',
+    'auto.notify.when_found': 'When there is something to report',
+    'auto.notify.always': 'Every report, even an empty one',
+    'auto.notifyHint': 'Failures, questions and proposals always arrive. Every run stays in Recent runs.',
     'auto.notify.needs_attention': 'Only when it needs me, fails or proposes something',
     'auto.recentRuns': 'Recent runs',
     'auto.noRuns': 'No runs yet. Run it now to see what it reports.',
@@ -79,6 +81,7 @@ extendDict({
     'auto.trigger.manual': 'Run now',
     'auto.trigger.event': 'on its event',
     'auto.noReport': 'No report.',
+    'auto.nothingToReport': 'Nothing to report',
     'auto.logFailed': 'Could not load the log.',
     'auto.noEvents': 'Nothing logged yet.',
     // the form
@@ -194,7 +197,9 @@ extendDict({
     'auto.limits': 'Ліміти',
     'auto.limitsValue': 'кроків: {turns} · {minutes} хв на запуск · запусків на годину: {perHour}',
     'auto.notify': 'Вхідні',
-    'auto.notify.always': 'Кожен звіт',
+    'auto.notify.when_found': 'Коли є про що звітувати',
+    'auto.notify.always': 'Кожен звіт, навіть порожній',
+    'auto.notifyHint': 'Помилки, запитання та пропозиції надходять завжди. Кожен запуск видно в останніх запусках.',
     'auto.notify.needs_attention': 'Лише коли потрібен я, сталася помилка або є пропозиція',
     'auto.recentRuns': 'Останні запуски',
     'auto.noRuns': 'Запусків ще не було. Запустіть зараз, щоб побачити звіт.',
@@ -202,6 +207,7 @@ extendDict({
     'auto.trigger.manual': 'вручну',
     'auto.trigger.event': 'на подію',
     'auto.noReport': 'Без звіту.',
+    'auto.nothingToReport': 'Нема про що звітувати',
     'auto.logFailed': 'Не вдалося завантажити журнал.',
     'auto.noEvents': 'Поки що порожньо.',
     'auto.form.newTitle': 'Нова автоматизація',
@@ -421,6 +427,7 @@ function RunItem({ automationId, run, open, onToggle }: { automationId: string; 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <StatusPill status={run.status} />
+            {run.nothingToReport && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">{t('auto.nothingToReport')}</span>}
             <span>{t(`auto.trigger.${run.trigger}`, run.trigger)}</span>
             <span>{fmtRelative(run.finishedAt ?? run.startedAt ?? run.createdAt)}</span>
             {duration && <span className="tabular-nums">{duration}</span>}
@@ -608,7 +615,7 @@ interface FormState {
   maxTurns: number;
   maxRunMinutes: number;
   maxRunsPerHour: number;
-  notify: 'always' | 'needs_attention';
+  notify: AutomationNotify;
 }
 
 function initialForm(a: Automation | null, canPersonal: boolean): FormState {
@@ -620,7 +627,7 @@ function initialForm(a: Automation | null, canPersonal: boolean): FormState {
     kind: s?.kind ?? 'weekly', days: s?.kind === 'weekly' ? s.days : [1], time: s && s.kind !== 'interval' ? s.time : '09:00',
     date: s?.kind === 'once' ? s.date : tomorrow, minutes: s?.kind === 'interval' ? s.minutes : 60,
     enabled: a?.enabled ?? true, maxTurns: a?.maxTurns ?? AUTOMATION_DEFAULTS.maxTurns, maxRunMinutes: a?.maxRunMinutes ?? AUTOMATION_DEFAULTS.maxRunMinutes,
-    maxRunsPerHour: a?.maxRunsPerHour ?? AUTOMATION_DEFAULTS.maxRunsPerHour, notify: a?.notify ?? 'always',
+    maxRunsPerHour: a?.maxRunsPerHour ?? AUTOMATION_DEFAULTS.maxRunsPerHour, notify: a?.notify ?? AUTOMATION_DEFAULTS.notify,
   };
 }
 
@@ -792,9 +799,9 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
       )}
       <Field label={t('auto.notify')}>
         <Select className="w-full" value={f.notify} onChange={(e) => set('notify', e.target.value as FormState['notify'])}>
-          <option value="always">{t('auto.notify.always')}</option>
-          <option value="needs_attention">{t('auto.notify.needs_attention')}</option>
+          {AUTOMATION_NOTIFY.map((n) => <option key={n} value={n}>{t(`auto.notify.${n}`)}</option>)}
         </Select>
+        <span className="mt-1 block text-xs text-faint">{t('auto.notifyHint')}</span>
       </Field>
       <Disclosure label={t('auto.limits')}>
         <div className="flex gap-3">

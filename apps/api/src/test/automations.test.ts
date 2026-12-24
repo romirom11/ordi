@@ -26,6 +26,7 @@ import { AUTOMATION_REPORT_SCHEMA, setRuntimeAdapter, type RuntimeAdapter, type 
 import { setGitRunner } from '../domains/agents/workspace';
 import { executeRun } from '../workers/agent-runs';
 import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
+import { recordRunEvent } from '../domains/agents/run-events';
 import { runAutomationTicker } from '../domains/automations/service';
 import { env } from '../env';
 import { generateToken, sha256 } from '../lib/crypto';
@@ -162,7 +163,7 @@ describe('AE6 – a weekly personal automation', () => {
     const automation = await create('member', {});
     expect(automation.schedule).toEqual({ kind: 'weekly', days: [1], time: '09:00', timezone: 'Europe/Kyiv' });
     expect(automation.nextRunAt).toBe('2026-11-23T07:00:00.000Z'); // 09:00 EET
-    expect(automation).toMatchObject({ runAs: 'me', maxTurns: 30, maxRunMinutes: 10, maxRunsPerHour: 10, notify: 'always' });
+    expect(automation).toMatchObject({ runAs: 'me', maxTurns: 30, maxRunMinutes: 10, maxRunsPerHour: 10, notify: 'when_found' });
 
     // A minute before: nothing.
     expect((await runAutomationTicker(at('2026-11-23T06:59:00Z'))).queued).toEqual([]);
@@ -410,19 +411,124 @@ describe('Run now', () => {
 });
 
 describe('notify policy', () => {
+  const nothing = (summary = 'No deal is past its close date.'): Partial<RuntimeOutcome> => {
+    const out = report(summary);
+    return { ...out, report: { ...out.report!, nothingToReport: true } };
+  };
+  /** Run it now, a minute after the run before, played by `play`; the run's id. */
+  const runOnce = async (id: string, play: Play): Promise<string> => {
+    vi.setSystemTime(Date.now() + 60_000);
+    restoreAdapter?.();
+    playing(play);
+    const { runId } = await json(as('manager').post(`/automations/${id}/run`));
+    await execute(runId);
+    return runId;
+  };
+  const reportsOf = async (id: string) => ((await json(as('manager').get('/inbox'))).automationReports as { id: string; status: string; automation: { id: string } }[])
+    .filter((r) => r.automation.id === id).map((r) => r.id).reverse();
+  const historyOf = async (id: string): Promise<{ id: string; status: string; summary: string; nothingToReport: boolean }[]> =>
+    (await json(as('manager').get(`/automations/${id}/runs`))).data;
+
+  it('when_found keeps a run that found nothing out of the Inbox and labels it in the history; one that found something arrives', async () => {
+    at('2026-11-20T10:00:00Z');
+    const automation = await create('manager', { name: 'Stale deals' });
+    const count = await json(as('manager').get('/inbox/count'));
+    const silent = await runOnce(automation.id, async () => nothing());
+    expect(await reportsOf(automation.id)).toEqual([]);
+    expect((await historyOf(automation.id))[0]).toMatchObject({ id: silent, status: 'succeeded', nothingToReport: true, summary: 'No deal is past its close date.' });
+    expect(await json(as('manager').get(`/automations/${automation.id}/runs/${silent}`))).toMatchObject({ nothingToReport: true });
+
+    // Found something; and a report without the field, as a worker of an older version sends.
+    const found = await runOnce(automation.id, async () => ({ ...report('One deal is late.'), report: { ...report('One deal is late.').report!, nothingToReport: false } }));
+    const older = await runOnce(automation.id, async () => report('Nothing found.'));
+    expect(await reportsOf(automation.id)).toEqual([found, older]);
+    expect((await historyOf(automation.id)).filter((r) => r.nothingToReport).map((r) => r.id)).toEqual([silent]);
+    // A report is news, not work: the nav count is the same throughout.
+    expect(await json(as('manager').get('/inbox/count'))).toEqual(count);
+  });
+
+  it('always delivers the empty report too, and an automation saved with it keeps it through an edit', async () => {
+    at('2026-11-20T10:00:00Z');
+    const automation = await create('manager', { name: 'Weekly summary', notify: 'always' });
+    const renamed = await json(as('manager').patch(`/automations/${automation.id}`, { name: 'Weekly numbers', version: automation.version }));
+    expect(renamed.notify).toBe('always');
+    const runId = await runOnce(automation.id, async () => nothing());
+    expect(await reportsOf(automation.id)).toEqual([runId]);
+    expect((await historyOf(automation.id))[0]).toMatchObject({ nothingToReport: true });
+  });
+
+  it('a failure and a question arrive under every policy, whatever the report says of finding nothing', async () => {
+    at('2026-11-20T10:00:00Z');
+    for (const notify of ['when_found', 'always', 'needs_attention']) {
+      const automation = await create('manager', { name: `Trouble ${notify}`, notify });
+      const failed = await runOnce(automation.id, async () => ({ ...nothing(), status: 'failed', error: 'error_max_turns' }));
+      const asked = await runOnce(automation.id, async () => {
+        const out = report('Which pipeline?', 'needs_input', 'Which pipeline?');
+        return { ...out, report: { ...out.report!, nothingToReport: true } };
+      });
+      expect(await reportsOf(automation.id), notify).toEqual([failed, asked]);
+      expect((await historyOf(automation.id)).some((r) => r.nothingToReport), notify).toBe(false);
+    }
+  });
+
+  it('a proposal arrives under every policy and counts as waiting', async () => {
+    at('2026-11-20T10:00:00Z');
+    for (const notify of ['when_found', 'always', 'needs_attention']) {
+      const automation = await create('manager', { name: `Proposes ${notify}`, notify });
+      const before = (await json(as('manager').get('/inbox/count'))).proposals;
+      const runId = await runOnce(automation.id, async (input) => {
+        const run = (await runsOf(automation.id)).at(-1);
+        await getDb().db.insert(schema.agentProposals).values({
+          id: ulid(), runId: run!.id, agentUserId: users.manager!.userId, subject: 'automation', automationId: automation.id, tool: 'delete_workflow_status',
+          arguments: { statusId: ulid() }, waitingOn: users.manager!.userId, expiresAt: new Date('2099-01-01T00:00:00Z'),
+        });
+        await input.onEvent({ type: 'tool_use', toolUseId: 'call-1', name: 'mcp__ordi__delete_workflow_status', input: {} });
+        return nothing();
+      });
+      expect(await reportsOf(automation.id), notify).toEqual([runId]);
+      expect((await json(as('manager').get('/inbox/count'))).proposals, notify).toBe(before + 1);
+    }
+  });
+
+  it('a run that changed something has something to report, even when it says it found nothing; one that only read does not', async () => {
+    at('2026-11-20T10:00:00Z');
+    const automation = await create('manager', { name: 'Comments' });
+    await runOnce(automation.id, async (input) => {
+      await input.onEvent({ type: 'tool_use', toolUseId: 'call-1', name: 'mcp__ordi__list_deals', input: {} });
+      return nothing();
+    });
+    expect(await reportsOf(automation.id)).toEqual([]);
+    const wrote = await runOnce(automation.id, async (input) => {
+      await input.onEvent({ type: 'tool_use', toolUseId: 'call-2', name: 'mcp__ordi__comment_on_task', input: { taskId: 'AUT-1', text: 'Checked.' } });
+      return nothing();
+    });
+    expect(await reportsOf(automation.id)).toEqual([wrote]);
+    expect((await historyOf(automation.id)).find((r) => r.id === wrote)).toMatchObject({ nothingToReport: false });
+
+    // A connector's call, as the gateway logs it: a tool not marked read-only may have sent something out.
+    const viaConnector = (call: Record<string, unknown>) => runOnce(automation.id, async () => {
+      await recordRunEvent((await runsOf(automation.id)).at(-1)!.id, 'connector_call', { connector: 'slack', ok: true, ...call });
+      return nothing();
+    });
+    await viaConnector({ tool: 'read_channel', readOnly: true });
+    expect(await reportsOf(automation.id)).toEqual([wrote]);
+    const sent = await viaConnector({ tool: 'send_message', readOnly: false });
+    expect(await reportsOf(automation.id)).toEqual([wrote, sent]);
+  });
+
   it('under needs_attention, only a run that needs a person reaches the Inbox, with its question', async () => {
     at('2026-11-20T10:00:00Z');
     const automation = await create('manager', { name: 'Quiet', notify: 'needs_attention', maxRunsPerHour: 5 });
     playing(async () => report('All quiet.'));
     const first = await json(as('manager').post(`/automations/${automation.id}/run`));
     await execute(first.runId);
-    expect((await json(as('manager').get('/inbox'))).automationReports).toEqual([]);
+    expect(await reportsOf(automation.id)).toEqual([]);
 
     playing(async () => report('I could not tell which pipeline you mean.', 'needs_input', 'Which pipeline should the review cover?'));
     const second = await json(as('manager').post(`/automations/${automation.id}/run`));
     await execute(second.runId);
-    const reports = (await json(as('manager').get('/inbox'))).automationReports;
-    expect(reports).toHaveLength(1);
+    expect(await reportsOf(automation.id)).toEqual([second.runId]);
+    const reports = (await json(as('manager').get('/inbox'))).automationReports.filter((r: { id: string }) => r.id === second.runId);
     expect(reports[0]).toMatchObject({ id: second.runId, status: 'needs_input', summary: expect.stringContaining('Which pipeline should the review cover?') });
   });
 });

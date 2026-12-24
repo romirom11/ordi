@@ -12,8 +12,9 @@
  *   (domains/agents/proposals.ts), each summary resolved for them;
  * - automationReports – what their automations' runs reported (plan
  *   2026-11-28-001, R37): every run under the "always" notify policy, under
- *   "needs_attention" only a run that needs a person, failed or proposed
- *   something.
+ *   "when_found" all but one that found nothing, under "needs_attention" only
+ *   one that needs a person. A run that failed, asked or proposed something
+ *   shows under each.
  *
  * Every row is checked against what the person can open *now*: a project
  * they were removed from, a private one, a deleted task or a page closed to
@@ -211,7 +212,9 @@ async function automationReports(actor: Actor) {
   if (actor.tokenScopes !== null) return [];
   const { db } = getDb();
   const team = actor.access.permissions.has('agents.manage') ? sql`true` : sql`${agentAutomations.runAs} = 'me'`;
-  const attention = sql`(${agentAutomations.notify} = 'always' or ${agentRuns.status} in ('failed', 'needs_input')
+  const attention = sql`(${agentAutomations.notify} = 'always'
+    or (${agentAutomations.notify} = 'when_found' and not ${agentRuns.nothingToReport})
+    or ${agentRuns.status} in ('failed', 'needs_input')
     or exists (select 1 from ${agentProposals} pr where pr.run_id = ${agentRuns.id}))`;
   const rows = await db.select({
     id: agentRuns.id, status: agentRuns.status, summary: agentRuns.summary, error: agentRuns.error, at: agentRuns.finishedAt,

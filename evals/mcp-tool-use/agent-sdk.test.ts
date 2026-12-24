@@ -19,7 +19,7 @@ import {
   type BilledJudge, type QueryFn,
 } from './agent-sdk';
 import { main as calibrateMain } from './calibrate';
-import { mcpRunCoreTools } from '@ordi/shared';
+import { AUTOMATION_REPORT_SCHEMA, mcpRunCoreTools } from '@ordi/shared';
 import { CASES, SYSTEM_PROMPT, systemPrompt } from './cases';
 import { grade } from './grade';
 import { connectCatalog, MAX_TURNS, runSample } from './harness';
@@ -163,6 +163,26 @@ describe('the agent-sdk model', () => {
     // The SDK's count of the conversation, not the per-block counts.
     expect(t.usage).toEqual({ inputTokens: 3000, outputTokens: 200, cacheReadTokens: 1000, cacheWriteTokens: 500 });
     expect((await grade(logTime.checks, t)).pass).toBe(true);
+  });
+
+  it('asks for the structured report of a case that ends with one, and keeps it, its summary as the answer', async () => {
+    const reportSchema = AUTOMATION_REPORT_SCHEMA as unknown as Record<string, unknown>;
+    const report = { status: 'done', summary: 'No deal is late.', question: null, nothingToReport: true };
+    const fake = fakeClaudeCode({
+      extraTools: ['StructuredOutput'], turns: [{ calls: [{ name: 'StructuredOutput', input: report }] }],
+      result: { structured_output: report, stop_reason: 'tool_use' },
+    });
+    const model = agentSdkModel({ model: 'claude-sonnet-5-5', effort: 'high', query: fake.query });
+    const t = await runSample({ model, system: SYSTEM_PROMPT, prompt: 'Hi', state: seedWorkspace(), reportSchema });
+    expect(fake.seen[0]!.options.outputFormat).toEqual({ type: 'json_schema', schema: reportSchema });
+    expect(fake.seen[0]!.options.disallowedTools).not.toContain('StructuredOutput');
+    // The report's tool is Claude Code's own: no call to ordi, and a finished turn.
+    expect(t).toMatchObject({ report, answer: 'No deal is late.', stop: 'end', calls: [] });
+    expect(t.error).toBeUndefined();
+    // Offered to a sample that asked for no report, it is a foreign tool.
+    const plain = await runSample({ model, system: SYSTEM_PROMPT, prompt: 'Hi', state: seedWorkspace() });
+    expect(plain.error).toMatch(/StructuredOutput/);
+    expect(plain.report).toBeUndefined();
   });
 
   it('lists exactly the catalog\'s tools, schemas unchanged, each always loaded so Claude Code\'s tool search cannot defer it', async () => {

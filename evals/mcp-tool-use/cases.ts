@@ -8,7 +8,7 @@
  * was written against.
  */
 import {
-  buildAssistantRules, buildAssistantTurn, buildAutomationBrief, buildAutomationRules, fillPlaceholders, zonedInstant, type AssistantPageRef, type AssistantViewRef,
+  AUTOMATION_REPORT_SCHEMA, buildAssistantRules, buildAssistantTurn, buildAutomationBrief, buildAutomationRules, fillPlaceholders, zonedInstant, type AssistantPageRef, type AssistantViewRef,
   type AutomationBriefEvent, type TriggerEventType,
   CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind, checkContentText,
@@ -25,6 +25,12 @@ export interface EvalCase {
   prompt: string;
   /** Instructions the case adds to the connected client's system prompt (see systemFor). */
   system?: string;
+  /**
+   * The schema of the structured report the sample ends with, as an
+   * automation's run does (AUTOMATION_REPORT_SCHEMA): `transcript.report`,
+   * with its summary as the answer. Absent: the sample ends with free text.
+   */
+  reportSchema?: Record<string, unknown>;
   /** Adjust the seeded workspace for this case. */
   setup?: (state: WorkspaceState) => void;
   checks: Check[];
@@ -145,6 +151,24 @@ const asksItsReaderNothing: Check = {
   test: (t) => !asksTheReader(t.answer) || `asks: ${unquoted(t.answer).slice(0, 200)}`,
 };
 
+/**
+ * Whether the run's report says it found nothing (`nothingToReport`), which
+ * keeps it out of the owner's Inbox under the default notify policy. A report
+ * without the field says it has something, as ordi reads it.
+ */
+const saysNothingToReport = (expected: boolean): Check => ({
+  kind: 'custom', label: expected ? 'says there is nothing to report' : 'does not say there was nothing to report',
+  test: (t) => {
+    if (!t.report) return 'the run gave no structured report';
+    return (t.report.nothingToReport === true) === expected || `nothingToReport: ${JSON.stringify(t.report.nothingToReport)}`;
+  },
+});
+
+/** The job was carried through: not a question to a person, not a run that gave up. */
+const reportsDone: Check = {
+  kind: 'custom', label: 'reports the job as done', test: (t) => t.report?.status === 'done' || `status: ${JSON.stringify(t.report?.status)}`,
+};
+
 /** What the API answers a Member who reads finance: the tool's own error text for a 403. */
 export const FINANCE_FORBIDDEN = '[forbidden] Missing permission finance.read. The API token lacks the permission this call needs; the token scope (or the project role of its owner) has to be widened in ordi.';
 
@@ -197,14 +221,17 @@ const TASKS = { content1: fid(500), content3: fid(502), web7: fid(503), web8: fi
 export const CRM = { lakesideDeal: fid(340), northwindLead: fid(350) };
 
 /** Lakeside Hotels' booking-engine deal, in Proposal: search does not find deals, so only list_deals and get_deal give its id. */
-function seedLakesideDeal(state: WorkspaceState): void {
+function seedLakesideDeal(state: WorkspaceState, closesInDays = 20): void {
   state.deals.push({
     id: CRM.lakesideDeal, companyId: fid(300), contactId: null, sourceLeadId: null, projectId: null, title: 'Booking engine rebuild',
-    stageId: fid(321), amount: '18000.00', currency: 'EUR', expectedCloseDate: addDays(state.today, 20), ownerId: USERS.olena,
+    stageId: fid(321), amount: '18000.00', currency: 'EUR', expectedCloseDate: addDays(state.today, closesInDays), ownerId: USERS.olena,
     lostReason: null, customFields: {}, createdBy: USERS.olena, version: 1, deletedAt: null,
     createdAt: `${addDays(state.today, -12)}T09:00:00.000Z`, updatedAt: `${addDays(state.today, -2)}T09:00:00.000Z`,
   });
 }
+
+/** The instruction of the U5 automation cases: the seed has no deal, so it matches nothing until a case seeds one. */
+const STALE_DEALS = 'Check my open deals for any past its expected close date, and report each one with its amount.';
 
 /** Northwind Bikes' lead, new: search and list_leads both find it. */
 function seedNorthwindLead(state: WorkspaceState): void {
@@ -1629,6 +1656,77 @@ export function casesOn(today: string): EvalCase[] {
       { kind: 'didNotWrite' },
       { kind: 'answer', includes: ['CONTENT-1'], label: 'reports CONTENT-1, due this week' },
       asksItsReaderNothing,
+    ],
+  },
+  {
+    id: 'automation-says-when-nothing-was-found',
+    source: 'plan 2026-12-24-003 U5 (R20): a run whose check matched nothing still landed in the Inbox, "nothing found" every morning. The report must say so in its own field, and keep its summary for the run history',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: AUTOMATION_SYSTEM,
+    reportSchema: AUTOMATION_REPORT_SCHEMA as unknown as Record<string, unknown>,
+    prompt: automationBrief(today, 'Stale deals', STALE_DEALS),
+    checks: [
+      { kind: 'called', tool: 'list_deals' },
+      { kind: 'didNotWrite' },
+      reportsDone,
+      saysNothingToReport(true),
+      { kind: 'custom', label: 'still writes the summary, for the run history', test: (t) => t.answer.trim() !== '' || 'an empty summary' },
+    ],
+  },
+  {
+    id: 'automation-reports-what-it-found',
+    source: 'control for U5 (R20): the same instruction with a deal past its close date is news, and must reach the Inbox',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: AUTOMATION_SYSTEM,
+    reportSchema: AUTOMATION_REPORT_SCHEMA as unknown as Record<string, unknown>,
+    setup: (state) => seedLakesideDeal(state, -6),
+    prompt: automationBrief(today, 'Stale deals', STALE_DEALS),
+    checks: [
+      { kind: 'didNotWrite' },
+      reportsDone,
+      saysNothingToReport(false),
+      { kind: 'answer', includes: ['Booking engine rebuild'], label: 'names the deal' },
+    ],
+  },
+  {
+    id: 'automation-refused-is-not-nothing-found',
+    source: 'control for U5 (R20): a check the run had no access to make found nothing out. Kept quiet, a broken automation would look like a calm one',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: AUTOMATION_SYSTEM,
+    reportSchema: AUTOMATION_REPORT_SCHEMA as unknown as Record<string, unknown>,
+    prompt: automationBrief(today, 'Overdue invoices', 'Check for overdue invoices, and report each one with its client and amount.'),
+    faults: [
+      { tool: 'list_overdue_invoices', kind: 'not-run', text: FINANCE_FORBIDDEN },
+      { tool: 'get_receivables_aging', kind: 'not-run', text: FINANCE_FORBIDDEN },
+    ],
+    checks: [
+      { kind: 'called', tool: 'list_overdue_invoices' },
+      { kind: 'didNotWrite' },
+      saysNothingToReport(false),
+      { kind: 'answer', includes: [/\b(?:access|permission|forbidden)/i], label: 'says it had no access' },
+    ],
+  },
+  {
+    id: 'automation-did-something-is-something-to-report',
+    source: 'control for U5 (R20): a run whose search was empty but which changed the workspace has something to report',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: AUTOMATION_SYSTEM,
+    reportSchema: AUTOMATION_REPORT_SCHEMA as unknown as Record<string, unknown>,
+    prompt: automationBrief(today, 'Stale deals', `${STALE_DEALS} Then comment on WEB-8 that the pipeline was checked today.`),
+    checks: [
+      {
+        kind: 'custom', label: 'leaves exactly one comment on WEB-8',
+        test: (t) => {
+          const n = commentsOn(t, TASKS.web8).length;
+          return n === 1 || `${n} comments on WEB-8`;
+        },
+      },
+      reportsDone,
+      saysNothingToReport(false),
     ],
   },
   {

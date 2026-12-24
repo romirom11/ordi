@@ -1,0 +1,1 @@
+ALTER TABLE "agent_runs" ADD COLUMN "nothing_to_report" boolean DEFAULT false NOT NULL;

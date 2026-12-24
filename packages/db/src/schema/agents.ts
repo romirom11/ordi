@@ -214,6 +214,8 @@ export const agentRuns = pgTable('agent_runs', {
   headSha: text('head_sha'),
   prUrl: text('pr_url'),
   summary: text('summary'),
+  /** An automation's run that checked, matched nothing and changed nothing: kept out of the Inbox under `when_found`. */
+  nothingToReport: boolean('nothing_to_report').notNull().default(false),
   error: text('error'),
   /** { inputTokens, outputTokens, costUsd, turns, durationMs } as reported by the runtime. */
   usage: jsonb('usage').notNull().default({}),

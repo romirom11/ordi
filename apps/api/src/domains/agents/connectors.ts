@@ -254,7 +254,7 @@ export async function deleteConnector(actor: Actor, id: string): Promise<void> {
 // ── Upstream clients ──
 
 export interface UpstreamClient {
-  listTools(): Promise<{ tools: { name: string; description?: string; inputSchema?: unknown }[] }>;
+  listTools(): Promise<{ tools: { name: string; description?: string; inputSchema?: unknown; annotations?: { readOnlyHint?: boolean } }[] }>;
   callTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<unknown>;
   close(): Promise<void>;
 }
@@ -305,7 +305,7 @@ async function defaultOpener(connector: ConnectorRow): Promise<UpstreamClient> {
   return {
     listTools: async () => {
       const res = await client.listTools();
-      return { tools: res.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) };
+      return { tools: res.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations })) };
     },
     callTool: async (params) => {
       try {
