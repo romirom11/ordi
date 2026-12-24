@@ -15,13 +15,15 @@ import { api } from '../lib/api';
 import { useNavigate, usePathname } from '../lib/router';
 import { useT } from '../lib/i18n';
 import { setBadge } from '../lib/desktop';
-import { notifLabel, notifLink, type Notif } from '../lib/notifications';
+import { notifAbout, notifLabel, notifLink, type Notif } from '../lib/notifications';
 import { cn, fmtRelative, IconButton } from './ui';
 import { NavCount, RailTip, useRail } from './rail';
 import { ContextMenu, useOverlayLayer } from './overlays';
 import { focusIsLost, restoreFocus, tabbables, wrapTabIndex } from '../lib/overlayA11y';
 import { QueryFeedback } from './QueryFeedback';
 import { DigestSummary } from './content/DigestList';
+import { clientLabel } from './content/itemBits';
+import './content/reviewI18n';
 
 /** Icon per notification type family. */
 function notifIcon(type: string): ReactNode {
@@ -34,6 +36,15 @@ function notifIcon(type: string): ReactNode {
   if (type.startsWith('leave.')) return <CalendarRange size={14} />;
   if (type.startsWith('content.')) return <Megaphone size={14} />;
   return <Bell size={14} />;
+}
+
+/** Who returned a publication and the start of what they wrote. */
+function ReturnedWith({ payload }: { payload: Record<string, unknown> }) {
+  const t = useT();
+  const client = payload.clientLink as { name: string | null } | undefined;
+  const who = client ? clientLabel(client.name, t) : (payload.actorName as string | undefined);
+  const words = payload.comment as string | undefined;
+  return <div className="line-clamp-2 break-words text-xs text-muted-foreground">{[who, words].filter(Boolean).join(': ')}</div>;
 }
 
 export function NotificationsBell({ visible = true }: { visible?: boolean }) {
@@ -196,7 +207,10 @@ export function NotificationsBell({ visible = true }: { visible?: boolean }) {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="line-clamp-2 text-[13px] font-medium">{notifLabel(n, t)}</div>
-                    {n.entityRef && <div className="truncate font-mono text-[11px] text-muted-foreground">{n.entityRef}</div>}
+                    {n.entityRef && (n.type.startsWith('content.')
+                      ? <div className="truncate text-xs text-muted-foreground">{notifAbout(n)}</div>
+                      : <div className="truncate font-mono text-[11px] text-muted-foreground">{n.entityRef}</div>)}
+                    {n.type === 'content.returned' && <ReturnedWith payload={n.payload} />}
                     {n.type === 'invoice.auto_send_failed' && typeof n.payload.reason === 'string' && <div className="line-clamp-3 text-xs text-muted-foreground">{n.payload.reason}</div>}
                     {n.type === 'content.digest' && <DigestSummary payload={n.payload} />}
                   </div>

@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { pgTable, text, timestamp, integer, boolean, jsonb, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
+import type { NotificationType } from '@ordi/shared';
 import { pk, timestamps, createdBy, version, deletedAt } from './_shared';
 
 export const roles = pgTable('roles', {
@@ -291,7 +292,7 @@ export const activityLog = pgTable('activity_log', {
 export const notifications = pgTable('notifications', {
   id: pk(),
   userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  type: text('type').notNull(),
+  type: text('type').$type<NotificationType>().notNull(),
   dedupeKey: text('dedupe_key'),
   entityRef: text('entity_ref'),
   payload: jsonb('payload').notNull().default({}),

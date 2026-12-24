@@ -24,7 +24,7 @@ import {
   type SecretAccess, type SecretAudiencePrincipal, type SecretFieldType, type SecretEnvironment,
 } from '@ordi/shared';
 import type { z } from 'zod';
-import type { secretInputSchema, secretPatchSchema, secretFieldInputSchema } from '@ordi/shared';
+import type { NotificationType, secretInputSchema, secretPatchSchema, secretFieldInputSchema } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { effectiveProjectRole } from '../../core/access';
 import { loadRolePermissions } from '../../core/rbac';
@@ -552,7 +552,7 @@ async function notifyAccessOverride(db: Db, row: SecretRow, audience: SecretAudi
   if (!recipients.size) return;
   const stamp = Date.now();
   await db.insert(notifications).values([...recipients].map((userId) => ({
-    id: ulid(), userId, type: 'secret.access_overridden',
+    id: ulid(), userId, type: 'secret.access_overridden' as const,
     dedupeKey: `secret.access_overridden:${row.id}:${userId}:${stamp}`,
     entityRef: `project_secret:${row.id}`,
     payload: { secretId: row.id, projectId: row.projectId, title: row.name, actorName: actor.name },
@@ -746,7 +746,7 @@ const EXPIRY_LEAD_DAYS = 14;
 export async function runSecretExpiry(now = new Date()): Promise<{ notified: number }> {
   const { db } = getDb();
   const day = (offset: number) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset)).toISOString().slice(0, 10);
-  const milestones = new Map([[day(EXPIRY_LEAD_DAYS), 'secret.expiring'], [day(0), 'secret.expired']]);
+  const milestones = new Map<string, NotificationType>([[day(EXPIRY_LEAD_DAYS), 'secret.expiring'], [day(0), 'secret.expired']]);
   const due = await db.select().from(projectSecrets)
     .innerJoin(projects, eq(projects.id, projectSecrets.projectId))
     .where(and(inArray(projectSecrets.expiresAt, [...milestones.keys()]), sql`${projects.deletedAt} is null`));

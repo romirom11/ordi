@@ -8,6 +8,7 @@
  */
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { getDb, schema, eq, and } from '@ordi/db';
+import type { NotificationType } from '@ordi/shared';
 import { resetDb, seedRolesAndUsers, reqAs, json, app } from './helpers';
 import { setupWorkspace, addProjectMember, drainOutbox, type Workspace } from './agents-helpers';
 
@@ -54,7 +55,7 @@ async function openQuestion(taskId: string) {
   return row;
 }
 
-async function notificationsOf(userId: string, type: string) {
+async function notificationsOf(userId: string, type: NotificationType) {
   return getDb().db.select().from(schema.notifications)
     .where(and(eq(schema.notifications.userId, userId), eq(schema.notifications.type, type)));
 }

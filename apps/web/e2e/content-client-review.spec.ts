@@ -79,8 +79,10 @@ test('a client approves and returns posts from a link, without an account', asyn
   await page.goto(`/content?item=${good}`);
   await expect(page.getByText(/Approved by Olha \(via client link\)/)).toBeVisible();
   await page.goto(`/content?item=${long}`);
-  await expect(page.getByText('Shorter, please')).toBeVisible();
-  await expect(page.getByText('Olha (via client link)')).toBeVisible();
+  // Above the text to correct: who asked, and their words.
+  const note = page.getByTestId('returned-note');
+  await expect(note).toContainText('Olha (via client link) asked for a correction.');
+  await expect(note).toContainText('Shorter, please');
 
   await page.goto('/content');
   await page.getByRole('button', { name: 'Client approval' }).click();

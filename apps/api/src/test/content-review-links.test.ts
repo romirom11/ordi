@@ -186,6 +186,19 @@ describe('deciding', () => {
     }
   });
 
+  it('says in the bell and in the email which post came back, from whom and why', async () => {
+    const item = await post('One');
+    const link = await json(makeLink([item]));
+    // Longer than the bell shows, with an emoji where it is cut.
+    const words = `Shorter,\n\nplease ${'a'.repeat(143)}😀😀`;
+    await json(decide(tokenOf(link), await shown(tokenOf(link), item.id), { decision: 'return', comment: words, name: 'Olha' }));
+    await drainOutbox();
+    const [bell] = (await json(as('member').get('/notifications'))).data;
+    expect(bell).toMatchObject({ type: 'content.returned', entityRef: 'Solovei', payload: { title: 'Topic One', clientLink: { name: 'Olha' }, comment: `Shorter, please ${'a'.repeat(143)}😀` } });
+    const [mail] = await getDb().db.select().from(schema.emailDeliveries).orderBy(desc(schema.emailDeliveries.createdAt)).limit(1);
+    expect(mail).toMatchObject({ to: expect.stringContaining('member'), subject: 'Olha (via client link) returned a publication of Solovei with a correction' });
+  });
+
   it('refuses what changed while the page was open: the text, or only the account\'s handle', async () => {
     const item = await post('One');
     const link = await json(makeLink([item]));

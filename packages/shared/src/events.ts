@@ -89,6 +89,19 @@ export type EventType = (typeof EVENT_TYPES)[number];
  */
 export const INTERNAL_EVENT_TYPES: readonly EventType[] = ['sales.work_digest_due', 'content.digest_due', 'content.publish_due', 'automation.changed'];
 
+/** What a person hears of in the bell. The web's label for each is `notif.<type>` (apps/web/src/lib/notifications.ts). */
+export const NOTIFICATION_TYPES = [
+  'task.assigned', 'task.status_changed', 'task.input_requested',
+  'comment.mentioned', 'comment.created', 'page.mentioned',
+  'invoice.paid', 'invoice.auto_send_failed', 'payment.recorded', 'quote.accepted', 'quote.declined',
+  'leave.requested', 'leave.decided', 'git.pr_merged', 'sales.work_digest',
+  'content.returned', 'content.mentioned', 'content.digest', 'content.publish_due', 'content.publish_failed',
+  'agent.run_finished', 'agent.needs_input', 'agent.credential_expiring', 'agent.credential_expired',
+  'secret.access_overridden', 'secret.expiring', 'secret.expired', 'automation.changed', 'messenger.linked',
+] as const;
+
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+
 export const AGGREGATE_TYPES = [
   'deal',
   'lead',

@@ -25,6 +25,8 @@ extendDict({
     'notif.leave.decided': 'Leave request decided',
     'notif.git.pr_merged': 'Pull request merged',
     'notif.sales.work_digest': 'Your sales work is ready',
+    'notif.content.returned': 'A publication was returned',
+    'notif.content.mentioned': 'You were mentioned in a publication',
     'notif.content.digest': 'Tomorrow\'s publications',
     'notif.content.publish_due': 'Time to publish',
     'notif.content.publish_late': 'Approved after its time, ready to publish',
@@ -60,6 +62,8 @@ extendDict({
     'notif.leave.decided': 'Рішення щодо відпустки',
     'notif.git.pr_merged': 'Пулреквест злито',
     'notif.sales.work_digest': 'Черга продажів готова',
+    'notif.content.returned': 'Публікацію повернуто з правкою',
+    'notif.content.mentioned': 'Вас згадали в публікації',
     'notif.content.digest': 'Публікації на завтра',
     'notif.content.publish_due': 'Час публікувати',
     'notif.content.publish_late': 'Погоджено після запланованого часу, можна публікувати',
@@ -130,8 +134,10 @@ export function notifLink(n: NotifRef): string | null {
   return null;
 }
 
-/** What happened, without the record it happened to: the bell shows that on a line of its own. */
-export function notifLabel(n: NotifRef, t: (key: string, fallback?: string) => string): string {
+type T = (key: string, fallback?: string) => string;
+
+/** What happened, in words. A change order is a quote to the server; here it has its own name. */
+export function notifLabel(n: NotifRef, t: T): string {
   const type = n.payload?.kind === 'change_order' ? n.type.replace(/^quote\./, 'change.')
     // Approved after its time: one is named, several are counted.
     : n.type === 'content.publish_due' && n.payload?.late ? `content.publish_late${n.payload.count ? '_many' : ''}`
@@ -139,10 +145,15 @@ export function notifLabel(n: NotifRef, t: (key: string, fallback?: string) => s
   return t(`notif.${type}`, n.type.replace(/[._]/g, ' ')).replace('{via}', () => String(n.payload?.via ?? ''));
 }
 
-/** One line describing a notification: its label, and the ref when it has one. */
-export function notifText(n: NotifRef, t: (key: string, fallback?: string) => string): string {
-  const label = notifLabel(n, t);
-  const count = n.payload?.count as number | undefined;
-  const ref = n.entityRef ?? (n.payload?.ref as string | undefined) ?? (count ? String(count) : '');
-  return ref ? `${label}: ${ref}` : label;
+/** What it is about: the ref, and for a publication also which one, since a ref there is only its brand. */
+export function notifAbout(n: NotifRef): string {
+  const ref = n.entityRef ?? (n.payload?.ref as string | undefined) ?? (n.payload?.count ? String(n.payload.count) : '');
+  const title = n.type.startsWith('content.') ? (n.payload?.title as string | undefined) : undefined;
+  return [ref, title].filter(Boolean).join(': ');
+}
+
+/** One line describing a notification: its label, and what it is about when it says. */
+export function notifText(n: NotifRef, t: T): string {
+  const [label, about] = [notifLabel(n, t), notifAbout(n)];
+  return about ? `${label}: ${about}` : label;
 }
