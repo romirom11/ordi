@@ -354,7 +354,7 @@ function Preview({ preview: p }: { preview: SuggestionPreview }) {
   }
   return (
     <div className="mt-2 max-w-xl rounded-md bg-muted/60 px-2.5 py-1.5">
-      <ul className="max-h-40 overflow-y-auto">
+      <ul className="max-h-52 overflow-y-auto">
         {p.lines.map((l, i) => (
           <li key={i} className="flex items-baseline gap-3 py-0.5">
             <span className="min-w-0 flex-1 break-words">{l.label}{l.detail && <span className="text-muted-foreground"> · {l.detail}</span>}</span>

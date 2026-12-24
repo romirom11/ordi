@@ -19,7 +19,7 @@ import { broadcaster } from '../../core/events';
 import { logger } from '../../lib/logger';
 import { localDateKey, localHour, safeTimeZone } from '../../lib/timezone';
 import { env } from '../../env';
-import { mayHave, peopleAccess, projectVisibilities, type Needs } from './access';
+import { mayHave, peopleAccess, projectVisibilities, projectsOf, type Needs } from './access';
 import type { FindInput, Match, SuggestionCheck } from './check';
 import { CHECKS, checkOf } from './checks';
 import { checkRuns, personSettings, workspaceRules } from './settings';
@@ -50,10 +50,11 @@ export async function findMatches(check: SuggestionCheck, input: FindInput): Pro
   const out = new Map<string, Found>();
   for (const m of await check.find(input) as Match<Record<string, unknown>>[]) {
     const subjectKey = m.subjectKey ?? m.subjectId;
+    const facts = JSON.parse(JSON.stringify(m.facts)) as Record<string, unknown>;
     out.set(subjectKey, {
       subjectType: m.subjectType, subjectId: m.subjectId, subjectKey, people: m.people, fingerprint: m.fingerprint, score: Math.round(m.score),
-      needs: { permissions: [...new Set([...check.permissions, ...(m.permissions ?? [])])], projectId: m.projectId ?? null, projectRole: m.projectRole ?? 'viewer' },
-      facts: JSON.parse(JSON.stringify(m.facts)) as Record<string, unknown>,
+      needs: { permissions: [...new Set([...check.permissions, ...(m.permissions ?? [])])], projectId: m.projectId ?? null, projectRole: m.projectRole ?? 'viewer', alsoNames: check.projectsOf?.(facts) ?? [] },
+      facts,
     });
   }
   return out;
@@ -96,7 +97,7 @@ export async function runCheckPass(check: SuggestionCheck, input: { now: Date; s
     const rowOf = new Map(live.map((r) => [r.subjectKey, r]));
 
     const people = await peopleAccess(tx, [...matches.values()].flatMap((m) => m.people));
-    const visibilities = await projectVisibilities(tx, [...matches.values()].map((m) => m.needs.projectId));
+    const visibilities = await projectVisibilities(tx, [...matches.values()].flatMap((m) => projectsOf(m.needs)));
     const holderOf = (m: Found): string | null =>
       m.people.find((id): id is string => !!id && people.has(id) && mayHave(people.get(id)!, m.needs, visibilities)) ?? null;
 

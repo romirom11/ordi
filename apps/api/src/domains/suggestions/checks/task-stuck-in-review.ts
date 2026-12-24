@@ -122,7 +122,7 @@ export const taskStuckInReview = defineCheck<Facts>({
     const access = await peopleAccess(db, rows.flatMap((r) => (r.assignees ?? []).filter((a) => a.person).map((a) => a.id)));
     const visibilities = await projectVisibilities(db, rows.map((r) => r.project_id));
     const mayOpen = (id: string, projectId: string): boolean =>
-      access.has(id) && mayHave(access.get(id)!, { permissions: ['projects.read'], projectId, projectRole: 'viewer' }, visibilities);
+      access.has(id) && mayHave(access.get(id)!, { permissions: ['projects.read'], projectId, projectRole: 'viewer', alsoNames: [] }, visibilities);
 
     return rows.flatMap((r) => {
       const entered = new Date(r.entered_at);

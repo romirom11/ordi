@@ -20,7 +20,7 @@ import { SortHeader, sortRows, useStatusRank, useTableSort } from '../components
 import { TransactionsTab, AddIncomeDialog } from '../components/finance/ledger';
 import { MoneyByMonth } from '../components/finance/MoneyByMonth';
 import { DocumentForm, type DocumentFormValues } from '../components/finance/DocumentForm';
-import { BillHoursButton } from '../components/finance/BillHours';
+import { BillHoursButton, BillHoursFromLink } from '../components/finance/BillHours';
 import { queryView } from '../components/finance/queryState';
 import { LoadFailed, StaleNotice } from '../components/finance/notices';
 import { QuotesView } from '../components/finance/QuotesView';
@@ -84,6 +84,7 @@ export function FinancePage() {
           </div>
         }
       />
+      <BillHoursFromLink />
       <Reveal key={tab}>
         {tab === 'dashboard' && <DashboardView onOpenTransactions={() => setTab('transactions')} />}
         {tab === 'invoices' && <InvoicesOrRecurring><InvoicesView /></InvoicesOrRecurring>}

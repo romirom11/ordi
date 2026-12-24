@@ -3,6 +3,7 @@
  * itself both come from `unbilledTime` and `timeInvoices`, so what a person
  * was shown is what gets made.
  */
+import { createHash } from 'node:crypto';
 import { getDb, schema, eq, sql } from '@ordi/db';
 import { computeDocumentTotals, lineAmount, type TimeInvoiceSelection } from '@ordi/shared';
 import type { Actor } from '../../context';
@@ -12,8 +13,8 @@ import { hasPerm } from '../../core/rbac';
 import { entryCurrency, hasNoRate, isUnbilled } from '../time/billing';
 import type { DbOrTx } from './ledger.service';
 
-interface UnbilledRow {
-  id: string; task_id: string; project_id: string; user_id: string; duration_seconds: number;
+export interface UnbilledRow {
+  id: string; company_id: string; task_id: string; project_id: string; user_id: string; duration_seconds: number;
   hourly_rate: string; has_no_rate: boolean; currency: string; task_title: string; user_name: string; day: string;
   project_name: string; project_key: string; project_visibility: 'workspace' | 'private';
 }
@@ -27,8 +28,8 @@ export interface TimeInvoice {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
-const isRated = (r: UnbilledRow) => !r.has_no_rate;
-const hoursOf = (rows: UnbilledRow[]) => round2(rows.reduce((sum, r) => sum + Number(r.duration_seconds), 0) / 3600);
+export const isRated = (r: UnbilledRow) => !r.has_no_rate;
+export const hoursOf = (rows: UnbilledRow[]) => round2(rows.reduce((sum, r) => sum + Number(r.duration_seconds), 0) / 3600);
 
 /**
  * The projects a selection may bill: those the actor can open. One it cannot
@@ -50,14 +51,18 @@ function inPeriod(sel: Pick<TimeInvoiceSelection, 'from' | 'to'>) {
   ], sql` and `);
 }
 
+/** Whose hours, and from when. Without `companyIds`, every client's. */
+type TimeOf = Pick<TimeInvoiceSelection, 'from' | 'to'> & { companyIds?: readonly string[] };
+
 /**
- * The client's unbilled hours in these projects. `lock` is for billing them:
- * a request billing the same ones waits, then finds them taken.
+ * The clients' unbilled hours in these projects; null is every project, for a
+ * caller that holds them to somebody's access itself. `lock` is for billing
+ * them: a request billing the same ones waits, then finds them taken.
  */
-export async function unbilledTime(db: DbOrTx, sel: TimeInvoiceSelection, projectIds: string[], lock = false): Promise<UnbilledRow[]> {
-  if (!projectIds.length) return [];
+export async function unbilledTime(db: Pick<DbOrTx, 'execute'>, sel: TimeOf, projectIds: readonly string[] | null, lock = false): Promise<UnbilledRow[]> {
+  if (projectIds?.length === 0 || sel.companyIds?.length === 0) return [];
   return await db.execute(sql`
-    select te.id, te.task_id, te.project_id, te.user_id, te.duration_seconds, te.hourly_rate, ${hasNoRate} as has_no_rate, ${entryCurrency} as currency,
+    select te.id, p.company_id, te.task_id, te.project_id, te.user_id, te.duration_seconds, te.hourly_rate, ${hasNoRate} as has_no_rate, ${entryCurrency} as currency,
            to_char(te.started_at at time zone 'UTC', 'YYYY-MM-DD') as day,
            t.title as task_title, u.name as user_name,
            p.name as project_name, p.key as project_key, p.visibility as project_visibility
@@ -65,9 +70,9 @@ export async function unbilledTime(db: DbOrTx, sel: TimeInvoiceSelection, projec
     join tasks t on t.id = te.task_id
     join users u on u.id = te.user_id
     join projects p on p.id = te.project_id
-    where ${isUnbilled} and p.company_id = ${sel.companyId}
-      and te.project_id in (${sql.join(projectIds.map((id) => sql`${id}`), sql`, `)})
-      and ${inPeriod(sel)}
+    where ${isUnbilled} and ${inPeriod(sel)}
+      ${sel.companyIds ? sql`and p.company_id = any(${sql.param([...sel.companyIds])}::text[])` : sql``}
+      ${projectIds ? sql`and te.project_id = any(${sql.param([...projectIds])}::text[])` : sql``}
     order by te.started_at, te.id
     ${lock ? sql`for update of te` : sql``}`) as unknown as UnbilledRow[];
 }
@@ -116,6 +121,13 @@ export function timeInvoices(rows: UnbilledRow[], sel: TimeInvoiceSelection, fal
   });
 }
 
+/**
+ * Stands for the lines a person was shown: a total stays the same when hours
+ * move to another task at the same rate, and this does not.
+ */
+export const linesRev = (i: Pick<TimeInvoice, 'currency' | 'lines'>): string =>
+  createHash('sha256').update(JSON.stringify([i.currency, i.lines.map(({ item }) => [item.description, item.quantity, item.unitPrice])])).digest('hex').slice(0, 16);
+
 /** The one invoice to make of these hours, or a refusal that says what is missing. */
 export function pickTimeInvoice(rows: UnbilledRow[], sel: TimeInvoiceSelection, fallback: string): TimeInvoice {
   if (!rows.length) throw err.domain('No unbilled billable time entries in this period');
@@ -154,7 +166,7 @@ export async function previewTimeInvoice(actor: Actor, sel: Omit<TimeInvoiceSele
   const selected = sel.projectIds && new Set(await billableProjects(actor, sel.projectIds));
   const reachable = await billableProjects(actor);
   const selection: TimeInvoiceSelection = { ...sel, projectIds: sel.projectIds ?? reachable };
-  const all = await unbilledTime(db, selection, reachable);
+  const all = await unbilledTime(db, { ...selection, companyIds: [sel.companyId] }, reachable);
   const rows = selected ? all.filter((r) => selected.has(r.project_id)) : all;
 
   // The dashboard and the client page count these hours too: say why they are not on the list.
@@ -165,7 +177,10 @@ export async function previewTimeInvoice(actor: Actor, sel: Omit<TimeInvoiceSele
   const seen = all.reduce((sum, r) => sum + Number(r.duration_seconds), 0);
 
   const byProject = new Map<string, UnbilledRow[]>();
-  for (const r of all) byProject.set(r.project_id, [...(byProject.get(r.project_id) ?? []), r]);
+  for (const r of all) {
+    const own = byProject.get(r.project_id);
+    if (own) own.push(r); else byProject.set(r.project_id, [r]);
+  }
   const mayEditRates = !actor.readOnly && (hasPerm(actor, 'time.manage') || hasPerm(actor, 'finance.settings'));
   const projects = [...byProject].map(([projectId, own]) => ({
     projectId, projectName: own[0]!.project_name, projectKey: own[0]!.project_key,
@@ -183,6 +198,8 @@ export async function previewTimeInvoice(actor: Actor, sel: Omit<TimeInvoiceSele
       currency: i.currency, hours: i.hours,
       lines: i.lines.map(({ item }) => ({ description: item.description, quantity: item.quantity, unitPrice: item.unitPrice, amount: lineAmount(item) })),
       ...i.totals,
+      /** Send it back as expectedRev: the invoice is refused when its lines are no longer these. */
+      rev: linesRev(i),
     })),
     /** Hours with no rate in the selection; on the invoice at 0 only with includeUnrated. */
     unrated: { ...unratedTime(rows), included: !!sel.includeUnrated },

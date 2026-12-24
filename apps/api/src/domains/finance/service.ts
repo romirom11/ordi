@@ -31,7 +31,7 @@ import { env } from '../../env';
 import { renderInvoicePdf } from './pdf';
 import { receivedPayments, revenueInvoices } from './revenue';
 import { isUnbilled } from '../time/billing';
-import { billableProjects, pickTimeInvoice, unbilledTime, unratedTime } from './time-invoice';
+import { billableProjects, linesRev, pickTimeInvoice, unbilledTime, unratedTime } from './time-invoice';
 import * as ledger from './ledger.service';
 import type { By, DbOrTx } from './ledger.service';
 
@@ -826,10 +826,12 @@ export async function invoiceFromTime(actor: Actor, input: InvoiceFromTimeInput)
   const projectIds = await billableProjects(actor, input.projectIds);
   const id = ulid();
   return db.transaction(async (tx) => {
-    const unbilled = await unbilledTime(tx, input, projectIds, true);
-    const { lines, totals, hours, currency, projectIds: billedFrom } = pickTimeInvoice(unbilled, input, company.defaultCurrency);
+    const unbilled = await unbilledTime(tx, { ...input, companyIds: [input.companyId] }, projectIds, true);
+    const picked = pickTimeInvoice(unbilled, input, company.defaultCurrency);
+    const { lines, totals, hours, currency, projectIds: billedFrom } = picked;
     const differs = (expected: number | undefined, actual: number) => expected !== undefined && Math.abs(expected - actual) >= 0.005;
-    if (differs(input.expectedTotal, totals.total) || differs(input.expectedHours, hours)) {
+    if (differs(input.expectedTotal, totals.total) || differs(input.expectedHours, hours)
+      || (input.expectedRev !== undefined && input.expectedRev !== linesRev(picked))) {
       throw err.domain('These hours changed since the preview. Look at it again before creating the invoice', { code: 'preview_changed', total: totals.total, hours });
     }
     const items = lines.map((l) => l.item);
