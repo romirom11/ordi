@@ -116,6 +116,9 @@ menu built in `src/tray.rs`:
     lime colour while something waits and the ring's colour otherwise.
   - The tooltip is "ordi" alone, or "ordi · Inbox: 3" in the person's language
     (Linux trays show no tooltip).
+  - The number is the one next to Inbox in the left menu (`GET /inbox/count`):
+    questions put to you, leave and agents' proposals to decide, publications to
+    approve or to publish, and today's suggestions you have not seen.
 - **Images.** `icons/tray-template.png` is a black silhouette with transparency:
   macOS colours it to suit a light or dark menu bar. `icons/tray.png` and
   `icons/tray-waiting.png` (Windows, Linux) carry the mark's background, because

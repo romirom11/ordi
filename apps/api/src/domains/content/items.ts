@@ -27,8 +27,8 @@ import { ulid } from 'ulid';
 import type { z } from 'zod';
 import {
   canMoveContentItem, canonicalJson, checkContentText, docToText, contentItemVisibleToGuest,
-  CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_GUEST_STATUSES, CONTENT_UPSERT_FIELDS,
-  type contentItemInputSchema, type contentItemPatchSchema, type contentItemListQuerySchema, type contentItemUpsertSchema,
+  CONTENT_ITEM_TYPES_WITH_TARGET, CONTENT_GUEST_STATUSES, CONTENT_UPSERT_FIELDS, contentItemListQuerySchema,
+  type contentItemInputSchema, type contentItemPatchSchema, type contentItemUpsertSchema,
   type contentItemReturnSchema, type contentItemPublishedSchema, type contentCommentInputSchema,
   type contentItemAssetAttachSchema, type contentItemAssetOrderSchema,
   type ContentItemStatus, type ContentItemType, type ContentTextWarning, type ContentMediaWarning,
@@ -43,7 +43,7 @@ import { err } from '../../lib/errors';
 import { assertNotOnItsWay, assertNotSending } from './delivery-hold';
 import { channelsOf, deliveriesOf, deliveryView, filesOf, type ContentDeliveryView } from './delivery-state';
 import { extractMentions } from '../kb/service';
-import { assertBrand, assertItem, assertItemWriter, isGuest, visibleBrands, type BrandRow, type ItemRow } from './access';
+import { assertBrand, assertItem, assertItemWriter, isGuest, isProjectMember, visibleBrands, type BrandRole, type BrandRow, type ItemRow } from './access';
 import { assertTypeKeepsLink, cancelTouchOnDelete, completeTouchOnPublish, syncTouchOnEdit } from './crm-links';
 import { itemMediaViews, type ContentItemAssetView } from './media';
 
@@ -298,7 +298,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
     const b = brandById.get(i.brandId)!;
     const a = accountById.get(i.accountId)!;
     const role = effectiveProjectRole(actor, { id: b.brand.projectId, visibility: b.visibility as 'workspace' | 'private' });
-    const member = role === 'member' || role === 'admin';
+    const member = isProjectMember(role);
     const itemParts = parts.get(i.id) ?? [];
     const rubric = i.rubricId ? rubricById.get(i.rubricId) : null;
     const approval = approvals.get(i.id);
@@ -408,10 +408,8 @@ export async function getItem(actor: Actor, id: string): Promise<ContentItemView
   return cardView(actor, item);
 }
 
-export async function listItems(actor: Actor, q: z.infer<typeof contentItemListQuerySchema>): Promise<ContentItemView[]> {
-  let brandIds = (await visibleBrands(actor)).map((b) => b.id);
-  if (q.brandId) brandIds = brandIds.filter((id) => id === q.brandId);
-  if (!brandIds.length) return [];
+/** Which publications a list holds: the brands given, what a guest may see of them, and the filters asked for. */
+function listConds(actor: Actor, brandIds: string[], q: z.infer<typeof contentItemListQuerySchema>): (SQL | undefined)[] {
   const { db } = getDb();
   const conds: (SQL | undefined)[] = [inArray(contentItems.brandId, brandIds), isNull(contentItems.deletedAt)];
   // A guest sees publications from review on, a paused one by the status it left (KD3).
@@ -436,10 +434,36 @@ export async function listItems(actor: Actor, q: z.infer<typeof contentItemListQ
     q.to ? lt(contentItems.publishAt, new Date(q.to)) : undefined,
   );
   conds.push(q.undated === '1' ? or(dated, isNull(contentItems.publishAt)) : dated);
-  const rows = await db.select().from(contentItems).where(and(...conds))
+  return conds;
+}
+
+export async function listItems(actor: Actor, q: z.infer<typeof contentItemListQuerySchema>): Promise<ContentItemView[]> {
+  let brandIds = (await visibleBrands(actor)).map((b) => b.id);
+  if (q.brandId) brandIds = brandIds.filter((id) => id === q.brandId);
+  if (!brandIds.length) return [];
+  const rows = await getDb().db.select().from(contentItems).where(and(...listConds(actor, brandIds, q)))
     .orderBy(sql`${contentItems.publishAt} asc nulls last`, asc(contentItems.createdAt), asc(contentItems.id))
     .limit(q.limit);
   return itemViews(actor, rows);
+}
+
+/** What the Inbox asks the list for under "In review" (web: useContentReviewQueue). */
+const IN_REVIEW = contentItemListQuerySchema.parse({ status: 'in_review', undated: '1' });
+
+/**
+ * How many publications in review the actor may approve: the Inbox's "In
+ * review", counted for its badge. The same publications as that list, kept
+ * to the ones whose `access.review` it says yes to. In review, that is the
+ * actor's role on the brand's project alone, so it is settled per brand
+ * here and the publications are counted in SQL, none of them read. `brands`
+ * are the visible ones (visibleBrandRoles).
+ */
+export async function countInReview(actor: Actor, brands: BrandRole[]): Promise<number> {
+  const brandIds = brands.filter((b) => isProjectMember(b.role)).map((b) => b.id);
+  if (!brandIds.length) return 0;
+  const [row] = await getDb().db.select({ n: sql<number>`count(*)::int` }).from(contentItems)
+    .where(and(...listConds(actor, brandIds, IN_REVIEW)));
+  return Number(row?.n ?? 0);
 }
 
 // ── Validation of references ──
