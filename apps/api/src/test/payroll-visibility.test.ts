@@ -11,6 +11,9 @@ import { runRecurringPayments } from '../workers/scheduled';
 import { PAYROLL_ROOTS } from '../domains/finance/payroll';
 import { budgetRunningOut } from '../domains/suggestions/checks/budget-running-out';
 import { runSuggestions } from '../domains/suggestions/engine';
+import { dismissSuggestion } from '../domains/suggestions/service';
+import { describeCalls } from '../domains/automations/dry-run-view';
+import { buildAccessContext } from '../core/access';
 import { resetDb, seedRolesAndUsers, reqAs, json, userWith } from './helpers';
 
 vi.mock('../lib/s3', () => import('./s3-mock'));
@@ -47,7 +50,7 @@ beforeAll(async () => {
 // Every test has the books to itself.
 beforeEach(async () => {
   const { db } = getDb();
-  for (const table of [schema.expenses, schema.recurringPayments, schema.expenseCategories, schema.ledgerTransactions, schema.activityLog, schema.suggestions, schema.projects]) await db.delete(table);
+  for (const table of [schema.expenses, schema.recurringPayments, schema.expenseCategories, schema.ledgerTransactions, schema.activityLog, schema.suggestions, schema.timeEntries, schema.tasks, schema.projects]) await db.delete(table);
   salaries = await category('Salaries', accounts['5000']);
   hosting = await category('Hosting', accounts['5100']);
 });
@@ -473,5 +476,47 @@ describe('the budget of a project', () => {
     expect(await cards()).toEqual([]);
     await spend(PAY, salaries);
     expect((await cards()).map((c) => c.permissions)).toEqual([['finance.read', 'finance.read_costs']]);
+    // Hours alone say it as well: only a salary brought this card.
+    await getDb().db.update(schema.projectBudgets).set({ amount: null, currency: null, hours: '1' }).where(eq(schema.projectBudgets.projectId, project));
+    const [statusId, taskId] = [ulid(), ulid()];
+    await getDb().db.insert(schema.taskStatuses).values({ id: statusId, projectId: project, name: 'Done', category: 'done' });
+    await getDb().db.insert(schema.tasks).values({ id: taskId, projectId: project, number: 0, title: 'Work', statusId, createdBy: await id(lead) });
+    await getDb().db.insert(schema.timeEntries).values({ id: ulid(), taskId, projectId: project, userId: await id(lead), startedAt: new Date(`${longAgo}T10:00:00Z`), durationSeconds: 7200 });
+    expect(await cards()).toMatchObject([{ state: 'used_up', permissions: ['finance.read_costs'] }]);
+  });
+
+  it('a card put away with payroll in its numbers keeps needing costs', async () => {
+    const { db } = getDb();
+    const me = await id(boss);
+    await db.update(schema.projects).set({ leadId: me }).where(eq(schema.projects.id, project));
+    await spend(800);
+    await runSuggestions(new Date());
+    const stored = async () => (await db.select().from(schema.suggestions).where(eq(schema.suggestions.userId, me)))[0]!;
+    expect((await stored()).permissions).not.toContain('finance.read_costs');
+    // Booked after the last pass: the card shows it, and what is stored has to say what it takes to read.
+    await expense(100, NAME, salaries, { projectId: project, date: TODAY });
+    await dismissSuggestion(await actorOf(boss), (await stored()).id);
+    expect(await stored()).toMatchObject({ status: 'dismissed', facts: { parts: [{ percent: 90 }] } });
+    expect((await stored()).permissions).toContain('finance.read_costs');
+  });
+
+  async function actorOf(who: Person): Promise<any> {
+    const me = (await ok(who.get('/me'))).user;
+    const [u] = await getDb().db.select().from(schema.users).where(eq(schema.users.id, me.id));
+    const granted = await getDb().db.select().from(schema.rolePermissions).where(eq(schema.rolePermissions.roleId, u!.roleId));
+    const permissions = new Set(granted.map((g) => g.permission)) as any;
+    return { userId: u!.id, actorType: 'user', roleId: u!.roleId, roleName: 'Custom', email: u!.email, name: u!.name, locale: 'en', timezone: 'UTC', readOnly: false, tokenScopes: null, access: await buildAccessContext(u!.id, permissions, false, 'user') };
+  }
+
+  it('what an agent on trial would book as payroll is not read without costs, by the category’s name or id', async () => {
+    const other = await expense(5, 'Servers', hosting);
+    const rows = [
+      ['create_expense', { amount: PAY, description: NAME, category: ' salaries' }], ['create_expense', { amount: PAY, description: NAME, category: salaries }],
+      ['update_expense', { expenseId: other, amount: PAY, description: NAME, category: 'Salaries' }], ['create_expense', { amount: 7, description: 'Fonts', category: 'Hosting' }],
+    ].map(([tool, args], seq) => ({ id: ulid(), seq, tool, connector: null, arguments: args, approval: null })) as any;
+    const seen = await describeCalls(await actorOf(lead), rows, false);
+    expect(seen.map((c) => c.arguments && (c.arguments as any).amount)).toEqual([null, null, null, 7]);
+    expect(JSON.stringify(seen)).not.toContain(NAME);
+    expect((await describeCalls(await actorOf(boss), rows, false)).map((c) => (c.arguments as any).amount)).toEqual([PAY, PAY, PAY, 7]);
   });
 });

@@ -160,7 +160,8 @@ function ofProject(p: Row, b: ProjectBudget, people: string[], access: ReadonlyM
     const worst = [...parts].sort((x, y) => RANK[y.state] - RANK[x.state] || shareOf(y) - shareOf(x));
     const top = worst[0]!;
     const own = parts.find(isMoney);
-    const withPay = sight === 2 && own?.used !== b.moneyWithoutPayroll?.used;
+    // Payroll is in its numbers, or is all there is to it.
+    const withPay = sight === 2 && (!p.running || own?.used !== b.moneyWithoutPayroll?.used);
     return {
       // Somebody else's card may say other things: it is another card.
       subjectType: 'project', subjectId: p.id, subjectKey: [p.id, id, top.state, ...(top.month ? [top.month] : [])].join(':'), projectId: p.id, people: [id],

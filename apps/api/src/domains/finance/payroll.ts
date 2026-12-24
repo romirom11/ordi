@@ -153,5 +153,11 @@ export async function isPayrollAccount(id: string): Promise<boolean> {
   return (await getDb().db.execute(sql`select 1 where ${id} in ${payrollAccounts}`)).length > 0;
 }
 
+/** Whether what is filed in this category, given by its id or name, is payroll. */
+export async function isPayrollCategory(idOrName: string): Promise<boolean> {
+  return (await getDb().db.execute(sql`
+    select 1 from expense_categories c where (c.id = ${idOrName} or c.id = ${categoryNamed(idOrName)}) and c.account_id in ${payrollBooks}`)).length > 0;
+}
+
 /** Whether what is filed in a category on this account is payroll. */
 export const onPayrollBooks = (accountId: SQLWrapper): SQL<boolean> => sql<boolean>`coalesce(${accountId} in ${payrollBooks}, false)`;
