@@ -36,8 +36,13 @@ async function midY(page: Page, locator: ReturnType<Page['locator']>) {
   return box!.y + box!.height / 2;
 }
 
-test('CRM tabs and their search, filters and actions share one compact line', async ({ page }, info) => {
+interface Records { stamp: string; me: { user: { id: string; name: string } }; projectCount: number }
+let records: Records | undefined;
+
+/** Signed in, with the companies, leads and deal every test here looks at: made once. */
+async function start(page: Page): Promise<Records> {
   await login(page);
+  if (records) return records;
   const me = await api<{ user: { id: string; name: string } }>(page, 'get', '/me');
   const stamp = Date.now().toString(36);
   const acme = await api<{ id: string }>(page, 'post', '/companies', { name: `Acme ${stamp}`, status: 'active' });
@@ -52,7 +57,12 @@ test('CRM tabs and their search, filters and actions share one compact line', as
   await api(page, 'post', '/deals', {
     companyId: acme.id, title: `Retainer ${stamp}`, stageId: stageList[0]!.id, projectId: projects.data[0]?.id ?? null, amount: 4000,
   });
+  records = { stamp, me, projectCount: projects.data.length };
+  return records;
+}
 
+test('CRM tabs and their search, filters and actions share one compact line', async ({ page }, info) => {
+  const { stamp, me } = await start(page);
   await page.setViewportSize(WIDE);
   await page.goto('/crm/leads');
   // The CRM's own tabs, not the app's strip of open tabs above them.
@@ -124,10 +134,13 @@ test('CRM tabs and their search, filters and actions share one compact line', as
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.getByTestId('filter-chips')).toHaveCount(0);
   await expect(page.getByText(`New lead ${stamp}`)).toBeVisible();
+});
 
-  // Every CRM tab at each width: one line of tabs and controls where they fit,
-  // the controls on a row of their own under the tabs where they do not, never overflowing.
-  for (const size of [WIDE, NARROW, TABLET, PHONE]) {
+// Every CRM tab at each width: one line of tabs and controls where they fit,
+// the controls on a row of their own under the tabs where they do not, never overflowing.
+for (const size of [WIDE, NARROW, TABLET, PHONE]) {
+  test(`every CRM tab fits a window ${size.width} px wide`, async ({ page }, info) => {
+    const { stamp } = await start(page);
     await page.setViewportSize(size);
     for (const tab of ['work', 'leads', 'deals', 'companies', 'playbooks', 'analytics']) {
       await page.goto(`/crm/${tab}`);
@@ -151,10 +164,14 @@ test('CRM tabs and their search, filters and actions share one compact line', as
       }
       await page.screenshot({ path: info.outputPath(`${tab}-${size.width}.png`), animations: 'disabled' });
     }
-  }
+  });
+}
 
+test('the pipeline filters by project', async ({ page }) => {
+  const { stamp, projectCount } = await start(page);
   // Pipeline: the project filter, offered once a deal is linked to a project.
-  expect(projects.data.length, 'the seed has a project to link the deal to').toBeGreaterThan(0);
+  expect(projectCount, 'the seed has a project to link the deal to').toBeGreaterThan(0);
+  await page.setViewportSize(PHONE);
   await page.goto('/crm/deals');
   await expect(page.getByText(`Retainer ${stamp}`)).toBeVisible();
   await page.getByRole('button', { name: 'Filter', exact: true }).click();
@@ -165,7 +182,10 @@ test('CRM tabs and their search, filters and actions share one compact line', as
   await expect(page.getByText(`Retainer ${stamp}`)).toHaveCount(0);
   await page.getByRole('button', { name: 'No project ×' }).click();
   await expect(page.getByText(`Retainer ${stamp}`)).toBeVisible();
+});
 
+test('companies filter by status', async ({ page }) => {
+  const { stamp } = await start(page);
   // Companies: the status filter moved behind the Filter button, as a chip once set (a company in status "lead" reads Prospect).
   await page.setViewportSize(WIDE);
   await page.goto('/crm/companies');
