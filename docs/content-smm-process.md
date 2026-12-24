@@ -141,7 +141,8 @@ send it to the client. An agent can make the link too, with
 - The card says who approved it "via client link". The name is what they
   typed, so send the link only to the person who decides.
 - The link works for 14 days unless you choose otherwise. "Turn off" stops
-  it at once; what was decided stays.
+  it at once; what was decided stays. When somebody leaves the team, turn
+  off the links they could copy: a link works for whoever has it.
 
 ## 5. Publish (the publisher agent)
 

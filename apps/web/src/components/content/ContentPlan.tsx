@@ -138,7 +138,7 @@ export function ContentPlan({ brands, brandsLoading, creating, onCreating, accou
           <IconButton onClick={() => step(1)} aria-label={t('content.next')}><ChevronRight size={15} /></IconButton>
         </Tooltip>
       </div>
-      <h2 className="text-sm font-semibold capitalize" data-testid="content-range">{title}</h2>
+      <h2 className="text-sm font-semibold first-letter:uppercase" data-testid="content-range">{title}</h2>
       <Button
         size="sm"
         variant={showUndated ? 'outline' : 'ghost'}
