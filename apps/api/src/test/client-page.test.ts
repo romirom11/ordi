@@ -533,6 +533,9 @@ describe('deciding', () => {
     await reviewLink(items.slice(0, 1));
     // The smaller link adds nothing to the fuller one.
     expect((await page(link)).posts).toEqual([{ brand: 'Blog', count: 2, link: new URL(two.url).pathname }]);
+    // In the client's language, when the team set one.
+    await set(companyId, { language: 'uk' });
+    expect((await page(link)).posts[0]!.link).toBe(`${new URL(two.url).pathname}?lang=uk`);
     expect((await portal(companyId)).postsWithoutLink).toEqual([{ brand: 'Blog', posts: 1 }]);
     expect((await owner.del(`/content/review-links/${two.id}`)).status).toBe(200);
     expect((await page(link)).posts).toEqual([expect.objectContaining({ count: 1 })]);

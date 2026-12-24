@@ -10,18 +10,18 @@
  */
 import { useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Check, Download, ExternalLink, MessageSquare } from 'lucide-react';
-import { api, ApiError } from '../../lib/api';
-import { useT } from '../../lib/i18n';
+import { ArrowLeft, Check, Download, ExternalLink, MessageSquare } from 'lucide-react';
+import { api, ApiError, appOrigin } from '../../lib/api';
+import { useLocale, useT, type Locale } from '../../lib/i18n';
 import { resolveFileSrc } from '../../lib/uploads';
-import { Button, Card, Input, Skeleton, Textarea, fmtDate } from '../../components/ui';
+import { Button, Card, Input, Skeleton, Textarea } from '../../components/ui';
 import { NetworkPreview } from '../../components/content/NetworkPreview';
 import { BrandDot } from '../../components/content/shared';
-import { fmtWhen } from '../../components/content/itemBits';
 import { isImageMime, isVideoMime } from '../../components/content/mediaHelpers';
 import { fill } from '../../components/content/i18n';
 import '../../components/content/planI18n';
 import '../../components/content/reviewI18n';
+import { formats } from './portalWords';
 
 interface ReviewFile { filename: string; mime: string; size: number; src: string }
 interface ReviewItem {
@@ -52,6 +52,7 @@ interface Decided extends Answer { item: ReviewItem }
 
 export function PublicReviewPage({ token }: { token: string }) {
   const t = useT();
+  const locale = useLocale();
   const q = useQuery({
     queryKey: ['public-review', token],
     queryFn: () => api.get<ReviewPayload>(`/r/${encodeURIComponent(token)}`),
@@ -89,6 +90,11 @@ export function PublicReviewPage({ token }: { token: string }) {
   return (
     <Frame>
       <header className="mb-6">
+        {cameFromClientPage() && (
+          <button type="button" onClick={() => window.history.back()} className="-ml-1 mb-3 inline-flex items-center gap-1.5 rounded p-1 text-sm text-muted-foreground hover:text-foreground hover:underline">
+            <ArrowLeft size={14} aria-hidden /> {t('review.back')}
+          </button>
+        )}
         <div className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
           {workspace.logo ? <img src={workspace.logo} alt={workspace.name} className="h-8 w-auto max-w-[160px] object-contain" /> : <span className="font-medium">{workspace.name}</span>}
         </div>
@@ -124,15 +130,23 @@ export function PublicReviewPage({ token }: { token: string }) {
           </Card>
         )}
       </div>
-      <footer className="mt-8 text-center text-xs text-faint">{fill(t('review.until'), { date: fmtDate(expiresAt) })}</footer>
+      <footer className="mt-8 text-center text-xs text-faint">{fill(t('review.until'), { date: formats(locale).day(expiresAt) })}</footer>
     </Frame>
   );
 }
 
-/** The time in the reader's own zone, named: the client may sit in another one than the team. */
-function whenLabel(iso: string): string {
-  const zone = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' }).formatToParts(new Date(iso)).find((p) => p.type === 'timeZoneName')?.value;
-  return zone ? `${fmtWhen(iso)} (${zone})` : fmtWhen(iso);
+/** The time in the page's language and the reader's own zone, named: the client may sit in another one than the team. */
+function whenLabel(iso: string, locale: Locale): string {
+  const tag = locale === 'uk' ? 'uk-UA' : navigator.language.startsWith('en') ? navigator.language : 'en-GB';
+  return new Date(iso).toLocaleString(tag, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+}
+
+/**
+ * Whether one step back in this tab is the client's page. Only asked, never
+ * written anywhere: that page's address opens all that it shows.
+ */
+function cameFromClientPage(): boolean {
+  return window.history.length > 1 && document.referrer.startsWith(`${appOrigin()}/portal/`);
 }
 
 function Post({ token, item: i, answer, gone, held, color, name, onDecided, onStale }: {
@@ -145,6 +159,7 @@ function Post({ token, item: i, answer, gone, held, color, name, onDecided, onSt
   onStale: () => Promise<boolean>;
 }) {
   const t = useT();
+  const locale = useLocale();
   const [asking, setAsking] = useState(false);
   const [comment, setComment] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -186,7 +201,7 @@ function Post({ token, item: i, answer, gone, held, color, name, onDecided, onSt
   return (
     <article ref={top} className="scroll-mt-4 rounded-xl border border-border bg-card" aria-label={`${i.account.network.name} ${i.account.handle}`} data-testid="review-post">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 text-[13px]">
-        <span className="font-medium">{i.publishAt ? fill(t(!i.channel && new Date(i.publishAt).getTime() < Date.now() ? 'review.wasPlanned' : 'review.goesOut'), { when: whenLabel(i.publishAt) }) : t('review.noTime')}</span>
+        <span className="font-medium">{i.publishAt ? fill(t(!i.channel && new Date(i.publishAt).getTime() < Date.now() ? 'review.wasPlanned' : 'review.goesOut'), { when: whenLabel(i.publishAt, locale) }) : t('review.noTime')}</span>
         {i.type !== 'post' && <span className="text-muted-foreground">{t(`content.type.${i.type}`, i.type)}</span>}
         {i.channel && <span className="min-w-0 text-muted-foreground">{fill(t(i.channel.atOnce ? 'review.channelNow' : 'review.channel'), { channel: i.channel.username ? `${i.channel.title} (@${i.channel.username})` : i.channel.title })}</span>}
         {i.targetUrl && /^https?:/i.test(i.targetUrl) && (

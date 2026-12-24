@@ -134,7 +134,7 @@ function Root() {
   if (path.startsWith('/oauth/authorize')) return <I18nProvider locale={guessLocale()}><OAuthConsentPage /></I18nProvider>;
   if (path.startsWith('/i/')) return <I18nProvider locale={guessLocale()}><PublicInvoicePage token={path.split('/i/')[1]!} /></I18nProvider>;
   if (path.startsWith('/q/')) return <I18nProvider locale={guessLocale()}><PublicQuotePage token={path.split('/q/')[1]!} /></I18nProvider>;
-  if (path.startsWith('/r/')) return <I18nProvider locale={guessLocale()}><PublicReviewPage token={path.split('/r/')[1]!} /></I18nProvider>;
+  if (path.startsWith('/r/')) return <I18nProvider locale={guessLocale(new URLSearchParams(window.location.search).get('lang'))}><PublicReviewPage token={path.split('/r/')[1]!} /></I18nProvider>;
   if (path.startsWith('/portal/')) return <I18nProvider locale={guessLocale()}><PortalPage token={path.split('/portal/')[1]!} /></I18nProvider>;
   if (path.startsWith('/intake/')) {
     // An embedding site may pin the form's language (`?lang=uk`, data-lang on the loader).
