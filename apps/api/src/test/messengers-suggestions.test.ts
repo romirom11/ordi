@@ -620,14 +620,19 @@ describe('money', () => {
       const company = ulid();
       await db().insert(schema.companies).values({ id: company, name: 'Lumen', billingEmail: 'ap@lumen.test', ownerId: idOf('owner'), createdBy: idOf('owner') });
       const id = ulid();
-      await db().insert(schema.invoices).values({ id, companyId: company, number: 'INV-0042', issueDate: '2026-11-01', dueDate: '2026-12-10', status: 'sent', currency: 'EUR', publicToken: ulid(), subtotal: '600', total: '600', language: 'en', sentAt: new Date('2026-11-01T09:00:00Z'), createdBy: idOf('owner') } as never);
-      await giveAndSend();
+      // Sending goes through the tool, which reads the real clock: this one lives today, whatever day and hour it is.
+      const now = new Date();
+      await workspace({ workingDays: [1, 2, 3, 4, 5, 6, 7] });
+      await settings({ fromHour: 0, toHour: 24 });
+      const dueDate = new Date(now.getTime() - 14 * 86_400_000).toISOString().slice(0, 10);
+      await db().insert(schema.invoices).values({ id, companyId: company, number: 'INV-0042', issueDate: '2026-11-01', dueDate, status: 'sent', currency: 'EUR', publicToken: ulid(), subtotal: '600', total: '600', language: 'en', sentAt: new Date('2026-11-01T09:00:00Z'), createdBy: idOf('owner') } as never);
+      await giveAndSend(now);
       expect(await one()).toMatchObject({ kind: 'invoice_overdue', status: 'open' });
       expect(telegram.sent()).toEqual([]);
 
       await show(true);
       await db().delete(schema.suggestions);
-      await giveAndSend();
+      await giveAndSend(now);
       expect(shown()).toContain('Invoice INV-0042 is 14 days overdue: Lumen');
       expect(shown()).toContain('600 EUR owed');
       expect(shown()).toContain('To: ap@lumen.test');

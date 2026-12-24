@@ -4,10 +4,12 @@ import { login, api } from './utils';
 
 test('a request outside the scope becomes a change order the client accepts, and the project follows', async ({ page, browser }) => {
   await login(page);
+  // Always ahead: a new end that is already past is not shown.
+  const year = new Date().getFullYear() + 1;
   const company = await api<{ id: string }>(page, 'post', '/companies', { name: `Change client ${Date.now()}`, status: 'active', defaultCurrency: 'EUR' });
   const type = (await api<{ data: { id: string; requiresClient: boolean }[] }>(page, 'get', '/project-types')).data.find((ty) => ty.requiresClient)!.id;
   const letter = () => String.fromCharCode(65 + Math.floor(Math.random() * 26));
-  const project = await api<{ id: string }>(page, 'post', '/projects', { name: 'Clinic site', key: `C${letter()}${letter()}${letter()}`, projectTypeId: type, companyId: company.id, targetDate: '2027-01-15' });
+  const project = await api<{ id: string }>(page, 'post', '/projects', { name: 'Clinic site', key: `C${letter()}${letter()}${letter()}`, projectTypeId: type, companyId: company.id, targetDate: `${year}-01-15` });
   await api(page, 'post', '/time/rates', { projectId: project.id, userId: null, hourlyRate: 80, currency: 'EUR' });
   await api(page, 'put', `/projects/${project.id}/budget`, { amount: 8000, currency: 'EUR', hours: 100, period: 'total', rev: null });
   await api(page, 'post', `/projects/${project.id}/client-requests`, { text: 'Could you add our prices?', requester: 'Olena' });
@@ -42,7 +44,7 @@ test('a request outside the scope becomes a change order the client accepts, and
   await expect(dialog.getByLabel('Price', { exact: true })).toHaveValue('960');
   await dialog.getByRole('button', { name: 'Create draft' }).click();
 
-  await expect(page.getByText('5 days later, on 20 January 2027')).toBeVisible();
+  await expect(page.getByText(`5 days later, on 20 January ${year}`)).toBeVisible();
   await expect(page.getByText('12h, the client does not see them')).toBeVisible();
   const id = new URL(page.url()).pathname.split('/').at(-1)!;
   await page.getByRole('button', { name: 'Mark as sent' }).click();
@@ -53,7 +55,7 @@ test('a request outside the scope becomes a change order the client accepts, and
   const client = await (await browser.newContext()).newPage();
   await client.goto(`/q/${publicToken}`);
   await expect(client.getByRole('heading', { name: 'Change to the project “Clinic site”' })).toBeVisible();
-  await expect(client.getByText('5 days later, on 20 January 2027')).toBeVisible();
+  await expect(client.getByText(`5 days later, on 20 January ${year}`)).toBeVisible();
   await expect(client.getByText(/12h|Could you add/)).toHaveCount(0);
   await client.getByRole('button', { name: 'Accept' }).click();
   await expect(client.getByText('You have accepted this change. Thank you!')).toBeVisible();

@@ -58,7 +58,7 @@ beforeEach(async () => {
   await resetDb();
   await db().delete(schema.reminderRules);
   users = await seedRolesAndUsers();
-  await db().update(schema.sessions).set({ expiresAt: new Date('2027-12-01') });
+  await db().update(schema.sessions).set({ expiresAt: new Date('2099-01-01') });
   await db().execute(sql`insert into workspace_settings (id) values ('workspace') on conflict do nothing`);
   await db().update(schema.workspaceSettings).set({ suggestionSettings: {}, workingDays: [1, 2, 3, 4, 5, 6, 7] }).where(eq(schema.workspaceSettings.id, 'workspace'));
   await setTestSmtp(true);
@@ -582,6 +582,8 @@ describe('who may', () => {
     ] as const) expect(await call(name, args), name).toMatchObject({ proposalId: expect.any(String) });
     await mcp.close();
     expect(await letters()).toEqual([]);
+    // Filed on the test's day, but the Inbox asks the database's clock whether they have expired.
+    await db().update(schema.agentProposals).set({ expiresAt: new Date('2099-01-01') });
     // Whoever approves reads who it goes to, how much it asks for and about which invoice.
     const [accepting] = (await ok(as('owner').get('/inbox'))).proposals.filter((x: any) => x.tool === 'accept_suggestion');
     expect(accepting.summary).toBe('Accept a suggestion: a record you cannot open');

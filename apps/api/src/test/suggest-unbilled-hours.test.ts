@@ -52,7 +52,7 @@ beforeEach(async () => {
   await resetDb();
   users = await seedRolesAndUsers();
   // The tests move on by weeks: nobody is signed out on the way.
-  await db().update(schema.sessions).set({ expiresAt: new Date('2027-06-01') });
+  await db().update(schema.sessions).set({ expiresAt: new Date('2099-01-01') });
   await db().execute(sql`insert into workspace_settings (id) values ('workspace') on conflict do nothing`);
   await db().update(schema.workspaceSettings).set({ suggestionSettings: {}, workingDays: [1, 2, 3, 4, 5] }).where(eq(schema.workspaceSettings.id, 'workspace'));
   typeId = (await json(as('owner').get('/project-types'))).data.find((x: any) => x.revenueSource === 'client_billing').id;
