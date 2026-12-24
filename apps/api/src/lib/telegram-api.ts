@@ -65,3 +65,39 @@ export async function telegramCall<T>(
   if (answer?.ok === false && code >= 400 && code < 500) return { ok: false, kind: 'refused', code, error: said, retryAfter: code === 429 ? answer.parameters?.retry_after ?? 60 : null };
   return { ok: false, kind: 'unknown', error: `Telegram answered with an error that does not say whether it was done: ${said}` };
 }
+
+/** What a file's path may be made of: Telegram's are "voice/file_12.oga". Nothing that leads elsewhere. */
+const FILE_PATH = /^(?!.*\.\.)[\w-][\w./-]*$/;
+const FILE_TIMEOUT_MS = 30_000;
+
+/**
+ * A file somebody sent the bot (getFile), read into memory up to `maxBytes`.
+ * The token is in this address too, so what fails leaves here as a kind and
+ * nothing else, and no redirect is followed with it.
+ */
+export async function telegramFile(token: string, fileId: string, maxBytes: number, signal?: AbortSignal): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; kind: 'too_large' | 'failed' }> {
+  const failed = { ok: false, kind: 'failed' } as const;
+  const file = await telegramCall<{ file_path?: string; file_size?: number }>(token, 'getFile', { file_id: fileId }, { signal });
+  if (!file.ok) return file.kind === 'refused' && /too big/i.test(file.error) ? { ok: false, kind: 'too_large' } : failed;
+  const { file_path: path, file_size: size } = file.result;
+  if ((size ?? 0) > maxBytes) return { ok: false, kind: 'too_large' };
+  if (!path || !FILE_PATH.test(path)) return failed;
+  try {
+    const res = await fetch(`${env.telegramApiUrl}/file/bot${token}/${path}`, { redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(FILE_TIMEOUT_MS), ...(signal ? [signal] : [])]) });
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
+      return failed;
+    }
+    const chunks: Uint8Array[] = [];
+    let read = 0;
+    for await (const chunk of (res.body ?? []) as AsyncIterable<Uint8Array>) {
+      read += chunk.byteLength;
+      // Leaving the loop closes the connection: the rest is never read.
+      if (read > maxBytes) return { ok: false, kind: 'too_large' };
+      chunks.push(chunk);
+    }
+    return { ok: true, bytes: Buffer.concat(chunks) };
+  } catch {
+    return failed;
+  }
+}

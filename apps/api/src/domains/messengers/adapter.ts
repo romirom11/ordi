@@ -3,7 +3,7 @@
  * Everything provider-specific stays behind this: the layer knows accounts,
  * chats and messages, and nothing of Telegram.
  */
-import type { MessengerProvider } from '@ordi/shared';
+import type { MessengerProvider, TranscriptionReason } from '@ordi/shared';
 
 /** The account a message came from, as the messenger names it. */
 export interface ExternalUser {
@@ -14,6 +14,20 @@ export interface ExternalUser {
   language: string | null;
 }
 
+export interface Recording {
+  /** The messenger's id of the file: it opens nothing without the bot's token. */
+  file: string;
+  mime: string;
+  seconds: number;
+  /** Null when the messenger does not say. */
+  bytes: number | null;
+  /** Spoken into the chat. Otherwise a sound file, with whoever it was that spoke in it. */
+  spoken: boolean;
+}
+
+/** The words, empty when there were none, or why there are none. */
+export type Heard = { text: string } | { failed: TranscriptionReason | 'not_fetched' };
+
 /** A private message, read once from what the provider sent and stored like this. */
 export interface InboundMessage {
   /** The provider's id of the update: what makes a repeat a repeat. */
@@ -22,6 +36,10 @@ export interface InboundMessage {
   chatId: string;
   /** text: words. voice: a recording. file: anything else that ordi does not read. */
   kind: 'text' | 'voice' | 'file';
+  /** Where the sound of a voice is, and what the messenger says of it. */
+  recording?: Recording;
+  /** What was heard in it, once it was listened to (voices.ts). */
+  heard?: Heard;
   /** The person's own words, or, forwarded, somebody else's. */
   text: string;
   /** Set when the message is passed on from somebody else. */
@@ -84,6 +102,9 @@ export type PollOutcome =
 
 export interface WebhookBacklog { waiting: number; failedAt: Date | null }
 
+/** too_large: more than was asked for, whatever the messenger had announced. */
+export type FileOutcome = { ok: true; bytes: Uint8Array } | { ok: false; kind: 'too_large' | 'failed' };
+
 export type SetupOutcome = { ok: true } | { ok: false; error: string };
 
 export interface MessengerAdapter {
@@ -106,6 +127,8 @@ export interface MessengerAdapter {
   poll(token: string, offset: number, signal: AbortSignal): Promise<PollOutcome>;
   /** The private message or press in an update, or null for anything ordi stays silent about. */
   read(update: unknown): Inbound | null;
+  /** A file somebody sent, held in memory; not one byte beyond `maxBytes`. */
+  fetchFile(token: string, file: string, maxBytes: number, signal?: AbortSignal): Promise<FileOutcome>;
   /** An answer's Markdown as messages the provider takes. `appUrl`: where a relative link leads. */
   render(markdown: string, appUrl: string): OutboundText[];
   /** ordi's own lines as one message. */

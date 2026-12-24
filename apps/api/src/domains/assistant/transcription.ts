@@ -80,6 +80,10 @@ const FORMAT_OF_MIME: Record<string, AudioFormat> = {
   'audio/flac': 'flac', 'audio/x-flac': 'flac',
 };
 
+/** Whether a sender's type is one a provider is sent at all. */
+export const isRecordingType = (mime: string): boolean => formatOfMime(mime) !== undefined;
+const formatOfMime = (mime: string): AudioFormat | undefined => FORMAT_OF_MIME[mime.split(';')[0]!.trim().toLowerCase()];
+
 /** The format the bytes themselves name. */
 function formatOfBytes(b: Uint8Array): AudioFormat | null {
   const ascii = (from: number, to: number) => String.fromCharCode(...b.subarray(from, to));
@@ -95,7 +99,7 @@ function formatOfBytes(b: Uint8Array): AudioFormat | null {
 
 /** The format of a recording: known, and the one its sender says it is. */
 export function audioFormat(bytes: Uint8Array, mime: string): AudioFormat | null {
-  const said = FORMAT_OF_MIME[mime.split(';')[0]!.trim().toLowerCase()];
+  const said = formatOfMime(mime);
   return said && said === formatOfBytes(bytes) ? said : null;
 }
 
@@ -232,16 +236,19 @@ export async function checkConnection(conn: VoiceConnection): Promise<void> {
 /**
  * What was said in a recording of this person. An empty text means nothing
  * was heard. `destination` is where they were told it goes (`destinationId`):
- * if the workspace changed that since, it goes nowhere.
+ * if the workspace changed that since, it goes nowhere. `confirm` throws when
+ * it is not to be sent after all. Both are asked last: nothing is waited for
+ * between the answer and the sending.
  */
-export async function transcribe(input: { actor: Actor; bytes: Uint8Array; mime: string; destination: string }): Promise<{ text: string }> {
+export async function transcribe(input: { actor: Actor; bytes: Uint8Array; mime: string; destination: string; confirm?: () => Promise<void> }): Promise<{ text: string }> {
   const { actor, bytes, mime, destination } = input;
-  const [settings, conn] = await Promise.all([loadSettings(), loadVoiceConnection()]);
+  const keywords = await projectKeywords(actor);
+  const [settings, conn] = await Promise.all([loadSettings(), loadVoiceConnection(), input.confirm?.()]);
   if (!settings.enabled || !conn) throw voiceError('voice_off');
   if (destination !== destinationId(conn)) throw voiceError('destination_changed');
   if (bytes.byteLength > DICTATION_MAX_BYTES) throw voiceError('too_large');
   const format = audioFormat(bytes, mime);
   if (!format) throw voiceError('bad_type');
   try { checkRate(`transcription:${actor.userId}`, RECORDINGS_PER_HOUR, HOUR_MS); } catch { throw voiceError('hourly_limit'); }
-  return { text: await askProvider(conn, bytes, format, await projectKeywords(actor)) };
+  return { text: await askProvider(conn, bytes, format, keywords) };
 }

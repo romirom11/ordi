@@ -378,6 +378,10 @@ Telegram bots have no end-to-end encryption. ordi therefore never lets a turn
 from a messenger read project secrets, salaries, what people's hours cost or
 employees' personal data (why somebody is away, a birthday), and
 gives it amounts of money only after you switch on "Show amounts in messengers".
+Voice messages work once transcription is connected (Settings → Agents → Voice,
+above). ordi downloads the recording from Telegram over https, holds it in memory,
+sends it to that service and drops it. Each person is told once which service it
+is, and nothing is sent there before that message was delivered. Limits: 3 minutes, 10 MB, 60 recordings an hour together with dictation.
 A figure or a password somebody typed into a task's text is text: known shapes
 of passwords and keys are removed, a sentence about money is not. ordi erases the
 stored copy of a message once it is handled and of an answer once it is sent; the
@@ -385,7 +389,9 @@ conversation itself stays in ordi, as the person's private one.
 
 `TELEGRAM_API_URL` points ordi at a
 [Bot API server you run](https://github.com/tdlib/telegram-bot-api) instead of
-`https://api.telegram.org`, for this bot and for publishing to channels.
+`https://api.telegram.org`, for this bot and for publishing to channels. Run it
+without `--local`: in that mode it answers with paths on its own disk, and ordi
+could not download voice messages.
 
 **Sizing the worker for chat.** Task runs and assistant turns share the
 worker's slots (`AGENT_WORKER_CONCURRENCY`). A queued turn is claimed before

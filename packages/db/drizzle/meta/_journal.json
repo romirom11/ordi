@@ -722,6 +722,13 @@
       "when": 1798090686486,
       "tag": "0102_messenger_buttons",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1798090783855,
+      "tag": "0103_voice_messages",
+      "breakpoints": true
     }
   ]
 }

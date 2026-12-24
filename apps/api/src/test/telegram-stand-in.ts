@@ -10,6 +10,7 @@ export const BOT_TOKEN = `700100200:${'AAEfakeBotToken_'.repeat(3)}`;
 export const OTHER_BOT_TOKEN = `700100999:${'AAEotherBotToken'.repeat(3)}`;
 
 export interface BotCall { method: string; body: Record<string, any>; token: string }
+const PIECE = 64 * 1024;
 type Answer = { status: number; body: unknown } | 'drop';
 
 export const refusal = (code: number, description: string, parameters?: object): Answer => ({ status: code, body: { ok: false, error_code: code, description, ...(parameters ? { parameters } : {}) } });
@@ -30,6 +31,14 @@ export class TelegramStandIn {
   webhookInfo: Record<string, unknown> = {};
   /** What the bot's messages show now, by the id Telegram gave them. */
   shown = new Map<number, ShownMessage>();
+  /** What people sent, by its file id: served at its path. `size` is what getFile says of it. */
+  files = new Map<string, { path: string; bytes: Uint8Array; size?: number; redirect?: string }>();
+  /** The paths of files that were asked for, without the token. */
+  fetched: string[] = [];
+  /** How much of files was handed over. */
+  served = 0;
+  /** While set, no file is served before it resolves. */
+  holdFiles: Promise<void> | null = null;
   private updates: Array<{ update_id: number } & Record<string, any>> = [];
   private nextUpdate = 5000;
   private nextMessage = 100;
@@ -41,6 +50,8 @@ export class TelegramStandIn {
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
+        const [, by = '', path] = /^\/file\/bot([^/]+)\/(.+)$/.exec(req.url ?? '') ?? [];
+        if (path) { void this.serveFile(by, path, res); return; }
         const [, token = '', method = ''] = /^\/bot([^/]+)\/(\w+)$/.exec(req.url ?? '') ?? [];
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, any>;
         void this.answer(token, method, body, res);
@@ -66,6 +77,27 @@ export class TelegramStandIn {
     this.webhook = null;
     this.webhookInfo = {};
     this.shown.clear();
+    this.files.clear();
+    this.fetched = [];
+    this.served = 0;
+    this.holdFiles = null;
+  }
+
+  private async serveFile(token: string, path: string, res: ServerResponse): Promise<void> {
+    this.fetched.push(path);
+    await this.holdFiles;
+    const file = [...this.files.values()].find((f) => f.path === path);
+    if (!file || ![BOT_TOKEN, OTHER_BOT_TOKEN].includes(token)) { res.writeHead(404); res.end(); return; }
+    if (file.redirect) { res.writeHead(302, { location: file.redirect }); res.end(); return; }
+    res.writeHead(200, { 'content-type': 'application/octet-stream' });
+    // Piece by piece, no faster than it is read: what nobody reads is not handed over.
+    const closed = new Promise<void>((resolve) => { res.once('close', resolve); });
+    for (let at = 0; at < file.bytes.length && !res.destroyed; at += PIECE) {
+      const piece = file.bytes.subarray(at, at + PIECE);
+      this.served += piece.length;
+      if (!res.write(piece)) await Promise.race([closed, new Promise<void>((resolve) => { res.once('drain', resolve); })]);
+    }
+    res.end();
   }
 
   next(method: string, ...answers: Answer[]): void { this.answers.set(method, [...(this.answers.get(method) ?? []), ...answers]); }
@@ -125,6 +157,12 @@ export class TelegramStandIn {
         // Asking from an offset confirms everything before it.
         this.updates = this.updates.filter((u) => u.update_id >= Number(body.offset ?? 0));
         ok(this.updates);
+        return;
+      }
+      case 'getFile': {
+        const file = this.files.get(String(body.file_id));
+        if (!file) { say(400, { ok: false, error_code: 400, description: 'Bad Request: invalid file_id' }); return; }
+        ok({ file_id: body.file_id, file_unique_id: 'u', file_path: file.path, ...(file.size === undefined ? {} : { file_size: file.size }) });
         return;
       }
       case 'sendMessage':

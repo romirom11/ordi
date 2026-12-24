@@ -21,13 +21,14 @@ import { caughtUpAt, handleChat, handlingFailed, LATE_MS, storeUpdates, waitingC
 import { deliverMessages } from './outbox';
 import { adapterOf, errorKind, liveConnection, onMessengerWake, tokenOf, type ConnectionRow } from './store';
 import { showProgress } from './turns';
+import { releaseHearings, voicesHeard } from './voices';
 
 const { messengerConnections, messengerUpdates, messengerMessages, messengerLinkCodes } = schema;
 
 /** Longer than a long poll lasts, so the lease never runs out under one. */
 const LEASE_SECONDS = 75;
 const TYPING_MS = 4_500;
-/** How long stopping waits for approved actions under way. */
+/** How long stopping waits for approved actions and voice messages under way. */
 const STOP_WAIT_MS = 10_000;
 const SWEEP_MS = 30_000;
 const PRUNE_MS = 3_600_000;
@@ -229,7 +230,8 @@ export function startMessengerWorker(): () => Promise<void> {
     abort.abort();
     await Promise.allSettled(loops);
     // One that takes longer than this is left: its proposal says what is known of it.
-    await Promise.race([approvalsSettled(), new Promise((r) => { setTimeout(r, STOP_WAIT_MS).unref(); })]);
+    await Promise.race([Promise.all([approvalsSettled(), voicesHeard()]), new Promise((r) => { setTimeout(r, STOP_WAIT_MS).unref(); })]);
+    await releaseHearings().catch(() => {});
     await releaseLease(owner).catch(() => {});
   };
 }

@@ -7,7 +7,8 @@
  * worker finds (strandedChannelConversations).
  *
  * A chat is handled by one worker at a time and in order. Messages sent one
- * after another within a moment make one turn. Presses of buttons wait for
+ * after another within a moment make one turn. A voice message holds the chat
+ * until it was listened to, which happens elsewhere (voices.ts). Presses of buttons wait for
  * none of that and are handled apart (approvals.ts).
  */
 import { getDb, schema, eq, and, asc, isNull, inArray, notInArray, gt, like, sql } from '@ordi/db';
@@ -18,14 +19,18 @@ import type { DbOrTx } from '../agents/runs';
 import { openChannelConversation, storeChannelMessages, type ChannelMessage } from '../assistant/channel';
 import { notify, queueNextTurn, stopTurn } from '../assistant/service';
 import { turnRefusal } from '../assistant/settings';
-import type { Inbound, InboundMessage } from './adapter';
+import { voiceDestination } from '../assistant/voice-settings';
+import type { Inbound, InboundMessage, OutboundText } from './adapter';
 import { announceLinked, codeOwner, readCode, redeemCode } from './links';
-import { enqueue, line } from './outbox';
-import { errorKind, liveConnection, personWithAccess, wakeMessengers, type ConnectionRow, type LinkRow, type LinkedPerson } from './store';
+import { enqueue, line, VOICE_NOTICE } from './outbox';
+import { adapterOf, errorKind, liveConnection, personWithAccess, wakeMessengers, type ConnectionRow, type LinkRow, type LinkedPerson } from './store';
+import { claimHearing, heardBack, keepRoom, leaveRoom, MOST_TRIES, startHearing, stopHearing, unheardOf, whyNot, wordsOf, type Hearing } from './voices';
 import { botLocale, say, type BotLocale, type BotWord } from './words';
 
 const { messengerConnections, messengerUpdates, messengerLinks, messengerMessages, assistantMessages, agentRuns } = schema;
 type UpdateRow = typeof messengerUpdates.$inferSelect;
+/** `beingHeard`: somebody listens to it now. */
+type WaitingRow = UpdateRow & { beingHeard: boolean };
 
 /** How long after the last message a turn starts, and how long a chat that keeps writing is waited for. */
 export const timing = { joinMs: 1_500, joinAtMostMs: 10_000 };
@@ -78,18 +83,37 @@ function commandOf(m: InboundMessage): { name: string; rest: string } | null {
 }
 
 /** What to do once the transaction has committed. */
-interface After { turns: Array<{ userId: string; conversationId: string }>; linked: string[]; rest: boolean }
+interface After {
+  turns: Array<{ userId: string; conversationId: string }>;
+  linked: string[];
+  rest: boolean;
+  /** A voice message has to be listened to before anything goes on: by this process, or it is already. */
+  held: boolean;
+  /** A place was kept to listen to it here. */
+  room: boolean;
+  hear: Hearing | null;
+  /** Voice messages that /stop took back: nobody listens to them any longer. */
+  stopped: string[];
+}
 
 class Chat {
-  private replies = 0;
+  private written = 0;
+  private replies = new Map<string, number>();
   constructor(
     readonly tx: DbOrTx, readonly connection: ConnectionRow, readonly chatId: string, readonly after: After,
   ) {}
 
-  /** One of the bot's own lines, once per update. */
-  async reply(update: Pick<UpdateRow, 'updateId'>, linkId: string | null, text: string, key = `reply:${update.updateId}:${this.replies}`): Promise<void> {
-    await enqueue(this.tx, { connection: this.connection, chatId: this.chatId, linkId, key, kind: 'note', texts: line(this.connection.provider, text), part: this.replies });
-    this.replies += 1;
+  /**
+   * One of the bot's own lines, once per update: keyed by the update and which
+   * of its lines this is. An update that waits is looked at again beside others
+   * than before, so what else a pass writes must not be in the key.
+   */
+  async reply(update: Pick<UpdateRow, 'updateId'>, linkId: string | null, text: string | OutboundText[], key?: string): Promise<void> {
+    const texts = typeof text === 'string' ? line(this.connection.provider, text) : text;
+    const nth = this.replies.get(update.updateId) ?? 0;
+    if (!key) this.replies.set(update.updateId, nth + 1);
+    await enqueue(this.tx, { connection: this.connection, chatId: this.chatId, linkId, key: key ?? `reply:${update.updateId}:${nth}`, kind: 'note', texts, part: this.written });
+    this.written += texts.length;
   }
 
   async done(updates: UpdateRow[], outcome: string): Promise<void> {
@@ -179,8 +203,60 @@ async function currentConversation(chat: Chat, link: LinkRow): Promise<string | 
   return conv && Date.now() - conv.lastMessageAt.getTime() < SILENCE_MS ? conv.id : null;
 }
 
+/**
+ * Whether the person was told where this recording would go. Writes the notice
+ * when there is none yet; `waits` until the messenger took it, and `never`
+ * when it did not and will not, or nobody knows.
+ */
+async function toldWhere(chat: Chat, link: LinkRow, locale: BotLocale, update: UpdateRow, to: { id: string; name: string }): Promise<'told' | 'waits' | 'never'> {
+  if (link.voiceTold === to.id) return 'told';
+  const key = `${VOICE_NOTICE}${to.id}:${update.updateId}`;
+  const [notice] = await chat.tx.select({ status: messengerMessages.status }).from(messengerMessages)
+    .where(and(eq(messengerMessages.provider, link.provider), eq(messengerMessages.chatId, chat.chatId), eq(messengerMessages.key, key)));
+  if (!notice) {
+    // A name is no markup: composed, not rendered.
+    await chat.reply(update, link.id, [adapterOf(link.provider).compose([[{ text: say(locale, 'voiceTold', { name: to.name }) }]])], key);
+    return 'waits';
+  }
+  if (notice.status === 'pending' || notice.status === 'sending') return 'waits';
+  if (notice.status !== 'sent') return 'never';
+  await chat.tx.update(messengerLinks).set({ voiceTold: to.id }).where(eq(messengerLinks.id, link.id));
+  return 'told';
+}
+
+/**
+ * A voice message nobody has listened to yet: claims it for this process, or
+ * says why it is not listened to. True: the chat waits for its words.
+ */
+async function listen(chat: Chat, link: LinkRow, who: LinkedPerson, update: WaitingRow): Promise<boolean> {
+  if (update.beingHeard) return true;
+  const { tx } = chat;
+  const { recording } = bodyOf(update);
+  const locale = botLocale(who.locale);
+  // Asked before anything is fetched or paid for.
+  const refusal = await turnRefusal(link.userId, tx);
+  const to = refusal ? null : await voiceDestination(tx);
+  const unheard = unheardOf(recording);
+  let why = refusal ? assistantRefusalText(who.locale, refusal) : !to ? whyNot(who, 'voice_off') : unheard ? whyNot(who, unheard)
+    : update.attempts >= MOST_TRIES ? say(locale, 'broken') : null;
+  if (!why && to) {
+    chat.after.room = keepRoom();
+    if (!chat.after.room) return true;
+    const told = await toldWhere(chat, link, locale, update, to);
+    if (told === 'waits') return true;
+    if (told === 'never') why = say(locale, 'broken');
+  }
+  if (why || !to) {
+    await chat.reply(update, link.id, why!);
+    await chat.done([update], refusal ? 'refused' : 'unread');
+    return false;
+  }
+  chat.after.hear = { connection: chat.connection, updateId: update.id, claim: await claimHearing(tx, update.id), linkId: link.id, chatId: chat.chatId, userId: link.userId, recording: recording!, destination: to.id };
+  return true;
+}
+
 /** A person's messages, in order: commands at once, words gathered into one turn per conversation. */
-async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: UpdateRow[]): Promise<void> {
+async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: WaitingRow[]): Promise<void> {
   const { tx, after } = chat;
   const locale: BotLocale = botLocale(who.locale);
   const tell = (update: UpdateRow, word: BotWord) => chat.reply(update, link.id, say(locale, word));
@@ -207,7 +283,11 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Upd
     await chat.done(from, 'turn');
   };
 
-  for (const update of updates) {
+  /** A voice message nobody listened to was in what the next /stop stops. */
+  let unheard = false;
+  const stopFollows = (i: number) => updates.slice(i + 1).map((u) => commandOf(bodyOf(u))).find(Boolean)?.name === 'stop';
+
+  for (const [i, update] of updates.entries()) {
     const m = bodyOf(update);
     if (await countUpdates(tx, update, RATE.minutes) > RATE.messages) {
       if (!await saidLately(chat, 'limited', RATE.minutes)) await chat.reply(update, link.id, say(locale, 'tooMany'), `limited:${update.updateId}`);
@@ -224,7 +304,8 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Upd
         }
         // What was gathered is part of what is stopped.
         await chat.done(gathered.updates, 'stopped');
-        const waited = gathered.messages.length > 0;
+        const waited = gathered.messages.length > 0 || unheard;
+        unheard = false;
         gathered = { updates: [], messages: [] };
         const running = !!current && await isBusy(current);
         // Not in this transaction, and harmless twice: a repeat finds nothing to stop.
@@ -242,12 +323,34 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Upd
         const code = readCode(command.rest);
         const owner = code ? await codeOwner(tx, link.provider, code) : null;
         await tell(update, owner && owner !== link.userId ? 'otherAccount' : 'alreadyLinked');
-      } else await tell(update, 'help');
+      } else {
+        const voice = await voiceDestination(tx) ? `\n\n${say(locale, 'helpVoice')}` : '';
+        await chat.reply(update, link.id, say(locale, 'help') + voice);
+      }
       await chat.done([update], 'command');
       continue;
     }
-    if (m.kind !== 'text' || !m.text.trim()) {
-      await tell(update, m.kind === 'voice' ? 'noVoice' : 'noFiles');
+    if (m.kind === 'voice' && !m.heard) {
+      if (stopFollows(i)) {
+        unheard = true;
+        after.stopped.push(update.id);
+        await chat.done([update], 'stopped');
+        continue;
+      }
+      if (!await listen(chat, link, who, update)) continue;
+      // What was gathered before it waits too: said within a moment, it is one turn with it.
+      after.held = true;
+      return;
+    }
+    if (m.heard) {
+      if ('failed' in m.heard || !m.heard.text) {
+        await chat.reply(update, link.id, 'failed' in m.heard ? whyNot(who, m.heard.failed) : say(locale, 'voiceNothing'));
+        await chat.done([update], 'unread');
+        continue;
+      }
+      await chat.reply(update, link.id, heardBack(link.provider, locale, m.heard.text));
+    } else if (m.kind !== 'text' || !m.text.trim()) {
+      await tell(update, 'noFiles');
       await chat.done([update], 'unread');
       continue;
     }
@@ -256,10 +359,8 @@ async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: Upd
       await flush();
       await move(replied);
     }
-    const quote = m.forwardedFrom ? { how: 'forwarded' as const, text: m.text, from: m.forwardedFrom.name }
-      : m.quoted ? { how: 'quoted' as const, text: m.quoted.text, from: m.quoted.from } : null;
     gathered.updates.push(update);
-    gathered.messages.push({ text: m.forwardedFrom ? '' : m.text, quote });
+    gathered.messages.push(wordsOf(m));
   }
   await flush();
 }
@@ -281,40 +382,49 @@ async function isBusy(conversationId: string): Promise<boolean> {
  */
 export async function handleChat(provider: string, chatId: string): Promise<number | null> {
   const { db } = getDb();
-  const after: After = { turns: [], linked: [], rest: false };
+  const after: After = { turns: [], linked: [], rest: false, held: false, room: false, hear: null, stopped: [] };
   let again: number | null = null;
-  await db.transaction(async (tx) => {
-    const [lock] = await tx.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${`messenger:${provider}:${chatId}`}, 0)) as mine`) as unknown as { mine: boolean }[];
-    if (!lock?.mine) { again = 1_000; return; }
-    const connection = await liveConnection(provider, tx);
-    if (!connection) return;
-    const rows = await tx.select({ update: messengerUpdates, ageMs: sql<number>`(extract(epoch from clock_timestamp() - ${messengerUpdates.receivedAt}) * 1000)::float8` })
-      .from(messengerUpdates)
-      .where(and(eq(messengerUpdates.provider, provider), eq(messengerUpdates.botId, connection.botId), eq(messengerUpdates.chatId, chatId), isNull(messengerUpdates.handledAt), IS_MESSAGE))
-      .orderBy(asc(sql`${messengerUpdates.updateId}::numeric`)).limit(50);
-    if (!rows.length) return;
-    const updates = rows.map((r) => r.update);
-    const last = rows.at(-1)!;
-    // More may be coming: a thought split in three, a long text cut by the messenger.
-    if (!commandOf(bodyOf(last.update)) && last.ageMs < timing.joinMs && rows[0]!.ageMs < timing.joinAtMostMs) {
-      again = Math.max(20, timing.joinMs - last.ageMs);
-      return;
-    }
-    const chat = new Chat(tx, connection, chatId, after);
-    const [link] = await tx.select().from(messengerLinks)
-      .where(and(eq(messengerLinks.provider, provider), eq(messengerLinks.botId, connection.botId), eq(messengerLinks.externalUserId, updates[0]!.externalUserId)));
-    const who = link ? await personWithAccess(link.userId, tx) : null;
-    if (link && who) await person(chat, link, who, updates);
-    else await stranger(chat, updates, !!link);
-    // A link made on the way leaves the rest for the person it now has; so does a full page.
-    if (after.linked.length || after.rest || rows.length === 50) again = 0;
-  });
+  let handled = false;
+  try {
+    await db.transaction(async (tx) => {
+      const [lock] = await tx.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${`messenger:${provider}:${chatId}`}, 0)) as mine`) as unknown as { mine: boolean }[];
+      if (!lock?.mine) { again = 1_000; return; }
+      const connection = await liveConnection(provider, tx);
+      if (!connection) return;
+      const rows = await tx.select({ update: messengerUpdates, ageMs: sql<number>`(extract(epoch from clock_timestamp() - ${messengerUpdates.receivedAt}) * 1000)::float8`, beingHeard: sql<boolean>`coalesce(${messengerUpdates.hearingUntil} > clock_timestamp(), false)` })
+        .from(messengerUpdates)
+        .where(and(eq(messengerUpdates.provider, provider), eq(messengerUpdates.botId, connection.botId), eq(messengerUpdates.chatId, chatId), isNull(messengerUpdates.handledAt), IS_MESSAGE))
+        .orderBy(asc(sql`${messengerUpdates.updateId}::numeric`)).limit(50);
+      if (!rows.length) return;
+      const updates = rows.map((r) => ({ ...r.update, beingHeard: r.beingHeard }));
+      const last = rows.at(-1)!;
+      // More may be coming: a thought split in three, a long text cut by the messenger.
+      if (!commandOf(bodyOf(last.update)) && last.ageMs < timing.joinMs && rows[0]!.ageMs < timing.joinAtMostMs) {
+        again = Math.max(20, timing.joinMs - last.ageMs);
+        return;
+      }
+      handled = true;
+      const chat = new Chat(tx, connection, chatId, after);
+      const [link] = await tx.select().from(messengerLinks)
+        .where(and(eq(messengerLinks.provider, provider), eq(messengerLinks.botId, connection.botId), eq(messengerLinks.externalUserId, updates[0]!.externalUserId)));
+      const who = link ? await personWithAccess(link.userId, tx) : null;
+      if (link && who) await person(chat, link, who, updates);
+      else await stranger(chat, updates, !!link);
+      // A link made on the way leaves the rest for the person it now has; so does a full page.
+      if (after.linked.length || after.rest || (rows.length === 50 && !after.held)) again = 0;
+    });
+    if (after.hear) startHearing(after.hear);
+    for (const id of after.stopped) stopHearing(id);
+  } finally {
+    if (after.room) leaveRoom();
+  }
   for (const userId of after.linked) announceLinked(userId);
   for (const { userId, conversationId } of after.turns) {
     await queueNextTurn(conversationId);
     notify(userId, conversationId);
   }
-  wakeMessengers();
+  // A chat that only waits wakes nobody: the worker would look at it again at once, and again.
+  if (handled && !after.held) wakeMessengers();
   return again;
 }
 

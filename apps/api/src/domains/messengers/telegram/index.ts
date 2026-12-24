@@ -5,8 +5,8 @@
  * Only a private chat with a person is read. A message in a group, a channel
  * or from a bot is nothing: it is neither stored nor answered (KD10).
  */
-import { telegramCall, type TelegramFailure } from '../../../lib/telegram-api';
-import type { Button, Inbound, InboundMessage, InboundPress, MessengerAdapter, OutboundText, SendOutcome, SetupOutcome } from '../adapter';
+import { telegramCall, telegramFile, type TelegramFailure } from '../../../lib/telegram-api';
+import type { Button, Inbound, InboundMessage, InboundPress, MessengerAdapter, OutboundText, Recording, SendOutcome, SetupOutcome } from '../adapter';
 import { composeTelegram, renderTelegram } from './render';
 
 /** How long Telegram holds a request for messages open, and how much longer we wait for it. */
@@ -24,8 +24,10 @@ interface TgMessage {
   forward_origin?: TgOrigin; reply_to_message?: TgMessage; quote?: { text: string };
   /** A reply to a message of another chat. */
   external_reply?: { origin?: TgOrigin };
-  voice?: unknown; audio?: unknown; video_note?: unknown;
+  voice?: TgSound; audio?: TgSound; video_note?: TgSound;
 }
+/** A round video has no mime_type: it is always MP4. */
+interface TgSound { file_id: string; duration?: number; mime_type?: string; file_size?: number }
 /** `message` may be one Telegram no longer has: then only its id and chat are there. */
 interface TgPress { id: string; from: TgUser; message?: Pick<TgMessage, 'message_id' | 'chat'>; data?: string }
 interface TgUpdate { update_id: number; message?: TgMessage; callback_query?: TgPress }
@@ -48,6 +50,15 @@ function quotedBy(m: TgMessage): InboundMessage['quoted'] {
 
 const account = (u: TgUser): InboundMessage['user'] => ({ id: String(u.id), name: nameOf(u) ?? '', username: u.username ?? null, language: u.language_code ?? null });
 
+function recordingOf(m: TgMessage): Recording | null {
+  const sound = m.voice ?? m.video_note ?? m.audio;
+  if (!sound?.file_id) return null;
+  return {
+    file: sound.file_id, mime: sound.mime_type ?? (m.voice ? 'audio/ogg' : m.video_note ? 'video/mp4' : ''),
+    seconds: sound.duration ?? 0, bytes: sound.file_size ?? null, spoken: !m.audio,
+  };
+}
+
 function readPress(updateId: number, press: TgPress): InboundPress | null {
   const { message, data } = press;
   if (!press.id || !data || !press.from || press.from.is_bot || message?.chat?.type !== 'private') return null;
@@ -60,10 +71,12 @@ function read(raw: unknown): Inbound | null {
   const m = update?.message;
   if (typeof update?.update_id !== 'number' || !m?.from || m.from.is_bot || m.chat?.type !== 'private') return null;
   const words = m.text ?? m.caption ?? '';
-  const kind = m.voice || m.audio || m.video_note ? 'voice' : m.text !== undefined ? 'text' : 'file';
+  const recording = recordingOf(m);
+  const kind = recording ? 'voice' : m.text !== undefined ? 'text' : 'file';
   return {
     updateId: String(update.update_id), chatId: String(m.chat.id), kind, text: words,
     user: account(m.from),
+    ...(recording ? { recording } : {}),
     forwardedFrom: m.forward_origin ? { name: originName(m.forward_origin) } : null,
     quoted: quotedBy(m),
     replyTo: m.reply_to_message ? String(m.reply_to_message.message_id) : null,
@@ -129,6 +142,7 @@ export const telegram: MessengerAdapter = {
   },
 
   read,
+  fetchFile: telegramFile,
   render: renderTelegram,
   compose: composeTelegram,
 

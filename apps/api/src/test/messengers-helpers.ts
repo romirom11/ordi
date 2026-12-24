@@ -20,6 +20,7 @@ import { claimRuns } from '../domains/agents/runs';
 import { fetchOnce, takeLease, workOnce } from '../domains/messengers/worker';
 import { timing } from '../domains/messengers/inbox';
 import { approvalsSettled } from '../domains/messengers/approvals';
+import { voicesHeard } from '../domains/messengers/voices';
 import { env } from '../env';
 
 export const telegram = new TelegramStandIn();
@@ -88,10 +89,15 @@ export async function round(owner = 'worker-a'): Promise<void> {
   await work();
 }
 
-/** Everything that waits, handled and sent, what a press started included. */
+/** Everything that waits, handled and sent, what a press started and what a voice message said included. */
 export async function work(): Promise<void> {
-  await workOnce('telegram');
-  await approvalsSettled();
+  // One voice message of a chat is listened to at a time.
+  for (let i = 0; i < 6; i += 1) {
+    await workOnce('telegram');
+    await approvalsSettled();
+    await voicesHeard();
+    if (!(await inbox()).some((u) => !u.handledAt && (u.body as { kind?: string } | null)?.kind === 'voice')) break;
+  }
   await workOnce('telegram');
 }
 
