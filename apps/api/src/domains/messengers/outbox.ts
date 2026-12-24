@@ -6,7 +6,8 @@
  *
  * A failure that says nothing was sent is tried again. When nobody knows, a
  * turn's answer is sent once more, since a repeat costs less than silence;
- * anything else is left alone.
+ * anything else is left alone. An approval is sent once more too: it can be
+ * decided from either copy, and only once (approvals.ts).
  */
 import { getDb, schema, eq, and, sql } from '@ordi/db';
 import { ulid } from 'ulid';
@@ -14,8 +15,9 @@ import { logger } from '../../lib/logger';
 import { env } from '../../env';
 import { notify } from '../assistant/service';
 import type { DbOrTx } from '../agents/runs';
-import type { OutboundText } from './adapter';
-import { adapterOf, errorKind, liveConnection, personWithAccess, tokenOf, type ConnectionRow } from './store';
+import type { Button, OutboundText } from './adapter';
+import { drawFirst } from './approval-message';
+import { adapterOf, conversationLink, errorKind, liveConnection, personWithAccess, tokenOf, type ConnectionRow } from './store';
 import { botLocale, say } from './words';
 
 const { messengerMessages, messengerLinks, assistantConversations, users } = schema;
@@ -24,11 +26,12 @@ type MessageRow = typeof messengerMessages.$inferSelect;
 /** Waits between attempts that certainly sent nothing. */
 const RETRY_SECONDS = [2, 5, 15, 60, 300, 900];
 /** An answer nobody could deliver for this long is no answer any more. */
-const GIVE_UP_MS = { answer: 24 * 3_600_000, note: 3_600_000 };
+const GIVE_UP_MS = { answer: 24 * 3_600_000, approval: 24 * 3_600_000, note: 3_600_000 };
 /** A claim this old lost its process before it could say how the sending went. */
 const STALE_CLAIM_SECONDS = 120;
 /** How often an answer may be sent when nobody knows whether it arrived. */
 const ANSWER_ATTEMPTS = 2;
+const sentAgain = (kind: string): boolean => kind === 'answer' || kind === 'approval';
 
 export interface Outgoing {
   connection: Pick<ConnectionRow, 'provider' | 'botId'>;
@@ -63,7 +66,7 @@ async function claim(connection: ConnectionRow, limit: number): Promise<MessageR
   // Claimed by a process that is gone: an answer goes once more, the rest is settled as unknown.
   await db.execute(sql`
     update messenger_messages set
-      status = case when kind = 'answer' and attempts < ${ANSWER_ATTEMPTS} then 'pending' else 'unknown' end,
+      status = case when kind in ('answer', 'approval') and attempts < ${ANSWER_ATTEMPTS} then 'pending' else 'unknown' end,
       body = case when kind = 'answer' and attempts < ${ANSWER_ATTEMPTS} then body end,
       last_error = 'The worker stopped while sending it'
     where provider = ${connection.provider} and status = 'sending' and updated_at < now() - make_interval(secs => ${STALE_CLAIM_SECONDS})`);
@@ -91,7 +94,7 @@ async function claim(connection: ConnectionRow, limit: number): Promise<MessageR
 }
 
 /** Why this message may not go to its chat now, or null. A message that is gone went with its link. */
-async function heldBack(connection: ConnectionRow, message: MessageRow): Promise<string | null> {
+export async function heldBack(connection: ConnectionRow, message: MessageRow): Promise<string | null> {
   if (message.botId !== connection.botId) return 'The bot was replaced';
   if (!message.linkId) return null;
   const { db } = getDb();
@@ -104,7 +107,7 @@ async function heldBack(connection: ConnectionRow, message: MessageRow): Promise
   }
   return null;
 }
-const DETACHED = 'The conversation is no longer held there';
+export const DETACHED = 'The conversation is no longer held there';
 
 async function settle(id: string, set: Partial<typeof messengerMessages.$inferInsert>): Promise<void> {
   await getDb().db.update(messengerMessages).set(set).where(and(eq(messengerMessages.id, id), eq(messengerMessages.status, 'sending')));
@@ -122,19 +125,19 @@ async function tellDetached(connection: ConnectionRow, message: MessageRow): Pro
   });
 }
 
-/** Where the panel opens at a conversation (AssistantContext reads the parameter). */
-export const conversationLink = (conversationId: string): string => `${env.appUrl.replace(/\/+$/, '')}/inbox?assistant=${conversationId}`;
-
 async function sendOne(connection: ConnectionRow, message: MessageRow): Promise<void> {
   const why = await heldBack(connection, message);
-  if (why || !message.body) {
+  // An approval is written as it is sent: about the records as they are then, with ids for its buttons that are nowhere else.
+  const drawn: { text: OutboundText; buttons?: Button[][]; then?: Partial<MessageRow> } | null = why ? null
+    : message.kind === 'approval' ? await drawFirst(message) : message.body ? { text: message.body as OutboundText } : null;
+  if (!drawn) {
     await settle(message.id, { status: 'dropped', body: null, lastError: why ?? 'Nothing to send' });
     if (why === DETACHED) await tellDetached(connection, message);
     return;
   }
-  const result = await adapterOf(connection.provider).send(tokenOf(connection), message.chatId, message.body as OutboundText);
+  const result = await adapterOf(connection.provider).send(tokenOf(connection), message.chatId, drawn.text, drawn.buttons);
   if (result.ok) {
-    await settle(message.id, { status: 'sent', body: null, lastError: null, sentAt: new Date(), externalMessageId: result.messageId });
+    await settle(message.id, { status: 'sent', body: null, lastError: null, sentAt: new Date(), externalMessageId: result.messageId, ...drawn.then });
     if (message.kind === 'answer') await readThere(message);
     return;
   }
@@ -142,8 +145,8 @@ async function sendOne(connection: ConnectionRow, message: MessageRow): Promise<
     await settle(message.id, { status: 'failed', body: null, lastError: result.error });
     return;
   }
-  const tooOld = Date.now() - message.createdAt.getTime() > GIVE_UP_MS[message.kind as 'answer' | 'note'];
-  const again = result.kind === 'retry' ? !tooOld : message.kind === 'answer' && message.attempts < ANSWER_ATTEMPTS;
+  const tooOld = Date.now() - message.createdAt.getTime() > GIVE_UP_MS[message.kind as keyof typeof GIVE_UP_MS];
+  const again = result.kind === 'retry' ? !tooOld : sentAgain(message.kind) && message.attempts < ANSWER_ATTEMPTS;
   if (!again) {
     await settle(message.id, { status: result.kind === 'retry' ? 'failed' : 'unknown', body: null, lastError: result.error });
     return;

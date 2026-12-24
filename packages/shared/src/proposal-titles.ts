@@ -1,0 +1,53 @@
+/**
+ * What an action that waits for a person is called, in both languages: on the
+ * app's card (ProposalCard.tsx) and in a messenger (domains/messengers). A
+ * test holds the list to the tools that can wait.
+ */
+import type { McpToolName } from './mcp-tools';
+
+export const PROPOSAL_TITLES: Partial<Record<McpToolName, { en: string; uk: string }>> = {
+  update_project: { en: 'Edit a project', uk: 'Редагування проєкту' },
+  delete_workflow_status: { en: 'Delete a task status', uk: 'Видалення статусу задач' },
+  remove_project_budget: { en: 'Remove a project\'s budget', uk: 'Видалення бюджету проєкту' },
+  remove_project_resource: { en: 'Remove a project resource', uk: 'Видалення ресурсу проєкту' },
+  update_task: { en: 'Rewrite a task', uk: 'Переписування задачі' },
+  upsert_task: { en: 'Overwrite a task by key', uk: 'Перезапис задачі за ключем' },
+  update_note: { en: 'Rewrite a CRM note', uk: 'Переписування нотатки CRM' },
+  update_kb_page: { en: 'Rewrite a knowledge base page', uk: 'Переписування сторінки бази знань' },
+  renew_client_portal_link: { en: 'Replace a client portal link', uk: 'Заміна посилання на портал клієнта' },
+  send_invoice: { en: 'Email an invoice to the client', uk: 'Надсилання рахунку клієнтові' },
+  send_invoice_reminder: { en: 'Email the client a payment reminder', uk: 'Нагадування клієнтові про оплату' },
+  mark_invoice_sent: { en: 'Mark an invoice as sent', uk: 'Позначення рахунку надісланим' },
+  delete_expense: { en: 'Delete an expense', uk: 'Видалення витрати' },
+  apply_rate_to_unbilled_time: { en: 'Price unbilled hours that have no rate', uk: 'Застосування ставок до невиставлених годин без ставки' },
+  cancel_invoice: { en: 'Cancel an invoice', uk: 'Скасування рахунку' },
+  delete_invoice: { en: 'Delete an invoice', uk: 'Видалення рахунку' },
+  create_credit_note: { en: 'Credit an invoice', uk: 'Кредит-нота до рахунку' },
+  delete_credit_note: { en: 'Remove a credit note', uk: 'Видалення кредит-ноти' },
+  delete_payment: { en: 'Remove a payment', uk: 'Видалення оплати' },
+  send_quote: { en: 'Email a quote to the client', uk: 'Надсилання пропозиції клієнтові' },
+  mark_quote_sent: { en: 'Mark a quote as sent', uk: 'Позначення пропозиції надісланою' },
+  mark_quote_accepted: { en: 'Mark a quote as accepted', uk: 'Позначення пропозиції прийнятою' },
+  convert_quote_to_invoice: { en: 'Turn a quote into a draft invoice', uk: 'Створення рахунку за пропозицією' },
+  delete_quote: { en: 'Delete a quote', uk: 'Видалення пропозиції' },
+  create_recurring_invoice: { en: 'Email a client an invoice on a schedule', uk: 'Регулярне надсилання рахунку клієнтові' },
+  update_recurring_invoice: { en: 'Change a recurring invoice that is emailed by itself', uk: 'Зміна повторюваного рахунку, який надсилається сам' },
+  delete_recurring_invoice: { en: 'Delete a recurring invoice', uk: 'Видалення повторюваного рахунку' },
+  set_reminder_rule: { en: 'Email payment reminders to clients', uk: 'Надсилання клієнтам нагадувань про оплату' },
+  delete_reminder_rule: { en: 'Delete a payment reminder', uk: 'Видалення нагадування про оплату' },
+  delete_brand: { en: 'Delete a content brand', uk: 'Видалення контент-бренду' },
+  delete_content: { en: 'Delete a publication', uk: 'Видалення публікації' },
+  publish_content_now: { en: 'Publish to the channel now', uk: 'Публікація в канал зараз' },
+  approve_content: { en: 'Approve, and ordi publishes it by itself', uk: 'Погодження, після якого ordi публікує сам' },
+  pause_content: { en: 'Resume, and ordi publishes it by itself', uk: 'Відновлення, після якого ordi публікує сам' },
+  delete_idea: { en: 'Delete a content idea', uk: 'Видалення контент-ідеї' },
+  delete_asset: { en: 'Delete a media asset', uk: 'Видалення медіафайлу' },
+  accept_suggestion: { en: 'Accept a suggestion', uk: 'Прийняття підказки' },
+  create_skill: { en: 'Save a skill', uk: 'Збереження навички' },
+  update_skill: { en: 'Rewrite a skill', uk: 'Переписування навички' },
+  delete_skill: { en: 'Delete a skill', uk: 'Видалення навички' },
+  update_content: { en: 'Change a publication', uk: 'Зміна публікації' },
+  upsert_content: { en: 'Overwrite a publication by key', uk: 'Перезапис публікації за ключем' },
+  attach_asset_to_content: { en: 'Attach media to an approved publication', uk: 'Додавання медіа до погодженої публікації' },
+  detach_asset_from_content: { en: 'Detach media from an approved publication', uk: 'Вилучення медіа з погодженої публікації' },
+};

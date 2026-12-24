@@ -1,7 +1,8 @@
 /**
- * Writing to the assistant from Telegram (plan 2026-12-24-006, U2): an admin
- * connects the bot, a person links their account with a code, and a message
- * gets its answer there and in the panel. Telegram is a stand-in
+ * Writing to the assistant from Telegram (plan 2026-12-24-006, U2, U3): an
+ * admin connects the bot, a person links their account with a code, a message
+ * gets its answer there and in the panel, and what waits for approval is
+ * approved there with a button. Telegram is a stand-in
  * (fake-telegram.ts), the model a scripted runtime (fake-runtime.ts).
  */
 import { test, expect, type Page } from '@playwright/test';
@@ -11,6 +12,7 @@ import { ASSISTANT_BOT_TOKEN } from './fake-telegram';
 const TELEGRAM = process.env.E2E_TELEGRAM_URL ?? 'http://127.0.0.1:4569';
 const write = async (page: Page, message: Record<string, unknown>) => { expect((await page.request.post(`${TELEGRAM}/e2e/write`, { data: message })).ok()).toBe(true); };
 const answers = async (page: Page): Promise<string> => ((await (await page.request.get(`${TELEGRAM}/e2e/sent`)).json()) as { result: string[] }).result.join('\n');
+const press = async (page: Page, text: string) => ((await (await page.request.post(`${TELEGRAM}/e2e/press`, { data: { text } })).json()) as { result: boolean }).result;
 
 type Conversations = { data: Array<{ id: string; channel: { provider: string } | null }> };
 const fromTelegram = async (page: Page) => (await api<Conversations>(page, 'get', '/assistant/conversations')).data.filter((c) => c.channel);
@@ -72,6 +74,18 @@ test('the bot is connected, an account is linked, and a message from Telegram ge
   await panel.getByRole('button', { name: /^Conversations/ }).click();
   await expect(panel.getByRole('listitem').filter({ hasText: 'What is on my list today?' }).getByText('Telegram')).toBeVisible();
   await page.keyboard.press('Escape');
+
+  // What cannot be undone waits, says what it would do, and runs on the press.
+  const key = `TG${Date.now().toString(36).toUpperCase().replace(/[^A-Z]/g, '').slice(-3).padEnd(3, 'W')}`;
+  const types = await api<{ data: Array<{ id: string; requiresClient: boolean }> }>(page, 'get', '/project-types');
+  const { id: projectId } = await api<{ id: string }>(page, 'post', '/projects', { name: `Approvals ${key}`, key, projectTypeId: types.data.find((ty) => !ty.requiresClient)!.id });
+  const statuses = async () => (await api<{ data: Array<{ name: string }> }>(page, 'get', `/projects/${projectId}/task-statuses`)).data.map((s) => s.name);
+  const [first, second] = await statuses();
+  await write(page, { text: `Delete the ${first} status of ${key}, tasks go to ${second}` });
+  await expect.poll(() => press(page, 'Approve'), { timeout: 30_000 }).toBe(true);
+  await expect.poll(statuses, { timeout: 15_000 }).not.toContain(first);
+  await expect.poll(() => answers(page), { timeout: 15_000 }).toContain('Approved and done');
+  expect(await press(page, 'Approve')).toBe(false);
 
   await page.goto('/profile');
   await page.getByRole('button', { name: 'Disconnect', exact: true }).click();

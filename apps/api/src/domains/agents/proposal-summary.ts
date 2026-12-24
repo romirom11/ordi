@@ -350,12 +350,12 @@ async function quoteTarget(actor: Actor, id: string, mail?: { mailTo: string }):
   return { label: q.number, context: [to, q.company].filter(Boolean).join(' – ') || null, link: quotePath(q.id) };
 }
 
-interface RuleState { currency: string; frequency: string; nextIssueDate: string; status: string; autoSend: boolean; itemsTemplate: RecurringLine[] }
+export interface RuleState { currency: string; frequency: string; nextIssueDate: string; status: string; autoSend: boolean; itemsTemplate: RecurringLine[] }
 /** `total` is null when the arguments name a tax rate that is not there: the call would fail. */
-type RuleReading = RuleState & { total: number | null };
+export type RuleReading = RuleState & { total: number | null };
 
 /** The rule after the call, worked out the way the tool and the API do it. */
-async function changedRule(rule: RuleState, args: Args): Promise<RuleReading> {
+export async function changedRule(rule: RuleState, args: Args): Promise<RuleReading> {
   const rates = await getDb().db.select().from(schema.taxRates);
   const named = typeof args.taxRate === 'string' ? findTaxRate(rates, args.taxRate) : undefined;
   const items = Array.isArray(args.items) ? args.items as RecurringLine[] : undefined;

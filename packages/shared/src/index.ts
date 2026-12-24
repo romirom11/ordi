@@ -28,6 +28,7 @@ export * from './schemas/content';
 export * from './schemas/reviews';
 export * from './mcp-library';
 export * from './mcp-tools';
+export * from './proposal-titles';
 export * from './mcp-restrictions';
 export * from './amounts';
 export * from './people-data';

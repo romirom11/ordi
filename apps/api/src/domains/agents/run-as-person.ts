@@ -77,7 +77,7 @@ function watchWrites(api: OrdiClient): () => boolean {
 export interface PersonCall {
   /** What the call's token is called: its reason. */
   name: string;
-  /** Kept on the token. `approval`: the person read these very arguments in a signed-in session, which an accepted suggestion does not say. */
+  /** Kept on the token. `approval`: the person read these very arguments in a signed-in session or in a messenger's message about them (proposal-details.ts), which an accepted suggestion does not say. */
   purpose: 'approval' | 'suggestion';
   tool: string;
   arguments: Record<string, unknown>;

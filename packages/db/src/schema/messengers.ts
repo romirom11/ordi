@@ -12,6 +12,7 @@ import { pgTable, text, timestamp, integer, bigint, jsonb, index, uniqueIndex } 
 import { pk, timestamps } from './_shared';
 import { users } from './core';
 import { assistantConversations } from './assistant';
+import { agentProposals } from './agents';
 
 /** The bot people talk to: one per provider. A disconnected one keeps its row, without its token, so its links return with it. */
 export const messengerConnections = pgTable('messenger_connections', {
@@ -116,13 +117,20 @@ export const messengerMessages = pgTable('messenger_messages', {
   linkId: text('link_id').references(() => messengerLinks.id, { onDelete: 'cascade' }),
   /** What it is for, once: `answer:<run>:<part>`, `reply:<update>`. */
   key: text('key').notNull(),
-  /** answer: a turn's, sent again when nobody knows whether it arrived. note: anything else, which is not. */
+  /**
+   * answer: a turn's, sent again when nobody knows whether it arrived; so is
+   * an approval: a proposal with its buttons. note: anything else, which is not.
+   */
   kind: text('kind').notNull().default('note'),
   conversationId: text('conversation_id').references(() => assistantConversations.id, { onDelete: 'cascade' }),
   runId: text('run_id'),
+  /** For an approval: what waits for the person. */
+  proposalId: text('proposal_id').references(() => agentProposals.id, { onDelete: 'cascade' }),
+  /** What an approval's message shows now, or is about to: APPROVAL_VIEWS (domains/messengers/approvals.ts). */
+  view: text('view'),
   /** Its place among the parts of one long answer. */
   part: integer('part').notNull().default(0),
-  /** { html, plain }; null once it is settled. */
+  /** { html, plain }; null once it is settled. For an approval, what it names (ApprovalHead), until its outcome is shown. */
   body: jsonb('body'),
   /** pending | sending | sent | unknown | failed | dropped */
   status: text('status').notNull().default('pending'),
@@ -138,4 +146,28 @@ export const messengerMessages = pgTable('messenger_messages', {
   keyIdx: uniqueIndex('messenger_messages_key_idx').on(t.provider, t.chatId, t.key),
   openIdx: index('messenger_messages_open_idx').on(t.nextAttemptAt).where(sql`status in ('pending', 'sending')`),
   replyIdx: index('messenger_messages_reply_idx').on(t.linkId, t.externalMessageId),
+  approvalIdx: index('messenger_messages_approval_idx').on(t.nextAttemptAt).where(sql`kind = 'approval' and status = 'sent'`),
+}));
+
+/**
+ * The buttons under an approval (KD8, R17). Each stands for the text above it:
+ * one proposal, one linked account, one message, one use. The messenger holds
+ * a random id; here is only its hash.
+ */
+export const messengerButtons = pgTable('messenger_buttons', {
+  id: pk(),
+  idHash: text('id_hash').notNull(),
+  linkId: text('link_id').notNull().references(() => messengerLinks.id, { onDelete: 'cascade' }),
+  messageId: text('message_id').notNull().references(() => messengerMessages.id, { onDelete: 'cascade' }),
+  proposalId: text('proposal_id').notNull().references(() => agentProposals.id, { onDelete: 'cascade' }),
+  /** approve | confirm (the second question's yes) | back | decline */
+  action: text('action').notNull(),
+  /** What the person was shown, and the state of the records behind it, as one hash. */
+  fingerprint: text('fingerprint').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  hashIdx: uniqueIndex('messenger_buttons_hash_idx').on(t.idHash),
+  messageIdx: index('messenger_buttons_message_idx').on(t.messageId),
 }));

@@ -28,7 +28,7 @@ import { asLocale, loadBranding, renderEmail, tr, type EmailLocale } from '../..
 import { nextNumber } from './numbering';
 import { resumeDate } from './schedule';
 import { env } from '../../env';
-import { renderInvoicePdf } from './pdf';
+import { printedOf, renderInvoicePdf } from './pdf';
 import { receivedPayments, revenueInvoices } from './revenue';
 import { isUnbilled } from '../time/billing';
 import { billableProjects, linesRev, pickTimeInvoice, unbilledTime, unratedTime } from './time-invoice';
@@ -636,6 +636,18 @@ export function deliveryError(e: unknown): never {
   throw err.domain(`Email delivery failed: ${code ? `${code} – ` : ''}${error.message}`, { code: code ?? null });
 }
 
+/**
+ * An invoice as its PDF prints it. A yes to sending it covers the same
+ * (agents/proposal-details.ts), so what the PDF starts to print belongs here.
+ */
+export async function invoiceDocument(inv: Awaited<ReturnType<typeof getInvoiceRow>>) {
+  const items = await getDb().db.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, inv.id)).orderBy(schema.invoiceItems.position, schema.invoiceItems.id);
+  const [amountCredited, taxRateName, company, workspace] = await Promise.all([invoiceCredited(inv.id), taxRateLabel(items), getCompanyRow(inv.companyId), getWorkspace()]);
+  return { doc: { ...inv, amountCredited, taxRateName }, items, company, issuer: printedOf(workspace) };
+}
+
+const invoicePdf = ({ doc, items, company, issuer }: Awaited<ReturnType<typeof invoiceDocument>>) => renderInvoicePdf(doc, items, company, issuer);
+
 /** The amounts the emailed PDF states; an invoice that differs in one is not the one the client got. */
 const MAILED_AMOUNTS = ['currency', 'subtotal', 'taxTotal', 'total', 'paymentCurrency', 'exchangeRate'] as const;
 
@@ -643,8 +655,8 @@ export async function sendInvoice(actor: By, id: string, opts: { to?: string; su
   const { db } = getDb();
   const inv = await getInvoiceRow(id);
   if (inv.status === 'paid' || inv.status === 'canceled') throw err.domain(`Cannot send a ${inv.status} invoice`);
-  const company = await getCompanyRow(inv.companyId);
-  const workspace = await getWorkspace();
+  const document = await invoiceDocument(inv);
+  const { company } = document;
 
   // Sending is the action: without an address or a mail server there is
   // nothing to do, and marking the invoice "sent" would be a lie the client
@@ -653,8 +665,7 @@ export async function sendInvoice(actor: By, id: string, opts: { to?: string; su
   if (!mail.to) throw err.validation('No recipient: set the company\'s billing email or enter an address', { field: 'to' });
   const sender = await documentSender(opts.senderId);
 
-  const items = await db.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id)).orderBy(schema.invoiceItems.position);
-  const pdf = await renderInvoicePdf({ ...inv, amountCredited: await invoiceCredited(inv.id), taxRateName: await taxRateLabel(items) }, items, company, workspace);
+  const pdf = await invoicePdf(document);
 
   // Send first: marking the invoice "sent" before delivery succeeds would leave
   // the status lying about reality whenever SMTP fails. No lock is held while
@@ -790,12 +801,8 @@ export async function duplicateInvoice(actor: Actor, id: string) {
 }
 
 export async function getInvoicePdfBuffer(id: string): Promise<{ buffer: Buffer; number: string }> {
-  const { db } = getDb();
   const inv = await getInvoiceRow(id);
-  const company = await getCompanyRow(inv.companyId);
-  const workspace = await getWorkspace();
-  const items = await db.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id)).orderBy(schema.invoiceItems.position);
-  return { buffer: await renderInvoicePdf({ ...inv, amountCredited: await invoiceCredited(inv.id), taxRateName: await taxRateLabel(items) }, items, company, workspace), number: inv.number };
+  return { buffer: await invoicePdf(await invoiceDocument(inv)), number: inv.number };
 }
 
 export async function softDeleteInvoice(actor: Actor, id: string) {

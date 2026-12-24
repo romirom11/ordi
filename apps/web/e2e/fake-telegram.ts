@@ -6,7 +6,7 @@
  *
  * A second bot, @e2e_assistant_bot, talks to people (messengers.spec.ts):
  * POST /e2e/write says something to it as a person would, GET /e2e/sent
- * tells what it answered.
+ * tells what it answered, POST /e2e/press presses a button by its text.
  */
 import { createServer } from 'node:http';
 
@@ -19,8 +19,11 @@ export function startFakeTelegram(url: string): void {
   /** A refused text is taken the second time: what was wrong was put right. */
   const refused = new Set<string>();
   const person = { id: 501, is_bot: false, first_name: 'Olena', username: 'olena_e2e', language_code: 'en' };
-  const updates: Array<{ update_id: number; message: Record<string, unknown> }> = [];
+  const updates: Array<{ update_id: number; message?: Record<string, unknown>; callback_query?: Record<string, unknown> }> = [];
   const sent: string[] = [];
+  /** The buttons under each message now: an edit replaces them, or takes them away. */
+  type Buttons = Array<{ text: string; callback_data?: string }>;
+  const buttons = new Map<number, Buttons>();
   /** A long poll that waits for something to be written. */
   let wake = () => {};
   /** The bot people talk to; answers false when the call is not its. */
@@ -33,8 +36,17 @@ export function startFakeTelegram(url: string): void {
       wake();
       return ok(true);
     }
+    if (url === '/e2e/press') {
+      const { text } = JSON.parse(body) as { text: string };
+      const [on, button] = [...buttons].flatMap(([m, row]) => row.filter((b) => b.text === text).map((b) => [m, b] as const)).at(-1) ?? [];
+      if (!on) return ok(false);
+      const id = messageId++;
+      updates.push({ update_id: id, callback_query: { id: String(id), from: person, message: { message_id: on, chat: { id: person.id, type: 'private' }, date: 0 }, data: button!.callback_data } });
+      wake();
+      return ok(true);
+    }
     if (!url.startsWith(`/bot${ASSISTANT_BOT_TOKEN}/`)) return false;
-    const call = body ? JSON.parse(body) as { offset?: number; text?: string } : {};
+    const call = body ? JSON.parse(body) as { offset?: number; text?: string; message_id?: number; reply_markup?: { inline_keyboard?: Buttons[] } } : {};
     switch (url.split('/').pop()) {
       case 'getMe': return ok({ id: 7002003000, is_bot: true, first_name: 'Work assistant', username: 'e2e_assistant_bot' });
       case 'getUpdates': {
@@ -45,8 +57,12 @@ export function startFakeTelegram(url: string): void {
         return true;
       }
       case 'sendMessage':
+      case 'editMessageText': {
+        const id = call.message_id ?? messageId++;
         sent.push(call.text ?? '');
-        return ok({ message_id: messageId++, chat: { id: person.id, type: 'private' } });
+        buttons.set(id, (call.reply_markup?.inline_keyboard ?? []).flat());
+        return ok({ message_id: id, chat: { id: person.id, type: 'private' } });
+      }
       default: return ok(true);
     }
   };

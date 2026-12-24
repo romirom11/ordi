@@ -19,7 +19,10 @@
  * one runs the call and the other is a conflict.
  *
  * Deciding needs a signed-in person (the route takes no API token): an agent
- * never approves its own proposal, whatever token it holds.
+ * never approves its own proposal, whatever token it holds. A press of a
+ * button in a person's own linked messenger account counts as theirs
+ * (domains/messengers/approvals.ts, which checks whose press it is), and the
+ * proposal keeps where it was decided.
  */
 import type { ConfirmPolicy, ProposedCall, StoredProposal } from '@ordi/mcp/server';
 import { getDb, schema, eq, and, desc, sql, inArray, lte, lt, isNull, or, asc } from '@ordi/db';
@@ -36,6 +39,7 @@ import { MARKER_WRITE_REFUSAL } from '../../core/agent-run-reads';
 import { PASTED_SECRET_MARKER } from './pasted-secrets';
 import { recordRunEvent } from './run-events';
 import { agentActor } from './run-service';
+import { innerOutcome } from './inner-outcome';
 import { OUTCOME_UNKNOWN, runAsPerson, type PersonCallOutcome } from './run-as-person';
 import { describeProposal, readerScope, type ProposalTarget, type ReaderScope } from './proposal-summary';
 import { personalAgentAsking } from './external';
@@ -387,7 +391,8 @@ export async function countPendingProposalsFor(actor: Actor): Promise<number> {
  * proposal as it stands). A pending row found past its expiry is marked
  * expired on the way.
  */
-async function decide(actor: Actor, id: string, to: 'approved' | 'declined', reason?: string): Promise<ProposalRow> {
+async function decide(actor: Actor, id: string, to: 'approved' | 'declined', opts: { reason?: string; decidedIn?: string }): Promise<ProposalRow> {
+  const { reason, decidedIn = null } = opts;
   if (actor.actorType !== 'user') throw err.forbidden('Only a person decides on a proposal');
   const { db } = getDb();
   // Loaded before the lock is taken: inside the transaction every read goes through it.
@@ -405,7 +410,7 @@ async function decide(actor: Actor, id: string, to: 'approved' | 'declined', rea
     if (row.status === 'expired') return { row, refused: 'expired' as const };
     if (row.status !== 'pending') return { row, refused: 'decided' as const };
     const now = new Date();
-    await tx.update(agentProposals).set({ status: to, decidedBy: actor.userId, decidedAt: now, ...(to === 'declined' ? { declineReason: reason || null } : {}) })
+    await tx.update(agentProposals).set({ status: to, decidedBy: actor.userId, decidedAt: now, decidedIn, ...(to === 'declined' ? { declineReason: reason || null } : {}) })
       .where(eq(agentProposals.id, id));
     await writeActivity(tx, {
       entityType: 'agent_proposal', entityId: id, action: to, actorId: actor.userId, actorType: actor.actorType,
@@ -443,11 +448,11 @@ async function runAsApprover(
   const { db } = getDb();
   const [me] = await db.select({ roleId: users.roleId }).from(users).where(eq(users.id, actor.userId));
   if (!me) throw err.notFound('User not found');
-  return runAsPerson(actor, {
+  return innerOutcome(proposal.tool, await runAsPerson(actor, {
     name: `approved proposal ${proposal.id}`, purpose: 'approval', tool: proposal.tool, arguments: proposal.arguments as Record<string, unknown>,
     scopes: [...(await loadRolePermissions(me.roleId))],
     ...((MCP_PINNED_UPSERT_TOOLS as readonly string[]).includes(proposal.tool) ? { pinnedUpsertTarget: proposal.targetId } : {}),
-  }, late);
+  }, (outcome) => late(innerOutcome(proposal.tool, outcome))));
 }
 
 /**
@@ -480,8 +485,11 @@ async function projectOf(taskId: string | null): Promise<string | null> {
   return t?.projectId ?? null;
 }
 
-export async function approveProposal(actor: Actor, id: string): Promise<ProposalView> {
-  const row = await decide(actor, id, 'approved');
+/** Where a decision was made, when not in the app: a messenger ("telegram"). */
+export interface DecisionPlace { decidedIn?: string }
+
+export async function approveProposal(actor: Actor, id: string, place: DecisionPlace = {}): Promise<ProposalView> {
+  const row = await decide(actor, id, 'approved', place);
   // Whatever stops the call before it runs is its outcome: the row never stays approved for the sweep to guess at.
   const outcome: PersonCallOutcome = await runAsApprover(actor, row, (lateOutcome) => recordLateOutcome(actor, row, lateOutcome))
     .catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }));
@@ -504,8 +512,8 @@ export async function approveProposal(actor: Actor, id: string): Promise<Proposa
   return getProposal(actor, id);
 }
 
-export async function declineProposal(actor: Actor, id: string, reason?: string): Promise<ProposalView> {
-  const row = await decide(actor, id, 'declined', reason);
+export async function declineProposal(actor: Actor, id: string, reason?: string, place: DecisionPlace = {}): Promise<ProposalView> {
+  const row = await decide(actor, id, 'declined', { reason, ...place });
   if (row.runId) await recordRunEvent(row.runId, 'log', { message: `Proposal ${id} (${row.tool}) was declined.` }).catch(() => {});
   broadcastProposal(row, await projectOf(row.taskId));
   await tellConversation(row);

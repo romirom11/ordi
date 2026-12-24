@@ -738,8 +738,10 @@ async function proposalDecided(proposalId: string): Promise<void> {
     if (!(await loadSettings()).messengerAmounts) outcome = outcomeWithoutAmounts(view.tool, outcome);
   }
   const text = proposalOutcomeNotice(outcome);
+  // Decided with a button in the messenger, the assistant goes on there; decided in the app, in the app.
+  const channel = row.decidedIn && row.decidedIn === conv.channel && !conv.channelDetachedAt ? row.decidedIn : null;
   await db.insert(messages).values({
-    id: ulid(), conversationId: conv.id, role: 'notice', text, status: 'queued', meta: { proposalId, status: view.status },
+    id: ulid(), conversationId: conv.id, role: 'notice', text, status: 'queued', meta: { proposalId, status: view.status, decidedIn: channel ?? 'app', ...(channel ? { channel } : {}) },
   });
   await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conv.id));
   await queueNextTurn(conv.id, { automatic: true });

@@ -20,8 +20,8 @@ const WORDS = {
   },
   unlinked: { en: 'This chat is disconnected from ordi.', uk: 'Цей чат відключено від ordi.' },
   help: {
-    en: 'I am the ordi assistant. Write what needs to be done, and I will do it with your access. Anything that cannot be undone waits for your approval in ordi.\n\nForward me a message and say what to do with it. Reply to one of my older answers to go on from it.\n\n/new starts another conversation\n/stop stops what I am doing\n/help shows this',
-    uk: 'Я асистент ordi. Напишіть, що треба зробити, і я зроблю це з вашим доступом. Усе, що не можна скасувати, чекає на ваше погодження в ordi.\n\nПерешліть мені повідомлення і скажіть, що з ним зробити. Дайте відповідь на мою давнішу відповідь, щоб продовжити з неї.\n\n/new починає іншу розмову\n/stop зупиняє те, що я роблю\n/help показує цю підказку',
+    en: 'I am the ordi assistant. Write what needs to be done, and I will do it with your access. Anything that cannot be undone waits for your approval: I send it here with buttons.\n\nForward me a message and say what to do with it. Reply to one of my older answers to go on from it.\n\n/new starts another conversation\n/stop stops what I am doing\n/help shows this',
+    uk: 'Я асистент ordi. Напишіть, що треба зробити, і я зроблю це з вашим доступом. Усе, що не можна скасувати, чекає на ваше погодження: я надсилаю це сюди з кнопками.\n\nПерешліть мені повідомлення і скажіть, що з ним зробити. Дайте відповідь на мою давнішу відповідь, щоб продовжити з неї.\n\n/new починає іншу розмову\n/stop зупиняє те, що я роблю\n/help показує цю підказку',
   },
   fresh: { en: 'A new conversation. What needs to be done?', uk: 'Нова розмова. Що треба зробити?' },
   stopped: { en: 'Stopped.', uk: 'Зупинено.' },
@@ -32,8 +32,10 @@ const WORDS = {
   broken: { en: 'I could not read this message. Please send it again.', uk: 'Не вдалося прочитати це повідомлення. Надішліть його ще раз.' },
   failed: { en: 'I could not finish this. The conversation is in ordi: {link}', uk: 'Не вдалося завершити. Розмова є в ordi: {link}' },
   notStarted: { en: 'I did not start on what you wrote last. {reason}', uk: 'Я не взявся за те, що ви написали останнім. {reason}' },
+  notContinued: { en: 'I did not go on after your decision. {reason}', uk: 'Після вашого рішення я не продовжив. {reason}' },
   waitsForClaude: { en: 'Claude\'s limit is used up for now. I will go on at {time}.', uk: 'Ліміт Claude поки вичерпано. Я продовжу о {time}.' },
-  approve: { en: 'Waits for your approval in ordi: {link}', uk: 'Чекає на ваше погодження в ordi: {link}' },
+  /** More of them than messages are sent for. */
+  moreApprovals: { en: 'More actions wait for your approval in ordi ({count}): {link}', uk: 'Ще чекають на ваше погодження в ordi ({count}): {link}' },
   detached: { en: 'What may be shown here has changed, so this answer is only in ordi: {link}. Write again to start anew.', uk: 'Змінилося те, що можна тут показувати, тож ця відповідь є лише в ordi: {link}. Напишіть ще раз, щоб почати знову.' },
 } as const satisfies Record<string, Record<BotLocale, string>>;
 

@@ -1,6 +1,7 @@
 /** What the messenger layer reads in more than one place: the live bot, a link, and whether its person may use it now. */
 import { getDb, schema, eq, and, isNotNull } from '@ordi/db';
 import type { MessengerProvider } from '@ordi/shared';
+import { env } from '../../env';
 import { decrypt } from '../../lib/crypto';
 import { loadRolePermissions } from '../../core/rbac';
 import type { DbOrTx } from '../agents/runs';
@@ -24,6 +25,9 @@ export async function liveConnection(provider: string, reader: Reader = getDb().
 }
 
 export const tokenOf = (connection: ConnectionRow): string => decrypt(connection.token!);
+
+/** Where the panel opens at a conversation (AssistantContext reads the parameter). */
+export const conversationLink = (conversationId: string): string => `${env.appUrl.replace(/\/+$/, '')}/inbox?assistant=${conversationId}`;
 
 export interface LinkedPerson { userId: string; name: string; locale: string; timezone: string }
 
