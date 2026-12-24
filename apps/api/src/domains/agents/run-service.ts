@@ -23,7 +23,7 @@ import { secretValues } from './connectors';
 import { closeRunConnections } from './gateway';
 import { buildRulesOfEngagement, buildTaskBrief, type PromptContext } from './prompt';
 import { resolveRepository } from './repository';
-import { forgetRunScope, forgetRunSecrets, recordRunEvent, registerRunScope, registerRunSecrets, registeredRunSecrets, runBriefNonces, scrub, sessionBriefNonces } from './run-events';
+import { forgetRunScope, forgetRunSecrets, recordRunEvent, registerRunScope, registerRunSecrets, registeredRunSecrets, runBriefNonces, runCalledWriteTool, scrub, sessionBriefNonces } from './run-events';
 import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
 import { redactPastedSecrets } from './pasted-secrets';
 import {
@@ -764,7 +764,10 @@ async function finalizeSubjectRun(run: RunRow, report: RunReport): Promise<void>
   // An automation that needs a person keeps its question with the summary: its owner reads both in the Inbox.
   const question = outcome.status === 'needs_input' ? outcome.report?.question?.trim() : null;
   const summary = question && !reported?.includes(question) ? [reported, question].filter(Boolean).join('\n\n') : reported;
-  await finishRun(run.id, { status: outcome.status === 'needs_input' ? 'needs_input' : 'succeeded', summary, sessionId: outcome.sessionId, usage, title: report.title ?? null });
+  // Its own word that it found nothing, unless its log shows it acted: a run that changed something always has something to report.
+  const nothingToReport = run.subject === 'automation' && outcome.status === 'succeeded' && outcome.report?.nothingToReport === true
+    && !(await runCalledWriteTool(run.id));
+  await finishRun(run.id, { status: outcome.status === 'needs_input' ? 'needs_input' : 'succeeded', summary, nothingToReport, sessionId: outcome.sessionId, usage, title: report.title ?? null });
 }
 
 const isActive = (run: Pick<RunRow, 'status'>) => (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(run.status);

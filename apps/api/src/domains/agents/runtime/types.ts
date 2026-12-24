@@ -146,6 +146,8 @@ export interface RuntimeReport {
   prUrl: string | null;
   branch: string | null;
   question: string | null;
+  /** An automation's run that found nothing worth its owner's attention; absent from a worker or a report without the field. */
+  nothingToReport?: boolean;
 }
 
 /**
@@ -221,20 +223,8 @@ export const AGENT_REPORT_SCHEMA = {
   },
 } as const;
 
-/**
- * An automation run's report (plan 2026-11-28-001, R14, R37): what its owner
- * reads in their Inbox. The task report's pull-request fields do not apply.
- */
-export const AUTOMATION_REPORT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['status', 'summary'],
-  properties: {
-    status: { type: 'string', enum: ['done', 'needs_input', 'blocked'], description: 'done when the job is done, including when it found nothing to do; needs_input or blocked only when it could not be done without a person.' },
-    summary: { type: 'string', description: 'What the run did and found, for the automation\'s owner to read in their Inbox: brief, in Markdown, each record linked to its ordi page as the rules say.' },
-    question: { type: ['string', 'null'], description: 'When status is needs_input: the one question that unblocks the job. Null otherwise.' },
-  },
-} as const;
+/** An automation run's report: model-facing text, kept in shared beside the rules that explain it. */
+export { AUTOMATION_REPORT_SCHEMA } from '@ordi/shared';
 
 export function parseReport(value: unknown): RuntimeReport | null {
   if (!value || typeof value !== 'object') return null;
@@ -249,5 +239,6 @@ export function parseReport(value: unknown): RuntimeReport | null {
     prUrl: typeof v.prUrl === 'string' && v.prUrl ? v.prUrl : null,
     branch: typeof v.branch === 'string' && v.branch ? v.branch : null,
     question: typeof v.question === 'string' && v.question ? v.question : null,
+    ...(typeof v.nothingToReport === 'boolean' ? { nothingToReport: v.nothingToReport } : {}),
   };
 }

@@ -610,6 +610,13 @@
       "when": 1798075985013,
       "tag": "0086_recurring_invoice_last_invoice",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1798077562613,
+      "tag": "0087_run_nothing_to_report",
+      "breakpoints": true
     }
   ]
 }

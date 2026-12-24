@@ -12,7 +12,7 @@ import { api, qs } from './api';
 import { compareVersions, isVersion } from './version';
 import type { AgentProposal } from './inbox';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, type AssistantPage, type AutomationEvent, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
+  AGENT_RUN_ACTIVE_STATUSES, type AssistantPage, type AutomationEvent, type AutomationNotify, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
   type ContentAssetStatus, type ContentAssetType,
 } from '@ordi/shared';
 
@@ -466,7 +466,7 @@ export interface Automation {
   maxTurns: number;
   maxRunMinutes: number;
   maxRunsPerHour: number;
-  notify: 'always' | 'needs_attention';
+  notify: AutomationNotify;
   nextRunAt: string | null;
   lastRun: { id: string; status: string; at: string | null } | null;
   activeRun: { id: string; status: string } | null;
@@ -482,6 +482,8 @@ export interface AutomationRun {
   status: string;
   trigger: string;
   summary: string | null;
+  /** It checked and found nothing; absent from an API of an older version. */
+  nothingToReport?: boolean;
   error: string | null;
   createdAt: string;
   startedAt: string | null;

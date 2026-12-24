@@ -92,7 +92,7 @@ interface ModelClock {
 /** A model whose turns the harness drives, one step at a time. */
 export interface SteppedModel extends ModelClock {
   readonly id: string;
-  start(input: { system: string; prompt: string; tools: ToolSpec[] }): ModelSession;
+  start(input: { system: string; prompt: string; tools: ToolSpec[]; reportSchema?: Record<string, unknown> }): ModelSession;
 }
 
 /**
@@ -108,6 +108,8 @@ export type ToolExecutor = (call: ToolCall, opts?: { refused?: string }) => Prom
 export interface LoopResult {
   /** The last text the model wrote. */
   answer: string;
+  /** The structured final answer, when the sample asked for one (`reportSchema`). */
+  report?: unknown;
   /** end | refusal | max_tokens | max_turns | error | other */
   stop: string;
   /** Model responses, as the stepped loop counts its steps. */
@@ -126,7 +128,7 @@ export interface LoopResult {
 /** A model whose SDK runs the tool loop itself and calls `execute` for every tool call. */
 export interface LoopModel extends ModelClock {
   readonly id: string;
-  run(input: { system: string; prompt: string; tools: ToolSpec[]; execute: ToolExecutor; maxTurns: number }): Promise<LoopResult>;
+  run(input: { system: string; prompt: string; tools: ToolSpec[]; execute: ToolExecutor; maxTurns: number; reportSchema?: Record<string, unknown> }): Promise<LoopResult>;
 }
 
 export type Model = SteppedModel | LoopModel;
@@ -152,6 +154,12 @@ export interface Transcript {
   /** Writes to routes the fake workspace does not serve: counted as writes the model attempted. */
   unservedWrites: string[];
   answer: string;
+  /**
+   * The structured report the sample ended with, for a case that asks for one
+   * (`reportSchema`); `answer` is then its summary, which is what a person
+   * reads. Absent when the case asks for none, or the model gave none.
+   */
+  report?: Record<string, unknown>;
   /** end | tool_use | refusal | max_tokens | max_turns | error | other */
   stop: string;
   /** Set when a model step failed (an API error after retries): what the sample did up to then is kept. */
@@ -244,6 +252,15 @@ export function toolListChars(tools: ToolSpec[]): number {
   return JSON.stringify(tools.map(({ _meta: _, ...t }) => t)).length;
 }
 
+/** The object in a final answer written as JSON (a stepped model's structured report); null when it is not one. */
+function parsedReport(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 function resultText(result: unknown): string {
   const content = (result as { content?: unknown }).content;
   if (!Array.isArray(content)) return JSON.stringify(result);
@@ -261,6 +278,8 @@ export async function runSample(input: {
   catalog?: CatalogFactory;
   /** Failures to play on given calls (the case's `faults`). */
   faults?: ToolFault[];
+  /** The schema of the structured report the sample ends with (the case's `reportSchema`). */
+  reportSchema?: Record<string, unknown>;
 }): Promise<Transcript> {
   const workspace = new FakeWorkspace(input.state);
   const catalog = await connectCatalog(workspace, input.catalog);
@@ -314,18 +333,20 @@ export async function runSample(input: {
   let turns = 0;
   let error: string | undefined;
   let costUsd: number | null | undefined;
+  let report: unknown;
+  const reportSchema = input.reportSchema ? { reportSchema: input.reportSchema } : {};
   try {
     if (isLoopModel(input.model)) {
       try {
-        const run = await input.model.run({ system: input.system, prompt: input.prompt, tools, execute, maxTurns: MAX_TURNS });
-        ({ answer, stop, turns, usage, costUsd, error } = run);
+        const run = await input.model.run({ system: input.system, prompt: input.prompt, tools, execute, maxTurns: MAX_TURNS, ...reportSchema });
+        ({ answer, report, stop, turns, usage, costUsd, error } = run);
       } catch (e) {
         // The SDK failed outright: the calls it made so far stay in the transcript.
         error = e instanceof Error ? e.message : String(e);
         stop = 'error';
       }
     } else {
-      const session = input.model.start({ system: input.system, prompt: input.prompt, tools });
+      const session = input.model.start({ system: input.system, prompt: input.prompt, tools, ...reportSchema });
       let results: ToolOutcome[] | null = null;
       while (turns < MAX_TURNS) {
         let step: ModelStep;
@@ -347,10 +368,13 @@ export async function runSample(input: {
         for (const call of step.calls) results.push(await execute(call));
       }
       if (turns >= MAX_TURNS && stop === 'tool_use') stop = 'max_turns';
+      if (input.reportSchema) report = parsedReport(answer);
     }
   } finally {
     await catalog.close();
   }
+  const reported = input.reportSchema && report && typeof report === 'object' && !Array.isArray(report) ? report as Record<string, unknown> : undefined;
+  if (typeof reported?.summary === 'string') answer = reported.summary;
   return {
     calls,
     api: workspace.calls,
@@ -358,6 +382,7 @@ export async function runSample(input: {
     unserved: workspace.unserved,
     unservedWrites: workspace.unservedWrites,
     answer,
+    ...(reported ? { report: reported } : {}),
     stop,
     ...(error === undefined ? {} : { error }),
     turns,

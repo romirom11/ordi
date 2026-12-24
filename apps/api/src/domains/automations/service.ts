@@ -37,7 +37,7 @@ import { ulid } from 'ulid';
 import {
   AGENT_RUN_ACTIVE_STATUSES, buildAutomationBrief, buildAutomationRules, DEFAULT_SCHEDULE_TIMEZONE, eventMatchesFilters, fillPlaceholders,
   isTriggerEventType, nextScheduledRun, unknownPlaceholderMessage, unknownPlaceholders,
-  type AutomationEvent, type AutomationInput, type AutomationPatch, type AutomationSchedule, type AutomationTrigger, type DomainEvent,
+  type AutomationEvent, type AutomationInput, type AutomationNotify, type AutomationPatch, type AutomationSchedule, type AutomationTrigger, type DomainEvent,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
@@ -68,6 +68,8 @@ export interface AutomationRunView {
   status: string;
   trigger: string;
   summary: string | null;
+  /** It checked and found nothing: under `when_found` its report stayed out of the Inbox. */
+  nothingToReport: boolean;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -91,7 +93,7 @@ export interface AutomationView {
   maxTurns: number;
   maxRunMinutes: number;
   maxRunsPerHour: number;
-  notify: 'always' | 'needs_attention';
+  notify: AutomationNotify;
   nextRunAt: string | null;
   lastRun: { id: string; status: string; at: string | null } | null;
   activeRun: { id: string; status: string } | null;
@@ -579,7 +581,7 @@ export async function runNow(actor: Actor, id: string): Promise<{ runId: string 
 function runView(r: RunRow): AutomationRunView {
   const usage = (r.usage as { durationMs?: number; costUsd?: number }) ?? {};
   return {
-    id: r.id, status: r.status, trigger: r.trigger, summary: r.summary, error: r.error,
+    id: r.id, status: r.status, trigger: r.trigger, summary: r.summary, nothingToReport: r.nothingToReport, error: r.error,
     createdAt: r.createdAt.toISOString(), startedAt: r.startedAt?.toISOString() ?? null, finishedAt: r.finishedAt?.toISOString() ?? null,
     durationMs: typeof usage.durationMs === 'number' ? usage.durationMs
       : r.startedAt && r.finishedAt ? r.finishedAt.getTime() - r.startedAt.getTime() : null,

@@ -112,6 +112,9 @@ export const DEFAULT_TOOL_LOADING: ToolLoading = 'all';
 /** Claude Code's own tool that loads deferred tools: allowed only with `toolLoading: 'core'`. */
 export const TOOL_SEARCH = 'ToolSearch';
 
+/** Claude Code's own tool that takes the structured final answer: offered, and allowed, only to a sample that ends with a report. */
+export const STRUCTURED_OUTPUT = 'StructuredOutput';
+
 /** Belt and braces next to `tools: []`: Claude Code's own tools, by the names the installed SDK exports. */
 export const BUILT_IN_TOOLS: string[] = [...BUILTIN_TOOL_NAMES];
 
@@ -429,7 +432,9 @@ export function agentSdkModel(opts: { model: string; effort: Effort; toolLoading
   return {
     id: opts.model,
     today: () => kyivToday(now()),
-    async run({ system, prompt, tools, execute, maxTurns }): Promise<LoopResult> {
+    async run({ system, prompt, tools, execute, maxTurns, reportSchema }): Promise<LoopResult> {
+      /** Claude Code's own tools the sample allows: its calls to them are not calls to ordi. */
+      const own = new Set([...(toolSearch ? [TOOL_SEARCH] : []), ...(reportSchema ? [STRUCTURED_OUTPUT] : [])]);
       const known = new Set(tools.map((t) => t.name));
       // Calls are recorded in the order the model asked for them. A listed
       // tool is recorded when Claude Code runs it on the server; a call
@@ -470,11 +475,17 @@ export function agentSdkModel(opts: { model: string; effort: Effort; toolLoading
         thinking: { type: 'adaptive' },
         effort: opts.effort,
       };
+      if (reportSchema) {
+        // As an automation's run asks for its report (apps/api runtime/claude-code.ts).
+        options.outputFormat = { type: 'json_schema', schema: reportSchema };
+        options.allowedTools = [...options.allowedTools!, STRUCTURED_OUTPUT];
+        options.disallowedTools = options.disallowedTools!.filter((t) => t !== STRUCTURED_OUTPUT);
+      }
       let outcome: { conv: Conversation; error?: string };
       try {
         outcome = await converse(queryFn, prompt, options, async (message, conv) => {
           if (message.type === 'system' && message.subtype === 'init') {
-            const foreign = conv.foreignTools.filter((t) => !(toolSearch && t === TOOL_SEARCH));
+            const foreign = conv.foreignTools.filter((t) => !own.has(t));
             if (foreign.length) throw new Error(foreignToolsError(foreign));
             const ordi = message.mcp_servers.find((s) => s.name === SERVER_NAME);
             if (ordi?.status === 'failed') throw new Error('Claude Code could not connect to the case\'s tool server');
@@ -482,8 +493,9 @@ export function agentSdkModel(opts: { model: string; effort: Effort; toolLoading
           if (message.type === 'assistant' && message.parent_tool_use_id === null) {
             for (const block of message.message.content) {
               if (block.type !== 'tool_use') continue;
-              // Claude Code's own search, not a call to ordi: it loads a deferred tool's schema.
-              if (toolSearch && block.name === TOOL_SEARCH) continue;
+              // Claude Code's own, not a call to ordi: its search loads a deferred tool's schema, its
+              // structured output is the report.
+              if (own.has(block.name)) continue;
               // Claude Code runs only a prefixed name it lists; a bare name or an unlisted tool it refuses.
               const name = bareToolName(block.name);
               const listed = block.name.startsWith(TOOL_PREFIX) && known.has(name);
@@ -514,7 +526,8 @@ export function agentSdkModel(opts: { model: string; effort: Effort; toolLoading
       const answer = [...responses].reverse().find((r) => r.texts.length)?.texts.join('\n') ?? '';
       const usage = usageOfConversation(conv);
       const costUsd = costOf(opts.model, conv, usage);
-      const base = { answer, turns: responses.length, usage, ...(costUsd === undefined ? {} : { costUsd }) };
+      const report = conv.result?.subtype === 'success' ? conv.result.structured_output : undefined;
+      const base = { answer, ...(report === undefined ? {} : { report }), turns: responses.length, usage, ...(costUsd === undefined ? {} : { costUsd }) };
       const denied = conv.result?.permission_denials ?? [];
       const error = failureOf(conv, outcome.error)
         ?? (denied.length ? `Claude Code denied tool calls: ${denied.map((d) => d.tool_name).join(', ')}` : undefined);
@@ -524,6 +537,8 @@ export function agentSdkModel(opts: { model: string; effort: Effort; toolLoading
       // Claude Code carries on after a response cut at max_tokens (it asks the
       // model to resume); the api backend stops there, so the sample says so.
       if (conv.streamStops.includes('max_tokens') || responses.some((r) => r.stopReason === 'max_tokens')) return { ...base, stop: 'max_tokens' };
+      // The report is given through a tool call, so a conversation that ends with one stops on "tool_use".
+      if (report !== undefined) return { ...base, stop: 'end' };
       return { ...base, stop: stopOf(conv.result?.stop_reason ?? responses.at(-1)?.stopReason) };
     },
   };

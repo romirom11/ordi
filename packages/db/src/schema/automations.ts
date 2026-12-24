@@ -28,7 +28,7 @@ export const agentAutomations = pgTable('agent_automations', {
   maxTurns: integer('max_turns').notNull().default(30),
   maxRunMinutes: integer('max_run_minutes').notNull().default(10),
   maxRunsPerHour: integer('max_runs_per_hour').notNull().default(10),
-  /** always | needs_attention: which reports reach the owner's Inbox (R37). */
+  /** when_found | always | needs_attention: which reports reach the owner's Inbox (R37). The API saves when_found for a new one unless told otherwise. */
   notify: text('notify').notNull().default('always'),
   /** When the schedule is due next; null when nothing more is scheduled (a `once` that ran). */
   nextRunAt: timestamp('next_run_at', { withTimezone: true }),

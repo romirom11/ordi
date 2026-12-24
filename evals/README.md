@@ -362,6 +362,14 @@ in the new `results.json` says which. It takes `--backend`,
 sample saved without a transcript (it could not start) keeps its old result;
 the transcripts of a case that no longer exists are skipped.
 
+### Automation reports
+
+An automation's run ends with a structured report, not free text. A case with
+`reportSchema: AUTOMATION_REPORT_SCHEMA` (from `@ordi/shared`, the schema the
+worker passes) asks for the same: `outputFormat` on `agent-sdk`,
+`output_config.format` on `api`. The transcript then keeps the report as
+`report`, and its summary as the answer the `answer` checks read.
+
 ## Samples and the verdict
 
 A **sample** is one conversation: the model gets the system prompt, the

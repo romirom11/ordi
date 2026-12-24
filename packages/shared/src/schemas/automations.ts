@@ -68,11 +68,16 @@ export function unknownPlaceholderMessage(unknown: string[]): string {
 
 export const AUTOMATION_RUN_AS = ['me', 'agent'] as const;
 export type AutomationRunAs = (typeof AUTOMATION_RUN_AS)[number];
-export const AUTOMATION_NOTIFY = ['always', 'needs_attention'] as const;
+/**
+ * Which runs' reports reach the owner's Inbox: every one (`always`), only one
+ * that found or did something (`when_found`), or only one that needs a person
+ * (`needs_attention`). A failure, a question and a proposal show under each.
+ */
+export const AUTOMATION_NOTIFY = ['when_found', 'always', 'needs_attention'] as const;
 export type AutomationNotify = (typeof AUTOMATION_NOTIFY)[number];
 
 /** R42: conservative by default. */
-export const AUTOMATION_DEFAULTS = { maxTurns: 30, maxRunMinutes: 10, maxRunsPerHour: 10 } as const;
+export const AUTOMATION_DEFAULTS = { maxTurns: 30, maxRunMinutes: 10, maxRunsPerHour: 10, notify: 'when_found' } as const;
 
 const fields = {
   name: z.string().trim().min(1).max(120),
@@ -97,7 +102,7 @@ export const automationInputSchema = z.object({
   maxTurns: fields.maxTurns.default(AUTOMATION_DEFAULTS.maxTurns),
   maxRunMinutes: fields.maxRunMinutes.default(AUTOMATION_DEFAULTS.maxRunMinutes),
   maxRunsPerHour: fields.maxRunsPerHour.default(AUTOMATION_DEFAULTS.maxRunsPerHour),
-  notify: fields.notify.default('always'),
+  notify: fields.notify.default(AUTOMATION_DEFAULTS.notify),
   runAs: z.enum(AUTOMATION_RUN_AS),
   /** The team agent, for runAs = 'agent'. */
   agentUserId: idSchema.nullable().optional(),

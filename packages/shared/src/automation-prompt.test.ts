@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { buildAutomationBrief, buildAutomationRules, describeSchedule, describeTrigger } from './automation-prompt';
+import { AUTOMATION_REPORT_SCHEMA, buildAutomationBrief, buildAutomationRules, describeSchedule, describeTrigger } from './automation-prompt';
 import { recordPathList } from './record-paths';
 import { nextScheduledRun, zonedInstant } from './calc/schedule';
-import { automationEventSchema, automationScheduleSchema } from './schemas/automations';
+import { automationEventSchema, automationInputSchema, automationPatchSchema, automationScheduleSchema } from './schemas/automations';
 import { EVENT_TYPES, TRIGGER_EVENT_TYPES, eventMatchesFilters, fillPlaceholders, unknownPlaceholders } from './events';
 
 describe('automation schedules', () => {
@@ -35,6 +35,16 @@ describe('automation schedules', () => {
   });
 });
 
+describe('the notify policy', () => {
+  it('is when_found for a new automation, any of the three when chosen, and untouched by an edit that does not name it', () => {
+    const input = { name: 'x', instruction: 'x', runAs: 'me', schedule: { kind: 'interval', minutes: 60 } };
+    expect(automationInputSchema.parse(input).notify).toBe('when_found');
+    for (const notify of ['when_found', 'always', 'needs_attention']) expect(automationInputSchema.parse({ ...input, notify }).notify).toBe(notify);
+    expect(automationInputSchema.safeParse({ ...input, notify: 'never' }).success).toBe(false);
+    expect(automationPatchSchema.parse({ name: 'y', version: 1 }).notify).toBeUndefined();
+  });
+});
+
 describe('an automation\'s brief and rules', () => {
   it('tell the run that nobody is there, and who it acts as', () => {
     const personal = buildAutomationRules({ ownerName: 'Olena Hrytsenko', ownerLocale: 'uk', appUrl: 'https://ordi.test/' });
@@ -49,6 +59,18 @@ describe('an automation\'s brief and rules', () => {
     const team = buildAutomationRules({ ownerName: 'Olena Hrytsenko', ownerLocale: 'en', agentName: 'Pipeline Bot', appUrl: 'https://ordi.test' });
     expect(team).toContain('You are Pipeline Bot, an AI agent in ordi');
     expect(team).not.toContain('via ordi assistant');
+  });
+
+  it('tell the run when its report has nothing to say, and to write the summary all the same', () => {
+    const rules = buildAutomationRules({ ownerName: 'Olena', ownerLocale: 'en', appUrl: 'https://ordi.test' });
+    expect(rules).toContain('"nothingToReport" keeps an empty report out of Olena\'s Inbox');
+    expect(rules).toContain('nothing matched ("no open deals", "nothing due this week") and you changed nothing');
+    expect(rules).toContain('a tool that answered forbidden or failed found nothing out');
+    expect(rules).toContain('Write the summary in every case');
+    expect(rules).not.toContain('report it.');
+    // Optional: a report without it has something to say.
+    expect(AUTOMATION_REPORT_SCHEMA.properties.nothingToReport.type).toBe('boolean');
+    expect(AUTOMATION_REPORT_SCHEMA.required).not.toContain('nothingToReport');
   });
 
   it('open with the context block, then the instruction as its owner wrote it', () => {

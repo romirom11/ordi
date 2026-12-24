@@ -5,7 +5,8 @@
  * before storage.
  */
 import { createHmac } from 'node:crypto';
-import { getDb, schema, sql, eq, and, inArray } from '@ordi/db';
+import { getDb, schema, sql, eq, and, or, inArray } from '@ordi/db';
+import { mcpToolsOfKind } from '@ordi/shared';
 import { ulid } from 'ulid';
 import { broadcaster } from '../../core/events';
 import { env } from '../../env';
@@ -273,6 +274,22 @@ export async function recordRunEvent(runId: string, type: RunEventType, payload:
   if (!scope?.projectId && scope?.userId) broadcaster.broadcast({ event: 'agent.run_event', data: { ...data, conversation: true }, userScope: [scope.userId], sessionOnly: true });
   // Never unscoped: an unknown run is not broadcast to the workspace.
   else broadcaster.broadcast({ event: 'agent.run_event', data, projectScope: [scope?.projectId ?? '__none__'] });
+}
+
+/**
+ * Whether the run called a tool that may have changed something, by its log:
+ * an ordi tool that is not a read, or a connector's tool the connector does
+ * not mark read-only. A call that failed counts too: what the run tried and
+ * could not do is news.
+ */
+export async function runCalledWriteTool(runId: string): Promise<boolean> {
+  const writes = mcpToolsOfKind('write', 'destructive').map((name) => `mcp__ordi__${name}`);
+  const [call] = await getDb().db.select({ id: agentRunEvents.id }).from(agentRunEvents)
+    .where(and(eq(agentRunEvents.runId, runId), or(
+      and(eq(agentRunEvents.type, 'tool_use'), inArray(sql`${agentRunEvents.payload}->>'name'`, writes)),
+      and(eq(agentRunEvents.type, 'connector_call'), sql`${agentRunEvents.payload}->>'readOnly' is distinct from 'true'`),
+    ))).limit(1);
+  return !!call;
 }
 
 /**

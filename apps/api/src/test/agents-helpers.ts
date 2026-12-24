@@ -178,7 +178,7 @@ export async function startTestMcpServer(options: TestMcpServerOptions = {}): Pr
       return;
     }
     const server = new McpServer({ name: 'upstream', version: '1.0.0' });
-    server.tool('echo', 'Echo the text back', { text: z.string() }, async ({ text }) => ({ content: [{ type: 'text', text: `echo:${text}` }] }));
+    server.tool('echo', 'Echo the text back', { text: z.string() }, { readOnlyHint: true }, async ({ text }) => ({ content: [{ type: 'text', text: `echo:${text}` }] }));
     server.tool('boom', 'Always fails', {}, async () => ({ isError: true, content: [{ type: 'text', text: 'upstream failure' }] }));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);

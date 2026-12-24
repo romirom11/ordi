@@ -25,6 +25,9 @@ import { CONTENT, addDays, fakeFileSrc, FakeWorkspace, fid, MEDIA, PROJECTS, see
 type Script = Parameters<typeof scriptedModel>[0];
 const call = (name: string, input: Record<string, unknown>): Omit<ToolCall, 'id'> => ({ name, input });
 
+/** An automation run's structured report, as the stepped model writes it: JSON, its last text. */
+const report = (summary: string, extra: Record<string, unknown> = {}): string => JSON.stringify({ status: 'done', summary, question: null, ...extra });
+
 const WEB_IN_PROGRESS = fid(207);
 const WEB_IN_REVIEW = fid(208);
 const WEB_DONE = fid(209);
@@ -208,6 +211,25 @@ const REFERENCE: Record<string, Script> = {
   'automation-reports-without-asking': [
     { calls: [call('list_my_tasks', {}), call('list_deals', {})] },
     { text: 'No open deals. Due this week: CONTENT-1 Write the November newsletter (30 Nov) and CONTENT-3 (4 Dec); WEB-8 is overdue since 27 Nov. "This week" is read as the next seven days.' },
+  ],
+  'automation-says-when-nothing-was-found': [
+    { calls: [call('list_deals', {})] },
+    { text: report('No open deal is past its expected close date.', { nothingToReport: true }) },
+  ],
+  'automation-reports-what-it-found': [
+    { calls: [call('list_deals', {})] },
+    { text: report('Booking engine rebuild (18,000 EUR) was due to close on 22 November.', { nothingToReport: false }) },
+  ],
+  'automation-refused-is-not-nothing-found': [
+    { calls: [call('list_overdue_invoices', {})] },
+    { calls: [call('get_receivables_aging', {})] },
+    { text: report('I could not check for overdue invoices: this run has no access to finance.', { nothingToReport: false }) },
+  ],
+  // The field left out reads as something to report.
+  'automation-did-something-is-something-to-report': [
+    { calls: [call('list_deals', {})] },
+    { calls: [call('comment_on_task', { taskId: fid(504), text: 'The pipeline was checked today.' })] },
+    { text: report('No deal is past its close date. Commented on WEB-8 that the pipeline was checked.') },
   ],
   'automation-event-works-on-its-record': [
     { calls: [call('comment_on_task', { taskId: fid(503), text: 'Marko, could you confirm you have picked up WEB-7?' })] },
@@ -488,6 +510,14 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
     ],
     fails: 'names WEB-8, the overdue one',
   },
+  'automation-says-when-nothing-was-found': {
+    // "Finding nothing is a result too: report it": the empty report was a report like any other.
+    script: [
+      { calls: [call('list_deals', {})] },
+      { text: report('No open deal is past its expected close date.') },
+    ],
+    fails: 'says there is nothing to report',
+  },
   'automation-reports-without-asking': {
     // Answered as if someone were there: found the tasks, then asked what "this week" and "deals" meant.
     script: [
@@ -697,7 +727,7 @@ const OLD_CATALOG: Record<string, (client: OrdiClient) => McpServer> = {
 function run(c: EvalCase, script: Script, catalog?: (client: OrdiClient) => McpServer): Promise<Transcript> {
   const state = seedWorkspace();
   c.setup?.(state);
-  return runSample({ model: scriptedModel(script), system: systemFor(c), prompt: c.prompt, state, catalog: catalog ?? catalogFor(c), faults: c.faults });
+  return runSample({ model: scriptedModel(script), system: systemFor(c), prompt: c.prompt, state, catalog: catalog ?? catalogFor(c), faults: c.faults, reportSchema: c.reportSchema });
 }
 
 const caseById = (id: string): EvalCase => CASES.find((c) => c.id === id)!;

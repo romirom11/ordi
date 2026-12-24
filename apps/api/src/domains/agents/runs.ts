@@ -431,6 +431,8 @@ export async function touchRun(runId: string): Promise<void> {
 export interface FinishRunInput {
   status: 'succeeded' | 'failed' | 'needs_input' | 'cancelled';
   summary?: string | null;
+  /** An automation's run found nothing and changed nothing (its report says so, its log agrees). */
+  nothingToReport?: boolean;
   error?: string | null;
   sessionId?: string | null;
   branch?: string | null;
@@ -445,7 +447,7 @@ export async function finishRun(runId: string, input: FinishRunInput): Promise<R
   const [run] = await db.select().from(agentRuns).where(eq(agentRuns.id, runId));
   if (!run) throw err.notFound('Run not found');
   await db.update(agentRuns).set({
-    status: input.status, summary: input.summary ?? run.summary, error: input.error ?? null,
+    status: input.status, summary: input.summary ?? run.summary, nothingToReport: input.nothingToReport ?? false, error: input.error ?? null,
     sessionId: run.subject === 'pull_request' ? null : input.sessionId ?? run.sessionId, branch: input.branch ?? run.branch, prUrl: input.prUrl ?? run.prUrl,
     usage: { ...(run.usage as Record<string, unknown>), ...(input.usage ?? {}) },
     finishedAt: new Date(),

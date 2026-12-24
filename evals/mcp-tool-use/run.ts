@@ -252,7 +252,7 @@ export async function runCases(input: {
     try {
       // runSample catches a failed model step itself and returns the partial
       // transcript with `error`, so its calls, writes and tokens are kept.
-      const transcript = await runSample({ model: input.model, system: systemFor(c, today), prompt: c.prompt, state, catalog: catalogFor(c), faults: c.faults });
+      const transcript = await runSample({ model: input.model, system: systemFor(c, today), prompt: c.prompt, state, catalog: catalogFor(c), faults: c.faults, reportSchema: c.reportSchema });
       transcript.clock = { today, ...(input.model.today ? { endedOn: input.model.today() } : {}) };
       const graded = await grade(c.checks, transcript, { judge: input.judge });
       record = { caseId: c.id, sample: sampleResult(index, input.model.id, transcript, graded, input.judge?.id, input.judgeBilling), transcript };
