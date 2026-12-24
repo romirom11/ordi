@@ -24,12 +24,12 @@ function t(): any {
   return (window as any).__TAURI__;
 }
 
-/** OS notification via the notification plugin. */
+/** OS notification. A click on it brings the window back. */
 export function notifyDesktop(title: string, body: string): void {
   if (!isTauri) return;
   try {
-    t()?.core?.invoke?.('plugin:notification|notify', { options: { title, body } })?.catch?.(() => {});
-  } catch { /* plugin absent */ }
+    t()?.core?.invoke?.('notify', { title, body })?.catch?.(() => {});
+  } catch { /* a shell without the command */ }
 }
 
 /** Unread badge on the dock/taskbar icon (macOS/Linux; no-op elsewhere). */
@@ -66,6 +66,37 @@ export function showDesktopWindow(): void {
   if (!isTauri) return;
   try {
     t()?.core?.invoke?.('show_window')?.catch?.(() => {});
+  } catch { /* a shell without the command */ }
+}
+
+export interface CloseBehaviour {
+  quitOnClose: boolean;
+  /** False on a desktop without a tray, where closing always quits. */
+  canStay: boolean;
+}
+
+/** What closing the window does on this computer; null when the shell cannot say. */
+export async function desktopCloseBehaviour(): Promise<CloseBehaviour | null> {
+  if (!isTauri) return null;
+  try {
+    return (await t()?.core?.invoke?.('close_behaviour')) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Answer to the first close: stay in the tray, or quit now and on every close. */
+export function answerFirstClose(answer: 'stay' | 'quit'): void {
+  if (!isTauri) return;
+  try {
+    t()?.core?.invoke?.(answer === 'stay' ? 'hide_window' : 'quit_on_close_now')?.catch?.(() => {});
+  } catch { /* a shell without the command */ }
+}
+
+export function setQuitOnClose(quit: boolean): void {
+  if (!isTauri) return;
+  try {
+    t()?.core?.invoke?.('set_quit_on_close', { quit })?.catch?.(() => {});
   } catch { /* a shell without the command */ }
 }
 

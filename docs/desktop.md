@@ -59,7 +59,7 @@ Windows/Linux add `http://tauri.localhost` to the instance's `CORS_ORIGINS`.
 
 | Feature (PRD §18) | Implementation | Flow |
 |---|---|---|
-| OS notifications | `lib/sse.ts` → `notifyDesktop()` | SSE event from the catalogue (assignment, mention, payment, quote accepted, leave decision, PR merged) → `plugin:notification\|notify` |
+| OS notifications | `lib/sse.ts` → `notifyDesktop()` → `notify` (Rust) | SSE event from the catalogue (assignment, mention, payment, quote accepted, leave decision, PR merged) → the notification plugin on macOS, `notify-rust` elsewhere; a click opens the window |
 | Unread badge | `NotificationsBell.tsx` → `setBadge()` | `unread` change → `Window.setBadgeCount` (dock/taskbar) |
 | Tray (menu bar) menu | Rust `src/tray.rs` + web `components/DesktopTray.tsx` | see §4a |
 | Global quick-add hotkey | Rust `main.rs` + `Shell.tsx` | `Cmd/Ctrl+Shift+O` registered in Rust (`setup`, best-effort) → show/focus the window + emit `ordi://quick-add` → Shell opens the quick task creation modal |
@@ -88,7 +88,7 @@ menu built in `src/tray.rs`:
 | Stop timer · 0:42 | stops the running timer without bringing the window up; shown only while one runs |
 | Inbox (3), My tasks | open the page; the number is what waits in the Inbox |
 | Check for updates | looks for a build and answers with a notification, because the menu is closed by then. Once one is downloaded the item reads "Install update X" and opens the same "Restart and update" question as the sidebar row; with nobody signed in it installs right away |
-| Start at login | the checkmark is what the `autostart` plugin reports, not a stored setting |
+| Start at login | the checkmark is what the `autostart` plugin reports, not a stored setting; ordi then starts in the tray (§4b) |
 | Settings… | the person's own preferences (`/profile`), as in the menu bar |
 | Quit ordi | quits |
 
@@ -108,14 +108,45 @@ menu built in `src/tray.rs`:
   `tauri.conf.json` stops macOS 14+ from suspending the webview while the window
   is hidden. Suspended, it sent the tray nothing and its live stream stood
   still, so the counts and the timer went stale.
-- **Closing the window quits the app** on every platform, and the tray icon goes
-  with it. Minimising, or hiding with ⌘H, keeps it.
 - **The dot** of the mark means that something waits for you: the icon has it
   only while the Inbox count is above zero, and is a closed ring otherwise.
 - **Images.** `icons/tray-template*.png` are black silhouettes with transparency:
   macOS colours them to suit a light or dark menu bar. `icons/tray*.png` (Windows,
   Linux) carry the mark's background, because those trays show them as they are
   and a bare ring would vanish on one of a light and a dark bar.
+
+## 4b. Closing the window keeps ordi running
+
+Closing the window (the red button, ⌘W, Alt+F4) hides it, and ordi stays in the
+tray with its dot, notifications, the timer and the quick-add shortcut. The code
+is `src/background.rs`.
+
+- **⌘W** is the native "Close Window" and always was: ordi's own tabs close with
+  ⌥W / Alt+W.
+- **Quitting** is "Quit ordi" in the tray menu, ⌘Q or the app menu on macOS.
+  Only the window's close is caught, so quitting, shutting down and logging out
+  are never held up. A downloaded update still installs on quit on macOS.
+- **Coming back:** the Dock icon, "Open ordi", a second launch, a deep link, or a
+  click on a notification. The page, the size and the place stay as they were.
+  On macOS closing hides the whole app, as ⌘H does, so macOS brings the window
+  back by itself. On Windows and Linux the `notify` command waits for the click.
+- **Start at login** opens ordi in the tray, without the window (the `--hidden`
+  argument). A start after "Restart and update" always shows the window.
+- **Full screen** on macOS: the window leaves full screen before it hides, and
+  comes back as an ordinary window.
+- **No tray, no hiding.** Some Linux desktops, such as GNOME without the
+  AppIndicator extension, have no tray. `tray::available` asks the session bus
+  for a StatusNotifier host on each close. Without one closing quits, and a
+  start at login shows the window. A desktop with only the older XEmbed tray
+  counts as having none.
+- **Told once.** The first close shows a dialog in the window: ordi stays in the
+  tray, how to quit, and a button for quitting on close from now on. It is not a
+  notification, because macOS swaps an app's first one for a question about
+  notifications. With nobody signed in the window just hides, and the dialog
+  waits for a later close.
+- **The old behaviour** is a switch in Preferences → Desktop app, "Quit ordi when
+  I close the window". The shell keeps it in `desktop.json` in the app's config
+  folder, because a close has to be answered before the page loads too.
 
 ## 5. Icons
 

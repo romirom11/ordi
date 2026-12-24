@@ -12,6 +12,7 @@ import { Link, useNavigate } from '../lib/router';
 import { usePageTitle } from '../lib/tabs';
 import { McpPanel } from '../components/settings/McpPanel';
 import { SectionHead } from '../components/settings/primitives';
+import { DesktopCard } from '../components/settings/DesktopCard';
 import {
   DATE_FORMATS, TIME_FORMATS, TIME_ZONES, formatSample, offsetLabel, rememberDateFormat, rememberTimeFormat,
   timeFormatSample, type DateFormat, type TimeFormat,
@@ -165,6 +166,7 @@ export function ProfilePage({ section }: { section?: string }) {
                   * keeps account things and links over. */}
                 <ProfileInfoCard />
                 <PreferencesCard />
+                <DesktopCard />
                 <AssistantCard />
               </div>
             )}
