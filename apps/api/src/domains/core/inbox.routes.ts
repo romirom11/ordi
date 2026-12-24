@@ -39,6 +39,7 @@ import { employeeOfUser, listLeaveRequests } from '../people/service';
 import { visibleToCaller } from './notifications.routes';
 import { countPendingProposalsFor, pendingProposalsFor } from '../agents/proposals';
 import { countUnseenSuggestions } from '../suggestions/service';
+import { visibleBrandRoles } from '../content/access';
 import { countInReview } from '../content/items';
 import { countToPublish } from '../content/publishing';
 
@@ -303,7 +304,10 @@ async function countWaiting(actor: Actor, projectIds: string[]): Promise<number>
  */
 async function contentWaiting(actor: Actor): Promise<{ review: number; toPublish: number }> {
   if (!(await moduleEnabled('content'))) return { review: 0, toPublish: 0 };
-  const [review, toPublish] = await Promise.all([countInReview(actor), countToPublish(actor)]);
+  // Read once for both: which brands the person sees, and their role on each one's project.
+  const brands = await visibleBrandRoles(actor);
+  if (!brands.length) return { review: 0, toPublish: 0 };
+  const [review, toPublish] = await Promise.all([countInReview(actor, brands), countToPublish(actor, brands)]);
   return { review, toPublish };
 }
 

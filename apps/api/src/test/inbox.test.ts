@@ -318,6 +318,50 @@ describe('publications on the badge', () => {
     await expectBadgeMatchesPage();
   });
 
+  /** How many SQL statements a call sends: drizzle's logger hears each one. */
+  async function queriesOf(run: () => Promise<unknown>): Promise<number> {
+    const session = (getDb().db as unknown as { session: { logger: { logQuery: (query: string, params: unknown[]) => void } } }).session;
+    const quiet = session.logger;
+    let sent = 0;
+    session.logger = { logQuery: () => { sent++; } };
+    try {
+      await run();
+    } finally {
+      session.logger = quiet;
+    }
+    return sent;
+  }
+
+  it('asks the database the same number of questions for twenty due publications as for two', async () => {
+    const { db } = getDb();
+    const [me] = await db.select().from(schema.users).where(eq(schema.users.id, users.member!.userId));
+    const [brandRow] = await db.select({ id: schema.contentBrands.id }).from(schema.contentBrands).where(eq(schema.contentBrands.projectId, contentProject));
+    /** Written by somebody else, due an hour ago, approved by the member: theirs to publish only when its author cannot. */
+    const plant = async (n: number, authorWrites: boolean) => {
+      const [author, item] = [ulid(), ulid()];
+      await db.insert(schema.users).values({ id: author, email: `author-${author}@test.local`, name: `Author ${n}`, passwordHash: me!.passwordHash, roleId: me!.roleId });
+      if (authorWrites) await db.insert(schema.projectMembers).values({ projectId: contentProject, userId: author, role: 'member' });
+      await db.insert(schema.contentItems).values({ id: item, brandId: brandRow!.id, accountId: account, status: 'approved', topic: `Planted ${n}`, publishAt: inHours(-1), createdBy: author });
+      await db.insert(schema.contentItemParts).values({ id: ulid(), itemId: item, position: 0, body: `Planted ${n}.` });
+      // An older approval too: only the latest one counts.
+      await db.insert(schema.contentItemApprovals).values({ id: ulid(), itemId: item, approverId: users.owner!.userId, snapshot: {}, snapshotHash: 'old', itemVersion: 1, createdAt: inHours(-3) });
+      await db.insert(schema.contentItemApprovals).values({ id: ulid(), itemId: item, approverId: users.member!.userId, snapshot: {}, snapshotHash: 'new', itemVersion: 1, createdAt: inHours(-2) });
+    };
+    // The account is connected, so each one's sending is looked at as well.
+    await db.insert(schema.contentChannels).values({ accountId: account, kind: 'telegram', token: 'x', chatId: '-100500', title: 'Solovei UA', botUsername: 'b', connectedAt: inHours(-1) });
+
+    await plant(1, true);
+    await plant(2, false);
+    expect((await countOf(users.member!.cookie)).toPublish).toBe(1);
+    const forTwo = await queriesOf(() => countOf(users.member!.cookie));
+
+    for (let n = 3; n <= 20; n++) await plant(n, n % 2 === 1);
+    expect((await countOf(users.member!.cookie)).toPublish).toBe(10);
+    const forTwenty = await queriesOf(() => countOf(users.member!.cookie));
+    expect(forTwenty).toBe(forTwo);
+    await expectBadgeMatchesPage();
+  });
+
   it('counts none of them with the Content module off', async () => {
     await inReview('Waiting');
     await approved('Due', inHours(-1));

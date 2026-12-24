@@ -14,6 +14,7 @@ import { getInstanceUrl, getSessionToken } from './api';
 import { isTauri, notifyDesktop } from './desktop';
 import { useT } from './i18n';
 import { invalidateChanged } from './invalidate';
+import { readInboxCountSoon } from './inboxContent';
 import { notifLink, notifText } from './notifications';
 import { useNavigate } from './router';
 import { loadPref, oneOfPref } from './prefs';
@@ -198,9 +199,10 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     // card and the Inbox review queue (all under ['content-items']), and the
     // Inbox count, which holds what waits to be approved or published. The
     // count is asked here too: with no content list read yet, none comes back
-    // different to take it along (lib/inboxContent.ts).
+    // different to take it along. Once for a burst: a bulk approval tells of
+    // its publications one by one (lib/inboxContent.ts).
     inv(['content-items']);
-    inv(['inbox', 'count']);
+    readInboxCountSoon(qc);
     const itemId = data?.itemId ?? (data?.aggregateType === 'content_item' ? data?.aggregateId : undefined);
     if (itemId) {
       inv(['content-item', itemId]);

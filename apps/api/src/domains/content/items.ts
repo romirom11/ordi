@@ -43,7 +43,7 @@ import { err } from '../../lib/errors';
 import { assertNotOnItsWay, assertNotSending } from './delivery-hold';
 import { channelsOf, deliveriesOf, deliveryView, filesOf, type ContentDeliveryView } from './delivery-state';
 import { extractMentions } from '../kb/service';
-import { assertBrand, assertItem, assertItemWriter, isGuest, isProjectMember, visibleBrands, visibleBrandsWithRole, type BrandRow, type ItemRow } from './access';
+import { assertBrand, assertItem, assertItemWriter, isGuest, isProjectMember, visibleBrands, type BrandRole, type BrandRow, type ItemRow } from './access';
 import { assertTypeKeepsLink, cancelTouchOnDelete, completeTouchOnPublish, syncTouchOnEdit } from './crm-links';
 import { itemMediaViews, type ContentItemAssetView } from './media';
 
@@ -181,7 +181,7 @@ async function partsOf(itemIds: string[]): Promise<Map<string, Part[]>> {
 }
 
 /** The newest approval of each item: the live snapshot of an approved one. */
-export async function latestApprovals(itemIds: string[], reader: Pick<Tx, 'select'> = getDb().db): Promise<Map<string, ApprovalRow>> {
+async function latestApprovals(itemIds: string[], reader: Pick<Tx, 'select'> = getDb().db): Promise<Map<string, ApprovalRow>> {
   const out = new Map<string, ApprovalRow>();
   if (!itemIds.length) return out;
   const rows = await reader.select().from(contentItemApprovals)
@@ -455,10 +455,11 @@ const IN_REVIEW = contentItemListQuerySchema.parse({ status: 'in_review', undate
  * review", counted for its badge. The same publications as that list, kept
  * to the ones whose `access.review` it says yes to. In review, that is the
  * actor's role on the brand's project alone, so it is settled per brand
- * here and the publications are counted in SQL, none of them read.
+ * here and the publications are counted in SQL, none of them read. `brands`
+ * are the visible ones (visibleBrandRoles).
  */
-export async function countInReview(actor: Actor): Promise<number> {
-  const brandIds = (await visibleBrandsWithRole(actor)).filter((b) => isProjectMember(b.role)).map((b) => b.brand.id);
+export async function countInReview(actor: Actor, brands: BrandRole[]): Promise<number> {
+  const brandIds = brands.filter((b) => isProjectMember(b.role)).map((b) => b.id);
   if (!brandIds.length) return 0;
   const [row] = await getDb().db.select({ n: sql<number>`count(*)::int` }).from(contentItems)
     .where(and(...listConds(actor, brandIds, IN_REVIEW)));

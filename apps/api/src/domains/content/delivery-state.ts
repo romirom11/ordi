@@ -95,8 +95,8 @@ interface DeliveryFacts {
   item: { type: string; status: string; publishAt: Date | null };
   archived: boolean;
   approvedAt: Date | null;
-  channel: ChannelRow | undefined;
-  delivery: DeliveryRow | undefined;
+  channel: Pick<ChannelRow, 'token' | 'connectedAt'> | undefined;
+  delivery: Pick<DeliveryRow, 'status'> | undefined;
 }
 
 /** The card's `delivery.state` alone; null where the card says nothing about sending. */
@@ -115,6 +115,8 @@ export const ordiSendsIt = (state: ContentDeliveryView['state'] | null): boolean
   state === 'scheduled' || state === 'sending' || state === 'waiting';
 
 export function deliveryView(i: DeliveryFacts & {
+  channel: ChannelRow | undefined;
+  delivery: DeliveryRow | undefined;
   parts: ReadonlyArray<{ body: string }>;
   files: ReadonlyArray<PublishFile | null>;
   networkKind: string;

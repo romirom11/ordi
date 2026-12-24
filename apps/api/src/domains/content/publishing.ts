@@ -35,12 +35,12 @@ import { publishEvent } from '../../core/events';
 import { moduleEnabled } from '../../core/modules';
 import { localDateKey } from '../../lib/timezone';
 import { logger } from '../../lib/logger';
-import { assertNotGuest, isGuest, userWritesContent, visibleBrands, type ItemRow } from './access';
+import { assertNotGuest, contentWriters, isGuest, userWritesContent, visibleBrands, writerKey, type BrandRole } from './access';
 import { addDays, dayWindow, digestSettings } from './digest';
-import { channelsOf, deliveriesOf, deliveryState, ordiSendsIt, sendsItself, type ContentDeliveryView } from './delivery-state';
-import { itemCards, itemLabel, itemRows, latestApprovals, type ContentItemView } from './items';
+import { deliveriesOf, deliveryState, ordiSendsIt, sendsItself, type ContentDeliveryView } from './delivery-state';
+import { itemCards, itemLabel, itemRows, type ContentItemView } from './items';
 
-const { contentAccounts, contentChannels, contentItems, contentBrands, contentItemApprovals, contentPublishReminders, contentReviewLinks, events, projects, users } = schema;
+const { contentAccounts, contentChannels, contentDeliveries, contentItems, contentBrands, contentItemApprovals, contentPublishReminders, contentReviewLinks, events, projects, users } = schema;
 
 const DAY_MS = 86_400_000;
 /** How far ahead the queue looks after today. */
@@ -66,12 +66,10 @@ export interface PublishQueue {
   later: ContentItemView[];
 }
 
-/** Approved publications of these brands that are overdue or go out today, the longest waiting first. */
-function dueRows(brandIds: string[], endOfToday: Date, limit: number): Promise<ItemRow[]> {
-  return getDb().db.select().from(contentItems)
-    .where(and(inArray(contentItems.brandId, brandIds), isNull(contentItems.deletedAt), eq(contentItems.status, 'approved'), lt(contentItems.publishAt, endOfToday)))
-    .orderBy(asc(contentItems.publishAt), asc(contentItems.id)).limit(limit);
-}
+/** Approved publications of these brands that are overdue or go out today; the longest waiting come first (DUE_FIRST). */
+const isDue = (brandIds: string[], endOfToday: Date) =>
+  and(inArray(contentItems.brandId, brandIds), isNull(contentItems.deletedAt), eq(contentItems.status, 'approved'), lt(contentItems.publishAt, endOfToday));
+const DUE_FIRST = [asc(contentItems.publishAt), asc(contentItems.id)];
 
 /** What says whether a due publication is the reader's to publish. */
 interface DueItem {
@@ -88,17 +86,23 @@ interface DueItem {
 const maybeYours = (actor: Actor, i: Pick<DueItem, 'publishAt' | 'assigneeId'>, now: Date): boolean =>
   i.publishAt <= now && (!i.assigneeId || i.assigneeId === actor.userId);
 
-/** Of the due publications, the ones whose time has come and that this reader publishes: the queue's `yours`. */
-async function yoursOf(actor: Actor, due: DueItem[], now: Date): Promise<string[]> {
+/**
+ * Of the due publications, the ones whose time has come and that this reader
+ * publishes: the queue's `yours`. Who may write is asked once for all of
+ * them (contentWriters), and only about the people who come before the
+ * reader in a publication's line, and the reader. `approvers` are the latest
+ * approvals' when the caller has read them already.
+ */
+async function yoursOf(actor: Actor, due: DueItem[], now: Date, approvers?: Map<string, string | null>): Promise<string[]> {
   // ordi's own to send: it is somebody's only once that failed (delivery-state.ts).
   const open = due.filter((i) => maybeYours(actor, i, now) && !ordiSendsIt(i.delivery));
-  const publishers = publisherLookup();
-  const approvers = await approversOf(open.map((i) => i.id));
-  const yours: string[] = [];
-  for (const i of open) {
-    if (await publishers({ projectId: i.projectId, assigneeId: i.assigneeId, createdBy: i.createdBy, approverId: approvers.get(i.id) ?? null }) === actor.userId) yours.push(i.id);
-  }
-  return yours;
+  const approverOf = approvers ?? await approversOf(open.filter((i) => !i.assigneeId).map((i) => i.id));
+  const lines = open.map((i) => {
+    const line = publisherLine({ assigneeId: i.assigneeId, createdBy: i.createdBy, approverId: approverOf.get(i.id) ?? null });
+    return { id: i.id, projectId: i.projectId, line: line.slice(0, line.indexOf(actor.userId) + 1) };
+  }).filter((l) => l.line.length);
+  const writers = await contentWriters(lines.flatMap((l) => l.line.map((userId) => ({ userId, projectId: l.projectId }))));
+  return lines.filter((l) => l.line.find((id) => writers.has(writerKey(id, l.projectId))) === actor.userId).map((l) => l.id);
 }
 
 export async function publishQueue(actor: Actor, opts: { brandId?: string } = {}, now = new Date()): Promise<PublishQueue> {
@@ -113,7 +117,7 @@ export async function publishQueue(actor: Actor, opts: { brandId?: string } = {}
   const { db } = getDb();
   const approved = and(inArray(contentItems.brandId, brandIds), isNull(contentItems.deletedAt), eq(contentItems.status, 'approved'));
   const [due, later] = await Promise.all([
-    dueRows(brandIds, endOfToday, MOST_DUE + 1),
+    db.select().from(contentItems).where(isDue(brandIds, endOfToday)).orderBy(...DUE_FIRST).limit(MOST_DUE + 1),
     db.select().from(contentItems).where(and(approved, gte(contentItems.publishAt, endOfToday), lt(contentItems.publishAt, dayWindow(addDays(date, AHEAD_DAYS), timeZone).to)))
       .orderBy(asc(contentItems.publishAt), asc(contentItems.id)).limit(MOST_LATER),
   ]);
@@ -127,43 +131,49 @@ export async function publishQueue(actor: Actor, opts: { brandId?: string } = {}
 
 /**
  * How many publications the queue calls `yours`: the Inbox's "To publish",
- * counted for its badge. The same rows the queue shows as due and the same
- * rule for whose they are (yoursOf), without their cards: only the ones
- * whose time has come and that may be the reader's are looked at further,
- * and of those only what the state of their sending is read from.
+ * counted for its badge, which asks every minute. The same publications the
+ * queue shows as due and the same rule for whose they are (yoursOf), without
+ * their cards: of each only what the rule reads, of its approvals only the
+ * latest and never the snapshot, and each kind of thing in one query however
+ * many are due. `brands` are the visible ones (visibleBrandRoles).
  */
-export async function countToPublish(actor: Actor, now = new Date()): Promise<number> {
+export async function countToPublish(actor: Actor, brands: BrandRole[], now = new Date()): Promise<number> {
   // The queue is not a guest's (publishQueue).
-  if (isGuest(actor)) return 0;
-  const brands = await visibleBrands(actor);
-  if (!brands.length) return 0;
+  if (isGuest(actor) || !brands.length) return 0;
+  const { db } = getDb();
   const { timeZone } = await digestSettings();
   const endOfToday = dayWindow(localDateKey(now, timeZone), timeZone).to;
-  const due = (await dueRows(brands.map((b) => b.id), endOfToday, MOST_DUE))
+  const due = (await db.select({
+    id: contentItems.id, brandId: contentItems.brandId, accountId: contentItems.accountId, type: contentItems.type, status: contentItems.status,
+    publishAt: contentItems.publishAt, assigneeId: contentItems.assigneeId, createdBy: contentItems.createdBy,
+  }).from(contentItems).where(isDue(brands.map((b) => b.id), endOfToday)).orderBy(...DUE_FIRST).limit(MOST_DUE))
     .filter((i) => maybeYours(actor, { publishAt: i.publishAt!, assigneeId: i.assigneeId }, now));
   if (!due.length) return 0;
   // What a card reads its delivery from (items.ts, itemViews): the account's channel, and for a connected one its approval and what was sent for it.
-  const channels = await channelsOf([...new Set(due.map((i) => i.accountId))]);
-  const connected = due.filter((i) => channels.has(i.accountId));
-  const [approvals, accounts] = await Promise.all([
-    latestApprovals(connected.map((i) => i.id)),
-    connected.length
-      ? getDb().db.select({ id: contentAccounts.id, archivedAt: contentAccounts.archivedAt }).from(contentAccounts).where(inArray(contentAccounts.id, connected.map((i) => i.accountId)))
-      : [],
+  const [approvals, channels] = await Promise.all([
+    approvalsOf(due.map((i) => i.id)),
+    db.select({ accountId: contentChannels.accountId, token: contentChannels.token, connectedAt: contentChannels.connectedAt, archivedAt: contentAccounts.archivedAt })
+      .from(contentChannels).innerJoin(contentAccounts, eq(contentAccounts.id, contentChannels.accountId))
+      .where(inArray(contentChannels.accountId, [...new Set(due.map((i) => i.accountId))])),
   ]);
-  const deliveries = await deliveriesOf([...approvals.values()].map((a) => a.id));
-  const archived = new Set(accounts.filter((a) => a.archivedAt).map((a) => a.id));
+  const channelOf = new Map(channels.map((c) => [c.accountId, c]));
+  const sent = due.flatMap((i) => (channelOf.has(i.accountId) ? approvals.get(i.id)?.id ?? [] : []));
+  const deliveries = sent.length
+    ? new Map((await db.select({ approvalId: contentDeliveries.approvalId, status: contentDeliveries.status }).from(contentDeliveries)
+      .where(inArray(contentDeliveries.approvalId, sent))).map((d) => [d.approvalId, d]))
+    : new Map<string, { status: string }>();
   const projectOf = new Map(brands.map((b) => [b.id, b.projectId]));
   const yours = await yoursOf(actor, due.map((i) => {
     const approval = approvals.get(i.id);
+    const channel = channelOf.get(i.accountId);
     return {
       id: i.id, publishAt: i.publishAt!, assigneeId: i.assigneeId, createdBy: i.createdBy, projectId: projectOf.get(i.brandId)!,
       delivery: deliveryState({
-        item: i, archived: archived.has(i.accountId), approvedAt: approval?.createdAt ?? null,
-        channel: channels.get(i.accountId), delivery: approval && deliveries.get(approval.id),
+        item: i, archived: !!channel?.archivedAt, approvedAt: approval?.at ?? null,
+        channel, delivery: approval && deliveries.get(approval.id),
       }, now),
     };
-  }), now);
+  }), now, new Map([...approvals].map(([id, a]) => [id, a.by])));
   return yours.length;
 }
 
@@ -187,26 +197,37 @@ function publisherLookup() {
     return known.get(key)!;
   };
   return async (i: { projectId: string; assigneeId: string | null; createdBy: string | null; approverId: string | null }): Promise<string | null> => {
-    for (const id of i.assigneeId ? [i.assigneeId] : [i.createdBy, i.approverId]) {
-      if (id && await may(id, i.projectId)) return id;
+    for (const id of publisherLine(i)) {
+      if (await may(id, i.projectId)) return id;
     }
     return null;
   };
 }
+
+/** Who could publish it, in the order they are asked: the assignee; with none, its author, then whoever approved it. */
+const publisherLine = (i: { assigneeId: string | null; createdBy: string | null; approverId: string | null }): string[] =>
+  (i.assigneeId ? [i.assigneeId] : [i.createdBy, i.approverId]).filter((id): id is string => !!id);
 
 async function publisherOf(item: { id: string; assigneeId: string | null; createdBy: string | null }, projectId: string, lookup = publisherLookup()): Promise<string | null> {
   const approverId = item.assigneeId ? null : (await approversOf([item.id])).get(item.id) ?? null;
   return lookup({ projectId, assigneeId: item.assigneeId, createdBy: item.createdBy, approverId });
 }
 
-/** Who approved each, in the workspace: for a client's approval through a link, whoever sent them the link (review-links.ts). */
-async function approversOf(itemIds: string[]): Promise<Map<string, string | null>> {
+/** The approval of each that stands, the latest, without its snapshot: which it is, when, and by whom in the workspace – for a client's approval through a link, whoever sent them the link (review-links.ts). */
+async function approvalsOf(itemIds: string[]): Promise<Map<string, { id: string; at: Date; by: string | null }>> {
   if (!itemIds.length) return new Map();
   const rows = await getDb().db.selectDistinctOn([contentItemApprovals.itemId], {
-    itemId: contentItemApprovals.itemId, approverId: contentItemApprovals.approverId, linkBy: contentReviewLinks.createdBy,
+    id: contentItemApprovals.id, itemId: contentItemApprovals.itemId, at: contentItemApprovals.createdAt,
+    approverId: contentItemApprovals.approverId, linkBy: contentReviewLinks.createdBy,
   }).from(contentItemApprovals).leftJoin(contentReviewLinks, eq(contentReviewLinks.id, contentItemApprovals.reviewLinkId))
-    .where(inArray(contentItemApprovals.itemId, itemIds)).orderBy(contentItemApprovals.itemId, desc(contentItemApprovals.createdAt));
-  return new Map(rows.map((r) => [r.itemId, r.approverId ?? r.linkBy]));
+    .where(inArray(contentItemApprovals.itemId, itemIds))
+    .orderBy(contentItemApprovals.itemId, desc(contentItemApprovals.createdAt), desc(contentItemApprovals.id));
+  return new Map(rows.map((r) => [r.itemId, { id: r.id, at: r.at, by: r.approverId ?? r.linkBy }]));
+}
+
+/** Who approved each, in the workspace. */
+async function approversOf(itemIds: string[]): Promise<Map<string, string | null>> {
+  return new Map([...(await approvalsOf(itemIds))].map(([id, a]) => [id, a.by]));
 }
 
 /** ordi sends it, or began to: a failure is told by the delivery itself. */
