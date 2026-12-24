@@ -19,6 +19,7 @@ import { findRecurring } from '../finance/recurring-rules';
 import { resumeDate } from '../finance/schedule';
 import { formatMoney } from '../finance/service';
 import { getSuggestion } from '../suggestions/service';
+import { getSkill } from '../assistant/skills';
 
 const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, quotes, expenses, contentBrands, contentIdeas, contentAssets, reminderRules } = schema;
 
@@ -290,6 +291,11 @@ const RESOLVERS: Record<string, Resolver> = {
   delete_recurring_invoice: async (actor, args) => recurringTarget(actor, str(args.recurringInvoiceId)),
   set_reminder_rule: async (actor, args) => reminderTarget(actor, str(args.ruleId), args),
   delete_reminder_rule: async (actor, args) => reminderTarget(actor, str(args.ruleId)),
+
+  // Private until its person says otherwise: only who decides reads it (DECIDER_ONLY).
+  create_skill: async (_actor, args) => ({ label: str(args.name) || 'Skill', context: null, link: null }),
+  update_skill: async (actor, args) => skillTarget(actor, str(args.skillId)),
+  delete_skill: async (actor, args) => skillTarget(actor, str(args.skillId)),
 };
 
 /** A payment or a credit note reads as its invoice with the amount and day, so of several the approver knows which. */
@@ -302,6 +308,15 @@ async function settlementTarget(actor: Actor, table: typeof schema.payments | ty
   const invoice = await invoiceTarget(actor, row.invoiceId);
   if (!invoice.label) return invoice;
   return { ...invoice, label: `${invoice.label}, ${row.amount} ${row.currency}, ${row.date}` };
+}
+
+/** Tools whose arguments are nobody's business but the decider's: they name no record a reader could be checked against. */
+const DECIDER_ONLY = new Set(['create_skill']);
+
+async function skillTarget(actor: Actor, id: string): Promise<ProposalTarget> {
+  if (!actor.access.permissions.has('assistant.use') && !actor.access.permissions.has('agents.manage')) return hidden;
+  const s = await getSkill(actor, id).catch(() => null);
+  return s ? { label: s.name, context: s.mine ? null : s.owner.name, link: `/automations?skill=${s.id}` } : hidden;
 }
 
 async function invoiceTarget(actor: Actor, id: string): Promise<ProposalTarget> {
@@ -386,10 +401,10 @@ async function reminderTarget(actor: Actor, id: string, args: Args = {}): Promis
 /** Tools with a resolver: every one that waits for approval has one (tested). */
 export const SUMMARY_TOOLS = Object.keys(RESOLVERS);
 
-export async function describeProposal(actor: Actor, tool: string, args: Args, scope: ReaderScope = readerScope(actor), targetId: string | null = null): Promise<ProposalDescription> {
+export async function describeProposal(actor: Actor, tool: string, args: Args, scope: ReaderScope = readerScope(actor), targetId: string | null = null, decides = false): Promise<ProposalDescription> {
   const title = (MCP_TOOLS as Record<string, McpToolMeta>)[tool]?.title ?? tool;
   const resolve = RESOLVERS[tool];
-  const target = resolve ? await resolve(actor, args, scope, targetId) : hidden;
+  const target = resolve && (decides || !DECIDER_ONLY.has(tool)) ? await resolve(actor, args, scope, targetId) : hidden;
   const visible = target.label !== null;
   const summary = `${title}: ${target.label ?? HIDDEN_RECORD}${target.context ? ` – ${target.context}` : ''}`;
   return { title, target, summary, visible };

@@ -24,6 +24,7 @@ import { registerRecurringInvoiceTools } from './finance-recurring';
 import { registerReminderTools } from './finance-reminders';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
+import { registerSkillTools } from './skills';
 import { registerSuggestionTools } from './suggestions';
 import { registerContentTools } from './content';
 import { registerContentBrandTools } from './content-brands';
@@ -279,6 +280,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 
   registerMyTasksTool(server, client);
   registerSuggestionTools(server, client, { confirm: options.confirm });
+  registerSkillTools(server, client);
 
   server.tool('get_project_status', 'Project details and task summary. description comes back as plain text, version is what update_project takes as expectedVersion.', { projectId: z.string() },
   ({ projectId }) => wrap(async () => {

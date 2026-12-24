@@ -21,7 +21,7 @@ import { getDb, schema, eq, and, desc, asc, gt, inArray, or, sql, isNull, isNotN
 import { ulid } from 'ulid';
 import {
   AGENT_RUN_ACTIVE_STATUSES, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
-  type AssistantHistoryEntry, type AssistantMessageInput, type AssistantPage, type AssistantTurnPart,
+  type AssistantHistoryEntry, type AssistantMessageInput, type AssistantPage, type AssistantTurnPart, type AssistantTurnSkill,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
@@ -34,9 +34,10 @@ import { agentActor } from '../agents/run-service';
 import type { AssistantHooks, AssistantRunProfile } from '../agents/assistant-hooks';
 import { loadRolePermissions } from '../../core/rbac';
 import { turnRefusal, type TurnRefusal } from './settings';
+import { skillToRun } from './skills';
 import { matchSnippet } from './snippet';
 
-const { assistantConversations: conversations, assistantMessages: messages, agentRuns, agentProposals, users } = schema;
+const { assistantConversations: conversations, assistantMessages: messages, assistantSkills, assistantSkillConsents, agentRuns, agentRunEvents, agentProposals, users } = schema;
 
 type ConversationRow = typeof conversations.$inferSelect;
 type MessageRow = typeof messages.$inferSelect;
@@ -85,10 +86,27 @@ export interface MessageView {
   createdAt: string;
 }
 
+/** The skill a message runs, as it stood when it was sent: an edit or a deletion since is the next run's. */
+interface MessageSkill extends AssistantTurnSkill { id: string }
+const skillOf = (m: { meta: unknown }): MessageSkill | null => (m.meta as { skill?: MessageSkill } | null)?.skill ?? null;
+
+/** What a message says in one line: the skill it runs by its name, and the person's own words. */
+function saidIn(m: { text: string; meta: unknown }): string {
+  const skill = skillOf(m);
+  return skill ? [skill.name, m.text].filter(Boolean).join(': ') : m.text;
+}
+
+/** The chat names a skill; what it says is read where skills are. */
+function metaView(m: MessageRow): Record<string, unknown> {
+  const meta = (m.meta as Record<string, unknown>) ?? {};
+  const skill = skillOf(m);
+  return skill ? { ...meta, skill: { id: skill.id, name: skill.name, by: skill.writtenBy ?? null } } : meta;
+}
+
 function messageView(m: MessageRow): MessageView {
   return {
     id: m.id, role: m.role as MessageView['role'], text: m.text, status: m.status, runId: m.runId,
-    page: (m.page as AssistantPage | null) ?? null, meta: (m.meta as Record<string, unknown>) ?? {}, error: m.error,
+    page: (m.page as AssistantPage | null) ?? null, meta: metaView(m), error: m.error,
     createdAt: m.createdAt.toISOString(),
   };
 }
@@ -119,7 +137,7 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
   const [active, firsts, answers, lasts, pending] = await Promise.all([
     db.select({ id: agentRuns.id, status: agentRuns.status, conversationId: agentRuns.conversationId }).from(agentRuns)
       .where(and(inArray(agentRuns.conversationId, ids), inArray(agentRuns.status, [...ACTIVE]))),
-    db.selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, text: messages.text }).from(messages)
+    db.selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, text: messages.text, meta: messages.meta }).from(messages)
       .where(and(inArray(messages.conversationId, ids), eq(messages.role, 'user')))
       .orderBy(messages.conversationId, asc(messages.createdAt)),
     // Stopped by the person: their own doing, so no news.
@@ -135,8 +153,9 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
   ]);
   return rows.map((r) => {
     const run = active.find((a) => a.conversationId === r.id);
+    const first = firsts.find((f) => f.conversationId === r.id);
     return {
-      id: r.id, title: r.title, preview: (firsts.find((f) => f.conversationId === r.id)?.text ?? '').slice(0, 140),
+      id: r.id, title: r.title, preview: (first ? saidIn(first) : '').slice(0, 140),
       archived: Boolean(r.archivedAt), lastMessageAt: r.lastMessageAt.toISOString(), createdAt: r.createdAt.toISOString(),
       activeRun: run ? { id: run.id, status: run.status } : null,
       unread: answers.some((a) => a.conversationId === r.id),
@@ -231,27 +250,37 @@ async function assertCanTurn(actor: Actor): Promise<void> {
   if (refusal) throw err.domain(refusal.message, refusal);
 }
 
+/** The skill a message names, for whoever sends it: one of theirs or a shared one. */
+async function skillForMessage(actor: Actor, input: AssistantMessageInput): Promise<MessageSkill | null> {
+  if (!input.skillId || !input.skillVersion) return null;
+  const skill = await skillToRun(actor, input.skillId, input.skillVersion);
+  return { id: skill.id, name: skill.name, instruction: skill.instruction, writtenBy: skill.mine ? null : skill.owner.name };
+}
+
 export async function createConversation(actor: Actor, input: AssistantMessageInput) {
   assertPerson(actor);
   await assertCanTurn(actor);
+  const skill = await skillForMessage(actor, input);
   const id = ulid();
   await getDb().db.insert(conversations).values({ id, ownerId: actor.userId });
-  const sent = await addMessage(actor, id, input);
+  const sent = await addMessage(actor, id, input, skill);
   return { conversation: (await views([await loadOwn(actor, id)]))[0]!, ...sent };
 }
 
 export async function sendMessage(actor: Actor, id: string, input: AssistantMessageInput) {
   const row = await loadOwn(actor, id);
   await assertCanTurn(actor);
+  const skill = await skillForMessage(actor, input);
   // Writing in an archived conversation brings it back.
   if (row.archivedAt) await getDb().db.update(conversations).set({ archivedAt: null }).where(eq(conversations.id, id));
-  return addMessage(actor, id, input);
+  return addMessage(actor, id, input, skill);
 }
 
-async function addMessage(actor: Actor, conversationId: string, input: AssistantMessageInput) {
+async function addMessage(actor: Actor, conversationId: string, input: AssistantMessageInput, skill: MessageSkill | null) {
   const { db } = getDb();
   const [message] = await db.insert(messages).values({
     id: ulid(), conversationId, role: 'user', text: input.text, status: 'queued', page: input.page ?? null,
+    ...(skill ? { meta: { skill } } : {}),
   }).returning();
   await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conversationId));
   const runId = await queueNextTurn(conversationId);
@@ -276,7 +305,8 @@ async function automaticTurnRefusal(owner: typeof users.$inferSelect): Promise<T
 /**
  * The turn for everything waiting in the conversation, unless one is active
  * already – then the end of that one calls this again. The prompt is the
- * context block (who, when, which page) and the waiting messages in order.
+ * context block (who, when, which page) and the waiting messages in order, with
+ * a block for each page they were sent from.
  *
  * `automatic`: the turn starts by itself – the end of a turn, a decided
  * proposal – rather than from a message the person just sent (which passed
@@ -303,10 +333,14 @@ async function queueNextTurn(conversationId: string, opts: { automatic?: boolean
       return null;
     }
   }
-  const page = [...waiting].reverse().find((m) => m.role === 'user')?.page as AssistantPage | null | undefined;
-  const parts: AssistantTurnPart[] = waiting.map((m) => ({ kind: m.role === 'notice' ? 'notice' : 'message', text: m.text }));
+  // Each message keeps the page it was sent from: "here" in one is not "here" in the next.
+  const parts: AssistantTurnPart[] = waiting.map((m) => {
+    const page = m.page as AssistantPage | null;
+    const skill = skillOf(m);
+    return m.role === 'notice' ? { kind: 'notice', text: m.text } : skill ? { kind: 'skill', skill, text: m.text, page } : { kind: 'message', text: m.text, page };
+  });
   const prompt = buildAssistantTurn({
-    person: { name: owner.name, locale: owner.locale, timezone: owner.timezone }, today: dayIn(owner.timezone), page: page ?? null, parts,
+    person: { name: owner.name, locale: owner.locale, timezone: owner.timezone }, today: dayIn(owner.timezone), parts,
   });
   const [last] = await db.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.conversationId, conversationId))
     .orderBy(desc(agentRuns.createdAt)).limit(1);
@@ -370,6 +404,24 @@ export async function markConversationRead(actor: Actor, id: string, upTo: strin
   }).where(eq(conversations.id, id));
   notify(actor.userId, id, { stateOnly: true });
   return (await views([await loadOwn(actor, id)]))[0]!;
+}
+
+/** The person's own conversation as a skill is drafted from it: the turns that were answered, without one that was stopped or failed, or what it was asked. */
+export async function conversationForSkill(actor: Actor, id: string): Promise<{ title: string; messages: { role: 'person' | 'assistant'; text: string; runId: string | null }[] }> {
+  const row = await loadOwn(actor, id);
+  const rows = await getDb().db.select().from(messages)
+    .where(and(eq(messages.conversationId, id), inArray(messages.role, ['user', 'assistant']), eq(messages.status, 'sent')))
+    .orderBy(asc(messages.createdAt));
+  const answered = new Set(rows.flatMap((m) => (m.role === 'assistant' && m.text.trim() ? [m.runId] : [])));
+  return {
+    title: row.title,
+    messages: rows.filter((m) => m.runId && answered.has(m.runId)).map((m) => {
+      const skill = skillOf(m);
+      // A run of an earlier skill counts for what it asked, not only for its name.
+      const text = skill ? [skill.instruction, m.text].filter(Boolean).join('\n\n') : m.text;
+      return { role: m.role === 'user' ? 'person' as const : 'assistant' as const, text, runId: m.runId };
+    }),
+  };
 }
 
 /* ─────────────────────────── A text for an editor ─────────────────────────── */
@@ -465,10 +517,11 @@ async function startTurn(run: RunRow) {
     )).orderBy(asc(messages.createdAt))
     : [];
   // ordi's own "not started" notes are for the person; the model has nothing to do with them.
-  const history: AssistantHistoryEntry[] = earlier.filter((m) => m.text.trim() && (m.meta as { kind?: string })?.kind !== 'not_started').map((m) => ({ role: m.role as AssistantHistoryEntry['role'], text: m.text }));
+  const history: AssistantHistoryEntry[] = earlier.filter((m) => saidIn(m).trim() && (m.meta as { kind?: string })?.kind !== 'not_started')
+    .map((m) => ({ role: m.role as AssistantHistoryEntry['role'], text: skillOf(m) ? `(runs the skill ${JSON.stringify(skillOf(m)!.name)}) ${m.text}`.trim() : m.text }));
   const firstMessage = conv && !conv.title && conv.titleSource === 'auto' && !earlier.some((m) => m.role === 'assistant')
-    ? (await db.select({ text: messages.text }).from(messages).where(and(eq(messages.conversationId, conv.id), eq(messages.role, 'user')))
-      .orderBy(asc(messages.createdAt)).limit(1))[0]?.text ?? null
+    ? (await db.select({ text: messages.text, meta: messages.meta }).from(messages).where(and(eq(messages.conversationId, conv.id), eq(messages.role, 'user')))
+      .orderBy(asc(messages.createdAt)).limit(1)).map(saidIn)[0] ?? null
     : null;
   return {
     prompt: run.prompt,
@@ -476,6 +529,30 @@ async function startTurn(run: RunRow) {
     systemAppend: buildAssistantRules({ personName: name, appUrl: env.appUrl }),
     titleSource: firstMessage,
   };
+}
+
+interface NamedSkill { id: string; name: string; by: string | null }
+
+/**
+ * The skills the turn found by name: those it followed, for its answer to say
+ * so – it read them, and was not writing skills, which reads them too – and
+ * those the person has not read in this version, for them to read and run.
+ */
+async function skillsFound(run: RunRow): Promise<{ skills?: NamedSkill[]; toConfirm?: NamedSkill[] }> {
+  const { db } = getDb();
+  const calls = await db.select({ name: sql<string>`${agentRunEvents.payload}->>'name'`, input: sql<string>`${agentRunEvents.payload}->>'input'` }).from(agentRunEvents)
+    .where(and(eq(agentRunEvents.runId, run.id), eq(agentRunEvents.type, 'tool_use'), sql`${agentRunEvents.payload}->>'name' ~ '^mcp__ordi__(get|create|update|delete)_skill$'`));
+  if (!calls.length || calls.some((c) => c.name !== 'mcp__ordi__get_skill')) return {};
+  const ids = [...new Set(calls.flatMap((c) => c.input?.match(/[0-9A-HJKMNP-TV-Z]{26}/g) ?? []))];
+  const rows = ids.length ? await db.select({
+    id: assistantSkills.id, name: assistantSkills.name, ownerId: assistantSkills.ownerId, owner: users.name, version: assistantSkills.version, agreedTo: assistantSkillConsents.skillVersion,
+  }).from(assistantSkills).innerJoin(users, eq(users.id, assistantSkills.ownerId))
+    .leftJoin(assistantSkillConsents, and(eq(assistantSkillConsents.skillId, assistantSkills.id), eq(assistantSkillConsents.userId, run.agentUserId)))
+    .where(and(inArray(assistantSkills.id, ids), or(eq(assistantSkills.shared, true), eq(assistantSkills.ownerId, run.agentUserId)))) : [];
+  const named = (mayRun: boolean) => rows.filter((r) => (r.agreedTo === r.version) === mayRun)
+    .map((r) => ({ id: r.id, name: r.name, by: r.ownerId === run.agentUserId ? null : r.owner }));
+  const [followed, toConfirm] = [named(true), named(false)];
+  return { ...(followed.length ? { skills: followed } : {}), ...(toConfirm.length ? { toConfirm } : {}) };
 }
 
 /** A turn ended (finishRun): its answer as a message, the session and the title kept, and the next turn queued. */
@@ -491,7 +568,7 @@ async function turnFinished(run: RunRow, extra: { title: string | null }): Promi
     const status = run.status === 'cancelled' ? 'cancelled' : run.status === 'failed' ? 'failed' : 'sent';
     await db.insert(messages).values({
       id: ulid(), conversationId: conv.id, role: 'assistant', text: run.summary ?? '', status, runId: run.id,
-      error: status === 'sent' ? null : run.error,
+      error: status === 'sent' ? null : run.error, meta: conv.kind === 'chat' ? await skillsFound(run) : {},
     });
   }
   await db.update(conversations).set({

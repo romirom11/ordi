@@ -172,7 +172,7 @@
   border-radius: 0.25rem;
   background: hsl(var(--primary) / 0.1);
   padding: 0.05em 0.3em;
-  color: hsl(var(--primary));
+  color: hsl(var(--primary-text));
   font-weight: 500;
   font-size: 0.9em;
   white-space: nowrap;
@@ -185,10 +185,13 @@
   border-radius: 0.25rem;
   background: hsl(var(--primary) / 0.1);
   padding: 0.05em 0.3em;
-  color: hsl(var(--primary));
+  color: hsl(var(--primary-text));
   font-weight: 500;
   font-size: 0.9em;
-  white-space: nowrap;
+  /* Kept whole on a line; a title wider than the line wraps inside its chip. */
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   cursor: pointer;
   transition: background-color 150ms;
 }
@@ -361,7 +364,7 @@
 }
 .ordi-rt-blockmenu-item.is-active {
   background: hsl(var(--primary) / 0.12);
-  color: hsl(var(--primary));
+  color: hsl(var(--primary-text));
 }
 
 /* Colour + highlight swatches */
@@ -627,6 +630,31 @@
 .ordi-prose th > p,
 .ordi-prose td > p {
   margin: 0;
+}
+.ordi-prose :is(th, td) :is(.ordi-mention, .ordi-ref) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Read in a narrow place (the assistant's panel, a phone), a table keeps
+   columns wide enough for words and scrolls sideways in its own box. */
+.ordi-table-scroll {
+  margin: 0.7rem 0;
+  overflow-x: auto;
+  container-type: inline-size;
+}
+.ordi-prose .ordi-table-scroll > table {
+  margin: 0;
+}
+@container (max-width: 34rem) {
+  .ordi-prose .ordi-table-scroll > table {
+    width: max-content;
+    min-width: 100%;
+    table-layout: auto;
+  }
+  .ordi-prose .ordi-table-scroll > table :is(th, td) {
+    min-width: 6rem;
+    max-width: 14rem;
+  }
 }
 .ordi-prose .selectedCell::after {
   content: '';

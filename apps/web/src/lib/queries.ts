@@ -14,7 +14,7 @@ import type { AgentProposal } from './inbox';
 import { deliveryPoll } from '../components/content/delivery';
 import {
   AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_SEARCH_MIN, type AssistantPage, type AutomationEvent, type AutomationNotify, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
-  type ContentAssetStatus, type ContentAssetType, type SuggestionKindView, type SuggestionList, type SuggestionSettings, type SuggestionWorkspaceSettings,
+  type ContentAssetStatus, type ContentAssetType, type SkillDraftView, type SkillView, type SuggestionKindView, type SuggestionList, type SuggestionSettings, type SuggestionWorkspaceSettings,
 } from '@ordi/shared';
 
 export interface UserLookup {
@@ -359,7 +359,15 @@ export interface AssistantMessage {
   runId: string | null;
   page: AssistantPage | null;
   /** A decided proposal's { proposalId, status }; or kind 'not_started': the next turn was refused, with the reason. */
-  meta: { proposalId?: string; status?: string; kind?: 'not_started'; reason?: AssistantRefusal['reason']; limit?: number };
+  meta: {
+    proposalId?: string; status?: string; kind?: 'not_started'; reason?: AssistantRefusal['reason']; limit?: number;
+    /** On the person's message: the skill it runs, by name. */
+    skill?: { id: string; name: string; by?: string | null };
+    /** On an answer: the skills the assistant found by name and followed. */
+    skills?: { id: string; name: string; by?: string | null }[];
+    /** On an answer: somebody else's it was asked for and the person has not read yet. */
+    toConfirm?: { id: string; name: string; by?: string | null }[];
+  };
   error: string | null;
   createdAt: string;
 }
@@ -482,6 +490,25 @@ export function useContentSuggestion(id: string | null): UseQueryResult<ContentS
   return useQuery({
     queryKey: ['assistant', 'suggestion', id],
     queryFn: () => api.get<ContentSuggestion>(`/content/suggestions/${id}`),
+    enabled: !!id,
+    refetchInterval: (query) => (!query.state.data || ['working', 'waiting'].includes(query.state.data.status) ? 3000 : false),
+  });
+}
+
+/** My skills and the shared ones. Under ['assistant'], as the assistant itself may write one. */
+export function useSkills(enabled = true): UseQueryResult<SkillView[]> {
+  return useQuery({
+    queryKey: ['assistant', 'skills'],
+    queryFn: () => api.get<{ data: SkillView[] }>('/skills').then((r) => r.data),
+    enabled,
+  });
+}
+
+/** A skill being drafted from a chat. The end of its turn arrives as useContentSuggestion's does. */
+export function useSkillDraft(id: string | null): UseQueryResult<SkillDraftView> {
+  return useQuery({
+    queryKey: ['assistant', 'skill-draft', id],
+    queryFn: () => api.get<SkillDraftView>(`/skills/drafts/${id}`),
     enabled: !!id,
     refetchInterval: (query) => (!query.state.data || ['working', 'waiting'].includes(query.state.data.status) ? 3000 : false),
   });

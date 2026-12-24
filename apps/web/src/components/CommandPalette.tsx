@@ -4,7 +4,7 @@
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Building2, FileText, FolderKanban, ListChecks, Receipt, Search, SquareCheck } from 'lucide-react';
+import { ArrowRight, BookmarkCheck, Building2, FileText, FolderKanban, ListChecks, Receipt, Search, SquareCheck } from 'lucide-react';
 import type { ModuleKey } from '@ordi/shared';
 import { api, qs } from '../lib/api';
 import { sectionPath } from '../lib/projectNav';
@@ -13,6 +13,10 @@ import { useModules } from './ModuleGate';
 import { Kbd, Spinner, cn } from './ui';
 import { useT, extendDict } from '../lib/i18n';
 import { Dialog } from './overlays';
+import { useSkills } from '../lib/queries';
+import { matchSkills } from './assistant/slash';
+import { pickedSkill, type PickedSkill } from './assistant/drafts';
+import { fill } from './skills/i18n';
 
 extendDict({
   en: {
@@ -28,6 +32,7 @@ extendDict({
     'search.kind.page': 'Page',
     'search.goto': 'Go to',
     'search.ask': 'Ask the assistant',
+    'search.runSkill': 'Run the skill',
   },
   uk: {
     'search.hintNavigate': 'навігація',
@@ -42,6 +47,7 @@ extendDict({
     'search.kind.page': 'Сторінка',
     'search.goto': 'Перейти',
     'search.ask': 'Запитати асистента',
+    'search.runSkill': 'Запустити навичку',
   },
 });
 
@@ -83,10 +89,12 @@ const KIND_ICON: Record<string, ReactNode> = {
   page: <FileText size={15} className="text-muted-foreground" />,
 };
 
-export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
+export function CommandPalette({ open, onClose, onNavigate, onAsk, onRunSkill }: {
   open: boolean; onClose: () => void; onNavigate: (to: string) => void;
   /** "Ask the assistant" with what was typed (R26); absent unless the assistant is on and the person has `assistant.use`. */
   onAsk?: (text: string) => void;
+  /** Opens the assistant with the skill picked; absent on the same terms. */
+  onRunSkill?: (skill: PickedSkill) => void;
 }) {
   const t = useT();
   const { enabled } = useModules();
@@ -112,12 +120,16 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
     ? NAV_COMMANDS.filter((c) => (!c.module || enabled(c.module))
       && t(c.labelKey).toLowerCase().includes(q.trim().toLowerCase()))
     : [];
+  // A few at most, after what the search is mainly for.
+  const skills = useSkills(open && !!onRunSkill).data ?? [];
+  const skillRows = onRunSkill && q.trim().length > 1 ? matchSkills(skills, q).slice(0, 5) : [];
+  const skillsFrom = navMatches.length + results.length;
   // The last row, whatever was typed: hand it to the assistant. Last, so
   // Enter still opens the best match, and the row is the default only when
   // nothing else matched.
   const askRows = onAsk && q.trim().length > 0 ? 1 : 0;
-  const askIdx = navMatches.length + results.length;
-  const totalCount = navMatches.length + results.length + askRows;
+  const askIdx = skillsFrom + skillRows.length;
+  const totalCount = askIdx + askRows;
   const selected = Math.min(active, Math.max(0, totalCount - 1));
 
   useEffect(() => {
@@ -129,6 +141,12 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
     if (askRows && idx === askIdx) {
       onClose();
       onAsk?.(q.trim());
+      return;
+    }
+    const skill = skillRows[idx - skillsFrom];
+    if (skill) {
+      onClose();
+      onRunSkill?.(pickedSkill(skill));
       return;
     }
     if (idx < navMatches.length) {
@@ -156,7 +174,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, navMatches.length, results, active, onClose, askRows, q]);
+  }, [open, navMatches.length, results, skillRows, active, onClose, askRows, q]);
 
   // Keep the active row in view while arrowing through results.
   useEffect(() => {
@@ -244,6 +262,34 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
                 <span className="shrink-0">{KIND_ICON[r.kind] ?? <FileText size={15} className="text-muted-foreground" />}</span>
                 <span className="min-w-0 flex-1 truncate">{r.title}</span>
                 <span className="shrink-0 text-[11px] text-faint">{t(`search.kind.${r.kind}`, r.kind)}</span>
+                {idx === selected && <Kbd>↵</Kbd>}
+              </button>
+            );
+          })}
+          {skillRows.map((s, i) => {
+            const idx = skillsFrom + i;
+            return (
+              <button
+                key={s.id}
+                id={`${listId}-${idx}`}
+                role="option"
+                aria-selected={idx === selected}
+                tabIndex={-1}
+                type="button"
+                data-idx={idx}
+                onClick={() => pick(idx)}
+                onMouseMove={() => setActive(idx)}
+                className={cn(
+                  'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors duration-150',
+                  idx === selected ? 'bg-muted text-foreground' : 'text-foreground/90',
+                )}
+              >
+                <span className="shrink-0"><BookmarkCheck size={15} className="text-primary" /></span>
+                <span className="min-w-0 flex-1 truncate">
+                  {s.name}
+                  {!s.mine && <span className="ml-1.5 text-xs text-muted-foreground">{fill(t('skill.by'), { name: s.owner.name })}</span>}
+                </span>
+                <span className="shrink-0 text-[11px] text-faint">{t('search.runSkill')}</span>
                 {idx === selected && <Kbd>↵</Kbd>}
               </button>
             );

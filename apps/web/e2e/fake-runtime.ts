@@ -17,9 +17,32 @@ export function fakeAssistantRuntime(): RuntimeAdapter {
       // A text asked for in the content editor has no tools: a draft of what
       // it is about, or the first sentence of the text (content-ai.spec.ts).
       if (Object.keys(input.mcpServers).length === 0) {
+        // "Save as a skill" (skills.spec.ts): a draft of the chat's first message.
+        const asked = /<conversation>\nPerson: ([^\n]*)/.exec(input.prompt)?.[1];
+        if (asked) {
+          const draft = `NAME: From a chat\nDESCRIPTION: Drafted by the e2e model\nINSTRUCTION:\nDo again: ${asked}`;
+          return { status: 'succeeded', sessionId: `e2e-${Date.now()}`, message: draft, error: null, retryAt: null, report: null, usage };
+        }
         const about = /<about>\n([\s\S]*?)\n<\/about>/.exec(input.prompt)?.[1];
         const text = /<text>\n([\s\S]*?)\n<\/text>/.exec(input.prompt)?.[1] ?? '';
         const message = about ? `A post about ${about}.\n===\nIts second part.` : `${text.split('. ')[0]!.replace(/\.$/, '')}.`;
+        return { status: 'succeeded', sessionId: `e2e-${Date.now()}`, message, error: null, retryAt: null, report: null, usage };
+      }
+      // "run <name>" in words: the skill is looked up and read, as the real assistant does (skills.spec.ts).
+      const wanted = /(?:^|\n\n)run (?:my )?"([^"]+)"$/i.exec(input.prompt)?.[1];
+      if (wanted) {
+        const { url, headers } = input.mcpServers.ordi as { url: string; headers: Record<string, string> };
+        const call = async (name: string, args: Record<string, unknown>) => {
+          const res = await fetch(url, {
+            method: 'POST', headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+          });
+          await input.onEvent?.({ type: 'tool_use', toolUseId: name, name: `mcp__ordi__${name}`, input: args });
+          return JSON.parse((await res.json()).result.content[0].text);
+        };
+        const { id } = (await call('list_skills', {})).data.find((x: { name: string }) => x.name === wanted);
+        const read = await call('get_skill', { skillId: id });
+        const message = read.needsConfirm ? `"${read.name}" was written by ${read.owner}. Read it and run it below.` : `I follow: ${read.instruction}`;
         return { status: 'succeeded', sessionId: `e2e-${Date.now()}`, message, error: null, retryAt: null, report: null, usage };
       }
       // The person's message is the turn's last paragraph, after ordi's context block.

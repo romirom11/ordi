@@ -142,6 +142,7 @@ export async function resolveActor(
     tokenScopes,
     apiTokenId,
     runId,
+    tokenPurpose,
     // An assistant turn's token works as the person and names its client,
     // "ordi assistant": what they change through it reads "via ordi assistant" (R19).
     ...(tokenPurpose === 'assistant' ? { clientLabel: tokenName } : {}),

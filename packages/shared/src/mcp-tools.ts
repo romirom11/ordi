@@ -333,6 +333,13 @@ export const MCP_TOOLS = {
   reopen_suggestion: { title: 'Bring a suggestion back', kind: 'write', idempotent: true },
   get_suggestion_settings: { title: 'Get suggestion settings', kind: 'read' },
   update_suggestion_settings: { title: 'Change suggestion settings', kind: 'write', idempotent: true },
+  // Skills (plan 2026-12-24-003, R23). Each save waits for the person on a
+  // connection that asks (mcpCallNeedsApproval): it is what an agent is told later.
+  list_skills: { title: 'List skills', kind: 'read' },
+  get_skill: { title: 'Get a skill', kind: 'read' },
+  create_skill: { title: 'Save a skill', kind: 'write' },
+  update_skill: { title: 'Change a skill', kind: 'destructive', idempotent: true },
+  delete_skill: { title: 'Delete a skill', kind: 'destructive' },
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
@@ -400,6 +407,9 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
  *   connected to a channel: ordi then publishes what is approved by itself,
  *   which nobody can call back (publish_content_now, KD7). For any other
  *   account they run at once.
+ * - create_skill, always: nothing is overwritten, so it is a plain write to a
+ *   client, but a skill is an instruction an agent follows later, and only a
+ *   person saves one.
  * They decide in their handlers, after reading the publication
  * (packages/mcp/src/content.ts, content-media.ts), or the rule
  * (finance-recurring.ts, finance-reminders.ts); update_task and
@@ -408,7 +418,7 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
 export const MCP_SOMETIMES_APPROVAL_TOOLS = [
   'upsert_task', 'update_task', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
   'create_recurring_invoice', 'update_recurring_invoice', 'set_reminder_rule',
-  'accept_suggestion',
+  'accept_suggestion', 'create_skill',
   'approve_content', 'pause_content',
 ] as const satisfies readonly McpToolName[];
 
@@ -457,6 +467,7 @@ export function mcpApprovalTools(): McpToolName[] {
  */
 export function mcpCallNeedsApproval(name: string, args: Record<string, unknown> | undefined): boolean {
   if (mcpToolNeedsApproval(name)) return true;
+  if (name === 'create_skill') return true;
   if (name === 'update_task') return UPDATE_TASK_REWRITE_FIELDS.some((f) => args?.[f] !== undefined);
   if (name === 'create_recurring_invoice') return args?.autoSend === true;
   return false;

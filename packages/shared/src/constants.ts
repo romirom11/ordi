@@ -133,7 +133,7 @@ export type AgentRunTrigger = (typeof AGENT_RUN_TRIGGERS)[number];
  * agent run's, the assistant's or an automation's, or the five-minute token
  * an approved proposal runs with.
  */
-export const API_TOKEN_PURPOSES = ['personal', 'run', 'assistant', 'automation', 'approval'] as const;
+export const API_TOKEN_PURPOSES = ['personal', 'run', 'assistant', 'automation', 'approval', 'suggestion'] as const;
 export type ApiTokenPurpose = (typeof API_TOKEN_PURPOSES)[number];
 /**
  * `irreversible`: the MCP endpoint stores a call to a destructive tool as a

@@ -77,6 +77,8 @@ function watchWrites(api: OrdiClient): () => boolean {
 export interface PersonCall {
   /** What the call's token is called: its reason. */
   name: string;
+  /** Kept on the token. `approval`: the person read these very arguments in a signed-in session, which an accepted suggestion does not say. */
+  purpose: 'approval' | 'suggestion';
   tool: string;
   arguments: Record<string, unknown>;
   /**
@@ -110,7 +112,7 @@ export async function runAsPerson(actor: Actor, call: PersonCall, late: (outcome
   await db.insert(apiTokens).values({
     id: tokenId, userId: actor.userId, name: call.name, hash: sha256(raw), prefix: raw.slice(0, 12),
     scopes: call.scopes, readOnly: actor.readOnly, runId: call.runId ?? null,
-    purpose: 'approval', confirmPolicy: 'none', expiresAt,
+    purpose: call.purpose, confirmPolicy: 'none', expiresAt,
   });
   const revoke = () => db.update(apiTokens).set({ revokedAt: new Date() }).where(eq(apiTokens.id, tokenId)).then(() => {}, () => {});
   const api = new OrdiClient({ baseUrl: `http://localhost:${env.port}`, token: raw, publicUrl: env.appUrl });

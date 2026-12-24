@@ -5,27 +5,15 @@
  * narrower than the role. A personal one needs assistant.use and is its
  * owner's alone; a team one needs agents.manage (service.ts).
  */
-import { Hono, type MiddlewareHandler } from 'hono';
-import { automationInputSchema, automationPatchSchema, type Permission } from '@ordi/shared';
+import { Hono } from 'hono';
+import { automationInputSchema, automationPatchSchema } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, requireSession, currentActor } from '../../core/auth';
-import { isMutatingMethod, isWritePermission } from '../../core/rbac';
-import { err } from '../../lib/errors';
+import { guardAny } from '../../core/rbac';
 import { registerAutomationHooks } from '../agents/automation-hooks';
 import * as service from './service';
 
 registerAutomationHooks(service.automationRunHooks);
-
-/** Passes when the actor holds ANY of the given permissions; the service decides which automations each one reaches. */
-function guardAny(...perms: Permission[]): MiddlewareHandler<AppEnv> {
-  return async (c, next) => {
-    const actor = currentActor(c);
-    const held = perms.filter((p) => actor.access.permissions.has(p));
-    if (held.length === 0) throw err.forbidden(`Missing permission ${perms.join(' or ')}`, perms[0]);
-    if (actor.readOnly && (isMutatingMethod(c.req.method) || held.every(isWritePermission))) throw err.forbidden('Read-only token', held[0]);
-    await next();
-  };
-}
 
 export function automationsRoutes() {
   const app = new Hono<AppEnv>();

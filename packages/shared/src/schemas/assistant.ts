@@ -71,9 +71,14 @@ export const assistantPageSchema = z.union([assistantRecordPageSchema, assistant
 export type AssistantPage = z.infer<typeof assistantPageSchema>;
 
 export const assistantMessageInputSchema = z.object({
-  text: z.string().trim().min(1).max(8000),
+  text: z.string().trim().max(8000).default(''),
   page: assistantPageSchema.nullable().optional(),
-});
+  /** The skill this message runs; the text is then what the person adds for this run, and may be empty. */
+  skillId: idSchema.nullable().optional(),
+  /** The version the person picked: a skill edited since is not run in its place. */
+  skillVersion: z.number().int().nullable().optional(),
+}).refine((m) => m.text || m.skillId, { message: 'Write a message', path: ['text'] })
+  .refine((m) => !m.skillId || m.skillVersion, { message: 'Say which version of the skill', path: ['skillVersion'] });
 export type AssistantMessageInput = z.infer<typeof assistantMessageInputSchema>;
 
 /** The shortest text worth searching the conversations for. */
