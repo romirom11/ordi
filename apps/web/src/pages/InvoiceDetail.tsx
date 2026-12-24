@@ -6,7 +6,7 @@ import { usePageTitle } from '../lib/tabs';
 import { api, ApiError } from '../lib/api';
 import { Button, Card, Breadcrumbs, Skeleton, Spinner, Switch, fmtMoney, fmtDate, cn } from '../components/ui';
 import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, MenuSeparator, toast } from '../components/overlays';
-import { Send, Download, Ban, CheckCheck, Plus, FilePlus2, Eye, Banknote, Landmark, Pencil, Copy, MoreHorizontal, ReceiptText, Repeat, Trash2 } from 'lucide-react';
+import { Send, Download, Ban, CheckCheck, Plus, FilePlus2, Eye, Banknote, Landmark, Pencil, BellRing, Copy, MoreHorizontal, ReceiptText, Repeat, Trash2 } from 'lucide-react';
 import { invoicePaymentDetails, equivalentAmount, quotePath } from '@ordi/shared';
 import { useT, extendDict } from '../lib/i18n';
 import { refreshFinance } from '../lib/financeCache';
@@ -22,12 +22,14 @@ import {
 import { SendDialog, sendPreviewKey, useSendPreview } from '../components/finance/SendDialog';
 import { DocumentStatus } from '../components/finance/status';
 import { RecurringInvoiceDialog } from '../components/finance/RecurringInvoiceDialog';
+import { RemindInvoiceButton } from '../components/finance/RemindInvoice';
 import { QueryFeedback } from '../components/QueryFeedback';
 import { AssistantHere } from '../components/assistant/AssistantContext';
 
 extendDict({
   en: {
     'finance.timelineCreated': 'Invoice created',
+    'finance.timelineReminded': 'Payment reminder',
     'finance.timelineCanceled': 'Canceled',
     'finance.timelinePayment': 'Payment received',
     'finance.invoiceCanceled': 'Invoice canceled',
@@ -81,6 +83,7 @@ extendDict({
   },
   uk: {
     'finance.timelineCreated': 'Рахунок створено',
+    'finance.timelineReminded': 'Нагадування про оплату',
     'finance.timelineCanceled': 'Скасовано',
     'finance.timelinePayment': 'Отримано оплату',
     'finance.invoiceCanceled': 'Рахунок скасовано',
@@ -174,6 +177,9 @@ interface Invoice {
   sends?: DocumentSend[];
   /** The quote it was made from. */
   quote?: { id: string; number: string } | null;
+  /** Every payment reminder the client was sent, by a rule or by a person. */
+  reminders?: { id: string; at: string; to: string; byHand: boolean }[];
+  is_overdue?: boolean;
   version?: number;
   customFields?: Record<string, unknown>;
   /** The account it is paid to, and the details frozen when it was sent. */
@@ -368,6 +374,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           {mainAction && <Button size="sm" onClick={mainAction.run} disabled={mainAction.busy}>{mainAction.icon} {mainAction.label}</Button>}
+          <RemindInvoiceButton id={id} number={iv.number ?? ''} companyId={iv.companyId} overdue={!!iv.is_overdue && outstanding > 0} />
           <Button size="sm" variant="outline" onClick={() => pdf.mutate()} disabled={pdf.isPending}>{pdf.isPending ? <Spinner className="h-3.5 w-3.5" /> : <Download size={14} />} PDF</Button>
           {menu.length > 0 && (
             <DropdownMenu align="end" width={220} trigger={<Button size="sm" variant="outline" aria-label={t('finance.moreActions')} disabled={duplicate.isPending}>{duplicate.isPending ? <Spinner className="h-3.5 w-3.5" /> : <MoreHorizontal size={15} />}</Button>}>
@@ -590,6 +597,7 @@ function buildTimeline(iv: Invoice, payments: InvoicePayment[], t: (k: string, f
   } else if (iv.sentAt) {
     events.push({ label: t('finance.timelineSent'), date: iv.sentAt, icon: <Send size={13} /> });
   }
+  for (const r of iv.reminders ?? []) events.push({ label: `${t('finance.timelineReminded')} · ${r.to}`, date: r.at, icon: <BellRing size={13} /> });
   if (iv.viewedAt) events.push({ label: t('finance.timelineViewed'), date: iv.viewedAt, icon: <Eye size={13} /> });
   for (const p of payments) {
     events.push({ label: `${t('finance.timelinePayment')} · ${fmtMoney(p.amount ?? 0, iv.currency ?? 'USD')}`, date: p.date, icon: <Banknote size={13} />, tone: 'success' });

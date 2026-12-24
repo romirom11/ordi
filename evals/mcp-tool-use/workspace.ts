@@ -27,7 +27,7 @@ export { fakeFileSrc } from './workspace-content';
 import {
   addMonthsIso,
   commentInputSchema, computeAging, LABEL_SCOPES, taskInputSchema, taskQuestionInputSchema, taskUpdateSchema,
-  suggestionAcceptSchema, suggestionEditSchema, suggestionSnoozeSchema, projectInputSchema, textToDoc, timeEntryInputSchema, type AgingRow, type SuggestionView,
+  suggestionAcceptSchema, suggestionEditSchema, suggestionSnoozeSchema, projectInputSchema, invoiceReminderSchema, textToDoc, timeEntryInputSchema, type AgingRow, type InvoiceReminderInput, type SuggestionView,
 } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -920,6 +920,10 @@ export class FakeWorkspace {
         return this.sendInvoice(seg[1]!, body);
       case 'POST /invoices/:/mark-sent':
         return this.markInvoiceSent(seg[1]!);
+      case 'GET /invoices/:/reminder-preview':
+        return this.reminderPreview(seg[1]!);
+      case 'POST /invoices/:/remind':
+        return this.remindInvoice(seg[1]!, parse(invoiceReminderSchema, body));
     }
     // A read the fixture cannot answer leaves the model misinformed: a fixture
     // gap. A write it cannot take is still a write the model chose to make;
@@ -1383,6 +1387,41 @@ export class FakeWorkspace {
     if (inv.status !== 'draft') throw domainRule(`Only a draft can be marked as sent; this invoice is ${inv.status}`);
     const { delivery: _delivery, ...sent } = this.sendInvoice(id, undefined);
     return { ...sent, sends: [] };
+  }
+
+  /** `reminderPreview` (finance/payment-reminder.ts). No seeded invoice was reminded about, and outgoing mail is set up. */
+  private reminderPreview(id: string): Row {
+    const inv = this.state.invoices.find((x) => x.id === id && !x.deletedAt);
+    if (!inv) throw notFound('Invoice');
+    const owed = round2(Number(inv.total) - Number(inv.amountPaid));
+    const to: string | null = this.state.companies.find((c) => c.id === inv.companyId)!.billingEmail;
+    const overdue = ['sent', 'viewed', 'partially_paid'].includes(inv.status) && inv.dueDate < this.today && owed > 0;
+    const blocked = !overdue ? 'not_overdue' : !to ? 'no_email' : null;
+    const due = new Date(inv.dueDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const money = (n: number) => new Intl.NumberFormat('en', { style: 'currency', currency: inv.currency }).format(n);
+    const subject = `Invoice ${inv.number} is still unpaid`;
+    return {
+      rev: blocked ? null : `rev-${id}-${owed}`,
+      to, from: 'billing@agency.example', subject,
+      owedLine: owed < Number(inv.total)
+        ? `${money(owed)} of ${money(Number(inv.total))} is still to be paid on invoice ${inv.number}. It was due on ${due}.`
+        : `Invoice ${inv.number} for ${money(owed)} is not paid yet. It was due on ${due}.`,
+      body: 'Could you tell us when to expect the payment?', button: 'View invoice', note: 'If payment is already on its way, please ignore this message.',
+      owed, currency: inv.currency, language: 'en', lastReminder: null, remindersPaused: inv.remindersPaused, canSend: !blocked, blocked,
+      reason: blocked === 'not_overdue' ? 'Only a sent invoice that is past its due date and not fully paid can be reminded about'
+        : blocked ? 'The client has no billing email. Add it on the company page first' : null,
+    };
+  }
+
+  /** `sendReminder`: refused for the reasons the preview gives, or when the address or the amount is not the one it showed. */
+  private remindInvoice(id: string, input: InvoiceReminderInput): Row {
+    const now = this.reminderPreview(id);
+    if (now.blocked) throw domainRule(now.reason);
+    if (input.rev !== now.rev || (input.expectedOwed !== undefined && input.expectedOwed !== now.owed) || (input.expectedTo !== undefined && input.expectedTo !== now.to)) {
+      throw domainRule('This is not the reminder that was previewed: the invoice, the client or the letter changed. Look at it again before sending it');
+    }
+    const { number } = this.state.invoices.find((x) => x.id === id)!;
+    return { invoiceId: id, number, to: now.to, subject: input.subject || now.subject, owed: now.owed, currency: now.currency, queued: true };
   }
 
   // ── Time (time/service.ts) ──

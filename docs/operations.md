@@ -94,6 +94,8 @@ Alert on:
 - **WAL archiving lag**: `SELECT last_archived_time FROM pg_stat_archiver;` older than 10 minutes.
 - **Outbox lag**: `SELECT count(*) FROM events WHERE published_at IS NULL AND occurred_at < now() - interval '5 minutes';` > 0.
 - **Email dead letters**: `SELECT count(*) FROM email_deliveries WHERE status = 'dead';` > 0 for 15 min.
+  A row with status `canceled` is a payment reminder held back because it was
+  no longer true; `last_error` says why. It needs no attention.
 - **Email queue lag**: `SELECT count(*) FROM email_deliveries WHERE status = 'pending' AND next_attempt_at < now() - interval '5 minutes';` grows for 15 min.
 - **Stale email claims**: `SELECT count(*) FROM email_deliveries WHERE status = 'sending' AND updated_at < now() - interval '5 minutes';` > 0 across two checks. The worker should reclaim these automatically.
 - **Sales digest scheduler**: `SELECT max(created_at) FROM sales_digest_runs;` is older than 30 hours while active human users with `crm.read` exist. The ledger records empty mornings, so no row usually means the scheduler did not run.

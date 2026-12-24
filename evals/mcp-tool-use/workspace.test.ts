@@ -23,6 +23,7 @@ import type { AgingRow, SuggestionView } from '@ordi/shared';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { MoneyByMonth, MonthMoney } from '../../apps/api/src/domains/finance/months';
 import type { financeDashboard } from '../../apps/api/src/domains/finance/service';
+import type { reminderPreview, sendReminder } from '../../apps/api/src/domains/finance/payment-reminder';
 import type { askForInput } from '../../apps/api/src/domains/projects/questions';
 import type { addComment, getProject, listComments, listCommentsPage, listProjects, listTasks, myTasks } from '../../apps/api/src/domains/projects/service';
 import type { listLeads } from '../../apps/api/src/domains/crm/leads';
@@ -401,6 +402,22 @@ describe('computed responses, held to the handler that builds them', () => {
     expect(keys(d.receivables.aging[0])).toEqual([...agingRow].sort());
     expectTypeOf<keyof AgingRow>().toEqualTypeOf<Keys<typeof agingRow>>();
     expectTypeOf<Out<typeof financeDashboard>['receivables']['aging'][number]>().toEqualTypeOf<AgingRow>();
+  });
+
+  it('payment reminder: the keys of the preview and of the send, and the refusals', async () => {
+    const { api } = workspace();
+    const preview = await api.get<Out<typeof reminderPreview>>(`/invoices/${fid(401)}/reminder-preview`);
+    const previewKeys = ['rev', 'to', 'from', 'subject', 'body', 'owedLine', 'button', 'note', 'owed', 'currency', 'language', 'lastReminder', 'remindersPaused', 'canSend', 'blocked', 'reason'] as const;
+    expectTypeOf<keyof Out<typeof reminderPreview>>().toEqualTypeOf<(typeof previewKeys)[number]>();
+    expect(Object.keys(preview).sort()).toEqual([...previewKeys].sort());
+    // Half paid: what is left, not the total.
+    expect(preview).toMatchObject({ owed: 900, canSend: true, blocked: null });
+    const sent = await api.post<Out<typeof sendReminder>>(`/invoices/${fid(401)}/remind`, { rev: preview.rev, expectedOwed: 900 });
+    const sentKeys = ['invoiceId', 'number', 'to', 'subject', 'owed', 'currency', 'queued'] as const;
+    expectTypeOf<keyof Out<typeof sendReminder>>().toEqualTypeOf<(typeof sentKeys)[number]>();
+    expect(Object.keys(sent).sort()).toEqual([...sentKeys].sort());
+    await expect(api.post(`/invoices/${fid(401)}/remind`, { rev: preview.rev, expectedOwed: 1800 })).rejects.toMatchObject({ status: 422 });
+    await expect(api.post(`/invoices/${fid(402)}/remind`, { rev: 'any' })).rejects.toMatchObject({ status: 422 });
   });
 
   it('finance dashboard: figures computed from the seeded invoices', async () => {

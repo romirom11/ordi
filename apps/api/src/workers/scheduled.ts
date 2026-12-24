@@ -2,20 +2,22 @@
  * Scheduled jobs (PRD §8.4, §8.7, §11.5, §11.6). All idempotent: safe to run more
  * often than required (reminder_log dedup, next_run guards, per-day snapshot unique).
  */
-import { getDb, schema, eq, and, or, gt, lt, lte, isNull, isNotNull, sql, inArray, notInArray, desc } from '@ordi/db';
+import { getDb, schema, eq, and, or, gt, lt, lte, isNull, isNotNull, sql, inArray, notInArray } from '@ordi/db';
 import { ulid } from 'ulid';
 import { notInDeletedProject } from '../core/access';
 import { giveToSoloPerson } from '../core/solo';
 import { addMonthsIso, type EventFieldValues } from '@ordi/shared';
 import { emit, publishEvent } from '../core/events';
-import { postExpense, type DbOrTx } from '../domains/finance/ledger.service';
+import { postExpense } from '../domains/finance/ledger.service';
 import { categoryIdByName } from '../domains/finance/expenses';
 import { reminderText } from '../domains/finance/reminder-rules';
+import { lastInvoiceSenderId } from '../domains/finance/payment-reminder';
+import { listReminders, OPEN_INVOICE_STATUSES, owedOn, QUIET_DAYS } from '../domains/finance/reminder-letters';
 import { runRecurringInvoices } from '../domains/finance/recurring';
 import { advanceRecurringDate } from '../domains/finance/schedule';
 import { appLink, asLocale, loadBranding, renderEmail } from '../lib/email-templates';
 import { logger } from '../lib/logger';
-import { runtimeConfig } from '../lib/runtime-config';
+import { pickSender, runtimeConfig } from '../lib/runtime-config';
 import { enqueueEmail } from './email-delivery';
 import { sweepCredentialExpiry } from '../domains/agents/credentials';
 import { runSecretExpiry } from '../domains/secrets/service';
@@ -110,24 +112,16 @@ export async function runRecurringPayments(): Promise<void> {
   if (due.length) logger.info({ count: due.length }, 'recurring payments processed');
 }
 
-/** The mail sender of an invoice's most recent send, from the activity log. */
-async function lastInvoiceSenderId(invoiceId: string, db: DbOrTx): Promise<string | null> {
-  const [row] = await db.select({ diff: schema.activityLog.diff }).from(schema.activityLog)
-    .where(and(eq(schema.activityLog.entityType, 'invoice'), eq(schema.activityLog.entityId, invoiceId), eq(schema.activityLog.action, 'sent')))
-    .orderBy(desc(schema.activityLog.createdAt))
-    .limit(1);
-  // Per-field diff: { senderId: { from: null, to: '<id>' } }.
-  const senderId = (row?.diff as { senderId?: { to?: unknown } } | undefined)?.senderId?.to;
-  return typeof senderId === 'string' ? senderId : null;
-}
-
 /**
  * Invoice reminders per reminder_rules, once per rule (reminder_log).
  *
  * An invoice gets one letter at a time: when several rules are due – the
  * invoice is old, a rule is new, the worker was down – only the latest one
  * writes and the ones before it are done with it. A rule whose day had come
- * before the invoice went out has nothing to remind about.
+ * before the invoice went out has nothing to remind about, and so has one
+ * whose day comes within QUIET_DAYS of a reminder a person sent. A new due
+ * date starts the rules over, but not within QUIET_DAYS of a letter about the
+ * old one. With no address or no mail server a rule stays owed.
  */
 export async function runReminders(): Promise<void> {
   const { db } = getDb();
@@ -140,7 +134,7 @@ export async function runReminders(): Promise<void> {
     // No payment deadline: nothing to remind about, and never overdue.
     isNotNull(schema.invoices.dueDate),
   ));
-  const { invoiceSenderId } = await runtimeConfig();
+  const mail = await runtimeConfig();
   const branding = await loadBranding();
   for (const { id } of open) {
     // The reminder and its durable delivery request either both commit or
@@ -153,21 +147,30 @@ export async function runReminders(): Promise<void> {
         .filter((r) => r.on <= day).sort((x, y) => x.offsetDays - y.offsetDays);
       const latest = due.at(-1);
       if (!latest) return;
-      const logged = await tx.select({ ruleId: schema.reminderLog.ruleId }).from(schema.reminderLog).where(eq(schema.reminderLog.invoiceId, id));
+      const logged = await tx.select({ id: schema.reminderLog.id, ruleId: schema.reminderLog.ruleId }).from(schema.reminderLog).where(eq(schema.reminderLog.invoiceId, id));
       const done = new Set(logged.map((l) => l.ruleId));
       const fresh = due.filter((r) => !done.has(r.id));
       if (!fresh.length) return;
       const cycle = ulid();
       const close = () => tx.insert(schema.reminderLog)
-        .values(fresh.map((r) => ({ id: r.id === latest.id ? cycle : ulid(), invoiceId: id, ruleId: r.id }))).onConflictDoNothing();
+        .values(fresh.map((r) => ({ id: r.id === latest.id ? cycle : ulid(), invoiceId: id, ruleId: r.id, sentAt: new Date() }))).onConflictDoNothing();
 
       const issuedOn = inv.sentAt?.toISOString().slice(0, 10);
-      if (done.has(latest.id) || (issuedOn && latest.on <= issuedOn)) return void await close();
+      const letters = await listReminders(id, tx);
+      // About the due date as it is now: a rule's letter has its row in the log, which a new date clears.
+      const isCurrent = (l: typeof letters[number]) => (l.byHand ? l.dueDate === inv.dueDate : logged.some((row) => row.id === l.logId));
+      const lastOn = (of: typeof letters) => of[0]?.at.toISOString().slice(0, 10);
+      const byHand = lastOn(letters.filter((l) => l.byHand && isCurrent(l)));
+      if (done.has(latest.id) || (issuedOn && latest.on <= issuedOn) || (byHand && latest.on <= addDays(byHand, QUIET_DAYS))) return void await close();
+      const before = lastOn(letters.filter((l) => !isCurrent(l)));
+      if (before && day < addDays(before, QUIET_DAYS)) return;
       const [company] = await tx.select().from(schema.companies).where(eq(schema.companies.id, inv.companyId));
       // Nowhere to write yet: the reminder is still owed once there is an address.
       if (!company?.billingEmail) return;
-      const [credit] = await tx.select({ total: sql<string>`coalesce(sum(${schema.creditNotes.amount}), 0)` }).from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, id));
-      const owed = Number(inv.total) - Number(inv.amountPaid) - Number(credit?.total ?? 0);
+      // Follow up from the address the invoice went out from. No mail server: owed too, until there is one.
+      const sender = pickSender(mail, await lastInvoiceSenderId(id, tx), 'invoices');
+      if (!sender?.smtp.host) return;
+      const owed = await owedOn(tx, id);
       if (!(owed >= 0.005)) return;
 
       const locale = asLocale(inv.language);
@@ -192,8 +195,8 @@ export async function runReminders(): Promise<void> {
       await enqueueEmail({
         // The log row's id: a moved deadline clears the log, and its reminders are new letters.
         idempotencyKey: `invoice-reminder:${id}:${latest.id}:${cycle}`,
-        // Follow up from the address the invoice went out from.
-        senderId: (await lastInvoiceSenderId(id, tx)) ?? invoiceSenderId,
+        reminderOf: { invoiceId: id, owed, currency: inv.currency, dueDate: inv.dueDate },
+        senderId: sender.id,
         to: company.billingEmail,
         subject: letter.subject,
         body: rendered.text,
@@ -203,9 +206,6 @@ export async function runReminders(): Promise<void> {
     });
   }
 }
-
-/** Invoices a client still owes on: what can fall overdue. */
-const OPEN_INVOICE_STATUSES = ['sent', 'viewed', 'partially_paid'];
 
 /**
  * invoice.overdue, once per overdue spell (plan 2026-11-28-001, U7): an open

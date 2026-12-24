@@ -152,14 +152,17 @@ const LINES: Record<string, (input: unknown) => string> = {
   attach_asset_to_content: (input) => byId(input, 'attached media to publication', 'attached media to a publication'),
   set_client_portal: () => 'switched a client portal',
   renew_client_portal_link: () => 'replaced a client portal link',
+  preview_invoice_reminder: (input) => byId(input, 'read the reminder about invoice', 'read a payment reminder', 'invoiceId'),
+  send_invoice_reminder: (input) => byId(input, 'sent a reminder about invoice', 'sent a payment reminder', 'invoiceId'),
   detach_asset_from_content: (input) => byId(input, 'detached media from publication', 'detached media from a publication'),
 };
 
 const ID = /^[0-9a-hjkmnp-tv-z]{26}$/i;
 
-/** "<verb> <id>" when the call names its publication by an id, else the line without one. */
-function byId(input: unknown, verb: string, otherwise: string): string {
-  const id = typeof (input as { id?: unknown } | null)?.id === 'string' ? (input as { id: string }).id.trim() : '';
+/** "<verb> <id>" when the call names its publication (or what `key` holds) by an id, else the line without one. */
+function byId(input: unknown, verb: string, otherwise: string, key = 'id'): string {
+  const value = (input as Record<string, unknown> | null)?.[key];
+  const id = typeof value === 'string' ? value.trim() : '';
   return ID.test(id) ? `${verb} ${id}` : otherwise;
 }
 
@@ -188,6 +191,7 @@ const WRITTEN = new RegExp(`^(${[
   'uploaded a media asset', 'listed media assets', 'changed a media asset', 'rejected a version of a media asset', 'deleted a media asset',
   '(?:attached media to|detached media from) publication [0-9a-hjkmnp-tv-z]{26}',
   'attached media to a publication', 'detached media from a publication', 'switched a client portal', 'replaced a client portal link',
+  '(?:read the|sent a) reminder about invoice [0-9a-hjkmnp-tv-z]{26}', 'read a payment reminder', 'sent a payment reminder',
 ].join('|')})$`, 'i');
 
 /** The line that stands for such a call's arguments, or null for any other tool. */

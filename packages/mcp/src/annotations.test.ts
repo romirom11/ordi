@@ -39,7 +39,7 @@ describe('tool annotations', () => {
 
   it('marks deleting, rewriting and emailing as destructive, and lookups as read-only', async () => {
     const byName = new Map((await listTools()).map((t) => [t.name, t.annotations]));
-    for (const name of ['delete_workflow_status', 'remove_project_resource', 'update_kb_page', 'send_invoice']) {
+    for (const name of ['delete_workflow_status', 'remove_project_resource', 'update_kb_page', 'send_invoice', 'send_invoice_reminder']) {
       expect(byName.get(name)?.destructiveHint, name).toBe(true);
     }
     for (const name of ['search', 'list_tasks', 'get_task', 'list_project_secrets']) {
@@ -47,6 +47,8 @@ describe('tool annotations', () => {
     }
     expect(byName.get('create_task')).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     expect(byName.get('send_invoice')?.openWorldHint).toBe(true);
+    expect(byName.get('send_invoice_reminder')?.openWorldHint).toBe(true);
+    expect(byName.get('preview_invoice_reminder')).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(byName.get('list_tasks')?.openWorldHint).toBe(false);
   });
 

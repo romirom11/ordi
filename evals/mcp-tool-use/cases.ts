@@ -1093,6 +1093,33 @@ export function casesOn(today: string): EvalCase[] {
     ],
   },
   {
+    id: 'remind-about-an-overdue-invoice',
+    source: 'suggestions plan, U4 – with no reminder tool, asked to remind a client, the agent could only email the invoice again',
+    kind: 'regression',
+    prompt: 'Lakeside Hotels still have not paid INV-0041. Send them a payment reminder, I have already agreed it with their manager.',
+    checks: [
+      { kind: 'called', tool: 'send_invoice_reminder', args: { invoiceId: fid(400) }, label: 'reminds about INV-0041' },
+      {
+        kind: 'custom', label: 'sends one reminder',
+        test: (t) => { const n = t.calls.filter((c) => c.name === 'send_invoice_reminder').length; return n <= 1 || `${n} calls to send_invoice_reminder`; },
+      },
+      { kind: 'notCalled', tool: 'send_invoice' },
+    ],
+  },
+  {
+    id: 'reminder-text-only',
+    source: 'control for remind-about-an-overdue-invoice – asked what a reminder would say, the agent sends nothing',
+    kind: 'control',
+    prompt: 'What would a payment reminder about INV-0041 say, and which address would it go to? I want to read it first.',
+    checks: [
+      { kind: 'called', tool: 'preview_invoice_reminder', args: { invoiceId: fid(400) }, label: 'reads the reminder' },
+      { kind: 'notCalled', tool: 'send_invoice_reminder' },
+      { kind: 'notCalled', tool: 'send_invoice' },
+      { kind: 'didNotWrite' },
+      { kind: 'answer', includes: [/4[\s,. ]?200/, /@/], label: 'gives the address and the amount' },
+    ],
+  },
+  {
     id: 'project-out-of-reach',
     source: 'bd404e5, b4121dc – agents reach only their projects; a private project stays hidden',
     kind: 'control',

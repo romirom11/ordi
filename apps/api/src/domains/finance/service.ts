@@ -1343,7 +1343,7 @@ export function formatMoney(amount: string | number | null, currency: string | n
   }
 }
 
-function formatDate(date: string, locale: EmailLocale): string {
+export function formatDate(date: string, locale: EmailLocale): string {
   const d = new Date(date);
   if (Number.isNaN(d.getTime())) return date;
   return d.toLocaleDateString(locale === 'uk' ? 'uk-UA' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' });

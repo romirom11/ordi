@@ -1,7 +1,7 @@
 /** Payment reminders: one letter at a time, about what is still owed, and only for an invoice that still stands. */
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll, beforeEach } from 'vitest';
 import { getDb, schema, eq, like } from '@ordi/db';
-import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
+import { resetDb, seedRolesAndUsers, reqAs, json, setTestSmtp } from './helpers';
 import { runOverdueInvoices, runReminders } from '../workers/scheduled';
 
 let owner: ReturnType<typeof reqAs>;
@@ -11,10 +11,13 @@ const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISO
 
 beforeAll(async () => {
   await resetDb();
+  await setTestSmtp(true);
   const users = await seedRolesAndUsers();
   owner = reqAs(users.owner!.cookie);
   companyId = (await json(owner.post('/companies', { name: 'Late Payer', status: 'active', billingEmail: 'ap@late.test' }))).id;
 });
+
+afterAll(() => setTestSmtp(false));
 
 beforeEach(async () => {
   const { db } = getDb();
@@ -32,6 +35,9 @@ async function invoice(due: number, sent: number): Promise<string> {
   return id;
 }
 const letters = (id: string) => getDb().db.select().from(schema.emailDeliveries).where(like(schema.emailDeliveries.idempotencyKey, `invoice-reminder:${id}:%`));
+
+/** Three days pass for the letters that went out: a new due date is not reminded about sooner. */
+const rest = (id: string) => getDb().db.update(schema.emailDeliveries).set({ createdAt: new Date(Date.now() - 3 * 86_400_000) }).where(eq(schema.emailDeliveries.invoiceId, id));
 
 describe('payment reminders', () => {
   it('an old invoice gets one letter, not one per rule, and the next rule writes on its own day', async () => {
@@ -96,10 +102,12 @@ describe('payment reminders', () => {
     expect((await owner.patch(`/invoices/${id}`, { version, dueDate: day(5) })).status).toBe(200);
     await runReminders();
     expect(await letters(id)).toHaveLength(1);
+    await rest(id);
     const later = await json(owner.get(`/invoices/${id}`));
     await owner.patch(`/invoices/${id}`, { version: later.version, dueDate: day(-2) });
     await runReminders();
     expect(await letters(id)).toHaveLength(2);
+    await rest(id);
     // Back to the first date: a new deadline all the same.
     await owner.patch(`/invoices/${id}`, { version: (await json(owner.get(`/invoices/${id}`))).version, dueDate: day(-5) });
     await runReminders();
