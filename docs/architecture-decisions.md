@@ -683,7 +683,7 @@ Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
 ## 17. An agent that reviews pull requests
 
 Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
-(R9-R27, R37, R38, U2; R28-R31, U3).
+(R9-R27, R37, R38, U2; R28-R31, U3; R32-R35, U4).
 
 - **The reviewer has no tools but reading.** It reads code a stranger may have
   written, and that code may talk to it. So a review run gets Read, Glob and
@@ -749,7 +749,7 @@ Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
   new review of the newest commit, through the same admission.
 - **Back to the author is a task run like any other.** What a review found in
   an agent's own pull request starts an ordinary run on the task (trigger
-  `review`, `ci` kept for failed builds), so the workspace, the session, the
+  `review`, or `ci` for a failed build), so the workspace, the session, the
   push and the end of the run are the ones that exist. `sendToAuthor`
   (`domains/reviews/follow-ups.ts`) is the only place that takes a round.
 - **Two rounds, held by the pull request's row.** The conditions are read, the
@@ -809,3 +809,44 @@ Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
   review's comment, the author's answer, the request for a decision) is an
   agent's comment, which starts no agent, and carries the run it came from, so
   it starts no automation either.
+- **A failed build is a record of its own, not a kind of review.** It has
+  other states, other reasons and another answer, happens once per commit
+  whatever came of it, and may be going on beside a review of the same commit.
+  So `pull_request_builds` (`domains/reviews/builds.ts`) has a unique index on
+  the pull request and the commit, while the run, its boundary, the budget and
+  the two rounds are the ones reviews have. The end of the author's run goes
+  through the same `endFollowUp`.
+- **The wait is a column, not a timer.** Checks fail one after another, so the
+  build is looked at three minutes after the first. `due_at` holds the time,
+  the minute sweep takes what is due, and moving `due_at` on is both the claim
+  and, after a crash, the next try. The forge is asked again before anything is
+  spent, since most of what can change in three minutes makes it pointless.
+- **Not sent to the author twice.** A build whose run could not start keeps
+  `not_sent` with the reason and goes to the project's agent. A setup that is
+  broken would otherwise be tried for ever with the round coming back each
+  time.
+- **A log is a stranger's text that may hold our secrets.** Colours and times
+  go first, or they would split a value; then the values of every project the
+  repository is bound to, then what looks like a key. Only then is the log cut
+  to size, and a line cut in half by a download limit is dropped, because half
+  a secret is not recognised. A line of more than 4,000 characters, which the
+  rules for keys would skip, is cut to its last whole word before that and
+  then read. What a check says of itself (name, description, link) goes the
+  same way before it is stored. A provider that does not answer means nobody can
+  say what to remove, so the build is not read. Known limit: a value of three
+  characters or fewer, and a short one that is a plain word or a small number,
+  stays, as taking those out would make a log unreadable.
+- **The link to a log gets no token.** Both forges answer with a redirect to a
+  storage host. Redirects are followed by hand without the Authorization
+  header, never from https to http, and to public addresses only, checked on
+  the address the socket connects to (`openPublicUrl`, shared with
+  `upload_attachment`). The hosts are not listed, since the forges change them. A log can have any size, so only its
+  last 512 KB are held, within a limit of bytes and time.
+- **The comment and the end of the build are one transaction.** A failed
+  insert leaves the build as it was, and the sweep tries again, up to eight
+  times. When the agent may not comment, or it never worked, the build is done
+  with the reason `task_not_told` and its report stays with the pull request.
+- **Its explanation stays in ordi (R34).** It was made from logs that a public
+  repository's readers may not see and is a guess about somebody's work, so
+  unlike a review it is never posted to the forge. It is given nothing of the
+  task either; that keeps one pass enough on a public repository too.

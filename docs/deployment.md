@@ -349,9 +349,9 @@ but the agent's push fails.
 
 **GitHub App: failed checks.** Automations on "checks fail on a pull request"
 need one more permission, `checks: read`, and the `check_suite` event. The app
-also asks for `actions: read`, to read the logs of failed jobs; nothing uses it
-yet. New apps ask for all three. An app created before this release goes on
-working without them, and only that one event stays silent.
+also asks for `actions: read`, to read the logs of failed jobs ("Failed builds"
+below). New apps ask for all three. An app created before this release goes on
+working without them, and only what needs them stays silent.
 Settings → Integrations → GitHub shows what is missing and links to both
 steps:
 
@@ -364,8 +364,8 @@ steps:
 build status events (`repo:commit_status_created`,
 `repo:commit_status_updated`). A repository bound before this release gets
 them with the connection's next **Sync** (Settings → Integrations →
-Bitbucket) or when the workspace is connected again. The token needs no new
-permission.
+Bitbucket) or when the workspace is connected again. The event needs no new
+permission of the token; reading Pipelines logs does ("Failed builds" below).
 
 **Agent workers and pull requests.** A worker tells the API which commit it
 is about to push, so that an agent's own push starts no automation. Update
@@ -412,6 +412,31 @@ Claude Code; its reviews use the Claude credential above and the slots of
   secrets. It is paid like any run of that
   agent, not from the project's review budget. Update the worker together with
   the API: an older worker's follow-up fails with a message saying so.
+- **Failed builds.** A project can also have its agent read a failed build and
+  explain it on the task. This is a switch of its own, off until a project
+  admin sets it. It needs the event for failed checks (above) and the right to
+  read logs:
+  - GitHub App: `checks: read` for the checks and `actions: read` for the logs.
+    Without the first the build is skipped as `checks_not_readable`. Without
+    the second only what the checks say of themselves is read, and when that
+    is nothing the build is skipped as `logs_not_readable`.
+  - Bitbucket: `read:pipeline:bitbucket` on the token, which a token made
+    before this release may lack. Make a new one with it and connect the
+    workspace again.
+  - Only logs of GitHub Actions and Bitbucket Pipelines can be read. Of any
+    other CI ordi sees the name, the description and the annotations or status
+    it leaves on the commit. A Bitbucket pull request from a fork is skipped,
+    as for reviews.
+  - `api` fetches the logs. The forge redirects to a storage host of its own,
+    so a firewall in front of `api` has to let https out to those too. Such a
+    link is followed to public addresses only: a GitHub Enterprise Server that
+    keeps its logs on a private network is read without them.
+  - Values of the projects' secrets are taken out of a log, and of the names,
+    descriptions and links of the checks, before anything is stored or a model
+    sees it. With an outside secrets provider that does not answer, ordi asks
+    again for a quarter of an hour, and then the build is not read
+    (`secrets_unavailable`).
+  - Update `api` and `agent-worker` together, as for reviews.
 - **What remains.** The reviewing agent cannot run anything, and its three
   tools are held to its checkout. But a task run with a shell in the same
   `agent-worker` container shares its OS user and volume (ORD-72): while both

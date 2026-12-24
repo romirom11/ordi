@@ -2,7 +2,7 @@
  * Where the run machinery hands a review's run to the reviews domain (plan
  * 2026-12-24-001, U2): what it reads, what it is told, what its answer means
  * and what a retry is; and what a task run sent to fix a review's findings
- * is told (U3). The reviews domain registers these when its routes
+ * is told (U3). A run about a failed build (`build_id`, U4) goes the same way. The reviews domain registers these when its routes
  * load, so the agents domain does not import it back – as automations do
  * (automation-hooks.ts).
  */
@@ -18,8 +18,8 @@ export interface PreparedReview {
   checkout: { sha: string; refs: string[] };
 }
 
-/** Why a follow-up may not start any more: a reason for its review, or that nothing is left to do. */
-export type FollowUpStop = ReviewNotSentReason | 'nothing_to_fix';
+/** Why a follow-up may not start any more: a reason for its review or failed build, that nothing is left to do, or that the project wants none for failed builds. */
+export type FollowUpStop = ReviewNotSentReason | 'nothing_to_fix' | 'recovered' | 'switched_off';
 
 export interface ReviewHooks {
   /**
@@ -46,17 +46,17 @@ export interface ReviewHooks {
   prepareFollowUp(run: RunRow): Promise<{ repo: RepoBinding; branch: string }>;
   /**
    * The same decision again for the commit the worker found on the branch
-   * (`headSha`), before the agent starts; and what a review's follow-up is to
-   * look at, null for another kind. Throws ReviewRunEnded.
+   * (`headSha`), before the agent starts; and what the follow-up is to look at:
+   * the review, or the failed build. Throws ReviewRunEnded.
    */
   startFollowUp(run: RunRow, headSha: string): Promise<FollowUpBrief | null>;
   /**
-   * A follow-up ends, however it ends: its round and its review are settled
+   * A follow-up ends, however it ends: its round and its review, or failed build, are settled
    * in the transaction in which `close` marks the run as ended. `stop`: ordi
    * decided that it may not start; `byPerson`: somebody cancelled it.
    */
   endFollowUp(run: RunRow, end: { stop?: FollowUpStop; byPerson?: boolean }, close: (tx: DbOrTx) => Promise<void>): Promise<void>;
-  /** Retry on a follow-up: the review sent to its author again. Returns the new run, or throws why there is none. */
+  /** Retry on a follow-up: the review sent to its author again. A failed build is not. Returns the new run, or throws why there is none. */
   retryFollowUp(actor: Actor, run: RunRow): Promise<string>;
 }
 

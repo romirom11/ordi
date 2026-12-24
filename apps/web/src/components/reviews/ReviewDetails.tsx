@@ -96,7 +96,7 @@ function hostName(url: string): string {
   return host === 'github.com' ? 'GitHub' : host === 'bitbucket.org' ? 'Bitbucket' : host;
 }
 
-function Heading({ children }: { children: ReactNode }) {
+export function Heading({ children }: { children: ReactNode }) {
   return <h4 className="mb-1.5 text-xs font-semibold text-foreground">{children}</h4>;
 }
 
@@ -160,7 +160,7 @@ function ReviewLogLine({ event }: { event: RunEvent }) {
 }
 
 /** A run's log behind its heading, read only once somebody opens it. */
-function Log({ label, runId, active }: { label: string; runId: string; active: boolean }) {
+export function Log({ label, runId, active }: { label: string; runId: string; active: boolean }) {
   const [open, setOpen] = useState(active);
   return (
     <Disclosure label={label} open={open} onOpenChange={setOpen}>

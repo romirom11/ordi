@@ -13,10 +13,11 @@ import { legacyToken } from '../agents/repository';
 import type { RepoBinding } from '../agents/workspace';
 import { bbFetch, BITBUCKET_API, BITBUCKET_WEB, bitbucketAuthHeader, BitbucketApiError, bitbucketGitUser, bitbucketPullRequest, repoPath, type BitbucketCredentials } from '../integrations/bitbucket';
 import { openBitbucketCredentials } from '../integrations/bitbucket-sync';
-import { githubPullRequest } from '../integrations/git-webhook';
+import { FAILED_CONCLUSIONS, githubPullRequest } from '../integrations/git-webhook';
 import { githubAppConfigured, installationToken, repositoryReadToken } from '../integrations/github-app';
 import type { PullRequestDelivery, PullRequestRepository } from '../integrations/pull-requests';
 import { splitDiff } from './findings';
+import { downloadLog, type DownloadedLog } from './log-download';
 
 const { gitRepositories, gitConnections } = schema;
 
@@ -24,6 +25,8 @@ const TIMEOUT_MS = 20_000;
 /** Files a review asks the forge for; a pull request past it is over any sensible line limit as well. */
 const MAX_FILES = 1_000;
 const MAX_DIFF_BYTES = 12 * 1024 * 1024;
+/** Failed steps of one Bitbucket pipeline whose logs are read. */
+const MAX_STEPS = 3;
 
 export class ForgeError extends Error {
   constructor(message: string, readonly status: number | null, readonly retryable: boolean) {
@@ -45,6 +48,32 @@ export function forgeError(e: unknown): ForgeError {
   return new ForgeError((e as Error)?.message ?? 'The forge did not answer', status, status === null || temporary(status));
 }
 
+/** An answer that is not a success, as a ForgeError. A spent rate limit is no refusal, though GitHub answers it with 403 as well. */
+export async function statusError(res: Response, about: string): Promise<ForgeError> {
+  const detail = await res.json().then((d) => String((d as { message?: string }).message ?? ''), () => '');
+  const limited = res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after') || /rate limit/i.test(detail));
+  return new ForgeError(`The forge answered ${res.status} for ${about}${detail ? `: ${detail.slice(0, 200)}` : ''}`, res.status, limited || temporary(res.status));
+}
+
+const pause = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+/** Between attempts of a call that only reads. */
+let retryDelays = [1_000, 4_000];
+/** Test seam: no waiting between attempts. */
+export function setForgeRetryDelays(ms: number[] | null): void { retryDelays = ms ?? [1_000, 4_000]; }
+
+/** A read of the forge, tried again when it did not answer. Never for a call that posts. */
+export async function reading<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fn();
+    } catch (e) {
+      const failure = forgeError(e);
+      if (!failure.retryable || attempt >= retryDelays.length) throw failure;
+      await pause(retryDelays[attempt]!);
+    }
+  }
+}
+
 export interface ForgePullRequest {
   delivery: PullRequestDelivery;
   additions: number;
@@ -64,6 +93,23 @@ export interface PostInput {
   /** The body to use when `keys` of the comments could not be placed. */
   bodyWith: (keys: ReadonlySet<string>) => string;
 }
+/** A check that fails on a commit now, as the forge lists it. */
+export interface FailedCheck {
+  name: string;
+  url: string | null;
+  /** Its own title and summary, or the description of a status. */
+  description: string | null;
+  /** What readCheck goes by; null for a check of which there is no more to read. */
+  ref: { check: string | null; job: string | null };
+}
+export interface CheckDetails {
+  annotations: Array<{ path: string | null; line: number | null; level: string; message: string }>;
+  /** The logs of its failed jobs or steps. Raw: they may hold secrets. */
+  logs: Array<DownloadedLog & { name: string | null }>;
+  /** Whether there are logs that the connection may not read, or that could not be had. */
+  missing: 'denied' | 'unavailable' | null;
+}
+
 export interface Posted { url: string; forgeId: string; /** Comments that ended up in the body. */ unplaced: string[] }
 
 export interface Forge {
@@ -75,6 +121,10 @@ export interface Forge {
   /** A repository binding that can only read, where the forge can make one. */
   readBinding(): Promise<RepoBinding>;
   checkoutRefs(pr: { number: number; headRef: string }): string[];
+  /** The checks that fail on the commit, each at its latest attempt. */
+  failedChecks(sha: string): Promise<FailedCheck[]>;
+  /** One of them in detail. A log that cannot be had is no failure; an answer that never came is. */
+  readCheck(sha: string, check: FailedCheck): Promise<CheckDetails>;
   /** The review as posted earlier, by its marker. */
   findPosted(number: number, reviewId: string): Promise<Posted | null>;
   post(input: PostInput): Promise<Posted>;
@@ -108,6 +158,18 @@ export async function forgeOf(repositoryId: string): Promise<Forge | null> {
   return token ? githubForge({ ...common, htmlUrl, instanceUrl: r.instanceUrl, token: async () => token, readToken: async () => token }) : null;
 }
 
+/** A log, or why there is none. An answer that never came is thrown, for the caller to try again. */
+async function logOrReason(download: () => Promise<DownloadedLog>, name: string | null): Promise<Pick<CheckDetails, 'logs' | 'missing'>> {
+  try {
+    return { logs: [{ ...await reading(download), name }], missing: null };
+  } catch (e) {
+    const failure = forgeError(e);
+    return { logs: [], missing: failure.refused && (failure.status === 401 || failure.status === 403) ? 'denied' : 'unavailable' };
+  }
+}
+
+const said = (...parts: unknown[]): string | null => parts.filter((p): p is string => typeof p === 'string' && p.trim() !== '').join('\n\n') || null;
+
 // ── GitHub ──
 
 export const githubMarker = (reviewId: string) => `<!-- ordi-review:${reviewId} -->`;
@@ -132,12 +194,7 @@ function githubForge(r: {
     } catch (e) {
       throw forgeError(e);
     }
-    if (!res.ok) {
-      const detail = await res.json().then((d) => String((d as { message?: string }).message ?? ''), () => '');
-      // GitHub answers a spent rate limit with 403 as well.
-      const limited = res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after') || /rate limit/i.test(detail));
-      throw new ForgeError(`GitHub answered ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`, res.status, limited || temporary(res.status));
-    }
+    if (!res.ok) throw await statusError(res, path.split('?')[0]!);
     return (await res.json()) as T;
   }
 
@@ -174,6 +231,37 @@ function githubForge(r: {
       };
     },
     checkoutRefs: (pr) => [`refs/pull/${pr.number}/head`],
+    async failedChecks(sha) {
+      const latest = new Map<string, any>();
+      for (let page = 1; page <= 10; page += 1) {
+        // `latest` leaves out the attempts before a re-run, failed or not.
+        const { check_runs: rows } = await call<{ check_runs: any[] }>(`/commits/${sha}/check-runs?filter=latest&per_page=100&page=${page}`);
+        for (const c of rows) {
+          const key = `${c.app?.id}:${c.check_suite?.id}:${c.name}`;
+          if (!(Number(latest.get(key)?.id) > Number(c.id))) latest.set(key, c);
+        }
+        if (rows.length < 100) break;
+      }
+      return [...latest.values()].filter((c) => c.status === 'completed' && FAILED_CONCLUSIONS.has(c.conclusion)).map((c) => ({
+        name: String(c.name), url: c.html_url ?? c.details_url ?? null, description: said(c.output?.title, c.output?.summary),
+        ref: {
+          check: Number(c.output?.annotations_count) > 0 ? String(c.id) : null,
+          // A job of Actions is a check run by the same id; its page names it too.
+          job: c.app?.slug === 'github-actions' ? /\/job\/(\d+)/.exec(String(c.details_url ?? ''))?.[1] ?? String(c.id) : null,
+        },
+      }));
+    },
+    async readCheck(_sha, check) {
+      const annotations = check.ref.check
+        ? (await reading(() => call<any[]>(`/check-runs/${check.ref.check}/annotations?per_page=50`))).map((a) => ({
+          path: typeof a.path === 'string' && a.path !== '.github' ? a.path : null, line: Number(a.start_line) || null, level: String(a.annotation_level ?? 'notice'),
+          message: said(a.title, a.message) ?? '',
+        }))
+        : [];
+      const { job } = check.ref;
+      if (!job) return { annotations, logs: [], missing: null };
+      return { annotations, ...await logOrReason(async () => downloadLog(`${base}/actions/jobs/${job}/logs`, `Bearer ${await r.token()}`), null) };
+    },
     async findPosted(number, reviewId) {
       for (let page = 1; page <= 20; page += 1) {
         const rows = await call<any[]>(`/pulls/${number}/reviews?per_page=100&page=${page}`);
@@ -285,6 +373,39 @@ function bitbucketForge(creds: BitbucketCredentials, r: { repositoryId: string; 
       };
     },
     checkoutRefs: (pr) => [`refs/heads/${pr.headRef}`],
+    async failedChecks(sha) {
+      // One status per key: a new attempt writes over the one before.
+      return (await pages(`${repo}/commit/${sha}/statuses?pagelen=100`, 500)).filter((s) => s.state === 'FAILED').map((s) => {
+        const url = typeof s.url === 'string' ? s.url : null;
+        // Bitbucket's own Pipelines are known by their page. Any other build system keeps its logs to itself.
+        const pipeline = url?.startsWith(`${BITBUCKET_WEB}/`) ? /\/pipelines\/(?:home#!\/)?results\/(\d+)/.exec(url)?.[1] ?? null : null;
+        return { name: String(s.name || s.key || 'build'), url, description: pipeline ? null : said(s.description), ref: { check: null, job: pipeline } };
+      });
+    },
+    async readCheck(sha, check) {
+      const none = { annotations: [], logs: [] };
+      if (!check.ref.job) return { ...none, missing: null };
+      let steps: Array<{ uuid: string; name: string | null }>;
+      let pipeline: string;
+      try {
+        // Pipelines are found by the whole hash, and a pull request names the commit by its first 12 characters.
+        const { hash } = sha.length >= 40 ? { hash: sha } : await reading(() => call<{ hash: string }>(`${repo}/commit/${sha}`));
+        const found = (await reading(() => pages(`${repo}/pipelines?target.commit.hash=${encodeURIComponent(hash)}&sort=-created_on&pagelen=50`, 200)))
+          .find((p) => String(p.build_number) === check.ref.job && String(p.target?.commit?.hash ?? hash).startsWith(sha));
+        if (!found) return { ...none, missing: 'unavailable' };
+        pipeline = `${repo}/pipelines/${encodeURIComponent(String(found.uuid))}`;
+        steps = (await reading(() => pages(`${pipeline}/steps?pagelen=100`, 200)))
+          .filter((s) => ['FAILED', 'ERROR'].includes(s.state?.result?.name)).map((s) => ({ uuid: String(s.uuid), name: s.name ? String(s.name) : null }));
+      } catch (e) {
+        const failure = forgeError(e);
+        if (!failure.refused) throw failure;
+        return { ...none, missing: failure.status === 401 || failure.status === 403 ? 'denied' : 'unavailable' };
+      }
+      const read = await Promise.all(steps.slice(0, MAX_STEPS).map((s) =>
+        logOrReason(() => downloadLog(`${BITBUCKET_API}${pipeline}/steps/${encodeURIComponent(s.uuid)}/log`, bitbucketAuthHeader(creds)), s.name)));
+      const logs = read.flatMap((s) => s.logs);
+      return { annotations: [], logs, missing: logs.length ? null : read.find((s) => s.missing)?.missing ?? 'unavailable' };
+    },
     async findPosted(number, reviewId) {
       const summary = (await posted(number, reviewId)).get('summary');
       return summary ? asPosted(summary, []) : null;

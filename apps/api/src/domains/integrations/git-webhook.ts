@@ -46,12 +46,12 @@ export function githubPullRequest(pr: any, action: PullRequestDelivery['action']
 }
 
 /** Conclusions that are a failure. Cancelled and action_required are a person's to settle. */
-const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
+export const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 
 /** The commit whose checks failed, and the pull requests of this repository GitHub names for it (none for a fork's). */
 export function githubFailedSuite(payload: any): { sha: string; numbers: number[] } | null {
   const suite = payload?.check_suite;
-  if (payload?.action !== 'completed' || !FAILED.has(suite?.conclusion)) return null;
+  if (payload?.action !== 'completed' || !FAILED_CONCLUSIONS.has(suite?.conclusion)) return null;
   const sha = str(suite.head_sha);
   if (!sha || !COMMIT.test(sha)) return null;
   const listed: any[] = Array.isArray(suite.pull_requests) ? suite.pull_requests : [];

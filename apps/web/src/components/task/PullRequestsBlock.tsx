@@ -1,7 +1,8 @@
 /**
  * The pull requests that name this task, each with its last review by an
  * agent (plan 2026-12-24-001, R26): what it found, how the change compares
- * with the task, and the run's log. Branches, commits and pull requests ordi
+ * with the task, and the run's log. A failed build of its present commit has
+ * a line of its own (U4). Branches, commits and pull requests ordi
  * has no record of stay in the sidebar's GitBlock.
  */
 import { useState } from 'react';
@@ -9,14 +10,17 @@ import { ChevronRight, ExternalLink, GitPullRequest, ScanSearch } from 'lucide-r
 import { useT, extendDict } from '../../lib/i18n';
 import { Link } from '../../lib/router';
 import {
-  reviewIsActive, useCodeReviewSettings, useProjectReviews, useTaskPullRequests, type PullRequest, type Review,
+  reviewIsActive, useCodeReviewSettings, useProjectReviews, useTaskPullRequests, type Build, type PullRequest, type Review,
 } from '../../lib/reviews';
 import { QueryFeedback } from '../QueryFeedback';
 import { ReviewBadge, ReviewDetails, reviewOutcome } from '../reviews/ReviewDetails';
 import { webAddress } from '../reviews/reviewText';
-import { NeedsDecision } from '../reviews/FollowUp';
+import { BuildBadge, BuildDetails } from '../reviews/BuildDetails';
+import { buildLine, buildNeedsDecision, currentBuild, looksUnrelated } from '../reviews/buildText';
+import { DecisionBadge, NeedsDecision } from '../reviews/FollowUp';
 import { canAskForReview, giveWorkRule, reviewerRefusal, useAskForReview, type GiveWork } from '../reviews/useAskForReview';
 import { Badge, Button, Spinner, cn, fmtRelative } from '../ui';
+import { runStatusClass } from './AgentRunsBlock';
 import { StateBadge } from './GitBlock';
 
 extendDict({
@@ -59,6 +63,28 @@ function EarlierReview({ review, pr, onTask }: { review: Review; pr: PullRequest
   );
 }
 
+/** The failed build of the present commit: what became of it in a line, and the report behind it. */
+function FailedBuild({ build: b, pr, onTask }: { build: Build; pr: PullRequest; onTask: OnTask }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-2 pl-[22px]">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-start gap-1.5 text-left">
+        <ChevronRight size={13} aria-hidden className={cn('mt-0.5 shrink-0 text-faint transition-transform duration-[250ms] ease-smooth-out', open && 'rotate-90')} />
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <BuildBadge build={b} />
+          {buildNeedsDecision(b, pr) && <DecisionBadge />}
+          {!open && looksUnrelated(b) && <span>{t('builds.unrelated')}</span>}
+          {/* Opened, the report says it in full. */}
+          {!open && <span className="line-clamp-2 min-w-0 basis-full break-words text-foreground [overflow-wrap:anywhere] sm:basis-auto">{buildLine(b, pr.authorAgent?.name, t)}</span>}
+          {!open && b.status === 'sent' && b.followUp?.run && <Badge className={cn('shrink-0', runStatusClass(b.followUp.run.status))}>{t(`runs.status.${b.followUp.run.status}`, '–')}</Badge>}
+        </span>
+      </button>
+      {open && <div className="pl-[19px] pt-2.5"><BuildDetails buildId={b.id} taskId={onTask.taskId} onOpenRun={onTask.onOpenRun} /></div>}
+    </div>
+  );
+}
+
 function PullRequestRow({ pr, projectId, canAsk, onTask }: { pr: PullRequest; projectId: string; canAsk: boolean; onTask: OnTask }) {
   const t = useT();
   const last = pr.lastReview;
@@ -71,6 +97,7 @@ function PullRequestRow({ pr, projectId, canAsk, onTask }: { pr: PullRequest; pr
   const earlierQ = useProjectReviews(projectId, { limit: 20, pullRequestId: pr.id, enabled: !!last && (open || roundsUsed) });
   const earlier = (earlierQ.data?.data ?? []).filter((r) => r.id !== last?.id);
   const page = webAddress(pr.url);
+  const build = currentBuild(pr);
   const name = <><span className="text-muted-foreground">#{pr.number}</span> {pr.title}</>;
 
   return (
@@ -112,6 +139,7 @@ function PullRequestRow({ pr, projectId, canAsk, onTask }: { pr: PullRequest; pr
           </Button>
         )}
       </div>
+      {build && <FailedBuild key={build.id} build={build} pr={pr} onTask={onTask} />}
       {open && last && (
         <div className="mt-3 pl-[22px]">
           <ReviewDetails key={last.id} reviewId={last.id} {...onTask} />

@@ -121,6 +121,7 @@ export const MCP_TOOLS = {
   update_code_review_settings: { title: 'Change a project\'s code review settings', kind: 'write', idempotent: true },
   list_pull_requests: { title: 'List pull requests and their reviews', kind: 'read' },
   get_pull_request_review: { title: 'Get a pull request review', kind: 'read' },
+  get_pull_request_build: { title: 'Get the report on a failed build', kind: 'read' },
   // Posts comments on the forge once the agent has read the change.
   request_pull_request_review: { title: 'Ask for a review of a pull request', kind: 'write', openWorld: true },
   // Starts a run of the author, which pushes its fixes to the forge.

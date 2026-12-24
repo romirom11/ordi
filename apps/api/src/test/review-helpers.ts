@@ -27,6 +27,17 @@ export interface FakePr {
 }
 export interface FakeReview { id: number; number: number; body: string; event?: string; commit_id?: string; comments: Array<{ path: string; line: number; side: string; body: string }> }
 
+/** A check of a commit. `log`: what its job printed, or the status its logs are refused with. */
+export interface FakeCheck {
+  name: string; url?: string; conclusion?: string; app?: string; suite?: number; output?: { title?: string; summary?: string };
+  annotations?: Array<{ path: string; start_line: number; annotation_level: string; message: string; title?: string }>; log?: string | number;
+}
+/** A build status on Bitbucket. `steps`: it is one of Bitbucket's own pipelines, with the logs of its steps. */
+export interface FakeStatus { name: string; state?: string; description?: string; url?: string; steps?: Array<{ name: string; result?: string; log: string | number }> }
+
+/** Where the forges keep their logs: another host, whose links carry their own right to read. */
+export const LOG_HOST = 'logs.storage.example';
+
 /** The patch most tests review: lines 10-12 after the change, with 11 added and one line removed. */
 export const PATCH = '@@ -10,2 +10,3 @@ export function total(items) {\n   const rows = items;\n+  return rows[0].price;\n   // end\n@@ -30,2 +31,1 @@\n-  legacy();\n   done();';
 
@@ -38,7 +49,13 @@ export class FakeForge {
   isPrivate: boolean | undefined = true;
   reviews: FakeReview[] = [];
   comments: Array<{ id: number; number: number; raw: string; inline?: { path: string; to?: number; from?: number }; deleted?: boolean }> = [];
-  calls: Array<{ method: string; path: string; auth: string | null; body: any }> = [];
+  calls: Array<{ method: string; path: string; auth: string | null; body: any; host: string }> = [];
+  /** The checks of each commit: GitHub's, and Bitbucket's by the full hash. */
+  checks = new Map<string, FakeCheck[]>();
+  statuses = new Map<string, FakeStatus[]>();
+  /** What the next lists of checks, and the next reads of pipelines, meet. */
+  checkReads: number[] = [];
+  pipelineReads: number[] = [];
   /** What the next posts meet: a status (0: nothing), or `lost` – carried out, and the answer never came. */
   posts: Array<number | 'lost'> = [];
   /** What the next reads of a pull request meet. */
@@ -81,9 +98,10 @@ export class FakeForge {
     if (url.hostname === 'ordi.internal') return app.request(url.pathname + url.search, init);
     const method = init.method ?? 'GET';
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
-    this.calls.push({ method, path: url.pathname, auth: new Headers(init.headers).get('authorization'), body });
+    this.calls.push({ method, path: url.pathname, auth: new Headers(init.headers).get('authorization'), body, host: url.hostname });
     if (url.hostname === 'api.github.com') return this.onGithub(method, url, body);
     if (url.hostname === 'api.bitbucket.org') return this.onBitbucket(method, url, body);
+    if (url.hostname === LOG_HOST) return this.storedLog(url);
     throw new Error(`The test reached for ${url.href}`);
   };
 
@@ -92,10 +110,71 @@ export class FakeForge {
     return status ? answer({ message: `status ${status}` }, status) : null;
   }
 
+  /** The jobs' and steps' logs by id: a link to them is given for each request. */
+  private logs = new Map<string, string>();
+  private linkTo(id: string, log: string | number, status: number): Response {
+    if (typeof log === 'number') return answer({ message: log === 403 ? 'Resource not accessible by integration' : `status ${log}` }, log);
+    this.logs.set(id, log);
+    return new Response(null, { status, headers: { location: `https://${LOG_HOST}/log/${id}?sig=short-lived` } });
+  }
+  private storedLog(url: URL): Response {
+    const log = this.logs.get(url.pathname.split('/').at(-1)!);
+    return log === undefined ? new Response('gone', { status: 404 }) : new Response(log, { headers: { 'content-type': 'text/plain' } });
+  }
+  private onChecks(url: URL): Response | null {
+    const list = /^\/repos\/kdnx\/site\/commits\/([0-9a-f]+)\/check-runs$/.exec(url.pathname);
+    if (list) {
+      const refused = this.failing(this.checkReads);
+      if (refused) return refused;
+      const rows = (this.checks.get(list[1]!) ?? []).map((c, i) => ({
+        id: this.checkId(list[1]!, i), name: c.name, status: c.conclusion === 'pending' ? 'in_progress' : 'completed', conclusion: c.conclusion === 'pending' ? null : c.conclusion ?? 'failure',
+        app: { id: c.app ? 9 : 1, slug: c.app ?? 'github-actions' }, check_suite: { id: c.suite ?? 1 }, html_url: c.url ?? `https://github.com/kdnx/site/runs/${this.checkId(list[1]!, i)}`,
+        details_url: c.app ? 'https://ci.example/1' : `https://github.com/kdnx/site/actions/runs/5/job/${this.checkId(list[1]!, i)}`,
+        output: { title: null, summary: null, ...c.output, annotations_count: c.annotations?.length ?? 0 },
+      }));
+      return answer({ total_count: rows.length, check_runs: rows });
+    }
+    const one = /^\/repos\/kdnx\/site\/(?:check-runs\/(\d+)\/annotations|actions\/jobs\/(\d+)\/logs)$/.exec(url.pathname);
+    if (!one) return null;
+    const id = Number(one[1] ?? one[2]);
+    const check = [...this.checks].flatMap(([sha, checks]) => checks.map((c, i) => ({ c, id: this.checkId(sha, i) }))).find((x) => x.id === id)?.c;
+    if (!check) return answer({ message: 'Not Found' }, 404);
+    return one[1] ? answer(check.annotations ?? []) : this.linkTo(String(id), check.log ?? 404, 302);
+  }
+  private checkId = (sha: string, i: number) => parseInt(sha.slice(0, 8), 16) * 100 + i;
+
+  private onStatuses(url: URL): Response | null {
+    const m = /^\/2\.0\/repositories\/acme\/shop\/(commit|pipelines)(?:\/([^/]+))?(?:\/(statuses|steps)(?:\/([^/]+)\/log)?)?$/.exec(decodeURIComponent(url.pathname));
+    if (!m) return null;
+    const full = (named: string) => [...this.statuses.keys()].find((k) => k.startsWith(named));
+    if (m[1] === 'commit') {
+      const hash = full(m[2]!);
+      if (m[3] !== 'statuses') return hash ? answer({ hash }) : answer({ error: { message: 'no commit' } }, 404);
+      return this.failing(this.checkReads) ?? answer({
+        values: (hash ? this.statuses.get(hash)! : []).map((s, i) => ({
+          key: `k${i}`, name: s.name, state: s.state ?? 'FAILED', description: s.description, url: s.steps ? `https://bitbucket.org/acme/shop/pipelines/results/${i + 1}` : s.url ?? 'https://ci.example/2',
+        })),
+      });
+    }
+    const refused = this.failing(this.pipelineReads);
+    if (refused) return refused;
+    if (!m[2]) {
+      const hash = url.searchParams.get('target.commit.hash')!;
+      return answer({ values: (this.statuses.get(hash) ?? []).flatMap((s, i) => (s.steps ? [{ uuid: `{${hash.slice(0, 8)}-${i}}`, build_number: i + 1, target: { commit: { hash } } }] : [])) });
+    }
+    const [, short, i] = /^\{(\w+)-(\d+)\}$/.exec(m[2])!;
+    const steps = this.statuses.get(full(short!)!)![Number(i)]!.steps!;
+    if (!m[4]) return answer({ values: steps.map((s, n) => ({ uuid: `{step-${n}}`, name: s.name, state: { name: 'COMPLETED', result: { name: s.result ?? 'FAILED' } } })) });
+    const n = Number(/\d+/.exec(m[4])![0]);
+    return this.linkTo(`${short}-${i}-${n}`, steps[n]!.log, 307);
+  }
+
   private onGithub(method: string, url: URL, body: any): Response {
     if (url.pathname.endsWith('/access_tokens')) {
       return answer({ token: body?.permissions ? 'ghs_read_only_token' : 'ghs_push_capable_token', expires_at: new Date(Date.now() + 3600_000).toISOString() }, 201);
     }
+    const checks = this.onChecks(url);
+    if (checks) return checks;
     const m = /^\/repos\/kdnx\/site\/pulls\/(\d+)(\/files|\/reviews)?$/.exec(url.pathname);
     const pr = m && this.prs.get(Number(m[1]));
     if (!pr) return answer({ message: 'Not Found' }, 404);
@@ -121,6 +200,8 @@ export class FakeForge {
 
   private onBitbucket(method: string, url: URL, body: any): Response {
     if (url.pathname === '/2.0/repositories/acme/shop') return answer({ full_name: 'acme/shop', is_private: this.isPrivate });
+    const statuses = this.onStatuses(url);
+    if (statuses) return statuses;
     const m = /^\/2\.0\/repositories\/acme\/shop\/pullrequests\/(\d+)(\/diffstat|\/diff|\/comments)?$/.exec(url.pathname);
     const pr = m && this.prs.get(Number(m[1]));
     if (!pr) return answer({ error: { message: 'not found' } }, 404);
@@ -151,6 +232,10 @@ export const finding = (over: Record<string, unknown> = {}) => ({
 });
 export const comparison = (over: Record<string, unknown> = {}) => ({ summary: 'Mostly as asked.', missing: [], notAskedFor: [], unclear: [], ...over });
 
+export const buildReport = (over: Record<string, unknown> = {}) => ({
+  cause: 'The total counts shipping twice.', evidence: [{ check: 'test', path: 'src/total.ts', line: 11, quote: 'expected 700, received 900' }], fix: 'Add shipping once.', origin: 'change', confidence: 'high', ...over,
+});
+
 /** The reviewer: gives the queued answers in order, the plain one after them, and keeps what it was given. */
 export class FakeReviewer {
   inputs: RuntimeRunInput[] = [];
@@ -173,6 +258,8 @@ export class FakeReviewer {
           usage: { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, costUsd: this.costUsd, turns: 1, durationMs: 1 },
         };
         if ('status' in given || 'structured' in given) return { ...base, ...(given as Partial<RuntimeOutcome>) };
+        // An agent that reads a failed build, when the test has nothing to say about its answer.
+        if (JSON.stringify(input.reportSchema).includes('"cause"')) return { ...base, structured: buildReport({ ...given }) };
         const a = given as Answer;
         const onlyComparison = !JSON.stringify(input.reportSchema).includes('"findings"');
         return { ...base, structured: onlyComparison ? { comparison: a.comparison ?? comparison() } : { summary: a.summary ?? 'Adds a total.', findings: a.findings ?? [], resolved: a.resolved ?? [], comparison: a.comparison ?? null } };

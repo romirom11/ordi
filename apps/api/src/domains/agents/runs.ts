@@ -43,6 +43,8 @@ export interface RunView {
   /** For a run that reviews, or that fixes what a review found (trigger `review`): the pull request and the review. */
   pullRequestId: string | null;
   reviewId: string | null;
+  /** For a run that explains a failed build, or fixes it (trigger `ci`): the build. */
+  buildId: string | null;
   /** A follow-up's round on its pull request; null for one a person sent, or whose round was given back. */
   round: number | null;
   /** Who sent the follow-up; null for ordi itself. */
@@ -72,7 +74,7 @@ export interface RunView {
 function toView(row: RunRow & { agentName?: string | null }): RunView {
   return {
     id: row.id, agentUserId: row.agentUserId, agentName: row.agentName ?? '', subject: row.subject as RunSubject, taskId: row.taskId, projectId: row.projectId,
-    pullRequestId: row.pullRequestId, reviewId: row.reviewId, round: row.round, sentBy: row.sentBy, trigger: row.trigger, status: row.status, runtime: row.runtime, sessionId: row.sessionId, parentRunId: row.parentRunId,
+    pullRequestId: row.pullRequestId, reviewId: row.reviewId, buildId: row.buildId, round: row.round, sentBy: row.sentBy, trigger: row.trigger, status: row.status, runtime: row.runtime, sessionId: row.sessionId, parentRunId: row.parentRunId,
     requestedBy: row.requestedBy, commentId: row.commentId, attempts: row.attempts,
     nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null, branch: row.branch, prUrl: row.prUrl,
     summary: row.summary, error: row.error, usage: (row.usage as Record<string, unknown>) ?? {},
@@ -96,7 +98,7 @@ export interface QueueRunInput {
   /** Branch of the previous run, so a renamed task does not start a second one. */
   branch?: string | null;
   /** A follow-up on the agent's own pull request (domains/reviews/follow-ups.ts). */
-  followUp?: { pullRequestId: string; reviewId: string | null; round: number | null; startSha: string | null; sentBy: string | null; prUrl: string | null };
+  followUp?: { pullRequestId: string; reviewId: string | null; buildId: string | null; round: number | null; startSha: string | null; sentBy: string | null; prUrl: string | null };
   actorType?: 'user' | 'agent' | 'system' | 'integration';
 }
 
@@ -241,13 +243,15 @@ export async function insertSubjectRun(db: DbOrTx, input: QueueSubjectRunInput):
 }
 
 /**
- * The row of a run that reviews a pull request (plan 2026-12-24-001), in the
+ * The row of a run that reads a pull request (plan 2026-12-24-001), in the
  * caller's transaction: it is counted against the budget there, and
  * announced once that has committed (announceQueuedRun). The caller has
  * checked the agent and its runtime.
  */
 export async function insertReviewRun(db: DbOrTx, input: {
-  agentUserId: string; projectId: string; pullRequestId: string; reviewId: string; trigger: 'event' | 'manual'; requestedBy: string | null; parentRunId?: string | null;
+  agentUserId: string; projectId: string; pullRequestId: string; trigger: 'event' | 'manual'; requestedBy: string | null; parentRunId?: string | null;
+  /** What it is for: a review, or a failed build. */
+  reviewId?: string; buildId?: string;
   /** The project's limit for one run, as it is now (R38). */
   maxBudgetUsd: string;
 }): Promise<string> {

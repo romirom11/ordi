@@ -4,7 +4,7 @@ import type { CodeReviewSettings } from './reviews';
 import { basisNow, basisOf, draftState, planSave } from './reviewSettings';
 
 const at = (version: number, over: Partial<CodeReviewSettings> = {}): CodeReviewSettings => ({
-  projectId: 'p', agent: { id: 'a', name: 'Rev' }, reviewEnabled: false, maxChangedLines: 3000, monthlyBudgetUsd: 25, maxRunUsd: 2, instructions: 'Old',
+  projectId: 'p', agent: { id: 'a', name: 'Rev' }, reviewEnabled: false, ciEnabled: false, maxChangedLines: 3000, monthlyBudgetUsd: 25, maxRunUsd: 2, instructions: 'Old',
   version, month: { spentUsd: 0, reservedUsd: 0 }, blockers: [], agents: [], canEdit: true, ...over,
 });
 
@@ -41,6 +41,13 @@ describe('saving the settings', () => {
     const basis = basisOf(at(3), ['reviewEnabled', 'agentUserId'], 0);
     expect(planSave({ reviewEnabled: true }, basis, [], at(4, { agent: { id: 'b', name: 'Other' } }))).toEqual({ changedElsewhere: ['agentUserId'] });
     expect(planSave({ agentUserId: null, reviewEnabled: false }, basis, [], at(4, { agent: null }))).toEqual({ version: 4 });
+  });
+
+  it('nor are failed builds explained by another agent than the one on screen, while a change to reviews alone is no conflict', () => {
+    const basis = basisOf(at(3), ['ciEnabled', 'agentUserId'], 0);
+    expect(planSave({ ciEnabled: true }, basis, [], at(4, { agent: { id: 'b', name: 'Other' } }))).toEqual({ changedElsewhere: ['agentUserId'] });
+    expect(planSave({ ciEnabled: true }, basis, [], at(4, { reviewEnabled: true }))).toEqual({ version: 4 });
+    expect(planSave({ ciEnabled: true }, basis, [], at(4, { ciEnabled: true }))).toEqual({ version: 4 });
   });
 });
 

@@ -1,7 +1,8 @@
 /**
- * Server-side URL fetch for upload_attachment. The hosted MCP runs inside the
- * API process, so a URL an agent hands over must reach nothing the public
- * internet could not: loopback, private ranges, link-local (cloud metadata),
+ * Server-side URL fetch for upload_attachment, and for the links to build logs
+ * that a forge answers with (the API's log-download.ts). The hosted MCP runs
+ * inside the API process, so a URL somebody else chose must reach nothing the
+ * public internet could not: loopback, private ranges, link-local (cloud metadata),
  * CGNAT and the like are refused.
  *
  * The address check runs inside the socket's own DNS lookup, so the IP that is
@@ -14,6 +15,8 @@ import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
 import net from 'node:net';
+import { pipeline, Readable } from 'node:stream';
+import zlib from 'node:zlib';
 
 const BLOCKED = new net.BlockList();
 for (const [addr, prefix] of [
@@ -54,6 +57,54 @@ function lookupFor(isAllowed: (address: string) => boolean) {
   };
 }
 
+/** A GET whose connection is checked, on a socket of its own: one kept open by other code was checked by nobody. */
+function guardedGet(
+  target: URL, isAllowed: (address: string) => boolean, opts: { headers?: Record<string, string>; signal?: AbortSignal }, onResponse: (res: http.IncomingMessage) => void,
+): http.ClientRequest {
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new BlockedUrlError(`Only http(s) urls can be fetched, not ${target.protocol}`);
+  // An IP literal never goes through DNS lookup, so it is checked here.
+  const host = target.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host) && !isAllowed(host)) throw new BlockedUrlError(REFUSED);
+  const lib = target.protocol === 'https:' ? https : http;
+  return lib.get(target, { agent: false, lookup: lookupFor(isAllowed) as never, headers: { accept: '*/*', ...opts.headers }, signal: opts.signal }, onResponse);
+}
+
+const DECODERS: Record<string, () => NodeJS.ReadWriteStream> = {
+  gzip: () => zlib.createGunzip(), 'x-gzip': () => zlib.createGunzip(), deflate: () => zlib.createInflate(), br: () => zlib.createBrotliDecompress(),
+};
+
+/**
+ * One request to a URL somebody else chose, as `fetch` answers it, with the
+ * body still to be read. A redirect is the caller's to follow, through here
+ * again. Rejects with BlockedUrlError where the address is not public.
+ */
+export function openPublicUrl(url: string, opts: { headers?: Record<string, string>; signal?: AbortSignal; isAllowed?: (address: string) => boolean } = {}): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const req = guardedGet(new URL(url), opts.isAllowed ?? isPublicAddress, opts, (res) => {
+      try {
+        const status = res.statusCode ?? 0;
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(res.headers)) for (const v of [value ?? []].flat()) headers.append(name, v);
+        if ((status >= 300 && status < 400) || status === 204 || status === 205) {
+          resolve(new Response(null, { status, headers }));
+          req.destroy();
+          return;
+        }
+        // Storage hands out a file as it was stored, whatever the request accepts.
+        const decoder = DECODERS[String(res.headers['content-encoding'] ?? '').trim().toLowerCase()]?.();
+        // What breaks off is told by the stream itself, to whoever reads it.
+        const body = decoder ? pipeline(res, decoder, () => {}) as unknown as Readable : res;
+        resolve(new Response(Readable.toWeb(body) as unknown as ReadableStream<Uint8Array>, { status, headers }));
+      } catch (e) {
+        // The server picks the status and the headers, also ones no Response takes. Thrown here, it would end the process.
+        reject(e as Error);
+        req.destroy();
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
 export interface RemoteFile { bytes: Uint8Array; contentType: string | null }
 
 export interface FetchPublicOptions {
@@ -83,15 +134,7 @@ function requestOnce(
   target: URL, opts: FetchPublicOptions, isAllowed: (address: string) => boolean,
 ): Promise<RemoteFile | { redirect: string }> {
   return new Promise((resolve, reject) => {
-    if (target.protocol !== 'http:' && target.protocol !== 'https:') {
-      return reject(new BlockedUrlError(`Only http(s) urls can be fetched, not ${target.protocol}`));
-    }
-    // An IP literal never goes through DNS lookup, so it is checked here.
-    const host = target.hostname.replace(/^\[|\]$/g, '');
-    if (net.isIP(host) && !isAllowed(host)) return reject(new BlockedUrlError(REFUSED));
-
-    const lib = target.protocol === 'https:' ? https : http;
-    const req = lib.get(target, { lookup: lookupFor(isAllowed) as never, headers: { accept: '*/*' } }, (res) => {
+    const req = guardedGet(target, isAllowed, {}, (res) => {
       const status = res.statusCode ?? 0;
       if (status >= 300 && status < 400 && res.headers.location) {
         res.resume();

@@ -32,7 +32,8 @@ import { agentBlocker, fitsBudget, isBound, monthSpend, pickProject, projectsOfR
 import { reviewPages, reviewTask } from './context';
 import { differs, inlineComments, languageOf, newFindings, placeFindings, reviewBody, taskComment, withoutSecrets, withoutValues } from './findings';
 import { considerWaiting, sweepFollowUps } from './follow-ups';
-import { ForgeError, forgeError, forgeOf, type Forge, type ForgePullRequest } from './forge';
+export { setForgeRetryDelays } from './forge';
+import { ForgeError, forgeError, forgeOf, reading, type Forge, type ForgePullRequest } from './forge';
 
 const { codeReviewSettings, pullRequestReviews, gitPullRequests, agentRuns, agentProfiles, users } = schema;
 
@@ -40,7 +41,7 @@ export type ReviewRow = typeof pullRequestReviews.$inferSelect;
 
 const ACTIVE = ['queued', 'running'] as const;
 const isActive = (r: Pick<ReviewRow, 'status'>) => (ACTIVE as readonly string[]).includes(r.status);
-const runIsActive = (r: Pick<RunRow, 'status'>) => (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(r.status);
+export const runIsActive = (r: Pick<RunRow, 'status'>) => (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(r.status);
 
 /** What the pull request was when its run was prepared (pull_request_reviews.snapshot). */
 interface Snapshot {
@@ -65,32 +66,13 @@ export async function loadReview(id: string): Promise<ReviewRow | null> {
   const [row] = await getDb().db.select().from(pullRequestReviews).where(eq(pullRequestReviews.id, id));
   return row ?? null;
 }
-async function loadRunRow(id: string | null): Promise<RunRow | null> {
+export async function loadRunRow(id: string | null): Promise<RunRow | null> {
   if (!id) return null;
   const [row] = await getDb().db.select().from(agentRuns).where(eq(agentRuns.id, id));
   return row ?? null;
 }
 
 // ── The forge's word ──
-
-const pause = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
-/** Between attempts of a call that only reads. */
-let retryDelays = [1_000, 4_000];
-/** Test seam: no waiting between attempts. */
-export function setForgeRetryDelays(ms: number[] | null): void { retryDelays = ms ?? [1_000, 4_000]; }
-
-/** A read of the forge, tried again when it did not answer. Never for a call that posts. */
-async function reading<T>(fn: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await fn();
-    } catch (e) {
-      const failure = forgeError(e);
-      if (!failure.retryable || attempt >= retryDelays.length) throw failure;
-      await pause(retryDelays[attempt]!);
-    }
-  }
-}
 
 export interface Refreshed { pr: PullRequestRow; forge: Forge; now: ForgePullRequest; head: string }
 
@@ -133,7 +115,7 @@ async function settledFor(pullRequestId: string, headSha: string): Promise<boole
 }
 
 /** What keeps this change from being reviewed, whoever asks. */
-function changeBlocker(provider: Forge['provider'], now: ForgePullRequest, settings: Pick<SettingsRow, 'maxChangedLines'>): ReviewReason | null {
+export function changeBlocker(provider: Forge['provider'], now: ForgePullRequest, settings: Pick<SettingsRow, 'maxChangedLines'>): Extract<ReviewReason, 'fork_unsupported' | 'too_large'> | null {
   // A fork on Bitbucket is another repository, which the connection's token need not reach.
   if (provider === 'bitbucket' && now.delivery.isFork) return 'fork_unsupported';
   return now.additions + now.deletions > settings.maxChangedLines ? 'too_large' : null;
@@ -314,7 +296,7 @@ export async function prepareReview(run: RunRow): Promise<PreparedReview> {
 }
 
 /** Postgres stores no NUL in jsonb; a diff can hold one, and can hold the six characters "\u0000" as well, which stay. */
-const withoutNul = <T>(value: T): T => stripNul(value) as T;
+export const withoutNul = <T>(value: T): T => stripNul(value) as T;
 
 /**
  * Findings of the pull request's earlier reviews still open. Only what was
@@ -356,7 +338,7 @@ export async function startReview(run: RunRow, blockId: string): Promise<{ promp
   return { prompt: buildReviewBrief(input), systemAppend: buildReviewRules(pass), reportSchema: reviewReportSchema(pass) };
 }
 
-async function instructionsOf(projectId: string): Promise<string> {
+export async function instructionsOf(projectId: string): Promise<string> {
   const [s] = await getDb().db.select({ instructions: codeReviewSettings.instructions }).from(codeReviewSettings).where(eq(codeReviewSettings.projectId, projectId));
   return s?.instructions ?? '';
 }
@@ -400,7 +382,7 @@ export async function reportReview(run: RunRow, outcome: RunReport['outcome'], s
 // ── After the run ──
 
 /** The end of a run that gave no answer, in the review's words. */
-function failureOf(run: RunRow | null): ReviewReason {
+export function failureOf(run: RunRow | null) {
   if (run?.status === 'cancelled') return 'cancelled';
   switch (run?.error) {
     case 'timeout': case 'max_turns': case 'bad_output': return run.error;

@@ -4,7 +4,7 @@
  * review and of the comment on the task. Pure: no database, no forge.
  */
 import {
-  capPeopleText, commentableLines, type DiffFile, type ReportedFinding, type ReviewComparison, type ReviewFinding, type ReviewReport,
+  BUILD_QUOTE_LIMIT, BUILD_TEXT_LIMIT, capPeopleText, commentableLines, type BuildReport, type DiffFile, type ReportedFinding, type ReviewComparison, type ReviewFinding, type ReviewReport,
 } from '@ordi/shared';
 import { redactPastedSecrets, PASTED_SECRET_MARKER } from '../agents/pasted-secrets';
 import type { InlineComment } from './forge';
@@ -113,7 +113,7 @@ export function placeFindings(reviewId: string, reported: readonly ReportedFindi
 // ── Text ──
 
 const ZWSP = '\u200b';
-const REDACTED = '[redacted]';
+export const REDACTED = '[redacted]';
 
 /** The values the run held, out of every string of its answer. */
 export function withoutValues<T>(value: T, secrets: readonly string[]): T {
@@ -125,9 +125,18 @@ export function withoutValues<T>(value: T, secrets: readonly string[]): T {
   return value;
 }
 
+const clean = (text: string): string => redactPastedSecrets(text).split(PASTED_SECRET_MARKER).join(REDACTED);
+
+/** The same for the report on a failed build. */
+export function buildWithoutSecrets(report: BuildReport): BuildReport {
+  return {
+    ...report, cause: clean(report.cause), fix: clean(report.fix),
+    evidence: report.evidence.map((e) => ({ ...e, check: e.check && clean(e.check), path: e.path && clean(e.path), quote: clean(e.quote) })),
+  };
+}
+
 /** What the agent wrote without anything that looks like a password or a key, found in the code or not. */
 export function withoutSecrets(report: ReviewReport): ReviewReport {
-  const clean = (text: string) => redactPastedSecrets(text).split(PASTED_SECRET_MARKER).join(REDACTED);
   const c = report.comparison;
   return {
     ...report, summary: clean(report.summary),
@@ -227,6 +236,14 @@ const WORDS = {
     noComparison: 'There is no comparison with the task this time.',
     decide: (n: number, rounds: number) => `Pull request #${n} came back to me ${rounds} times, and its latest review still finds something to fix. I stop here: a person has to decide what happens next.`,
     stillOpen: 'Still open', major: 'major', minor: 'minor', earlier: (n: number) => `Findings of earlier reviews still open: ${n}.`,
+    decideBuild: (n: number, rounds: number) => `Pull request #${n} came back to me ${rounds} times, and its build fails again. I stop here: a person has to decide what happens next.`,
+    buildFailed: (n: number, sha: string) => `The build of pull request #${n} failed at commit ${sha}. I read its logs.`, failing: 'Failing checks',
+    cause: 'Likely cause', evidence: 'What shows it', fix: 'Suggested fix',
+    origin: {
+      change: 'It comes from the change itself.', flaky: 'It does not look caused by the change: the check is unstable.', infrastructure: 'It does not look caused by the change: something around the code failed.',
+      elsewhere: 'It does not look caused by the change: the code was broken before it, or a dependency changed.', unclear: 'What I could read does not tell whether the change caused it.',
+    },
+    confidence: { high: 'I am sure of this.', medium: 'I am fairly sure of this.', low: 'This is a guess.' },
   },
   uk: {
     reviewed: (n: number) => `Переглянуто пул-реквест #${n}.`, open: 'Рев\'ю', none: 'Нових зауважень до коду немає.',
@@ -235,6 +252,14 @@ const WORDS = {
     noComparison: 'Порівняння із задачею цього разу немає.',
     decide: (n: number, rounds: number) => `Пул-реквест #${n} уже повертався до мене на виправлення (разів: ${rounds}), і останнє рев'ю знову має зауваження. Далі я сам не продовжую: що робити, має вирішити людина.`,
     stillOpen: 'Досі відкрито', major: 'серйозне', minor: 'дрібне', earlier: (n: number) => `Відкритих зауважень із попередніх рев'ю: ${n}.`,
+    decideBuild: (n: number, rounds: number) => `Пул-реквест #${n} уже повертався до мене на виправлення (разів: ${rounds}), і його збірка знову не проходить. Далі я сам не продовжую: що робити, має вирішити людина.`,
+    buildFailed: (n: number, sha: string) => `Збірка пул-реквесту #${n} не пройшла на коміті ${sha}. Логи прочитано.`, failing: 'Не пройшли перевірки',
+    cause: 'Імовірна причина', evidence: 'Що на це вказує', fix: 'Як виправити',
+    origin: {
+      change: 'Причина в самих змінах.', flaky: 'Схоже, зміни тут ні до чого: перевірка нестабільна.', infrastructure: 'Схоже, зміни тут ні до чого: збій стався поза кодом.',
+      elsewhere: 'Схоже, зміни тут ні до чого: код був зламаний раніше або змінилася залежність.', unclear: 'З прочитаного не видно, чи причина у змінах.',
+    },
+    confidence: { high: 'Упевненість висока.', medium: 'Упевненість середня.', low: 'Це лише припущення.' },
   },
 } as const;
 
@@ -282,4 +307,31 @@ export function decisionComment(r: {
   }
   if (r.earlierOpen) parts.push(w.earlier(r.earlierOpen));
   return parts.join('\n\n');
+}
+
+/** Names in a line, the first few of them. A check is named by whoever wrote the workflow. */
+const named = (checks: ReadonlyArray<{ name: string }>): string => checks.slice(0, 10).map((c) => line(c.name, 120)).join(', ') + (checks.length > 10 ? ', …' : '');
+
+/**
+ * The agent's one comment on the task about a failed build (R34). Everything
+ * the model wrote, or copied from a log, goes in as forge text does: a comment
+ * makes a picture of `![x](https://…)`, which would load from somebody's server.
+ */
+export function buildComment(r: { number: number; headSha: string; language: keyof typeof WORDS; checks: ReadonlyArray<{ name: string }>; report: BuildReport }): string {
+  const w = WORDS[r.language];
+  const { report } = r;
+  const parts = [`${w.buildFailed(r.number, r.headSha.slice(0, 7))} ${w.failing}: ${named(r.checks)}.`];
+  parts.push(`${w.cause}: ${forgeText(report.cause, BUILD_TEXT_LIMIT)}`, `${w.origin[report.origin]} ${w.confidence[report.confidence]}`);
+  if (report.evidence.length) {
+    parts.push([`${w.evidence}:`, ...report.evidence.map((e) =>
+      `- ${[...(e.check ? [line(e.check, 120)] : []), ...(e.path ? [`${line(e.path, 300)}${e.line ? `:${e.line}` : ''}`] : []), line(e.quote, BUILD_QUOTE_LIMIT)].join(' · ')}`)].join('\n'));
+  }
+  if (report.fix) parts.push(`${w.fix}: ${forgeText(report.fix, BUILD_TEXT_LIMIT)}`);
+  return parts.join('\n\n');
+}
+
+/** The author's comment when the build fails after its last round. The project's agent explains the failure apart. */
+export function buildDecisionComment(r: { number: number; language: keyof typeof WORDS; rounds: number; checks: ReadonlyArray<{ name: string }> }): string {
+  const w = WORDS[r.language];
+  return `${w.decideBuild(r.number, r.rounds)}\n\n${w.failing}: ${named(r.checks)}.`;
 }

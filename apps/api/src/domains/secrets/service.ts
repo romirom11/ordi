@@ -771,6 +771,30 @@ export async function runSecretExpiry(now = new Date()): Promise<{ notified: num
   return { notified };
 }
 
+// ── Taking a project's secrets out of text ──
+
+/**
+ * Every secret value of the project, for one use: removing them from text
+ * that is about to be stored or shown to a model. Whoever they are open to,
+ * and never part of an answer. A connection that is no longer the project's
+ * has no values to know; one that does not answer throws, because then nobody
+ * can say what to remove.
+ */
+export async function projectSecretValues(projectId: string): Promise<string[]> {
+  const { db } = getDb();
+  const rows = await db.select().from(projectSecrets).where(eq(projectSecrets.projectId, projectId));
+  if (!rows.length) return [];
+  const secretFields = (r: SecretRow) => (r.fields as SecretFieldMeta[]).filter((f) => isValueType(f.type));
+  const payloads = await db.select().from(projectSecretPayloads).where(inArray(projectSecretPayloads.secretId, rows.map((r) => r.id)));
+  const values = payloads.flatMap((p) => Object.values(readPayload(p.ciphertext)));
+  const linked = rows.some((r) => r.source === 'provider') ? await linkedConnections(projectId) : new Map<string, ConnectionRow>();
+  for (const [id, connection] of linked) {
+    const refs = new Set(rows.filter((r) => r.source === 'provider' && r.providerConnectionId === id).flatMap((r) => secretFields(r).flatMap((f) => (f.ref ? [f.ref] : []))));
+    if (refs.size) values.push(...Object.values(await callProvider(connection, (p) => p.getValues([...refs]))));
+  }
+  return [...new Set(values.filter(Boolean))];
+}
+
 // ── Secrets in agent runs (plan U4, R21-R29) ──
 
 export interface AgentSecretVar {

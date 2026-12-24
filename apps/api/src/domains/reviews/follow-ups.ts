@@ -30,10 +30,12 @@ import type { RepoBinding } from '../agents/workspace';
 import { activeRunForTask, announceTaskRun, finishRun, insertTaskRun, type DbOrTx, type QueueRunInput, type RunRow } from '../agents/runs';
 import { sameCommit, type PullRequestRow } from '../integrations/pull-requests';
 import { addComment } from '../projects/service';
+import { namesOnly, readChecks, type NamedCheck, type ReadChecks } from './checks';
 import { reviewTask } from './context';
-import { decisionComment, languageOf, leavesWork, openOf } from './findings';
+import { buildDecisionComment, decisionComment, languageOf, leavesWork, openOf } from './findings';
+import { forgeOf, reading } from './forge';
 
-const { pullRequestReviews, gitPullRequests, agentRuns, agentProfiles, users, tasks, taskStatuses, taskAssignees, projects, projectMembers, apiTokens, events } = schema;
+const { codeReviewSettings, pullRequestReviews, pullRequestBuilds, gitPullRequests, agentRuns, agentProfiles, users, tasks, taskStatuses, taskAssignees, projects, projectMembers, apiTokens, events } = schema;
 
 type ReviewRow = typeof pullRequestReviews.$inferSelect;
 
@@ -48,6 +50,8 @@ export interface Errand {
   /** The project the news belongs to: it goes to no other project's task. */
   projectId: string;
   reviewId: string | null;
+  /** The failed build, for `ci`. */
+  buildId?: string | null;
   /** The commit it is about, and when it was looked at. */
   headSha: string;
   since: Date;
@@ -68,7 +72,7 @@ export type Sent =
 export interface Author { agentUserId: string; taskId: string; projectId: string; requestedBy: string | null }
 
 /** Why a review is not sent, in words: the answer to a request, and the end of a run that may not start any more. */
-export const NOT_SENT_MESSAGES: Record<ReviewSendRefusal, string> = {
+export const NOT_SENT_MESSAGES: Record<ReviewSendRefusal | FollowUpStop, string> = {
   not_by_agent: 'No ordi agent opened this pull request, so there is no agent to send the review to',
   not_finished: 'The review has not finished yet',
   nothing_to_fix: 'The review leaves nothing to fix',
@@ -87,12 +91,14 @@ export const NOT_SENT_MESSAGES: Record<ReviewSendRefusal, string> = {
   task_reassigned: 'The task has been taken from the agent that wrote the pull request',
   newer_review: 'A newer review was sent instead',
   not_started: 'The run ended before the agent started',
+  recovered: 'The checks of the pull request pass by now',
+  switched_off: 'The project no longer has its failed builds looked at',
 };
 
 const refused = (reason: ReviewSendRefusal): Sent => ({ outcome: 'refused', reason });
 
 /** The pull request, held: rounds are counted and taken one at a time (KD6). */
-async function holdPullRequest(tx: DbOrTx, id: string): Promise<PullRequestRow | null> {
+export async function holdPullRequest(tx: DbOrTx, id: string): Promise<PullRequestRow | null> {
   const [row] = await tx.select().from(gitPullRequests).where(eq(gitPullRequests.id, id)).for('no key update');
   return row ?? null;
 }
@@ -139,6 +145,14 @@ async function takenAway(tx: DbOrTx, author: Author): Promise<boolean> {
   const [given] = await tx.select({ id: events.id }).from(events)
     .where(and(eq(events.aggregateId, author.taskId), eq(events.type, 'task.assigned'), sql`${events.payload} -> 'assigneeIds' @> ${JSON.stringify([author.agentUserId])}::jsonb`)).limit(1);
   return Boolean(given);
+}
+
+/** Whether the author of the pull request may still work on it: what waits for a run of it waits for nothing otherwise. */
+export async function authorMayWork(pullRequestId: string): Promise<boolean> {
+  const { db } = getDb();
+  const [pr] = await db.select().from(gitPullRequests).where(eq(gitPullRequests.id, pullRequestId));
+  const author = pr && await authorOf(pr, db);
+  return Boolean(author && !await authorBlocker(db, pr!, author) && !await takenAway(db, author));
 }
 
 /** The author's last push is another commit, by a run that ended since: the forge's news of it may still be on its way. */
@@ -202,7 +216,7 @@ export async function sendToAuthor(tx: DbOrTx, pr: PullRequestRow, errand: Erran
     parentRunId: earlier[0]?.id ?? null, sessionId: earlier.find((r) => r.sessionId)?.sessionId ?? null, branch: pr.headRef,
     actorType: errand.by.kind === 'ordi' ? 'system' : errand.by.kind === 'agent' ? 'agent' : 'user',
     followUp: {
-      pullRequestId: pr.id, reviewId: errand.reviewId, round: byHand ? null : used + 1, startSha: byHand ? null : errand.headSha,
+      pullRequestId: pr.id, reviewId: errand.reviewId, buildId: errand.buildId ?? null, round: byHand ? null : used + 1, startSha: byHand ? null : errand.headSha,
       sentBy: errand.by.kind === 'ordi' ? null : errand.by.userId, prUrl: pr.url || null,
     },
   };
@@ -236,17 +250,12 @@ async function peopleOn(tx: DbOrTx, author: Author): Promise<Array<{ id: string;
  * people on it (R29): once per pull request, until one of them sends the
  * author a review by hand. An author that may not comment has them notified
  * instead. Saved with the decision, so neither is there without the other;
- * with nobody told, the next review asks again.
+ * with nobody told, the next review or failed build asks again.
  */
-async function askPeople(tx: DbOrTx, pr: PullRequestRow, r: ReviewRow, author: Author): Promise<void> {
+async function askPeople(tx: DbOrTx, pr: PullRequestRow, author: Author, textIn: (language: ReturnType<typeof languageOf>) => string): Promise<void> {
   if (pr.decisionAskedAt) return;
   const about = await reviewTask(author.taskId, '');
-  const earlier = await tx.select({ findings: pullRequestReviews.findings }).from(pullRequestReviews)
-    .where(and(eq(pullRequestReviews.pullRequestId, pr.id), eq(pullRequestReviews.projectId, r.projectId), ne(pullRequestReviews.id, r.id), isNotNull(pullRequestReviews.forgeId)));
-  const text = decisionComment({
-    number: pr.number, language: languageOf(`${about?.title ?? ''} ${about?.description ?? ''}`), rounds: FOLLOW_UP_ROUNDS, postedUrl: r.postedUrl,
-    findings: openOf(r), comparison: r.comparison as ReviewComparison | null, earlierOpen: earlier.reduce((n, e) => n + openOf(e).length, 0),
-  });
+  const text = textIn(languageOf(`${about?.title ?? ''} ${about?.description ?? ''}`));
   const mentions = await peopleOn(tx, author);
   try {
     await addComment(await agentActor(author.agentUserId), author.taskId, { body: textToDoc(text, { mentions }), mentions: mentions.map((m) => m.id) }, tx);
@@ -264,6 +273,18 @@ async function askPeople(tx: DbOrTx, pr: PullRequestRow, r: ReviewRow, author: A
   await tx.update(gitPullRequests).set({ decisionAskedAt: new Date() }).where(eq(gitPullRequests.id, pr.id));
 }
 
+async function askAboutReview(tx: DbOrTx, pr: PullRequestRow, r: ReviewRow, author: Author): Promise<void> {
+  const earlier = await tx.select({ findings: pullRequestReviews.findings }).from(pullRequestReviews)
+    .where(and(eq(pullRequestReviews.pullRequestId, pr.id), eq(pullRequestReviews.projectId, r.projectId), ne(pullRequestReviews.id, r.id), isNotNull(pullRequestReviews.forgeId)));
+  await askPeople(tx, pr, author, (language) => decisionComment({
+    number: pr.number, language, rounds: FOLLOW_UP_ROUNDS, postedUrl: r.postedUrl,
+    findings: openOf(r), comparison: r.comparison as ReviewComparison | null, earlierOpen: earlier.reduce((n, e) => n + openOf(e).length, 0),
+  }));
+}
+
+export const askAboutBuild = (tx: DbOrTx, pr: PullRequestRow, author: Author, checks: readonly NamedCheck[]): Promise<void> =>
+  askPeople(tx, pr, author, (language) => buildDecisionComment({ number: pr.number, language, rounds: FOLLOW_UP_ROUNDS, checks }));
+
 /** What the answer means for the review, on its row. */
 async function record(tx: DbOrTx, pr: PullRequestRow, r: ReviewRow, sent: Sent, by: Sender): Promise<void> {
   const askedBy = by.kind === 'person' ? by.userId : null;
@@ -272,7 +293,7 @@ async function record(tx: DbOrTx, pr: PullRequestRow, r: ReviewRow, sent: Sent, 
       : sent.outcome === 'waiting' ? { followUp: 'waiting', followUpReason: null, followUpAskedBy: askedBy }
         : { followUp: 'needs_person', followUpReason: null, followUpAskedBy: null };
   await tx.update(pullRequestReviews).set(set).where(eq(pullRequestReviews.id, r.id));
-  if (sent.outcome === 'needs_person') await askPeople(tx, pr, r, sent.author);
+  if (sent.outcome === 'needs_person') await askAboutReview(tx, pr, r, sent.author);
 }
 
 /** The runs are started once their transaction has committed; the pages that show the review refresh. */
@@ -416,6 +437,11 @@ async function decideAgain(tx: DbOrTx, run: RunRow, found: string | null): Promi
     if (await takenAway(tx, author)) return answer('task_reassigned');
   }
   if (run.reviewId && !(review && leavesWork(review))) return answer('nothing_to_fix');
+  // Work that has begun goes on.
+  if (run.buildId && !await agentWorked(tx, run.id)) {
+    const [settings] = await tx.select({ ciEnabled: codeReviewSettings.ciEnabled }).from(codeReviewSettings).where(eq(codeReviewSettings.projectId, author.projectId));
+    if (!settings?.ciEnabled) return answer('switched_off');
+  }
   return answer(null);
 }
 
@@ -434,25 +460,55 @@ const stopped = (reason: FollowUpStop) => new ReviewRunEnded('cancelled', NOT_SE
  * never started did nothing, so its round is there for the next review, and
  * its own review says why it was not sent; it is not taken up again by itself.
  * A person who cancelled the run meant that review, and its round stays used.
+ * A failed build is settled by the same rules, with one more (buildNotStarted).
  */
 export async function endFollowUp(run: RunRow, end: { stop?: FollowUpStop; byPerson?: boolean }, close: (tx: DbOrTx) => Promise<void>): Promise<void> {
   const changed = await getDb().db.transaction(async (tx) => {
     // The pull request first, as everywhere.
     const pr = await holdPullRequest(tx, run.pullRequestId!);
     await close(tx);
-    // A token is made when the agent starts, and only then: also in an earlier attempt, before it was parked.
-    const [worked] = await tx.select({ id: apiTokens.id }).from(apiTokens).where(eq(apiTokens.runId, run.id)).limit(1);
-    const unstarted = !worked && !end.byPerson;
+    const unstarted = !end.byPerson && !await agentWorked(tx, run.id);
     if (unstarted) await tx.update(agentRuns).set({ round: null }).where(eq(agentRuns.id, run.id));
-    if (!pr || !run.reviewId || !(end.stop || unstarted)) return null;
+    if (!pr || !(end.stop || unstarted)) return null;
     const author = await authorOf(pr, tx);
     const reason = end.stop ?? (author && await authorBlocker(tx, pr, author)) ?? 'not_started';
+    if (run.buildId) {
+      const [build] = await tx.update(pullRequestBuilds).set(unstarted ? buildNotStarted(reason) : { followUp: 'not_sent', followUpReason: reason })
+        .where(and(eq(pullRequestBuilds.id, run.buildId), eq(pullRequestBuilds.followUpRunId, run.id))).returning();
+      return build ? { pr, build } : null;
+    }
+    if (!run.reviewId) return null;
     const [review] = await tx.update(pullRequestReviews)
       .set(reason === 'nothing_to_fix' ? { followUp: null, followUpReason: null, followUpRunId: null } : { followUp: 'not_sent', followUpReason: reason })
       .where(and(eq(pullRequestReviews.id, run.reviewId), eq(pullRequestReviews.followUpRunId, run.id))).returning();
     return review ? { pr, review } : null;
   });
-  if (changed) await announce(changed.pr, changed.review.projectId, changed.review.id, null);
+  if (changed?.review) await announce(changed.pr, changed.review.projectId, changed.review.id, null);
+  if (changed?.build) announceBuild(changed.pr, changed.build);
+}
+
+/** Whether the run's agent has started: also in an earlier attempt, before it was parked. A token is made then, and only then. */
+async function agentWorked(tx: DbOrTx, runId: string): Promise<boolean> {
+  return (await tx.select({ id: apiTokens.id }).from(apiTokens).where(eq(apiTokens.runId, runId)).limit(1)).length > 0;
+}
+
+/**
+ * A failed build whose author never started on it. When its commit no longer
+ * counts, or the project wants none looked at, that is the end of it. Otherwise it is due again at once, and with
+ * `not_sent` on it goes to the project's agent, never back to the author
+ * (builds.ts).
+ */
+function buildNotStarted(reason: FollowUpStop): Partial<typeof pullRequestBuilds.$inferInsert> {
+  return reason === 'closed' || reason === 'head_moved' || reason === 'recovered' || reason === 'switched_off'
+    ? { status: 'skipped', reason, followUp: null, followUpReason: null, followUpRunId: null, finishedAt: new Date() }
+    : { status: 'waiting', dueAt: new Date(), attempts: 0, followUp: 'not_sent', followUpReason: reason, followUpRunId: null, finishedAt: null };
+}
+
+function announceBuild(pr: PullRequestRow, build: typeof pullRequestBuilds.$inferSelect): void {
+  broadcaster.broadcast({
+    event: 'pull_request.build_read', projectScope: [build.projectId],
+    data: { aggregateType: 'pull_request', aggregateId: pr.id, projectId: build.projectId, pullRequestId: pr.id, buildId: build.id, number: String(pr.number) },
+  });
 }
 
 /**
@@ -485,9 +541,10 @@ export async function prepareFollowUp(run: RunRow): Promise<{ repo: RepoBinding;
   return { repo, branch: pr.headRef };
 }
 
-/** What the author is given of the review, as it stands now; null for a run that is not about one. Throws ReviewRunEnded. */
+/** What the author is given of the review, or of the failed build, as it stands now. Throws ReviewRunEnded. */
 export async function startFollowUp(run: RunRow, headSha: string): Promise<FollowUpBrief | null> {
   const { pr, review } = await standsOrEnds(run, headSha);
+  if (run.buildId) return failedBuild(run, pr);
   if (!review) return null;
   const [reviewer] = review.agentUserId ? await getDb().db.select({ name: users.name }).from(users).where(eq(users.id, review.agentUserId)) : [];
   const comparison = review.comparison as ReviewComparison | null;
@@ -495,6 +552,31 @@ export async function startFollowUp(run: RunRow, headSha: string): Promise<Follo
     pullRequest: { number: pr.number, url: pr.url }, commit: review.headSha, moved: !sameCommit(review.headSha, headSha), reviewer: reviewer?.name ?? null,
     findings: openOf(review) satisfies ReviewFinding[], comparison: comparison?.status === 'done' ? comparison : null, round: run.round,
   };
+}
+
+/**
+ * The failing checks and their logs, read now: the author may start hours
+ * after it was sent. It has a checkout and a shell, so when the forge gives
+ * nothing more, the names are enough to start from.
+ */
+async function failedBuild(run: RunRow, pr: PullRequestRow): Promise<FollowUpBrief> {
+  const [build] = await getDb().db.select().from(pullRequestBuilds).where(eq(pullRequestBuilds.id, run.buildId!));
+  // The commit that failed, also when a run that was parked has pushed since.
+  const commit = build?.headSha ?? run.startSha!;
+  const known = (build?.checks as NamedCheck[] | undefined) ?? [];
+  let read: Pick<ReadChecks, 'checks' | 'alsoFailing'> = { checks: namesOnly(known), alsoFailing: known.slice(namesOnly(known).length).map((c) => c.name) };
+  try {
+    const forge = await forgeOf(pr.repositoryId);
+    if (forge) {
+      const failed = await reading(() => forge.failedChecks(commit));
+      if (!failed.length && !await agentWorked(getDb().db, run.id)) throw stopped('recovered');
+      if (failed.length) read = await readChecks(forge, commit, failed);
+    }
+  } catch (e) {
+    if (e instanceof ReviewRunEnded) throw e;
+    logger.warn({ err: e, runId: run.id }, 'the author starts without the logs of the failed build');
+  }
+  return { build: true, pullRequest: { number: pr.number, url: pr.url }, commit, checks: read.checks, alsoFailing: read.alsoFailing, round: run.round };
 }
 
 /** Whose request it is, for the count: a person's own, or that of an agent or a run working for somebody (R30). */

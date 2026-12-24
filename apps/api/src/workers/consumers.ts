@@ -19,6 +19,7 @@ import { salesWork, summarizeSalesWork } from '../domains/crm/work';
 import { queueRun, activeRunForTask, isFollowUp, passToFollowUp } from '../domains/agents/runs';
 import { agentProfilesAmong } from '../domains/agents/profiles';
 import { userCanOpenPage, userCanOpenProject } from '../core/access';
+import { considerWaitingBuilds, noteFailedBuild } from '../domains/reviews/builds';
 import { considerFollowUp, considerWaiting } from '../domains/reviews/follow-ups';
 import { considerPullRequest } from '../domains/reviews/service';
 import { startFromEvent } from '../domains/automations/service';
@@ -994,6 +995,9 @@ const suggestions: Consumer = {
  *
  * The end of a review also sends what it found to the agent that wrote the
  * pull request, and the end of that agent's run what waited for it (R28, R31).
+ *
+ * Failed checks are only noted here: they are looked at some minutes later
+ * (R32). A draft whose checks failed before it was ready counts from then.
  */
 const REVIEW_EVENTS = new Set<string>(['pull_request.opened', 'pull_request.updated', 'pull_request.ready_for_review', 'pull_request.reviewed']);
 const reviews: Consumer = {
@@ -1001,13 +1005,18 @@ const reviews: Consumer = {
   async handle(ev) {
     if (ev.type === 'agent.run_finished' || ev.type === 'agent.needs_input') {
       const p = ev.payload as { taskId?: string; agentUserId?: string };
-      if (p.taskId && p.agentUserId) await considerWaiting(p.taskId, p.agentUserId);
+      if (p.taskId && p.agentUserId) {
+        await considerWaiting(p.taskId, p.agentUserId);
+        await considerWaitingBuilds(p.taskId, p.agentUserId);
+      }
       return;
     }
+    const forProject = String((ev.payload as { projectId?: unknown }).projectId ?? '');
+    if (ev.type === 'pull_request.ci_failed' || ev.type === 'pull_request.ready_for_review') await noteFailedBuild(ev.aggregateId, forProject);
     if (!REVIEW_EVENTS.has(ev.type)) return;
     if (ev.type === 'pull_request.reviewed') await considerFollowUp(ev.aggregateId, String((ev.payload as { reviewId?: unknown }).reviewId ?? ''));
     // Each project of the repository has its own copy of the news; the reviewing one acts on it.
-    const addressed = ev.type === 'pull_request.reviewed' ? undefined : String((ev.payload as { projectId?: unknown }).projectId ?? '');
+    const addressed = ev.type === 'pull_request.reviewed' ? undefined : forProject;
     await considerPullRequest(ev.aggregateId, addressed);
   },
 };
