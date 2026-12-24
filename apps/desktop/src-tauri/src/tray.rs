@@ -27,6 +27,8 @@ const REFRESH_EVERY: Duration = Duration::from_secs(10);
 
 const ICON_ID: &str = "main";
 
+const APP_NAME: &str = "ordi";
+
 /// The optional items go in right after "New task".
 const OPTIONAL_ITEMS_AT: usize = 3;
 
@@ -45,14 +47,23 @@ pub struct TrayState {
     timer_started_at: Option<u64>,
 }
 
+/// What the icon shows, kept so that it is touched only when that changes.
+struct Drawn {
+    /// Windows and Linux: the picture is the one with the coloured dot.
+    waiting: bool,
+    /// macOS: the number beside the picture.
+    title: String,
+    tooltip: String,
+}
+
 pub struct Tray {
     state: Mutex<TrayState>,
     /// A check started from the menu is still going.
     checking: Mutex<bool>,
     /// Which optional items are in the menu now: the assistant, the timer.
     shown: Mutex<(bool, bool)>,
-    /// The icon has its dot now.
-    dotted: Mutex<bool>,
+    /// What the icon says now.
+    drawn: Mutex<Drawn>,
     menu: Menu<Wry>,
     open: MenuItem<Wry>,
     new_task: MenuItem<Wry>,
@@ -148,23 +159,41 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The mark's dot means that something waits for the person, so the icon has it
-/// only while the Inbox is not empty.
+/// The icon is always the ordi mark, the open ring with its dot, so the app can
+/// be told apart in the bar. What waits in the Inbox is said beside it.
 ///
-/// macOS tints a template image to suit the menu bar. The other platforms show
-/// the picture as it is, so theirs carries its own background.
+/// macOS tints a template image to suit the menu bar and writes the number next
+/// to it (`title`), so it has one picture. The other platforms show the picture
+/// as it is and have no number to rely on: theirs carries its own background,
+/// and its dot takes the mark's colour while something waits.
 fn image(waiting: bool) -> Image<'static> {
-    #[cfg(target_os = "macos")]
-    let (plain, dotted) = (
-        tauri::include_image!("icons/tray-template.png"),
-        tauri::include_image!("icons/tray-template-waiting.png"),
-    );
-    #[cfg(not(target_os = "macos"))]
-    let (plain, dotted) = (
-        tauri::include_image!("icons/tray.png"),
-        tauri::include_image!("icons/tray-waiting.png"),
-    );
-    if waiting { dotted } else { plain }
+    if cfg!(target_os = "macos") {
+        tauri::include_image!("icons/tray-template.png")
+    } else if waiting {
+        tauri::include_image!("icons/tray-waiting.png")
+    } else {
+        tauri::include_image!("icons/tray.png")
+    }
+}
+
+/// The number beside the icon in the macOS menu bar: nothing while the Inbox is
+/// empty, and no wider than "99+".
+fn title(inbox: u32) -> String {
+    match inbox {
+        0 => String::new(),
+        1..=99 => inbox.to_string(),
+        _ => "99+".into(),
+    }
+}
+
+/// What pointing at the icon says: the app, and how many wait in the Inbox. The
+/// number follows the word, so no language needs a plural form.
+fn tooltip(l: &Labels, inbox: u32) -> String {
+    if inbox == 0 {
+        APP_NAME.into()
+    } else {
+        format!("{APP_NAME} · {}: {inbox}", l.inbox)
+    }
 }
 
 /// Build the icon and its menu. Called once, from `setup`.
@@ -174,7 +203,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         state: Mutex::default(),
         checking: Mutex::default(),
         shown: Mutex::default(),
-        dotted: Mutex::default(),
+        // What the builder below sets: nothing waits, in any language.
+        drawn: Mutex::new(Drawn { waiting: false, title: title(0), tooltip: tooltip(&EN, 0) }),
         menu: Menu::new(app)?,
         open: item("tray-open", EN.open)?,
         new_task: item("tray-new-task", EN.new_task)?,
@@ -206,7 +236,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id(ICON_ID)
         .icon(image(false))
         .icon_as_template(true)
-        .tooltip("ordi")
+        .tooltip(tooltip(&EN, 0))
         .menu(&tray.menu)
         // Windows: a left click opens the app and a right click the menu.
         // macOS opens the menu on any click, and so does Linux by itself.
@@ -277,10 +307,22 @@ fn render(app: &AppHandle) {
     set(&tray.settings, l.settings);
     set(&tray.quit, l.quit);
 
-    let waiting = state.inbox > 0;
-    if let (Ok(mut dotted), Some(icon)) = (tray.dotted.lock(), app.tray_by_id(ICON_ID)) {
-        if *dotted != waiting && icon.set_icon_with_as_template(Some(image(waiting)), true).is_ok() {
-            *dotted = waiting;
+    if let (Ok(mut drawn), Some(icon)) = (tray.drawn.lock(), app.tray_by_id(ICON_ID)) {
+        let waiting = state.inbox > 0;
+        if cfg!(target_os = "macos") {
+            // The picture stays; the number goes beside it. An empty title
+            // takes the number away: the tray ignores `None` on macOS.
+            let title = title(state.inbox);
+            if drawn.title != title && icon.set_title(Some(&title)).is_ok() {
+                drawn.title = title;
+            }
+        } else if drawn.waiting != waiting && icon.set_icon(Some(image(waiting))).is_ok() {
+            drawn.waiting = waiting;
+        }
+        // Linux shows no tooltip; setting one there does nothing.
+        let tooltip = tooltip(l, state.inbox);
+        if drawn.tooltip != tooltip && icon.set_tooltip(Some(&tooltip)).is_ok() {
+            drawn.tooltip = tooltip;
         }
     }
 
@@ -419,7 +461,7 @@ fn desktop_shows_trays() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::elapsed;
+    use super::{elapsed, title, tooltip, EN, UK};
 
     #[test]
     fn elapsed_is_hours_and_minutes() {
@@ -428,5 +470,24 @@ mod tests {
         assert_eq!(elapsed(0, 125 * 60_000), "2:05");
         // The clock was set back while the timer ran.
         assert_eq!(elapsed(60_000, 0), "0:00");
+    }
+
+    #[test]
+    fn title_is_the_number_waiting_and_nothing_for_an_empty_inbox() {
+        assert_eq!(title(0), "");
+        assert_eq!(title(1), "1");
+        assert_eq!(title(99), "99");
+        assert_eq!(title(100), "99+");
+        assert_eq!(title(u32::MAX), "99+");
+    }
+
+    #[test]
+    fn tooltip_names_the_app_and_what_waits_in_the_persons_language() {
+        assert_eq!(tooltip(&EN, 0), "ordi");
+        assert_eq!(tooltip(&UK, 0), "ordi");
+        assert_eq!(tooltip(&EN, 3), "ordi · Inbox: 3");
+        assert_eq!(tooltip(&UK, 3), "ordi · Вхідні: 3");
+        // The whole number, unlike the title: there is room for it here.
+        assert_eq!(tooltip(&UK, 250), "ordi · Вхідні: 250");
     }
 }
