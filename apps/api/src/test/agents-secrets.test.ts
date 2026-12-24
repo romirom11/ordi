@@ -528,6 +528,8 @@ describe('brand tools in the run log', () => {
         ['c7', 'mark_published', { id: ITEM, url: 'https://x.com/s/status/1', snapshotHash: 'a'.repeat(64) }, `{"topic":"${TEXT}"}`],
         ['c8', 'duplicate_content', { id: ITEM, account: 'Solovei Private' }, `{"parts":1,"topic":"${TEXT}"}`],
         ['c9', 'get_content', { id: TEXT }, 'not found'],
+        ['c10', 'connect_channel', { account: 'Solovei Private', channel: '@private', botToken: TEXT }, `{"channel":"${TEXT}"}`],
+        ['c11', 'publish_content_now', { id: ITEM, snapshotHash: 'a'.repeat(64) }, `{"topic":"${TEXT}"}`],
       ];
       for (const [id, name, args, result] of calls) {
         await input.onEvent({ type: 'tool_use', toolUseId: id, name: `mcp__ordi__${name}`, input: args });
@@ -547,7 +549,7 @@ describe('brand tools in the run log', () => {
     expect(events.filter((e) => e.type === 'tool_use').map((e) => (e.payload as { input: unknown }).input)).toEqual([
       'listed publications', `read publication ${ITEM}`, 'created a publication', `changed publication ${ITEM}`,
       'wrote a publication by key', `submitted publication ${ITEM}`, `marked published publication ${ITEM}`, `copied publication ${ITEM}`,
-      'read a publication',
+      'read a publication', 'connected an account to a channel', `published publication ${ITEM}`,
     ]);
   });
 

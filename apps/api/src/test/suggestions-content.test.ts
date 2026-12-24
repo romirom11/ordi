@@ -69,6 +69,19 @@ describe('a publication about to go out unapproved', () => {
     expect(await listOf('manager')).toEqual([]);
   });
 
+  it('says before the click that ordi publishes it by itself, only where it does', async () => {
+    const card = async () => (await cardOf('manager')).reasons.map((r) => r.text);
+    const said = 'Once approved, ordi publishes to “Solovei news” by itself';
+    const id = await item();
+    expect(await card()).not.toContain(said);
+    await db().insert(schema.contentChannels).values({ accountId: telegram, kind: 'telegram', token: 'sealed', chatId: '-1001', title: 'Solovei news', botUsername: 'solovei_bot' });
+    await db().update(schema.contentItems).set({ topic: 'Now connected' }).where(eq(schema.contentItems.id, id));
+    expect(await card()).toContain(said);
+    // A comment under somebody's post is never sent by a bot.
+    await db().update(schema.contentItems).set({ type: 'comment', targetUrl: 'https://t.me/other/1' }).where(eq(schema.contentItems.id, id));
+    expect(await card()).not.toContain(said);
+  });
+
   it('refuses the click when the text has changed since the card was read', async () => {
     const id = await item();
     const card = await cardOf('manager');

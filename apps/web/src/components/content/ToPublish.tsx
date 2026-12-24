@@ -22,6 +22,8 @@ import { toast } from '../overlays';
 import { BrandDot } from './shared';
 import { fill } from './i18n';
 import { AccountLabel, fmtTime, fmtWhen, itemTitle } from './itemBits';
+import { publishedByHand } from './delivery';
+import { DeliveryStatus } from './DeliveryStatus';
 import { publishTarget } from './publishTarget';
 import { SnapshotMedia, SnapshotParts } from './Snapshot';
 import './planI18n';
@@ -91,7 +93,7 @@ function DueItem({ item, accountUrl, focused }: { item: ContentItem; accountUrl:
   }
   const snap = item.snapshot;
   const valid = /^https?:\/\/\S+$/i.test(url.trim());
-  const overdue = !!item.publishAt && new Date(item.publishAt).getTime() < Date.now();
+  const overdue = !!item.publishAt && new Date(item.publishAt).getTime() < Date.now() && !['scheduled', 'sending'].includes(item.delivery?.state ?? '');
 
   const done = useMutation({
     mutationFn: () => api.post(`/content/items/${item.id}/published`, { url: url.trim(), snapshotHash: item.snapshotHash }),
@@ -110,6 +112,7 @@ function DueItem({ item, accountUrl, focused }: { item: ContentItem; accountUrl:
   if (!snap) return null;
   const target = publishTarget(snap, item.account.network.kind, accountUrl);
   const network = item.account.network.name;
+  const byHand = publishedByHand(item);
   return (
     <article
       ref={ref}
@@ -134,9 +137,10 @@ function DueItem({ item, accountUrl, focused }: { item: ContentItem; accountUrl:
         </p>
       )}
       {replaced && <p role="status" className="mb-2 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-warning">{t('content.publish.replaced')}</p>}
+      <DeliveryStatus item={item} className="mb-3" />
       <SnapshotParts key={item.snapshotHash} parts={snap.parts} />
       <SnapshotMedia item={item} className="mt-3" />
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      {byHand && <div className="mt-3 flex flex-wrap items-center gap-2">
         {target && (
           <Button type="button" size="sm" variant="outline" onClick={() => openExternal(target.url)}>
             <ExternalLink size={13} />
@@ -149,7 +153,7 @@ function DueItem({ item, accountUrl, focused }: { item: ContentItem; accountUrl:
             <Button type="submit" size="sm" variant="primary" disabled={!valid || done.isPending}>{t('content.publish.done')}</Button>
           </form>
         )}
-      </div>
+      </div>}
     </article>
   );
 }

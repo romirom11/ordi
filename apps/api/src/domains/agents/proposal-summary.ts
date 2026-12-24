@@ -215,6 +215,14 @@ const RESOLVERS: Record<string, Resolver> = {
   // the arguments carry new text that has not been submitted for review.
   update_content: async (actor, args) => contentTarget(actor, str(args.id)),
   upsert_content: async (actor, _args, _scope, targetId) => contentTarget(actor, targetId ?? ''),
+  // What ordi then sends to a channel by itself (plan 2026-12-24-004, U5).
+  publish_content_now: async (actor, args) => contentTarget(actor, str(args.id)),
+  pause_content: async (actor, args) => contentTarget(actor, str(args.id)),
+  approve_content: async (actor, args, _scope, targetId) => {
+    const count = Array.isArray(args.items) ? args.items.length : 1;
+    const first = await contentTarget(actor, targetId ?? '');
+    return first.label && count > 1 ? { ...first, label: `${first.label} (+${count - 1})` } : first;
+  },
   // A media change on an approved publication (U6), by the id it names.
   attach_asset_to_content: async (actor, args) => contentTarget(actor, str(args.id)),
   detach_asset_from_content: async (actor, args) => contentTarget(actor, str(args.id)),

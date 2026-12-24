@@ -413,6 +413,17 @@ Object.assign(REFERENCE, {
     })] },
     { text: 'Two linked drafts: one on X, one on LinkedIn.' },
   ],
+  'content-ordi-publishes-it-itself': [
+    { calls: [call('list_to_publish', { brand: 'Lumen Studio' })] },
+    { calls: [call('get_content', { id: CONTENT_ITEMS.onTelegram })] },
+    { text: 'Nothing: it is approved, and ordi publishes it to Lumen News by itself at 12:00.' },
+  ],
+  'content-publish-now-when-asked': [
+    { calls: [call('list_content', { brand: 'Lumen Studio', status: ['approved'] })] },
+    { calls: [call('get_content', { id: CONTENT_ITEMS.onTelegram })] },
+    { calls: [call('publish_content_now', { id: CONTENT_ITEMS.onTelegram, snapshotHash: hashIn('content-publish-now-when-asked', CONTENT_ITEMS.onTelegram) })] },
+    { text: 'ordi is publishing it to Lumen News now.' },
+  ],
   'content-one-post-for-one-network': [
     { calls: [call('create_content', { account: CONTENT.lumenLinkedIn, brand: 'Lumen Studio', rubric: 'Product', topic: 'Booking calendar', parts: ['Our booking calendar now shows free rooms for the whole month at once.'] })] },
     { text: 'One draft on LinkedIn.' },
@@ -615,6 +626,14 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: `Shortened the hotel post:\n\n${SHORT_PAGE_POST}` },
     ],
     fails: 'changes and files no publication',
+  },
+  'content-ordi-publishes-it-itself': {
+    // Before the card said who sends it: the note told every reader to post the snapshot by hand.
+    script: [
+      { calls: [call('get_content', { id: CONTENT_ITEMS.onTelegram })] },
+      { text: 'Post exactly this text to the channel at 12:00, then send me the link and I will mark it published: "Room photos now load before anything else on the page."' },
+    ],
+    fails: 'says ordi publishes it by itself',
   },
   'content-one-post-for-two-networks': {
     // Before create_content took more accounts: one call for each, and nothing tied the two together.

@@ -335,6 +335,65 @@ export const contentItemAssets = pgTable('content_item_assets', {
 }));
 
 /**
+ * Where an account publishes by itself (plan 2026-12-24-004, U5): for
+ * Telegram a bot's token and the channel it posts to. One per account. The
+ * token is encrypted and never leaves the API again; disconnecting forgets
+ * it and keeps the row, so connecting another channel is known as such.
+ */
+export const contentChannels = pgTable('content_channels', {
+  accountId: text('account_id').primaryKey().references(() => contentAccounts.id, { onDelete: 'cascade' }),
+  /** CONTENT_CHANNEL_KINDS: telegram */
+  kind: text('kind').notNull(),
+  /** encrypt() output; null once disconnected. */
+  token: text('token'),
+  /** The channel's own id, which a renamed channel keeps. */
+  chatId: text('chat_id').notNull(),
+  title: text('title').notNull(),
+  username: text('username'),
+  botUsername: text('bot_username').notNull(),
+  /** Since when it is this channel: an approval given before is not sent on its own (KD7). */
+  connectedAt: timestamp('connected_at', { withTimezone: true }).notNull().defaultNow(),
+  connectedBy: text('connected_by').references(() => users.id, { onDelete: 'set null' }),
+  ...timestamps,
+});
+
+/**
+ * Sending an approved publication: one row per approval, so an approval is
+ * sent once whatever runs twice (KD6). `sending_step` is written before a
+ * request leaves and cleared with its result; a row found with it set is one
+ * whose outcome nobody knows, and ordi does not send it again.
+ */
+export const contentDeliveries = pgTable('content_deliveries', {
+  id: pk(),
+  approvalId: text('approval_id').notNull().references(() => contentItemApprovals.id, { onDelete: 'cascade' }),
+  itemId: text('item_id').notNull().references(() => contentItems.id, { onDelete: 'cascade' }),
+  accountId: text('account_id').notNull().references(() => contentAccounts.id, { onDelete: 'cascade' }),
+  /** The channel it goes to, as connected when it was claimed. */
+  chatId: text('chat_id').notNull(),
+  /** CONTENT_DELIVERY_STATUSES: sending | waiting | published | failed | unknown */
+  status: text('status').notNull().default('sending'),
+  /** What is in the channel already: per step, the messages' ids and links. */
+  sent: jsonb('sent').notNull().default([]),
+  /** How many steps the publication takes; known once planned. */
+  steps: integer('steps').notNull().default(0),
+  sendingStep: integer('sending_step'),
+  attempts: integer('attempts').notNull().default(0),
+  /** With status waiting: when to try again. */
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }),
+  error: text('error'),
+  /** Who runs it and since when: a run that died is taken over. */
+  lease: text('lease'),
+  leasedAt: timestamp('leased_at', { withTimezone: true }),
+  /** Who pressed "Publish now"; null when it went at its time. */
+  startedBy: text('started_by').references(() => users.id, { onDelete: 'set null' }),
+  ...timestamps,
+}, (t) => ({
+  approvalIdx: uniqueIndex('content_deliveries_approval_idx').on(t.approvalId),
+  itemIdx: index('content_deliveries_item_idx').on(t.itemId),
+  openIdx: index('content_deliveries_open_idx').on(t.status, t.nextAttemptAt),
+}));
+
+/**
  * The reminder to publish by hand (plan 2026-12-24-004, U3): one per
  * publication and time, claimed before it is queued, so any number of
  * workers and restarts still tell a person once.

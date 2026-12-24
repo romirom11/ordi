@@ -34,7 +34,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
-  CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES, CONTENT_ITEM_STATUSES, CONTENT_ITEM_TYPES, CONTENT_WRITING_ACTIONS, contentBrandPath, contentIdeaPath, contentItemPath, docToText,
+  CONTENT_DELIVERY_OUTCOMES, CONTENT_IDEA_PRIORITIES, CONTENT_IDEA_STATUSES, CONTENT_ITEM_STATUSES, CONTENT_ITEM_TYPES, CONTENT_WRITING_ACTIONS, contentBrandPath, contentIdeaPath, contentItemPath, docToText,
 } from '@ordi/shared';
 import { OrdiApiError, type OrdiClient } from './client';
 import { wrap } from './format';
@@ -171,6 +171,8 @@ export async function resolveBrand(client: OrdiClient, ref: string): Promise<Row
 export const accountOut = (a: Row) => ({
   id: a.id, network: a.network?.name, networkKind: a.network?.kind, charLimit: a.network?.charLimit ?? null,
   handle: a.handle, profileUrl: a.url ?? null, kind: a.kind, archived: !!a.archived,
+  // ordi publishes to it by itself (connect_channel).
+  ...(a.channel ? { publishesTo: { channel: a.channel.title, username: a.channel.username ?? null, bot: a.channel.botUsername } } : {}),
 });
 
 /** What get_brand answers: the card for writers, accounts, rubrics with their targets. */
@@ -318,6 +320,41 @@ function writeReceipt(item: Row, extra: Record<string, unknown> = {}) {
   };
 }
 
+/** Where ordi's own sending stands; nothing for an account it does not publish to. */
+const deliveryOut = (d: Row | null | undefined) => (d && d.state !== 'planned' ? {
+  delivery: {
+    state: d.state, channel: d.channel?.title, ...(d.error ? { error: d.error } : {}), ...(d.problem ? { problem: d.problem.message } : {}),
+    ...(d.sent ? { sent: `${d.sent} of ${d.steps}`, links: d.links ?? [] } : {}), ...(d.nextAttemptAt ? { nextAttemptAt: d.nextAttemptAt } : {}),
+    ...(d.attempt ? { attempt: d.attempt } : {}),
+  },
+} : {});
+
+/**
+ * What an approved publication still needs from an agent when ordi publishes
+ * to its account; null when it is posted by hand. Model-facing: posting one
+ * ordi sends would put it out twice (evals: content-ordi-publishes-it-itself).
+ */
+function deliveryNote(d: Row | null | undefined): string | null {
+  if (!d) return null;
+  const channel = d.channel?.title ?? 'its channel';
+  const fix = 'Tell a person what it says.';
+  switch (d.state) {
+    case 'scheduled':
+      return d.problem
+        ? `Approved, but ordi cannot publish it to ${channel}: ${d.problem.message}. ${fix}`
+        : `Approved. ordi publishes it to ${channel} by itself at publishAt: do not post it yourself, and do not call mark_published. publish_content_now sends it earlier, only when a person asks for that.`;
+    case 'sending': return `ordi is publishing it to ${channel} right now: do not post it yourself. Read it again in a minute.`;
+    case 'waiting': return `ordi could not publish it to ${channel} yet and tries again by itself: do not post it yourself.`;
+    case 'failed': return `ordi could not publish it to ${channel}${d.error ? `: ${d.error}` : ''}. ${fix} Once that is put right, publish_content_now ${d.sent ? 'goes on from what is already there' : 'tries again'}; do not post it yourself.`;
+    case 'unknown': return `It may already be in ${channel}, and ordi cannot tell: do not post it and do not send it again. Ask a person to look in the channel, then record what they saw with settle_content_delivery.`;
+    case 'manual':
+      if (d.reason === 'type') return null;
+      return `Approved, and waiting for a person's word: ordi did not publish it to ${channel} by itself, because ${d.reason === 'late' ? 'its time passed more than an hour ago' : 'it was approved before the channel was connected'}. When a person says it should go out, call publish_content_now; do not post it yourself.`;
+    case 'published': return `ordi has already published it to ${channel}: do not post it.`;
+    default: return null;
+  }
+}
+
 function rowOut(item: Row, withText: boolean) {
   return {
     id: item.id, url: contentItemPath(String(item.id)), version: item.version,
@@ -329,6 +366,7 @@ function rowOut(item: Row, withText: boolean) {
     rubric: item.rubric?.name ?? null, assignee: item.assignee?.name ?? null,
     ...(item.externalKey ? { key: item.externalKey } : {}),
     ...(item.blocker ? { blocker: item.blocker } : {}),
+    ...deliveryOut(item.delivery),
     ...(withText ? { parts: ((item.parts ?? []) as Row[]).map((p) => String(p.body)) } : { partCount: ((item.parts ?? []) as Row[]).length }),
   };
 }
@@ -388,8 +426,9 @@ function cardOut(client: OrdiClient, item: Row, thread: CommentThread) {
       }
       : { snapshot: null }),
     ...(item.status === 'published' ? { publishedUrl: item.publishedUrl, publishedAt: item.publishedAt } : {}),
+    ...deliveryOut(item.delivery),
     note: approved
-      ? `Approved. To publish: post exactly snapshot.parts, in order, from snapshot.account${(item.snapshot?.assets ?? []).length ? ', with snapshot.media attached in that order' : ''}, then mark_published with the URL and snapshot.hash.`
+      ? deliveryNote(item.delivery) ?? (item.access?.edit === false ? 'Approved. Publishing it is not yours: this token may only read it.' : null) ?? `Approved. To publish: post exactly snapshot.parts, in order, from snapshot.account${(item.snapshot?.assets ?? []).length ? ', with snapshot.media attached in that order' : ''}, then mark_published with the URL and snapshot.hash.`
       : item.status === 'published'
         ? 'Already published.'
         : `Not approved: do not publish it. ${APPROVAL_RULE}`,
@@ -539,6 +578,18 @@ export function updateNeedsApproval(current: Row, body: Record<string, unknown>)
   return null;
 }
 
+/**
+ * The first of these that ordi would publish by itself once it is approved. A guest approves too but is not told how the
+ * account publishes (no `delivery` at all): that counts as yes. One this token cannot read is left for the call to refuse.
+ */
+async function firstOrdiPublishes(client: OrdiClient, ids: string[]): Promise<string | null> {
+  for (const id of ids) {
+    const item = await client.get<Row>(apiPath`/content/items/${id}`).catch((e) => { if (e instanceof OrdiApiError && (e.status === 404 || e.status === 403)) return null; throw e; });
+    if (item && item.delivery !== null) return id;
+  }
+  return null;
+}
+
 export function registerContentTools(
   server: McpServer, client: OrdiClient, opts: { confirm?: ConfirmPolicy; pinnedUpsertTarget?: string | null } = {},
 ) {
@@ -625,6 +676,7 @@ export function registerContentTools(
     + 'returned means a person sent it back to draft, and returnReason says what to correct. When the thread is longer, olderCommentsCursor is set: pass it back as commentsCursor to read the comments before those, without the card again. '
     + 'media lists the files attached to it, in order, each with a fileUrl to download it. '
     + 'Once a person has approved it, snapshot holds what they approved, with its hash. To publish, post exactly snapshot.parts, in order, from snapshot.account, with exactly the files of snapshot.media attached, in that order (download each from its fileUrl), and nothing else: not the current parts, not a newer version of a file or another file from the library, not a fix of your own, nothing added or left out. A snapshot with no media is posted as text alone. Then call mark_published with the post\'s URL and snapshot.hash. '
+    + 'When it has a delivery, ordi publishes to that account by itself: do what note says, and never post such a one yourself. '
     + 'A publication that is not approved has no snapshot and is not published. ' + APPROVAL_RULE, {
     id: z.string().describe('The publication\'s id (list_content)'),
     commentsCursor: z.string().optional().describe('olderCommentsCursor from a previous get_content: answers only the comments before that page, not the card'),
@@ -641,7 +693,7 @@ export function registerContentTools(
   }, VERSIONED));
 
   server.tool('list_to_publish', 'List what is approved and due: publications overdue or going out today in the workspace\'s time zone, the longest waiting first, then the next seven days under later. '
-    + 'One compact row each, with no text. To publish one, read it with get_content, post exactly its approved snapshot, then call mark_published.', {
+    + 'One compact row each, with no text. To publish one, read it with get_content, post exactly its approved snapshot, then call mark_published. One with a delivery is ordi\'s to publish, not yours: get_content says what it needs.', {
     brand: z.string().optional().describe('Brand name or id'),
   }, (args) => wrap(async () => {
     const brandId = args.brand ? String(pickBrand((await client.get<{ data: Row[] }>('/content/brands')).data, args.brand).id) : undefined;
@@ -817,6 +869,30 @@ export function registerContentTools(
     }
   }));
 
+  server.tool('publish_content_now', 'Have ordi publish an approved publication to its connected channel right now, exactly as approved, instead of at its time; or go on with one it failed to publish. It goes out to the public and cannot be called back: call it only when a person asks for this publication to go out now. '
+    + 'Only for a publication get_content shows with a delivery. Answers while it is being sent: read it again with get_content for the link.', {
+    id: z.string().describe('The publication\'s id'),
+    snapshotHash: z.string().describe('snapshot.hash from get_content: what the person approved'),
+  }, ({ id, snapshotHash }) => wrap(async () => {
+    try {
+      const item = await client.post<Row>(apiPath`/content/items/${id}/publish-now`, { snapshotHash: snapshotHash.trim() });
+      return { id: item.id, url: contentItemPath(String(item.id)), status: item.status, ...deliveryOut(item.delivery), next: 'Read it with get_content in a minute to see that it went out.' };
+    } catch (e) {
+      if (e instanceof OrdiApiError && e.code === 'version_conflict') throw new Error(`[refused] ${e.message} Read it again with get_content.`);
+      throw e;
+    }
+  }));
+
+  server.tool('settle_content_delivery', 'Record what a person found in the channel when ordi cannot tell whether a publication went out (delivery unknown), or when it stopped after a part of it. Only from what a person who looked says, never a guess: a wrong answer publishes it twice or loses it. It posts and removes nothing itself.', {
+    id: z.string().describe('The publication\'s id'),
+    outcome: z.enum(CONTENT_DELIVERY_OUTCOMES).describe('posted: the message in question is there; missing: it is not there, and sending may go on from it; removed: nothing of the publication is in the channel, so it can be changed or sent from the start'),
+    attempt: z.string().describe('delivery.attempt from the get_content the person\'s answer is about; refused when ordi tried again since'),
+    postUrl: z.string().url().optional().describe('posted: the link to the message'),
+  }, ({ id, outcome, attempt, postUrl }) => wrap(async () => {
+    const item = await client.post<Row>(apiPath`/content/items/${id}/delivery/settle`, { outcome, attempt, ...(postUrl ? { url: postUrl } : {}) });
+    return { id: item.id, url: contentItemPath(String(item.id)), status: item.status, ...(item.publishedUrl ? { publishedUrl: item.publishedUrl } : {}), ...deliveryOut(item.delivery), ...(item.status === 'approved' ? { note: deliveryNote(item.delivery) } : {}) };
+  }));
+
   server.tool('duplicate_content', 'Copy a publication to another account, as a linked draft: one publication goes out from one account, so cross-posting is a copy per account (get_content lists them under otherAccounts). On another brand the rubric and assignee are left behind. '
     + 'The copy needs its own text check (another network has another length limit), its own submit_for_review and its own approval by a person.', {
     id: z.string().describe('The publication to copy'),
@@ -830,12 +906,16 @@ export function registerContentTools(
 
   server.tool('approve_content', 'Approve one or more publications in review, so they can be published. ' + APPROVAL_RULE + ' '
     + 'Send each one\'s version from get_content or list_content: one that changed since is not approved, so what is approved is what the person read. '
-    + 'Approving pins its text, account, type, time, target and media as the snapshot that is published, under your name as the approver. Returns which were approved, which changed since, and which were refused with why.', {
+    + 'Approving pins its text, account, type, time, target and media as the snapshot that is published, under your name as the approver. When the account is connected to a channel, ordi then publishes it by itself at its time. Returns which were approved, which changed since, and which were refused with why.', {
     items: z.array(z.object({
       id: z.string().describe('The publication\'s id'),
       version: z.number().int().describe('The version the person read: from get_content or list_content'),
     }).strict()).min(1).max(100),
   }, ({ items }) => wrap(async () => {
+    if (confirm) {
+      const first = await firstOrdiPublishes(client, items.map((i) => i.id));
+      if (first) return proposeCall(confirm, { tool: 'approve_content', arguments: { items }, target: first });
+    }
     const out = await client.post<Row>('/content/items/approve-bulk', { items });
     const approved = ((out.approved ?? []) as string[]).map((id) => ({ id, url: contentItemPath(id) }));
     const changed = ((out.changed ?? []) as string[]).map((id) => ({ id, url: contentItemPath(id) }));
@@ -864,6 +944,7 @@ export function registerContentTools(
     version: z.number().int().describe('The version get_content (or your last write) returned'),
     resume: z.boolean().optional().describe('true to resume a paused publication instead'),
   }, ({ id, version, resume }) => wrap(async () => {
+    if (confirm && resume && await firstOrdiPublishes(client, [id])) return proposeCall(confirm, { tool: 'pause_content', arguments: { id, version, resume }, target: id });
     try {
       const item = resume
         ? await client.post<Row>(apiPath`/content/items/${id}/resume`, { version })

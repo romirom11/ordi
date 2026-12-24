@@ -11,6 +11,7 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, qs } from './api';
 import { compareVersions, isVersion } from './version';
 import type { AgentProposal } from './inbox';
+import { deliveryPoll } from '../components/content/delivery';
 import {
   AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_SEARCH_MIN, type AssistantPage, type AutomationEvent, type AutomationNotify, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
   type ContentAssetStatus, type ContentAssetType, type SuggestionKindView, type SuggestionList, type SuggestionSettings, type SuggestionWorkspaceSettings,
@@ -472,7 +473,7 @@ export function usePublishQueue(enabled = true): UseQueryResult<PublishQueue> {
     queryFn: () => api.get<PublishQueue>('/content/publish-queue'),
     enabled,
     // Time passes too: what comes due shows up on a page left open.
-    refetchInterval: 60_000,
+    refetchInterval: (q) => deliveryPoll(q.state.data?.due ?? [], 60_000),
   });
 }
 
@@ -618,6 +619,23 @@ export interface ContentAccount {
   kind: 'personal' | 'page' | string;
   position: number;
   archived: boolean;
+  /** The channel ordi publishes it to by itself; absent for a guest. */
+  channel?: { kind: string; title: string; username: string | null; botUsername: string; connectedAt: string } | null;
+}
+
+/** Where ordi's own publishing of a publication stands (delivery-state.ts in the API). */
+export interface ContentDelivery {
+  state: 'planned' | 'scheduled' | 'manual' | 'sending' | 'waiting' | 'published' | 'failed' | 'unknown';
+  channel: { title: string; username: string | null };
+  reason: 'before_connect' | 'late' | 'type' | null;
+  problem: ({ code: string; message: string } & Record<string, string | number>) | null;
+  error: string | null;
+  sent: number;
+  steps: number;
+  nextAttemptAt: string | null;
+  attempt: string | null;
+  links: string[];
+  canPublishNow: boolean;
 }
 
 export interface ContentRubric {
@@ -757,6 +775,8 @@ export interface ContentItem {
   assets?: ContentItemAsset[];
   /** The card only: its versions for other accounts, as this reader sees them. */
   siblings?: ContentSibling[];
+  /** The card and the queue, for people who read the brand card: null for an account ordi does not publish to. */
+  delivery?: ContentDelivery | null;
   /** `comment`: may post a comment, by the rule the comments route applies (member of the brand's project). */
   access: { edit: boolean; review: boolean; delete: boolean; admin: boolean; comment: boolean };
 }
@@ -791,6 +811,7 @@ export function useContentItem(id: string | null): UseQueryResult<ContentItem> {
     queryKey: ['content-item', id],
     queryFn: () => api.get<ContentItem>(`/content/items/${id}`),
     enabled: !!id,
+    refetchInterval: (q) => deliveryPoll(q.state.data ? [q.state.data] : []),
   });
 }
 

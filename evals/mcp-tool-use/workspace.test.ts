@@ -734,7 +734,7 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
       rubricId: CONTENT.cases, parts: ['Approved — text'], approvedBy: USERS.iryna, externalKey: 'k-approved',
     });
   });
-  const CARD_ONLY = ['snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'siblings', 'warnings', 'textBy'] as const;
+  const CARD_ONLY = ['snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'siblings', 'delivery', 'warnings', 'textBy'] as const;
   type ItemKey = keyof ContentItemView;
 
   it('serves a brand with its accounts, rubrics and card, by BrandView', async () => {
@@ -744,8 +744,8 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
     const b = data[0]!;
     expectTypeOf<keyof BrandView>().toEqualTypeOf<'id' | 'project' | 'name' | 'color' | 'position' | 'version' | 'accounts' | 'rubrics' | 'card' | 'access' | 'updatedAt'>();
     expect(keys(b)).toEqual(['access', 'accounts', 'card', 'color', 'id', 'name', 'position', 'project', 'rubrics', 'updatedAt', 'version']);
-    expectTypeOf<keyof AccountView>().toEqualTypeOf<'id' | 'brandId' | 'network' | 'handle' | 'url' | 'kind' | 'position' | 'archived'>();
-    expect(keys(b.accounts[0])).toEqual(['archived', 'brandId', 'handle', 'id', 'kind', 'network', 'position', 'url']);
+    expectTypeOf<keyof AccountView>().toEqualTypeOf<'id' | 'brandId' | 'network' | 'handle' | 'url' | 'kind' | 'position' | 'archived' | 'channel'>();
+    expect(keys(b.accounts[0])).toEqual(['archived', 'brandId', 'channel', 'handle', 'id', 'kind', 'network', 'position', 'url']);
     expectTypeOf<keyof RubricView>().toEqualTypeOf<'id' | 'brandId' | 'name' | 'targetShare' | 'color' | 'position' | 'archived'>();
     expect(keys(b.rubrics[0])).toEqual(['archived', 'brandId', 'color', 'id', 'name', 'position', 'targetShare']);
     expectTypeOf<keyof BrandCard>().toEqualTypeOf<'language' | 'positioning' | 'audience' | 'tone' | 'bannedTopics' | 'bannedWords' | 'bannedSymbols' | 'neverMention' | 'numberRules' | 'facts'>();
@@ -759,11 +759,11 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
     expectTypeOf<ItemKey>().toEqualTypeOf<
       'id' | 'brand' | 'account' | 'type' | 'status' | 'pausedFrom' | 'returned' | 'publishAt' | 'timezone' | 'topic' | 'mediaNote' | 'blocker'
       | 'sources' | 'targetUrl' | 'publishedUrl' | 'publishedAt' | 'assignee' | 'rubric' | 'ideaId' | 'siblingOf' | 'externalKey' | 'customFields'
-      | 'parts' | 'createdBy' | 'createdAt' | 'updatedAt' | 'version' | 'snapshot' | 'snapshotHash' | 'approvedBy' | 'approvedAt' | 'assets' | 'siblings' | 'warnings' | 'textBy' | 'access'
+      | 'parts' | 'createdBy' | 'createdAt' | 'updatedAt' | 'version' | 'snapshot' | 'snapshotHash' | 'approvedBy' | 'approvedAt' | 'assets' | 'siblings' | 'delivery' | 'warnings' | 'textBy' | 'access'
     >();
     const all: ItemKey[] = ['id', 'brand', 'account', 'type', 'status', 'pausedFrom', 'returned', 'publishAt', 'timezone', 'topic', 'mediaNote', 'blocker',
       'sources', 'targetUrl', 'publishedUrl', 'publishedAt', 'assignee', 'rubric', 'ideaId', 'siblingOf', 'externalKey', 'customFields',
-      'parts', 'createdBy', 'createdAt', 'updatedAt', 'version', 'snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'siblings', 'warnings', 'textBy', 'access'];
+      'parts', 'createdBy', 'createdAt', 'updatedAt', 'version', 'snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'siblings', 'delivery', 'warnings', 'textBy', 'access'];
     expect(keys(card)).toEqual([...all].sort());
     const { data } = await api.get<{ data: Record<string, any>[] }>('/content/items?undated=1');
     expect(keys(data[0])).toEqual(all.filter((k) => !(CARD_ONLY as readonly string[]).includes(k)).sort());
@@ -865,7 +865,7 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
     expect(keys(b)).toEqual(['access', 'accounts', 'card', 'color', 'id', 'name', 'position', 'project', 'rubrics', 'updatedAt', 'version']);
     await expect(api.post('/content/brands', { projectId: PROJECTS.web, name: 'northwind' })).rejects.toMatchObject({ status: 422 });
     const a = await api.post<Record<string, any>>(`/content/brands/${b.id}/accounts`, { networkId: 'cnet_x', handle: '@northwind' });
-    expect(keys(a)).toEqual(['archived', 'brandId', 'handle', 'id', 'kind', 'network', 'position', 'url']);
+    expect(keys(a)).toEqual(['archived', 'brandId', 'channel', 'handle', 'id', 'kind', 'network', 'position', 'url']);
     const r = await api.post<Record<string, any>>(`/content/brands/${b.id}/rubrics`, { name: 'Product', targetShare: 50 });
     expect(keys(r)).toEqual(['archived', 'brandId', 'color', 'id', 'name', 'position', 'targetShare']);
     expect((await api.patch<Record<string, any>>(`/content/rubrics/${r.id}`, { targetShare: 60 })).targetShare).toBe(60);

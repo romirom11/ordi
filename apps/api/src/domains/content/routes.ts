@@ -27,7 +27,7 @@ import {
   contentCrmLinkSchema, contentCrmUnlinkQuerySchema,
   contentAssetInputSchema, contentAssetPatchSchema, contentAssetListQuerySchema, contentAssetVersionInputSchema,
   contentAssetRejectSchema, contentItemAssetAttachSchema, contentItemAssetOrderSchema, contentItemAssetDetachQuerySchema,
-  contentWritingInputSchema,
+  contentWritingInputSchema, contentChannelInputSchema, contentPublishNowSchema, contentDeliverySettleSchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, requireSession, currentActor } from '../../core/auth';
@@ -40,6 +40,7 @@ import * as crmLinks from './crm-links';
 import * as media from './media';
 import * as writing from './writing';
 import * as publishing from './publishing';
+import * as deliveries from './deliveries';
 
 /** A JSON body, or {} when the request sends none: the schema then names what is missing. */
 async function body(c: { req: { text: () => Promise<string> } }): Promise<unknown> {
@@ -85,6 +86,16 @@ export function contentRoutes() {
     c.json(await svc.createAccount(currentActor(c), c.req.param('id'), contentAccountInputSchema.parse(await c.req.json())), 201));
   app.patch('/content/accounts/:id', async (c) =>
     c.json(await svc.updateAccount(currentActor(c), c.req.param('id'), contentAccountPatchSchema.parse(await c.req.json()))));
+
+  // Where ordi publishes for the account by itself (plan 2026-12-24-004, U5). The token goes in and never comes out.
+  app.put('/content/accounts/:id/channel', async (c) => {
+    await deliveries.connectChannel(currentActor(c), c.req.param('id'), contentChannelInputSchema.parse(await body(c)));
+    return c.json(await svc.getAccount(currentActor(c), c.req.param('id')));
+  });
+  app.delete('/content/accounts/:id/channel', async (c) => {
+    await deliveries.disconnectChannel(currentActor(c), c.req.param('id'));
+    return c.json(await svc.getAccount(currentActor(c), c.req.param('id')));
+  });
 
   // ── Rubrics ──
   app.post('/content/brands/:id/rubrics', async (c) =>
@@ -145,6 +156,11 @@ export function contentRoutes() {
     c.json(await items.resumeItem(currentActor(c), c.req.param('id'), contentItemActionSchema.parse(await body(c)).version)));
   app.post('/content/items/:id/published', async (c) =>
     c.json(await items.markPublished(currentActor(c), c.req.param('id'), contentItemPublishedSchema.parse(await c.req.json()))));
+  // ordi sends it itself, to the channel its account is connected to (plan 2026-12-24-004, U5).
+  app.post('/content/items/:id/publish-now', async (c) =>
+    c.json(await deliveries.publishNow(currentActor(c), c.req.param('id'), contentPublishNowSchema.parse(await body(c)).snapshotHash)));
+  app.post('/content/items/:id/delivery/settle', async (c) =>
+    c.json(await deliveries.settleDelivery(currentActor(c), c.req.param('id'), contentDeliverySettleSchema.parse(await body(c)))));
   app.post('/content/items/:id/duplicate', async (c) =>
     c.json(await items.duplicateItem(currentActor(c), c.req.param('id'), contentItemDuplicateSchema.parse(await c.req.json()).accountId), 201));
   app.get('/content/items/:id/versions', async (c) =>

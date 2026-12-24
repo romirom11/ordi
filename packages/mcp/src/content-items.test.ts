@@ -368,6 +368,89 @@ describe('list_to_publish', () => {
   });
 });
 
+describe('publishing ordi does itself', () => {
+  const approvedWith = (delivery: Record<string, unknown> | null) => item({
+    status: 'approved', snapshotHash: HASH, snapshot: { accountHandle: '@ordi_ua', type: 'post', publishAt: null, targetUrl: null, parts: [{ body: 'Approved text' }], assets: [] },
+    delivery: delivery && { channel: { title: 'Ordi UA', username: 'ordi_ua' }, reason: null, problem: null, error: null, sent: 0, steps: 1, nextAttemptAt: null, links: [], canPublishNow: false, ...delivery },
+  });
+  const read = async (delivery: Record<string, unknown> | null) => body(await (await connect(fake({}, approvedWith(delivery)).api)).callTool({ name: 'get_content', arguments: { id: ITEM } }));
+
+  it('tells an agent not to post what ordi sends, and leaves every other publication as it was', async () => {
+    expect((await read(null)).note).toMatch(/To publish: post exactly snapshot\.parts.*then mark_published/);
+    expect((await read({ state: 'manual', reason: 'type' })).note).toMatch(/To publish: post exactly snapshot\.parts/);
+    for (const state of ['scheduled', 'sending', 'waiting', 'failed', 'unknown']) {
+      const out = await read({ state, error: 'Telegram said no' });
+      expect(out.note, state).toMatch(/do not post it/);
+      expect(out.note, state).not.toMatch(/post exactly/);
+      expect(out.delivery).toMatchObject({ state, channel: 'Ordi UA' });
+    }
+    // Published a moment after the card was read, or read by somebody who may not publish.
+    expect((await read({ state: 'published' })).note).toMatch(/already published it to Ordi UA: do not post it/);
+    const guest = item({ status: 'approved', snapshotHash: HASH, snapshot: { parts: [{ body: 'Approved text' }], assets: [] }, access: { edit: false } });
+    expect(body(await (await connect(fake({}, guest).api)).callTool({ name: 'get_content', arguments: { id: ITEM } })).note).toMatch(/Publishing it is not yours/);
+    expect((await read({ state: 'unknown' })).note).toMatch(/do not send it again\. Ask a person to look in the channel.*settle_content_delivery/);
+    expect((await read({ state: 'manual', reason: 'late' })).note).toMatch(/waiting for a person's word.*When a person says it should go out, call publish_content_now/);
+    expect((await read({ state: 'failed', sent: 1, steps: 3, links: ['https://t.me/ordi_ua/1'], error: 'No' }))).toMatchObject({ delivery: { sent: '1 of 3', links: ['https://t.me/ordi_ua/1'] }, note: expect.stringMatching(/goes on from what is already there/) });
+    expect((await read({ state: 'scheduled', problem: { code: 'mixed_media', message: 'Mixed files' } })).note).toMatch(/cannot publish it to Ordi UA: Mixed files/);
+  });
+
+  it('publishes the hash it was given, waits for a person where a run asks first, and passes on what a person found', async () => {
+    const done = approvedWith({ state: 'sending' });
+    const { api, calls } = fake({ [`POST /content/items/${ITEM}/publish-now`]: () => done, [`POST /content/items/${ITEM}/delivery/settle`]: () => done }, done);
+    const client = await connect(api);
+    expect(body(await client.callTool({ name: 'publish_content_now', arguments: { id: ITEM, snapshotHash: ` ${HASH} ` } }))).toMatchObject({ delivery: { state: 'sending' } });
+    expect(calls.at(-1)).toMatchObject({ body: { snapshotHash: HASH } });
+    await client.callTool({ name: 'settle_content_delivery', arguments: { id: ITEM, outcome: 'posted', attempt: 'try-1', postUrl: 'https://t.me/ordi_ua/1' } });
+    expect(calls.at(-1)).toMatchObject({ body: { outcome: 'posted', attempt: 'try-1', url: 'https://t.me/ordi_ua/1' } });
+
+    const asked = confirming();
+    const before = calls.length;
+    await (await connect(api, { confirm: asked.confirm })).callTool({ name: 'publish_content_now', arguments: { id: ITEM, snapshotHash: HASH } });
+    expect(asked.proposed).toMatchObject([{ tool: 'publish_content_now' }]);
+    expect(writes(calls.slice(before))).toEqual([]);
+    const desc = new Map((await client.listTools()).tools.map((t) => [t.name, t.description ?? '']));
+    expect(desc.get('publish_content_now')).toMatch(/cannot be called back: call it only when a person asks for this publication to go out now/);
+    expect(desc.get('settle_content_delivery')).toMatch(/Only from what a person who looked says, never a guess/);
+    expect(desc.get('get_content')).toMatch(/When it has a delivery, ordi publishes to that account by itself.*never post such a one yourself/);
+  });
+});
+
+describe('approving where ordi then publishes by itself', () => {
+  it('waits for a person when a run asks before irreversible actions, and only there', async () => {
+    const connected = item({ status: 'in_review', delivery: { state: 'planned', channel: { title: 'Ordi UA', username: 'ordi_ua' } } });
+    const routes = { 'POST /content/items/approve-bulk': () => ({ approved: [ITEM], changed: [], refused: [] }), [`POST /content/items/${ITEM}/resume`]: () => item({ status: 'approved' }), [`POST /content/items/${ITEM}/pause`]: () => item({ status: 'paused' }) };
+    const approve = { name: 'approve_content', arguments: { items: [{ id: ITEM, version: 3 }] } };
+    const resume = { name: 'pause_content', arguments: { id: ITEM, version: 3, resume: true } };
+
+    const { api, calls } = fake(routes, connected);
+    const asked = confirming();
+    const client = await connect(api, { confirm: asked.confirm });
+    await client.callTool(approve);
+    await client.callTool(resume);
+    expect(asked.proposed).toEqual([{ tool: 'approve_content', arguments: approve.arguments, target: ITEM }, { tool: 'pause_content', arguments: resume.arguments, target: ITEM }]);
+    expect(writes(calls)).toEqual([]);
+    // Pausing stops it going out, so it never waits.
+    await client.callTool({ name: 'pause_content', arguments: { id: ITEM, version: 3 } });
+    expect(writes(calls)).toHaveLength(1);
+
+    // An account nobody connected: nothing goes out by itself. Nor does a run without the policy wait.
+    const plain = fake(routes, item({ status: 'in_review', delivery: null }));
+    await (await connect(plain.api, { confirm: asked.confirm })).callTool(approve);
+    expect(writes(plain.calls)).toHaveLength(1);
+    const free = fake(routes, connected);
+    await (await connect(free.api)).callTool(approve);
+    expect(free.calls).toHaveLength(1);
+    expect(asked.proposed).toHaveLength(2);
+    // A guest of the project approves as well, and is not told whether the account is connected: it waits.
+    const hidden = item({ status: 'in_review' });
+    delete (hidden as Record<string, unknown>).delivery;
+    const guest = fake(routes, hidden);
+    await (await connect(guest.api, { confirm: asked.confirm })).callTool(approve);
+    expect(writes(guest.calls)).toEqual([]);
+    expect(asked.proposed).toHaveLength(3);
+  });
+});
+
 describe('get_writing_brief', () => {
   it('asks the API for the rules and the task, and says the agent writes and saves the text itself', async () => {
     const calls: Call[] = [];

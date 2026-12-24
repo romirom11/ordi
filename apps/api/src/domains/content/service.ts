@@ -5,7 +5,7 @@
  * Every read goes through access.ts: a brand is visible exactly when its
  * project is, and a guest sees its name, colour and accounts only.
  */
-import { getDb, schema, eq, and, asc, inArray, isNull, desc, sql } from '@ordi/db';
+import { getDb, schema, eq, and, asc, inArray, isNull, isNotNull, desc, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import type { z } from 'zod';
 import type {
@@ -19,9 +19,11 @@ import { writeActivity } from '../../core/activity';
 import { assertVersion, assertUpdated } from '../../core/locking';
 import { err } from '../../lib/errors';
 import { assertBrand, assertBrandWriter, isGuest, visibleBrands, type BrandRow } from './access';
+import { assertNotSending } from './delivery-hold';
+import { channelsOf } from './delivery-state';
 import { cancelTouchesOnBrandDelete, syncTouchChannelOnAccount } from './crm-links';
 
-const { contentNetworks, contentBrands, contentAccounts, contentRubrics, contentItems, projects } = schema;
+const { contentNetworks, contentBrands, contentAccounts, contentRubrics, contentItems, contentChannels, projects } = schema;
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>['db']['transaction']>[0]>[0];
 
 type NetworkRow = typeof contentNetworks.$inferSelect;
@@ -49,6 +51,8 @@ export interface AccountView {
   kind: string;
   position: number;
   archived: boolean;
+  /** Where ordi publishes for it by itself (plan 2026-12-24-004, U5); null when a person does. Left out for a guest. */
+  channel?: { kind: string; title: string; username: string | null; botUsername: string; connectedAt: string } | null;
 }
 
 export interface RubricView {
@@ -172,6 +176,12 @@ export async function updateNetwork(actor: Actor, id: string, input: z.infer<typ
   if (input.archived !== undefined) patch.archivedAt = input.archived ? (before.archivedAt ?? new Date()) : null;
   if (!Object.keys(patch).length) return networkView(before);
   const { db } = getDb();
+  if (patch.kind !== undefined && patch.kind !== before.kind) {
+    const [connected] = await db.select({ handle: contentAccounts.handle }).from(contentAccounts)
+      .innerJoin(contentChannels, eq(contentChannels.accountId, contentAccounts.id))
+      .where(and(eq(contentAccounts.networkId, id), isNotNull(contentChannels.token))).limit(1);
+    if (connected) throw err.domain('ordi publishes to accounts of this network by itself: disconnect their channels before you change its kind');
+  }
   const [row] = await db.update(contentNetworks).set(patch).where(eq(contentNetworks.id, id)).returning();
   await writeActivity(db, {
     entityType: 'content_network', entityId: id, action: 'updated',
@@ -184,7 +194,7 @@ export async function updateNetwork(actor: Actor, id: string, input: z.infer<typ
 
 // ── Brands ──
 
-async function accountsOf(brandIds: string[]): Promise<Map<string, AccountView[]>> {
+async function accountsOf(brandIds: string[], guest = false): Promise<Map<string, AccountView[]>> {
   const out = new Map<string, AccountView[]>();
   if (!brandIds.length) return out;
   const { db } = getDb();
@@ -194,12 +204,15 @@ async function accountsOf(brandIds: string[]): Promise<Map<string, AccountView[]
     .innerJoin(contentNetworks, eq(contentNetworks.id, contentAccounts.networkId))
     .where(inArray(contentAccounts.brandId, brandIds))
     .orderBy(asc(contentAccounts.position), asc(contentAccounts.createdAt));
+  const channels = guest ? new Map() : await channelsOf(rows.map((r) => r.account.id));
   for (const { account: a, network: n } of rows) {
+    const c = channels.get(a.id)?.token ? channels.get(a.id) : undefined;
     const list = out.get(a.brandId) ?? [];
     list.push({
       id: a.id, brandId: a.brandId,
       network: { id: n.id, kind: n.kind, name: n.name, charLimit: n.charLimit },
       handle: a.handle, url: a.url, kind: a.kind, position: a.position, archived: !!a.archivedAt,
+      ...(guest ? {} : { channel: c ? { kind: c.kind, title: c.title, username: c.username, botUsername: c.botUsername, connectedAt: c.connectedAt.toISOString() } : null }),
     });
     out.set(a.brandId, list);
   }
@@ -227,7 +240,7 @@ async function brandViews(actor: Actor, brands: BrandRow[]): Promise<BrandView[]
   const { db } = getDb();
   const projectIds = [...new Set(brands.map((b) => b.projectId))];
   const [accounts, rubrics, projectRows] = await Promise.all([
-    accountsOf(ids),
+    accountsOf(ids, isGuest(actor)),
     isGuest(actor) ? Promise.resolve(new Map<string, RubricView[]>()) : rubricsOf(ids),
     db.select({ id: projects.id, key: projects.key, name: projects.name, visibility: projects.visibility })
       .from(projects).where(inArray(projects.id, projectIds)),
@@ -383,6 +396,13 @@ async function loadAccount(id: string): Promise<AccountRow> {
   return row;
 }
 
+/** One account, as its brand's card lists it. */
+export async function getAccount(actor: Actor, id: string): Promise<AccountView> {
+  const row = await loadAccount(id);
+  await assertBrand(actor, row.brandId);
+  return accountView(row);
+}
+
 async function accountView(row: AccountRow): Promise<AccountView> {
   return (await accountsOf([row.brandId])).get(row.brandId)!.find((a) => a.id === row.id)!;
 }
@@ -440,6 +460,8 @@ export async function updateAccount(actor: Actor, id: string, input: z.infer<typ
       actorId: actor.userId, actorType: actor.actorType,
     });
     if (destination.length) await withdrawApprovalsOn(tx, actor, id, [...destination]);
+    // The channel it was connected to is of the old network.
+    if (patch.networkId !== undefined) await tx.update(contentChannels).set({ token: null, updatedAt: new Date() }).where(eq(contentChannels.accountId, id));
     // Another network is another channel for the planned touches of its publications.
     if (patch.networkId !== undefined) await syncTouchChannelOnAccount(tx, id);
     return updated!;
@@ -456,7 +478,7 @@ export async function updateAccount(actor: Actor, id: string, input: z.infer<typ
  *   before the change is refused as changed (approve, approve-bulk).
  * Each gets a line in its trail saying why.
  */
-async function withdrawApprovalsOn(tx: Tx, actor: Actor, accountId: string, fields: string[]): Promise<void> {
+export async function withdrawApprovalsOn(tx: Tx, actor: Actor, accountId: string, fields: string[]): Promise<void> {
   const live = and(eq(contentItems.accountId, accountId), isNull(contentItems.deletedAt));
   const now = new Date();
   const fellBack = await tx.update(contentItems).set({ status: 'draft', updatedAt: now })
@@ -465,6 +487,7 @@ async function withdrawApprovalsOn(tx: Tx, actor: Actor, accountId: string, fiel
     .where(and(live, eq(contentItems.status, 'paused'), eq(contentItems.pausedFrom, 'approved'))).returning({ id: contentItems.id });
   const inReview = await tx.update(contentItems).set({ updatedAt: now })
     .where(and(live, eq(contentItems.status, 'in_review'))).returning({ id: contentItems.id });
+  await assertNotSending(tx, [...fellBack, ...pausedBack].map((i) => i.id));
   for (const { id } of [...fellBack, ...pausedBack]) {
     await writeActivity(tx, {
       entityType: 'content_item', entityId: id, action: 'approval_withdrawn',

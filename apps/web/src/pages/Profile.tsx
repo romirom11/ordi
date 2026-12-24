@@ -99,6 +99,7 @@ const NOTIFICATION_TYPES: { type: string; label: string }[] = [
   { type: 'sales.work_digest', label: 'profile.notifSalesDigest' },
   { type: 'content.digest', label: 'profile.notifContentDigest' },
   { type: 'content.publish_due', label: 'profile.notifContentPublishDue' },
+  { type: 'content.publish_failed', label: 'profile.notifContentPublishFailed' },
 ];
 
 /**

@@ -324,6 +324,7 @@ export function seedContent(state: WorkspaceState): void {
   const at = `${addDays(state.today, -20)}T09:00:00.000Z`;
   state.contentNetworks.push(
     { id: 'cnet_x', kind: 'x', name: 'X', charLimit: 280, sizePresets: [], position: 0, archivedAt: null },
+    { id: 'cnet_telegram', kind: 'telegram', name: 'Telegram', charLimit: 4096, sizePresets: [], position: 3, archivedAt: null },
     { id: 'cnet_linkedin', kind: 'linkedin', name: 'LinkedIn', charLimit: 3000, sizePresets: [], position: 1, archivedAt: null },
   );
   const brand = (id: string, projectId: string, name: string, card: Row, position: number): Row => ({

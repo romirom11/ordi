@@ -23,6 +23,7 @@ import { Badge, Button, IconButton, Input, Skeleton, Switch, Textarea, cn } from
 import { SearchSelect } from '../SearchSelect';
 import { ConfirmDialog, SidePanel, toast } from '../overlays';
 import { BrandDot, ChipInput, NetworkIcon, useBrandProjects } from './shared';
+import { ChannelConnect, canConnect } from './ChannelConnect';
 import { fill } from './i18n';
 import { AssistantHere } from '../assistant/AssistantContext';
 import { changesOf, followServer, isDirty, isStale, startDraft, type Draft, type DraftState } from './cardDraft';
@@ -324,7 +325,12 @@ function AccountsSection({ brand: b }: { brand: ContentBrand }) {
             {edit && <span className="w-14 shrink-0" />}
           </div>
           {b.accounts.length === 0 && <p className="px-3 py-2.5 text-xs text-faint">{t('content.noAccounts')}</p>}
-          {b.accounts.map((a) => <AccountRow key={a.id} account={a} edit={edit} onPatch={(body) => patch.mutate({ id: a.id, body })} />)}
+          {b.accounts.map((a) => (
+            <div key={a.id}>
+              <AccountRow account={a} edit={edit} onPatch={(body) => patch.mutate({ id: a.id, body })} />
+              {canConnect(a) && <ChannelConnect account={a} edit={edit} onChanged={refresh} />}
+            </div>
+          ))}
           {edit && (
             <form
               className={cn(ACCOUNT_ROW, 'bg-muted/30')}

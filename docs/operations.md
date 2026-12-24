@@ -69,6 +69,12 @@ at-least-once: a crash after provider acceptance but before the row is marked
 6. **Switch traffic**: update `DATABASE_URL` on the API service, redeploy,
    verify `/readyz`, run one smoke flow (login → open a project → open an
    invoice PDF).
+   Two things act on the outside world on their own: emails and, when a brand
+   is connected to a Telegram channel, its approved publications. Start a
+   rehearsal copy with `WORKERS_ENABLED=false`, or it publishes beside the
+   real one. After a real restore to an earlier moment, start the same way
+   and check Content → To publish: what went out after that moment shows as
+   not sent, so mark it published before you turn the workers back on.
 7. **Record** the measured wall-clock time in this file's log below. If it
    exceeds 1 hour, treat as a release blocker and fix the bottleneck.
 

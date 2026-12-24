@@ -103,6 +103,19 @@ function findAccounts(brands: Row[], ref: string): Array<{ brand: Row; account: 
   return hits;
 }
 
+/** The one account a call names, or an error that says how to name it. */
+async function accountOf(client: OrdiClient, args: { account: string; brand?: string }): Promise<{ brand: Row; account: Row }> {
+  const all = (await client.get<{ data: Row[] }>('/content/brands')).data;
+  const scoped = args.brand ? [pickBrand(all, args.brand)] : all;
+  const hits = findAccounts(scoped, args.account);
+  if (hits.length > 1) throw new Error(`More than one account is "${args.account}": ${hits.map((h) => `${h.account.handle} (${h.account.network?.name ?? '?'}) of ${brandLabel(h.brand)}, id ${h.account.id}`).join('; ')}. Pass brand, or the account id.`);
+  if (!hits.length) {
+    const listed = scoped.flatMap((b) => ((b.accounts ?? []) as Row[]).map((a) => `${a.handle} (${a.network?.name ?? '?'}) of ${b.name}`));
+    throw new Error(`No account "${args.account}"${args.brand ? ` on ${scoped[0]!.name}` : ''} that this token can see. Accounts: ${listed.join(', ') || '(none)'}.`);
+  }
+  return hits[0]!;
+}
+
 /** What a rubric list answers: each rubric, and how the live targets add up. */
 function rubricsOut(brand: Row) {
   const rubrics = ((brand.rubrics ?? []) as Row[]).map((r) => ({ id: r.id, name: r.name, targetShare: r.targetShare ?? null, color: r.color, archived: !!r.archived }));
@@ -268,6 +281,31 @@ export function registerContentBrandTools(server: McpServer, client: OrdiClient,
     return { action: 'added' as const, brand: { id: brand.id, name: brand.name, url: contentBrandPath(String(brand.id)) }, account: accountOut(a) };
   }));
 
+  server.tool('connect_channel', 'Connect a brand\'s Telegram account to its channel, so ordi publishes to it by itself: every publication approved from then on goes out at its time, exactly as approved, with nobody posting it. '
+    + 'Only when a person asked for this and gave you the bot token: they create the bot with @BotFather and make it an administrator of the channel who can post messages. Never ask for the token of another service, and never repeat it back. '
+    + 'ordi checks the bot and the channel before it saves, and keeps the token encrypted. Connecting another channel sends the account\'s approved publications back to draft. Telegram only; needs member rank on the brand\'s project.', {
+    account: z.string().describe('The account\'s handle (with or without @) or id, from get_brand'),
+    brand: z.string().optional().describe('The brand\'s name or id, when the handle is on more than one brand'),
+    channel: z.string().min(2).describe('The channel: @name, its t.me link, or the numeric id of a private one (-100...)'),
+    botToken: z.string().optional().describe('The bot\'s token from @BotFather. Left out: the one saved for this same channel'),
+  }, (args) => wrap(async () => {
+    const { brand, account } = await accountOf(client, args);
+    const a = await client.put<Row>(apiPath`/content/accounts/${account.id}/channel`, { channel: args.channel, ...(args.botToken ? { token: args.botToken } : {}) });
+    return {
+      action: 'connected' as const, brand: { id: brand.id, name: brand.name, url: contentBrandPath(String(brand.id)) }, account: accountOut(a),
+      note: 'ordi publishes to this channel by itself from now on. What was approved before the account was connected to it waits for publish_content_now: get_content says for each publication what happens to it.',
+    };
+  }));
+
+  server.tool('disconnect_channel', 'Disconnect a brand\'s account from its channel and forget the bot token: ordi stops publishing to it, and its approved publications wait to be published by hand. Only when a person asked for it. Needs member rank on the brand\'s project.', {
+    account: z.string().describe('The account\'s handle (with or without @) or id, from get_brand'),
+    brand: z.string().optional().describe('The brand\'s name or id, when the handle is on more than one brand'),
+  }, (args) => wrap(async () => {
+    const { brand, account } = await accountOf(client, args);
+    const a = await client.del<Row>(apiPath`/content/accounts/${account.id}/channel`);
+    return { action: 'disconnected' as const, brand: { id: brand.id, name: brand.name, url: contentBrandPath(String(brand.id)) }, account: accountOut(a) };
+  }));
+
   server.tool('update_brand_account', 'Change one of a brand\'s accounts: its network, handle, profile link or kind, or archive it to stop using it (it stays on the publications that used it; no new ones can pick it), and archived: false brings it back. Accounts are never deleted. '
     + 'Changing the handle or network of an account changes where its publications go out: an approved publication of it goes back to draft and needs a person\'s approval again. Needs member rank on the brand\'s project.', {
     account: z.string().describe('The account\'s handle (with or without @) or id, from get_brand'),
@@ -278,15 +316,7 @@ export function registerContentBrandTools(server: McpServer, client: OrdiClient,
     kind: z.enum(CONTENT_ACCOUNT_KINDS).optional(),
     archived: z.boolean().optional(),
   }, (args) => wrap(async () => {
-    const all = (await client.get<{ data: Row[] }>('/content/brands')).data;
-    const scoped = args.brand ? [pickBrand(all, args.brand)] : all;
-    const hits = findAccounts(scoped, args.account);
-    if (hits.length > 1) throw new Error(`More than one account is "${args.account}": ${hits.map((h) => `${h.account.handle} (${h.account.network?.name ?? '?'}) of ${brandLabel(h.brand)}, id ${h.account.id}`).join('; ')}. Pass brand, or the account id.`);
-    if (!hits.length) {
-      const listed = scoped.flatMap((b) => ((b.accounts ?? []) as Row[]).map((a) => `${a.handle} (${a.network?.name ?? '?'}) of ${b.name}`));
-      throw new Error(`No account "${args.account}"${args.brand ? ` on ${scoped[0]!.name}` : ''} that this token can see. Accounts: ${listed.join(', ') || '(none)'}.`);
-    }
-    const { brand, account } = hits[0]!;
+    const { brand, account } = await accountOf(client, args);
     const body: Record<string, unknown> = {};
     if (args.network !== undefined) body.networkId = pickNetwork(await networks(client), args.network).id;
     if (args.handle !== undefined) body.handle = args.handle;

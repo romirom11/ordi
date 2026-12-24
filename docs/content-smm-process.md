@@ -140,9 +140,30 @@ you switch "Tomorrow's publications" off under Profile → Notifications.
   (`link_content_to_lead`). A direct message is not a publication: log it on
   the lead with `log_lead_reply`.
 
+### Publishing to Telegram by itself
+
+ordi publishes to a Telegram channel through a bot of yours. Once, for each
+channel:
+
+1. In Telegram, open @BotFather, send `/newbot` and copy the token.
+2. Add the bot to the channel as an administrator who can post messages.
+3. In ordi, open Content → Brands → the brand. Under its Telegram account,
+   press "Connect the channel", paste the token and check the channel.
+
+From then on, approving a publication of that account is the last thing you
+do: ordi posts it at its time, exactly as approved. What was approved before
+you connected waits on its card for "Publish now".
+
+When something goes wrong you get a notification, and the card says what:
+
+- ordi could not publish it: put right what it names, then "Try again".
+- It may already be in the channel: Telegram never answered. Look in the
+  channel and press "It is there" or "It is not there". ordi does not guess,
+  so nothing goes out twice.
+
 ### Publishing by hand
 
-Without a publisher agent, open Content → To publish. It holds what is
+For any other network, and without a publisher agent, open Content → To publish. It holds what is
 approved and due today or overdue. For each one:
 
 1. Copy the text, part by part, and download the media.

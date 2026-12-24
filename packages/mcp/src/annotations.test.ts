@@ -71,6 +71,10 @@ describe('tool annotations', () => {
     for (const name of ['set_rubrics', 'update_brand_account', 'update_network', 'update_idea', 'update_asset']) {
       expect(byName.get(name)?.annotations?.idempotentHint, name).toBe(true);
     }
+    // Publishing leaves ordi for good; connecting a channel can be undone, and reaches Telegram.
+    expect(byName.get('publish_content_now')?.annotations).toMatchObject({ destructiveHint: true, openWorldHint: true });
+    expect(byName.get('connect_channel')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, openWorldHint: true });
+    expect(byName.get('settle_content_delivery')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, openWorldHint: false });
     expect(byName.get('list_networks')?.annotations).toMatchObject({ title: 'List content networks', readOnlyHint: true });
     expect(byName.get('approve_content')?.title).toBe('Approve publications');
     expect(byName.get('set_rubrics')?.title).toBe('Set a brand\'s rubrics');

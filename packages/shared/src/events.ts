@@ -66,6 +66,8 @@ export const EVENT_TYPES = [
   'content.returned',
   'content.published',
   'content.mentioned',
+  // ordi could not send an approved publication, or does not know whether it did (plan 2026-12-24-004, U5).
+  'content.publish_failed',
   // A job for the notifications consumer: one person's digest of tomorrow's publications (R23).
   'content.digest_due',
   // Another: an approved publication's time has come, and a person publishes it (plan 2026-12-24-004, R10).

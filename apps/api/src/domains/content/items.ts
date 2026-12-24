@@ -40,6 +40,8 @@ import { publishEvent } from '../../core/events';
 import { assertVersion, assertUpdated } from '../../core/locking';
 import { sha256 } from '../../lib/crypto';
 import { err } from '../../lib/errors';
+import { assertNotOnItsWay, assertNotSending } from './delivery-hold';
+import { channelsOf, deliveriesOf, deliveryView, filesOf, type ContentDeliveryView } from './delivery-state';
 import { extractMentions } from '../kb/service';
 import { assertBrand, assertItem, assertItemWriter, isGuest, visibleBrands, type BrandRow, type ItemRow } from './access';
 import { assertTypeKeepsLink, cancelTouchOnDelete, completeTouchOnPublish, syncTouchOnEdit } from './crm-links';
@@ -48,7 +50,7 @@ import { itemMediaViews, type ContentItemAssetView } from './media';
 const {
   contentItems, contentItemParts, contentItemVersions, contentItemApprovals, contentItemComments,
   contentAccounts, contentNetworks, contentBrands, contentRubrics, contentIdeas, users, projects,
-  contentItemAssets, contentAssets, contentAssetVersions,
+  contentItemAssets, contentAssets, contentAssetVersions, contentDeliveries,
 } = schema;
 
 type AccountRow = typeof contentAccounts.$inferSelect;
@@ -128,6 +130,8 @@ export interface ContentItemView {
    * rewrites text it did not write (U4).
    */
   textBy?: { id: string; name: string; actorType: string; you: boolean } | null;
+  /** The card, for a reader who is not a guest: whether ordi publishes it itself, and how that went (U5). Null when its account is not connected. */
+  delivery?: ContentDeliveryView | null;
   /** The card: its versions for other accounts (R12), as this reader sees them. */
   siblings?: ContentSiblingView[];
   /** What this reader may do with it. */
@@ -271,6 +275,12 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
     opts.card ? itemMediaViews(actor, ids) : Promise.resolve(new Map<string, ContentItemAssetView[]>()),
     opts.card ? groupsOf(actor, items) : Promise.resolve(new Map<string, ContentItemView[]>()),
   ]);
+  const channels = opts.card && !guest ? await channelsOf(accountIds) : new Map();
+  const connected = items.filter((i) => channels.has(i.accountId));
+  const [deliveries, files] = await Promise.all([
+    deliveriesOf(connected.flatMap((i) => approvals.get(i.id)?.id ?? [])),
+    filesOf(connected.flatMap((i) => (media.get(i.id) ?? []).map((m) => m.assetVersionId))),
+  ]);
   const userIds = [...new Set([
     ...items.map((i) => i.assigneeId),
     ...[...approvals.values()].map((a) => a.approverId),
@@ -343,6 +353,12 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
         sameText: sameParts(v.parts, itemParts), access: { edit: v.access.edit },
       }));
       // The checks quote the card's bans, which a guest does not read.
+      if (!guest) {
+        view.delivery = deliveryView({
+          item: i, parts: itemParts, files: view.assets.map((m) => files.get(m.assetVersionId) ?? null), networkKind: a.network.kind,
+          archived: !!a.account.archivedAt, approvedAt: approval?.createdAt ?? null, channel: channels.get(i.accountId), delivery: approval && deliveries.get(approval.id),
+        });
+      }
       if (!guest) view.warnings = checkContentText(itemParts, { name: a.network.name, charLimit: a.network.charLimit }, brandCard(b.brand));
       if (!guest) {
         const author = textAuthors.get(i.id);
@@ -726,6 +742,7 @@ export async function updateItem(
         .where(and(eq(contentItems.id, id), eq(contentItems.version, before.version)))
         .returning();
       const done = assertUpdated(row, null);
+      await assertNotSending(tx, [id]);
       if (changed.has('parts')) await writeParts(tx, actor, id, nextParts!, true);
       await syncTouchOnEdit(tx, done, changed);
       const fields = [...changed].filter((f) => f !== 'parts' && f !== 'customFields');
@@ -900,10 +917,12 @@ async function moveStatus(tx: Tx, item: ItemRow, set: { [K in keyof ItemRow]?: I
   const [row] = await tx.update(contentItems).set({ ...set, updatedAt: new Date() })
     .where(and(eq(contentItems.id, item.id), eq(contentItems.version, item.version)))
     .returning();
-  return assertUpdated(row, null);
+  const done = assertUpdated(row, null);
+  await assertNotSending(tx, [item.id]);
+  return done;
 }
 
-function eventPayload(item: ItemRow, brand: BrandRow, extra: Record<string, unknown> = {}): Record<string, unknown> {
+export function eventPayload(item: ItemRow, brand: BrandRow, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return { itemId: item.id, brandId: item.brandId, projectId: brand.projectId, accountId: item.accountId, status: item.status, version: item.version, ...extra };
 }
 
@@ -1117,7 +1136,7 @@ export async function resumeItem(actor: Actor, id: string, version: number): Pro
   return actionResult(actor, updated);
 }
 
-const CHANGED_SINCE_APPROVAL = 'This publication changed since it was approved: the snapshot you published from is not the approved one. Do not publish it; read the publication again, and it goes out once a person approves it again.';
+export const CHANGED_SINCE_APPROVAL = 'This publication changed since it was approved: the snapshot you published from is not the approved one. Do not publish it; read the publication again, and it goes out once a person approves it again.';
 
 /**
  * The publisher agent's step (R9): it posted the approved snapshot and says
@@ -1139,6 +1158,9 @@ export async function markPublished(actor: Actor, id: string, input: z.infer<typ
       .where(and(eq(contentItems.id, id), eq(contentItems.version, item.version), eq(contentItems.status, 'approved')))
       .returning();
     if (!row) throw err.conflict(CHANGED_SINCE_APPROVAL, { status: item.status });
+    // Posted by hand while ordi posts it too would be twice; anything else ordi began is over with this.
+    await assertNotOnItsWay(tx, id);
+    await tx.update(contentDeliveries).set({ status: 'published', sendingStep: null, nextAttemptAt: null, error: null }).where(eq(contentDeliveries.approvalId, live.id));
     // Its touch on a lead, if it has one, happened now (KD10).
     await completeTouchOnPublish(tx, actor, row);
     await publishEvent(tx, {
@@ -1177,6 +1199,7 @@ export async function deleteItem(actor: Actor, id: string, version?: number): Pr
       ))
       .returning({ id: contentItems.id });
     assertUpdated(row, null);
+    await assertNotSending(tx, [id]);
     await cancelTouchOnDelete(tx, actor, id);
     await writeActivity(tx, {
       entityType: 'content_item', entityId: id, action: 'deleted',
@@ -1360,6 +1383,7 @@ async function changeMedia(
         .where(and(eq(contentItems.id, id), eq(contentItems.version, before.version)))
         .returning();
       const done = assertUpdated(row, null);
+      await assertNotSending(tx, [id]);
       await tx.delete(contentItemAssets).where(eq(contentItemAssets.itemId, id));
       if (next.length) await tx.insert(contentItemAssets).values(next.map((assetVersionId, position) => ({ itemId: id, assetVersionId, position })));
       await writeActivity(tx, {
