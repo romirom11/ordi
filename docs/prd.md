@@ -530,6 +530,8 @@ reminder_rules: offsets from due_date (e.g. -3, +1, +7, +14 days), each with its
 
 A log: amount, currency, date, category (reference list), optionally client/project, a receipt attachment, description. In the project overview (finance.read): expenses against invoiced. Not accounting: no VAT accounting for expenses.
 
+Subscriptions (recurring_payments): name, vendor, amount, currency, interval, next_date. With auto_create_expense a daily worker records an expense for every charge date that has come, each dated its own day, also when several were missed. A subscription switched back on goes on from today.
+
 ### 11.8. Client portal (lightweight)
 
 The page `/portal/{company.portal_token}` without authentication (unguessable token, regenerable): a list of the client's documents: invoices (statuses, amounts, links to the public pages) and quotes. Gives the client one permanent address instead of a scatter of links. Can be disabled per client. A full portal with login is not implemented (trade-off, 22).

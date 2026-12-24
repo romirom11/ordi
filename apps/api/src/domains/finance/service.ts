@@ -1293,6 +1293,10 @@ export async function updateRecurringPayment(actor: Actor, id: string, input: an
     if (input[k] !== undefined) patch[k] = input[k];
   }
   if (input.amount !== undefined) patch.amount = String(input.amount);
+  // Switched back on without naming a date: nothing was charged in between.
+  if (input.isActive && !before.isActive && (input.nextDate ?? before.nextDate) === before.nextDate) {
+    patch.nextDate = resumeDate(before.nextDate, input.interval ?? before.interval);
+  }
   await db.update(schema.recurringPayments).set(patch)
     .where(and(eq(schema.recurringPayments.id, id), eq(schema.recurringPayments.version, before.version)));
   await writeActivity(db, { entityType: 'recurring_payment', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
