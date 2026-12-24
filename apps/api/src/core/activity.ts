@@ -7,7 +7,7 @@ import { getDb, schema, eq, and, desc, inArray, isNull } from '@ordi/db';
 import { buildRedactedDiff, canSeePage, ENTRY_COST_FIELDS, type Permission } from '@ordi/shared';
 import { ulid } from 'ulid';
 import type { Actor } from '../context';
-import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds, effectiveProjectRole } from './access';
+import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds, effectiveProjectRole, isGuest } from './access';
 import { clientVia } from './request-client';
 
 /**
@@ -344,13 +344,16 @@ async function attachmentParents(ids: string[], projectOf: Map<string, string>):
  * projects – names, titles and all – to anyone holding projects.read. Full
  * audit access (audit.read) is exempt: seeing everything is the point of it.
  */
-export async function scopeActivityToResources<T extends { entityType: string; entityId: string }>(
+export async function scopeActivityToResources<T extends { entityType: string; entityId: string; action: string }>(
   actor: Actor,
   all: T[],
 ): Promise<T[]> {
   // That a project has a budget in money is itself for finance.read alone, whoever set it and whatever else they may audit.
   const money = actor.access.permissions.has('finance.read');
-  const rows = all.filter((r) => !PRIVATE_ACTIVITY.has(r.entityType) && (money || r.entityType !== 'project_budget')).map((r) => redactEntryCost(r, actor));
+  // A budget is the team's: somebody who set one and is a guest by now does not read it in their own feed, nor a guest who sees money.
+  const team = !isGuest(actor);
+  const rows = all.filter((r) => !PRIVATE_ACTIVITY.has(r.entityType) && ((money && team) || r.entityType !== 'project_budget')
+    && (team || r.entityType !== 'project' || !r.action.startsWith('budget_'))).map((r) => redactEntryCost(r, actor));
   if (actor.access.permissions.has('audit.read')) return rows;
   const scoped = rows.filter((r) => PROJECT_SCOPED.has(r.entityType) || SPACE_SCOPED.has(r.entityType)
     || r.entityType === 'attachment' || r.entityType === 'custom_field');

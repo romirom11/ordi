@@ -5,7 +5,8 @@
  * and the budget_running_out check; the arithmetic is in calc/budget.ts of
  * @ordi/shared.
  *
- * Access: the hours are for everybody in the project, the money only for
+ * Access: the budget is the team's own, so a guest of the project gets "not
+ * found". The hours are for everybody else in it, the money only for
  * finance.read. Someone without it gets, for a budget that is money only,
  * exactly what a project with no budget gives them, and may set hours beside
  * it without learning of it: that is why the hours have their own period, and
@@ -255,12 +256,16 @@ async function labourCosts(projectId: string, set: SetBudget, now: Date): Promis
 
 /* ─────────────────────────── Reading and setting ─────────────────────────── */
 
+async function assertTeam(actor: Actor, projectId: string, role: 'viewer' | 'admin'): Promise<void> {
+  if (isGuest(actor)) throw err.notFound('Not found');
+  await assertProject(actor, projectId, role);
+}
+
 export async function readBudget(actor: Actor, projectId: string, now = new Date()): Promise<ProjectBudgetView> {
-  await assertProject(actor, projectId, 'viewer');
+  await assertTeam(actor, projectId, 'viewer');
   const [b] = await loadBudgets(getDb().db, now, [projectId]);
   const { set, hours, money, outlook } = b!;
-  // A guest reads how far the hours go, not what else was sold to whom.
-  const view: ProjectBudgetView = { projectId, rev: revOf(seenBy(actor, set)), hours: isGuest(actor) ? { ...hours, set: null, changes: [] } : hours, outlook };
+  const view: ProjectBudgetView = { projectId, rev: revOf(seenBy(actor, set)), hours, outlook };
   if (!seesMoney(actor)) return view;
   view.money = money;
   if (!actor.access.permissions.has('finance.read_costs')) return view;
@@ -278,7 +283,7 @@ export async function readBudget(actor: Actor, projectId: string, now = new Date
  * see the money neither drops it nor hears that it is there.
  */
 export async function setBudget(actor: Actor, projectId: string, input: ProjectBudgetChange): Promise<ProjectBudgetView> {
-  await assertProject(actor, projectId, 'admin');
+  await assertTeam(actor, projectId, 'admin');
   if (input.amount !== undefined && !seesMoney(actor)) throw err.forbidden('Missing permission finance.read', 'finance.read');
   await change(actor, projectId, input.rev, (set) => {
     const namesPart = input.amount !== undefined || input.hours !== undefined;
@@ -303,7 +308,7 @@ export async function setBudget(actor: Actor, projectId: string, input: ProjectB
 
 /** Takes away what the person can see of it. There being nothing is no error: they cannot be told of money that stays. */
 export async function removeBudget(actor: Actor, projectId: string, rev?: string): Promise<void> {
-  await assertProject(actor, projectId, 'admin');
+  await assertTeam(actor, projectId, 'admin');
   await change(actor, projectId, rev, (set) => ({ hours: null, money: seesMoney(actor) ? null : set.money }));
 }
 
@@ -328,7 +333,7 @@ async function change(actor: Actor, projectId: string, rev: string | null | unde
       await tx.insert(projectBudgets).values({ projectId, ...values, createdBy: actor.userId }).onConflictDoUpdate({ target: projectBudgets.projectId, set: values });
     }
 
-    // Two trails: everybody in the project reads the first, only finance.read the second (core/activity).
+    // Two trails: the project's team reads the first, only finance.read the second (core/activity).
     const by = { entityId: projectId, actorId: actor.userId, actorType: actor.actorType };
     const action = (part: unknown) => (part ? 'budget_set' : 'budget_removed');
     if (JSON.stringify(after.hours) !== JSON.stringify(before.hours)) {

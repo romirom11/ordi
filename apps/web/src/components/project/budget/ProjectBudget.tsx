@@ -1,14 +1,15 @@
 /**
  * The project's budget on its page (plan 2026-12-24-005, U2): what is used,
  * where it goes, and in one sentence whether that is enough. A click opens
- * what it is made of. The server leaves the money out for who may not see it,
- * so the card shows what it is given and asks no permission of its own.
+ * what it is made of. A guest of the project has none. The server leaves the
+ * money out for who may not see it, so the card shows what it is given.
  */
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Gauge } from 'lucide-react';
 import { projectPath, type ProjectBudgetView } from '@ordi/shared';
 import { api } from '../../../lib/api';
+import { useCan } from '../../../lib/auth';
 import { useT } from '../../../lib/i18n';
 import { useNavigate, useSearchParams } from '../../../lib/router';
 import { Skeleton } from '../../ui';
@@ -20,6 +21,7 @@ import { budgetKey, fill, line, monthOf, noForecast, notCounted, ofBudget, parts
 export function ProjectBudget({ projectId, companyId, canSet }: { projectId: string; companyId?: string | null; canSet: boolean }) {
   const t = useT();
   const navigate = useNavigate();
+  const team = useCan()('projects.read');
   const [editing, setEditing] = useState(false);
   const [clicked, setClicked] = useState(false);
   // A suggestion links here with the details open.
@@ -27,9 +29,10 @@ export function ProjectBudget({ projectId, companyId, canSet }: { projectId: str
   const { data, isLoading } = useQuery<ProjectBudgetView>({
     queryKey: budgetKey(projectId),
     queryFn: () => api.get<ProjectBudgetView>(`/projects/${projectId}/budget`),
+    enabled: team,
   });
   if (isLoading) return <Skeleton className="h-24 rounded-xl" />;
-  if (!data) return null;
+  if (!team || !data) return null;
 
   const parts = partsOf(data);
   const dialog = canSet && <BudgetDialog projectId={projectId} companyId={companyId} view={data} open={editing} onClose={() => setEditing(false)} />;
