@@ -68,10 +68,8 @@ pub fn start(app: &AppHandle) {
     }
     let at_login = std::env::args().any(|arg| arg == HIDDEN_ARG);
     if at_login && !shown_after_update && crate::tray::available(app) {
-        // The window was never shown. macOS still has to hide the app, so that
-        // the Dock and a clicked notification bring it up like any hidden one.
         #[cfg(target_os = "macos")]
-        hide(app);
+        start_hidden(app);
     } else {
         crate::show_main_window(app);
     }
@@ -112,8 +110,6 @@ fn hide(app: &AppHandle) {
             return;
         }
         let _ = app.hide();
-        // Counts as shown again as soon as the app is.
-        let _ = window.show();
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -122,6 +118,23 @@ fn hide(app: &AppHandle) {
             *position = window.outer_position().ok();
         }
         let _ = window.hide();
+    }
+}
+
+/// Leave the app as a close does: hidden, with its window in place, so that
+/// macOS shows the window whenever it shows the app. The window was never on
+/// screen, and `window.show()` would bring the app back with it.
+#[cfg(target_os = "macos")]
+fn start_hidden(app: &AppHandle) {
+    use objc2::{msg_send, runtime::AnyObject};
+    let _ = app.hide();
+    if let Some(Ok(window)) = app.get_webview_window("main").map(|w| w.ns_window()) {
+        let window = window as *mut AnyObject;
+        let sender: *mut AnyObject = std::ptr::null_mut();
+        // SAFETY: a live NSWindow, and `setup` runs on the main thread.
+        unsafe {
+            let _: () = msg_send![window, orderBack: sender];
+        }
     }
 }
 
