@@ -24,7 +24,7 @@ import type { CheckReader, FindInput, Match, SuggestionCheck } from './check';
 import { CHECKS, checkOf } from './checks';
 import { checkRuns, personSettings, workspaceRules, type WorkspaceRules } from './settings';
 
-const { suggestions, users, messengerMessages, messengerLinks } = schema;
+const { suggestions, suggestionDeliveries, users } = schema;
 
 export type SuggestionRow = typeof suggestions.$inferSelect;
 export const LIVE = ['open', 'snoozed'];
@@ -210,12 +210,8 @@ export async function givePlaces(now: Date, userIds?: Iterable<string>): Promise
         && (r.status === 'open' || (r.snoozedUntil !== null && r.snoozedUntil <= now)));
       if (!competing.length) continue;
       // It rang in their pocket: closed by itself since, or handed to somebody else, it was one of the day's.
-      const delivered = tx.select({ id: messengerMessages.suggestionId }).from(messengerMessages)
-        .innerJoin(messengerLinks, eq(messengerLinks.id, messengerMessages.linkId))
-        .where(and(
-          eq(messengerLinks.userId, person.id), inArray(messengerMessages.status, ['sending', 'sent', 'unknown']),
-          eq(messengerMessages.key, sql`'suggestion:' || ${messengerMessages.suggestionId} || ':' || ${today}::text`),
-        ));
+      const delivered = tx.select({ id: suggestionDeliveries.suggestionId }).from(suggestionDeliveries)
+        .where(and(eq(suggestionDeliveries.userId, person.id), eq(suggestionDeliveries.day, today)));
       const taken = await tx.select({ kind: suggestions.kind }).from(suggestions)
         .where(or(
           and(

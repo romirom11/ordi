@@ -77,7 +77,9 @@ at-least-once: a crash after provider acceptance but before the row is marked
    old data and changes only itself, while Settings → Agents → Messengers on
    the real one says that another program reads the bot. In webhook mode the
    messages go to `API_URL` as it was set; do not save the Messengers card on
-   the copy, or they go there. After a real restore to an earlier moment, start the same way
+   the copy, or they go there. Slack sends its messages to the real ordi only,
+   but a copy with workers on also sends the suggestions and answers that wait
+   in its data. After a real restore to an earlier moment, start the same way
    and check Content → To publish: what went out after that moment shows as
    not sent, so mark it published before you turn the workers back on.
 7. **Record** the measured wall-clock time in this file's log below. If it

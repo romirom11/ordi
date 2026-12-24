@@ -397,6 +397,64 @@ conversation itself stays in ordi, as the person's private one.
 without `--local`: in that mode it answers with paths on its own disk, and ordi
 could not download voice messages.
 
+**The assistant in Slack.** People can also write to the assistant in a direct
+message with the ordi app in Slack. It is the app that posts notifications and
+takes `/ordi`; the assistant in it is off until somebody switches it on.
+
+It needs `API_URL` to be an https address that opens from the internet, because
+Slack sends the messages there. ordi has no other way to get them. Slack makes no
+app at all for a plain http address, not even for notifications.
+
+*A new app.* Connect Slack in **Settings → Integrations**: "Create the Slack app in
+one click", then "Connect Slack". Then switch the assistant on in **Settings →
+Agents → Messengers** (`agents.manage`), and each person links their account in
+**Profile → Assistant in messengers**. While Slack makes the app it calls
+`API_URL`, so ordi must already answer there. If it does not, the app is made for
+notifications and `/ordi` only; update it later as below. "Connect Slack" asks for
+the assistant's scopes only when the app was made with them, or from the steps
+below. For an app you made at Slack by hand, take those steps too.
+
+*An app connected before the assistant came to Slack* keeps posting notifications
+and taking `/ordi` with nothing to do. For the assistant, bring it up to date. The
+card in **Settings → Agents → Messengers** says what is missing and has the
+manifest and the button:
+
+0. If the card says the signing secret is missing, copy it from the app's Basic
+   Information at Slack and enter it in **Settings → Integrations → Slack →
+   Credentials of the app**. The other fields stay as they are. The assistant is
+   not switched on without it.
+1. Open the app at [api.slack.com/apps](https://api.slack.com/apps) → App Manifest.
+2. Replace the manifest with the one from the card and save. If Slack says the
+   address is not verified, press Verify. The manifest also sets the app's name,
+   so put your own back if you had changed it.
+3. Press "Connect again" on the card and allow what Slack asks for. The projects'
+   channels, the linked accounts and the signing secret stay.
+4. Switch the assistant on, link your account and write "help" to the app.
+
+What the manifest holds:
+
+| | For | Value |
+|---|---|---|
+| Bot scopes | notifications, `/ordi` | `channels:read`, `groups:read`, `chat:write`, `commands` |
+| | the assistant | `im:history` |
+| | voice clips | `files:read`; without it everything else works |
+| Event | messages to the app | `message.im` → `<API_URL>/api/v1/integrations/slack/events` |
+| Interactivity | buttons | `<API_URL>/api/v1/integrations/slack/interactivity` |
+| App Home | writing to the app | Messages tab on, not read-only |
+
+ordi believes only what is signed with the app's signing secret (Settings →
+Integrations keeps it). `im:history` lets the app read direct messages with
+itself, no channel and nobody else's messages. Do not disconnect Slack to update
+the app: that switches the assistant off. Connecting another app or workspace does
+too, and people then link again.
+
+What passes through Slack is what passes through Telegram, above, and the same is
+kept out of it. "Show amounts in messengers" is one setting for both. Suggestions
+go to one messenger at a time, the one where the person switched them on last, and
+one that came in a messenger does not come again that day in the other.
+A proxy in front of ordi has to let `/api/v1/integrations/slack/*` through without
+a sign-in of its own, and pass the body on unchanged.
+
 **Sizing the worker for chat.** Task runs and assistant turns share the
 worker's slots (`AGENT_WORKER_CONCURRENCY`). A queued turn is claimed before
 queued task runs, and the standalone worker long-polls the API, so with a

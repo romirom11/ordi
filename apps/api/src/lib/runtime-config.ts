@@ -94,6 +94,8 @@ export interface RuntimeConfig {
 /** Slack adds the request-signing secret for inbound events/commands. */
 export interface SlackAppConfig extends OAuthAppConfig {
   signingSecret: string;
+  /** ordi made this app, with what the assistant needs. False also when nobody knows how it was made. */
+  assistant: boolean;
 }
 
 /** Stored shape – secrets here are ciphertext. */
@@ -104,7 +106,7 @@ interface StoredIntegrations {
   mailRoles?: MailRoles;
   github?: { clientId?: string; clientSecret?: string };
   githubApp?: { appId?: string; slug?: string; privateKey?: string; webhookSecret?: string; htmlUrl?: string };
-  slack?: { clientId?: string; clientSecret?: string; signingSecret?: string };
+  slack?: { clientId?: string; clientSecret?: string; signingSecret?: string; assistant?: boolean };
 }
 
 /** SMTP_URL as the same shape, so both sources resolve identically. */
@@ -214,11 +216,16 @@ async function resolve(): Promise<RuntimeConfig> {
     }
     : null;
 
-  const dbSlack = stored.slack?.clientId
-    ? { clientId: stored.slack.clientId, clientSecret: readSecret(stored.slack.clientSecret), signingSecret: readSecret(stored.slack.signingSecret) }
-    : null;
   const envSlack = env.slackClientId && env.slackClientSecret
-    ? { clientId: env.slackClientId, clientSecret: env.slackClientSecret, signingSecret: env.slackSigningSecret }
+    ? { clientId: env.slackClientId, clientSecret: env.slackClientSecret, signingSecret: env.slackSigningSecret, assistant: false }
+    : null;
+  // The same app as in the environment, with only a part of it entered in the UI (its signing secret): the rest stays the environment's.
+  const rest = envSlack && envSlack.clientId === stored.slack?.clientId ? envSlack : null;
+  const dbSlack = stored.slack?.clientId
+    ? {
+      clientId: stored.slack.clientId, clientSecret: readSecret(stored.slack.clientSecret) || (rest?.clientSecret ?? ''),
+      signingSecret: readSecret(stored.slack.signingSecret) || (rest?.signingSecret ?? ''), assistant: stored.slack.assistant === true,
+    }
     : null;
 
   return {
@@ -319,6 +326,7 @@ export async function storeSlackAppConfig(slack: SlackAppConfig): Promise<void> 
       clientId: slack.clientId,
       clientSecret: encrypt(slack.clientSecret),
       signingSecret: encrypt(slack.signingSecret),
+      assistant: slack.assistant,
     },
   };
   if (existing) {

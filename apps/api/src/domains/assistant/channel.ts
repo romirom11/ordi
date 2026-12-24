@@ -19,14 +19,26 @@ const { assistantConversations: conversations, assistantMessages: messages } = s
 type MessageRow = typeof messages.$inferSelect;
 
 /** `decidedIn`: where the person made the decision a notice tells of: "app", or a messenger, which is then its channel too. */
-interface ChannelMeta { channel?: string; decidedIn?: string; quote?: AssistantQuote }
+interface ChannelMeta { channel?: string; thread?: string | null; messageId?: string; decidedIn?: string; quote?: AssistantQuote }
 const metaOf = (m: Pick<MessageRow, 'meta'>): ChannelMeta => (m.meta as ChannelMeta | null) ?? {};
 
 /** The messenger a message came from, or null for the app's. */
 export const messageChannel = (m: Pick<MessageRow, 'meta'>): string | null => metaOf(m).channel ?? null;
 
+/** The thread of the messenger's chat it was written in, or null. */
+export const messageThread = (m: Pick<MessageRow, 'meta'>): string | null => metaOf(m).thread ?? null;
+
 /** The same, asked of the database: the message came from a messenger. */
 export const fromChannel = sql`${messages.meta} ->> 'channel' is not null`;
+
+/** Where in a messenger something is written: a chat itself, or one of its threads. */
+export interface ChannelPlace { channel: string; thread: string | null }
+
+/** Asked for in this place. The message a thread hangs on belongs to that thread too. */
+export const askedAt = ({ channel, thread }: ChannelPlace) => and(
+  sql`${messages.meta} ->> 'channel' = ${channel}`,
+  thread === null ? sql`${messages.meta} ->> 'thread' is null` : sql`coalesce(${messages.meta} ->> 'thread', ${messages.meta} ->> 'messageId') = ${thread}`,
+);
 
 /** Somebody else's text the person passed on with the message. */
 export const messageQuote = (m: Pick<MessageRow, 'meta'>): AssistantQuote | null => metaOf(m).quote ?? null;
@@ -58,7 +70,8 @@ export function turnParts(waiting: MessageRow[], opts: { withoutSecrets?: boolea
 
 /**
  * The waiting messages the next turn takes: those up to the first written
- * elsewhere, so a turn is answered in one place. A decision belongs where the
+ * elsewhere – in the app, in a messenger, in another thread of it – so a turn
+ * is answered in one place. A decision belongs where the
  * person made it, like a message: the reason typed in the app does not go out
  * to a messenger. Any other notice goes with whatever it stands next to.
  */
@@ -66,24 +79,30 @@ export function sameOrigin(waiting: MessageRow[]): { taken: MessageRow[]; channe
   const placed = (m: MessageRow) => m.role === 'user' || messageChannel(m) !== null || metaOf(m).decidedIn !== undefined;
   const first = waiting.find(placed);
   const channel = first ? messageChannel(first) : null;
-  const end = waiting.findIndex((m) => placed(m) && messageChannel(m) !== channel);
+  const thread = first ? messageThread(first) : null;
+  const end = waiting.findIndex((m) => placed(m) && (messageChannel(m) !== channel || messageThread(m) !== thread));
   return { taken: end < 0 ? waiting : waiting.slice(0, end), channel };
 }
 
+/** The messenger this turn was asked for in, or null when it was started in the app. */
+export const turnChannel = async (runId: string): Promise<string | null> => (await turnPlace(runId))?.channel ?? null;
+
 /**
- * The messenger this turn was asked for in, or null when it was started in the
- * app. Read by the run's conversation, which has an index: run_id has none,
- * and a restricted token asks on every MCP request.
+ * The same, with the thread of the chat it was asked for in. Read by the
+ * run's conversation, which has an index: run_id has none, and a restricted
+ * token asks on every MCP request.
  */
-export async function turnChannel(runId: string): Promise<string | null> {
+export async function turnPlace(runId: string): Promise<ChannelPlace | null> {
   const [row] = await getDb().db.select({ meta: messages.meta }).from(messages)
     .where(and(sql`${messages.conversationId} = (select r.conversation_id from agent_runs r where r.id = ${runId})`, eq(messages.runId, runId), inArray(messages.role, ['user', 'notice']), sql`${messages.meta} ->> 'channel' is not null`)).limit(1);
-  return row ? messageChannel(row) : null;
+  return row ? { channel: messageChannel(row)!, thread: messageThread(row) } : null;
 }
 
 export interface ChannelMessage {
   text: string;
   quote: AssistantQuote | null;
+  /** The messenger's id of it, where a thread may start under it. */
+  messageId?: string;
   /** The record of the bot's message it replies to. */
   about?: AssistantRecordRef | null;
 }
@@ -94,14 +113,14 @@ type AssistantRecordRef = { entityType: string; entityId: string; label?: string
  * transaction: with the update marked handled, or not at all. `conversationId`
  * null opens a new conversation. The caller queues the turn once it commits.
  */
-export async function storeChannelMessages(tx: DbOrTx, input: { ownerId: string; channel: string; conversationId: string | null; messages: ChannelMessage[] }): Promise<string> {
+export async function storeChannelMessages(tx: DbOrTx, input: { ownerId: string; channel: string; thread?: string | null; conversationId: string | null; messages: ChannelMessage[] }): Promise<string> {
   const id = input.conversationId ?? ulid();
   if (!input.conversationId) await tx.insert(conversations).values({ id, ownerId: input.ownerId, channel: input.channel });
   // One statement's rows would share their time, and the thread is read by it.
   const at = Date.now();
   await tx.insert(messages).values(input.messages.map((m, i) => ({
     id: ulid(), conversationId: id, role: 'user', text: m.text, status: 'queued', page: m.about ?? null, createdAt: new Date(at + i),
-    meta: { channel: input.channel, ...(m.quote ? { quote: m.quote } : {}) },
+    meta: { channel: input.channel, ...(input.thread ? { thread: input.thread } : {}), ...(m.messageId ? { messageId: m.messageId } : {}), ...(m.quote ? { quote: m.quote } : {}) },
   })));
   await tx.update(conversations).set({ lastMessageAt: new Date(), archivedAt: null }).where(eq(conversations.id, id));
   return id;

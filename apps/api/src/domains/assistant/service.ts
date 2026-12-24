@@ -37,7 +37,7 @@ import { loadRolePermissions } from '../../core/rbac';
 import { loadSettings, turnRefusal, type TurnRefusal } from './settings';
 import { saidIn, skillOf, type MessageSkill } from './message-skill';
 import { skillToRun } from './skills';
-import { dropChannelMessages, fromChannel, messageChannel, messageQuote, outcomeWithoutAmounts, outcomeWithoutSecrets, sameOrigin, turnChannel, turnParts } from './channel';
+import { askedAt, dropChannelMessages, fromChannel, messageChannel, messageQuote, messageThread, outcomeWithoutAmounts, outcomeWithoutSecrets, sameOrigin, turnChannel, turnParts, turnPlace, type ChannelPlace } from './channel';
 import { channelHooks } from './channel-hooks';
 import { matchSnippet } from './snippet';
 
@@ -387,7 +387,7 @@ async function refuseTurn(conv: ConversationRow, refusal: TurnRefusal): Promise<
     const last = dropped.at(-1);
     const channel = last && messageChannel(last);
     if (!channel) return false;
-    await channelHooks()?.refused(tx, channel, { conversationId: conv.id, ownerId: conv.ownerId, messageId: last.id, refusal });
+    await channelHooks()?.refused(tx, channel, { conversationId: conv.id, ownerId: conv.ownerId, messageId: last.id, thread: messageThread(last), refusal });
     return true;
   });
   if (told) channelHooks()?.wake();
@@ -446,6 +446,22 @@ export async function stopTurn(actor: Pick<Actor, 'userId'>, id: string): Promis
   await db.update(messages).set({ status: 'cancelled' }).where(and(eq(messages.conversationId, id), eq(messages.status, 'queued')));
   const run = await activeRunOf(id);
   if (run) await stopRun(run, actor.userId);
+}
+
+/**
+ * Stop, said in a messenger: only what was asked for in that place of it. One
+ * conversation may be asked in several, and in the app, and those go on.
+ * Answers whether there was anything to stop.
+ */
+export async function stopTurnAt(actor: Pick<Actor, 'userId'>, id: string, place: ChannelPlace): Promise<boolean> {
+  const { db } = getDb();
+  const dropped = await db.update(messages).set({ status: 'cancelled' })
+    .where(and(eq(messages.conversationId, id), eq(messages.status, 'queued'), askedAt(place))).returning({ id: messages.id });
+  const run = await activeRunOf(id);
+  const [asked] = run ? await db.select({ id: messages.id }).from(messages)
+    .where(and(eq(messages.runId, run.id), inArray(messages.role, ['user', 'notice']), askedAt(place))).limit(1) : [];
+  if (run && asked) await stopRun(run, actor.userId);
+  return dropped.length > 0 || !!asked;
 }
 
 async function stopRun(run: RunRow, by: string): Promise<void> {
@@ -691,7 +707,7 @@ async function turnFinished(run: RunRow, extra: { title: string | null }): Promi
   if (!already) {
     const status = run.status === 'cancelled' ? 'cancelled' : run.status === 'failed' ? 'failed' : 'sent';
     const text = run.summary ?? '';
-    const channel = await turnChannel(run.id);
+    const place = await turnPlace(run.id);
     const meta = conv.kind === 'chat' ? await skillsFound(run) : {};
     await db.transaction(async (tx) => {
       await tx.insert(messages).values({
@@ -699,9 +715,9 @@ async function turnFinished(run: RunRow, extra: { title: string | null }): Promi
         error: status === 'sent' ? null : run.error, meta,
       });
       // Asked for in a messenger, it is answered there: stored together, so a crash loses neither or both.
-      if (channel) await channelHooks()?.answered(tx, channel, { run, conversationId: conv.id, ownerId: conv.ownerId, status, text });
+      if (place) await channelHooks()?.answered(tx, place.channel, { run, conversationId: conv.id, ownerId: conv.ownerId, thread: place.thread, status, text });
     });
-    if (channel) channelHooks()?.wake();
+    if (place) channelHooks()?.wake();
   }
   await db.update(conversations).set({
     sessionId: run.sessionId ?? conv.sessionId, lastMessageAt: new Date(),
@@ -740,8 +756,9 @@ async function proposalDecided(proposalId: string): Promise<void> {
   const text = proposalOutcomeNotice(outcome);
   // Decided with a button in the messenger, the assistant goes on there; decided in the app, in the app.
   const channel = row.decidedIn && row.decidedIn === conv.channel && !conv.channelDetachedAt ? row.decidedIn : null;
+  const thread = channel ? await channelHooks()?.approvalThread(channel, proposalId) : null;
   await db.insert(messages).values({
-    id: ulid(), conversationId: conv.id, role: 'notice', text, status: 'queued', meta: { proposalId, status: view.status, decidedIn: channel ?? 'app', ...(channel ? { channel } : {}) },
+    id: ulid(), conversationId: conv.id, role: 'notice', text, status: 'queued', meta: { proposalId, status: view.status, decidedIn: channel ?? 'app', ...(channel ? { channel } : {}), ...(thread ? { thread } : {}) },
   });
   await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conv.id));
   await queueNextTurn(conv.id, { automatic: true });

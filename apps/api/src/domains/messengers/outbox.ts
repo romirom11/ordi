@@ -18,7 +18,7 @@ import { notify } from '../assistant/service';
 import type { DbOrTx } from '../agents/runs';
 import type { Button, OutboundText } from './adapter';
 import { drawFirst } from './approval-message';
-import { drawFirstSuggestion } from './suggestion-message';
+import { drawFirstSuggestion, forgetDelivery, noteDelivery, type Delivery } from './suggestion-message';
 import { adapterOf, conversationLink, errorKind, liveConnection, personWithAccess, tokenOf, wakeMessengers, type ConnectionRow } from './store';
 import { botLocale, say } from './words';
 
@@ -40,6 +40,8 @@ const sentAgain = (kind: string): boolean => kind === 'answer' || kind === 'appr
 export interface Outgoing {
   connection: Pick<ConnectionRow, 'provider' | 'botId'>;
   chatId: string;
+  /** The thread of the chat it goes to; none: the chat itself. */
+  thread?: string | null;
   /** Null: to an account that is not linked. */
   linkId: string | null;
   key: string;
@@ -55,7 +57,7 @@ export interface Outgoing {
 export async function enqueue(tx: Pick<DbOrTx, 'insert'>, out: Outgoing): Promise<void> {
   if (!out.texts.length) return;
   await tx.insert(messengerMessages).values(out.texts.map((body, i) => ({
-    id: ulid(), provider: out.connection.provider, botId: out.connection.botId, chatId: out.chatId, linkId: out.linkId,
+    id: ulid(), provider: out.connection.provider, botId: out.connection.botId, chatId: out.chatId, threadId: out.thread ?? null, linkId: out.linkId,
     key: out.texts.length > 1 ? `${out.key}:${i}` : out.key, kind: out.kind, body, part: (out.part ?? 0) + i,
     conversationId: out.conversationId ?? null, runId: out.runId ?? null,
   }))).onConflictDoNothing({ target: [messengerMessages.provider, messengerMessages.chatId, messengerMessages.key] });
@@ -124,7 +126,7 @@ async function tellDetached(connection: ConnectionRow, message: MessageRow): Pro
   const [person] = await db.select({ locale: users.locale }).from(messengerLinks).innerJoin(users, eq(users.id, messengerLinks.userId)).where(eq(messengerLinks.id, message.linkId));
   if (!person) return;
   await enqueue(db, {
-    connection, chatId: message.chatId, linkId: message.linkId, key: `detached:${message.runId}`, kind: 'note',
+    connection, chatId: message.chatId, thread: message.threadId, linkId: message.linkId, key: `detached:${message.runId}`, kind: 'note',
     texts: line(connection.provider, say(botLocale(person.locale), 'detached', { link: conversationLink(message.conversationId) })),
   });
 }
@@ -132,19 +134,24 @@ async function tellDetached(connection: ConnectionRow, message: MessageRow): Pro
 async function sendOne(connection: ConnectionRow, message: MessageRow): Promise<void> {
   const why = await heldBack(connection, message);
   // An approval is written as it is sent: about the records as they are then, with ids for its buttons that are nowhere else.
-  const drawn: { text: OutboundText; buttons?: Button[][]; then?: Partial<MessageRow> } | null = why ? null
+  const drawn: { text: OutboundText; buttons?: Button[][]; then?: Partial<MessageRow>; delivery?: Delivery } | null = why ? null
     : message.kind === 'approval' ? await drawFirst(message) : message.kind === 'suggestion' ? await drawFirstSuggestion(message) : message.body ? { text: message.body as OutboundText } : null;
   if (!drawn) {
     await settle(message.id, { status: 'dropped', body: null, lastError: why ?? 'Nothing to send' });
     if (why === DETACHED) await tellDetached(connection, message);
     return;
   }
-  const result = await adapterOf(connection.provider).send(tokenOf(connection), message.chatId, drawn.text, drawn.buttons);
+  if (drawn.delivery && !await noteDelivery(drawn.delivery)) {
+    await settle(message.id, { status: 'dropped', body: null, lastError: 'It came to them today already' });
+    return;
+  }
+  const result = await adapterOf(connection.provider).send(tokenOf(connection), message.chatId, drawn.text, drawn.buttons, message.threadId);
   if (result.ok) {
     await settle(message.id, { status: 'sent', body: null, lastError: null, sentAt: new Date(), externalMessageId: result.messageId, ...drawn.then });
     if (message.kind === 'answer') await readThere(message);
     return;
   }
+  if (drawn.delivery && result.kind !== 'unknown') await forgetDelivery(drawn.delivery);
   if (result.kind === 'refused') {
     await settle(message.id, { status: 'failed', body: null, lastError: result.error });
     return;

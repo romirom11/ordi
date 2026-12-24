@@ -199,7 +199,7 @@ async function finish(connection: ConnectionRow, { press, reply, button, unknown
   const adapter = adapterOf(connection.provider);
   const token = tokenOf(connection);
   // At once, before anything is worked out: the button shows a wait until then.
-  const answered = adapter.answerPress(token, press.pressId, reply ?? undefined);
+  const answered = adapter.answerPress(token, press.pressId, reply ?? undefined, { passing: !!button });
   if (button) await carryOut(connection, button);
   else if (unknownMessage && reply) await adapter.dropButtons(token, press.chatId, press.messageId);
   await answered;
@@ -235,7 +235,7 @@ async function askAnew(connection: ConnectionRow, a: Approval, leave: () => Prom
   const { message } = a;
   await getDb().db.transaction(async (tx) => {
     await tx.insert(messengerMessages).values({
-      id: ulid(), provider: message.provider, botId: message.botId, chatId: message.chatId, linkId: message.linkId, key: `${approvalKey(a.proposal.id)}:${ulid()}`, kind: 'approval',
+      id: ulid(), provider: message.provider, botId: message.botId, chatId: message.chatId, threadId: message.threadId, linkId: message.linkId, key: `${approvalKey(a.proposal.id)}:${ulid()}`, kind: 'approval',
       proposalId: a.proposal.id, view: 'changed', body: message.body, conversationId: message.conversationId, runId: message.runId,
     });
     await tx.update(messengerMessages).set({ view: 'replace' }).where(eq(messengerMessages.id, message.id));

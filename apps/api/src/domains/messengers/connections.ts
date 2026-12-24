@@ -5,10 +5,11 @@
  */
 import { getDb, schema, eq, and, inArray, isNull, ne, sql } from '@ordi/db';
 import { ulid } from 'ulid';
+import { MESSENGER_NAMES } from '@ordi/shared';
 import type { MessengerConnectInput, MessengerConnectionView, MessengerHealth, MessengerMode, MessengerProvider, MessengersSettingsView } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { env } from '../../env';
 import { err } from '../../lib/errors';
+import { publicApiUrl } from '../../lib/public-url';
 import { encrypt, generateToken, sha256 } from '../../lib/crypto';
 import { writeActivity } from '../../core/activity';
 import type { DbOrTx } from '../agents/runs';
@@ -16,18 +17,15 @@ import { detachChannel } from '../assistant/channel';
 import { loadSettings } from '../assistant/settings';
 import { notify } from '../assistant/service';
 import { adapterOf, liveConnection, tokenOf, wakeMessengers, type ConnectionRow } from './store';
+import { currentSlackManifest } from '../integrations/slack-app';
+import { slackAppView } from './slack/install';
 
 const { messengerConnections, messengerLinks, messengerLinkCodes, messengerUpdates, messengerMessages, assistantSettings, assistantConversations } = schema;
 
 /** Where the messenger may send updates: only over https, and not to an address of this machine alone. */
 export function webhookUrl(provider: MessengerProvider): string | null {
-  try {
-    const url = new URL(env.apiUrl);
-    if (url.protocol !== 'https:' || /^(localhost|127\.|\[::1\])/.test(url.host)) return null;
-    return `${env.apiUrl}/api/v1/messengers/${provider}/webhook`;
-  } catch {
-    return null;
-  }
+  const base = publicApiUrl();
+  return base && base + adapterOf(provider).webhookPath;
 }
 
 async function view(row: ConnectionRow): Promise<MessengerConnectionView> {
@@ -35,7 +33,7 @@ async function view(row: ConnectionRow): Promise<MessengerConnectionView> {
     .where(and(eq(messengerLinks.provider, row.provider), eq(messengerLinks.botId, row.botId)));
   return {
     provider: row.provider as MessengerProvider,
-    bot: { name: row.botName, username: row.botUsername, url: adapterOf(row.provider).openUrl({ username: row.botUsername }) },
+    bot: { name: row.botName, username: row.botUsername, url: adapterOf(row.provider).openUrl({ id: row.botId, username: row.botUsername }) },
     mode: row.mode as MessengerMode, health: row.health as MessengerHealth, lastError: row.health === 'ok' ? null : row.lastError,
     lastErrorAt: row.health === 'ok' ? null : row.lastErrorAt?.toISOString() ?? null, lastSeenAt: row.lastSeenAt?.toISOString() ?? null,
     linkedPeople: Number(people?.n ?? 0), connectedAt: row.connectedAt.toISOString(),
@@ -43,20 +41,28 @@ async function view(row: ConnectionRow): Promise<MessengerConnectionView> {
 }
 
 export async function settingsView(): Promise<MessengersSettingsView> {
-  const [row, settings] = await Promise.all([liveConnection('telegram'), loadSettings()]);
-  return { telegram: row ? await view(row) : null, showAmounts: settings.messengerAmounts, webhookUrl: webhookUrl('telegram') };
+  const [telegram, slack, app, manifest, settings] = await Promise.all([liveConnection('telegram'), liveConnection('slack'), slackAppView(), currentSlackManifest(), loadSettings()]);
+  return {
+    telegram: telegram && await view(telegram), slack: slack && await view(slack), slackApp: app, slackManifest: manifest,
+    showAmounts: settings.messengerAmounts, webhookUrl: webhookUrl('telegram'),
+  };
 }
 
 /** Tells the messenger how its messages are fetched, and what to keep of that. Refused, nothing changes here. */
 async function setUp(provider: MessengerProvider, token: string, mode: MessengerMode, opts: { drop: boolean }): Promise<{ webhookSecretHash: string | null }> {
   const adapter = adapterOf(provider);
+  if (!adapter.modes.includes(mode)) throw err.validation(`${MESSENGER_NAMES[provider]} has no such way to get messages`);
   if (mode === 'polling') {
     const done = await adapter.usePolling(token, opts);
     if (!done.ok) throw err.domain(done.error);
     return { webhookSecretHash: null };
   }
   const url = webhookUrl(provider);
-  if (!url) throw err.domain('A webhook needs a public https address: set API_URL to it, or let ordi ask Telegram for messages itself.');
+  if (!url) {
+    throw err.domain(adapter.modes.includes('polling')
+      ? `A webhook needs a public https address: set API_URL to it, or let ordi ask ${MESSENGER_NAMES[provider]} for messages itself.`
+      : `${MESSENGER_NAMES[provider]} sends messages only to a public https address. Set API_URL to it.`);
+  }
   const secret = generateToken(32);
   const done = await adapter.useWebhook(token, url, secret, opts);
   if (!done.ok) throw err.domain(done.error);
@@ -71,10 +77,18 @@ async function forgetWaiting(tx: DbOrTx, provider: string, keepBotId?: string): 
     .where(and(eq(messengerMessages.provider, provider), inArray(messengerMessages.status, ['pending', 'sending']), ...(keepBotId ? [ne(messengerMessages.botId, keepBotId)] : [])));
 }
 
-/** Connects the bot, or a new token of the one connected. Another bot starts without the links of the last. */
-export async function connect(actor: Actor, provider: MessengerProvider, input: MessengerConnectInput): Promise<MessengersSettingsView> {
+/**
+ * Connects the bot, or a new token of the one connected. Another bot starts
+ * without the links of the last. Without `input` the token is that of the app
+ * connected elsewhere in ordi (`installed`).
+ */
+export async function connect(actor: Actor, provider: MessengerProvider, input?: MessengerConnectInput): Promise<MessengersSettingsView> {
   const adapter = adapterOf(provider);
-  const found = await adapter.identify(input.token);
+  const source = adapter.installed ? await adapter.installed() : { ok: true as const, token: input!.token };
+  if (!source.ok) throw err.domain(source.error);
+  const { token } = source;
+  const mode = input?.mode ?? adapter.modes[0]!;
+  const found = await adapter.identify(token);
   if (!found.ok) throw err.domain(found.error, { field: 'token' });
   const { bot } = found;
   if (!bot.username) throw err.domain('This bot has no username. Create it with @BotFather.', { field: 'token' });
@@ -82,11 +96,11 @@ export async function connect(actor: Actor, provider: MessengerProvider, input: 
   const [before] = await db.select().from(messengerConnections).where(eq(messengerConnections.provider, provider));
   const same = before?.botId === bot.id;
   // What piled up while nobody read it is old news; a new token of the running bot loses nothing.
-  const set = await setUp(provider, input.token, input.mode, { drop: !(same && before?.token) });
+  const set = await setUp(provider, token, mode, { drop: !(same && before?.token) });
   if (before?.token && !same && before.mode === 'webhook') await adapter.usePolling(tokenOf(before), { drop: false });
 
   const values = {
-    token: encrypt(input.token), botId: bot.id, botUsername: bot.username, botName: bot.name, mode: input.mode, ...set,
+    token: encrypt(token), botId: bot.id, botUsername: bot.username, botName: bot.name, mode, ...set,
     health: 'ok', lastError: null, lastErrorAt: null, lastSeenAt: null, updateOffset: 0, leaseOwner: null, leaseUntil: null,
     connectedBy: actor.userId, connectedAt: new Date(),
   };
@@ -103,7 +117,7 @@ export async function connect(actor: Actor, provider: MessengerProvider, input: 
     }
     await writeActivity(tx, {
       entityType: 'messenger_connection', entityId: provider, action: 'connected', actorId: actor.userId, actorType: actor.actorType,
-      after: { bot: `@${bot.username}`, mode: input.mode, ...(unlinked ? { unlinkedPeople: unlinked } : {}) },
+      after: { bot: `@${bot.username}`, mode, ...(unlinked ? { unlinkedPeople: unlinked } : {}) },
     });
     return conversations;
   });
@@ -128,6 +142,17 @@ export async function setMode(actor: Actor, provider: MessengerProvider, mode: M
   return settingsView();
 }
 
+/** The bot of ordi's side is gone: its token, the codes, and what waited for it or from it. */
+export async function letGo(tx: DbOrTx, actor: Pick<Actor, 'userId' | 'actorType'>, row: ConnectionRow): Promise<void> {
+  await tx.update(messengerConnections).set({ token: null, webhookSecretHash: null, leaseOwner: null, leaseUntil: null, health: 'ok', lastError: null, lastErrorAt: null, updateOffset: 0 })
+    .where(eq(messengerConnections.id, row.id));
+  await tx.delete(messengerLinkCodes).where(eq(messengerLinkCodes.provider, row.provider));
+  await forgetWaiting(tx, row.provider);
+  await writeActivity(tx, {
+    entityType: 'messenger_connection', entityId: row.provider, action: 'disconnected', actorId: actor.userId, actorType: actor.actorType, before: { bot: `@${row.botUsername}`, mode: row.mode },
+  });
+}
+
 /**
  * Lets the bot go: nothing more is fetched or sent, and its token is
  * forgotten. The links wait for the same bot to come back.
@@ -135,15 +160,7 @@ export async function setMode(actor: Actor, provider: MessengerProvider, mode: M
 export async function disconnect(actor: Actor, provider: MessengerProvider): Promise<MessengersSettingsView> {
   const row = await liveConnection(provider);
   if (!row) throw err.notFound('No bot is connected');
-  await getDb().db.transaction(async (tx) => {
-    await tx.update(messengerConnections).set({ token: null, webhookSecretHash: null, leaseOwner: null, leaseUntil: null, health: 'ok', lastError: null, lastErrorAt: null, updateOffset: 0 })
-      .where(eq(messengerConnections.id, row.id));
-    await tx.delete(messengerLinkCodes).where(eq(messengerLinkCodes.provider, provider));
-    await forgetWaiting(tx, provider);
-    await writeActivity(tx, {
-      entityType: 'messenger_connection', entityId: provider, action: 'disconnected', actorId: actor.userId, actorType: actor.actorType, before: { bot: `@${row.botUsername}`, mode: row.mode },
-    });
-  });
+  await getDb().db.transaction((tx) => letGo(tx, actor, row));
   // Best done, and not needed: a call that still comes is turned away without the secret.
   if (row.mode === 'webhook') await adapterOf(provider).usePolling(tokenOf(row), { drop: false });
   wakeMessengers();

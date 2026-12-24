@@ -3,7 +3,7 @@
  * (plan 2026-12-24-006, R11, KTD7): the answer goes back there, "typing"
  * shows meanwhile, and a turn whose person lost access never starts.
  */
-import { getDb, schema, eq, and, inArray, isNull, sql } from '@ordi/db';
+import { getDb, schema, eq, and, desc, inArray, isNull, sql } from '@ordi/db';
 import { assistantRefusalText } from '@ordi/shared';
 import { env } from '../../env';
 import type { ChannelAnswer, ChannelHooks, ChannelRefused } from '../assistant/channel-hooks';
@@ -15,7 +15,7 @@ import { enqueue, line } from './outbox';
 import { adapterOf, conversationLink, linkOfPerson, liveConnection, personWithAccess, tokenOf, wakeMessengers, type ConnectionRow } from './store';
 import { botLocale, say } from './words';
 
-const { agentRuns, agentProposals, assistantMessages, assistantConversations, messengerLinks, users } = schema;
+const { agentRuns, agentProposals, assistantMessages, assistantConversations, messengerLinks, messengerMessages, users } = schema;
 
 /** Why this person may no longer ask or be answered there, or null (R14). */
 async function accessRefusal(channel: string, ownerId: string, conversationId: string): Promise<string | null> {
@@ -40,7 +40,7 @@ async function answered(tx: DbOrTx, channel: string, answer: ChannelAnswer): Pro
   const here = conversationLink(answer.conversationId);
   const proposed = await tx.select({ id: agentProposals.id }).from(agentProposals)
     .where(and(eq(agentProposals.runId, answer.run.id), eq(agentProposals.status, 'pending'))).orderBy(agentProposals.createdAt, agentProposals.id);
-  const to = { connection, chatId: link.chatId, linkId: link.id, conversationId: answer.conversationId, runId: answer.run.id };
+  const to = { connection, chatId: link.chatId, thread: answer.thread, linkId: link.id, conversationId: answer.conversationId, runId: answer.run.id };
   let texts: OutboundText[] = [];
   // Stopped by the person: they know.
   if (answer.status !== 'cancelled') {
@@ -58,7 +58,7 @@ async function answered(tx: DbOrTx, channel: string, answer: ChannelAnswer): Pro
 }
 
 /** What waited behind a turn is not done: said once, in the chat it was written in. */
-async function refused(tx: DbOrTx, channel: string, { conversationId, ownerId, messageId, refusal }: ChannelRefused): Promise<void> {
+async function refused(tx: DbOrTx, channel: string, { conversationId, ownerId, messageId, thread, refusal }: ChannelRefused): Promise<void> {
   const connection = await liveConnection(channel, tx);
   const link = connection && await linkOfPerson(connection, ownerId, tx);
   const person = link && await personWithAccess(ownerId, tx);
@@ -66,16 +66,23 @@ async function refused(tx: DbOrTx, channel: string, { conversationId, ownerId, m
   // A decision made here waits for its turn as a notice of ordi's: the person wrote nothing.
   const [last] = await tx.select({ role: assistantMessages.role }).from(assistantMessages).where(eq(assistantMessages.id, messageId));
   const text = say(botLocale(person.locale), last?.role === 'notice' ? 'notContinued' : 'notStarted', { reason: assistantRefusalText(person.locale, refusal) });
-  await enqueue(tx, { connection, chatId: link.chatId, linkId: link.id, key: `refused:${messageId}`, kind: 'note', texts: line(channel, text), conversationId });
+  await enqueue(tx, { connection, chatId: link.chatId, thread, linkId: link.id, key: `refused:${messageId}`, kind: 'note', texts: line(channel, text), conversationId });
 }
 
-export const messengerChannelHooks: ChannelHooks = { accessRefusal, answered, refused, wake: wakeMessengers };
+async function approvalThread(channel: string, proposalId: string): Promise<string | null> {
+  const [asked] = await getDb().db.select({ thread: messengerMessages.threadId }).from(messengerMessages)
+    .where(and(eq(messengerMessages.provider, channel), eq(messengerMessages.proposalId, proposalId))).orderBy(desc(messengerMessages.createdAt)).limit(1);
+  return asked?.thread ?? null;
+}
+
+export const messengerChannelHooks: ChannelHooks = { accessRefusal, answered, refused, approvalThread, wake: wakeMessengers };
 
 /** The turns asked for there that are not over: whose chat waits, and for what. */
 async function openTurns(connection: ConnectionRow) {
+  const asked = sql`from assistant_messages m where m.run_id = ${agentRuns.id} and m.meta ->> 'channel' = ${connection.provider}`;
   return getDb().db.select({
     runId: agentRuns.id, status: agentRuns.status, resumesAt: agentRuns.nextAttemptAt, conversationId: assistantConversations.id,
-    chatId: messengerLinks.chatId, linkId: messengerLinks.id, locale: users.locale, timezone: users.timezone,
+    chatId: messengerLinks.chatId, thread: sql<string | null>`(select m.meta ->> 'thread' ${asked} limit 1)`, linkId: messengerLinks.id, locale: users.locale, timezone: users.timezone,
   }).from(agentRuns)
     .innerJoin(assistantConversations, eq(assistantConversations.id, agentRuns.conversationId))
     .innerJoin(messengerLinks, and(eq(messengerLinks.userId, assistantConversations.ownerId), eq(messengerLinks.provider, connection.provider), eq(messengerLinks.botId, connection.botId)))
@@ -83,7 +90,7 @@ async function openTurns(connection: ConnectionRow) {
     .where(and(
       eq(assistantConversations.channel, connection.provider), isNull(assistantConversations.channelDetachedAt), eq(users.isActive, true),
       inArray(agentRuns.status, ['queued', 'claimed', 'running', 'waiting_quota']),
-      sql`exists (select 1 from assistant_messages m where m.run_id = ${agentRuns.id} and m.meta ->> 'channel' = ${connection.provider})`,
+      sql`exists (select 1 ${asked})`,
     )).limit(200);
 }
 
@@ -92,13 +99,13 @@ export async function showProgress(connection: ConnectionRow): Promise<void> {
   const turns = await openTurns(connection);
   if (!turns.length) return;
   const token = tokenOf(connection);
-  const typing = new Set<string>();
+  const typing = new Map<string, (typeof turns)[number]>();
   for (const turn of turns) {
-    if (turn.status !== 'waiting_quota') { typing.add(turn.chatId); continue; }
+    if (turn.status !== 'waiting_quota') { typing.set(`${turn.chatId}/${turn.thread ?? ''}`, turn); continue; }
     if (!turn.resumesAt) continue;
     const locale = botLocale(turn.locale);
     const time = new Intl.DateTimeFormat(locale === 'uk' ? 'uk' : 'en-GB', { hour: '2-digit', minute: '2-digit', timeZone: turn.timezone }).format(turn.resumesAt);
-    await enqueue(getDb().db, { connection, chatId: turn.chatId, linkId: turn.linkId, key: `quota:${turn.runId}`, kind: 'note', texts: line(connection.provider, say(locale, 'waitsForClaude', { time })) });
+    await enqueue(getDb().db, { connection, chatId: turn.chatId, thread: turn.thread, linkId: turn.linkId, key: `quota:${turn.runId}`, kind: 'note', texts: line(connection.provider, say(locale, 'waitsForClaude', { time })) });
   }
-  await Promise.all([...typing].map((chatId) => adapterOf(connection.provider).typing(token, chatId)));
+  await Promise.all([...typing.values()].map((turn) => adapterOf(connection.provider).typing(token, turn.chatId, { thread: turn.thread, locale: botLocale(turn.locale) })));
 }

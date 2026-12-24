@@ -4,10 +4,10 @@
  * link. One account is one person's, and a person has one per messenger.
  */
 import { randomInt } from 'node:crypto';
-import { getDb, schema, eq, and, gt, isNull, inArray, sql } from '@ordi/db';
+import { getDb, schema, eq, and, gt, isNull, inArray, ne, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, MESSENGER_CODE_LENGTH, MESSENGER_CODE_MINUTES, type MessengerLinkCodeView, type MessengerProvider, type MyMessengerView,
+  AGENT_RUN_ACTIVE_STATUSES, MESSENGER_CODE_LENGTH, MESSENGER_CODE_MINUTES, MESSENGER_PROVIDERS, type MessengerLinkCodeView, type MessengerProvider, type MyMessengerView,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
@@ -35,27 +35,48 @@ export function readCode(text: string): string | null {
 }
 
 function botView(connection: ConnectionRow): MyMessengerView['bot'] {
-  return { name: connection.botName, username: connection.botUsername, url: adapterOf(connection.provider).openUrl({ username: connection.botUsername }) };
+  return { name: connection.botName, username: connection.botUsername, url: adapterOf(connection.provider).openUrl({ id: connection.botId, username: connection.botUsername }) };
 }
 
 /** The messengers a person can use, and the account they linked in each. */
 export async function myMessengers(actor: Actor): Promise<MyMessengerView[]> {
-  const connection = await liveConnection('telegram');
-  if (!connection) return [];
-  const [link, { messengerAmounts }] = await Promise.all([linkOfPerson(connection, actor.userId), loadSettings()]);
-  return [{
-    provider: 'telegram', bot: botView(connection),
-    link: link ? { name: link.name, username: link.username, linkedAt: link.createdAt.toISOString(), suggestions: link.suggestions } : null,
-    amounts: messengerAmounts,
-  }];
+  const { messengerAmounts } = await loadSettings();
+  const views = await Promise.all(MESSENGER_PROVIDERS.map(async (provider): Promise<MyMessengerView[]> => {
+    const connection = await liveConnection(provider);
+    if (!connection) return [];
+    const link = await linkOfPerson(connection, actor.userId);
+    return [{
+      provider, bot: botView(connection),
+      link: link ? { name: link.name, username: link.username, linkedAt: link.createdAt.toISOString(), suggestions: link.suggestions } : null,
+      amounts: messengerAmounts,
+    }];
+  }));
+  return views.flat();
 }
 
-/** Whether ordi's suggestions go to the person's linked account too. The worker sends today's at its next look, and no older ones. */
+/**
+ * Whether ordi's suggestions go to this account too. They go to one messenger
+ * at a time, or the day would ring twice: switched on in one, they are off in
+ * the others. Answers where they went before.
+ */
+export async function wantSuggestions(tx: Pick<DbOrTx, 'select' | 'update'>, link: Pick<LinkRow, 'id' | 'userId'>, on: boolean): Promise<MessengerProvider[]> {
+  if (!on) {
+    await tx.update(messengerLinks).set({ suggestions: false }).where(eq(messengerLinks.id, link.id));
+    return [];
+  }
+  const before = await tx.select({ provider: messengerLinks.provider }).from(messengerLinks)
+    .where(and(eq(messengerLinks.userId, link.userId), ne(messengerLinks.id, link.id), eq(messengerLinks.suggestions, true)));
+  // One statement: of two switched on at once, one stays on.
+  await tx.update(messengerLinks).set({ suggestions: sql`${messengerLinks.id} = ${link.id}` }).where(eq(messengerLinks.userId, link.userId));
+  return before.map((b) => b.provider as MessengerProvider);
+}
+
+/** The same, asked for in the profile or by an agent. The worker sends today's at its next look, and no older ones. */
 export async function setSuggestions(actor: Actor, provider: MessengerProvider, on: boolean): Promise<MyMessengerView[]> {
   const connection = await liveConnection(provider);
   const link = connection && await linkOfPerson(connection, actor.userId);
   if (!link) throw err.notFound('No account is linked');
-  await getDb().db.update(messengerLinks).set({ suggestions: on }).where(eq(messengerLinks.id, link.id));
+  await wantSuggestions(getDb().db, link, on);
   return myMessengers(actor);
 }
 
@@ -70,7 +91,7 @@ export async function createLinkCode(actor: Actor, provider: MessengerProvider):
     await tx.delete(messengerLinkCodes).where(and(eq(messengerLinkCodes.provider, provider), eq(messengerLinkCodes.userId, actor.userId)));
     await tx.insert(messengerLinkCodes).values({ id: ulid(), provider, userId: actor.userId, codeHash: sha256(code), expiresAt });
   });
-  return { code, url: adapterOf(provider).openUrl({ username: connection.botUsername }, code), expiresAt: expiresAt.toISOString() };
+  return { code, url: adapterOf(provider).openUrl({ id: connection.botId, username: connection.botUsername }, code), expiresAt: expiresAt.toISOString() };
 }
 
 /** Whose unused, unexpired code this is, without using it. */

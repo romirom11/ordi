@@ -11,6 +11,7 @@
  * A timeout, a dropped connection or a 5xx may have done it: unknown.
  */
 import { env } from '../env';
+import { download } from './download';
 
 interface Answer { ok?: boolean; result?: unknown; error_code?: number; description?: string; parameters?: { retry_after?: number; migrate_to_chat_id?: number } }
 
@@ -68,7 +69,6 @@ export async function telegramCall<T>(
 
 /** What a file's path may be made of: Telegram's are "voice/file_12.oga". Nothing that leads elsewhere. */
 const FILE_PATH = /^(?!.*\.\.)[\w-][\w./-]*$/;
-const FILE_TIMEOUT_MS = 30_000;
 
 /**
  * A file somebody sent the bot (getFile), read into memory up to `maxBytes`.
@@ -82,22 +82,6 @@ export async function telegramFile(token: string, fileId: string, maxBytes: numb
   const { file_path: path, file_size: size } = file.result;
   if ((size ?? 0) > maxBytes) return { ok: false, kind: 'too_large' };
   if (!path || !FILE_PATH.test(path)) return failed;
-  try {
-    const res = await fetch(`${env.telegramApiUrl}/file/bot${token}/${path}`, { redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(FILE_TIMEOUT_MS), ...(signal ? [signal] : [])]) });
-    if (!res.ok) {
-      void res.body?.cancel().catch(() => {});
-      return failed;
-    }
-    const chunks: Uint8Array[] = [];
-    let read = 0;
-    for await (const chunk of (res.body ?? []) as AsyncIterable<Uint8Array>) {
-      read += chunk.byteLength;
-      // Leaving the loop closes the connection: the rest is never read.
-      if (read > maxBytes) return { ok: false, kind: 'too_large' };
-      chunks.push(chunk);
-    }
-    return { ok: true, bytes: Buffer.concat(chunks) };
-  } catch {
-    return failed;
-  }
+  const got = await download(`${env.telegramApiUrl}/file/bot${token}/${path}`, maxBytes, { signal });
+  return got.ok ? { ok: true, bytes: got.bytes } : got;
 }

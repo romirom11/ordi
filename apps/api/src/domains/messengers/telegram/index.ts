@@ -14,6 +14,7 @@ const LONG_POLL_SECONDS = 25;
 /** The most updates one answer holds. */
 const PAGE = 100;
 const ALLOWED = ['message', 'callback_query'];
+const COMMANDS = { new: '/new', stop: '/stop', help: '/help', suggestionsOn: '/suggestions_on', suggestionsOff: '/suggestions_off' };
 const TOKEN_REFUSED = 'Telegram no longer accepts the bot\'s token';
 
 interface TgUser { id: number; is_bot: boolean; first_name?: string; last_name?: string; username?: string; language_code?: string }
@@ -96,6 +97,10 @@ async function post(token: string, method: 'sendMessage' | 'editMessageText', te
 
 export const telegram: MessengerAdapter = {
   provider: 'telegram',
+  modes: ['polling', 'webhook'],
+  webhookPath: '/api/v1/messengers/telegram/webhook',
+  threads: false,
+  commands: { en: COMMANDS, uk: COMMANDS },
 
   async identify(token) {
     const res = await telegramCall<TgUser>(token, 'getMe');

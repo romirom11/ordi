@@ -57,7 +57,9 @@ export function messengersRoutes() {
 
   app.put('/:provider', guard('agents.manage'), requireSession, async (c) => {
     const provider = providerOf(c.req.param('provider'));
-    return c.json(await connections.connect(currentActor(c), provider, messengerConnectInputSchema.parse(await c.req.json())));
+    // An app connected in Settings → Integrations brings its token: there is nothing to paste.
+    const input = adapterOf(provider).installed ? undefined : messengerConnectInputSchema.parse(await c.req.json());
+    return c.json(await connections.connect(currentActor(c), provider, input));
   });
 
   app.patch('/:provider', guard('agents.manage'), requireSession, async (c) => {
@@ -89,7 +91,7 @@ export function messengerWebhookRoutes() {
     if (raw.length > MAX_BODY) return c.json({ ok: false }, 413);
     let update: unknown;
     try { update = JSON.parse(raw); } catch { return c.json({ ok: true }); }
-    const message = adapterOf('telegram').read(update);
+    const message = adapterOf('telegram').read(update, { id: connection.botId });
     // Not a sign that everything before it is here: that is asked of the messenger (webhookCaughtUp).
     if (message) await storeUpdates(getDb().db, connection, [message]);
     wakeMessengers();

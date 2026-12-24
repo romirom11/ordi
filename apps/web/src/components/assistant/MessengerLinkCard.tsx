@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink } from 'lucide-react';
-import { MESSENGER_NAMES, type MessengerLinkCodeView, type MyMessengerView } from '@ordi/shared';
+import { MESSENGER_NAMES, type MessengerLinkCodeView, type MessengerProvider, type MyMessengerView } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
@@ -23,14 +23,17 @@ extendDict({
     'myMessenger.connect': 'Connect {name}',
     'myMessenger.open': 'Open {name}',
     'myMessenger.openHint': 'Press Start in the chat that opens. {name} on another device? Send this code to {bot}:',
+    'myMessenger.openHint.slack': 'Slack opens the chat with {bot}. Send it this code:',
     'myMessenger.expires': 'Works once, within 10 minutes. Do not share it: whoever sends it writes to the assistant as you.',
     'myMessenger.waiting': 'Waiting for the message from {name}…',
     'myMessenger.expired': 'The code has expired.',
     'myMessenger.again': 'New code',
     'myMessenger.linked': '{account} is connected since {date}',
+    'myMessenger.linkedId': 'Connected since {date}, member ID {account}',
     'myMessenger.linkedToast': '{name} is connected',
     'myMessenger.suggestions': 'Send suggestions there',
     'myMessenger.suggestionsHint': 'What ordi notices also comes to {name}, with buttons: the same number a day and the same hours as in Inbox.',
+    'myMessenger.suggestionsMove': 'They go to one messenger at a time. Now it is {other}; switching them on here moves them.',
     'myMessenger.suggestionsNoAmounts': 'Those about invoices and money stay in ordi, because amounts are not shown in messengers.',
     'myMessenger.chat': 'Open the chat',
     'myMessenger.disconnect': 'Disconnect',
@@ -45,14 +48,17 @@ extendDict({
     'myMessenger.connect': 'Підключити {name}',
     'myMessenger.open': 'Відкрити {name}',
     'myMessenger.openHint': 'Натисніть «Почати» в чаті, що відкриється. {name} на іншому пристрої? Надішліть цей код боту {bot}:',
+    'myMessenger.openHint.slack': 'Slack відкриє чат з {bot}. Надішліть туди цей код:',
     'myMessenger.expires': 'Діє один раз, протягом 10 хвилин. Нікому його не показуйте: хто його надішле, той писатиме асистентові від вашого імені.',
     'myMessenger.waiting': 'Чекаю на повідомлення з {name}…',
     'myMessenger.expired': 'Термін дії коду минув.',
     'myMessenger.again': 'Новий код',
     'myMessenger.linked': '{account} підключено з {date}',
+    'myMessenger.linkedId': 'Підключено з {date}, ID учасника {account}',
     'myMessenger.linkedToast': '{name} підключено',
     'myMessenger.suggestions': 'Надсилати туди підказки',
     'myMessenger.suggestionsHint': 'Те, що помічає ordi, приходитиме і в {name}, з кнопками: стільки ж на день і в ті самі години, що й у Вхідних.',
+    'myMessenger.suggestionsMove': 'Вони приходять в один месенджер. Зараз це {other}; якщо ввімкнути тут, вони перейдуть сюди.',
     'myMessenger.suggestionsNoAmounts': 'Підказки про рахунки й гроші лишаються в ordi, бо суми в месенджерах не показуються.',
     'myMessenger.chat': 'Відкрити чат',
     'myMessenger.disconnect': 'Відключити',
@@ -67,12 +73,23 @@ const button = 'ui-btn inline-flex h-7 items-center justify-center gap-1.5 white
 
 export function MessengerLinkCard() {
   const allowed = useCan()('assistant.use');
-  const [code, setCode] = useState<MessengerLinkCodeView | null>(null);
-  const messengers = useMyMessengers(allowed, !!code).data ?? [];
-  return <>{messengers.map((m) => <LinkRow key={m.provider} messenger={m} code={code} onCode={setCode} />)}</>;
+  const t = useT();
+  const [codes, setCodes] = useState<Partial<Record<MessengerProvider, MessengerLinkCodeView | null>>>({});
+  const messengers = useMyMessengers(allowed, Object.values(codes).some(Boolean)).data ?? [];
+  if (!messengers.length) return null;
+  return (
+    <Card className="p-4">
+      <div className="flex items-center gap-1.5 text-sm font-medium"><AssistantMark size={14} />{t('myMessenger.title')}</div>
+      {messengers.map((m, i) => (
+        <div key={m.provider} className={i ? 'mt-4 border-t border-border pt-4' : undefined}>
+          <LinkRow messenger={m} elsewhere={messengers.find((o) => o.provider !== m.provider && o.link?.suggestions)?.provider ?? null} code={codes[m.provider] ?? null} onCode={(code) => setCodes((was) => ({ ...was, [m.provider]: code }))} />
+        </div>
+      ))}
+    </Card>
+  );
 }
 
-function LinkRow({ messenger: m, code, onCode }: { messenger: MyMessengerView; code: MessengerLinkCodeView | null; onCode: (code: MessengerLinkCodeView | null) => void }) {
+function LinkRow({ messenger: m, elsewhere, code, onCode }: { messenger: MyMessengerView; /** Where the suggestions go now, if not here. */ elsewhere: MessengerProvider | null; code: MessengerLinkCodeView | null; onCode: (code: MessengerLinkCodeView | null) => void }) {
   const translate = useT();
   const qc = useQueryClient();
   const [leaving, setLeaving] = useState(false);
@@ -107,12 +124,11 @@ function LinkRow({ messenger: m, code, onCode }: { messenger: MyMessengerView; c
   }, [code]);
 
   return (
-    <Card className="p-4">
+    <>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
         <div className="min-w-0 flex-1 basis-64">
-          <div className="flex items-center gap-1.5 text-sm font-medium"><AssistantMark size={14} />{t('title')}</div>
           <p className="mt-0.5 text-xs text-muted-foreground">{t('hint')}</p>
-          {m.link && <p className="mt-1.5 break-words text-[13px]">{t('linked').replace('{account}', m.link.username ? `@${m.link.username}` : m.link.name || name).replace('{date}', fmtDate(m.link.linkedAt))}</p>}
+          {m.link && <p className="mt-1.5 break-words text-[13px]">{t(m.provider === 'slack' ? 'linkedId' : 'linked').replace('{account}', m.link.username ? `@${m.link.username}` : m.link.name || name).replace('{date}', fmtDate(m.link.linkedAt))}</p>}
         </div>
         {m.link ? (
           <div className="flex shrink-0 gap-2">
@@ -125,8 +141,8 @@ function LinkRow({ messenger: m, code, onCode }: { messenger: MyMessengerView; c
       </div>
       {m.link && (
         <div className="mt-3 border-t border-border">
-          <SettingRow label={t('suggestions')} hint={<>{t('suggestionsHint')}{!m.amounts && <span className="block">{t('suggestionsNoAmounts')}</span>}</>} className="pb-0 pt-3">
-            <Switch checked={m.link.suggestions} disabled={suggest.isPending} onChange={(on) => suggest.mutate(on)} label={t('suggestions')} />
+          <SettingRow label={t('suggestions')} hint={<>{t('suggestionsHint')}{elsewhere && <span className="block">{t('suggestionsMove').replace('{other}', MESSENGER_NAMES[elsewhere])}</span>}{!m.amounts && <span className="block">{t('suggestionsNoAmounts')}</span>}</>} className="pb-0 pt-3">
+            <Switch checked={m.link.suggestions} disabled={suggest.isPending} onChange={(on) => suggest.mutate(on)} label={`${t('suggestions')}: ${name}`} />
           </SettingRow>
         </div>
       )}
@@ -137,7 +153,7 @@ function LinkRow({ messenger: m, code, onCode }: { messenger: MyMessengerView; c
           ) : (
             <>
               <a href={code.url} target="_blank" rel="noreferrer noopener" className={`${button} bg-[hsl(var(--action))] text-primary-foreground shadow-sm hover:bg-[hsl(var(--action-hover))]`}>{t('open')} <ExternalLink size={12} aria-hidden /></a>
-              <p className="text-xs text-muted-foreground">{t('openHint')}</p>
+              <p className="text-xs text-muted-foreground">{t(m.provider === 'slack' ? 'openHint.slack' : 'openHint')}</p>
               <p className="select-all font-mono text-base tracking-widest" data-testid="messenger-code">{`${code.code.slice(0, 5)} ${code.code.slice(5)}`}</p>
               <p className="text-xs text-muted-foreground">{t('expires')}</p>
               <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground"><Spinner className="h-3 w-3" />{t('waiting')}</p>
@@ -149,6 +165,6 @@ function LinkRow({ messenger: m, code, onCode }: { messenger: MyMessengerView; c
         open={leaving} onClose={() => setLeaving(false)} onConfirm={() => leave.mutate()} pending={leave.isPending} danger
         title={t('disconnectTitle')} body={t('disconnectBody')} confirmLabel={t('disconnect')}
       />
-    </Card>
+    </>
   );
 }

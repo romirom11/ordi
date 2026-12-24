@@ -246,6 +246,7 @@ describe('the day\'s limit', () => {
     expect(telegram.sent()).toHaveLength(2);
     // Without the messenger it is as it was: what nobody saw took nothing.
     await db().delete(schema.messengerMessages);
+    await db().delete(schema.suggestionDeliveries);
     await runSuggestions(new Date(THU.getTime() + 7_200_000));
     expect((await rows()).filter((r) => r.status === 'open' && r.shownOn).length).toBe(2);
   });

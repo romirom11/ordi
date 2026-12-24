@@ -41,15 +41,15 @@ async function showInstead(connection: ConnectionRow, message: MessageRow, drawn
   await getDb().db.transaction(async (tx) => {
     await dropUnused(tx, message.id);
     if (asks && !quiet) {
-      const { provider, botId, chatId, linkId, kind, proposalId, suggestionId, conversationId, runId } = message;
+      const { provider, botId, chatId, threadId, linkId, kind, proposalId, suggestionId, conversationId, runId } = message;
       await tx.insert(messengerMessages).values({
-        id: ulid(), provider, botId, chatId, linkId, key: `${kind}:${proposalId ?? suggestionId}:${message.id}`, kind, proposalId, suggestionId,
+        id: ulid(), provider, botId, chatId, threadId, linkId, key: `${kind}:${proposalId ?? suggestionId}:${message.id}`, kind, proposalId, suggestionId,
         view: drawn.note ?? drawn.view, body: drawn.head, conversationId, runId,
       }).onConflictDoNothing({ target: [messengerMessages.provider, messengerMessages.chatId, messengerMessages.key] });
     } else if (!asks && !quiet && drawn.view !== 'running' && drawn.view !== 'replaced') {
       // "Working on it" is not worth a message of its own, and instead of a replaced one there is the newer.
       await enqueue(tx, {
-        connection, chatId: message.chatId, linkId: message.linkId, key: `instead:${message.id}:${drawn.view}`, kind: 'note', texts: [drawn.text],
+        connection, chatId: message.chatId, thread: message.threadId, linkId: message.linkId, key: `instead:${message.id}:${drawn.view}`, kind: 'note', texts: [drawn.text],
         // That a conversation is no longer held there is no reason to keep back the line that says so.
         conversationId: drawn.view === 'elsewhere' ? null : message.conversationId, runId: message.runId,
       });
