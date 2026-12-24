@@ -35,6 +35,9 @@ const NAME = 'Olena Sicret';
 
 const DAY = '2026-03-10';
 
+/** All it says, without ids and the budget's `rev`: a random one may hold any figure. */
+const wordsOf = (value: unknown): string => JSON.stringify(value, (k, v) => (k === 'rev' ? undefined : v)).replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, '');
+
 beforeAll(async () => {
   await resetDb();
   await seedChartOfAccounts(getDb().db);
@@ -403,7 +406,7 @@ describe('the budget of a project', () => {
     const people = Object.fromEntries(await Promise.all(Object.entries({ boss, lead, doer }).map(async ([name, who]) => [await id(who), name])));
     return (await budgetRunningOut.find({ db: getDb().db as any, now: new Date() })).map((m) => ({
       to: people[m.people[0]!] ?? 'other', permissions: m.permissions, state: m.facts.state,
-      said: budgetRunningOut.describe(m.facts, { locale: 'en', timezone: 'UTC', today: TODAY }), whole: JSON.stringify([m.facts, m.fingerprint, m.score]),
+      said: budgetRunningOut.describe(m.facts, { locale: 'en', timezone: 'UTC', today: TODAY }), whole: wordsOf([m.facts, m.fingerprint, m.score]),
     }));
   };
 
@@ -417,7 +420,7 @@ describe('the budget of a project', () => {
     expect(all).not.toHaveProperty('payrollHidden');
     const seen = await budget(lead);
     expect(seen).toMatchObject({ payrollHidden: true, money: { used: 200, expenses: 200, share: 0.2, state: 'ok', otherCurrencies: [] } });
-    expect(JSON.stringify(seen)).not.toMatch(/7[35]17/);
+    expect(wordsOf(seen)).not.toMatch(/7[35]17/);
     // A budget they set answers the same way.
     const answer = await ok(owner.get(`/projects/${project}/budget`));
     expect(answer.rev).toBe(seen.rev);
@@ -459,7 +462,7 @@ describe('the budget of a project', () => {
     expect(own.map((r) => r.userId)).toEqual([await id(lead)]);
     // Nobody without costs reads the other one, whoever it was given to.
     expect(rows).toHaveLength(2);
-    expect(JSON.stringify(own)).not.toMatch(/8117|used_up/);
+    expect(wordsOf(own)).not.toMatch(/8117|used_up/);
   });
 
   it('is one card when the lead sees costs, and needs them only when payroll is in it', async () => {

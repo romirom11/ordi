@@ -235,6 +235,8 @@ describe('the numbers', () => {
 /* ─────────────────────────── Who learns of the money ─────────────────────────── */
 
 /** Anything that would tell of money. */
+/** All it says, without the ids: a random one may hold any of the figures. */
+const wordsOf = (value: unknown): string => JSON.stringify(value).replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, '');
 const MONEY = /money|amount|currenc|USD|EUR|8000|8 000|9280|rate|cost|margin/i;
 
 describe('without finance.read (R13)', () => {
@@ -242,7 +244,7 @@ describe('without finance.read (R13)', () => {
     const p = await ae2();
     const view = await read('member', p);
     expect(view.hours).toMatchObject({ budget: 100, used: 76, forecast: 116 });
-    expect(JSON.stringify(view)).not.toMatch(MONEY);
+    expect(wordsOf(view)).not.toMatch(MONEY);
   });
 
   it('a budget in money only reads exactly as no budget at all', async () => {
@@ -311,7 +313,7 @@ describe('a project admin without finance.read', () => {
     await ok(put('owner', p, { amount: 8000, currency: 'USD', period: 'month' }));
     const answer = await ok(put(lead, p, { hours: 100, period: 'total', rev: null }));
     expect(answer.hours).toMatchObject({ budget: 100, period: 'total' });
-    expect(JSON.stringify(answer)).not.toMatch(MONEY);
+    expect(wordsOf(answer)).not.toMatch(MONEY);
     // Each part keeps its own period: a change of the hours' never turns 8 000 a month into 8 000 in all.
     expect(await read('owner', p)).toMatchObject({ hours: { budget: 100, period: 'total' }, money: { budget: 8000, period: 'month' } });
 
@@ -513,12 +515,12 @@ describe('budget_running_out', () => {
     await ae2({ leadId: idOf('member') });
     const card = await cardOf('member');
     expect(said(card)).toEqual(['The budget will not be enough: Acme website', '76 of 100 h used, about 116 h at the end', 'By the estimates: 40 h left on 2 open tasks']);
-    expect(JSON.stringify(card)).not.toMatch(MONEY);
+    expect(wordsOf(card)).not.toMatch(MONEY);
     // The facts that stand behind it are as silent as the words.
     const [match, ...more] = await found(budgetRunningOut);
     expect(more).toEqual([]);
     expect(match).toMatchObject({ people: [idOf('member')], permissions: [] });
-    expect(JSON.stringify([match!.facts, match!.fingerprint])).not.toMatch(/USD|8000|9280|6080/);
+    expect(wordsOf([match!.facts, match!.fingerprint])).not.toMatch(/USD|8000|9280|6080/);
   });
 
   it('when it is the money that is worse, somebody who may see it hears as well', async () => {
@@ -686,7 +688,7 @@ describe('over MCP (R14)', () => {
     await ae2({ key: 'WEB' });
     const view = await (await mcpAs('member'))('get_project_budget', { project: 'WEB' });
     expect(view.hours.budget).toBe(100);
-    expect(JSON.stringify(view)).not.toMatch(MONEY);
+    expect(wordsOf(view)).not.toMatch(MONEY);
   });
 
   it('a guest is told there is none, to read, set or remove', async () => {
