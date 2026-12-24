@@ -128,13 +128,13 @@ describe('rows served as the API serves its tables', () => {
     const { api } = workspace();
     const t = await api.get<Record<string, any>>(`/tasks/${TASKS.web8}?include=labels,assignees,links,comments`);
     expect(keys(t)).toEqual([...columns(db.tasks), 'ref', 'openQuestion', 'labels', 'assignees', 'links', 'comments'].sort());
-    expect(t.assignees.map(keys)).toEqual([['avatar', 'email', 'name', 'userId']]);
+    expect(t.assignees.map(keys)).toEqual([['actorType', 'avatar', 'email', 'name', 'userId']]);
     expect(t.labels.map(keys)).toEqual([['color', 'id', 'name']]);
     // getTask returns a Record<string, unknown>: its literal and its `out.x =` parts.
     const src = apiSource('apps/api/src/domains/projects/service.ts', 'export async function getTask');
     expect(literalKeys(src, 'const out: Record<string, unknown> = {')).toEqual(['openQuestion', 'ref']);
     expect([...src.matchAll(/\bout\.(\w+) =/g)].map((m) => m[1])).toEqual(expect.arrayContaining(['labels', 'assignees', 'links', 'comments']));
-    expect(literalKeys(src, 'out.assignees = await db.select(')).toEqual(['avatar', 'email', 'name', 'userId']);
+    expect(literalKeys(src, 'out.assignees = await db.select(')).toEqual(['actorType', 'avatar', 'email', 'name', 'userId']);
     expect(literalKeys(src, 'out.labels = await db.select(')).toEqual(['color', 'id', 'name']);
   });
 
@@ -364,14 +364,14 @@ describe('computed responses, held to the handler that builds them', () => {
     const { api } = workspace();
     const res = await api.get<Record<string, Record<string, unknown>[]>>('/me/tasks');
     expect(keys(res)).toEqual(['created', 'later', 'overdue', 'today', 'week']);
-    const row = ['id', 'title', 'due_date', 'priority', 'number', 'project_id', 'status_id', 'version', 'key', 'visibility', 'category', 'status_name', 'status_color', 'ref', 'waiting_on_user_id'];
+    const row = ['id', 'title', 'due_date', 'priority', 'number', 'project_id', 'status_id', 'version', 'key', 'visibility', 'category', 'status_name', 'status_color', 'ref', 'waiting_on_user_id', 'agents'];
     expect(keys(res.overdue![0])).toEqual([...row].sort());
     expect(keys(res.created![0])).toEqual([...row, 'has_assignee'].sort());
     expectTypeOf<keyof Out<typeof myTasks>>().toEqualTypeOf<'overdue' | 'today' | 'week' | 'later' | 'created'>();
     // The rows are raw SQL (any[]): the columns it selects, then what withRef adds.
     const src = apiSource('apps/api/src/domains/projects/service.ts', 'export async function myTasks');
     const added = literalKeys(src, 'const withRef = (r: any) => ({');
-    expect(added).toEqual(['ref', 'waiting_on_user_id']);
+    expect(added).toEqual(['agents', 'ref', 'waiting_on_user_id']);
     expect([...selectedColumns(src, 'const assigned = await db.execute(sql`\n    select'), ...added].sort()).toEqual([...row].sort());
     expect([...selectedColumns(src, 'const created = await db.execute(sql`\n    select'), ...added].sort()).toEqual([...row, 'has_assignee'].sort());
   });

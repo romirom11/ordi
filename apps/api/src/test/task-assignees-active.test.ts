@@ -103,7 +103,7 @@ describe('creating a task', () => {
     await addProjectMember(users, ws.projectId, agent.id);
     await getDb().db.update(schema.agentProfiles).set({ enabled: false }).where(eq(schema.agentProfiles.userId, agent.id));
     const task = await newTask('For the profile-off agent', [agent.id]);
-    expect(await assigneesOf(task.id)).toEqual([agent.id]);
+    expect(await assigneesOf(task.id)).toContain(agent.id);
   });
 
   it('refuses a switched-off agent as inactive, before the agent rules are asked', async () => {

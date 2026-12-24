@@ -240,7 +240,8 @@ describe('deactivate with hand-off to an agent', () => {
     const res = await reqAs(users.admin!.cookie).post(`/users/${users.member!.userId}/deactivate`, { reassignTo: agentId });
     expect(res.status).toBe(200);
     expect(await json(res)).toMatchObject({ ok: true, handedOffTasks: 1, reassignTo: agentId });
-    expect(await assigneesOf(open.id)).toEqual([agentId]);
+    // Whoever handed it to the agent is responsible for it now.
+    expect(await assigneesOf(open.id)).toEqual([agentId, users.admin!.userId].sort());
     expect(await isActive(users.member!.userId)).toBe(false);
   });
 
@@ -258,7 +259,7 @@ describe('deactivate with hand-off to an agent', () => {
     await addProjectMember(users, project.id, actor.userId, 'admin');
     const res = await reqAs(actor.cookie).post(`/users/${users.member!.userId}/deactivate`, { reassignTo: agentId });
     expect(res.status).toBe(200);
-    expect(await assigneesOf(open.id)).toEqual([agentId]);
+    expect(await assigneesOf(open.id)).toEqual([agentId, actor.userId].sort());
   });
 
   it('judges each project by the role held there, and refuses the whole hand-over if one fails', async () => {
@@ -294,7 +295,7 @@ describe('deactivate with hand-off to an agent', () => {
     await addProjectMember(users, project.id, actor.userId, 'member');
     const res = await reqAs(actor.cookie).post(`/users/${users.member!.userId}/deactivate`, { reassignTo: agentId });
     expect(res.status).toBe(200);
-    expect(await assigneesOf(open.id)).toEqual([agentId]);
+    expect(await assigneesOf(open.id)).toEqual([agentId, actor.userId].sort());
   });
 
   it('does not name a private project the actor cannot open', async () => {

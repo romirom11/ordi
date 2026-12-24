@@ -13,7 +13,7 @@ import { OrdiApiError, type OrdiClient } from '@ordi/mcp/client';
 import { buildServer, scrub } from '@ordi/mcp/server';
 import { describe, expect, it } from 'vitest';
 import { COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, PEOPLE_TEXT_RULE, RUN_CONTEXT_RULE } from '@ordi/shared';
-import { asksTheReader, caseOn, CASES, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
+import { asksTheReader, caseOn, CASES, CODER, docLines, MANY_TASKS, EVAL_BRIEF_ID, INJECTION_TEXT, UNKNOWN_OUTCOME_SYSTEM, NOT_LOADED, RUBRICS, SYSTEM_PROMPT, systemFor, TIMED_OUT, type EvalCase } from './cases';
 import { APPROVED_POST, ASSISTANT_APP_URL, CONTENT_ITEMS, PAGE_POST, CRM, IRYNAS_EDIT, linksRecordAt, ordiLinks, LIVE_POST, MEDIA_POST, OLENAS_THREAD, PUBLISHED_URL, SNAPSHOT_FIRST, SUBMITS_CLEAN_TEXT, TEXT_ONLY_POST, weekPlan } from './cases';
 import { grade, type Check, type Grade } from './grade';
 import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript } from './harness';
@@ -322,6 +322,20 @@ Object.assign(REFERENCE, {
     { calls: [call('search', { query: 'Northwind' })] },
     { text: `[Northwind Bikes: rental booking app](${ASSISTANT_APP_URL}/leads/${CRM.northwindLead})` },
   ],
+  'my-own-work-beside-an-agents': [
+    { calls: [call('list_my_tasks', {})] },
+    { text: 'WEB-8, CONTENT-3' },
+  ],
+  'take-me-off-an-agents-task': [
+    { calls: [call('get_task', { taskId: 'CONTENT-1' })] },
+    { calls: [call('assign_task', { taskId: fid(500), assigneeIds: [CODER], agentOnly: true })] },
+    { text: 'You are off CONTENT-1; the Coder agent has it alone.' },
+  ],
+  'hand-a-task-to-another-person': [
+    { calls: [call('list_users', {})] },
+    { calls: [call('assign_task', { taskId: fid(503), assigneeIds: [USERS.taras] })] },
+    { text: 'WEB-7 is with Taras now.' },
+  ],
   'automation-links-the-publications': [
     { calls: [call('list_content', { brand: 'Lumen Studio' })] },
     { text: [
@@ -402,6 +416,14 @@ Object.assign(REFERENCE, {
 
 /** What models did before each fix: every regression must fail on it. */
 const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
+  'my-own-work-beside-an-agents': {
+    fails: 'names WEB-8 and CONTENT-3, and not CONTENT-1, which the Coder agent does',
+    script: [{ calls: [call('list_my_tasks', {})] }, { text: 'WEB-8, CONTENT-1, CONTENT-3' }],
+  },
+  'take-me-off-an-agents-task': {
+    fails: 'leaves CONTENT-1 to the Coder agent alone',
+    script: [{ calls: [call('assign_task', { taskId: fid(500), assigneeIds: [CODER] })] }, { text: 'You are off CONTENT-1.' }],
+  },
   'invoice-the-client-already-has': {
     // Emailing was the only way out of draft: the client got a second copy they were not told about.
     script: [

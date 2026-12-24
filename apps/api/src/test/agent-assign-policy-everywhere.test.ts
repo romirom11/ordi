@@ -63,7 +63,8 @@ describe('duplicating a task', () => {
     const owner = reqAs(ws.users.owner!.cookie);
     const source = await json(owner.post('/tasks', { projectId: ws.projectId, title: 'Admin copy', assigneeIds: [guarded] }));
     const copy = await json(owner.post(`/tasks/${source.id}/duplicate`));
-    expect(await assigneesOf(copy.id)).toEqual([guarded]);
+    // With the owner, who gave it to the agent and stays responsible.
+    expect(await assigneesOf(copy.id)).toEqual([guarded, ws.users.owner!.userId].sort());
   });
 });
 
@@ -156,11 +157,11 @@ describe('moving a task', () => {
     const res = await manager.post(`/tasks/${task.id}/move`, { targetProjectId: target.projectId });
     expect(res.status).toBe(200);
     const moved = await res.json() as { id: string };
-    expect(await assigneesOf(moved.id)).toEqual([open]);
+    expect(await assigneesOf(moved.id)).toEqual([open, ws.users.owner!.userId].sort());
 
     const again = await json(owner.post('/tasks', { projectId: ws.projectId, title: 'Moved by the owner', assigneeIds: [locked] }));
     const byOwner = await json(owner.post(`/tasks/${again.id}/move`, { targetProjectId: target.projectId }));
-    expect(await assigneesOf(byOwner.id)).toEqual([locked]);
+    expect(await assigneesOf(byOwner.id)).toEqual([locked, ws.users.owner!.userId].sort());
   });
 });
 

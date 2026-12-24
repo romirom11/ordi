@@ -346,8 +346,11 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   server.tool('update_task_status', 'Change a task status (statusId from get_project_schema); update_task changes the status together with the rest of the card', { taskId: taskIdArg(), statusId: z.string() },
   ({ taskId, statusId }) => wrap(() => client.patch(taskPath(taskId), { statusId })));
 
-  server.tool('assign_task', 'Set who a task is assigned to. assigneeIds replaces the current assignees (ids from list_users); send an empty list to unassign everyone.', { taskId: taskIdArg(), assigneeIds: z.array(z.string()) },
-  ({ taskId, assigneeIds }) => wrap(() => client.patch(taskPath(taskId), { assigneeIds })));
+  server.tool('assign_task', 'Set who a task is assigned to. assigneeIds replaces the current assignees (ids from list_users); send an empty list to unassign everyone. '
+    + 'An agent works beside a responsible person: when assigneeIds names only agents, the people already on the task stay on it, and a task with nobody gets the person who gave it to the agent (you, or whoever you act for). To take the last person off and leave an agent alone, send agentOnly: true.', {
+    taskId: taskIdArg(), assigneeIds: z.array(z.string()),
+    agentOnly: z.boolean().optional().describe('With only agents in assigneeIds: leave the task without a responsible person. Only when asked to take the person off'),
+  }, ({ taskId, assigneeIds, agentOnly }) => wrap(() => client.patch(taskPath(taskId), { assigneeIds, ...(agentOnly ? { agentOnly } : {}) })));
 
   server.tool('comment_on_task', 'Comment on a task (line breaks are preserved). To address people, pass their user ids in mentionUserIds (see list_users) and write @Their Name in the text where the mention belongs; a mentioned person the text does not name is put at the start. If you are blocked until a person answers, use ask_for_input instead: it leaves the task waiting on them and list_answered tells you when they replied.', {
     taskId: taskIdArg(), text: z.string(),

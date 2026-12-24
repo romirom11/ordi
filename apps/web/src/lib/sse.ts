@@ -167,6 +167,8 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     inv(['agent-proposals']);
     inv(['inbox']);
     inv(['assistant']); // a card in the panel
+    inv(['me-tasks']); // the agent on the row waits, or goes on
+    inv(['me', 'tasks']);
     if (data?.taskId) inv(['task', data.taskId]);
     return;
   } else if (type.startsWith('agent.')) {
@@ -176,6 +178,7 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     if (data?.taskId) inv(['task', data.taskId]);
     inv(['tasks']);
     inv(['me-tasks']);
+    inv(['me', 'tasks']);
     inv(['inbox']); // a run that stopped, or one that started again
   } else if (type.startsWith('content.')) {
     // A publication submitted, approved, returned or published: the plan, its

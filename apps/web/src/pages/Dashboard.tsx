@@ -14,6 +14,7 @@ import { QueryFeedback } from '../components/QueryFeedback';
 import { QuickCreateTask } from '../components/QuickCreateTask';
 import { useUsersLookup, type AssistantStatus } from '../lib/queries';
 import { useSolo } from '../lib/solo';
+import { AgentWorkMark, type TaskAgent } from '../components/task/Delegation';
 import { buildConnections, type AgentToken, type OwnToken } from '../components/settings/connections';
 import { extendDict, useT } from '../lib/i18n';
 
@@ -451,6 +452,7 @@ interface MeTask {
   category?: string;
   status_name?: string;
   ref?: string;
+  agents?: TaskAgent[];
 }
 interface MeTasksResponse {
   overdue: MeTask[];
@@ -756,6 +758,7 @@ export function DashboardPage() {
                     <PriorityIcon priority={task.priority} size={14} />
                     {taskRef(task) && <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{taskRef(task)}</span>}
                     <span className="flex-1 truncate">{task.title}</span>
+                    <AgentWorkMark agents={task.agents} />
                     {task.due_date && (
                       <span className={cn('inline-flex shrink-0 items-center gap-1 text-xs tabular-nums', overdue ? 'text-destructive' : 'text-muted-foreground')}>
                         {overdue && <><AlertTriangle size={12} aria-hidden /><span className="sr-only">{t('date.overdue')} </span></>}

@@ -395,7 +395,7 @@ const writeSchema = {
   dueDate: z.string().nullable().optional().describe('YYYY-MM-DD – the date the task sits on in the calendar, i.e. the publication date of a post'),
   startDate: z.string().nullable().optional().describe('YYYY-MM-DD'),
   labels: z.array(z.string()).optional().describe('Label ids or names; replaces the label set'),
-  assigneeIds: z.array(z.string()).optional().describe('User ids (see list_users)'),
+  assigneeIds: z.array(z.string()).optional().describe('User ids (see list_users). Naming only agents keeps the people on the task, or makes whoever gives it to the agent responsible (see assign_task)'),
   reporterId: z.string().nullable().optional().describe('User id of who set the task – the person to ask what it is for (see list_users). Defaults to you on create; set it when you file a task on someone\'s behalf. null clears it'),
   customFields: z.record(z.string(), z.unknown()).optional().describe('Keyed by custom field key, e.g. { platform: "linkedin", rubric: "case-study" } (see list_custom_fields); merged by key on update, null clears one'),
   parentId: z.string().nullable().optional().describe('Id or ref (such as ORD-12) of the parent task (see list_tasks / get_task) – makes this a subtask; the parent must be in the same project. null makes it a top-level task again'),
@@ -961,7 +961,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
       ...compact(task, vocab, labels.map((l) => l.id)),
       text: task.description ? toAgent(docToText(task.description)) : '',
       statusCategory: vocab.statuses.find((s) => s.id === task.statusId)?.category ?? null,
-      assignees: ((task.assignees as Row[] | undefined) ?? []).map((a) => ({ userId: a.userId, name: a.name })),
+      assignees: ((task.assignees as Row[] | undefined) ?? []).map((a) => ({ userId: a.userId, name: a.name, ...(a.actorType === 'agent' ? { agent: true } : {}) })),
       links: ((task.links as Row[] | undefined) ?? []).map((l) => ({ id: l.id, url: l.url, title: l.title })),
       ...thread,
       // The open question the task waits on (ask_for_input), if any.

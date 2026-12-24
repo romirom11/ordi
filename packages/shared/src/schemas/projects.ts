@@ -156,6 +156,13 @@ export const projectTypeOrderSchema = z.object({
   ids: z.array(idSchema).min(1),
 });
 
+/**
+ * With `assigneeIds` that name only agents: leave the task without a
+ * responsible person. Without it the people on the task stay, or whoever gives
+ * it to the agent becomes responsible.
+ */
+const agentOnlySchema = z.boolean().optional();
+
 export const taskInputSchema = z.object({
   projectId: idSchema,
   title: z.string().min(1),
@@ -170,6 +177,7 @@ export const taskInputSchema = z.object({
   estimate: z.number().nullable().optional(),
   cycleId: idSchema.nullable().optional(),
   assigneeIds: z.array(idSchema).default([]),
+  agentOnly: agentOnlySchema,
   labelIds: z.array(idSchema).default([]),
   /** Who set the task; defaults to the caller, null files it without one. */
   reporterId: idSchema.nullable().optional(),
@@ -189,6 +197,7 @@ export const taskUpdateSchema = z.object({
   estimate: z.number().nullable().optional(),
   cycleId: idSchema.nullable().optional(),
   assigneeIds: z.array(idSchema).optional(),
+  agentOnly: agentOnlySchema,
   labelIds: z.array(idSchema).optional(),
   /** Who set the task; null clears it. */
   reporterId: idSchema.nullable().optional(),
@@ -221,6 +230,7 @@ export const bulkTaskUpdateSchema = z.object({
   taskIds: z.array(idSchema).min(1).max(BULK_TASK_LIMIT, `Edit at most ${BULK_TASK_LIMIT} tasks at once`),
   statusId: idSchema.optional(),
   assigneeIds: z.array(idSchema).optional(),
+  agentOnly: agentOnlySchema,
   labelIds: z.array(idSchema).optional(),
   cycleId: idSchema.nullable().optional(),
   milestoneId: idSchema.nullable().optional(),

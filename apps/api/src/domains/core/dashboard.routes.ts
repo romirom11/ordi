@@ -204,6 +204,10 @@ async function loadDashboard(actor: Actor, id: string, mode: 'view' | 'edit') {
   return dash;
 }
 
+/** A person an agent does the task for: the work is counted once, for the agent. */
+const BESIDE_AGENT = sql`(exists (select 1 from users u where u.id = ta.user_id and u.actor_type = 'user')
+  and exists (select 1 from task_assignees tb join users b on b.id = tb.user_id where tb.task_id = ta.task_id and b.actor_type = 'agent' and b.is_active))`;
+
 /** The widget's points. A sum of money names its `currency`, one point per key and currency: they never add up to one. */
 async function computeWidget(source: string, cfg: any, actor: any): Promise<any[]> {
   const { db } = getDb();
@@ -228,7 +232,7 @@ async function computeWidget(source: string, cfg: any, actor: any): Promise<any[
       select ${groupExpr} as key, ${value} as value
       from tasks t
       join task_statuses ts on ts.id = t.status_id
-      left join task_assignees ta on ta.task_id = t.id
+      left join task_assignees ta on ta.task_id = t.id and not ${BESIDE_AGENT}
       where t.deleted_at is null and t.project_id in ${sql.raw('(' + projectIds.map((id: string) => `'${id}'`).join(',') + ')')}
       group by key`);
     return rows as any[];

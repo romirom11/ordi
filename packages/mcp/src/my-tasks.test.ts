@@ -110,6 +110,17 @@ describe('list_my_tasks', () => {
     expect(week.nextCursor).toBeNull();
   });
 
+  it('says which agents do a task the person is only responsible for, and what each is doing', async () => {
+    const res = meTasks();
+    res.overdue[0]!.agents = [{ id: 'u-coder', name: 'Coder', avatar: 'x.png', state: 'needs_input', waitingOn: 'u-marko' }];
+    res.today[0]!.agents = [{ id: 'u-coder', name: 'Coder', avatar: null, state: null, waitingOn: null }];
+    const { call } = await connect(res);
+    const { data } = await call();
+    expect(data[0].agents).toEqual([{ id: 'u-coder', name: 'Coder', state: 'needs_input', waitingOn: 'u-marko' }]);
+    expect(data[1].agents).toEqual([{ id: 'u-coder', name: 'Coder', state: null }]);
+    expect(data[2]).not.toHaveProperty('agents');
+  });
+
   it('lists what the person filed with scope created', async () => {
     const { call } = await connect(meTasks());
     const created = await call({ scope: 'created' });

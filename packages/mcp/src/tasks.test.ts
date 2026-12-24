@@ -339,6 +339,14 @@ describe('opening a card', () => {
     expect(card.assignees).toEqual([{ userId: 'u1', name: 'Roman' }]);
   });
 
+  it('assign_task sends the list as given, and agentOnly only when asked', async () => {
+    const api = fakeOrdi();
+    const client = await connect(api.client);
+    await client.callTool({ name: 'assign_task', arguments: { taskId: 't1', assigneeIds: ['u-coder'] } });
+    await client.callTool({ name: 'assign_task', arguments: { taskId: 't1', assigneeIds: ['u-coder'], agentOnly: true } });
+    expect(api.patches.map((p) => p.body)).toEqual([{ assigneeIds: ['u-coder'] }, { assigneeIds: ['u-coder'], agentOnly: true }]);
+  });
+
   it('returns the latest comments and pages back through a long thread by cursor', async () => {
     const api = fakeOrdi({ tasks: [{ id: 't1', number: 1, projectId: PROJECT.id, title: 'Long thread', statusId: 'st-idea', priority: 'none', labelIds: [], customFields: {}, version: 1 }] });
     const id = (n: number) => `c${String(n).padStart(3, '0')}`;
