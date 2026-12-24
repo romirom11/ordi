@@ -12,7 +12,7 @@
  * Balance/revenue queries therefore sum over ALL transactions (reversals net
  * out); `void` is a journal display flag, not a filter.
  */
-import { getDb, schema, eq, and, sql, desc, inArray } from '@ordi/db';
+import { getDb, schema, eq, and, or, sql, desc, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
 import type { AccountType } from '@ordi/shared';
 import type { Actor } from '../../context';
@@ -191,22 +191,38 @@ export async function reverseSource(actor: By | null, sourceType: string, source
 }
 
 // ─── document hooks (accrual-light) ───────────────────────────────────────────
-interface InvoiceLike { id: string; number: string; total: string; currency: string; issueDate: string; projectId: string | null; companyId: string | null }
+interface InvoiceLike { id: string; number: string; total: string; currency: string; issueDate: string; projectId: string | null; companyId: string | null; incomeAccountId?: string | null }
 
-/** Invoice first issued (sent, or marked as sent) → debit Accounts receivable / credit Client billing. */
+/**
+ * The income account an invoice is booked on: the one its issue entry used,
+ * and before that its category, or the default one. Everything that takes the
+ * income back goes by this, so a category renamed or swapped later leaves no
+ * account with income another one lost. Null only when there is no default yet.
+ */
+export async function invoiceIncomeAccount(inv: { id: string; incomeAccountId: string | null }, db: DbOrTx = getDb().db) {
+  const [booked] = await db.select({ id: schema.ledgerPostings.accountId }).from(schema.ledgerPostings)
+    .innerJoin(schema.ledgerTransactions, eq(schema.ledgerTransactions.id, schema.ledgerPostings.transactionId))
+    .where(and(eq(schema.ledgerTransactions.sourceType, 'invoice'), eq(schema.ledgerTransactions.sourceId, inv.id), eq(schema.ledgerPostings.direction, 'credit')))
+    .limit(1);
+  const id = booked?.id ?? inv.incomeAccountId;
+  const [account] = await db.select().from(schema.accounts).where(id ? eq(schema.accounts.id, id) : eq(schema.accounts.code, SYS.clientBilling));
+  return account ?? null;
+}
+
+/** Invoice first issued (sent, or marked as sent) → debit Accounts receivable / credit its category, Client billing by default. */
 export async function postInvoiceSent(actor: By | null, inv: InvoiceLike, db: DbOrTx = getDb().db, date = today()): Promise<void> {
   const total = Number(inv.total);
   if (!(total > 0)) return;
   if (await postedSourceTx('invoice', inv.id, db)) return; // idempotent
   const ar = await systemAccount(SYS.receivable, db);
-  const revenue = await systemAccount(SYS.clientBilling, db);
+  const revenueId = inv.incomeAccountId ?? (await systemAccount(SYS.clientBilling, db)).id;
   await createTransaction(actor, {
     date,
     description: `Invoice ${inv.number}`,
     sourceType: 'invoice', sourceId: inv.id, projectId: inv.projectId, companyId: inv.companyId,
     postings: [
       { accountId: ar.id, direction: 'debit', amount: total, currency: inv.currency },
-      { accountId: revenue.id, direction: 'credit', amount: total, currency: inv.currency },
+      { accountId: revenueId, direction: 'credit', amount: total, currency: inv.currency },
     ],
   }, db);
 }
@@ -253,21 +269,42 @@ export async function postPayment(
   }, db);
 }
 
+/** Payment corrected → the entry it had is reversed and the corrected one posted. */
+export async function repostPayment(actor: Actor | null, payment: Parameters<typeof postPayment>[1], inv: Parameters<typeof postPayment>[2], db: DbOrTx): Promise<void> {
+  await reverseSource(actor, 'payment', payment.id, `Reversal – payment on invoice ${inv.number} corrected`, db);
+  await postPayment(actor, payment, inv, db);
+}
+
+/**
+ * An invoice filed under another project takes its standing entries along:
+ * whose work the money is for changes, not the money, so nothing is reversed.
+ * A voided entry and its reversal stay together where they were and add up to
+ * nothing there.
+ */
+export async function moveInvoiceToProject(invoiceId: string, projectId: string | null, db: DbOrTx): Promise<void> {
+  const t = schema.ledgerTransactions;
+  await db.update(t).set({ projectId }).where(and(eq(t.status, 'posted'), or(
+    and(eq(t.sourceType, 'invoice'), eq(t.sourceId, invoiceId)),
+    and(eq(t.sourceType, 'payment'), inArray(t.sourceId, db.select({ id: schema.payments.id }).from(schema.payments).where(eq(schema.payments.invoiceId, invoiceId)))),
+    and(eq(t.sourceType, 'credit_note'), inArray(t.sourceId, db.select({ id: schema.creditNotes.id }).from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, invoiceId)))),
+  )));
+}
+
 /** Payment deleted → mirrored reversal restores the receivable. */
 export async function reversePayment(actor: By | null, paymentId: string, invoiceNumber: string, db: DbOrTx = getDb().db): Promise<void> {
   await reverseSource(actor, 'payment', paymentId, `Reversal – payment on invoice ${invoiceNumber} deleted`, db);
 }
 
-/** Credit note → debit Client billing / credit Accounts receivable: less is owed, less was earned. */
+/** Credit note → debit the income account the invoice was booked on / credit Accounts receivable: less is owed, less was earned. */
 export async function postCreditNote(
   actor: By | null,
   note: { id: string; amount: number; date: string },
-  inv: { number: string; currency: string; projectId: string | null; companyId: string | null },
+  inv: { id: string; number: string; currency: string; projectId: string | null; companyId: string | null; incomeAccountId: string | null },
   db: DbOrTx = getDb().db,
 ): Promise<void> {
   if (!(note.amount > 0)) return;
   if (await postedSourceTx('credit_note', note.id, db)) return;
-  const revenue = await systemAccount(SYS.clientBilling, db);
+  const revenue = await invoiceIncomeAccount(inv, db) ?? await systemAccount(SYS.clientBilling, db);
   const ar = await systemAccount(SYS.receivable, db);
   await createTransaction(actor, {
     date: note.date,

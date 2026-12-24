@@ -1,21 +1,22 @@
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link } from '../lib/router';
+import { Link, useNavigate } from '../lib/router';
 import { useCan } from '../lib/auth';
 import { usePageTitle } from '../lib/tabs';
 import { api, appOrigin, ApiError } from '../lib/api';
-import { Button, Input, Select, Textarea, Card, Breadcrumbs, Skeleton, Tooltip, Spinner, fmtMoney, fmtDate, cn } from '../components/ui';
-import { Dialog, DialogBody, DialogFooter, ConfirmDialog, toast } from '../components/overlays';
-import { Send, Download, Ban, CheckCheck, Plus, ExternalLink, FilePlus2, Eye, Banknote, Landmark, Mail, Paperclip, AlertTriangle, Pencil } from 'lucide-react';
-import { invoicePaymentDetails, equivalentAmount, settledAmount } from '@ordi/shared';
+import { Button, Input, Select, Textarea, Card, Breadcrumbs, Skeleton, Spinner, Switch, fmtMoney, fmtDate, cn } from '../components/ui';
+import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, MenuSeparator, toast } from '../components/overlays';
+import { Send, Download, Ban, CheckCheck, Plus, ExternalLink, FilePlus2, Eye, Banknote, Landmark, Mail, Paperclip, AlertTriangle, Pencil, Copy, MoreHorizontal, ReceiptText, Trash2 } from 'lucide-react';
+import { invoicePaymentDetails, equivalentAmount } from '@ordi/shared';
 import { useT, extendDict } from '../lib/i18n';
+import { refreshFinance } from '../lib/financeCache';
 import { openExternal } from '../lib/desktop';
 import { InlineEdit } from '../components/crm/detail';
 
 import { useWorkspaceSettings } from '../components/finance/workspace';
 import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
-import { DateField } from '../components/DatePicker';
 import { DocumentForm } from '../components/finance/DocumentForm';
+import { CreditNoteDialog, PaymentDialog, SettlementCard, type InvoiceCreditNote, type InvoicePayment } from '../components/finance/invoiceSettlement';
 import { QueryFeedback } from '../components/QueryFeedback';
 import { AssistantHere } from '../components/assistant/AssistantContext';
 
@@ -42,7 +43,6 @@ extendDict({
     'finance.sendNoRecipient': 'This company has no billing email. Enter an address here or set it on the company page.',
     'finance.sendInvalidEmail': 'Enter a valid email address.',
     'finance.mailNotConfigured': 'Outgoing email is not configured. Add a sender in Settings → Email to send invoices.',
-    'finance.mailNotConfiguredShort': 'Email is not configured (Settings → Email)',
     'finance.mailSettings': 'Open email settings',
     'finance.resend': 'Send again',
     'finance.sending': 'Sending…',
@@ -62,7 +62,30 @@ extendDict({
     'finance.payableIn': 'Payable in {currency}',
     'finance.rateNote': 'at {rate} {currency} per 1 {base}',
     'finance.receivedIn': 'Received, {currency}',
-    'finance.receivedNote': 'Received {amount} at {rate} {currency} per 1 {base}',
+    'finance.credited': 'Credited',
+    'finance.details': 'Details',
+    'finance.projectLabel': 'Project',
+    'finance.reminders': 'Payment reminders',
+    'finance.remindersOn': 'The client is reminded by email as set in Settings.',
+    'finance.remindersOff': 'Paused. The client gets no reminders about this invoice.',
+    'finance.remindersNoDue': 'Without a due date no reminders go out.',
+    'finance.moreActions': 'More actions',
+    'finance.duplicate': 'Duplicate',
+    'finance.duplicated': 'Copy {number} created as a draft',
+    'finance.duplicateFailed': 'Could not duplicate the invoice',
+    'finance.cancelInvoice': 'Cancel invoice',
+    'finance.cancelInvoiceTitle': 'Cancel {number}?',
+    'finance.cancelInvoiceBody': 'It stays on record but is no longer owed, and hours billed on it can be billed again. This cannot be undone.',
+    'finance.keepInvoice': 'Keep it',
+    'finance.deleteInvoice': 'Delete invoice',
+    'finance.deleteInvoiceTitle': 'Delete {number}?',
+    'finance.deleteDraftBody': 'It is removed for good, and hours billed on it can be billed again.',
+    'finance.deleteIssuedBody': 'The client’s link stops working and nothing is owed any more. If the client already has this invoice, cancel it instead: it then stays on record.',
+    'finance.deleteBlockedTitle': '{number} cannot be deleted',
+    'finance.deleteBlockedBody': 'It has payments, and deleting it would leave that money unexplained. Remove the payments first if they never came.',
+    'finance.deleteBlockedCancel': 'If the client no longer owes the rest, add a credit note or cancel the invoice.',
+    'finance.deleteFailed': 'Could not delete the invoice',
+    'finance.invoiceDeleted': 'Invoice deleted',
     'finance.notes': 'Notes',
     'finance.terms': 'Terms',
     'finance.from': 'From',
@@ -102,7 +125,6 @@ extendDict({
     'finance.sendNoRecipient': 'У компанії немає email для рахунків. Введіть адресу тут або задайте її на сторінці компанії.',
     'finance.sendInvalidEmail': 'Введіть коректну email-адресу.',
     'finance.mailNotConfigured': 'Вихідна пошта не налаштована. Додайте відправника в Налаштування → Пошта, щоб надсилати рахунки.',
-    'finance.mailNotConfiguredShort': 'Пошта не налаштована (Налаштування → Пошта)',
     'finance.mailSettings': 'Відкрити налаштування пошти',
     'finance.resend': 'Надіслати ще раз',
     'finance.sending': 'Надсилаємо…',
@@ -122,7 +144,30 @@ extendDict({
     'finance.payableIn': 'До сплати в {currency}',
     'finance.rateNote': 'за курсом {rate} {currency} за 1 {base}',
     'finance.receivedIn': 'Отримано, {currency}',
-    'finance.receivedNote': 'Отримано {amount} за курсом {rate} {currency} за 1 {base}',
+    'finance.credited': 'Кредит-ноти',
+    'finance.details': 'Деталі',
+    'finance.projectLabel': 'Проєкт',
+    'finance.reminders': 'Нагадування про оплату',
+    'finance.remindersOn': 'Клієнт отримує листи-нагадування, як задано в Налаштуваннях.',
+    'finance.remindersOff': 'Призупинено. Клієнт не отримує нагадувань про цей рахунок.',
+    'finance.remindersNoDue': 'Без терміну оплати нагадування не надсилаються.',
+    'finance.moreActions': 'Інші дії',
+    'finance.duplicate': 'Дублювати',
+    'finance.duplicated': 'Створено копію {number}, це чернетка',
+    'finance.duplicateFailed': 'Не вдалося дублювати рахунок',
+    'finance.cancelInvoice': 'Скасувати рахунок',
+    'finance.cancelInvoiceTitle': 'Скасувати {number}?',
+    'finance.cancelInvoiceBody': 'Рахунок залишиться в історії, але платити за ним уже не треба, а години з нього можна виставити знову. Цю дію не можна повернути.',
+    'finance.keepInvoice': 'Залишити',
+    'finance.deleteInvoice': 'Видалити рахунок',
+    'finance.deleteInvoiceTitle': 'Видалити {number}?',
+    'finance.deleteDraftBody': 'Рахунок зникне назавжди, а години з нього можна буде виставити знову.',
+    'finance.deleteIssuedBody': 'Посилання клієнта перестане працювати, і платити вже не треба. Якщо клієнт уже має цей рахунок, краще скасуйте його: він залишиться в історії.',
+    'finance.deleteBlockedTitle': '{number} не можна видалити',
+    'finance.deleteBlockedBody': 'За ним є оплати, і після видалення ці гроші залишилися б без пояснення. Спершу видаліть оплати, якщо вони не надходили.',
+    'finance.deleteBlockedCancel': 'Якщо решту клієнт уже не винен, додайте кредит-ноту або скасуйте рахунок.',
+    'finance.deleteFailed': 'Не вдалося видалити рахунок',
+    'finance.invoiceDeleted': 'Рахунок видалено',
     'finance.notes': 'Примітки',
     'finance.terms': 'Умови',
     'finance.from': 'Постачальник',
@@ -152,7 +197,6 @@ const STATUS_TONE: Record<string, string> = {
 };
 
 interface InvoiceItem { id?: string; description?: string | null; quantity?: number | string; unitPrice?: number | string; amount?: number | string; taxRateId?: string | null }
-interface Payment { id: string; amount?: number | string; date?: string | null; method?: string | null; reference?: string | null }
 interface Invoice {
   id: string;
   number?: string | null;
@@ -175,7 +219,15 @@ interface Invoice {
   amountCredited?: number | string | null;
   publicToken?: string | null;
   items?: InvoiceItem[];
-  payments?: Payment[];
+  payments?: InvoicePayment[];
+  creditNotes?: InvoiceCreditNote[];
+  projectId?: string | null;
+  /** Null when the reader may not open it. */
+  project?: { id: string; name: string } | null;
+  incomeAccountId?: string | null;
+  /** Its category: the income account it is booked on, or will be. */
+  incomeAccount?: { id: string; name: string } | null;
+  remindersPaused?: boolean;
   notes?: string | null;
   terms?: string | null;
   createdAt?: string | null;
@@ -210,17 +262,14 @@ interface SendPreview {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Today as YYYY-MM-DD (local); the API requires a payment date even when the field is left blank. */
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 export function InvoiceDetailPage({ id }: { id: string }) {
   const t = useT();
   const qc = useQueryClient();
   const can = useCan();
+  const navigate = useNavigate();
   const [showPayment, setShowPayment] = useState(false);
+  const [showCredit, setShowCredit] = useState(false);
+  const [showDelete, setShowDelete] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [showSend, setShowSend] = useState(false);
   const [showMarkSent, setShowMarkSent] = useState(false);
@@ -237,11 +286,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
   // Tab title shows the invoice number, not a generic "Finance".
   usePageTitle(invoice.data?.number ?? undefined);
 
-  const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['invoice', id] });
-    qc.invalidateQueries({ queryKey: ['invoices'] });
-    qc.invalidateQueries({ queryKey: ['finance'] });
-  };
+  const invalidate = () => refreshFinance(qc);
   const saveCustomFields = useMutation({
     mutationFn: (customFields: Record<string, unknown>) =>
       api.patch(`/invoices/${id}`, { customFields, version: invoice.data?.version }),
@@ -304,31 +349,31 @@ export function InvoiceDetailPage({ id }: { id: string }) {
     onSuccess: () => { setShowMarkSent(false); toast(t('finance.markedSent')); invalidate(); },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.markSentFailed')),
   });
-  // `received` is what arrived in the currency the client pays the
-  // equivalent in; `amount` is what it settles, in the invoice's currency.
-  const [pay, setPay] = useState({ amount: '', received: '', date: '', method: 'bank' });
-  const payRate = Number(invoice.data?.exchangeRate ?? 0);
-  const payIn = invoice.data?.paymentCurrency && payRate > 0 ? invoice.data.paymentCurrency : null;
-  const recordPayment = useMutation({
-    mutationFn: () => api.post(`/invoices/${id}/payments`, {
-      amount: Number(pay.amount),
-      currency: invoice.data?.currency ?? 'USD',
-      date: pay.date || todayIso(),
-      method: pay.method,
-      ...(payIn && Number(pay.received) > 0 ? {
-        received: { amount: Number(pay.received), currency: payIn },
-        notes: t('finance.receivedNote')
-          .replace('{amount}', fmtMoney(Number(pay.received), payIn))
-          .replace('{rate}', String(payRate)).replace('{currency}', payIn).replace('{base}', invoice.data?.currency ?? 'USD'),
-      } : {}),
-    }),
+  const duplicate = useMutation({
+    mutationFn: async () => {
+      const { id: copyId } = await api.post<{ id: string }>(`/invoices/${id}/duplicate`);
+      const copy = await api.get<Invoice>(`/invoices/${copyId}`).catch(() => null);
+      return { copyId, number: copy?.number ?? '' };
+    },
+    onSuccess: ({ copyId, number }) => { invalidate(); toast(t('finance.duplicated').replace('{number}', number)); navigate(`/finance/invoices/${copyId}`); },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.duplicateFailed')),
+  });
+  const remove = useMutation({
+    mutationFn: () => api.del(`/invoices/${id}`),
     onSuccess: () => {
-      setShowPayment(false);
-      setPay({ amount: '', received: '', date: '', method: 'bank' });
-      toast(t('finance.paymentRecorded'));
+      toast(t('finance.invoiceDeleted'));
+      // Left before the lists are read again: this page has nothing to read any more.
+      navigate('/finance', { replace: true });
+      qc.removeQueries({ queryKey: ['invoice', id] });
+      qc.removeQueries({ queryKey: ['invoice-send-preview', id] });
       invalidate();
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.paymentFailed')),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.deleteFailed')),
+  });
+  const saveReminders = useMutation({
+    mutationFn: (remindersPaused: boolean) => api.patch(`/invoices/${id}`, { remindersPaused, version: invoice.data?.version }),
+    onSuccess: invalidate,
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('common.saveFailed')),
   });
 
   if (invoice.isLoading) {
@@ -352,10 +397,17 @@ export function InvoiceDetailPage({ id }: { id: string }) {
   const total = Number(iv.total ?? 0);
   const paid = Number(iv.amountPaid ?? 0);
   // Credit notes settle the balance alongside cash (amountPaid is payments only).
-  const outstanding = Math.round((total - paid - Number(iv.amountCredited ?? 0)) * 100) / 100;
+  const credited = Number(iv.amountCredited ?? 0);
+  const isCanceled = iv.status === 'canceled';
+  // A canceled invoice asks for nothing, whatever part of it was paid.
+  const outstanding = isCanceled ? 0 : Math.round((total - paid - credited) * 100) / 100;
   const items = iv.items ?? [];
   const payments = iv.payments ?? [];
   const cancelable = iv.status !== 'paid' && iv.status !== 'canceled';
+  const isDraft = iv.status === 'draft';
+  // A draft asks for nothing yet: it is sent, or marked as sent, before it is paid or credited.
+  const settleable = cancelable && !isDraft && outstanding > 0;
+  const settled = { id: iv.id, currency: cur, outstanding: Math.max(0, outstanding), paymentCurrency: iv.paymentCurrency, exchangeRate: iv.exchangeRate };
   const statusClass = STATUS_TONE[iv.status ?? 'draft'] ?? STATUS_TONE.draft;
 
   const brand = wsQ.data;
@@ -374,6 +426,30 @@ export function InvoiceDetailPage({ id }: { id: string }) {
   const equivalent = iv.paymentCurrency && outstanding > 0 ? equivalentAmount(outstanding, iv.exchangeRate) : null;
 
   const timeline = buildTimeline(iv, payments, t);
+
+  // One action leads, by where the invoice is; the rest wait in the menu.
+  const mailReady = !preview.data || preview.data.mailConfigured;
+  const action = {
+    send: { label: (iv.sends?.length ?? 0) > 0 || iv.sentAt ? t('finance.resend') : t('common.send'), icon: <Send size={14} />, run: openSend, busy: preview.isLoading || send.isPending || !mailReady },
+    markSent: { label: t('finance.markSent'), icon: <CheckCheck size={14} />, run: () => setShowMarkSent(true), busy: markSent.isPending },
+    pay: { label: t('finance.recordPayment'), icon: <Plus size={14} />, run: () => setShowPayment(true) },
+    edit: { label: t('common.edit'), icon: <Pencil size={14} />, run: () => setShowEdit(true) },
+    credit: { label: t('finance.addCreditNote'), icon: <ReceiptText size={14} />, run: () => setShowCredit(true) },
+    duplicate: { label: t('finance.duplicate'), icon: <Copy size={14} />, run: () => duplicate.mutate() },
+    cancel: { label: t('finance.cancelInvoice'), icon: <Ban size={14} />, run: () => setShowCancel(true), danger: true },
+    remove: { label: t('finance.deleteInvoice'), icon: <Trash2 size={14} />, run: () => setShowDelete(true), danger: true },
+  } satisfies Record<string, InvoiceAction>;
+  const actions: InvoiceAction[] = [
+    ...(can('finance.payments') && settleable ? [action.pay] : []),
+    ...(can('finance.send') && cancelable ? (isDraft && !mailReady ? [action.markSent, action.send] : isDraft ? [action.send, action.markSent] : [action.send]) : []),
+    ...(can('finance.write') && iv.status !== 'canceled' ? [action.edit] : []),
+    ...(can('finance.payments') && settleable ? [action.credit] : []),
+    ...(can('finance.write') ? [action.duplicate] : []),
+    ...(can('finance.write') && cancelable ? [action.cancel] : []),
+    ...(can('finance.delete') ? [action.remove] : []),
+  ];
+  const mainAction = cancelable && actions[0] && !actions[0].danger ? actions[0] : null;
+  const menu = mainAction ? actions.slice(1) : actions;
 
   return (
     <div className="launcher-gap mx-auto w-full max-w-4xl p-4 sm:p-8">
@@ -407,40 +483,18 @@ export function InvoiceDetailPage({ id }: { id: string }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
-          {can('finance.write') && cancelable && (
-            <Button size="sm" variant="outline" onClick={() => setShowEdit(true)}><Pencil size={14} /> {t('common.edit')}</Button>
-          )}
-          {can('finance.send') && cancelable && (
-            preview.data && !preview.data.mailConfigured ? (
-              <Tooltip label={t('finance.mailNotConfiguredShort')}>
-                <span className="inline-flex">
-                  <Button size="sm" variant="outline" disabled><Send size={14} /> {t('common.send')}</Button>
-                </span>
-              </Tooltip>
-            ) : (
-              <Button size="sm" variant="outline" onClick={openSend} disabled={preview.isLoading || send.isPending}>
-                <Send size={14} /> {(iv.sends?.length ?? 0) > 0 || iv.sentAt ? t('finance.resend') : t('common.send')}
-              </Button>
-            )
-          )}
+          {mainAction && <Button size="sm" onClick={mainAction.run} disabled={mainAction.busy}>{mainAction.icon} {mainAction.label}</Button>}
           <Button size="sm" variant="outline" onClick={() => pdf.mutate()} disabled={pdf.isPending}>{pdf.isPending ? <Spinner className="h-3.5 w-3.5" /> : <Download size={14} />} PDF</Button>
-          {can('finance.send') && iv.status === 'draft' && (
-            <Button size="sm" variant="outline" onClick={() => setShowMarkSent(true)} disabled={markSent.isPending}><CheckCheck size={14} /> {t('finance.markSent')}</Button>
+          {menu.length > 0 && (
+            <DropdownMenu align="end" width={220} trigger={<Button size="sm" variant="outline" aria-label={t('finance.moreActions')} disabled={duplicate.isPending}>{duplicate.isPending ? <Spinner className="h-3.5 w-3.5" /> : <MoreHorizontal size={15} />}</Button>}>
+              {menu.map((m, i) => (
+                <Fragment key={m.label}>
+                  {m.danger && i > 0 && !menu[i - 1]!.danger && <MenuSeparator />}
+                  <MenuItem icon={m.icon} onSelect={m.run} danger={m.danger} disabled={m.busy}>{m.label}</MenuItem>
+                </Fragment>
+              ))}
+            </DropdownMenu>
           )}
-          {/* A draft asks for nothing yet: it is sent, or marked as sent, before it is paid. */}
-          {can('finance.payments') && outstanding > 0 && iv.status !== 'draft' && iv.status !== 'canceled' && (
-            <Button
-              size="sm"
-              onClick={() => {
-                // Prefill with the outstanding amount and today's date.
-                setPay((p) => ({ ...p, amount: String(outstanding), received: payIn ? String(equivalentAmount(outstanding, payRate) ?? '') : '', date: todayIso() }));
-                setShowPayment(true);
-              }}
-            >
-              <Plus size={14} /> {t('finance.recordPayment')}
-            </Button>
-          )}
-          {can('finance.write') && cancelable && <Button size="sm" variant="destructive" onClick={() => setShowCancel(true)} disabled={cancel.isPending}><Ban size={14} /> {t('common.cancel')}</Button>}
         </div>
       </div>
 
@@ -496,20 +550,20 @@ export function InvoiceDetailPage({ id }: { id: string }) {
         <table className="w-full text-[13px]">
           <thead>
             <tr className="border-b border-border text-left text-xs text-muted-foreground">
-              <th className="px-4 py-2 font-medium">{t('public.description')}</th>
-              <th className="px-4 py-2 text-right font-medium">{t('public.qty')}</th>
-              <th className="px-4 py-2 text-right font-medium">{t('finance.unitPrice')}</th>
-              <th className="px-4 py-2 text-right font-medium">{t('public.amount')}</th>
+              <th className="px-2.5 py-2 sm:px-4 font-medium">{t('public.description')}</th>
+              <th className="px-2.5 py-2 sm:px-4 text-right font-medium">{t('public.qty')}</th>
+              <th className="px-2.5 py-2 sm:px-4 text-right font-medium">{t('finance.unitPrice')}</th>
+              <th className="px-2.5 py-2 sm:px-4 text-right font-medium">{t('public.amount')}</th>
             </tr>
           </thead>
           <tbody>
-            {items.length === 0 && <tr><td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">{t('finance.noLineItems')}</td></tr>}
+            {items.length === 0 && <tr><td colSpan={4} className="px-2.5 py-6 sm:px-4 text-center text-muted-foreground">{t('finance.noLineItems')}</td></tr>}
             {items.map((it, i) => (
               <tr key={it.id ?? String(i)} className="border-b border-border/70 last:border-0">
-                <td className="px-4 py-2.5">{it.description ?? '–'}</td>
-                <td className="px-4 py-2.5 text-right tabular-nums text-muted-foreground">{Number(it.quantity ?? 0)}</td>
-                <td className="px-4 py-2.5 text-right tabular-nums text-muted-foreground">{fmtMoney(it.unitPrice ?? 0, cur)}</td>
-                <td className="px-4 py-2.5 text-right font-medium tabular-nums">{fmtMoney(it.amount ?? Number(it.quantity ?? 0) * Number(it.unitPrice ?? 0), cur)}</td>
+                <td className="px-2.5 py-2.5 sm:px-4">{it.description ?? '–'}</td>
+                <td className="px-2.5 py-2.5 sm:px-4 text-right tabular-nums text-muted-foreground">{Number(it.quantity ?? 0)}</td>
+                <td className="px-2.5 py-2.5 sm:px-4 text-right tabular-nums text-muted-foreground">{fmtMoney(it.unitPrice ?? 0, cur)}</td>
+                <td className="px-2.5 py-2.5 sm:px-4 text-right font-medium tabular-nums">{fmtMoney(it.amount ?? Number(it.quantity ?? 0) * Number(it.unitPrice ?? 0), cur)}</td>
               </tr>
             ))}
           </tbody>
@@ -549,12 +603,13 @@ export function InvoiceDetailPage({ id }: { id: string }) {
             {hasTax && (
               <Row label={iv.taxRateLabel ? `${t('public.tax')} (${iv.taxRateLabel})` : t('public.tax')} value={fmtMoney(iv.taxTotal ?? 0, cur)} />
             )}
-            {paid > 0 ? (
+            {paid > 0 || credited > 0 || isCanceled ? (
               <>
                 <div className={cn((hasDiscount || hasTax) && 'border-t border-border pt-2')}>
                   <Row label={t('common.total')} value={fmtMoney(total, cur)} bold />
                 </div>
-                <Row label={t('public.paid')} value={fmtMoney(paid, cur)} />
+                {paid > 0 && <Row label={t('public.paid')} value={fmtMoney(paid, cur)} />}
+                {credited > 0 && <Row label={t('finance.credited')} value={fmtMoney(credited, cur)} />}
                 <div className="border-t border-border pt-2">
                   <Row label={t('finance.outstanding')} value={fmtMoney(Math.max(0, outstanding), cur)} bold accent={outstanding > 0} />
                 </div>
@@ -575,6 +630,37 @@ export function InvoiceDetailPage({ id }: { id: string }) {
           </dl>
         </Card>
       </div>
+
+      {(!isDraft || payments.length > 0) && (
+        <div className="mt-6">
+          <SettlementCard invoice={settled} payments={payments} creditNotes={iv.creditNotes ?? []} editable={can('finance.payments')} correctable={iv.status !== 'canceled'} />
+        </div>
+      )}
+
+      {/* How it is filed and followed up: for the team, not on the document. */}
+      <Card className="mt-6 overflow-hidden text-[13px]">
+        <div className="border-b border-border px-4 py-2.5 font-medium">{t('finance.details')}</div>
+        <dl className="divide-y divide-border">
+          <Detail label={t('finance.projectLabel')}>
+            {iv.project ? <Link to={`/projects/${iv.project.id}`} className="break-words text-primary hover:underline">{iv.project.name}</Link>
+              : <span className="text-muted-foreground">{t(iv.projectId ? 'finance.hiddenProject' : 'finance.noProject')}</span>}
+          </Detail>
+          {iv.incomeAccount && <Detail label={t('finance.category')}>{iv.incomeAccount.name}</Detail>}
+          {cancelable && (
+            <Detail label={t('finance.reminders')}>
+              <span className="flex items-center justify-end gap-3">
+                <span className="text-xs text-muted-foreground">{t(iv.remindersPaused ? 'finance.remindersOff' : iv.dueDate ? 'finance.remindersOn' : 'finance.remindersNoDue')}</span>
+                <Switch
+                  checked={!(saveReminders.isPending ? saveReminders.variables : iv.remindersPaused)}
+                  onChange={(on) => saveReminders.mutate(!on)}
+                  disabled={!can('finance.write') || saveReminders.isPending}
+                  label={t('finance.reminders')}
+                />
+              </span>
+            </Detail>
+          )}
+        </dl>
+      </Card>
 
       {/* Notes and terms: printed on the PDF and the public page, editable inline. */}
       <div className="mt-6 grid gap-4 text-[13px] sm:grid-cols-2">
@@ -629,20 +715,19 @@ export function InvoiceDetailPage({ id }: { id: string }) {
             mode="edit"
             itemsEditable={iv.status === 'draft'}
             initial={{
-              companyId: iv.companyId, issueDate: iv.issueDate, endDate: iv.dueDate, currency: iv.currency, language: iv.language,
-              taxRateId: items.find((it) => it.taxRateId)?.taxRateId ?? null,
+              companyId: iv.companyId, projectId: iv.projectId, projectName: iv.project?.name, incomeAccountId: iv.incomeAccountId, issueDate: iv.issueDate, endDate: iv.dueDate, currency: iv.currency, language: iv.language,
               discountType: iv.discountType, discountValue: iv.discountValue, items,
               paymentAccountId: iv.paymentAccountId, paymentCurrency: iv.paymentCurrency, exchangeRate: iv.exchangeRate,
             }}
             pending={edit.isPending}
             submitLabel={t('finance.saveChanges')}
             onCancel={() => setShowEdit(false)}
-            onSubmit={(v) => edit.mutate({
-              issueDate: v.issueDate, dueDate: v.endDate, currency: v.currency, language: v.language,
+            onSubmit={(v, { itemsChanged }) => edit.mutate({
+              projectId: v.projectId, issueDate: v.issueDate, dueDate: v.endDate, currency: v.currency, language: v.language,
               discountType: v.discountType, discountValue: v.discountValue,
               paymentAccountId: v.paymentAccountId, paymentCurrency: v.paymentCurrency, exchangeRate: v.exchangeRate,
-              // Items travel only while they may change; the API rejects them afterwards.
-              ...(iv.status === 'draft' ? { items: v.items } : {}),
+              // Items and category travel only while they may change; the API rejects them afterwards.
+              ...(isDraft ? { ...(itemsChanged ? { items: v.items } : {}), incomeAccountId: v.incomeAccountId } : {}),
             })}
           />
         )}
@@ -704,51 +789,8 @@ export function InvoiceDetailPage({ id }: { id: string }) {
         </DialogBody>
       </Dialog>
 
-      <Dialog open={showPayment} onClose={() => setShowPayment(false)} title={t('finance.recordPayment')} width={400}>
-        <DialogBody
-          onSubmit={(e) => { e.preventDefault(); if (Number(pay.amount) > 0) recordPayment.mutate(); }}
-        >
-          <div className="grid grid-cols-2 gap-3">
-            {/* Paid as the equivalent: type what arrived, the invoice amount follows at the invoice's rate (and back). */}
-            {payIn && (
-              <div className="col-span-2 space-y-1">
-                <label htmlFor="pay-received" className="text-xs font-medium text-muted-foreground">{t('finance.receivedIn').replace('{currency}', payIn)}</label>
-                <Input
-                  id="pay-received" autoFocus type="number" min={0} step="0.01" value={pay.received}
-                  onChange={(e) => {
-                    const received = e.target.value;
-                    setPay((p) => ({ ...p, received, amount: Number(received) > 0 ? String(settledAmount(Number(received), payRate, outstanding)) : '' }));
-                  }}
-                />
-              </div>
-            )}
-            <div className="space-y-1">
-              <label htmlFor="pay-amount" className="text-xs font-medium text-muted-foreground">{payIn ? `${t('public.amount')}, ${cur}` : t('public.amount')}</label>
-              <Input
-                id="pay-amount" autoFocus={!payIn} type="number" min={0} step="0.01" value={pay.amount}
-                onChange={(e) => {
-                  const amount = e.target.value;
-                  setPay((p) => ({ ...p, amount, received: payIn && Number(amount) > 0 ? String(equivalentAmount(Number(amount), payRate) ?? '') : p.received }));
-                }}
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">{t('common.date')}</label>
-              <DateField value={pay.date} onChange={(v) => setPay((p) => ({ ...p, date: v ?? '' }))} clearable={false} />
-            </div>
-            <div className="col-span-2 space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">{t('finance.method')}</label>
-              <Select value={pay.method} onChange={(e) => setPay((p) => ({ ...p, method: e.target.value }))} className="block w-full">
-                {['bank', 'card', 'cash', 'other'].map((m) => <option key={m} value={m}>{t(`finance.method.${m}`)}</option>)}
-              </Select>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setShowPayment(false)}>{t('common.cancel')}</Button>
-            <Button type="submit" size="sm" disabled={recordPayment.isPending}>{t('common.save')}</Button>
-          </DialogFooter>
-        </DialogBody>
-      </Dialog>
+      {showPayment && <PaymentDialog invoice={settled} onClose={() => setShowPayment(false)} />}
+      {showCredit && <CreditNoteDialog invoice={settled} onClose={() => setShowCredit(false)} />}
 
       <ConfirmDialog
         open={showMarkSent}
@@ -764,19 +806,43 @@ export function InvoiceDetailPage({ id }: { id: string }) {
         open={showCancel}
         onClose={() => setShowCancel(false)}
         onConfirm={() => cancel.mutate()}
-        title={t('common.cancel')}
-        body={t('finance.cancelInvoiceConfirm')}
-        confirmLabel={t('common.cancel')}
+        title={t('finance.cancelInvoiceTitle').replace('{number}', iv.number ?? '')}
+        body={t('finance.cancelInvoiceBody')}
+        confirmLabel={t('finance.cancelInvoice')}
+        cancelLabel={t('finance.keepInvoice')}
         danger
         pending={cancel.isPending}
       />
+
+      {payments.length > 0 ? (
+        <Dialog open={showDelete} onClose={() => setShowDelete(false)} title={t('finance.deleteBlockedTitle').replace('{number}', iv.number ?? '')} width={400}>
+          <DialogBody>
+            <p className="text-[13px] text-muted-foreground">{t('finance.deleteBlockedBody')}</p>
+            {settleable && <p className="text-[13px] text-muted-foreground">{t('finance.deleteBlockedCancel')}</p>}
+            <DialogFooter><Button type="button" size="sm" variant="outline" onClick={() => setShowDelete(false)}>{t('common.close')}</Button></DialogFooter>
+          </DialogBody>
+        </Dialog>
+      ) : (
+        <ConfirmDialog
+          open={showDelete}
+          onClose={() => setShowDelete(false)}
+          onConfirm={() => remove.mutate()}
+          title={t('finance.deleteInvoiceTitle').replace('{number}', iv.number ?? '')}
+          body={t(cancelable && !isDraft ? 'finance.deleteIssuedBody' : 'finance.deleteDraftBody')}
+          confirmLabel={t('common.delete')}
+          danger
+          pending={remove.isPending}
+        />
+      )}
     </div>
   );
 }
 
+interface InvoiceAction { label: string; icon: ReactNode; run: () => void; danger?: boolean; busy?: boolean }
+
 interface TimelineEvent { label: string; date?: string | null; icon: ReactNode; tone?: 'success' | 'destructive' | 'muted' }
 
-function buildTimeline(iv: Invoice, payments: Payment[], t: (k: string, f?: string) => string): TimelineEvent[] {
+function buildTimeline(iv: Invoice, payments: InvoicePayment[], t: (k: string, f?: string) => string): TimelineEvent[] {
   const events: TimelineEvent[] = [];
   events.push({ label: t('finance.timelineCreated'), date: iv.issueDate ?? iv.createdAt, icon: <FilePlus2 size={13} /> });
   if (iv.sends?.length) {
@@ -798,6 +864,15 @@ function buildTimeline(iv: Invoice, payments: Payment[], t: (k: string, f?: stri
     return new Date(a.date).getTime() - new Date(b.date).getTime();
   });
   return events;
+}
+
+function Detail({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-2.5">
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 text-right">{children}</dd>
+    </div>
+  );
 }
 
 function Row({ label, value, bold, accent }: { label: string; value: string; bold?: boolean; accent?: boolean }) {

@@ -97,6 +97,8 @@ export const invoices = pgTable('invoices', {
   sentAt: timestamp('sent_at', { withTimezone: true }),
   viewedAt: timestamp('viewed_at', { withTimezone: true }),
   remindersPaused: boolean('reminders_paused').notNull().default(false),
+  /** The income account it posts to when issued; null → the system one, code 4000. */
+  incomeAccountId: text('income_account_id').references(() => accounts.id, { onDelete: 'set null' }),
   /**
    * When invoice.overdue was published for the overdue spell the invoice is
    * in, or null (plan 2026-11-28-001, U7). Set by the daily overdue sweep,

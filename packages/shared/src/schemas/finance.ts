@@ -56,10 +56,16 @@ export const invoiceInputSchema = z.object({
    */
   paymentCurrency: z.string().length(3).nullable().optional(),
   exchangeRate: z.number().positive().max(1_000_000).nullable().optional(),
+  /** Its category: the income account it posts to when issued; null → "Client billing", code 4000. Fixed once issued. */
+  incomeAccountId: idSchema.nullable().optional(),
   items: z.array(lineItemInputSchema).default([]),
   customFields: customFieldsSchema.optional(),
 });
-export const invoiceUpdateSchema = invoiceInputSchema.partial().extend({ version: z.number().int().optional() });
+export const invoiceUpdateSchema = invoiceInputSchema.partial().extend({
+  version: z.number().int().optional(),
+  /** Payment reminders about this invoice are off. */
+  remindersPaused: z.boolean().optional(),
+});
 
 export const sendDocumentSchema = z.object({
   to: z.string().email().optional(),
@@ -79,16 +85,22 @@ export const paymentInputSchema = z.object({
   amount: z.number().positive(),
   received: z.object({ amount: z.number().positive(), currency: z.string().length(3) }).nullable().optional(),
   currency: z.string().length(3),
-  date: z.string(),
+  date: dateOnlySchema,
   method: z.enum(PAYMENT_METHODS).default('bank'),
   reference: z.string().default(''),
   notes: z.string().default(''),
 });
 
+/**
+ * A correction of a payment: what is left out stays. An amount is read as when
+ * recording one, with `currency` the invoice's own unless it says otherwise.
+ */
+export const paymentUpdateSchema = paymentInputSchema.partial();
+
 export const creditNoteInputSchema = z.object({
   amount: z.number().positive(),
   reason: z.string().min(1),
-  date: z.string(),
+  date: dateOnlySchema,
 });
 
 /** Which unbilled hours to bill, and how. Without `from` or `to` the period is open at that end. */

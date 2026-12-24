@@ -224,7 +224,6 @@ const en: Dict = {
   'deals.subtitle': 'Pipeline by stage',
   'deals.weighted': 'weighted',
   // finance (extended)
-  'finance.cancelInvoiceConfirm': 'Cancel this invoice?',
   'finance.invoiceNotFound': 'Invoice not found',
   'finance.method': 'Method',
   'finance.noLineItems': 'No line items',
@@ -804,7 +803,6 @@ const uk: Dict = {
   'deals.subtitle': 'Пайплайн за етапами',
   'deals.weighted': 'зважено',
   // finance (extended)
-  'finance.cancelInvoiceConfirm': 'Скасувати цей рахунок?',
   'finance.invoiceNotFound': 'Рахунок не знайдено',
   'finance.method': 'Метод',
   'finance.noLineItems': 'Немає позицій',

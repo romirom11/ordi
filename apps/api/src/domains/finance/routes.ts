@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import {
-  invoiceInputSchema, invoiceUpdateSchema, sendDocumentSchema, paymentInputSchema, creditNoteInputSchema,
+  invoiceInputSchema, invoiceUpdateSchema, sendDocumentSchema, paymentInputSchema, paymentUpdateSchema, creditNoteInputSchema,
   invoiceFromTimeSchema, invoiceFromTimePreviewSchema, quoteInputSchema, quoteUpdateSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
   recurringPaymentInputSchema, recurringPaymentUpdateSchema,
   expenseInputSchema, expenseCategoryInputSchema, expenseCategoryUpdateSchema, taxRateInputSchema, reminderRuleInputSchema,
@@ -43,7 +43,7 @@ export function financeRoutes() {
 
   app.post('/invoices', guard('finance.write'), async (c) => {
     const body = invoiceInputSchema.parse(await c.req.json());
-    const id = await svc.createInvoice(currentActor(c), body);
+    const id = await svc.createInvoiceFor(currentActor(c), body);
     return c.json({ id }, 201);
   });
 
@@ -61,7 +61,7 @@ export function financeRoutes() {
     return c.json(await previewTimeInvoice(actor, sel));
   });
 
-  app.get('/invoices/:id', guard('finance.read'), async (c) => c.json(await svc.getInvoice(c.req.param('id'))));
+  app.get('/invoices/:id', guard('finance.read'), async (c) => c.json(await svc.getInvoiceFor(currentActor(c), c.req.param('id'))));
 
   app.patch('/invoices/:id', guard('finance.write'), async (c) => {
     const body = invoiceUpdateSchema.parse(await c.req.json());
@@ -109,6 +109,11 @@ export function financeRoutes() {
     const body = paymentInputSchema.parse(await c.req.json());
     const id = await svc.recordPayment(currentActor(c), c.req.param('id'), body);
     return c.json({ id }, 201);
+  });
+
+  app.patch('/payments/:id', guard('finance.payments'), async (c) => {
+    const body = paymentUpdateSchema.parse(await c.req.json());
+    return c.json(await svc.updatePayment(currentActor(c), c.req.param('id'), body));
   });
 
   app.delete('/payments/:id', guard('finance.payments'), async (c) => {

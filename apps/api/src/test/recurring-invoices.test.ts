@@ -143,6 +143,27 @@ describe('recurring invoices', () => {
     }
   });
 
+  it('a rule’s project is its client’s own, and one the person can open', async () => {
+    const types = (await json(owner.get('/project-types'))).data as { id: string; revenueSource: string }[];
+    const projectTypeId = types.find((x) => x.revenueSource === 'client_billing')!.id;
+    const other = (await json(owner.post('/companies', { name: 'Other Ltd', status: 'active' }))).id;
+    const project = async (key: string, extra: Record<string, unknown>) => (await json(owner.post('/projects', { name: key, key, projectTypeId, companyId, ...extra }))).id as string;
+    const [own, theirs, secret] = [await project('OWN', {}), await project('THR', { companyId: other }), await project('SEC', { visibility: 'private' })];
+    const body = (projectId: string) => ({ companyId, projectId, frequency: 'monthly', nextIssueDate: day(0), currency: 'EUR', itemsTemplate: [{ description: 'Retainer', quantity: 1, unitPrice: 100 }] });
+    expect((await owner.post('/recurring-invoices', body(theirs))).status).toBe(422);
+    const clerk = await userWith(['finance.read', 'finance.write', 'projects.read']);
+    expect((await clerk.post('/recurring-invoices', body(secret))).status).toBe(400);
+    expect((await clerk.post('/recurring-invoices', body(own))).status).toBe(201);
+
+    // Moved to another client since: the retainer is still billed, without the project.
+    await getDb().db.update(schema.projects).set({ companyId: other }).where(eq(schema.projects.id, own));
+    await runRecurringInvoices();
+    const invoices = await made();
+    expect(invoices).toHaveLength(1);
+    expect(invoices[0]).toMatchObject({ projectId: null, source: 'recurring' });
+    expect((await getDb().db.select().from(schema.recurringInvoices))[0]!.nextIssueDate > day(0)).toBe(true);
+  });
+
   it('a rule needs at least one line', async () => {
     expect((await owner.post('/recurring-invoices', { companyId, frequency: 'monthly', nextIssueDate: day(0), itemsTemplate: [] })).status).toBe(400);
   });

@@ -30,6 +30,8 @@ export const EVENT_TYPES = [
   'quote.declined',
   'invoice.created',
   'invoice.sent',
+  // Its fields, its payments or its credit notes changed, or it was canceled or deleted: `change` says which.
+  'invoice.updated',
   'invoice.viewed',
   'invoice.overdue',
   'invoice.paid',

@@ -238,7 +238,24 @@ const RESOLVERS: Record<string, Resolver> = {
     const p = await visibleProject(scope, str(args.project));
     return p ? { ...projectTarget(p), link: `/projects/${p.id}?section=settings` } : hidden;
   },
+  cancel_invoice: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
+  delete_invoice: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
+  create_credit_note: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
+  delete_credit_note: async (actor, args) => settlementTarget(actor, schema.creditNotes, str(args.creditNoteId)),
+  delete_payment: async (actor, args) => settlementTarget(actor, schema.payments, str(args.paymentId)),
 };
+
+/** A payment or a credit note reads as its invoice with the amount and day, so of several the approver knows which. */
+async function settlementTarget(actor: Actor, table: typeof schema.payments | typeof schema.creditNotes, id: string): Promise<ProposalTarget> {
+  if (!actor.access.permissions.has('finance.read')) return hidden;
+  const { db } = getDb();
+  const [row] = await db.select({ invoiceId: table.invoiceId, amount: table.amount, date: table.date, currency: invoices.currency })
+    .from(table).innerJoin(invoices, eq(invoices.id, table.invoiceId)).where(eq(table.id, id));
+  if (!row) return hidden;
+  const invoice = await invoiceTarget(actor, row.invoiceId);
+  if (!invoice.label) return invoice;
+  return { ...invoice, label: `${invoice.label}, ${row.amount} ${row.currency}, ${row.date}` };
+}
 
 async function invoiceTarget(actor: Actor, id: string): Promise<ProposalTarget> {
   if (!actor.access.permissions.has('finance.read')) return hidden;

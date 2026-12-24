@@ -104,11 +104,12 @@ interface LedgerTx {
 }
 interface ProjectLite { id: string; name: string }
 
-export function useLedgerAccounts() {
+export function useLedgerAccounts(enabled = true) {
   return useQuery({
     queryKey: ['ledger-accounts'],
     queryFn: () => api.get<{ data: LedgerAccount[] }>('/ledger/accounts').then((r) => r.data),
     staleTime: 60_000,
+    enabled,
   });
 }
 

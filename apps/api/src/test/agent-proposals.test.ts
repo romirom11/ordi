@@ -759,6 +759,24 @@ describe('summaries', () => {
     expect((await read('owner')).target).toMatchObject({ link: `/projects/${privateProjectId}?section=settings` });
   });
 
+  it('removing a payment or a credit note names the invoice, the amount and the day', async () => {
+    const { db } = getDb();
+    const [payment] = await db.insert(schema.payments).values({ invoiceId, amount: '100.00', method: 'bank', date: '2026-10-05' }).returning();
+    const [credit] = await db.insert(schema.creditNotes).values({ invoiceId, amount: '25.00', reason: 'Discount', date: '2026-10-06' }).returning();
+    const owner = reqAs(ws.users.owner!.cookie);
+    const summaryOf = async (tool: string, args: Record<string, unknown>) => {
+      const { proposalId } = JSON.parse(textOf((await agentCalls(tool, args)).res));
+      return { owner: (await json(owner.get(`/agent-proposals/${proposalId}`))).summary, member: JSON.stringify(await json(reqAs(ws.users.member!.cookie).get(`/agent-proposals/${proposalId}`))) };
+    };
+    const removal = await summaryOf('delete_payment', { paymentId: payment!.id });
+    expect(removal.owner).toContain('INV-0042, 100.00');
+    expect(removal.owner).toContain('2026-10-05');
+    expect(removal.member).not.toContain('INV-0042');
+    expect((await summaryOf('delete_credit_note', { creditNoteId: credit!.id })).owner).toContain('INV-0042, 25.00');
+    // Waiting for approval changes nothing yet.
+    expect(await db.select().from(schema.payments).where(eq(schema.payments.id, payment!.id))).toHaveLength(1);
+  });
+
   it('a proposal on a task the reader cannot open does not exist for them', async () => {
     const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Hidden' });
     const { proposalId } = JSON.parse(textOf(res));

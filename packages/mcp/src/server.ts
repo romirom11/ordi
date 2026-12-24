@@ -17,6 +17,7 @@ import { registerFinanceTools } from './finance';
 import { registerExpenseTools } from './finance-expenses';
 import { registerFinanceMonthsTools } from './finance-months';
 import { registerFinanceHoursTools } from './finance-hours';
+import { registerInvoiceTools } from './finance-invoices';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
 import { registerContentTools } from './content';
@@ -410,7 +411,9 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   amount: z.number().describe('What was paid, in the currency given in currency'),
   currency: z.string().describe('The invoice\'s currency, or its paymentCurrency when the client pays the equivalent (converted at the invoice\'s exchangeRate). Any other currency is refused'),
   date: z.string(), method: z.enum(['bank', 'card', 'cash', 'other']).optional(),
-}, ({ invoiceId, amount, currency, date, method }) => wrap(() => client.post(apiPath`/invoices/${invoiceId}/payments`, { amount, currency, date, method: method ?? 'bank' })));
+  received: z.object({ amount: z.number(), currency: z.string() }).optional().describe('What reached the bank, when amount is in the invoice\'s currency and the client paid in its paymentCurrency at another rate'),
+  reference: z.string().optional(), notes: z.string().optional(),
+}, ({ invoiceId, method, ...payment }) => wrap(() => client.post(apiPath`/invoices/${invoiceId}/payments`, { ...payment, method: method ?? 'bank' })));
 
   server.tool('create_quote', 'Create a quote for a CRM company. It is not sent to anyone.', {
   companyId: z.string(), issueDate: z.string(), items: z.array(z.object({ description: z.string(), quantity: z.number(), unitPrice: z.number() })),
@@ -692,6 +695,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerExpenseTools(server, client);
   registerFinanceMonthsTools(server, client);
   registerFinanceHoursTools(server, client);
+  registerInvoiceTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentBrandTools(server, client, { confirm: options.confirm });
