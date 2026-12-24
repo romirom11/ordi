@@ -106,7 +106,7 @@ extendDict({
     'projects.lead': 'Керівник',
     'projects.clearDate': 'Очистити дату',
     'projects.startDate': 'Початок',
-    'projects.targetDate': 'Ціль',
+    'projects.targetDate': 'Завершення',
     'projects.setStart': 'Задати початок',
     'projects.setTarget': 'Задати ціль',
     'projects.private': 'Приватний',

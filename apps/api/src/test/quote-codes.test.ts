@@ -217,7 +217,8 @@ describe('the addresses', () => {
 
     const page = await anyone.get(`/q/${q.publicToken}`);
     const text = await page.clone().text();
-    for (const email of [cfo, billing, 'olena.koval', 'a@lumen.test']) expect(text.toLowerCase()).not.toContain(email.toLowerCase());
+    // The short one with its quotation mark: "a***a@lumen.test" ends in the same letters.
+    for (const email of [cfo, billing, 'olena.koval', '"a@lumen.test']) expect(text.toLowerCase()).not.toContain(email.toLowerCase());
     const { acceptance, quote } = await page.json() as any;
     // Two that would look the same show their last letter too.
     expect(acceptance.addresses.map((a: any) => a.masked)).toEqual([...[cfo, billing].map((e) => `a***${e.split('@')[0]!.at(-1)}@lumen.test`), 'o***@lumen.test', '***@lumen.test']);

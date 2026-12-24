@@ -69,7 +69,7 @@ extendDict({
     'projects.statusCompleted': 'Завершено',
     'projects.statusArchived': 'Архів',
     'projects.lead': 'Керівник',
-    'projects.targetDate': 'Ціль',
+    'projects.targetDate': 'Завершення',
     'projects.noLead': 'Без керівника',
     'projects.private': 'Приватний',
     'projects.count': 'проєктів',
