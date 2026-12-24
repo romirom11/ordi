@@ -102,6 +102,8 @@ export interface WorkspaceState extends ContentState {
   /** project_secrets rows; `value` stands for the encrypted store and is never served. */
   secrets: Row[];
   timeEntries: Row[];
+  /** What the agents on a task are doing (`agentsOnTasks`): taskId, agentId, state, waitingOn. None by default: no agent works here until a case adds one. */
+  agentWork: Row[];
 }
 
 export const USERS = {
@@ -232,6 +234,7 @@ export function seedWorkspace(today: string = DEFAULT_TODAY): WorkspaceState {
         value: 'sk_test_must_never_appear',
       },
     ],
+    agentWork: [],
     timeEntries: [],
     // The content plan starts empty; a case adds it (seedContent).
     ...emptyContent(),
@@ -600,7 +603,7 @@ export class FakeWorkspace {
     if (include.includes('assignees')) {
       out.assignees = t.assigneeIds.map((userId: string) => {
         const u = this.user(userId)!;
-        return { userId, name: u.name, email: u.email, avatar: u.avatar };
+        return { userId, name: u.name, email: u.email, avatar: u.avatar, actorType: u.actorType };
       });
     }
     if (include.includes('labels')) {
@@ -938,7 +941,7 @@ export class FakeWorkspace {
     if (!statusId) throw domainRule('The project has no task statuses');
     const number = Math.max(0, ...s.tasks.filter((t) => t.projectId === p.id).map((t) => t.number)) + 1;
     const t: Row = {
-      ...newTask(0, p.id, number, input.title, statusId, input.assigneeIds, input.dueDate ?? null, input.reporterId === undefined ? s.me : input.reporterId as string),
+      ...newTask(0, p.id, number, input.title, statusId, this.withResponsible(input.assigneeIds, [], input.agentOnly), input.dueDate ?? null, input.reporterId === undefined ? s.me : input.reporterId as string),
       id: this.nextId(), description: input.description ?? null, priority: input.priority, typeId: input.typeId ?? null,
       parentId: input.parentId ?? null, milestoneId: input.milestoneId ?? null, cycleId: input.cycleId ?? null,
       startDate: input.startDate ?? null, estimate: input.estimate == null ? null : String(input.estimate),
@@ -946,6 +949,13 @@ export class FakeWorkspace {
     };
     s.tasks.push(t);
     return { ...this.taskRow(t), ref: this.ref(t) };
+  }
+
+  /** `delegation.ts`: left with agents only, a task keeps its people, or gets whoever gave it when nobody was on it. */
+  private withResponsible(next: string[], current: string[], agentOnly?: boolean): string[] {
+    if (agentOnly || !next.length || next.some((id) => this.user(id)?.actorType !== 'agent')) return next;
+    const people = current.filter((id) => this.user(id)?.actorType === 'user');
+    return [...next, ...people, ...(current.length ? [] : [this.state.me])];
   }
 
   /** `updateTask`: `version` checked only when sent; the row's version moves when a column changes. */
@@ -957,8 +967,8 @@ export class FakeWorkspace {
       throw new OrdiApiError(409, 'version_conflict', 'The record was modified by someone else', this.taskRow(t));
     }
     this.checkTaskRefs(p, input);
-    const { version, assigneeIds, labelIds, ...columns } = input;
-    if (assigneeIds !== undefined) t.assigneeIds = assigneeIds;
+    const { version, assigneeIds, agentOnly, labelIds, ...columns } = input;
+    if (assigneeIds !== undefined) t.assigneeIds = this.withResponsible(assigneeIds, t.assigneeIds, agentOnly);
     if (labelIds !== undefined) t.labelIds = labelIds;
     if (Object.keys(columns).length) {
       Object.assign(t, columns, columns.estimate === undefined ? {} : { estimate: columns.estimate == null ? null : String(columns.estimate) });
@@ -1106,6 +1116,10 @@ export class FakeWorkspace {
         status_name: st.name, status_color: st.color,
         ...(created ? { has_assignee: t.assigneeIds.length > 0 } : {}),
         ref: this.ref(t), waiting_on_user_id: this.openQuestionRow(t.id)?.addresseeId ?? null,
+        agents: t.assigneeIds.map((id: string) => this.user(id)!).filter((u: Row) => u.actorType === 'agent').map((u: Row) => {
+          const work = s.agentWork.find((w) => w.taskId === t.id && w.agentId === u.id);
+          return { id: u.id, name: u.name, avatar: u.avatar, state: work?.state ?? null, waitingOn: work?.waitingOn ?? null };
+        }),
       };
     };
     // order by due_date nulls last

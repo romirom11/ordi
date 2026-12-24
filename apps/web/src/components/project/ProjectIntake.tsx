@@ -17,6 +17,7 @@ import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../overl
 import { IntakeEmbedDialog, IntakeFormEditor } from './IntakeFormEditor';
 import { useT, extendDict } from '../../lib/i18n';
 import { useHasTeammates } from '../../lib/solo';
+import { splitAssignees } from '../task/Delegation';
 
 /** Fetch the signed URL for a request's file and open it in a new tab. */
 async function openIntakeAttachment(attachmentId: string): Promise<void> {
@@ -139,7 +140,7 @@ export interface IntakeItem {
 }
 
 interface StatusLite { id: string; name: string; isDefault?: boolean }
-interface UserLite { id: string; name: string; avatar?: string | null }
+interface UserLite { id: string; name: string; avatar?: string | null; actorType?: string }
 
 /** Pending intake items; also feeds the tab badge on the project header. */
 export function useIntakeItems(projectId: string, enabled: boolean) {
@@ -274,6 +275,7 @@ function AcceptDialog({ item, statuses, users, onClose, onAccepted }: {
   const [statusId, setStatusId] = useState(defaultStatus?.id ?? '');
   const teammates = useHasTeammates();
   const [assigneeId, setAssigneeId] = useState('');
+  const { people, agents } = splitAssignees(users);
   const [error, setError] = useState<string | null>(null);
 
   const accept = useMutation({
@@ -301,8 +303,14 @@ function AcceptDialog({ item, statuses, users, onClose, onAccepted }: {
           <label className="text-xs font-medium text-muted-foreground">{t('intake.assignee')}</label>
           <Select className="w-full" value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
             <option value="">{t('intake.noAssignee')}</option>
-            {users.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+            {people.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+            {agents.length > 0 && (
+              <optgroup label={t('delegate.agent')}>
+                {agents.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+              </optgroup>
+            )}
           </Select>
+          {agents.some((a) => a.id === assigneeId) && <p className="text-xs text-muted-foreground">{t('delegate.youStay')}</p>}
         </div>)}
         {error && <p className="text-[13px] text-destructive">{error}</p>}
         <DialogFooter>

@@ -77,6 +77,7 @@ at v1.43.0.
 | A new ordi icon, a ring with a dot, drawn everywhere from one SVG: the macOS, Windows and Linux app, the browser tab, the sign-in and setup pages and the README; in the tray the dot shows only while something waits in the Inbox (`docs/desktop.md` §4a, §5) | `feature/orbit-icon` |
 | Closing the desktop window keeps ordi in the tray, with notifications, the timer and quick add; said once, with a switch in Preferences to quit on close as before; start at login opens in the tray; a desktop without a tray still quits on close (`docs/desktop.md` §4b) | `feature/close-to-tray` |
 | An automation that found nothing no longer sends a report: its run says so in its report (`nothingToReport`), and under the new notify policy `when_found`, the default for new automations, it stays out of the Inbox and shows in the run history as "Nothing to report"; failures, questions and proposals always arrive, `always` still delivers every report, and existing automations keep their setting; migration `0087` (plan 2026-12-24-003, U5) | `feature/automations-quiet-when-nothing-found` |
+| A task given to an agent keeps a responsible person: the human assignee beside the agent, kept or added when the task is given and removable by hand; people and agents apart in the picker and on cards ("Olena · with Coder agent"); My tasks, the dashboard and `list_my_tasks` mark such a task with the agent and its state (working, needs you, stopped, done); dashboard widgets count its hours once | `feature/person-stays-responsible` |
 
 ## Shipped
 

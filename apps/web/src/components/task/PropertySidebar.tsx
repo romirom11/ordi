@@ -10,10 +10,11 @@ import { AlertTriangle, CalendarDays, CalendarPlus, Diamond, Gauge, Repeat, Tag,
 import { currentCycle, cyclePhase, useCycles } from '../project/PlanTab';
 import { api } from '../../lib/api';
 import {
-  Avatar, AvatarGroup, Badge, PriorityIcon, StatusIcon, cn, fmtDate,
+  Avatar, Badge, PriorityIcon, StatusIcon, cn, fmtDate,
 } from '../ui';
 import { DropdownMenu, MenuItem, MenuLabel, MenuSeparator, useMenuClose } from '../overlays';
 import { LabelsMenu } from '../LabelsMenu';
+import { AssigneeAvatars, AssigneeOptions, assigneeText, splitAssignees } from './Delegation';
 import { GitBlock } from './GitBlock';
 import { useT, extendDict } from '../../lib/i18n';
 import { TaskTimer } from './TaskTimer';
@@ -265,13 +266,24 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
 
   const status = statuses.find((s) => s.id === task.statusId);
   const assigneeIds = task.assignees.map((a) => a.userId);
+  const assignees = task.assignees.map((a) => {
+    const u = users.find((x) => x.id === a.userId);
+    return { id: a.userId, name: a.name, avatar: a.avatar ?? u?.avatar, actorType: a.actorType ?? u?.actorType };
+  });
+  const { people, agents } = splitAssignees(assignees);
+  const who = assigneeText(assignees, t);
   const labelIds = task.labels.map((l) => l.id);
   const dueOverdue = !!task.dueDate
     && new Date(task.dueDate).setHours(0, 0, 0, 0) < new Date().setHours(0, 0, 0, 0)
     && status?.category !== 'done' && status?.category !== 'canceled';
 
   const toggleAssignee = (id: string) => {
-    onPatch({ assigneeIds: assigneeIds.includes(id) ? assigneeIds.filter((a) => a !== id) : [...assigneeIds, id] });
+    if (!assigneeIds.includes(id)) { onPatch({ assigneeIds: [...assigneeIds, id] }); return; }
+    const next = assigneeIds.filter((a) => a !== id);
+    // The last person comes off a task an agent does only when that is said:
+    // the list alone would keep them responsible.
+    const agentOnly = next.length > 0 && !splitAssignees(assignees.filter((a) => next.includes(a.id))).people.length;
+    onPatch({ assigneeIds: next, ...(agentOnly ? { agentOnly } : {}) });
   };
   // Deactivated people are not offered, but one already on the task stays in
   // the list so they can be taken off it (ORD-22): hiding them left the task
@@ -281,7 +293,7 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
     ...activeUsers(users),
     ...task.assignees
       .filter((a) => !users.some((u) => u.id === a.userId && u.isActive !== false))
-      .map((a) => users.find((u) => u.id === a.userId) ?? { id: a.userId, name: a.name, avatar: a.avatar, isActive: false }),
+      .map((a) => users.find((u) => u.id === a.userId) ?? { id: a.userId, name: a.name, avatar: a.avatar, isActive: false, actorType: a.actorType }),
   ];
 
   // The reporter is shown even when deactivated, so the task says who set it.
@@ -363,25 +375,24 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
                 </>
               ) : (
                 <>
-                  <AvatarGroup
-                    users={task.assignees.map((a) => ({
-                      id: a.userId, name: a.name,
-                      avatar: a.avatar ?? users.find((u) => u.id === a.userId)?.avatar,
-                      actorType: users.find((u) => u.id === a.userId)?.actorType,
-                    }))}
-                    size={18}
-                    max={4}
-                  />
-                  <span className="truncate">
-                    {task.assignees.length === 1 ? task.assignees[0]!.name : task.assignees.length}
-                  </span>
+                  <AssigneeAvatars users={[...people, ...agents]} size={18} max={4} />
+                  {who.beside ? (
+                    // The agent does it; the person is the one it belongs to.
+                    <span className="min-w-0 text-left leading-tight" title={`${who.main} · ${who.beside}`}>
+                      <span className="block truncate">{who.main}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{who.beside}</span>
+                    </span>
+                  ) : (
+                    <span className="truncate">
+                      {task.assignees.length === 1 ? task.assignees[0]!.name : task.assignees.length}
+                    </span>
+                  )}
                 </>
               )}
             </Chip>
           }
         >
-          <MenuLabel>{t('tasks.assignees')}</MenuLabel>
-          {pickableAssignees.map((u) => (
+          <AssigneeOptions users={pickableAssignees} selected={assigneeIds} label={t('tasks.assignees')} renderItem={(u) => (
             <ToggleItem
               key={u.id}
               icon={<Avatar name={u.name} src={u.avatar} size={18} agent={u.actorType === 'agent'} className={u.isActive === false ? 'opacity-60' : undefined} />}
@@ -392,7 +403,7 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
                 <span className="text-muted-foreground">{u.name} <span className="text-[11px] text-faint">· {t('task.deactivatedUser')}</span></span>
               ) : u.name}
             </ToggleItem>
-          ))}
+          )} />
         </DropdownMenu>
       </Row>
 

@@ -5,6 +5,7 @@ export interface TaskAssignee {
   name: string;
   email?: string;
   avatar?: string | null;
+  actorType?: string;
 }
 
 export interface TaskLabel {
@@ -129,6 +130,8 @@ export interface TaskPatch {
   startDate?: string | null;
   estimate?: number | null;
   assigneeIds?: string[];
+  /** With only agents left in assigneeIds: take the last person off. */
+  agentOnly?: boolean;
   labelIds?: string[];
   parentId?: string | null;
   milestoneId?: string | null;

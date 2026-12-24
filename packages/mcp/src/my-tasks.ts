@@ -96,6 +96,7 @@ export function pageMyTasks(res: MeTasks, args: MyTasksArgs) {
       ...(r.bucket ? { bucket: r.bucket } : {}),
       priority: r.priority ?? null,
       ...(r.waiting_on_user_id ? { waitingOn: r.waiting_on_user_id } : {}),
+      ...(r.agents?.length ? { agents: r.agents.map((a: Row) => ({ id: a.id, name: a.name, state: a.state ?? null, ...(a.waitingOn ? { waitingOn: a.waitingOn } : {}) })) } : {}),
       ...(scope === 'created' ? { hasAssignee: Boolean(r.has_assignee) } : {}),
     })),
     nextCursor,
@@ -106,7 +107,7 @@ export function pageMyTasks(res: MeTasks, args: MyTasksArgs) {
 }
 
 export function registerMyTasksTool(server: McpServer, client: OrdiClient): void {
-  server.tool('list_my_tasks', 'The token owner\'s open tasks, soonest due first: assigned to them, or with scope "created" the ones they filed. Each assigned task has a bucket (overdue, today, week, later); total counts every match. Paged: pass the returned nextCursor to continue.', {
+  server.tool('list_my_tasks', 'The token owner\'s open tasks, soonest due first: assigned to them, or with scope "created" the ones they filed. Each assigned task has a bucket (overdue, today, week, later); total counts every match. A task with agents is done by them while the owner stays responsible, so it is not work to do by hand; each agent has a state: working, needs_input (waits on the person in waitingOn), stopped (failed, cancelled or out of quota), done (its result is ready to look at), or null when ordi has not seen it start. Paged: pass the returned nextCursor to continue.', {
     scope: z.enum(['assigned', 'created']).optional().describe('Defaults to assigned'),
     status: z.string().optional().describe('Status name or category (backlog, todo, in_progress)'),
     project: z.string().optional().describe('Project key or id'),

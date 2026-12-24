@@ -22,6 +22,7 @@ import {
 import { useAssistantList } from '../components/assistant/AssistantContext';
 import { toast } from '../components/overlays';
 import { TaskStatusPicker } from '../components/task/StatusPicker';
+import { AgentWorkMark, type TaskAgent } from '../components/task/Delegation';
 import { WaitingOnMark } from '../components/task/WaitingOn';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref } from '../lib/prefs';
@@ -77,6 +78,8 @@ interface MeTask {
   has_assignee?: boolean;
   /** Whom the task's open question waits on, if anyone. */
   waiting_on_user_id?: string | null;
+  /** The agents doing it, when the reader is only responsible for it. */
+  agents?: TaskAgent[];
 }
 
 interface MeTasksResponse {
@@ -151,7 +154,9 @@ function TaskRow({ task, index, overdue, onPickStatus }: {
       />
       {task.waiting_on_user_id && <WaitingOnMark userId={task.waiting_on_user_id} />}
       <a href={href} className="min-w-0 flex-1 truncate text-[13px]" onClick={(e) => { e.stopPropagation(); open(href, e); }} onAuxClick={(e) => { e.stopPropagation(); open(href, e); }}>{task.title}</a>
-      <Badge>{task.key}</Badge>
+      <AgentWorkMark agents={task.agents} />
+      {/* A phone has no room to say the project twice: the ref starts with it. */}
+      <Badge className="hidden sm:inline-flex">{task.key}</Badge>
       <span
         className={cn(
           // Fixed-width kept the column aligned but wrapped "17 Sep 2026" onto a

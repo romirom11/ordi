@@ -9,7 +9,7 @@ import { Calendar } from '../DatePicker';
 import { useT, extendDict } from '../../lib/i18n';
 import { activeUsers, byName } from '../../lib/queries';
 
-export interface UserLite { id: string; name: string; avatar?: string | null; isActive?: boolean }
+export interface UserLite { id: string; name: string; avatar?: string | null; isActive?: boolean; actorType?: string }
 export interface CompanyLite { id: string; name: string }
 
 extendDict({

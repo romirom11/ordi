@@ -27,6 +27,7 @@ import { useT, extendDict } from '../lib/i18n';
 import { Calendar } from './DatePicker';
 import { LabelsMenu } from './LabelsMenu';
 import { useHasTeammates } from '../lib/solo';
+import { AssigneeOptions, assigneeText, splitAssignees } from './task/Delegation';
 
 extendDict({
   en: {
@@ -68,7 +69,7 @@ extendDict({
 });
 
 interface ProjectLite { id: string; name: string; key: string }
-interface UserLite { id: string; name?: string | null; email?: string | null; avatar?: string | null; isActive?: boolean }
+interface UserLite { id: string; name?: string | null; email?: string | null; avatar?: string | null; isActive?: boolean; actorType?: string }
 interface CreatedTask { id: string; ref?: string; title: string }
 
 const PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none'] as const;
@@ -360,6 +361,11 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
   const selectedLabels = labels.filter((l) => labelIds.includes(l.id));
   const selectedUsers = users.filter((u) => assigneeIds.includes(u.id));
   const userName = (u: UserLite) => u.name || u.email || u.id;
+  // Given to an agent alone, the task stays with whoever creates it (the API
+  // adds them); say so before it is created.
+  const { people, agents } = splitAssignees(selectedUsers);
+  const shownUsers = [...(agents.length && !people.length ? users.filter((u) => u.id === me.user.id) : people), ...agents];
+  const who = assigneeText(shownUsers.map((u) => ({ ...u, name: userName(u) })), t);
 
   return (
     <Dialog open={open} onClose={onClose} title={t('tasks.newTask')} width={640}>
@@ -448,32 +454,33 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
             <DropdownMenu
               width={230}
               trigger={
-                <ChipButton label={t('tasks.assignees')} value={selectedUsers.map(userName).join(', ') || t('qc.unassigned')} muted={selectedUsers.length === 0}>
+                <ChipButton label={t('tasks.assignees')} value={[who.main, who.beside].filter(Boolean).join(', ') || t('qc.unassigned')} muted={selectedUsers.length === 0}>
                   {selectedUsers.length === 0 ? (
                     <UserRound size={13} className="text-muted-foreground" />
                   ) : (
                     <span className="flex -space-x-1.5">
-                      {selectedUsers.slice(0, 3).map((u) => (
-                        <Avatar key={u.id} name={userName(u)} src={u.avatar} size={16} className="ring-1 ring-elevated" />
+                      {shownUsers.slice(0, 3).map((u) => (
+                        <Avatar key={u.id} name={userName(u)} src={u.avatar} size={16} agent={u.actorType === 'agent'} className="ring-1 ring-elevated" />
                       ))}
                     </span>
                   )}
-                  <span className="max-w-[140px] truncate">
-                    {selectedUsers.length === 0
+                  <span className="max-w-[240px] truncate">
+                    {shownUsers.length === 0
                       ? t('qc.assignee')
-                      : selectedUsers.length === 1
-                        ? userName(selectedUsers[0]!)
-                        : String(selectedUsers.length)}
+                      : who.beside
+                        ? `${who.main} · ${who.beside}`
+                        : shownUsers.length === 1
+                          ? userName(shownUsers[0]!)
+                          : String(shownUsers.length)}
                   </span>
                   <ChevronDown size={12} className="text-faint" />
                 </ChipButton>
               }
             >
-              <MenuLabel>{t('tasks.assignees')}</MenuLabel>
-              {activeUsers(users).map((u) => (
+              <AssigneeOptions users={activeUsers(users)} selected={assigneeIds} label={t('tasks.assignees')} implied renderItem={(u) => (
                 <ToggleItem
                   key={u.id}
-                  icon={<Avatar name={userName(u)} src={u.avatar} size={18} />}
+                  icon={<Avatar name={userName(u)} src={u.avatar} size={18} agent={u.actorType === 'agent'} />}
                   checked={assigneeIds.includes(u.id)}
                   onToggle={() =>
                     setAssigneeIds((cur) => (cur.includes(u.id) ? cur.filter((id) => id !== u.id) : [...cur, u.id]))
@@ -481,7 +488,7 @@ export function QuickCreateTask({ open, onClose }: { open: boolean; onClose: () 
                 >
                   {userName(u)}
                 </ToggleItem>
-              ))}
+              )} />
               {assigneeIds.length > 0 && (
                 <>
                   <MenuSeparator />

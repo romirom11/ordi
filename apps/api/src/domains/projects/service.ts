@@ -32,6 +32,7 @@ import { encrypt, generateToken } from '../../lib/crypto';
 import { sendEmailNow } from '../../lib/email';
 import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templates';
 import { decodeCursor, encodeCursor, pageById } from '../../lib/http';
+import { agentsOnTasks, delegationOf, responsibleBeside } from './delegation';
 import { intakeTaskDescription } from './intake';
 import { answerByComment, moveQuestions, openQuestionView, tasksWaitingOn, waitingOnFor, withdrawQuestionsWaitingOn } from './questions';
 import { isStorageConfigured } from '../../lib/s3';
@@ -884,7 +885,6 @@ async function prepareTask(actor: Actor, input: any): Promise<(tx: any) => Promi
   // In solo mode a task nobody was named for is the person's own: the web
   // app does not ask who it is for. Nobody assigned it, so nothing is announced.
   const solo = assigneeIds.length ? null : await soloPerson();
-  const holders = solo ? [solo] : assigneeIds;
   // Someone switched off is refused as such, before any agent rule is asked.
   await assertActiveAssignees(assigneeIds);
   if (assigneeIds.length) await assertCanAssignAgents(actor, project.id, assigneeIds, effectiveProjectRole(actor, project));
@@ -901,6 +901,11 @@ async function prepareTask(actor: Actor, input: any): Promise<(tx: any) => Promi
   const statusId = input.statusId ?? (await defaultStatusId(input.projectId));
   if (input.milestoneId) await assertMilestoneInProject(input.milestoneId, input.projectId);
   const key = await projectKey(input.projectId);
+  // Given to an agent with nobody to answer for it, the task keeps whoever gave it as the responsible
+  // person (delegation.ts). Like in solo mode, nobody assigned them: no news.
+  const { giver } = await responsibleBeside(getDb().db, await delegationOf(actor, { projectId: project.id, reporterId }, assigneeIds, input.agentOnly), [], new Set());
+  const unnamed = solo ?? giver;
+  const holders = unnamed ? [...assigneeIds, unnamed] : assigneeIds;
 
   return async (tx) => {
     // Again under lock, before the insert takes the task-number counter: a
@@ -942,7 +947,7 @@ export async function getTask(actor: Actor, id: string, include: string[]) {
   const want = new Set(include);
 
   if (want.has('assignees')) {
-    out.assignees = await db.select({ userId: taskAssignees.userId, name: schema.users.name, email: schema.users.email, avatar: schema.users.avatar })
+    out.assignees = await db.select({ userId: taskAssignees.userId, name: schema.users.name, email: schema.users.email, avatar: schema.users.avatar, actorType: schema.users.actorType })
       .from(taskAssignees).innerJoin(schema.users, eq(schema.users.id, taskAssignees.userId)).where(eq(taskAssignees.taskId, id));
   }
   if (want.has('labels')) {
@@ -1023,6 +1028,9 @@ export async function updateTask(actor: Actor, id: string, input: any) {
     const current = await assigneeIdsOf(id);
     await assertAssignable(nextAssignees.filter((a) => !current.includes(a)));
   }
+  // Given to an agent, the task keeps a responsible person (delegation.ts).
+  const delegation = nextAssignees
+    ? await delegationOf(actor, { projectId: project.id, reporterId: input.reporterId !== undefined ? input.reporterId : before.reporterId }, nextAssignees, input.agentOnly) : null;
   const nextLabels: string[] | undefined = input.labelIds;
   if (nextLabels) await assertLabelScope(nextLabels, 'task');
   const ref = await taskRef(before);
@@ -1031,7 +1039,7 @@ export async function updateTask(actor: Actor, id: string, input: any) {
     // The people this edit may add are locked before the task, the order a
     // deactivation takes (inactiveUsersAmong); who is new is known only
     // under the task lock, so every named assignee is read here.
-    const inactive = nextAssignees ? await inactiveUsersAmong(nextAssignees, tx) : new Set<string>();
+    const inactive = nextAssignees ? await inactiveUsersAmong([...nextAssignees, ...(delegation?.giver ? [delegation.giver] : [])], tx) : new Set<string>();
     // The row lock serializes edits of this task (an assignee-only edit too).
     // The patch was built from `before` (custom fields merge into it), so a
     // change in between is a conflict, answered with the task as it is now.
@@ -1045,11 +1053,13 @@ export async function updateTask(actor: Actor, id: string, input: any) {
     // Someone may have taken an assignee off since the check above.
     refuseInactiveAssignees(newAssignees, inactive);
     await assertAssignable(newAssignees);
-    const finalAssignees = nextAssignees ?? oldAssignees;
+    const { stay, giver } = await responsibleBeside(tx, delegation, oldAssignees, inactive);
+    const holders = nextAssignees && [...nextAssignees, ...stay, ...(giver ? [giver] : [])];
+    const finalAssignees = holders ?? oldAssignees;
     if (Object.keys(patch).length) await tx.update(tasks).set(patch).where(eq(tasks.id, id));
-    if (nextAssignees) {
+    if (holders) {
       await tx.delete(taskAssignees).where(eq(taskAssignees.taskId, id));
-      if (nextAssignees.length) await tx.insert(taskAssignees).values(nextAssignees.map((userId) => ({ taskId: id, userId })));
+      if (holders.length) await tx.insert(taskAssignees).values(holders.map((userId) => ({ taskId: id, userId })));
     }
     if (nextLabels) {
       await tx.delete(taskLabels).where(eq(taskLabels.taskId, id));
@@ -1159,12 +1169,39 @@ export async function handOffOpenTasks(actor: Actor, fromUserId: string, toUserI
       }
     }
   }
+  // Handed to an agent, a task with nobody else to answer for it stays with
+  // whoever hands it over (delegation.ts). Read before the tasks are locked: a person
+  // is locked before a task (inactiveUsersAmong).
+  const toAgent = new Map<string, Awaited<ReturnType<typeof delegationOf>>>();
+  if (toUserId) {
+    for (const projectId of new Set(open.map((t) => t.projectId))) {
+      toAgent.set(projectId, await delegationOf(actor, { projectId }, [toUserId], false));
+    }
+    await inactiveUsersAmong([...toAgent.values()].flatMap((d) => (d?.giver ? [d.giver] : [])), tx);
+  }
   // Tasks first, in id order – the order a task edit locks in – so a hand-off
   // and a concurrent edit of the same task wait for each other, not deadlock.
   await tx.select({ id: tasks.id }).from(tasks).where(inArray(tasks.id, ids)).orderBy(asc(tasks.id)).for('update');
   await tx.delete(taskAssignees).where(and(inArray(taskAssignees.taskId, ids), eq(taskAssignees.userId, fromUserId)));
+  // The tasks the successor did not have yet: news to them, and work for an
+  // agent. One they already had is not assigned again, or an agent that
+  // finished it would start over.
+  const gained = new Set<string>();
   if (toUserId) {
-    await tx.insert(taskAssignees).values(ids.map((taskId) => ({ taskId, userId: toUserId }))).onConflictDoNothing();
+    const added: { taskId: string }[] = await tx.insert(taskAssignees).values(ids.map((taskId) => ({ taskId, userId: toUserId })))
+      .onConflictDoNothing().returning({ taskId: taskAssignees.taskId });
+    for (const r of added) gained.add(r.taskId);
+    const people: { taskId: string; userId: string }[] = await tx.select({ taskId: taskAssignees.taskId, userId: taskAssignees.userId })
+      .from(taskAssignees).innerJoin(schema.users, eq(schema.users.id, taskAssignees.userId))
+      .where(and(inArray(taskAssignees.taskId, ids), eq(schema.users.actorType, 'user')));
+    const projectOf = new Map(open.map((t) => [t.id, t.projectId]));
+    const held = new Set<string>();
+    for (const r of people) if (await toAgent.get(projectOf.get(r.taskId)!)?.canAnswer(r.userId)) held.add(r.taskId);
+    const kept = open.flatMap((t) => {
+      const giver = held.has(t.id) ? null : toAgent.get(t.projectId)?.giver;
+      return giver && giver !== fromUserId ? [{ taskId: t.id, userId: giver }] : [];
+    });
+    if (kept.length) await tx.insert(taskAssignees).values(kept).onConflictDoNothing();
   }
   await tx.update(tasks).set({ updatedAt: new Date() }).where(inArray(tasks.id, ids));
   for (const t of open) {
@@ -1174,7 +1211,7 @@ export async function handOffOpenTasks(actor: Actor, fromUserId: string, toUserI
       actorId: actor.userId, actorType: actor.actorType,
     });
     // The successor learns about their new work the same way any assignee does.
-    if (toUserId) {
+    if (toUserId && gained.has(t.id)) {
       await publishEvent(tx, { type: 'task.assigned', aggregateType: 'task', aggregateId: t.id, payload: { assigneeIds: [toUserId], ref: t.ref, taskId: t.id, projectId: t.projectId }, actorId: actor.userId, actorType: actor.actorType });
     }
   }
@@ -1767,10 +1804,16 @@ export async function bulkUpdateTasks(actor: Actor, input: any) {
     checked.set(t.projectId, done);
   };
   const refs = new Map<string, string>();
+  // Per task: whose it becomes can depend on its project and reporter (delegation.ts).
+  const delegations = new Map<string, Awaited<ReturnType<typeof delegationOf>>>();
+  const known: typeof delegations = new Map();
   for (const t of editable) {
     if (nextAssignees) {
       const current = await assigneeIdsOf(t.id);
       await assertAssignable(t, nextAssignees.filter((a) => !current.includes(a)));
+      const who = `${t.projectId}:${t.reporterId}`;
+      if (!known.has(who)) known.set(who, await delegationOf(actor, t, nextAssignees, input.agentOnly));
+      delegations.set(t.id, known.get(who)!);
     }
     refs.set(t.id, await taskRef(t));
   }
@@ -1783,7 +1826,8 @@ export async function bulkUpdateTasks(actor: Actor, input: any) {
   return db.transaction(async (tx) => {
     if (!editable.length) return { updated: 0 };
     // People before tasks, the order a deactivation locks in (inactiveUsersAmong).
-    const inactive = nextAssignees ? await inactiveUsersAmong(nextAssignees, tx) : new Set<string>();
+    const givers = [...delegations.values()].flatMap((d) => (d?.giver ? [d.giver] : []));
+    const inactive = nextAssignees ? await inactiveUsersAmong([...nextAssignees, ...givers], tx) : new Set<string>();
     // Lock the selection in one order, so overlapping edits wait instead of
     // deadlocking. A task deleted or moved to another project since it was
     // read is left alone: what was checked was its old place.
@@ -1816,17 +1860,19 @@ export async function bulkUpdateTasks(actor: Actor, input: any) {
       // Someone may have taken an assignee off since the check above.
       refuseInactiveAssignees(added, inactive);
       await assertAssignable(t, added);
+      const { stay, giver } = await responsibleBeside(tx, delegations.get(t.id) ?? null, oldAssignees, inactive);
+      const holders = nextAssignees && [...nextAssignees, ...stay, ...(giver ? [giver] : [])];
       if (Object.keys(patch).length) await tx.update(tasks).set(patch).where(eq(tasks.id, t.id));
-      if (nextAssignees) {
+      if (holders) {
         await tx.delete(taskAssignees).where(eq(taskAssignees.taskId, t.id));
-        if (nextAssignees.length) await tx.insert(taskAssignees).values(nextAssignees.map((userId) => ({ taskId: t.id, userId })));
+        if (holders.length) await tx.insert(taskAssignees).values(holders.map((userId) => ({ taskId: t.id, userId })));
         // Bulk assignment dispatches and notifies like a single one (R12).
         if (added.length) {
           await publishEvent(tx, { type: 'task.assigned', aggregateType: 'task', aggregateId: t.id, payload: { assigneeIds: added, ref, taskId: t.id, projectId: t.projectId }, actorId: actor.userId, actorType: actor.actorType });
         }
       }
       if (input.statusId !== undefined && input.statusId !== now.get(t.id)!.statusId) {
-        await publishEvent(tx, { type: 'task.status_changed', aggregateType: 'task', aggregateId: t.id, payload: { ref, taskId: t.id, assigneeIds: nextAssignees ?? oldAssignees, createdBy: t.createdBy, reporterId: t.reporterId, projectId: t.projectId }, actorId: actor.userId, actorType: actor.actorType });
+        await publishEvent(tx, { type: 'task.status_changed', aggregateType: 'task', aggregateId: t.id, payload: { ref, taskId: t.id, assigneeIds: holders ?? oldAssignees, createdBy: t.createdBy, reporterId: t.reporterId, projectId: t.projectId }, actorId: actor.userId, actorType: actor.actorType });
       }
       if (nextLabels) {
         await tx.delete(taskLabels).where(eq(taskLabels.taskId, t.id));
@@ -1835,7 +1881,7 @@ export async function bulkUpdateTasks(actor: Actor, input: any) {
       // A task the edit changed is edited, as by a single one; one already as asked is not.
       const current = now.get(t.id)!;
       const touched = Object.entries(patch).some(([k, v]) => current[k as keyof typeof current] !== v)
-        || (nextAssignees && !sameSet(nextAssignees, oldAssignees))
+        || (holders && !sameSet(holders, oldAssignees))
         || (nextLabels && !sameSet(nextLabels, labelled.get(t.id) ?? []));
       if (touched) {
         await publishEvent(tx, {
@@ -2135,8 +2181,11 @@ export async function myTasks(actor: Actor) {
     order by t.due_date nulls last`) as any[];
 
   // Whom each task's open question waits on: the mark on the row.
-  const waiting = await waitingOnFor([...(assigned as any[]), ...(created as any[])].map((r) => r.id));
-  const withRef = (r: any) => ({ ...r, ref: refOf(r.key, r.number), waiting_on_user_id: waiting.get(r.id) ?? null });
+  const listed = [...(assigned as any[]), ...(created as any[])].map((r) => r.id);
+  // The agents doing a task the person is responsible for, so it does not read
+  // as work to do by hand.
+  const [waiting, agents] = await Promise.all([waitingOnFor(listed), agentsOnTasks(listed)]);
+  const withRef = (r: any) => ({ ...r, ref: refOf(r.key, r.number), waiting_on_user_id: waiting.get(r.id) ?? null, agents: agents.get(r.id) ?? [] });
   const rows = (assigned as any[]).map(withRef);
   return {
     overdue: rows.filter((t) => t.due_date && t.due_date < today),

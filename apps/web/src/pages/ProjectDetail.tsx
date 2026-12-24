@@ -9,7 +9,7 @@ import { Link, useNavigate, useOpen, useSearchParams, type OpenIntent } from '..
 import { useCan, useMe, useProjectRole } from '../lib/auth';
 import { usePageTitle } from '../lib/tabs';
 import {
-  Button, IconButton, Input, Card, Badge, Skeleton, EmptyState, Spinner, Avatar, AvatarGroup,
+  Button, IconButton, Input, Card, Badge, Skeleton, EmptyState, Spinner, Avatar,
   StatusIcon, PriorityIcon, ProgressBar, ProgressRing, PageBody, Reveal,
   fmtDate, cn,
 } from '../components/ui';
@@ -36,6 +36,7 @@ import { TasksToolbar } from '../components/project/TasksToolbar';
 import type { CycleLite, LabelLite } from '../components/project/FilterPopover';
 import { useLabels, useTaskStatuses } from '../lib/queries';
 import { TaskStatusPicker } from '../components/task/StatusPicker';
+import { AssigneeAvatars } from '../components/task/Delegation';
 import { WaitingOnMark } from '../components/task/WaitingOn';
 import {
   DUE_LABEL_KEY, EMPTY_FILTERS, PRIORITIES, PRIORITY_LABEL_KEY, applyFilters, loadPrefs, orderTasks, sanitizeFilters, savePrefs,
@@ -951,7 +952,7 @@ function ListView({ projectId, projectKey, statuses, groups, prefs, canWrite, re
                               {fmtDate(task.dueDate)}
                             </span>
                           )}
-                          {props.assignee && assignees.length > 0 && <AvatarGroup users={assignees} size={20} max={3} />}
+                          {props.assignee && assignees.length > 0 && <AssigneeAvatars users={assignees} size={20} />}
                         </span>
                       </div>
                     </TaskContextMenu>
@@ -1144,7 +1145,7 @@ function BoardView({ projectId, projectKey, statuses, groups, prefs, canWrite, r
                             {fmtDate(task.dueDate)}
                           </span>
                         )}
-                        {props.assignee && assignees.length > 0 && <span className="ml-auto"><AvatarGroup users={assignees} size={18} max={3} /></span>}
+                        {props.assignee && assignees.length > 0 && <span className="ml-auto"><AssigneeAvatars users={assignees} size={18} /></span>}
                       </div>
                     </a>
                   </TaskContextMenu>

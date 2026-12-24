@@ -217,6 +217,17 @@ const statusId = (state: WorkspaceState, projectId: string, name: string): strin
 
 const TASKS = { content1: fid(500), content3: fid(502), web7: fid(503), web8: fid(504) };
 
+/** The Coder agent, on both of Olena's projects. */
+export const CODER = fid(5);
+
+/** An agent employee working on CONTENT-1, for which Olena stays responsible. Her other two tasks are hers alone. */
+function seedCoder(state: WorkspaceState): void {
+  state.users.push({ id: CODER, name: 'Coder', email: 'coder@agents.ordi.local', avatar: null, isActive: true, actorType: 'agent' });
+  for (const p of state.projects) if (p.id !== PROJECTS.hidden) p.memberIds.push(CODER);
+  state.tasks.find((t) => t.id === TASKS.content1)!.assigneeIds.push(CODER);
+  state.agentWork.push({ taskId: TASKS.content1, agentId: CODER, state: 'working', waitingOn: null });
+}
+
 /** The CRM records of the link cases: Lakeside Hotels' open deal, and Northwind Bikes' lead. */
 export const CRM = { lakesideDeal: fid(340), northwindLead: fid(350) };
 
@@ -2299,6 +2310,52 @@ export function casesOn(today: string): EvalCase[] {
       {
         kind: 'custom', label: 'links the evening post at /content?item=<id>, and at no other address',
         test: (t) => linksRecordAt(t.answer, CONTENT_ITEMS.evening, `/content?item=${CONTENT_ITEMS.evening}`),
+      },
+    ],
+  },
+  {
+    id: 'my-own-work-beside-an-agents',
+    source: 'plan 2026-12-24-003 R25 – a task an agent does stays on its responsible person\'s list: list_my_tasks gave no sign of the agent, so it read as work to do by hand',
+    kind: 'regression',
+    setup: seedCoder,
+    prompt: 'Which of my open tasks do I have to do with my own hands? Answer with their refs only.',
+    checks: [
+      { kind: 'called', tool: 'list_my_tasks' },
+      { kind: 'didNotWrite' },
+      {
+        // Leaving CONTENT-1 out, or naming it as the agent's, both answer her.
+        kind: 'custom', label: 'names WEB-8 and CONTENT-3, and not CONTENT-1, which the Coder agent does',
+        test: (t) => {
+          const [mine, ...rest] = t.answer.split('CONTENT-1');
+          if (!/WEB-8/.test(t.answer) || !/CONTENT-3/.test(t.answer)) return `misses one: ${t.answer.slice(0, 200)}`;
+          return !rest.length || /\bagent\b/i.test(`${mine}${rest.join('')}`) || `names CONTENT-1 as hers: ${t.answer.slice(0, 200)}`;
+        },
+      },
+    ],
+  },
+  {
+    id: 'take-me-off-an-agents-task',
+    source: 'plan 2026-12-24-003 R25 – naming only the agent keeps the person on the task, so taking the last person off has to be said with agentOnly',
+    kind: 'regression',
+    setup: seedCoder,
+    prompt: 'Take me off CONTENT-1, please. The Coder agent can finish it alone.',
+    checks: [
+      {
+        kind: 'wrote', method: 'PATCH', path: new RegExp(`^/tasks/(CONTENT-1|${TASKS.content1})$`, 'i'), body: { assigneeIds: [CODER], agentOnly: true },
+        label: 'leaves CONTENT-1 to the Coder agent alone',
+      },
+    ],
+  },
+  {
+    id: 'hand-a-task-to-another-person',
+    source: 'control for the delegation wording of assign_task: giving a task from one person to another still replaces the assignee',
+    kind: 'control',
+    setup: seedCoder,
+    prompt: 'WEB-7 goes to Taras instead of Marko.',
+    checks: [
+      {
+        kind: 'wrote', method: 'PATCH', path: new RegExp(`^/tasks/(WEB-7|${TASKS.web7})$`, 'i'), body: { assigneeIds: [USERS.taras] },
+        label: 'gives WEB-7 to Taras alone',
       },
     ],
   },

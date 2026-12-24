@@ -175,7 +175,8 @@ describe('a bulk task edit that is refused', () => {
       const after = await row(t.id);
       expect(after.priority).toBe('high');
       expect(after.statusId).toBe(ws.reviewStatusId);
-      expect(after.assignees).toEqual([adminsOnly]);
+      // The agent, and the owner who gave it the tasks.
+      expect([...after.assignees].sort()).toEqual([adminsOnly, users.owner!.userId].sort());
     }
     const types = (await eventsFor([a.id, b.id])).filter((e) => e.type !== 'task.updated').map((e) => e.type).sort();
     expect(types).toEqual(['task.assigned', 'task.assigned', 'task.status_changed', 'task.status_changed']);
