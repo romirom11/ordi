@@ -29,7 +29,8 @@ test('a draft quote is edited, marked as sent and turned into an invoice', async
 
   await page.getByRole('button', { name: 'Mark as sent' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Mark as sent' }).click();
-  await expect(page.getByText('Public link')).toBeVisible();
+  // Exact: the dialog that is closing also mentions the link.
+  await expect(page.getByText('Public link', { exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
   // Polled: the shell takes a moment to fold its sidebar away.
