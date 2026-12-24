@@ -177,18 +177,21 @@ async function signResponse(
   const res = c.res;
   const type = res.headers.get('content-type') ?? '';
   if (!res.body || !SIGNABLE.test(type)) return;
+  // Read once, and answered with a new response made of what was read. Never a
+  // clone(): on Node 22 the original loses its body when it is garbage
+  // collected after something else wrapped it, as cors() does to add a header.
+  const bytes = new Uint8Array(await res.arrayBuffer());
   // ignoreBOM keeps a leading byte-order mark as a character, so a CSV export
   // that carries one (Excel reads accents by it) keeps it when rewritten.
-  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await res.clone().arrayBuffer());
-  if (!text.includes(MARKER)) return;
-  const signed = await signFilePaths(text, actor, opts);
-  if (signed === text) return;
+  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+  const signed = text.includes(MARKER) ? await signFilePaths(text, actor, opts) : text;
   const headers = new Headers(res.headers);
-  headers.delete('content-length');
+  if (signed !== text) headers.delete('content-length');
   // Cleared first: assigning over a set response merges the old headers in,
   // and an old content-length would cut the new body short.
   c.res = undefined;
-  c.res = new Response(signed, { status: res.status, statusText: res.statusText, headers });
+  // What was not rewritten goes out byte for byte.
+  c.res = new Response(signed === text ? bytes : signed, { status: res.status, statusText: res.statusText, headers });
 }
 
 /**
