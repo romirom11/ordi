@@ -214,9 +214,10 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
     },
   });
 
-  const busy = action.isPending || save.isPending;
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const busy = action.isPending || save.isPending || mediaBusy;
   // Read-only while a save is in flight: its answer replaces the draft, so a keystroke then would be lost.
-  const editable = edit && !save.isPending;
+  const editable = edit && !save.isPending && !mediaBusy;
   const status = item.status;
 
   return (
@@ -270,7 +271,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         </a>
       )}
 
-      <DeliveryStatus item={item} disabled={dirty} />
+      <DeliveryStatus item={item} disabled={dirty || mediaBusy} />
 
       <ItemSiblings item={item} dirty={dirty} canAdd={!guest && !!brand?.access.edit} onAdd={() => setDialog('add')} />
 
@@ -363,6 +364,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
         version={base.version}
         editable={edit && !busy && !stale}
         blockedByDraft={dirty}
+        onBusy={setMediaBusy}
         onChanged={(next) => {
           setState(startItemDraft(next));
           qc.setQueryData(['content-item', item.id], next);

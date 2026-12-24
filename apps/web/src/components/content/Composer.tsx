@@ -8,6 +8,10 @@
  * written first is everyone's until a version is changed for its own network,
  * and saving creates one linked publication for each.
  *
+ * Photos and files are picked here too, and go to every version. They are
+ * uploaded as it is saved, before anything is created: a file that does not
+ * get in leaves the composer as it was.
+ *
  * Nothing is saved until the person says so. Text typed and not saved is
  * kept in this browser for a week, with the account it is for, so closing the composer by mistake loses nothing.
  */
@@ -27,6 +31,8 @@ import { NetworkIcon, accountOptions } from './shared';
 import { fill } from './i18n';
 import { PartsEditor } from './PartsEditor';
 import { WritingHelp } from './WritingHelp';
+import { ComposerMedia, useLocalMedia } from './ComposerMedia';
+import { attachAll, uploadFailure, uploadToLibrary } from './uploadMedia';
 import { Field, ItemDetails, ReviewGaps, hasLiveRubrics } from './ItemDetails';
 import { MULTI_PART_TYPES, reviewGaps, typeForParts, type ItemDraft } from './itemDraft';
 import { fromZonedInput, toZonedInput } from './schedule';
@@ -44,28 +50,28 @@ const UNSENT_MS = 7 * 86_400_000;
 const unsentKey = (userId: string) => `ordi:content:unsent:${userId}`;
 
 /** The text with the account it was written for: it never moves to another one by itself. */
-interface Unsent { parts: Parts; accountId: string; versions: Version[] }
+interface Unsent { parts: Parts; accountId: string; versions: Version[]; /** Names only. */ files: string[] }
 
 const readParts = (v: unknown): Parts | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').map((body) => ({ body })) : null);
 
 function readUnsent(userId: string): Unsent | null {
   try {
-    const v = JSON.parse(localStorage.getItem(unsentKey(userId)) ?? 'null') as { parts?: unknown; accountId?: unknown; versions?: unknown; at?: unknown } | null;
+    const v = JSON.parse(localStorage.getItem(unsentKey(userId)) ?? 'null') as { parts?: unknown; accountId?: unknown; versions?: unknown; files?: unknown; at?: unknown } | null;
     const parts = readParts(v?.parts);
     if (!v || !parts || typeof v.at !== 'number' || Date.now() - v.at > UNSENT_MS) return null;
     const versions = (Array.isArray(v.versions) ? v.versions as { accountId?: unknown; parts?: unknown }[] : [])
       .flatMap((x) => (typeof x?.accountId === 'string' ? [{ accountId: x.accountId, parts: readParts(x.parts) }] : []));
-    return anyText(parts, versions) ? { parts, accountId: typeof v.accountId === 'string' ? v.accountId : '', versions } : null;
+    return anyText(parts, versions) ? { parts, accountId: typeof v.accountId === 'string' ? v.accountId : '', versions, files: Array.isArray(v.files) ? v.files.filter((x): x is string => typeof x === 'string') : [] } : null;
   } catch {
     return null;
   }
 }
 
-function writeUnsent(userId: string, { parts, accountId, versions }: Unsent): void {
+function writeUnsent(userId: string, { parts, accountId, versions, files }: Unsent): void {
   try {
     if (anyText(parts, versions)) {
       localStorage.setItem(unsentKey(userId), JSON.stringify({
-        parts: parts.map((p) => p.body), accountId, versions: versions.map((v) => ({ accountId: v.accountId, parts: v.parts?.map((p) => p.body) ?? null })), at: Date.now(),
+        parts: parts.map((p) => p.body), accountId, versions: versions.map((v) => ({ accountId: v.accountId, parts: v.parts?.map((p) => p.body) ?? null })), files, at: Date.now(),
       }));
     }
     else localStorage.removeItem(unsentKey(userId));
@@ -129,6 +135,13 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
   // A new one per publication: a suggestion asked for the last text is not offered to the next.
   const [round, setRound] = useState(0);
   const [startAs, setStartAs] = useState<'idea' | 'draft'>('draft');
+  const [files, setFiles] = useState<File[]>([]);
+  /** Files that were picked with the text that is back: a browser keeps no files, so they are named to be picked again. */
+  const [missingFiles, setMissingFiles] = useState<string[]>(() => readUnsent(me)?.files ?? []);
+  const media = useLocalMedia(files);
+  /** What of them is in the brand's library already, so saving again after a failure uploads nothing twice. */
+  const uploaded = useRef(new WeakMap<File, { brandId: string; versionId: string }>());
+  const addFiles = (more: File[]) => { if (more.length && !create.isPending) { setFiles((f) => [...f, ...more]); setMissingFiles([]); } };
   const set = (patch: Partial<ItemDraft>) => setDraft((d) => ({ ...d, ...patch }));
 
   // Defaults are filled in as the composer opens, over nothing the person already chose.
@@ -169,8 +182,8 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
   }, [open, timePicked, brand?.id, draft.timezone]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (open && draft.accountId) writeUnsent(me, { ...draft, versions });
-  }, [open, me, draft.parts, draft.accountId, versions]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (open && draft.accountId) writeUnsent(me, { ...draft, versions, files: files.length ? files.map((f) => f.name) : missingFiles });
+  }, [open, me, draft.parts, draft.accountId, versions, files, missingFiles]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const month = useMemo(() => periodRange('month', new Date(), { from: '', to: '' })!, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const balance = useRubricBalance(open && brand && hasLiveRubrics(brand) ? brand.id : null, month.from, month.to);
@@ -207,7 +220,7 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
     setRemoving(null);
   };
   const reset = () => {
-    writeUnsent(me, { parts: [], accountId: '', versions: [] });
+    writeUnsent(me, { parts: [], accountId: '', versions: [], files: [] });
     setVersions([]);
     setTab('');
     setView('write');
@@ -215,19 +228,48 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
     setRubricPicked(false);
     setTimePicked(false);
     setStartAs('draft');
+    setFiles([]);
+    setMissingFiles([]);
     setRound((n) => n + 1);
     setDraft((d) => ({ ...EMPTY, accountId: d.accountId || accounts[0]?.account.id || '', timezone: workspaceTz ?? d.timezone, publishAt: null, rubricId: '', parts: [{ body: '' }] }));
   };
 
   const create = useMutation({
     mutationFn: async (review: boolean) => {
+      const pins: string[] = [];
+      for (const file of files) {
+        let was = uploaded.current.get(file);
+        if (was?.brandId !== brand!.id) {
+          try {
+            was = { brandId: brand!.id, versionId: await uploadToLibrary(file, brand!.id) };
+          } catch (e) {
+            throw new Error(uploadFailure(e, file, t));
+          }
+          uploaded.current.set(file, was);
+        }
+        pins.push(was!.versionId);
+      }
       const made = await api.post<ContentItem>('/content/items', createBody(draft, others, review ? 'draft' : startAs));
-      const all = [made, ...(made.siblings ?? [])];
+      const all: Pick<ContentItem, 'id' | 'version' | 'account'>[] = [made, ...(made.siblings ?? [])];
       const refused: { handle: string; why: string }[] = [];
       let first = made;
+      const unfit = new Set<string>();
+      if (pins.length) {
+        for (const [n, one] of all.entries()) {
+          try {
+            all[n] = await attachAll(one, pins);
+            if (n === 0) first = all[n] as ContentItem;
+          } catch (e) {
+            // It exists by now, so it opens as the draft it is; without its files it does not go to review.
+            unfit.add(one.id);
+            refused.push({ handle: one.account.handle, why: e instanceof ApiError ? e.message : t('content.action.failed') });
+          }
+        }
+      }
       if (review) {
         // Each is reviewed on its own. The text is saved either way: the card opens and says what is missing.
         for (const one of all) {
+          if (unfit.has(one.id)) continue;
           try {
             const sent = await api.post<ContentItem>(`/content/items/${one.id}/submit`, { version: one.version });
             if (one.id === made.id) first = sent;
@@ -236,15 +278,15 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
           }
         }
       }
-      return { item: first, review, refused, count: all.length };
+      return { item: first, review, refused, filesLost: unfit.size > 0, count: all.length };
     },
-    onSuccess: ({ item, review, refused, count }) => {
+    onSuccess: ({ item, review, refused, filesLost, count }) => {
       rememberLastUsed(me, item.account.id, item.brand.id, clockOf(item.publishAt, item.timezone));
       // With versions the card is read again: it lists them as they stand after the submit.
-      if (count === 1) qc.setQueryData(['content-item', item.id], item);
+      if (count === 1 && !refused.length) qc.setQueryData(['content-item', item.id], item);
       qc.invalidateQueries({ queryKey: ['content-items'] });
       qc.invalidateQueries({ queryKey: ['content-rubric-balance'] });
-      if (count === 1 && refused.length) toast.error(fill(t('content.compose.submitFailed'), { why: refused[0]!.why }));
+      if (count === 1 && refused.length) toast.error(fill(t(filesLost ? 'content.compose.filesFailed' : 'content.compose.submitFailed'), { why: refused[0]!.why }));
       else if (count === 1) toast(t(review ? 'content.done.submitted' : 'content.new.created'));
       else {
         const done = count - refused.length;
@@ -254,7 +296,7 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
       reset();
       onCreated(item.id);
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.action.failed')),
+    onError: (e) => toast.error(e instanceof Error ? e.message : t('content.action.failed')),
   });
 
   const written = anyText(draft.parts, others);
@@ -266,8 +308,10 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
   const busy = create.isPending;
   const addable = (brand?.accounts ?? []).filter((a) => !a.archived && a.id !== draft.accountId && !others.some((v) => v.accountId === a.id));
 
+  // What is being saved is what was there when it started, so the composer holds still until it is.
+  const close = () => { if (!busy) onClose(); };
   return (
-    <Dialog open={open} onClose={onClose} title={t('content.new.title')} width={640}>
+    <Dialog open={open} onClose={close} title={t('content.new.title')} width={640}>
       {accounts.length === 0 || !draft.timezone ? (
         <DialogBody>
           <p className="text-xs text-muted-foreground">{accounts.length === 0 ? t('content.new.noAccounts') : t('common.loading')}</p>
@@ -289,6 +333,7 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
             <SearchSelect
               className="w-full sm:w-80"
               value={draft.accountId}
+              disabled={busy}
               onChange={(accountId) => {
                 const next = promote(accountId, draft.parts, versions);
                 setVersions(next.versions);
@@ -312,7 +357,13 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
               </DropdownMenu>
             )}
           </div>
-          <div className="space-y-2">
+          <div
+            className="space-y-2"
+            // Text copied from a document brings a picture of itself along: then it is the text that was meant.
+            onPaste={(e) => { if (e.clipboardData.types.includes('text/plain')) return; const got = [...e.clipboardData.files]; if (got.length) { e.preventDefault(); addFiles(got); } }}
+            onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+            onDrop={(e) => { const got = [...e.dataTransfer.files]; if (got.length) { e.preventDefault(); addFiles(got); } }}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               {others.length > 0 && chosen ? (
                 <div role="tablist" aria-label={t('content.versions.label')} className="flex min-w-0 flex-wrap gap-1">
@@ -353,7 +404,7 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
               )}
             </div>
             {view === 'preview' && network && account && brand ? (
-              <NetworkPreview parts={parts} network={network} handle={account.handle} color={brand.color} />
+              <NetworkPreview parts={parts} network={network} handle={account.handle} color={brand.color} media={media} />
             ) : (
               <PartsEditor
                 key={shown?.accountId ?? 'first'}
@@ -379,6 +430,8 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
               </p>
             )}
           </div>
+          {missingFiles.length > 0 && <p role="status" className="text-xs text-warning">{fill(t('content.compose.pickAgain'), { names: missingFiles.join(', ') })}</p>}
+          <ComposerMedia media={media} disabled={busy} onAdd={addFiles} onRemove={(n) => setFiles((f) => f.filter((_, i) => i !== n))} />
           {network && account && view === 'write' && (
             <WritingHelp key={`${round}:${account.id}`} disabled={busy} parts={parts} type={draft.type} accountId={account.id} network={network} card={brand?.card} onUse={applySuggestion} />
           )}
@@ -403,7 +456,7 @@ export function Composer({ open, onClose, brands, accountId: preferred, onCreate
           {written && brand && !ready && <ReviewGaps draft={draft} brand={brand} />}
           {missing && <p className="text-xs text-muted-foreground">{fill(t('content.versions.missing'), { handle: missing.account.handle })}</p>}
           <DialogFooter>
-            <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
+            <Button type="button" size="sm" variant="ghost" onClick={close} disabled={busy}>{t('common.cancel')}</Button>
             <Button type="submit" size="sm" variant="outline" disabled={!savable || busy}>{t('content.compose.saveDraft')}</Button>
             <Button type="submit" value="review" size="sm" variant="primary" disabled={!ready || busy}>{t('content.action.submit')}</Button>
           </DialogFooter>

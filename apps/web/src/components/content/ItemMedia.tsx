@@ -1,7 +1,8 @@
 /**
  * A publication's media on its card (plan 2026-11-30-001, U6, R19): the
  * pinned asset versions in order, moved, removed, swapped for a newer
- * version, and attached from the brand's library. Every change sends the
+ * version, attached from the brand's library, or uploaded right here, which
+ * puts the file into that library. Every change sends the
  * publication's version, as a text edit does. On an approved publication a
  * change sends it back to draft (the media are part of what was approved),
  * and the section says so before anyone clicks.
@@ -13,9 +14,9 @@
  * steps through the publication's media in order; a guest of the project
  * opens them too, and sees nothing to change.
  */
-import { useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, ImagePlus, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, ImagePlus, Images, X } from 'lucide-react';
 import type { ContentMediaWarning } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT } from '../../lib/i18n';
@@ -26,21 +27,23 @@ import { fill } from './i18n';
 import { MediaPreviewDialog, MediaThumb, OpenableThumb } from './MediaThumb';
 import { AssetStatusBadge } from './MediaLibrary';
 import { moveEntry } from './mediaHelpers';
+import { attachAll, uploadFailure, uploadToLibrary } from './uploadMedia';
 import './mediaI18n';
 
 export type MediaResult = ContentItem & { mediaWarnings: ContentMediaWarning[]; approvalWithdrawn: boolean };
 
 type Change =
   | { kind: 'attach'; assetVersionId: string }
+  | { kind: 'upload'; files: File[] }
   | { kind: 'swap'; assetVersionId: string; replaces: string }
   | { kind: 'detach'; assetVersionId: string }
   | { kind: 'order'; assetVersionIds: string[] };
 
 const DONE: Record<Change['kind'], string> = {
-  attach: 'content.itemMedia.attached', swap: 'content.itemMedia.swapped', detach: 'content.itemMedia.detached', order: 'content.itemMedia.reordered',
+  attach: 'content.itemMedia.attached', upload: 'content.itemMedia.attached', swap: 'content.itemMedia.swapped', detach: 'content.itemMedia.detached', order: 'content.itemMedia.reordered',
 };
 
-export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, onConflict }: {
+export function ItemMedia({ item, editable, blockedByDraft, version, onBusy, onChanged, onConflict }: {
   item: ContentItem;
   /** The reader may change the publication, and nothing else is in flight. */
   editable: boolean;
@@ -48,20 +51,41 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
   blockedByDraft: boolean;
   /** The version the card was read at. */
   version: number;
+  /** A change is on its way: what comes back replaces the card, so nothing else on it is edited meanwhile. */
+  onBusy: (busy: boolean) => void;
   onChanged: (next: MediaResult) => void;
   onConflict: () => void;
 }) {
   const t = useT();
   const [picking, setPicking] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  const qc = useQueryClient();
+  const fileInput = useRef<HTMLInputElement>(null);
   const media = item.assets ?? [];
   const approved = item.status === 'approved' || (item.status === 'paused' && item.pausedFrom === 'approved');
   const can = editable && !blockedByDraft && item.status !== 'published';
 
+  const ids = media.map((m) => m.assetVersionId);
   const change = useMutation({
-    mutationFn: (c: Change) => {
+    mutationFn: async (c: Change) => {
       const base = `/content/items/${item.id}/assets`;
       switch (c.kind) {
+        case 'upload': {
+          // Those that get in are pinned, the rest are named: picking them again is then all there is to do.
+          const pins: string[] = [];
+          const failed: string[] = [];
+          for (const file of c.files) {
+            try {
+              pins.push(await uploadToLibrary(file, item.brand.id));
+            } catch (e) {
+              failed.push(uploadFailure(e, file, t));
+            }
+          }
+          if (!pins.length) throw new Error(failed.join('\n'));
+          const next = await attachAll({ id: item.id, version }, pins);
+          for (const why of failed) toast.error(why);
+          return next;
+        }
         case 'attach': return api.post<MediaResult>(base, { version, assetVersionId: c.assetVersionId });
         case 'swap': return api.post<MediaResult>(base, { version, assetVersionId: c.assetVersionId, replaces: c.replaces });
         case 'detach': return api.del<MediaResult>(`${base}/${c.assetVersionId}?version=${version}`);
@@ -70,17 +94,21 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
     },
     onSuccess: (next, c) => {
       setPicking(false);
+      if (c.kind === 'upload') qc.invalidateQueries({ queryKey: ['content-assets'] });
       onChanged(next);
       toast(t(DONE[c.kind]));
       if (next.approvalWithdrawn) toast.info(t('content.itemMedia.backToDraft'));
       for (const w of next.mediaWarnings ?? []) toast.info(w.message);
     },
-    onError: (e) => {
+    onError: (e, c) => {
+      // Some of the files may be on it already.
+      if (c.kind === 'upload') qc.invalidateQueries({ queryKey: ['content-item', item.id] });
       if (e instanceof ApiError && e.status === 409) { setPicking(false); toast.error(t('content.item.conflict')); onConflict(); }
-      else toast.error(e instanceof ApiError ? e.message : t('content.action.failed'));
+      else toast.error(e instanceof Error ? e.message : t('content.action.failed'));
     },
   });
-  const ids = media.map((m) => m.assetVersionId);
+  const busy = change.isPending;
+  useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy]); // eslint-disable-line react-hooks/exhaustive-deps
   const move = (from: number, to: number) => change.mutate({ kind: 'order', assetVersionIds: moveEntry(ids, from, to) });
 
   if (!media.length && !item.access.edit) return null;
@@ -89,9 +117,18 @@ export function ItemMedia({ item, editable, blockedByDraft, version, onChanged, 
       <div className="mb-2 flex items-center gap-2">
         <h3 className="text-[13px] font-semibold">{t('content.itemMedia.title')}</h3>
         {item.access.edit && item.status !== 'published' && (
-          <Button size="xs" variant="outline" className="ml-auto" onClick={() => setPicking(true)} disabled={!can || change.isPending}>
-            <ImagePlus size={12} /> {t('content.itemMedia.attach')}
-          </Button>
+          <div className="ml-auto flex flex-wrap justify-end gap-1.5">
+            <Button size="xs" variant="outline" onClick={() => fileInput.current?.click()} disabled={!can || change.isPending}>
+              <ImagePlus size={12} /> {t('content.itemMedia.upload')}
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => setPicking(true)} disabled={!can || change.isPending}>
+              <Images size={12} /> {t('content.itemMedia.attach')}
+            </Button>
+            <input
+              ref={fileInput} type="file" multiple hidden aria-label={t('content.itemMedia.upload')}
+              onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ''; if (files.length) change.mutate({ kind: 'upload', files }); }}
+            />
+          </div>
         )}
       </div>
       {approved && item.access.edit && (
@@ -177,14 +214,15 @@ function MediaCard({ m, index, count, can, onMove, onOpen, onDetach, onUseNewer 
   );
 }
 
-/** The brand's library, narrowed to the publication's network unless the person widens it. */
+/** The brand's library, narrowed to the publication's network when the person asks. */
 function PickDialog({ item, attached, pending, onClose, onPick }: {
   item: ContentItem; attached: Set<string>; pending: boolean; onClose: () => void;
   /** The version shown, by its id: the one attached, whatever is uploaded meanwhile. */
   onPick: (assetVersionId: string) => void;
 }) {
   const t = useT();
-  const [onlyNetwork, setOnlyNetwork] = useState(true);
+  // Off at first: a file uploaded without naming a network is on none, and would look missing.
+  const [onlyNetwork, setOnlyNetwork] = useState(false);
   const assets = useContentAssets({ brandId: item.brand.id, networkId: onlyNetwork ? item.account.network.id : undefined, status: 'draft,approved,in_use' });
   const list = assets.data ?? [];
   return (
