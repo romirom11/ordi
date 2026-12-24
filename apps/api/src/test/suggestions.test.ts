@@ -3,7 +3,7 @@
  * the engine against checks made up here, so its rules are tested apart from
  * any one kind; then deal_won_no_project from a won deal to a linked project.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import { createServer, type Server } from 'node:http';
 import { serve, type ServerType } from '@hono/node-server';
@@ -16,7 +16,7 @@ import { env } from '../env';
 import { defineCheck, type Match, type SuggestionCheck, type ToolAction } from '../domains/suggestions/check';
 import { CHECKS } from '../domains/suggestions/checks';
 import { dealWonNoProject } from '../domains/suggestions/checks/deal-won-no-project';
-import { flushNoticed, givePlaces, noticeEvent, runCheckPass, runSuggestions } from '../domains/suggestions/engine';
+import { flushNoticed, givePlaces, noticeEvent, runCheckPass, runSuggestions as runAt } from '../domains/suggestions/engine';
 import { approveProposal, OUTCOME_UNKNOWN } from '../domains/agents/proposals';
 import { agentActor } from '../domains/agents/run-service';
 import { app, json, reqAs, resetDb, seedRolesAndUsers } from './helpers';
@@ -28,6 +28,8 @@ const REAL = [...CHECKS];
 const WED = new Date('2026-12-23T10:00:00Z');
 const at = (iso: string) => new Date(iso);
 const DAY = 86_400_000;
+/** The hourly run at that moment. What a person does next is of that moment too: changing the settings gives out places by the clock. */
+const runSuggestions = (now: Date) => { vi.setSystemTime(now); return runAt(now); };
 
 let users: Awaited<ReturnType<typeof seedRolesAndUsers>>;
 let http: ServerType;
@@ -36,13 +38,17 @@ const db = () => getDb().db;
 const as = (role: string) => reqAs(users[role]!.cookie);
 const idOf = (role: string) => users[role]!.userId;
 
+beforeEach(() => { vi.setSystemTime(WED); });
+
 beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: WED });
   http = serve({ fetch: app.fetch, port: 0 });
   await new Promise<void>((resolve) => (http.listening ? resolve() : http.once('listening', () => resolve())));
   env.port = (http.address() as AddressInfo).port;
 });
 
 afterAll(async () => {
+  vi.useRealTimers();
   env.port = savedPort;
   CHECKS.splice(0, CHECKS.length, ...REAL);
   await setWorkspace({});
@@ -56,7 +62,7 @@ async function setWorkspace(stored: Record<string, unknown>) {
 }
 
 const mine = async (role = 'owner'): Promise<SuggestionList> => json(as(role).get('/suggestions'));
-const rowsOf = (kind: string) => db().select().from(suggestions).where(eq(suggestions.kind, kind)).orderBy(suggestions.id);
+const rowsOf = (kind: string) => db().select().from(suggestions).where(eq(suggestions.kind, kind)).orderBy(suggestions.createdAt, suggestions.id);
 /** What the card sends: its first action, as it was read. */
 /** Its first action that does something; a link is only opened. */
 const run = (s: SuggestionView, over: Record<string, unknown> = {}) => { const a = s.actions.find((x) => x.tool)!; return { action: a.id, rev: a.rev, ...over }; };
@@ -114,6 +120,8 @@ const match = (id: string, over: Partial<Match<FakeFacts>> = {}): Match<FakeFact
 async function start(...kinds: string[]) {
   await resetDb();
   users = await seedRolesAndUsers();
+  // The clock goes on by days in some tests; nobody is signed out by it.
+  await db().update(schema.sessions).set({ expiresAt: new Date('2099-01-01T00:00:00Z') });
   await setWorkspace({});
   world.clear(); queries.clear(); broken = null;
   CHECKS.splice(0, CHECKS.length, ...kinds.map(fake));
