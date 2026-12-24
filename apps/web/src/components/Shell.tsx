@@ -31,7 +31,7 @@ import { NotificationsBell } from './NotificationsBell';
 import { QuickCreateTask } from './QuickCreateTask';
 import { TabStrip } from './tabs/TabStrip';
 import { ShortcutsDialog } from './ShortcutsDialog';
-import { GO_TO, MOD, SHIFT, SHORTCUTS, isTypingTarget } from '../lib/shortcuts';
+import { GO_TO, MOD, SHORTCUTS, isTypingTarget, shortcutKeys } from '../lib/shortcuts';
 import { isNavActive } from '../lib/navSection';
 import { UpdateIndicator } from './UpdateIndicator';
 import { WhatsNew } from './WhatsNew';
@@ -222,9 +222,10 @@ function ShellInner({ children }: { children: ReactNode }) {
   // The palette offers "Ask the assistant" only while it is on for the workspace.
   const assistantOn = useAssistantStatus(canAsk).data?.enabled === true;
   /* ── Sidebar visibility ──
-   * Desktop: shown unless the user hid it (⌘\ or the strip's toggle); the
-   * choice persists), in full or as a rail of icons. Compact: a modal drawer,
-   * closed by default, that closes again on navigation. */
+   * Desktop: in full or as a rail of icons (the strip's button, ⌘\), or
+   * hidden whole (⌘⇧\, the button's context menu); both choices persist.
+   * Compact: a modal drawer, closed by default, that closes again on
+   * navigation. */
   const dockedWidth = assistant?.isOpen && assistant.mode === 'docked' ? assistant.width : 0;
   const compact = useMediaQuery(narrowerThan(APP_WITH_MENU_MIN, 0));
   const squeezed = useMediaQuery(narrowerThan(APP_WITH_MENU_MIN, dockedWidth)) && !compact;
@@ -274,6 +275,7 @@ function ShellInner({ children }: { children: ReactNode }) {
   const toggleRef = useRef<HTMLButtonElement>(null);
   /** Where focus was when the drawer opened – it goes back there on close. */
   const drawerOpener = useRef<HTMLElement | null>(null);
+  /** Shown or hidden whole; on a narrow window, the drawer. A hidden sidebar comes back as it was. */
   const toggleSidebar = useCallback(() => {
     if (compact) { setDrawerOpen((o) => !o); return; }
     setSidebarHidden(!sidebarHidden);
@@ -286,13 +288,17 @@ function ShellInner({ children }: { children: ReactNode }) {
     railFocus.current = null;
     if (label && document.activeElement === document.body) asideRef.current?.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`)?.focus();
   }, [rail]);
-  /** Icons only, or names again. A hidden sidebar comes back in the other form. */
-  const toggleRail = useCallback(() => {
-    if (compact || squeezed) return;
+  /**
+   * The strip's button and ⌘\: names, or icons only. Where there is nothing
+   * to switch between it shows and hides instead: a hidden sidebar, the
+   * drawer, and the rail the docked assistant leaves no room to widen (so
+   * what the person chose is still there once the assistant closes).
+   */
+  const toggleMenu = useCallback(() => {
+    if (compact || squeezed || sidebarHidden) { toggleSidebar(); return; }
     railFocus.current = asideRef.current?.contains(document.activeElement) ? document.activeElement!.getAttribute('aria-label') : null;
     setRailWanted(!railWanted);
     saveFlag(SIDEBAR_RAIL_KEY, !railWanted);
-    if (sidebarHidden) toggleSidebar();
   }, [compact, squeezed, railWanted, sidebarHidden, toggleSidebar]);
   const gChord = useRef<number>(0);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -315,12 +321,12 @@ function ShellInner({ children }: { children: ReactNode }) {
     onMenu: (command) => {
       if (command === 'new-task') setQuickOpen(true);
       else if (command === 'search') setPaletteOpen(true);
-      else if (command === 'sidebar') toggleSidebar();
+      else if (command === 'sidebar') toggleMenu();
       else if (command === 'preferences') navigate('/profile');
       else if (command === 'shortcuts') setKeysOpen(true);
     },
     onNavigate: navigate,
-  }), [navigate, toggleSidebar]);
+  }), [navigate, toggleMenu]);
 
   // App-wide keyboard scheme (PRD §17.1). Declared in lib/shortcuts; tab keys
   // live in TabStrip, which reads the same table.
@@ -330,10 +336,11 @@ function ShellInner({ children }: { children: ReactNode }) {
       if (hit('palette')) { e.preventDefault(); setPaletteOpen((o) => !o); return; }
       // ⌘J opens and closes the assistant (plan 2026-11-28-001, R26).
       if (hit('assistant') && canAsk) { e.preventDefault(); assistant?.toggle(); return; }
-      // ⌘\ shows/hides the sidebar, ⌘, opens personal preferences (the
-      // profile page holds language, theme, date format and notifications).
-      if (hit('sidebar')) { e.preventDefault(); toggleSidebar(); return; }
-      if (hit('sidebarRail')) { e.preventDefault(); toggleRail(); return; }
+      // ⌘\ collapses the sidebar to icons and back, ⌘⇧\ hides it; ⌘, opens
+      // personal preferences (the profile page holds language, theme, date
+      // format and notifications).
+      if (hit('sidebar')) { e.preventDefault(); toggleMenu(); return; }
+      if (hit('sidebarHide')) { e.preventDefault(); toggleSidebar(); return; }
       if (hit('preferences')) { e.preventDefault(); navigate('/profile'); return; }
       // "?" is Shift+/ – a bare-letter rule would never see it, so it is
       // checked before the typing guard bails on the shift modifier.
@@ -362,7 +369,7 @@ function ShellInner({ children }: { children: ReactNode }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [navigate, toggleSidebar, toggleRail, can, activeTimer.data, activeTimer.isError, stopTimer.mutate, stopTimer.isPending, t, canAsk, assistant?.toggle]);
+  }, [navigate, toggleSidebar, toggleMenu, can, activeTimer.data, activeTimer.isError, stopTimer.mutate, stopTimer.isPending, t, canAsk, assistant?.toggle]);
 
   // The drawer belongs to the page it was opened on, and to compact mode.
   useEffect(() => { setDrawerOpen(false); }, [path, compact]);
@@ -589,7 +596,15 @@ function ShellInner({ children }: { children: ReactNode }) {
       </Tooltip>
     </>
   );
-  const toggleLabel = sidebarShown ? t('nav.hideSidebar', 'Hide sidebar') : t('nav.showSidebar', 'Show sidebar');
+  // The strip's button is named and drawn after what a click on it does (toggleMenu).
+  const toggleDoes = !sidebarShown ? 'show' : compact || squeezed ? 'hide' : rail ? 'expand' : 'collapse';
+  const toggleLabel = {
+    show: t('nav.showSidebar', 'Show menu'),
+    hide: t('nav.hideSidebar', 'Hide menu'),
+    expand: t('nav.fromRail'),
+    collapse: t('nav.toRail'),
+  }[toggleDoes];
+  const ToggleIcon = compact ? PanelLeft : toggleDoes === 'hide' || toggleDoes === 'collapse' ? PanelLeftClose : PanelLeftOpen;
   const skipToContent = () => {
     const el = contentRef.current;
     if (!el) return;
@@ -733,7 +748,7 @@ function ShellInner({ children }: { children: ReactNode }) {
           </RailTip>
           {!rail && identityActions}
           {compact && (
-            <IconButton onClick={() => setDrawerOpen(false)} aria-label={t('nav.hideSidebar', 'Hide sidebar')}>
+            <IconButton onClick={() => setDrawerOpen(false)} aria-label={t('nav.hideSidebar', 'Hide menu')}>
               <X size={15} />
             </IconButton>
           )}
@@ -812,23 +827,6 @@ function ShellInner({ children }: { children: ReactNode }) {
               </RailTip>
             </ContextMenu>
           )}
-          {/* While the assistant leaves room for icons only, there is nothing to expand into. */}
-          {!compact && !squeezed && (
-            <RailTip label={t('nav.fromRail')} keys={[MOD, SHIFT, '\\']}>
-              <button
-                type="button"
-                aria-expanded={!rail}
-                aria-controls="app-sidebar"
-                onClick={toggleRail}
-                className="nav-row group/nav flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] text-left text-[13px] text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground"
-              >
-                <span className="shrink-0 text-faint transition-colors group-hover/nav:text-muted-foreground">
-                  {rail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-                </span>
-                <span className="nav-label flex-1 truncate">{rail ? t('nav.fromRail') : t('nav.toRail')}</span>
-              </button>
-            </RailTip>
-          )}
           <TimerIndicator />
         </div>
       </aside>
@@ -843,19 +841,33 @@ function ShellInner({ children }: { children: ReactNode }) {
         <TabStrip
           trafficLightInset={!isMacDesktop ? undefined : !sidebarInline ? 'hidden' : rail ? 'rail' : undefined}
           leading={(
-            <Tooltip label={<span className="flex items-center gap-1.5">{toggleLabel} <Kbd>{`${MOD}\\`}</Kbd></span>} side="bottom">
-              <button
-                ref={toggleRef}
-                type="button"
-                aria-label={toggleLabel}
-                aria-expanded={sidebarShown}
-                aria-controls="app-sidebar"
-                onClick={toggleSidebar}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-faint transition-colors duration-150 hover:bg-muted hover:text-foreground"
-              >
-                <PanelLeft size={14} />
-              </button>
-            </Tooltip>
+            // Hiding it whole is the rare wish, so it is a right click away.
+            // The drawer is not hidden for good: a narrow window has no such menu.
+            <ContextMenu
+              disabled={compact}
+              items={[{
+                key: 'hide',
+                label: sidebarHidden ? t('nav.showSidebar', 'Show menu') : t('nav.hideSidebar', 'Hide menu'),
+                icon: <PanelLeft size={13} />,
+                shortcut: shortcutKeys('sidebarHide'),
+                onSelect: toggleSidebar,
+              }]}
+            >
+              <Tooltip label={<span className="flex items-center gap-1.5">{toggleLabel} <Kbd>{`${MOD}\\`}</Kbd></span>} side="bottom">
+                <button
+                  ref={toggleRef}
+                  type="button"
+                  aria-label={toggleLabel}
+                  // Open as far as it goes here: with its names, or (drawer, squeezed rail) shown at all.
+                  aria-expanded={toggleDoes === 'hide' || toggleDoes === 'collapse'}
+                  aria-controls="app-sidebar"
+                  onClick={toggleMenu}
+                  className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-faint transition-colors duration-150 hover:bg-muted hover:text-foreground"
+                >
+                  <ToggleIcon size={14} />
+                </button>
+              </Tooltip>
+            </ContextMenu>
           )}
         />
         {realtime.reconnecting && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t('common.reconnecting')}</p>}
