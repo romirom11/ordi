@@ -9,7 +9,7 @@ import {
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
 import { guard } from '../../core/rbac';
-import { contentDisposition, page } from '../../lib/http';
+import { contentDisposition, idPage, pageById } from '../../lib/http';
 import * as svc from './service';
 import { profitability } from './profitability';
 import { listNumberSequences, updateNumberSequence } from './numbering';
@@ -29,12 +29,12 @@ export function financeRoutes() {
 
   // ── Invoices ──
   app.get('/invoices', guard('finance.read'), async (c) => {
-    const limit = Number(c.req.query('limit') ?? 50);
+    const { limit, cursor } = idPage(c, 50, 200);
     const rows = await svc.listInvoices({
       status: c.req.query('status'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'),
-      from: c.req.query('from'), to: c.req.query('to'), q: c.req.query('q'), limit,
+      from: c.req.query('from'), to: c.req.query('to'), q: c.req.query('q'), cursor, limit,
     });
-    return c.json(page(rows, limit, (r) => ({ createdAt: r.createdAt })));
+    return c.json(pageById(rows, limit));
   });
 
   app.post('/invoices', guard('finance.write'), async (c) => {
@@ -121,11 +121,11 @@ export function financeRoutes() {
 
   // ── Quotes ──
   app.get('/quotes', guard('finance.read'), async (c) => {
-    const limit = Number(c.req.query('limit') ?? 50);
+    const { limit, cursor } = idPage(c, 50, 200);
     const rows = await svc.listQuotes({
-      status: c.req.query('status'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), limit,
+      status: c.req.query('status'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), cursor, limit,
     });
-    return c.json(page(rows, limit, (r) => ({ createdAt: r.createdAt })));
+    return c.json(pageById(rows, limit));
   });
 
   app.post('/quotes', guard('finance.write'), async (c) => {
