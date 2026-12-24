@@ -27,6 +27,8 @@ extendDict({
     'notif.sales.work_digest': 'Your sales work is ready',
     'notif.content.digest': 'Tomorrow\'s publications',
     'notif.content.publish_due': 'Time to publish',
+    'notif.content.publish_late': 'Approved after its time, ready to publish',
+    'notif.content.publish_late_many': 'Approved after their time, ready to publish',
     'notif.content.publish_failed': 'Not published',
     'notif.agent.run_finished': 'An agent finished your task',
     'notif.agent.needs_input': 'An agent needs your input',
@@ -57,6 +59,8 @@ extendDict({
     'notif.sales.work_digest': 'Черга продажів готова',
     'notif.content.digest': 'Публікації на завтра',
     'notif.content.publish_due': 'Час публікувати',
+    'notif.content.publish_late': 'Погоджено після запланованого часу, можна публікувати',
+    'notif.content.publish_late_many': 'Погоджено після запланованого часу, можна публікувати',
     'notif.content.publish_failed': 'Не опубліковано',
     'notif.agent.run_finished': 'Агент завершив вашу задачу',
     'notif.agent.needs_input': 'Агенту потрібна ваша відповідь',
@@ -121,8 +125,11 @@ export function notifLink(n: NotifRef): string | null {
 
 /** One line describing a notification: its label, and the ref when it has one. */
 export function notifText(n: NotifRef, t: (key: string, fallback?: string) => string): string {
-  const type = n.payload?.kind === 'change_order' ? n.type.replace(/^quote\./, 'change.') : n.type;
+  const count = n.payload?.count as number | undefined;
+  const type = n.payload?.kind === 'change_order' ? n.type.replace(/^quote\./, 'change.')
+    // Approved after its time: one is named, several are counted.
+    : n.type === 'content.publish_due' && n.payload?.late ? `content.publish_late${count ? '_many' : ''}` : n.type;
   const label = t(`notif.${type}`, n.type.replace(/[._]/g, ' '));
-  const ref = n.entityRef ?? (n.payload?.ref as string | undefined) ?? '';
+  const ref = n.entityRef ?? (n.payload?.ref as string | undefined) ?? (count ? String(count) : '');
   return ref ? `${label}: ${ref}` : label;
 }

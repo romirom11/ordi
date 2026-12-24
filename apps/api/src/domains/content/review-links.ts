@@ -31,7 +31,7 @@ import { decrypt, encrypt, generateToken, sha256 } from '../../lib/crypto';
 import { err } from '../../lib/errors';
 import { fileSrc } from '../../lib/file-tokens';
 import { assertBrand, assertBrandWriter, assertItem, assertItemWriter, visibleBrands, type BrandRow, type ItemRow } from './access';
-import { SENT_TYPES } from './delivery-state';
+import { onceApproved } from './delivery-state';
 import { approveLoaded, itemLabels, returnLoaded, snapshotNow, type ClientDecision } from './items';
 
 const { contentAccounts, contentAssetVersions, contentChannels, contentBrands, contentItems, contentNetworks, contentReviewLinkItems, contentReviewLinks, attachments, projects, users, workspaceSettings } = schema;
@@ -211,8 +211,8 @@ export interface ClientReviewItem {
   version: number;
   /** Stands for all that is shown here: sent back with the decision. */
   shown: string;
-  /** The channel ordi publishes it to by itself once it is approved. */
-  channel: { title: string; username: string | null } | null;
+  /** The channel ordi publishes it to by itself once it is approved: at its time, or at once when that has just passed. Null when a person does. */
+  channel: { title: string; username: string | null; atOnce: boolean } | null;
   account: { handle: string; network: { kind: string; name: string; charLimit: number | null } };
   type: string;
   publishAt: string | null;
@@ -271,8 +271,9 @@ export async function clientReview(token: string): Promise<ClientReview> {
     for (const { item, account, network } of open) {
       const { snapshot, hash } = await snapshotNow(tx, item, account);
       const channel = await channelNow(tx, account.id);
+      const then = onceApproved({ item, channel, archived: !!account.archivedAt });
       items.push({
-        id: item.id, version: item.version, shown: shownHash(hash, channel), channel: channel && SENT_TYPES.includes(item.type) ? { title: channel.title, username: channel.username } : null,
+        id: item.id, version: item.version, shown: shownHash(hash, channel), channel: channel && (then === null || then === 'at_once') ? { title: channel.title, username: channel.username, atOnce: then === 'at_once' } : null,
         account: { handle: account.handle, network: { kind: network.kind, name: network.name, charLimit: network.charLimit } },
         type: item.type, publishAt: snapshot.publishAt, timezone: item.timezone, targetUrl: snapshot.targetUrl,
         parts: snapshot.parts, media: await mediaOf(tx, snapshot.assets),

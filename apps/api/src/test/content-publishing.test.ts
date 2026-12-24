@@ -22,17 +22,23 @@ const id = (key: string) => users[key]!.userId;
 const HOUR = 3_600_000;
 const inHours = (h: number) => new Date(Date.now() + h * HOUR);
 
-/** An approved publication for `at`, written by `author` and approved by the owner. */
-async function approved(topic: string, at: Date, opts: { author?: string; assigneeId?: string } = {}): Promise<{ id: string; version: number }> {
+/** An approved publication for `at`, written by `author` and approved by the owner: before its time, or `late`, now. */
+async function approved(topic: string, at: Date, opts: { author?: string; assigneeId?: string; late?: boolean } = {}): Promise<{ id: string; version: number }> {
   const author = as(opts.author ?? 'member');
+  const inTime = at < new Date() && !opts.late;
   const item = await json(author.post('/content/items', {
-    accountId: account, topic, publishAt: at.toISOString(), parts: [{ body: `${topic}.` }], ...(opts.assigneeId ? { assigneeId: opts.assigneeId } : {}),
+    accountId: account, topic, publishAt: (inTime ? inHours(1) : at).toISOString(), parts: [{ body: `${topic}.` }], ...(opts.assigneeId ? { assigneeId: opts.assigneeId } : {}),
   }));
   const sent = await json(author.post(`/content/items/${item.id}/submit`, { version: item.version }));
   const done = await json(as('owner').post(`/content/items/${item.id}/approve`, { version: sent.version }));
   expect(done.status).toBe('approved');
-  return { id: item.id, version: done.version };
+  if (!inTime) return { id: item.id, version: done.version };
+  // Its time came since.
+  const [row] = await getDb().db.update(schema.contentItems).set({ publishAt: at }).where(eq(schema.contentItems.id, item.id)).returning();
+  return { id: item.id, version: row!.version };
 }
+/** Late approvals are told of together, once no more has come for ten minutes. */
+const quiet = () => inHours(11 / 60);
 
 const reminders = async () => (await getDb().db.select().from(schema.notifications).where(eq(schema.notifications.type, 'content.publish_due')))
   .map((n) => ({ userId: n.userId, itemId: (n.payload as { itemId: string }).itemId }));
@@ -171,7 +177,7 @@ describe('the reminder', () => {
     expect(await reminders()).toEqual([]);
     const sent = await json(as('member').post(`/content/items/${item.id}/submit`, { version: draft.version }));
     await as('owner').post(`/content/items/${item.id}/approve`, { version: sent.version });
-    expect((await runPublishReminders()).reminded).toBe(1);
+    expect((await runPublishReminders(quiet())).reminded).toBe(1);
     await drainOutbox();
     expect(await reminders()).toEqual([{ userId: id('member'), itemId: item.id }]);
   });
@@ -202,5 +208,76 @@ describe('the reminder', () => {
     await as('member').post(`/content/items/${item.id}/published`, { url: 'https://x.com/solovei/status/2', snapshotHash: card.snapshotHash });
     await drainOutbox();
     expect(await reminders()).toEqual([]);
+  });
+});
+
+describe('the reminder of one approved after its time', () => {
+  const told = async () => (await getDb().db.select().from(schema.notifications).where(eq(schema.notifications.type, 'content.publish_due')))
+    .map((n) => ({ userId: n.userId, entityRef: n.entityRef, payload: n.payload as Record<string, unknown> }));
+  const remind = async (now = quiet()) => { const r = await runPublishReminders(now); await drainOutbox(); return r.reminded; };
+
+  it('goes once, however late it is, and one approved in time is still not reminded of a day later', async () => {
+    const late = await approved('Answered late', inHours(-50), { late: true });
+    await approved('In time', inHours(-50));
+    const counts = await Promise.all([runPublishReminders(quiet()), runPublishReminders(quiet())]);
+    expect(counts[0].reminded + counts[1].reminded).toBe(1);
+    await drainOutbox();
+    expect(await remind()).toBe(0);
+    expect(await told()).toEqual([{ userId: id('member'), entityRef: 'Solovei', payload: expect.objectContaining({ itemId: late.id, late: true, title: 'Answered late' }) }]);
+    const [mail] = (await getDb().db.select().from(schema.emailDeliveries)).filter((m) => m.idempotencyKey.endsWith(':content.publish_due')).slice(-1);
+    expect(mail!.subject).toBe('Approved after its time, ready to publish: Solovei');
+  });
+
+  it('tells a person of a whole sitting in one message, after it is over', async () => {
+    const { db } = getDb();
+    await approved('One', inHours(-50), { late: true });
+    await approved('Two', inHours(-2), { late: true });
+    await approved('Three', inHours(-0.1), { late: true });
+    const other = await approved('Given', inHours(-3), { late: true, assigneeId: id('owner') });
+    expect(await remind(inHours(5 / 60))).toBe(0);
+    expect(await remind()).toBe(4);
+    const rows = await told();
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r.userId === id('member'))).toEqual({ userId: id('member'), entityRef: null, payload: { late: true, count: 3 } });
+    expect(rows.find((r) => r.userId === id('owner'))!.payload).toMatchObject({ itemId: other.id });
+
+    // A sitting that goes on and on is not waited out for more than an hour.
+    await db.delete(schema.notifications);
+    const first = await approved('First', inHours(-5), { late: true });
+    await approved('Last', inHours(-5), { late: true });
+    await db.update(schema.contentItemApprovals).set({ createdAt: inHours(-1) }).where(eq(schema.contentItemApprovals.itemId, first.id));
+    await db.update(schema.events).set({ occurredAt: inHours(-1) }).where(and(eq(schema.events.aggregateId, first.id), eq(schema.events.type, 'content.approved')));
+    expect(await remind(new Date())).toBe(2);
+  });
+
+  it('leaves alone what was waiting before ordi told of late approvals', async () => {
+    const old = await approved('Old', inHours(-50), { late: true });
+    await getDb().db.update(schema.events).set({ payload: { itemId: old.id } }).where(and(eq(schema.events.aggregateId, old.id), eq(schema.events.type, 'content.approved')));
+    expect(await remind()).toBe(0);
+  });
+
+  it('goes again when it was reminded of at its time, then changed and approved anew', async () => {
+    const item = await approved('Twice', inHours(-30 / 60));
+    expect(await remind(new Date())).toBe(1);
+    const draft = await json(as('member').patch(`/content/items/${item.id}`, { version: item.version, parts: [{ body: 'Better.' }] }));
+    const sent = await json(as('member').post(`/content/items/${item.id}/submit`, { version: draft.version }));
+    await as('owner').post(`/content/items/${item.id}/approve`, { version: sent.version });
+    expect(await remind()).toBe(1);
+    expect(await remind()).toBe(0);
+    expect((await told()).map((r) => r.payload.late ?? false).sort()).toEqual([false, true]);
+  });
+
+  it('names the one that is left when the rest is published meanwhile, and follows one given to somebody else', async () => {
+    const done = await approved('Done', inHours(-30), { late: true });
+    const left = await approved('Left over', inHours(-30), { late: true });
+    const given = await approved('Given on', inHours(-30), { late: true });
+    expect((await runPublishReminders(quiet())).reminded).toBe(3);
+    const card = await json(as('member').get(`/content/items/${done.id}`));
+    await as('member').post(`/content/items/${done.id}/published`, { url: 'https://x.com/solovei/status/3', snapshotHash: card.snapshotHash });
+    await getDb().db.update(schema.contentItems).set({ assigneeId: id('owner') }).where(eq(schema.contentItems.id, given.id));
+    await drainOutbox();
+    expect(await told()).toMatchObject([{ userId: id('member'), payload: { itemId: left.id, title: 'Left over' } }]);
+    expect(await remind()).toBe(1);
+    expect((await told()).find((r) => r.userId === id('owner'))!.payload).toMatchObject({ itemId: given.id });
   });
 });

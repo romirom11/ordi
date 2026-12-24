@@ -29,7 +29,7 @@ interface ReviewItem {
   version: number;
   /** Stands for all that is shown of it; changes with the text, a file, the time or where it goes. */
   shown: string;
-  channel: { title: string; username: string | null } | null;
+  channel: { title: string; username: string | null; atOnce: boolean } | null;
   account: { handle: string; network: { kind: string; name: string; charLimit: number | null } };
   type: string;
   publishAt: string | null;
@@ -165,7 +165,7 @@ function Post({ token, item: i, color, name, onDecided, onStale }: {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 text-[13px]">
         <span className="font-medium">{i.publishAt ? fill(t('review.goesOut'), { when: whenLabel(i.publishAt) }) : t('review.noTime')}</span>
         {i.type !== 'post' && <span className="text-muted-foreground">{t(`content.type.${i.type}`, i.type)}</span>}
-        {i.channel && <span className="min-w-0 text-muted-foreground">{fill(t('review.channel'), { channel: i.channel.username ? `${i.channel.title} (@${i.channel.username})` : i.channel.title })}</span>}
+        {i.channel && <span className="min-w-0 text-muted-foreground">{fill(t(i.channel.atOnce ? 'review.channelNow' : 'review.channel'), { channel: i.channel.username ? `${i.channel.title} (@${i.channel.username})` : i.channel.title })}</span>}
         {i.targetUrl && /^https?:/i.test(i.targetUrl) && (
           <a href={i.targetUrl} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1 text-primary hover:underline">{t('review.target')} <ExternalLink size={12} /></a>
         )}

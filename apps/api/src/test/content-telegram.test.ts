@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb, schema, eq, desc } from '@ordi/db';
 import { ulid } from 'ulid';
-import { resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
+import { resetDb, seedRolesAndUsers, reqAs, json, anon } from './helpers';
 import { addProjectMember, drainOutbox } from './agents-helpers';
 import { decrypt } from '../lib/crypto';
 import { deliveriesSettled, runDeliveries } from '../domains/content/deliveries';
@@ -239,6 +239,30 @@ describe('sending', () => {
     expect((await card(item.id)).status).toBe('published');
   });
 
+  it('says before the approval what it leads to: at its time, at once, or a person\'s click', async () => {
+    const waiting = async (at: Date) => {
+      const item = await json(as('member').post('/content/items', { accountId: account, topic: 'x', publishAt: at.toISOString(), parts: [{ body: 'x' }] }));
+      return json(as('member').post(`/content/items/${item.id}/submit`, { version: item.version }));
+    };
+    const [ahead, justPassed, late] = [await waiting(minutes(60)), await waiting(minutes(-30)), await waiting(minutes(-90))];
+    expect(ahead.delivery).toMatchObject({ state: 'planned', reason: null });
+    expect(justPassed.delivery).toMatchObject({ state: 'planned', reason: 'at_once' });
+    expect(late.delivery).toMatchObject({ state: 'planned', reason: 'late' });
+    // The client's page promises the same.
+    const link = await json(as('member').post('/content/review-links', { itemIds: [ahead.id, justPassed.id, late.id] }));
+    const page = await json(anon().get(`/r/${link.url.split('/r/')[1]}`));
+    const channel = (itemId: string) => page.items.find((i: any) => i.id === itemId).channel;
+    expect([channel(ahead.id)?.atOnce, channel(justPassed.id)?.atOnce, channel(late.id)]).toEqual([false, true, null]);
+
+    // And it is so: approved, the second goes out, the third waits and its publisher hears of it.
+    for (const item of [ahead, justPassed, late]) expect((await as('owner').post(`/content/items/${item.id}/approve`, { version: item.version })).status).toBe(200);
+    await runDeliveries();
+    expect((await card(justPassed.id)).status).toBe('published');
+    expect((await card(ahead.id)).status).toBe('approved');
+    expect((await card(late.id)).delivery).toMatchObject({ state: 'manual', reason: 'late', canPublishNow: true });
+    expect((await runPublishReminders(minutes(11))).reminded).toBe(1);
+  });
+
   it('does not send what was approved before the channel was connected, or is over an hour late, until a person says so', async () => {
     const { db } = getDb();
     const early = await approved(['Early'], minutes(-1));
@@ -249,8 +273,8 @@ describe('sending', () => {
     expect((await card(early.id)).delivery).toMatchObject({ state: 'manual', reason: 'before_connect', canPublishNow: true });
     await db.update(schema.contentChannels).set({ connectedAt: minutes(-60) });
     expect((await card(late.id)).delivery).toMatchObject({ state: 'manual', reason: 'late' });
-    // So whoever publishes hears that it waits for them.
-    expect((await runPublishReminders()).reminded).toBe(1);
+    // So whoever publishes hears that it waits for them; the other one ordi sends itself.
+    expect((await runPublishReminders(minutes(11))).reminded).toBe(1);
 
     expect((await as('member').post(`/content/items/${late.id}/publish-now`, { snapshotHash: 'f'.repeat(64) })).status).toBe(409);
     expect((await as('guest').post(`/content/items/${late.id}/publish-now`, { snapshotHash: late.snapshotHash })).status).toBe(403);
