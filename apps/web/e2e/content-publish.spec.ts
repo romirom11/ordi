@@ -49,10 +49,26 @@ test('what is approved and due is copied, published and marked from the queue', 
   await again.getByLabel('Link to the published post').fill('https://www.linkedin.com/posts/example-old');
   const edited = await api<{ version: number }>(page, 'patch', `/content/items/${second.id}`, { version: second.version, parts: [{ body: `Recap ${stamp}, better.` }] });
   const resent = await api<{ version: number }>(page, 'post', `/content/items/${second.id}/submit`, { version: edited.version });
+  // Nobody approves in the same moment: meanwhile it is not to be published, and leaves the queue.
+  await expect(again).toHaveCount(0);
   second.version = (await api<{ version: number }>(page, 'post', `/content/items/${second.id}/approve`, { version: resent.version })).version;
   await expect(again.getByText('changed and approved again')).toBeVisible();
   await expect(again.getByText(`Recap ${stamp}, better.`)).toBeVisible();
   await expect(again.getByLabel('Link to the published post')).toHaveValue('');
+
+  // Changed and approved between two reads of the queue: its card never leaves, and the link typed is still for the old text.
+  await again.getByLabel('Link to the published post').fill('https://www.linkedin.com/posts/example-older');
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/content/publish-queue*', async (r) => { await held; await r.continue().catch(() => {}); });
+  const changed = await api<{ version: number }>(page, 'patch', `/content/items/${second.id}`, { version: second.version, parts: [{ body: `Recap ${stamp}, best.` }] });
+  const sentAgain = await api<{ version: number }>(page, 'post', `/content/items/${second.id}/submit`, { version: changed.version });
+  second.version = (await api<{ version: number }>(page, 'post', `/content/items/${second.id}/approve`, { version: sentAgain.version })).version;
+  await expect(again.getByLabel('Link to the published post')).toHaveValue('https://www.linkedin.com/posts/example-older');
+  release();
+  await expect(again.getByText(`Recap ${stamp}, best.`)).toBeVisible();
+  await expect(again.getByLabel('Link to the published post')).toHaveValue('');
+  await page.unroute('**/content/publish-queue*');
 
   // The other one is edited by somebody else while it is on the screen.
   const recap = page.getByRole('article', { name: `Recap ${stamp}` });
