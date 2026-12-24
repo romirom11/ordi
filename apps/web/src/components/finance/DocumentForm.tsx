@@ -27,6 +27,8 @@ import { DateField } from '../DatePicker';
 import { currencyOptions } from '../../lib/currency';
 import { byName } from '../../lib/queries';
 import { useT, extendDict } from '../../lib/i18n';
+import { ChangeFields, changeFieldsOf, type ChangeFieldsDraft, type ChangeFieldsValue } from './change/ChangeFields';
+import './change/i18n';
 import { ScopeEditor, scopeDraft, scopeIsEmpty, scopeOf } from '../scope/ScopeEditor';
 
 extendDict({
@@ -118,9 +120,13 @@ export interface DocumentFormValues {
   items: DocumentItem[];
   /** Quote only: what is agreed with it; null when nothing is written. */
   scope?: ScopeInput | null;
+  /** Change order only: what it adds to its project. */
+  change?: ChangeFieldsValue;
 }
 
 export interface DocumentFormInitial {
+  /** Makes it the form of a change order, which has no scope of its own. */
+  change?: ChangeFieldsDraft;
   scope?: ScopeInput | null;
   companyId?: string | null;
   projectId?: string | null;
@@ -200,6 +206,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
       : [{ ...emptyLine }],
   );
   const [scope, setScope] = useState(() => (initial?.scope ? scopeDraft(initial.scope) : null));
+  const [change, setChange] = useState(initial?.change);
   const [opened] = useState(() => ({ items, tax: sharedTax(items) }));
   const [taxRateId, setTaxRateId] = useState<string>(opened.tax);
 
@@ -291,7 +298,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
           paymentCurrency: equivalentOn ? paymentCurrency : null,
           exchangeRate: equivalentOn ? rateValue : null,
           items: documentLines,
-          ...(kind === 'quote' ? { scope: scope && !scopeIsEmpty(scopeOf(scope)) ? scopeOf(scope) : null } : {}),
+          ...(change ? { change: changeFieldsOf(change) } : kind === 'quote' ? { scope: scope && !scopeIsEmpty(scopeOf(scope)) ? scopeOf(scope) : null } : {}),
         }, { itemsChanged: JSON.stringify(documentLines) !== JSON.stringify(documentItems(opened.items, opened.tax)) });
       }}
     >
@@ -433,9 +440,11 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
         </div>
       )}
 
-      <LineItemsEditor items={items} onChange={setItems} editable={itemsEditable} lockedNote={t(kind === 'invoice' ? 'finance.itemsLocked' : 'finance.quoteItemsLocked')} />
+      <LineItemsEditor items={items} onChange={setItems} editable={itemsEditable} multiline={!!change} lockedNote={t(kind === 'invoice' ? 'finance.itemsLocked' : change ? 'change.itemsLocked' : 'finance.quoteItemsLocked')} />
 
-      {kind === 'quote' && itemsEditable && (scope ? (
+      {change && itemsEditable && <div className="space-y-4 border-t border-border pt-4"><ChangeFields draft={change} onChange={setChange} /></div>}
+
+      {kind === 'quote' && !change && itemsEditable && (scope ? (
         <div className="space-y-3 border-t border-border pt-4">
           <p className="text-xs text-muted-foreground">{t('scope.quoteHint')}</p>
           {!scope.lines.some((l) => l.text.trim()) && items.some((it) => it.description.trim()) && (

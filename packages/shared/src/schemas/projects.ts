@@ -37,13 +37,23 @@ export const projectBudgetChangeSchema = z.object({
   .refine((b) => b.currency == null || b.amount != null, { message: 'A currency goes with an amount', path: ['currency'] });
 export type ProjectBudgetChange = z.infer<typeof projectBudgetChangeSchema>;
 
+/** An accepted change order in a budget: `value` is hours, or money before tax. */
+export interface BudgetChange { quoteId: string; number: string; title: string; acceptedOn: string; value: number }
+
 /** One part of a budget, and how it is used. Without a budget for it, only what was used. */
 export interface ProjectBudgetHours extends BudgetPart {
+  /** What a person set. `budget` is that and the accepted change orders of the period. */
+  set: number | null;
+  changes: BudgetChange[];
   /** Hours logged as not billable, in the same period: beside the used ones, not in them. */
   notBillable: number;
 }
 export interface ProjectBudgetMoney extends BudgetPart {
   currency: string;
+  set: number;
+  changes: BudgetChange[];
+  /** Accepted in another currency: they raise nothing. */
+  otherChanges: (BudgetChange & { currency: string })[];
   /** used = the value of the billable hours at their own rates + expenses, both in this currency. */
   work: number;
   expenses: number;

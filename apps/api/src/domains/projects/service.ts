@@ -1554,6 +1554,8 @@ export async function moveTask(actor: Actor, id: string, targetProjectId: string
     for (const [oldId, mappedId] of newIdOf) {
       await tx.update(schema.comments).set({ taskId: mappedId }).where(eq(schema.comments.taskId, oldId));
       await moveQuestions(tx, actor, oldId, { id: mappedId, projectId: targetProjectId, projectKey: targetKey });
+      // What a change order brought stays its, so its hours are still not billed twice.
+      await tx.update(schema.changeOrderTasks).set({ taskId: mappedId }).where(eq(schema.changeOrderTasks.taskId, oldId));
       await moveRequests(tx, oldId, { taskId: mappedId, projectId: targetProjectId });
       await tx.update(schema.taskRelations).set({ taskId: mappedId }).where(eq(schema.taskRelations.taskId, oldId));
       await tx.update(schema.taskRelations).set({ relatedTaskId: mappedId }).where(eq(schema.taskRelations.relatedTaskId, oldId));

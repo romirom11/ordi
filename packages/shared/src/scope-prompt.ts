@@ -9,6 +9,7 @@
  * alarms away from a lead are there, not in the prompt (KD5).
  */
 import { z } from 'zod';
+import { AGREED_LATER } from './calc/scope';
 import { languageName } from './content-writing';
 import { peopleTextBlock, peopleTextIdNotice, type PeopleTextSource } from './people-text';
 
@@ -71,6 +72,8 @@ export function buildScopeCheckRules(input: { language: string }): string {
     '- "inside": an "Included" line covers the work. "line" is that line.',
     '- "unclear": everything else. No line covers it and none excludes it, it can be read two ways, or you would have to guess. That something is merely not mentioned is unclear, not outside: a list of examples is not a limit. "line" is the closest line, or null.',
     '- "not_a_request": a comment that asks for no work at all: thanks, an approval, an answer to our question, materials we asked for, news, a question about price, dates or how something works. Only for a comment. "line" is null. A polite question that asks us to do something ("could you add…", "а можна ще…") is a request, not a question.',
+    '',
+    `A line that begins with "${AGREED_LATER.en}" or "${AGREED_LATER.uk}" is an extra the client accepted after the rest was agreed. Where it contradicts an earlier line, included or not, it wins, but only as far as it goes: what goes beyond it, another page or another kind of work, is judged by the earlier lines, with their numbers raised by what it added.`,
     '',
     'What is never outside:',
     '- A mistake, a bug or something broken in what we delivered. It belongs to the included line under which the thing was made, whatever day it is and however many rounds of revisions are used.',

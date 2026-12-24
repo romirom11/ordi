@@ -19,6 +19,7 @@ extendDict({
     'public.code.sent': 'We sent a code to {address}. It works for 10 minutes.',
     'public.code.label': 'Code from the email',
     'public.code.accept': 'Accept the quote',
+    'public.code.acceptChange': 'Accept the change',
     'public.code.again': 'Send a new code',
     'public.code.againIn': 'New code in {n} s',
     'public.code.wrong': 'That code is not right. Tries left: {n}.',
@@ -42,6 +43,7 @@ extendDict({
     'public.code.sent': 'Ми надіслали код на {address}. Він діє 10 хвилин.',
     'public.code.label': 'Код із листа',
     'public.code.accept': 'Прийняти пропозицію',
+    'public.code.acceptChange': 'Прийняти зміну',
     'public.code.again': 'Надіслати новий код',
     'public.code.againIn': 'Новий код через {n} с',
     'public.code.wrong': 'Код неправильний. Залишилося спроб: {n}.',
@@ -79,9 +81,11 @@ const TALL = 'h-10 px-4 text-sm sm:h-9';
 /** The other ways out, as words: beside or under the button they line up with the text. */
 const ASIDE = 'min-h-10 text-sm tabular-nums text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-60 sm:min-h-9';
 
-export function AcceptByCode({ path, version, addresses, accept, pending, error, clearError, ask, onStale, onCancel }: {
+export function AcceptByCode({ path, version, change, addresses, accept, pending, error, clearError, ask, onStale, onCancel }: {
   path: string;
   version: number;
+  /** A change order, not a quote. */
+  change?: boolean;
   addresses: MaskedAddress[];
   accept: (code: string) => void;
   pending: boolean;
@@ -122,7 +126,7 @@ export function AcceptByCode({ path, version, addresses, accept, pending, error,
     if (e instanceof ApiError && e.status === 429) return t('public.code.tooMany');
     const refused = refusalOf(e);
     switch (refused?.code) {
-      case 'quote_changed': return t('public.quoteChanged');
+      case 'quote_changed': return t(change ? 'public.changeChanged' : 'public.quoteChanged');
       case 'code_wrong': return t('public.code.wrong').replace('{n}', String(refused.triesLeft));
       case 'code_expired': return t('public.code.expired');
       case 'code_not_sent': return t('public.code.notSent');
@@ -161,7 +165,7 @@ export function AcceptByCode({ path, version, addresses, accept, pending, error,
         </label>
         {alert}
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-          <Button type="submit" className={TALL} disabled={code.length !== 6 || pending}>{pending ? <Spinner className="h-4 w-4" /> : <Check size={15} />} {t('public.code.accept')}</Button>
+          <Button type="submit" className={TALL} disabled={code.length !== 6 || pending}>{pending ? <Spinner className="h-4 w-4" /> : <Check size={15} />} {t(change ? 'public.code.acceptChange' : 'public.code.accept')}</Button>
           <button type="button" className={ASIDE} disabled={waiting || send.isPending || pending} onClick={() => (address && entering.masked && addresses.length === 1 ? send.mutate(address) : setSent(null))}>
             {waiting ? t('public.code.againIn').replace('{n}', String(wait)) : t('public.code.again')}
           </button>

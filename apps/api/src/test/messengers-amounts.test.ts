@@ -34,7 +34,7 @@ const camel = (s: string) => s.replace(/_(\w)/g, (_m, c: string) => c.toUpperCas
 /** Numeric columns that hold no money, or that no tool of a messenger turn can reach. Anything new has to be put on one side. */
 const NOT_MONEY: Record<string, string> = {
   'allocations.hours_per_week': 'hours', 'cycle_snapshots.open_estimate': 'hours', 'expenses.markup': 'a percentage, read with finance permissions',
-  'project_budgets.hours': 'hours', 'invoice_items.position': 'order', 'invoice_items.quantity': 'a count', 'quote_items.position': 'order', 'quote_items.quantity': 'a count',
+  'project_budgets.hours': 'hours', 'quotes.hours': 'hours', 'invoice_items.position': 'order', 'invoice_items.quantity': 'a count', 'quote_items.position': 'order', 'quote_items.quantity': 'a count',
   'kb_pages.position': 'order', 'tasks.position': 'order', 'tasks.estimate': 'hours',
   'leave_balances.allocated': 'days', 'leave_balances.carried': 'days', 'leave_balances.used': 'days', 'leave_types.annual_quota': 'days', 'leave_types.carry_forward_limit': 'days',
   'overhead_settings.working_hours_per_week': 'hours', 'overhead_settings.monthly_base': 'money, on the finance settings page only',

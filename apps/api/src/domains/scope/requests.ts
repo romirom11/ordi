@@ -11,7 +11,7 @@
 import { getDb, schema, eq, ne, gt, lte, and, or, asc, desc, isNull, inArray, sql, type Database } from '@ordi/db';
 import { monotonicFactory } from 'ulid';
 import {
-  docToText, intakeAnswerText, numberScopeLines, parseScopeVerdict, type ClientRequestInput, type IntakeAnswer, type RequestAnswer, type RequestDecision, type ScopeRequestSource,
+  quoteLineTitle, docToText, intakeAnswerText, numberScopeLines, parseScopeVerdict, type ClientRequestInput, type IntakeAnswer, type RequestAnswer, type RequestDecision, type ScopeRequestSource,
   type ScopeVerdict, type ScopeVerdictKind,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
@@ -22,7 +22,7 @@ import { assertVersion } from '../../core/locking';
 import { err } from '../../lib/errors';
 import { standing } from './rounds';
 
-const { clientRequests, comments, intakeItems, projects, scopeLines, scopes, tasks, users } = schema;
+const { clientRequests, comments, intakeItems, projects, quotes, scopeLines, scopes, tasks, users } = schema;
 
 type Tx = Pick<Database, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
 export type RequestRow = typeof clientRequests.$inferSelect;
@@ -218,6 +218,8 @@ export interface RequestView {
   /** Which round of revisions it is, in the order people counted them; beyond the number agreed, its verdict is outside. */
   round: number | null;
   status: string;
+  /** The latest change order made for it, a declined one too. */
+  changeOrder: { id: string; number: string; status: string; title: string } | null;
   comparing: boolean;
   checkedAt: string | null;
   createdAt: string;
@@ -246,15 +248,27 @@ async function views(where: ReturnType<typeof and>, limit?: number): Promise<Req
     .leftJoin(users, eq(users.id, clientRequests.decidedBy))
     .where(where).orderBy(desc(clientRequests.id));
   const rows = await (limit ? query.limit(limit) : query);
+  const changes = await changeOrdersOf(rows.map(({ r }) => r.id));
   return rows.map(({ r, ...x }) => ({
     id: r.id, projectId: r.projectId, source: r.source as ScopeRequestSource, sourceId: r.source === 'intake' || r.source === 'comment' ? r.sourceId : null,
     task: r.taskId && x.number !== null && !x.taskDeleted ? { id: r.taskId, ref: `${x.key}-${x.number}`, title: x.taskTitle! } : null,
     title: r.title, text: r.text, requester: r.requester,
     verdict: x.verdict as ScopeVerdictKind | null, verdictBy: r.verdictBy as 'ai' | 'person' | null, decidedBy: x.decider,
     line: r.lineText ? { id: r.lineId, kind: r.lineKind as 'included' | 'excluded', text: r.lineText } : null,
-    reason: r.reason, problem: r.problem, isRevision: r.isRevision, round: x.round === null ? null : Number(x.round), status: x.status, comparing: r.turnId !== null,
+    reason: r.reason, problem: r.problem, isRevision: r.isRevision, round: x.round === null ? null : Number(x.round), status: x.status,
+    changeOrder: changes.get(r.id) ?? null, comparing: r.turnId !== null,
     checkedAt: r.checkedAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString(), version: r.version,
   }));
+}
+
+async function changeOrdersOf(requestIds: string[]): Promise<Map<string, NonNullable<RequestView['changeOrder']>>> {
+  if (!requestIds.length) return new Map();
+  // Oldest first, so that the last of a request's stays in the map.
+  const rows = await getDb().db.select({
+    requestId: quotes.requestId, id: quotes.id, number: quotes.number, status: quotes.status,
+    line: sql<string | null>`(select i.description from quote_items i where i.quote_id = quotes.id order by i.position limit 1)`,
+  }).from(quotes).where(and(inArray(quotes.requestId, requestIds), isNull(quotes.deletedAt))).orderBy(asc(quotes.id));
+  return new Map(rows.map(({ requestId, line, ...q }) => [requestId!, { ...q, title: quoteLineTitle(line ?? '') }]));
 }
 
 export interface RequestFilter {

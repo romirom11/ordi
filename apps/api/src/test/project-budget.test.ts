@@ -405,6 +405,21 @@ describe('budget_running_out', () => {
     expect(await listOf('manager', inDays(1))).toEqual([]);
   });
 
+  it('raised by change orders, it takes the whole new budget and keeps what they add beside what was set', async () => {
+    const p = await ae2();
+    const companyId = ulid();
+    await db().insert(schema.companies).values({ id: companyId, name: 'Client' });
+    await db().update(schema.projects).set({ companyId }).where(eq(schema.projects.id, p.id));
+    await db().insert(schema.quotes).values({
+      id: ulid(), kind: 'change_order', companyId, projectId: p.id, number: `CO-${p.id}`, status: 'accepted', currency: 'USD', total: '600', hours: '10', issueDate: '2026-12-01', acceptedAt: daysAgo(2), publicToken: ulid(),
+    });
+    const card = await cardOf('manager');
+    expect(said(card)).toContain('6,080 of 8,600 USD used, about 9,280 USD at the end');
+    const done = await accept('manager', card, { action: 'raise', edits: { amount: '10000', hours: '125' } });
+    expect(done.outcome).toMatchObject({ text: 'The budget is now 10,000 USD, 125 h.' });
+    expect(await stored(p)).toMatchObject({ amount: '9400.00', hours: '115.00' });
+  });
+
   it('a number nobody can read changes nothing', async () => {
     const p = await ae2();
     const before = await stored(p);

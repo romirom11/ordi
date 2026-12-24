@@ -1,11 +1,13 @@
-/** Invoice and quote numbers from a pattern: `INV-{YYYY}-{seq:4}` → `INV-2026-0042`. */
+/** Invoice, quote and change order numbers from a pattern: `INV-{YYYY}-{seq:4}` → `INV-2026-0042`. */
 
-export type NumberedDocument = 'invoice' | 'quote';
+export const NUMBERED_DOCUMENTS = ['invoice', 'quote', 'change_order'] as const;
+export type NumberedDocument = (typeof NUMBERED_DOCUMENTS)[number];
 export type NumberReset = 'none' | 'year';
 
 export const DEFAULT_NUMBER_PATTERNS: Record<NumberedDocument, string> = {
   invoice: 'INV-{YYYY}-{seq:4}',
   quote: 'QUO-{YYYY}-{seq:4}',
+  change_order: 'CO-{YYYY}-{seq:4}',
 };
 
 const TOKEN = /\{(YYYY|YY|MM|seq(?::([1-9]))?)\}/g;

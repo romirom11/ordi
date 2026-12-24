@@ -40,6 +40,7 @@ export interface Company { id: string; name: string; defaultCurrency?: string }
 export interface DocRow {
   id: string;
   number?: string | null;
+  kind?: string | null;
   companyId?: string | null;
   companyName?: string | null;
   status?: string | null;
@@ -60,9 +61,10 @@ type DocSortKey = 'number' | 'company' | 'status' | 'date' | 'total';
 
 export const docsEmpty = (d: unknown): boolean => (d as DocRow[]).length === 0;
 
-export function DocTable({ rows, view, onRetry, retrying, kind, companies }: {
+/** `mixed`: quotes and change orders in one list, so the latter say what they are. `noneTitle` and no hint when a filter left none. */
+export function DocTable({ rows, view, onRetry, retrying, kind, companies, mixed, noneTitle }: {
   rows: DocRow[]; view: QueryView; onRetry: () => void; retrying: boolean;
-  kind: 'invoice' | 'quote'; companies?: FinanceCompany[];
+  kind: 'invoice' | 'quote'; companies?: FinanceCompany[]; mixed?: boolean; noneTitle?: string;
 }) {
   const t = useT();
   const tabs = useTabs();
@@ -107,7 +109,7 @@ export function DocTable({ rows, view, onRetry, retrying, kind, companies }: {
   if (rows.length === 0) {
     return kind === 'invoice'
       ? <EmptyState icon={<Receipt size={20} />} title={t('public.noInvoices')} hint={t('finance.noInvoicesHint')} />
-      : <EmptyState icon={<FileStack size={20} />} title={t('public.noQuotes')} hint={t('finance.noQuotesHint')} />;
+      : <EmptyState icon={<FileStack size={20} />} title={noneTitle ?? t('public.noQuotes')} hint={noneTitle ? undefined : t('finance.noQuotesHint')} />;
   }
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
@@ -141,7 +143,7 @@ export function DocTable({ rows, view, onRetry, retrying, kind, companies }: {
             )}
             style={{ ['--i' as string]: Math.min(i, 10) }}
           >
-            <span className="order-1 min-w-0 truncate text-[13px] font-medium sm:order-2 sm:flex-1">{companyName(r) ?? '–'}</span>
+            <span className="order-1 min-w-0 truncate text-[13px] font-medium sm:order-2 sm:flex-1">{companyName(r) ?? '–'}{mixed && r.kind === 'change_order' && <span className="font-normal text-muted-foreground"> · {t('change.one')}</span>}</span>
             <span className="order-2 text-right text-[13px] font-semibold tabular-nums sm:order-5 sm:w-24 sm:shrink-0">{fmtMoney(r.total ?? 0, r.currency ?? 'USD')}</span>
             <span className="order-3 col-span-2 flex min-w-0 items-center gap-2 sm:contents">
               <span className="min-w-0 truncate font-mono text-xs text-muted-foreground sm:order-1 sm:w-28 sm:shrink-0">{r.number ?? r.id.slice(0, 8)}</span>

@@ -1,12 +1,13 @@
 /** One quote (Finance → Quotes): what the client was offered, how they answered, and the steps from a draft to an invoice. */
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, CheckCheck, Clock, Download, Eye, FilePlus2, Pencil, Receipt, Send, Trash2 } from 'lucide-react';
-import { dealPath, invoicePath, projectPath, type ScopeInput } from '@ordi/shared';
+import { changeEndText, clientRequestPath, dealPath, invoicePath, projectPath, quotePath, type ChangeNotApplied, type ScopeInput } from '@ordi/shared';
 import { api, ApiError } from '../lib/api';
 import { useCan } from '../lib/auth';
-import { useT, extendDict } from '../lib/i18n';
-import { Link, useNavigate } from '../lib/router';
+import { useLocale, useT, extendDict } from '../lib/i18n';
+import { Link, useNavigate, useSearchParams } from '../lib/router';
+import { refreshFinance } from '../lib/financeCache';
 import { usePageTitle } from '../lib/tabs';
 import { formatDateTime } from '../lib/dates';
 import { Button, Card, Input, Breadcrumbs, Skeleton, Spinner, fmtMoney, fmtDate, cn } from '../components/ui';
@@ -15,7 +16,10 @@ import { AssistantHere } from '../components/assistant/AssistantContext';
 import '../components/crm/i18n';
 import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { QueryFeedback } from '../components/QueryFeedback';
+import { taskDraft } from '../components/finance/change/ChangeFields';
+import { fill, wordsOf } from '../components/finance/change/words';
 import { DocumentForm } from '../components/finance/DocumentForm';
+import { fmtBillableHours } from '../components/finance/hours';
 import {
   DocumentBrand, DocumentText, LineItems, MailNotConfigured, Notice, Parties, PublicLink, Timeline, TotalRow,
   type DocumentClient, type DocumentItem, type DocumentSend, type TimelineEvent,
@@ -128,6 +132,7 @@ extendDict({
 
 interface Quote {
   id: string;
+  kind?: 'quote' | 'change_order';
   number: string;
   status: string;
   version: number;
@@ -173,10 +178,20 @@ interface Quote {
   /** Each only for someone who may open it. */
   deal?: { id: string; title: string } | null;
   project?: { id: string; name: string; key: string } | null;
+  // A change order's own. What it brings to the project is null for who may not open that.
+  hours?: string | null;
+  showHours?: boolean;
+  deadlineDays?: number | null;
+  tasks?: { title: string; hours: number | null }[] | null;
+  change?: { project: string | null; hours: number | null; days: number | null; endDate: string | null } | null;
+  changeTasks?: { id: string; ref: string; title: string }[];
+  request?: { id: string; title: string; text: string } | null;
+  notApplied?: ChangeNotApplied | null;
 }
 
 export function QuoteDetailPage({ id }: { id: string }) {
-  const t = useT();
+  const say = useT();
+  const locale = useLocale();
   const qc = useQueryClient();
   const can = useCan();
   const navigate = useNavigate();
@@ -185,14 +200,27 @@ export function QuoteDetailPage({ id }: { id: string }) {
   const close = () => setDialog(null);
   const path = `/quotes/${id}`;
   const quote = useQuery({ queryKey: ['quote', id], queryFn: () => api.get<Quote>(path) });
+  const isChange = quote.data?.kind === 'change_order';
+  const t = wordsOf(quote.data?.kind, say);
   const preview = useSendPreview(path, can('finance.send'));
   const settings = useWorkspaceSettings().data?.invoiceSettings ?? {};
   usePageTitle(quote.data?.number);
+
+  // From "Create and send": the letter opens as soon as it is written, once.
+  const sending = useSearchParams().get('send') === '1';
+  const ready = preview.data;
+  useEffect(() => {
+    if (!sending || !ready) return;
+    navigate(quotePath(id), { replace: true });
+    if (ready.mailConfigured) setDialog('send');
+  }, [sending, ready, navigate, id]);
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['quote', id] });
     qc.invalidateQueries({ queryKey: ['quotes'] });
     qc.invalidateQueries({ queryKey: sendPreviewKey(path) });
+    // An accepted change order brings tasks, a new end and more budget to its project.
+    if (quote.data?.kind === 'change_order') { refreshFinance(qc); for (const key of ['project', 'tasks']) qc.invalidateQueries({ queryKey: [key] }); }
   };
   const failed = (key: string) => (e: unknown) => { invalidate(); toast.error(e instanceof ApiError ? e.message : t(key)); };
 
@@ -230,8 +258,8 @@ export function QuoteDetailPage({ id }: { id: string }) {
     mutationFn: () => api.del(path),
     onSuccess: () => {
       toast(t('quote.deleted'));
-      qc.invalidateQueries({ queryKey: ['quotes'] });
-      navigate('/finance');
+      invalidate();
+      navigate(isChange && quote.data?.project ? `${projectPath(quote.data.project.id)}?section=scope` : '/finance');
     },
     onError: failed('quote.deleteFailed'),
   });
@@ -277,6 +305,7 @@ export function QuoteDetailPage({ id }: { id: string }) {
             <AssistantHere page={{ entityType: 'quote', entityId: q.id, label: q.number }} />
           </div>
           <p className="mt-1.5 text-[13px] text-muted-foreground">
+            {isChange && <>{t('change.one')} · </>}
             <Link to={`/companies/${q.companyId}`} className="hover:text-foreground hover:underline">{q.companyName ?? t('public.client')}</Link>
             {q.issueDate && <> · {t('public.issued')} {fmtDate(q.issueDate)}</>}
             {q.validUntil && <> · {t('public.validUntil')} {fmtDate(q.validUntil)}</>}
@@ -290,7 +319,8 @@ export function QuoteDetailPage({ id }: { id: string }) {
           {editable && !draft && <Button size="sm" variant="outline" onClick={() => { setNote(''); setDialog('markAccepted'); }}><CheckCheck size={14} /> {t('quote.markAccepted')}</Button>}
           {convertible && (
             // An accepted quote needs no question: the client has said yes, and the invoice is only a draft.
-            <Button size="sm" onClick={() => (q.status === 'accepted' ? convert.mutate() : setDialog('convert'))} disabled={convert.isPending}><Receipt size={14} /> {t('quote.convert')}</Button>
+            // While the client is still to answer it says yes for them, so it stays quiet.
+            <Button size="sm" variant={q.status === 'accepted' ? 'primary' : 'outline'} onClick={() => (q.status === 'accepted' ? convert.mutate() : setDialog('convert'))} disabled={convert.isPending}><Receipt size={14} /> {t('quote.convert')}</Button>
           )}
           {can('finance.delete') && <Button size="sm" variant="destructive" onClick={() => setDialog('delete')}><Trash2 size={14} /> {t('common.delete')}</Button>}
         </div>
@@ -298,10 +328,12 @@ export function QuoteDetailPage({ id }: { id: string }) {
 
       {can('finance.send') && open && preview.data && !preview.data.mailConfigured && <MailNotConfigured>{t('quote.mailNotConfigured')}</MailNotConfigured>}
 
-      {(q.deal || q.project || q.invoice) && (
+      {q.notApplied && <Notice>{t(`change.notApplied.${q.notApplied}`)}</Notice>}
+      {(q.deal || q.project || q.invoice || isChange) && (
         <Card className="mb-6 space-y-1.5 px-4 py-2.5 text-[13px]">
           {q.deal && <LinkedRow label={t('crm.deal')}><Link to={dealPath(q.deal.id)} className="text-primary hover:underline">{q.deal.title}</Link></LinkedRow>}
           {q.project && <LinkedRow label={t('crm.project')}><Link to={projectPath(q.project.id)} className="text-primary hover:underline">{q.project.name}</Link></LinkedRow>}
+          {isChange && <ChangeFacts quote={q} locale={locale} t={t} />}
           {q.invoice && <LinkedRow label={t('quote.invoice')}><Link to={invoicePath(q.invoice.id)} className="font-mono text-primary hover:underline">{q.invoice.number}</Link></LinkedRow>}
         </Card>
       )}
@@ -364,6 +396,8 @@ export function QuoteDetailPage({ id }: { id: string }) {
             initial={{
               companyId: q.companyId, issueDate: q.issueDate, endDate: q.validUntil, currency: cur, language: q.language,
               discountType: q.discountType, discountValue: q.discountValue, items: q.items, scope: q.scope,
+              // Its tasks are for who may open the project; the rest of the form is not.
+              ...(isChange && q.tasks ? { change: changeDraftOf(q) } : {}),
             }}
             pending={save.isPending}
             submitLabel={t('finance.saveChanges')}
@@ -371,7 +405,7 @@ export function QuoteDetailPage({ id }: { id: string }) {
             onSubmit={(v, { itemsChanged }) => save.mutate({
               issueDate: v.issueDate, validUntil: v.endDate, language: v.language,
               // The offer travels only while it may change; the API refuses it afterwards.
-              ...(draft ? { currency: v.currency, discountType: v.discountType, discountValue: v.discountValue, scope: v.scope, ...(itemsChanged ? { items: v.items } : {}) } : {}),
+              ...(draft ? { currency: v.currency, discountType: v.discountType, discountValue: v.discountValue, ...(isChange ? v.change : { scope: v.scope }), ...(itemsChanged ? { items: v.items } : {}) } : {}),
             })}
           />
         )}
@@ -412,9 +446,34 @@ export function QuoteDetailPage({ id }: { id: string }) {
       <ConfirmDialog
         open={dialog === 'delete'} onClose={close} onConfirm={() => remove.mutate()} pending={remove.isPending} danger
         title={t('quote.deleteTitle').replace('{number}', q.number)}
-        body={t(q.invoice ? 'quote.deleteInvoiced' : draft ? 'quote.deleteDraft' : 'quote.deleteSent')} confirmLabel={t('common.delete')}
+        body={t(q.invoice ? 'quote.deleteInvoiced' : draft ? 'quote.deleteDraft' : isChange && q.status === 'accepted' ? 'change.deleteAccepted' : 'quote.deleteSent')} confirmLabel={t('common.delete')}
       />
     </div>
+  );
+}
+
+const changeDraftOf = (q: Quote) => ({
+  hours: q.hours == null ? '' : String(Number(q.hours)), days: q.deadlineDays ? String(q.deadlineDays) : '', showHours: !!q.showHours,
+  tasks: (q.tasks ?? []).map((x) => taskDraft(x.title, x.hours)),
+});
+
+/** What it does to the project, and what the client reads of that. */
+function ChangeFacts({ quote: q, locale, t }: { quote: Quote; locale: string; t: (k: string) => string }) {
+  const end = q.change && changeEndText(q.change, locale);
+  const hours = q.hours ? fmtBillableHours(Number(q.hours)) : null;
+  const planned = q.changeTasks?.length ? [] : q.tasks ?? [];
+  return (
+    <>
+      {q.request && q.project && <LinkedRow label={t('change.request')}><Link to={clientRequestPath(q.project.id, q.request.id)} className="text-primary hover:underline">{q.request.title || q.request.text.slice(0, 80)}</Link></LinkedRow>}
+      {end && <LinkedRow label={t('change.end')}>{end}</LinkedRow>}
+      {hours && <LinkedRow label={t('change.hours')}>{fill(t(q.showHours ? 'change.hoursClient' : 'change.hoursTeam'), { hours })}</LinkedRow>}
+      {!!q.changeTasks?.length && (
+        <LinkedRow label={t('common.tasks')}>{q.changeTasks.map((x) => <span key={x.id} className="block"><Link to={`${projectPath(q.project!.id)}/tasks/${x.id}`} className="hover:underline"><span className="font-mono text-xs text-muted-foreground">{x.ref}</span> {x.title}</Link></span>)}</LinkedRow>
+      )}
+      {planned.length > 0 && (
+        <LinkedRow label={t('change.tasks')}>{planned.map((x, i) => <span key={i} className="block">{x.title}{x.hours ? <span className="text-muted-foreground"> · {fmtBillableHours(x.hours)}</span> : null}</span>)}</LinkedRow>
+      )}
+    </>
   );
 }
 

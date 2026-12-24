@@ -19,6 +19,7 @@ import { GitBlock } from './GitBlock';
 import { useT, extendDict } from '../../lib/i18n';
 import { TaskTimer } from './TaskTimer';
 import { TaskTimeRow } from './TaskTime';
+import { TaskChangeRow } from '../finance/change/ChangeOrders';
 import { TaskRequestRow } from '../scope/TaskRequestRow';
 import { assigneeChange, labelChange, type MilestoneLite, type TaskDetail, type TaskPatch, type TaskStatus, type UserLite } from './types';
 import { activeUsers, useProjectMembers } from '../../lib/queries';
@@ -598,6 +599,7 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
       <TaskTimeRow task={task} estimateSeconds={estimateSeconds} Row={Row} Chip={Chip} />
 
       <TaskRequestRow taskId={task.id} projectId={task.projectId} project={projectRow} Row={Row} />
+      <TaskChangeRow taskId={task.id} projectId={task.projectId} Row={Row} />
 
       <div className="mx-3 my-2 h-px bg-border" />
 

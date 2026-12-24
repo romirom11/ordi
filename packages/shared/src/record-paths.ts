@@ -46,6 +46,8 @@ export const projectPath = (id: string): string => fill(RECORD_ROUTES.project.pa
 export const projectBudgetPath = (projectId: string): string => `${projectPath(projectId)}?budget=details`;
 /** A client's request beside the project's scope: /projects/<projectId>?section=scope&request=<id>. */
 export const clientRequestPath = (projectId: string, id: string): string => `${projectPath(projectId)}?section=scope&request=${encodeURIComponent(id)}`;
+/** The same page with a change order for that request being prepared. */
+export const changeOrderDraftPath = (projectId: string, requestId: string): string => `${clientRequestPath(projectId, requestId)}&change=new`;
 /** A company: /companies/<id>. */
 export const companyPath = (id: string): string => fill(RECORD_ROUTES.company.pattern, { id });
 /** A lead: /leads/<id>. */

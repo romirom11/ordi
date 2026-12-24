@@ -19,6 +19,8 @@ extendDict({
     'notif.payment.recorded': 'Payment recorded',
     'notif.quote.accepted': 'Quote accepted',
     'notif.quote.declined': 'Quote declined',
+    'notif.change.accepted': 'Change order accepted',
+    'notif.change.declined': 'Change order declined',
     'notif.leave.requested': 'Leave request pending',
     'notif.leave.decided': 'Leave request decided',
     'notif.git.pr_merged': 'Pull request merged',
@@ -47,6 +49,8 @@ extendDict({
     'notif.payment.recorded': 'Зафіксовано оплату',
     'notif.quote.accepted': 'Пропозицію прийнято',
     'notif.quote.declined': 'Пропозицію відхилено',
+    'notif.change.accepted': 'Зміну до проєкту прийнято',
+    'notif.change.declined': 'Зміну до проєкту відхилено',
     'notif.leave.requested': 'Запит на відпустку',
     'notif.leave.decided': 'Рішення щодо відпустки',
     'notif.git.pr_merged': 'Пулреквест злито',
@@ -117,7 +121,8 @@ export function notifLink(n: NotifRef): string | null {
 
 /** One line describing a notification: its label, and the ref when it has one. */
 export function notifText(n: NotifRef, t: (key: string, fallback?: string) => string): string {
-  const label = t(`notif.${n.type}`, n.type.replace(/[._]/g, ' '));
+  const type = n.payload?.kind === 'change_order' ? n.type.replace(/^quote\./, 'change.') : n.type;
+  const label = t(`notif.${type}`, n.type.replace(/[._]/g, ' '));
   const ref = n.entityRef ?? (n.payload?.ref as string | undefined) ?? '';
   return ref ? `${label}: ${ref}` : label;
 }

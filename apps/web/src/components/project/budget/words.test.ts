@@ -12,10 +12,10 @@ const part = (over: Partial<BudgetPart> = {}): BudgetPart => ({
   period: 'total', month: null, budget: 100, used: 76, share: 0.76, forecast: 116, basis: 'estimates', hoursAhead: 40,
   missing: [], runsOut: null, daysEarly: null, state: 'forecast_over', ...over,
 });
-const hours = (over: Partial<BudgetPart> = {}): Part => ({ ...part(over), notBillable: 0 });
+const hours = (over: Partial<BudgetPart> = {}): Part => ({ ...part(over), set: 100, changes: [], notBillable: 0 });
 const money = (over: Partial<BudgetPart> = {}) => ({
   ...part({ budget: 8000, used: 6080, forecast: 9280, ...over }),
-  currency: 'USD', work: 6080, expenses: 0, rates: [], ratePerHour: 80, unratedHours: 0, notBillable: 0, otherCurrencies: [],
+  currency: 'USD', set: 8000, changes: [], otherChanges: [], work: 6080, expenses: 0, rates: [], ratePerHour: 80, unratedHours: 0, notBillable: 0, otherCurrencies: [],
 });
 
 beforeEach(() => speak('en'));
@@ -49,7 +49,7 @@ describe('the budget in words', () => {
 
   it('puts the part that is worse first, and names what is in no total', () => {
     const view = {
-      projectId: 'p', rev: 'r', hours: { ...part({ state: 'ok', share: 0.4, forecast: 60 }), notBillable: 90 }, outlook: { openTasks: 0, estimatedTasks: 0, hoursLeft: 0, hoursPerWeek: null },
+      projectId: 'p', rev: 'r', hours: { ...part({ state: 'ok', share: 0.4, forecast: 60 }), set: 100, changes: [], notBillable: 90 }, outlook: { openTasks: 0, estimatedTasks: 0, hoursLeft: 0, hoursPerWeek: null },
       money: { ...money(), unratedHours: 4, notBillable: 5, otherCurrencies: [{ currency: 'EUR', amount: 560 }] },
     } as ProjectBudgetView;
     expect(partsOf(view).map((p) => p.budget)).toEqual([8000, 100]);

@@ -457,6 +457,10 @@ export interface ActivityInput {
   diff?: Record<string, unknown>;
 }
 
+/** What the fields of a patch were. The whole row as `before` would record every field the patch leaves out as cleared. */
+export const oldValues = (before: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.keys(patch).map((key) => [key, before[key]]));
+
 export async function writeActivity(dbOrTx: any, input: ActivityInput): Promise<void> {
   let diff: Record<string, unknown> = input.diff ?? {};
   let sensitivity: 'normal' | 'sensitive' = input.sensitivity ?? 'normal';

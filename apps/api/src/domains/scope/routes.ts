@@ -9,6 +9,7 @@ import { currentActor, requireAuth, requireSession } from '../../core/auth';
 import { guard, rejectReadOnlyWrites } from '../../core/rbac';
 import { idPage, pageById } from '../../lib/http';
 import { resolveTaskId } from '../projects/task-ref';
+import { projectChangeOrders } from '../finance/change-draft';
 import { compareRequest, scopeCheckBrief } from './comparison';
 import { createRequest, decideRequest, getRequest, listRequests, setTaskRequest } from './requests';
 import { projectScope, updateProjectScope } from './scope';
@@ -38,6 +39,7 @@ export function scopeRoutes() {
   });
   app.post('/projects/:id/client-requests', ...signedIn, async (c) =>
     c.json(await createRequest(currentActor(c), id(c), clientRequestInputSchema.parse(await c.req.json())), 201));
+  app.get('/projects/:id/change-orders', ...signedIn, async (c) => c.json(await projectChangeOrders(currentActor(c), id(c))));
   app.post('/tasks/:id/client-request', ...signedIn, async (c) =>
     c.json(await setTaskRequest(currentActor(c), await resolveTaskId(currentActor(c), id(c)), taskClientRequestSchema.parse(await c.req.json()).marked)));
 

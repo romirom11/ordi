@@ -3,6 +3,7 @@
  * model is given, and what the server keeps of its answer (KD5, R18).
  */
 import { describe, expect, it } from 'vitest';
+import { agreedLaterLine } from './calc/scope';
 import {
   SCOPE_CHECK_LIMITS, SCOPE_REASON_LIMIT, SCOPE_VERDICT_SCHEMA, buildScopeCheckRules, buildScopeCheckTask, numberScopeLines, parseScopeVerdict, scopeVerdictWithoutTurn,
   type ScopeCheckInput, type ScopeCheckLine,
@@ -23,6 +24,28 @@ describe('the rules', () => {
   it('ask for the reason in the lead\'s language, and hold nothing of the request', () => {
     expect(buildScopeCheckRules({ language: 'uk' })).toContain('one plain sentence in Ukrainian');
     expect(buildScopeCheckRules({ language: 'en' })).toContain('one plain sentence in English');
+  });
+});
+
+describe('a line agreed later', () => {
+  const line = (over: Partial<Parameters<typeof agreedLaterLine>[0]> = {}) => agreedLaterLine({ number: 'CO-2026-0001', language: 'en', items: [{ description: 'Price page\nOne page with your prices.', quantity: 1 }], ...over });
+
+  it('names the change and what it brings, in the document\'s language', () => {
+    expect(line()).toBe('Agreed later (CO-2026-0001): Price page. One page with your prices.');
+    expect(line({ language: 'uk', items: [{ description: 'Розділ «Блог»', quantity: 1 }] })).toBe('Погоджено пізніше (CO-2026-0001): Розділ «Блог».');
+    expect(line({ items: [{ description: 'Product photo\n\nSofas\nWhite background', quantity: 15 }, { description: 'Hosting?', quantity: 1 }] }))
+      .toBe('Agreed later (CO-2026-0001): Product photo × 15. Sofas; White background. Hosting?');
+  });
+
+  it('is cut to what a scope line holds', () => {
+    const long = line({ items: [{ description: `Blog\n${'word '.repeat(300)}`, quantity: 1 }] });
+    expect(long.length).toBeLessThanOrEqual(SCOPE_CHECK_LIMITS.line);
+    expect(long.endsWith('…')).toBe(true);
+  });
+
+  it('is known to the rules by the words it begins with', () => {
+    const rules = buildScopeCheckRules({ language: 'en' });
+    for (const language of ['en', 'uk']) expect(rules).toContain(`"${line({ language }).split(' (')[0]}"`);
   });
 });
 

@@ -165,9 +165,9 @@ export function LineItems({ items, currency }: { items: DocumentItem[]; currency
         <tbody>
           {items.length === 0 && <tr><td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">{t('finance.noLineItems')}</td></tr>}
           {items.map((it, i) => (
-            <tr key={it.id ?? String(i)} className="border-b border-border/70 last:border-0">
+            <tr key={it.id ?? String(i)} className="border-b border-border/70 align-top last:border-0">
               <td className="px-4 py-2.5">
-                {it.description ?? '–'}
+                <span className="whitespace-pre-line break-words">{it.description ?? '–'}</span>
                 <div className="mt-0.5 text-xs tabular-nums text-muted-foreground sm:hidden">{Number(it.quantity ?? 0)} × {fmtMoney(it.unitPrice ?? 0, currency)}</div>
               </td>
               <td className="hidden px-4 py-2.5 text-right tabular-nums text-muted-foreground sm:table-cell">{Number(it.quantity ?? 0)}</td>

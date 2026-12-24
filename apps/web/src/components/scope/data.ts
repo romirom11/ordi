@@ -1,6 +1,6 @@
 /** What was agreed in a project and what its client asked for, as the screens read and change them. */
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import type { ClientRequestStatus, RequestAnswer, ScopeInput, ScopeRequestSource, ScopeVerdictKind } from '@ordi/shared';
+import type { ClientRequestStatus, QuoteStatus, RequestAnswer, ScopeInput, ScopeRequestSource, ScopeVerdictKind } from '@ordi/shared';
 import { api, ApiError, qs } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
@@ -38,6 +38,8 @@ export interface ClientRequest {
   isRevision: boolean;
   round: number | null;
   status: ClientRequestStatus;
+  /** The last change order made for it, declined and expired ones too. */
+  changeOrder: { id: string; number: string; status: QuoteStatus; title: string } | null;
   comparing: boolean;
   createdAt: string;
   version: number;

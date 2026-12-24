@@ -74,6 +74,20 @@ export async function copyQuoteScope(tx: Tx, quoteId: string, projectId: string,
   if (scope) await saveScope(tx, { projectId }, { revisions: scope.revisions, lines: scope.lines.map(({ kind, text }) => ({ kind, text })) }, by);
 }
 
+/** Before any request of the project is locked, as decideRequest does. */
+export async function lockProjectScope(tx: Tx, projectId: string): Promise<{ id: string } | null> {
+  const [scope] = await tx.select({ id: scopes.id }).from(scopes).where(eq(scopes.projectId, projectId)).for('update');
+  return scope ?? null;
+}
+
+/** One more line at the end, with the scope locked. */
+export async function addIncludedLine(tx: Tx, scopeId: string, text: string): Promise<void> {
+  const [last] = await tx.select({ position: scopeLines.position }).from(scopeLines).where(eq(scopeLines.scopeId, scopeId)).orderBy(desc(scopeLines.position)).limit(1);
+  await tx.insert(scopeLines).values({ id: ulid(), scopeId, kind: 'included', text, position: (last?.position ?? 0) + 1000 });
+  // Its version moves, for somebody who has the scope open.
+  await tx.update(scopes).set({ updatedAt: new Date() }).where(eq(scopes.id, scopeId));
+}
+
 /* ─────────────────────────── A project's ─────────────────────────── */
 
 async function projectOf(actor: Actor, projectId: string) {
@@ -113,7 +127,7 @@ async function fromQuote(actor: Actor, projectId: string): Promise<{ number: str
   if (!actor.access.permissions.has('finance.read') || !(await moduleEnabled('finance'))) return null;
   const { db } = getDb();
   const [quote] = await db.select({ id: quotes.id, number: quotes.number }).from(quotes)
-    .where(and(eq(quotes.projectId, projectId), eq(quotes.status, 'accepted'), isNull(quotes.deletedAt))).orderBy(desc(quotes.acceptedAt), desc(quotes.id)).limit(1);
+    .where(and(eq(quotes.projectId, projectId), eq(quotes.kind, 'quote'), eq(quotes.status, 'accepted'), isNull(quotes.deletedAt))).orderBy(desc(quotes.acceptedAt), desc(quotes.id)).limit(1);
   if (!quote) return null;
   const own = await quoteScope(quote.id);
   if (own) return { number: quote.number, scope: { revisions: own.revisions, lines: own.lines.map(({ kind, text }) => ({ kind, text })) } };

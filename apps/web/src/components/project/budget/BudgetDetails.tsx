@@ -1,6 +1,6 @@
 /** What a budget is made of: the hours at their rates, expenses, what is ahead, and what stands beside it. */
 import type { ReactNode } from 'react';
-import { projectPath, type ProjectBudgetView } from '@ordi/shared';
+import { projectPath, quotePath, type BudgetChange, type ProjectBudgetView } from '@ordi/shared';
 import { useT } from '../../../lib/i18n';
 import { Link } from '../../../lib/router';
 import { Dialog, DialogBody, DialogFooter } from '../../overlays';
@@ -15,7 +15,7 @@ export function BudgetDetails({ projectId, view, open, onClose, onEdit }: {
   const t = useT();
   const { money, costs, margin } = view;
   const { notBillable } = money ?? view.hours;
-  const apart = !!money && (money.unratedHours > 0 || money.otherCurrencies.length > 0);
+  const apart = !!money && (money.unratedHours > 0 || money.otherCurrencies.length > 0 || money.otherChanges.length > 0);
   return (
     <Dialog open={open} onClose={onClose} title={t('budget.title')} width={460} initialFocus="close">
       <DialogBody scroll space="loose">
@@ -26,6 +26,7 @@ export function BudgetDetails({ projectId, view, open, onClose, onEdit }: {
               <Row label={<>{fill(t('budget.unrated'), { h: fmtBillableHours(money.unratedHours) })} · <Link to={`${projectPath(projectId)}?section=settings`} className="text-primary hover:underline">{t('budget.setRate')}</Link></>} />
             )}
             {money?.otherCurrencies.map((o) => <Row key={o.currency} label={fill(t('budget.otherCurrency'), { currency: o.currency })} value={fmtMoney(o.amount, o.currency)} />)}
+            {money?.otherChanges.map((c) => <Row key={c.quoteId} label={<ChangeName change={c} linked />} value={fmtMoney(c.value, c.currency)} />)}
             {notBillable > 0 && <Row label={fill(t('budget.notBillable'), { h: fmtBillableHours(notBillable) })} />}
           </Section>
         )}
@@ -47,6 +48,7 @@ export function BudgetDetails({ projectId, view, open, onClose, onEdit }: {
 function PartDetails({ part, view }: { part: Part; view: ProjectBudgetView }) {
   const t = useT();
   const month = part.period === 'month';
+  const exact = (n: number) => (isMoney(part) ? fmtMoney(n, part.currency) : fmtBillableHours(n));
   const perWeek = view.outlook.hoursPerWeek;
   const ahead = part.basis === 'estimates' ? t('budget.ahead.estimates')
     : fill(t(month ? 'budget.ahead.paceMonth' : 'budget.ahead.pace'), { h: fmtBillableHours(Math.round(perWeek ?? 0)) });
@@ -58,6 +60,12 @@ function PartDetails({ part, view }: { part: Part; view: ProjectBudgetView }) {
         <h3 className="text-[13px] font-medium">{t(isMoney(part) ? 'budget.money' : 'budget.hours')} <span className="font-normal text-faint">· {t(`budget.period.${part.period}`)}</span></h3>
         <span className="text-[13px] font-medium tabular-nums">{round(part.budget!, part)}</span>
       </div>
+      {part.changes.length > 0 && (
+        <dl className="mb-2.5 divide-y divide-border border-y border-border">
+          <Row label={t('budget.setFirst')} value={exact(part.set ?? 0)} />
+          {part.changes.map((c) => <Row key={c.quoteId} label={<ChangeName change={c} linked={!!view.money} />} value={`+${exact(c.value)}`} />)}
+        </dl>
+      )}
       <BudgetBar part={part} />
       <Says part={part} className="mt-1.5" />
       {later.map((line) => <p key={line} className="text-xs text-muted-foreground">{line}</p>)}
@@ -74,6 +82,11 @@ function PartDetails({ part, view }: { part: Part; view: ProjectBudgetView }) {
       </dl>
     </section>
   );
+}
+
+/** An accepted change order: its document is for who may see money. */
+function ChangeName({ change: c, linked }: { change: BudgetChange; linked: boolean }) {
+  return <>{c.title} · {linked ? <Link to={quotePath(c.quoteId)} className="whitespace-nowrap font-mono text-xs text-primary hover:underline">{c.number}</Link> : <span className="whitespace-nowrap font-mono text-xs">{c.number}</span>}</>;
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {

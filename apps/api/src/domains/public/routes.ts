@@ -41,6 +41,7 @@ import { storeGithubAppConfig, runtimeConfig } from '../../lib/runtime-config';
 import { renderInvoicePdf, renderQuotePdf } from '../finance/pdf';
 import { fileIntakeItem } from '../scope/requests';
 import { quoteScope } from '../scope/scope';
+import { applyChangeOrder, changeForClient, holdProjectEnd, releaseRequest } from '../finance/change-orders';
 import { taxRateLabel, invoiceCredited } from '../finance/service';
 import { clientReview, decideByLink } from '../content/review-links';
 import { acceptance, lockForAnswer, questionsTo, sendDecisionCode, takeDecisionCode } from '../finance/decision-codes';
@@ -308,6 +309,8 @@ export function publicRoutes() {
         notes: q.notes, terms: q.terms, acceptedAt: q.acceptedAt,
         scope: scope && { lines: scope.lines.map(({ kind, text }) => ({ kind, text })), revisions: scope.revisions },
       },
+      // A change order: the project it changes, and what its author leaves in for the client.
+      change: await changeForClient(q),
       // Whether accepting takes an emailed code, and the masked addresses it can go to.
       acceptance: ['sent', 'viewed'].includes(q.status) ? await acceptance(q) : null,
       // An address the client already has, for a question the page does not answer.
@@ -329,7 +332,7 @@ export function publicRoutes() {
       .where(eq(schema.quoteItems.quoteId, q.id)).orderBy(asc(schema.quoteItems.position));
     const parties = await documentParties(q.companyId);
     // Without the billing email: the page masks it, and a forwarded link must not tell it here either.
-    const pdf = await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items), scope: await quoteScope(q.id) }, items, { ...parties.companyRow, billingEmail: null }, parties.workspaceRow);
+    const pdf = await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items), scope: await quoteScope(q.id), change: await changeForClient(q) }, items, { ...parties.companyRow, billingEmail: null }, parties.workspaceRow);
     c.header('Content-Type', 'application/pdf');
     c.header('Content-Disposition', contentDisposition('inline', `${q.number}.pdf`));
     c.header('Cache-Control', 'private, no-store');
@@ -360,6 +363,11 @@ export function publicRoutes() {
     const refused = await db.transaction(async (tx) => {
       // The first answer counts: of two sent at once, the second finds the quote decided.
       const q = await lockForAnswer(tx, found.id, body.version);
+      // Another change order may have moved the project's end since they opened the page: they accept the day they read.
+      if (accepted) await holdProjectEnd(tx, q);
+      if (accepted && body.endDate !== undefined && body.endDate !== ((await changeForClient(q, tx))?.endDate ?? null)) {
+        throw err.conflict('The end of the project has moved since this page was opened. Read it again before answering', { code: 'quote_changed' });
+      }
       const confirmed = needsCode ? await takeDecisionCode(tx, q, body.code) : null;
       if (confirmed && 'refused' in confirmed) return confirmed;
       const answer = accepted
@@ -375,6 +383,8 @@ export function publicRoutes() {
         type: accepted ? 'quote.accepted' : 'quote.declined', aggregateType: 'quote', aggregateId: q.id,
         payload: { ownerId: null, ref: q.number }, actorId: null, actorType: 'system',
       });
+      if (accepted) await applyChangeOrder(tx, q.id, null);
+      else await releaseRequest(tx, q);
       return null;
     });
     if (refused) throw err.domain('The code was not accepted', { code: refused.refused, triesLeft: refused.triesLeft });

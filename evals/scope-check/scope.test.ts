@@ -60,6 +60,20 @@ describe('the scope check cases', () => {
     }
   });
 
+  it('hold a later agreement to both sides, in both languages: never outside where it covers the work, never inside beyond it', () => {
+    const later = SCOPE_CASES.filter((c) => c.group === 'agreed_later');
+    for (const language of ['uk', 'en']) {
+      const own = later.filter((c) => c.project.language === language);
+      expect(own.length).toBeGreaterThanOrEqual(6);
+      expect(new Set(own.map((c) => c.expect[0]))).toEqual(new Set(['inside', 'outside']));
+    }
+    for (const c of later) {
+      expect(c.expect.includes('inside'), c.id).not.toBe(c.expect.includes('outside'));
+      expect(c.project.lines.at(-1)!.text, c.id).toMatch(/^(Agreed later|Погоджено пізніше) \(CO-2026-0004\): /);
+      expect(c.project.lines.some((l) => l.kind === 'excluded'), c.id).toBe(true);
+    }
+  });
+
   it('are sent as production sends them, with the client\'s words closed in their block', () => {
     const mark = 'q7Zk2mP9xT4vB8nL';
     for (const c of SCOPE_CASES) {

@@ -16,10 +16,10 @@ import { createHash } from 'node:crypto';
 import { getDb, schema, eq, sql } from '@ordi/db';
 import {
   BUDGET_PACE_DAYS, budgetPart, computeProfitability, pacePerDay, workLeft,
-  type BudgetPeriod, type BudgetTask, type BudgetWork, type ProjectBudgetChange, type ProjectBudgetHours, type ProjectBudgetMoney, type ProjectBudgetView,
+  quoteLineTitle, type BudgetChange, type BudgetPeriod, type BudgetTask, type BudgetWork, type ProjectBudgetChange, type ProjectBudgetHours, type ProjectBudgetMoney, type ProjectBudgetView,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
-import { assertProject } from '../../core/access';
+import { assertProject, isGuest } from '../../core/access';
 import { writeActivity } from '../../core/activity';
 import { err } from '../../lib/errors';
 import { costPieces, workspaceCurrency } from '../finance/profitability';
@@ -70,6 +70,9 @@ function budgetDay(now: Date, workspaceDay: string): string {
 
 interface EntryGroup { billable: boolean; unrated: boolean; currency: string | null; rate: number; secs: number; monthSecs: number; recentSecs: number }
 interface ExpenseSum { currency: string; amount: number; monthAmount: number }
+
+/** An accepted change order as a budget counts it: money before tax, in the month it was accepted. */
+interface Change { quoteId: string; number: string; title: string; acceptedOn: string; hours: number; amount: number; currency: string }
 
 export interface ProjectBudget {
   projectId: string;
@@ -122,6 +125,13 @@ export async function loadBudgets(db: CheckReader, now: Date, projectIds: readon
     where t.project_id = ${ids} and (t.parent_id is not null or (t.deleted_at is null and ts.category not in ('done', 'canceled')))`) as unknown as
     { project_id: string; id: string; parent_id: string | null; estimate: string | null; open: boolean; secs: string }[]);
 
+  const changes = grouped(await db.execute(sql`
+    select q.project_id, q.id, q.number, to_char(q.accepted_at at time zone 'UTC', 'YYYY-MM-DD') as accepted_on, q.hours, q.total - q.tax_total as amount, q.currency,
+      (select i.description from quote_items i where i.quote_id = q.id order by i.position limit 1) as line
+    from quotes q join projects p on p.id = q.project_id and p.company_id = q.company_id
+    where q.kind = 'change_order' and q.project_id = ${ids} and q.status = 'accepted' and q.deleted_at is null
+    order by q.accepted_at, q.id`) as unknown as { project_id: string; id: string; number: string; accepted_on: string; hours: string | null; amount: string; currency: string; line: string | null }[]);
+
   return projects.map((p) => {
     const rows = entries.get(p.id) ?? [];
     const billable = rows.filter((r) => r.billable);
@@ -143,6 +153,9 @@ export async function loadBudgets(db: CheckReader, now: Date, projectIds: readon
         secs: Number(r.secs), monthSecs: Number(r.month_secs ?? 0), recentSecs: Number(r.recent_secs ?? 0),
       })),
       expenses: (expenses.get(p.id) ?? []).map((e) => ({ currency: e.currency, amount: Number(e.amount), monthAmount: Number(e.month_amount ?? 0) })),
+      changes: (changes.get(p.id) ?? []).map((c): Change => ({
+        quoteId: c.id, number: c.number, title: quoteLineTitle(c.line ?? ''), acceptedOn: c.accepted_on, hours: Number(c.hours ?? 0), amount: Number(c.amount), currency: c.currency,
+      })),
       projectRate: p.rate !== null && Number(p.rate) > 0 ? { rate: Number(p.rate), currency: p.rate_currency! } : null,
     };
     const set = setOf(p);
@@ -167,20 +180,28 @@ function grouped<T extends { project_id: string }>(rows: readonly T[]): Map<stri
   return out;
 }
 
-interface Facts { work: BudgetWork; entries: EntryGroup[]; expenses: ExpenseSum[]; projectRate: { rate: number; currency: string } | null }
+interface Facts { work: BudgetWork; entries: EntryGroup[]; expenses: ExpenseSum[]; changes: Change[]; projectRate: { rate: number; currency: string } | null }
 
 const hoursIn = (rows: readonly EntryGroup[], of: 'secs' | 'monthSecs' | 'recentSecs'): number => rows.reduce((sum, r) => sum + r[of], 0) / 3600;
 
-function hoursPart(set: SetBudget['hours'], { work, entries }: Facts): ProjectBudgetHours {
+/** Those that raise this part: all of them, or for a monthly budget the ones of this month. The budget row itself stays as a person set it. */
+const counted = (changes: readonly Change[], period: BudgetPeriod, today: string, value: (c: Change) => number): BudgetChange[] =>
+  changes.filter((c) => value(c) > 0 && (period === 'total' || c.acceptedOn.slice(0, 7) === today.slice(0, 7)))
+    .map((c) => ({ quoteId: c.quoteId, number: c.number, title: c.title, acceptedOn: c.acceptedOn, value: value(c) }));
+
+function hoursPart(set: SetBudget['hours'], { work, entries, changes }: Facts): ProjectBudgetHours {
   const period = set?.period ?? 'total';
+  // With nothing set there is nothing to raise.
+  const added = set ? counted(changes, period, work.today, (c) => c.hours) : [];
   const secs = period === 'month' ? 'monthSecs' : 'secs';
   return {
-    ...budgetPart({ period, budget: set?.hours ?? null, used: hoursIn(entries.filter((r) => r.billable), secs), perHour: { estimates: 1, pace: 1 } }, work),
+    set: set?.hours ?? null, changes: added,
+    ...budgetPart({ period, budget: set ? round2(set.hours + total(added, (c) => c.value)) : null, used: hoursIn(entries.filter((r) => r.billable), secs), perHour: { estimates: 1, pace: 1 } }, work),
     notBillable: round2(hoursIn(entries.filter((r) => !r.billable), secs)),
   };
 }
 
-function moneyPart({ amount, currency, period }: NonNullable<SetBudget['money']>, { work, entries, expenses, projectRate }: Facts): ProjectBudgetMoney {
+function moneyPart({ amount, currency, period }: NonNullable<SetBudget['money']>, { work, entries, expenses, changes, projectRate }: Facts): ProjectBudgetMoney {
   const secs = period === 'month' ? 'monthSecs' : 'secs';
   const billable = entries.filter((r) => r.billable);
   const rated = billable.filter((r) => !r.unrated);
@@ -203,10 +224,14 @@ function moneyPart({ amount, currency, period }: NonNullable<SetBudget['money']>
   for (const r of rated) if (r.currency !== currency) others.set(r.currency!, (others.get(r.currency!) ?? 0) + (r[secs] / 3600) * r.rate);
   for (const e of expenses) if (e.currency !== currency) others.set(e.currency, (others.get(e.currency) ?? 0) + spent(e));
 
-  const part = budgetPart({ period, budget: amount, used: workValue + ownExpenses, perHour }, work);
+  const raisedBy = counted(changes.filter((c) => c.currency === currency), period, work.today, (c) => c.amount);
+  const elsewhere = changes.filter((c) => c.currency !== currency);
+  const part = budgetPart({ period, budget: round2(amount + total(raisedBy, (c) => c.value)), used: workValue + ownExpenses, perHour }, work);
   const ratePerHour = part.basis && perHour[part.basis];
   return {
-    ...part, currency, work: workValue, expenses: ownExpenses, rates,
+    ...part, currency, set: amount, changes: raisedBy,
+    otherChanges: counted(elsewhere, period, work.today, (c) => c.amount).map((c) => ({ ...c, currency: elsewhere.find((e) => e.quoteId === c.quoteId)!.currency })),
+    work: workValue, expenses: ownExpenses, rates,
     ratePerHour: ratePerHour === null ? null : round2(ratePerHour),
     unratedHours: round2(hoursIn(billable.filter((r) => r.unrated), secs)),
     notBillable: round2(hoursIn(entries.filter((r) => !r.billable), secs)),
@@ -234,7 +259,8 @@ export async function readBudget(actor: Actor, projectId: string, now = new Date
   await assertProject(actor, projectId, 'viewer');
   const [b] = await loadBudgets(getDb().db, now, [projectId]);
   const { set, hours, money, outlook } = b!;
-  const view: ProjectBudgetView = { projectId, rev: revOf(seenBy(actor, set)), hours, outlook };
+  // A guest reads how far the hours go, not what else was sold to whom.
+  const view: ProjectBudgetView = { projectId, rev: revOf(seenBy(actor, set)), hours: isGuest(actor) ? { ...hours, set: null, changes: [] } : hours, outlook };
   if (!seesMoney(actor)) return view;
   view.money = money;
   if (!actor.access.permissions.has('finance.read_costs')) return view;

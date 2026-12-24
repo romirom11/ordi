@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { idSchema, customFieldsSchema } from './common';
 import { dateOnlySchema } from './crm';
 import { scopeInputSchema } from './scope';
-import { numberPatternProblem, type NumberPatternProblem } from '../calc/numbering';
-import { PAYMENT_METHODS, RECURRING_FREQUENCIES, DISCOUNT_TYPES, DOC_LANGUAGES } from '../constants';
+import { NUMBERED_DOCUMENTS, numberPatternProblem, type NumberPatternProblem } from '../calc/numbering';
+import { PAYMENT_METHODS, RECURRING_FREQUENCIES, DISCOUNT_TYPES, DOC_LANGUAGES, QUOTE_KINDS, type QuoteStatus } from '../constants';
 
 export const lineItemInputSchema = z.object({
   /** On an edit: the line this replaces, so the hours billed on it stay with it. */
@@ -16,7 +16,15 @@ export const lineItemInputSchema = z.object({
   position: z.number().optional(),
 });
 
+/** What a change order becomes in its project once the client accepts it. */
+export const changeTasksSchema = z.array(z.object({
+  title: z.string().trim().min(1).max(500),
+  hours: z.number().min(0).max(100_000).nullable().default(null),
+})).max(50);
+
 export const quoteInputSchema = z.object({
+  /** change_order: for an extra to a running project, with projectId and the fields at the end. */
+  kind: z.enum(QUOTE_KINDS).default('quote'),
   companyId: idSchema,
   projectId: idSchema.nullable().optional(),
   /** The deal it is offered for: one of the same client. */
@@ -34,8 +42,74 @@ export const quoteInputSchema = z.object({
   /** What the client gets and does not get. null: the quote says nothing of it. */
   scope: scopeInputSchema.nullable().optional(),
   customFields: customFieldsSchema.optional(),
+  // A change order's own.
+  /** The work it adds; it raises the project's hours budget. The client reads it only with showHours. */
+  hours: z.number().min(0).max(100_000).nullable().optional(),
+  showHours: z.boolean().optional(),
+  /** Calendar days the project's end moves by. */
+  deadlineDays: z.number().int().min(0).max(3_650).nullable().optional(),
+  tasks: changeTasksSchema.optional(),
+  /** The client's request it answers. The client is not told. */
+  requestId: idSchema.nullable().optional(),
+  /** The request's version that was read: refused when a colleague has decided about it since. */
+  requestVersion: z.number().int().optional(),
 });
-export const quoteUpdateSchema = quoteInputSchema.partial().extend({ version: z.number().int().optional() });
+export const quoteUpdateSchema = quoteInputSchema.omit({ kind: true, requestId: true, requestVersion: true }).partial().extend({ version: z.number().int().optional() });
+
+/** GET /quotes/change-draft: what a change order starts from. */
+export interface ChangeOrderDraft {
+  project: { id: string; name: string; targetDate: string | null };
+  company: { id: string; name: string; billingEmail: string | null };
+  request: { id: string; version: number; title: string; text: string; requester: string | null; /** Its own task, which the change takes over. */ task: { id: string; ref: string } | null } | null;
+  /** What the request is called; what exactly will be done is the person's to say. */
+  description: string;
+  tasks: { title: string; hours: number | null }[];
+  /** The budget's currency, else the accepted quote's, else the client's. */
+  currency: string;
+  /** The project's hourly rate, when it is in that currency; and the rate it has when it is not. */
+  rate: number | null;
+  otherRate: { rate: number; currency: string } | null;
+  /** As on the project's accepted quote. */
+  taxRateId: string | null;
+  language: (typeof DOC_LANGUAGES)[number];
+}
+
+/** What to describe with AI (POST /quotes/change-texts): a request, or what the person has written so far. */
+export const changeTextInputSchema = z.object({
+  projectId: idSchema,
+  requestId: idSchema.nullable().optional(),
+  text: z.string().max(20_000).default(''),
+  language: z.enum(DOC_LANGUAGES).default('en'),
+}).strict();
+export type ChangeTextInput = z.infer<typeof changeTextInputSchema>;
+
+/** Why an accepted change order has not reached its project. ordi goes on trying. */
+export const CHANGE_NOT_APPLIED = ['project_deleted', 'project_moved', 'project_closed', 'failed'] as const;
+export type ChangeNotApplied = (typeof CHANGE_NOT_APPLIED)[number];
+
+/** A project's change order, as GET /projects/:id/change-orders gives it. */
+export interface ChangeOrderView {
+  id: string;
+  number: string;
+  title: string;
+  status: QuoteStatus;
+  hours: number | null;
+  deadlineDays: number | null;
+  acceptedAt: string | null;
+  createdAt: string;
+  requestId: string | null;
+  invoiced: boolean;
+  notApplied: ChangeNotApplied | null;
+  /** The tasks it brought. */
+  tasks: { id: string; ref: string; title: string }[];
+  /** finance.read: before tax, and the invoice made from it. */
+  money?: { amount: number; currency: string; invoice: { id: string; number: string } | null };
+}
+export interface ProjectChangeOrders {
+  data: ChangeOrderView[];
+  /** finance.read: before tax, by currency. */
+  sums?: { currency: string; waiting: number; accepted: number; invoiced: number }[];
+}
 
 export const invoiceInputSchema = z.object({
   companyId: idSchema,
@@ -245,7 +319,7 @@ const NUMBER_PATTERN_MESSAGES: Record<NumberPatternProblem, string> = {
   bad_character: 'The pattern cannot have quotes, backslashes or line breaks',
 };
 export const numberSequenceInputSchema = z.object({
-  docType: z.enum(['invoice', 'quote']),
+  docType: z.enum(NUMBERED_DOCUMENTS),
   pattern: z.string().min(1),
   resetPeriod: z.enum(['none', 'year']).default('year'),
   /** The count the next document takes; without it the count goes on. */
@@ -264,6 +338,8 @@ export const publicQuoteDecisionSchema = z.object({
   comment: z.string().default(''),
   /** The quote's version the client was reading; an answer to an older one, or without it, is refused. */
   version: z.number().int().optional(),
+  /** The project's end a change order named on that page; it moves without the version. */
+  endDate: z.string().max(10).nullable().optional(),
   /** The emailed code an acceptance is confirmed with; typed or pasted, with or without spaces. */
   code: z.string().max(40).transform((v) => v.replace(/\s/g, '')).optional(),
 });

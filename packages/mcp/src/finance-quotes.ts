@@ -1,10 +1,11 @@
-/** Quotes for agents: everything the quote page does, over the same endpoints and with the same permissions. */
+/** Quotes and change orders for agents: everything the quote page does, over the same endpoints and with the same permissions. */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { DISCOUNT_TYPES, DOC_LANGUAGES, QUOTE_STATUSES, invoicePath, quotePath } from '@ordi/shared';
-import type { OrdiClient } from './client';
+import { DISCOUNT_TYPES, DOC_LANGUAGES, QUOTE_KINDS, QUOTE_STATUSES, invoicePath, quotePath, type ChangeOrderDraft } from '@ordi/shared';
+import { OrdiApiError, type OrdiClient } from './client';
 import { wrap } from './format';
 import { apiPath, queryOf } from './paths';
+import { resolveProjectId } from './tasks';
 
 interface QuoteLine { description: string; quantity: string | number; unitPrice: string | number; taxRateId: string | null }
 interface Quote extends Record<string, unknown> { id: string; version: number; items: QuoteLine[]; customFields: Record<string, unknown> | null }
@@ -33,6 +34,15 @@ const details = {
   customFields: z.record(z.string(), z.unknown()).optional().describe('Keyed by custom field key (see list_custom_fields)'),
 };
 
+/** What a change order adds to its project. */
+const change = {
+  hours: z.number().min(0).nullable().optional().describe('Hours the change takes. Once accepted they raise the project\'s hours budget'),
+  showHours: z.boolean().optional().describe('Whether the client reads the hours; false unless the person asks for it'),
+  deadlineDays: z.number().int().min(0).nullable().optional().describe('Calendar days the project\'s end date moves by; the client reads the days and the new date'),
+  tasks: z.array(z.object({ title: z.string(), hours: z.number().min(0).nullable().optional() })).optional()
+    .describe('What becomes tasks of the project once accepted. The client never sees them'),
+};
+
 /** The quote as an agent reads it: where it opens, and none of the internal columns. */
 function view({ publicToken: _token, convertedInvoiceId: _converted, createdBy: _author, ...quote }: Quote) {
   return { ...quote, url: quotePath(quote.id) };
@@ -55,7 +65,8 @@ export function registerQuoteTools(server: McpServer, client: OrdiClient): void 
     };
   }
 
-  server.tool('list_quotes', 'List quotes, newest first – the way to obtain quoteId. Paged: pass the returned nextCursor to continue.', {
+  server.tool('list_quotes', 'List quotes, newest first: the way to obtain quoteId. A change order is a quote for an extra to a running project; it is listed only when kind asks for it. Paged: pass the returned nextCursor to continue.', {
+    kind: z.enum([...QUOTE_KINDS, 'all']).optional().describe('Defaults to quote'),
     status: z.enum(QUOTE_STATUSES).optional(),
     companyId: z.string().optional(),
     projectId: z.string().optional(),
@@ -67,14 +78,14 @@ export function registerQuoteTools(server: McpServer, client: OrdiClient): void 
     const res = await client.get<{ data: Quote[]; nextCursor: string | null }>(apiPath`/quotes${queryOf({ ...params, q: number })}`);
     return {
       data: res.data.map((q) => ({
-        id: q.id, number: q.number, status: q.status, companyId: q.companyId, companyName: q.companyName, projectId: q.projectId, dealId: q.dealId,
+        id: q.id, kind: q.kind, number: q.number, status: q.status, companyId: q.companyId, companyName: q.companyName, projectId: q.projectId, dealId: q.dealId,
         currency: q.currency, total: q.total, issueDate: q.issueDate, validUntil: q.validUntil, invoiceId: q.convertedInvoiceId, url: quotePath(q.id),
       })),
       nextCursor: res.nextCursor,
     };
   }));
 
-  server.tool('get_quote', 'Read a quote: its lines, totals, dates, wording, version, the emails it went out in, the client\'s answer and how it was accepted (by an emailed code, from the link alone or recorded by a teammate) or, while it is open, what became of the last code they asked for, the public link (once sent) and the invoice made from it.', {
+  server.tool('get_quote', 'Read a quote: its lines, totals, dates, wording, version, the emails it went out in, the client\'s answer and how it was accepted (by an emailed code, from the link alone or recorded by a teammate) or, while it is open, what became of the last code they asked for, the public link (once sent) and the invoice made from it. For a change order also its hours, the days it adds, its tasks, the client\'s request it answers and, when it was accepted but has not reached the project, why (notApplied).', {
     quoteId,
     emailPreview: z.boolean().optional().describe('Also return the email send_quote would send and the senders it can go from; needs the finance.send permission'),
   }, ({ quoteId: id, emailPreview }) => wrap(async () => {
@@ -92,12 +103,47 @@ export function registerQuoteTools(server: McpServer, client: OrdiClient): void 
     return { id, url: quotePath(id) };
   }));
 
-  server.tool('update_quote', 'Edit a quote. Only what you pass changes. A draft changes freely; once it is sent its items, tax, currency and discount are fixed, and an accepted, declined or expired quote cannot be edited at all.', {
+  server.tool('create_change_order', 'Create a draft change order: an extra to a running project, with its own price, that the client accepts like a quote. From a request of the client (requestId, see list_client_requests), which then counts as outside the scope, or by hand. '
+    + 'description is what the client reads: say plainly and politely what will be done. Never put in it the verdict, the reason, or that something was or was not agreed before. '
+    + 'price is before tax; without it, hours times the project\'s hourly rate. Do not invent hours, a price or days: ask the person. It is sent to no one; use send_quote after the person has agreed. '
+    + 'Once accepted, its tasks appear in the project, the end date moves and the budget grows, by themselves. Everything else is as for a quote: get_quote, update_quote, convert_quote_to_invoice.', {
+    project: z.string().describe('Project key (e.g. CONTENT) or id'),
+    requestId: z.string().optional(),
+    expectedVersion: z.number().int().optional().describe('The request\'s version from list_client_requests: refused if somebody has decided about it since'),
+    description: z.string().min(1).describe('The first line names the work; more lines may say what the client gets'),
+    price: z.number().min(0).optional(),
+    ...change,
+    tasks: change.tasks.describe('What becomes tasks of the project once accepted; one, named after the change, when left out. The client\'s request that has a task already gives it to the first of them. The client never sees them'),
+    currency: z.string().length(3).optional().describe('Defaults to the budget\'s, else that of the project\'s quote'),
+    taxRate: details.taxRate.describe('Tax rate by its name in ordi or its id; null for no tax. Defaults to the one of the project\'s quote'),
+    validUntil: details.validUntil, language: details.language, notes: details.notes, terms: details.terms,
+  }, ({ project, requestId, expectedVersion, description, price, currency, taxRate, tasks, ...body }) => wrap(async () => {
+    const projectId = await resolveProjectId(client, project);
+    const draft = await client.get<ChangeOrderDraft>(apiPath`/quotes/change-draft${queryOf({ projectId, requestId })}`);
+    const inCurrency = (currency ?? draft.currency).toUpperCase();
+    const rate = inCurrency === draft.currency ? draft.rate : draft.otherRate?.currency === inCurrency ? draft.otherRate.rate : null;
+    const unitPrice = price ?? (body.hours && rate ? Math.round(body.hours * rate * 100) / 100 : null);
+    if (unitPrice === null) throw new Error(`Pass price: ${body.hours ? `the project has no hourly rate in ${inCurrency}` : 'there are no hours to count it from'}. Ask the person if you do not know it.`);
+    const title = description.trim().split('\n')[0]!.trim().slice(0, 200);
+    const { id } = await client.post<{ id: string }>('/quotes', {
+      ...body, kind: 'change_order', projectId, companyId: draft.company.id, requestId: requestId ?? null, requestVersion: requestId ? expectedVersion ?? draft.request?.version : undefined, issueDate: new Date().toISOString().slice(0, 10),
+      currency: inCurrency, language: body.language ?? draft.language, tasks: tasks ?? [{ title, hours: body.hours ?? null }],
+      items: [{ description: description.trim(), quantity: 1, unitPrice, taxRateId: taxRate === undefined ? draft.taxRateId : await rates()(taxRate) }],
+    }).catch((e: unknown) => {
+      if (e instanceof OrdiApiError && e.code === 'version_conflict') throw new Error(`[conflict] ${e.message}. Read it again with list_client_requests and tell the person. If they still want the change order, pass its version as expectedVersion.`);
+      throw e;
+    });
+    return { id, price: unitPrice, currency: inCurrency, url: quotePath(id) };
+  }));
+
+  server.tool('update_quote', 'Edit a quote or a change order. Only what you pass changes. A draft changes freely; once it is sent its items, tax, currency and discount are fixed, and an accepted, declined or expired quote cannot be edited at all.', {
     quoteId,
     issueDate: z.string().optional(),
     currency: z.string().length(3).optional(),
     items: z.array(line).optional().describe('Replaces all the lines, so pass every one. A line that names no tax rate keeps the rate the quote\'s lines share'),
     ...details,
+    ...change,
+    hours: change.hours.describe('Change orders only, as are showHours, deadlineDays and tasks: the hours it takes'),
     customFields: z.record(z.string(), z.unknown()).optional().describe('Merged by key'),
     version: z.number().int().optional().describe('The version from get_quote: refused if the quote changed since'),
   }, ({ quoteId: id, items, taxRate, customFields, version, ...body }) => wrap(async () => {

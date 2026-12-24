@@ -31,12 +31,13 @@ function Form({ projectId, companyId, view, onClose }: Props) {
   const qc = useQueryClient();
   const withMoney = useCan()('finance.read');
   const { suggested, options } = useRateCurrency(companyId);
-  const hoursSet = view.hours.budget !== null;
+  // What a person set: the accepted change orders are added to it, and saving them here would count them twice.
+  const hoursSet = view.hours.set !== null;
   const mixed = !!view.money && hoursSet && view.money.period !== view.hours.period;
-  const [amount, setAmount] = useState(view.money ? String(view.money.budget) : '');
+  const [amount, setAmount] = useState(view.money ? String(view.money.set) : '');
   const [picked, setCurrency] = useState(view.money?.currency);
   const currency = picked ?? suggested;
-  const [hours, setHours] = useState(hoursSet ? String(view.hours.budget) : '');
+  const [hours, setHours] = useState(hoursSet ? String(view.hours.set) : '');
   const [period, setPeriod] = useState<BudgetPeriod | 'mixed'>(mixed ? 'mixed' : view.money?.period ?? view.hours.period);
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);

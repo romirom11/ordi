@@ -1,5 +1,6 @@
 /** SQL about billing hours, for a query that calls time_entries `te`. */
 import { sql } from '@ordi/db';
+import { hasLiveInvoice } from '../finance/live-invoice';
 
 /**
  * The currency of a time entry's hourly rate: the one its rate was
@@ -20,10 +21,21 @@ export const entryCurrency = sql`coalesce(
 export const hasNoRate = sql`(te.hourly_rate = 0 and te.rate_currency is null)`;
 
 /**
- * Hours an invoice could still take: billable, on no invoice, in a live
- * project of a client whose type bills one. Hours on an internal project are
- * nobody's unbilled work.
+ * The tasks an accepted change order brought, with their subtasks, when it has
+ * a price of its own: that price pays for their hours, in a project billed by
+ * the hour too. One accepted at 0 leaves them to be billed. One deleted after
+ * it was invoiced still pays for them, for as long as that invoice stands.
  */
-export const isUnbilled = sql`(te.billable = true and te.invoice_item_id is null and exists (
+const pricedByChange = sql`(with recursive priced as (
+    select cot.task_id as id from change_order_tasks cot join quotes cq on cq.id = cot.quote_id
+    where cq.status = 'accepted' and cq.total > 0 and (cq.deleted_at is null or ${hasLiveInvoice('cq')})
+    union select st.id from tasks st join priced on st.parent_id = priced.id)
+  select id from priced)`;
+
+/** Billable hours on no invoice, in a live project of a client whose type bills one. Hours on an internal project are nobody's unbilled work. */
+export const notInvoiced = sql`(te.billable = true and te.invoice_item_id is null and exists (
   select 1 from projects pb join project_types ptb on ptb.id = pb.project_type_id
   where pb.id = te.project_id and pb.deleted_at is null and pb.company_id is not null and ptb.revenue_source = 'client_billing'))`;
+
+/** Hours an invoice could still take: those of notInvoiced that no change order pays for. */
+export const isUnbilled = sql`(${notInvoiced} and te.task_id not in ${pricedByChange})`;

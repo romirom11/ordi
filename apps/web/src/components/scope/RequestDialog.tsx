@@ -3,13 +3,16 @@
  * the person's answer, with the line it rests on when there is one. This is
  * the whole comparison where nothing compares by itself.
  */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, X } from 'lucide-react';
-import { projectPath } from '@ordi/shared';
+import { changeOrderDraftPath, projectPath, quotePath } from '@ordi/shared';
 import { useT } from '../../lib/i18n';
-import { Link } from '../../lib/router';
+import { useCan } from '../../lib/auth';
+import { Link, useNavigate } from '../../lib/router';
 import { AssistantMark } from '../assistant/AssistantMark';
-import { Dialog, DialogBody, DialogFooter } from '../overlays';
+import { ChangePill } from '../finance/change/ChangeOrders';
+import { useCanOffer, useChangeOrders } from '../finance/change/data';
+import { Dialog, DialogFooter } from '../overlays';
 import { Button, Spinner, cn, fmtRelative } from '../ui';
 import { useRequestActions, type ClientRequest, type Decision, type ProjectScope } from './data';
 import { QuotedLine, RequestMark, RequestReason } from './RequestChip';
@@ -51,20 +54,29 @@ function Body({ request: r, project, canWrite, onClose }: { request: ClientReque
   const lineId = picked === undefined ? quoted : picked;
   const fixed = !canWrite || r.status === 'change_order';
   const outside = r.verdictBy === 'person' && r.verdict === 'outside';
+  // AI's "looks outside" is enough to start one: preparing it is the person's answer.
+  const offers = useCanOffer() && r.verdict === 'outside' && r.status === 'open' && !r.comparing;
+  const navigate = useNavigate();
   // Its words when it was judged, once the scope says something else.
   const line = r.line && !quoted ? r.line : null;
   // A clear verdict on today's scope is not worth another turn.
   const comparable = (!r.verdict || r.verdict === 'unclear' || !!line) && !fixed && !!scope?.lines.length && !!canCompare && !r.comparing && r.verdictBy !== 'person' && r.status === 'open' && r.problem !== 'too_long';
 
-  const answer = (a: NonNullable<Decision['answer']>) => decide.mutate(
-    { answer: a, ...(a === 'inside' || a === 'outside' ? { lineId } : {}) },
-    // Outside, there is one more thing to say: what will be done about it.
-    { onSuccess: (now) => { if (now.verdict !== 'outside') onClose(); } },
-  );
+  // The answer changes what stands above the buttons: held at its height, they stay under the pointer.
+  const body = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<string>();
+  const answer = (a: NonNullable<Decision['answer']>) => {
+    setHeight(getComputedStyle(body.current!).height);
+    decide.mutate(
+      { answer: a, ...(a === 'inside' || a === 'outside' ? { lineId } : {}) },
+      // Outside, there is one more thing to say: what will be done about it.
+      { onSuccess: (now) => { if (now.verdict !== 'outside') onClose(); } },
+    );
+  };
 
   return (
     <>
-      <DialogBody space="none" scroll className="grid gap-x-8 gap-y-6 text-[13px] sm:grid-cols-2">
+      <div ref={body} style={{ height }} className="grid max-h-[46vh] gap-x-8 gap-y-6 overflow-y-auto px-4 pb-4 pt-1 text-[13px] sm:max-h-[60vh] sm:grid-cols-2">
         <div className="min-w-0 space-y-3">
           <RequestOrigin request={r} link />
           <div className="max-h-[38vh] space-y-1.5 overflow-y-auto leading-relaxed">
@@ -79,6 +91,7 @@ function Body({ request: r, project, canWrite, onClose }: { request: ClientReque
               {r.verdictBy === 'person' && r.decidedBy && <p className="text-xs text-faint">{t('request.decidedBy').replace('{name}', r.decidedBy)}</p>}
             </div>
           )}
+          {r.changeOrder && <AnsweredBy request={r} />}
           {comparable && (
             <Button type="button" size="sm" variant="outline" onClick={() => compare.mutate()} disabled={compare.isPending}>
               {compare.isPending ? <Spinner className="h-3.5 w-3.5" /> : <AssistantMark size={13} />} {t(r.verdict || r.problem ? 'request.compareAgain' : 'request.compare')}
@@ -115,29 +128,44 @@ function Body({ request: r, project, canWrite, onClose }: { request: ClientReque
             </>
           )}
         </div>
-      </DialogBody>
+      </div>
       {!fixed && (
         <div className="space-y-2 border-t border-border px-4 py-3">
-          {outside && (
-            <div className="flex flex-wrap items-center gap-2 text-[13px]">
-              <span className="mr-auto w-full text-muted-foreground sm:w-auto">{r.status === 'open' ? t('request.next') : t(r.status === 'accepted' ? 'request.willDo' : 'request.declined')}</span>
-              {r.status === 'open'
-                ? (['accepted', 'declined'] as const).map((status) => (
-                  <Button key={status} type="button" size="sm" variant="outline" disabled={decide.isPending} onClick={() => decide.mutate({ status }, { onSuccess: onClose })}>{t(status === 'accepted' ? 'request.doAnyway' : 'request.decline')}</Button>
-                ))
-                : <Button type="button" size="sm" variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ status: 'open' })}>{t('request.reopen')}</Button>}
-            </div>
-          )}
           <div className="flex flex-col-reverse items-start gap-2 sm:flex-row sm:items-center">
             <Button type="button" size="sm" variant="ghost" className="-ml-2.5 mr-auto text-muted-foreground" disabled={decide.isPending} onClick={() => answer('not_a_request')}>{t('request.answer.not_a_request')}</Button>
             <div className="flex w-full gap-2 sm:w-auto">{(['inside', 'revision', 'outside'] as const).map((a) => {
               const on = r.verdictBy === 'person' && (r.isRevision ? 'revision' : r.verdict) === a;
-              return <Button key={a} type="button" size="sm" variant="outline" aria-pressed={on} className={cn('flex-1 whitespace-nowrap', on && 'border-primary/60 bg-primary/10')} disabled={decide.isPending} onClick={() => answer(a)}>{t(`request.say.${a}`)}</Button>;
+              return <Button key={a} type="button" size="sm" variant="outline" aria-pressed={on} className={cn('flex-1 whitespace-nowrap', on && 'border-primary/60 bg-primary/10 hover:border-primary/60 hover:bg-primary/15')} disabled={decide.isPending} onClick={() => answer(a)}>{t(`request.say.${a}`)}</Button>;
             })}</div>
           </div>
+          {(outside || offers) && (
+            <div className="flex flex-wrap items-center justify-end gap-2 text-[13px]">
+              <span className="mr-auto w-full text-muted-foreground sm:w-auto">{r.status === 'open' ? t('request.next') : t(r.status === 'accepted' ? 'request.willDo' : 'request.declined')}</span>
+              {!outside ? null : r.status === 'open'
+                ? (['declined', 'accepted'] as const).map((status) => (
+                  <Button key={status} type="button" size="sm" variant={offers ? 'ghost' : 'outline'} disabled={decide.isPending} onClick={() => decide.mutate({ status }, { onSuccess: onClose })}>{t(status === 'accepted' ? 'request.doAnyway' : 'request.decline')}</Button>
+                ))
+                : <Button type="button" size="sm" variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ status: 'open' })}>{t('request.reopen')}</Button>}
+              {offers && <Button type="button" size="sm" onClick={() => navigate(changeOrderDraftPath(r.projectId, r.id))}>{t('change.prepare')}</Button>}
+            </div>
+          )}
         </div>
       )}
       {fixed && <DialogFooter divided><Button type="button" size="sm" variant="ghost" onClick={onClose}>{t('common.close')}</Button></DialogFooter>}
     </>
+  );
+}
+
+/** The change order made for it, and what the client said. */
+function AnsweredBy({ request: r }: { request: ClientRequest }) {
+  const money = useCan()('finance.read');
+  const change = r.changeOrder!;
+  const invoiced = !!useChangeOrders(r.projectId).data?.data.find((c) => c.id === change.id)?.invoiced;
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+      <ChangePill change={{ status: change.status, invoiced }} />
+      {money ? <Link to={quotePath(change.id)} className="font-mono text-xs text-primary hover:underline">{change.number}</Link> : <span className="font-mono text-xs">{change.number}</span>}
+      <span className="min-w-0 break-words">{change.title}</span>
+    </div>
   );
 }
