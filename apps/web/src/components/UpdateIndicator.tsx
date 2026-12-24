@@ -31,6 +31,7 @@ import { usePathname } from '../lib/router';
 import { APP_VERSION, compareVersions, isVersion } from '../lib/version';
 import { useT, extendDict } from '../lib/i18n';
 import { cn } from './ui';
+import { RailTip } from './rail';
 
 extendDict({
   en: {
@@ -94,10 +95,11 @@ function ServerUpdateRow({ update }: { update: ServerUpdate }) {
   if (dismissed(SERVER_DISMISS_KEY) === update.latest) return null;
   return (
     <>
+      <RailTip label={t('version.serverUpdate')}>
       <div className={cn(rowCls('info'), 'group/upd pr-1')}>
         <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 flex-1 items-center gap-2.5">
           <ArrowUpCircle size={16} className="shrink-0" />
-          <span className="flex-1 truncate text-left">{t('version.serverUpdate')}</span>
+          <span className="nav-label flex-1 truncate text-left">{t('version.serverUpdate')}</span>
         </button>
         <DismissButton
           onClick={() => {
@@ -106,6 +108,7 @@ function ServerUpdateRow({ update }: { update: ServerUpdate }) {
           }}
         />
       </div>
+      </RailTip>
       <ServerUpdateDialog update={update} open={open} onClose={() => setOpen(false)} />
     </>
   );
@@ -118,7 +121,7 @@ function DismissButton({ onClick }: { onClick: () => void }) {
       type="button"
       aria-label={t('version.dismiss')}
       onClick={onClick}
-      className="grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-black/10 focus-visible:opacity-100 group-hover/upd:opacity-100 dark:hover:bg-white/10"
+      className="nav-extra grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-black/10 focus-visible:opacity-100 group-hover/upd:opacity-100 dark:hover:bg-white/10"
     >
       <X size={13} />
     </button>
@@ -158,10 +161,12 @@ function VersionRow({ serverUpdate }: { serverUpdate: ServerUpdate | null }) {
   if (isTauri && desktopReady && (!isVersion(desktopReady) || compareVersions(desktopReady, APP_VERSION) > 0)) {
     return (
       <>
-        <button type="button" onClick={() => setOpen(true)} className={rowCls('info')}>
-          <ArrowUpCircle size={16} className="shrink-0" />
-          <span className="flex-1 truncate text-left">{t('version.updateTo').replace('{version}', `v${desktopReady}`)}</span>
-        </button>
+        <RailTip label={t('version.updateTo').replace('{version}', `v${desktopReady}`)}>
+          <button type="button" onClick={() => setOpen(true)} className={rowCls('info')}>
+            <ArrowUpCircle size={16} className="shrink-0" />
+            <span className="nav-label flex-1 truncate text-left">{t('version.updateTo').replace('{version}', `v${desktopReady}`)}</span>
+          </button>
+        </RailTip>
         <AppUpdateDialog version={desktopReady} open={open} onClose={() => setOpen(false)} />
       </>
     );
@@ -173,10 +178,12 @@ function VersionRow({ serverUpdate }: { serverUpdate: ServerUpdate | null }) {
     // Desktop with no build yet: say nothing, the shell keeps looking.
     if (isTauri) return null;
     return (
-      <button type="button" onClick={() => window.location.reload()} className={rowCls('info')}>
-        <ArrowUpCircle size={16} className="shrink-0" />
-        <span className="flex-1 truncate text-left">{t('version.reloadNew')}</span>
-      </button>
+      <RailTip label={t('version.reloadNew')}>
+        <button type="button" onClick={() => window.location.reload()} className={rowCls('info')}>
+          <ArrowUpCircle size={16} className="shrink-0" />
+          <span className="nav-label flex-1 truncate text-left">{t('version.reloadNew')}</span>
+        </button>
+      </RailTip>
     );
   }
 
@@ -191,7 +198,7 @@ function VersionRow({ serverUpdate }: { serverUpdate: ServerUpdate | null }) {
     >
       <button type="button" onClick={() => openExternal(UPDATE_DOCS_URL)} className="flex min-w-0 flex-1 items-center gap-2.5">
         <TriangleAlert size={16} className="shrink-0" />
-        <span className="flex-1 truncate text-left">{t('version.serverBehindShort')}</span>
+        <span className="nav-label flex-1 truncate text-left">{t('version.serverBehindShort')}</span>
       </button>
       <DismissButton
         onClick={() => {
@@ -206,7 +213,7 @@ function VersionRow({ serverUpdate }: { serverUpdate: ServerUpdate | null }) {
 /** Same shape as the sidebar's nav rows, tinted so it reads as a notice. */
 export function rowCls(tone: 'info' | 'warn'): string {
   return cn(
-    'anim-fade-in flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] text-[13px] font-medium transition-colors duration-150 disabled:opacity-70',
+    'nav-row anim-fade-in flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] text-[13px] font-medium transition-colors duration-150 disabled:opacity-70',
     tone === 'warn'
       ? 'text-warning hover:bg-warning/10'
       : 'bg-primary/10 text-primary hover:bg-primary/15',

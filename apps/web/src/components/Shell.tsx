@@ -5,7 +5,7 @@ import {
   Clock, Receipt, Users, Settings, Search, LogOut, LayoutGrid, CalendarRange,
   SquarePen, Sun, Moon, Monitor, ChevronDown, ChevronRight, GripVertical, User as UserIcon,
   SquareArrowOutUpRight, Link as LinkIcon, ArrowUp, ArrowDown,
-  MonitorDown, UserPlus, PanelLeft, X, Square, Sparkles, Inbox, Repeat, Megaphone,
+  MonitorDown, UserPlus, PanelLeft, PanelLeftClose, PanelLeftOpen, X, Square, Sparkles, Inbox, Repeat, Megaphone,
 } from 'lucide-react';
 import { Link, usePathname, useNavigate } from '../lib/router';
 import { useMe, useCan } from '../lib/auth';
@@ -23,12 +23,13 @@ import { AssistantProvider, useAssistant } from './assistant/AssistantContext';
 import { AssistantLauncher } from './assistant/AssistantLauncher';
 import { AssistantPanel } from './assistant/AssistantPanel';
 import { APP_WITH_MENU_MIN } from './assistant/layout';
+import { NavCount, RailContext, RailTip } from './rail';
 import { TimerIndicator } from './TimerIndicator';
 import { NotificationsBell } from './NotificationsBell';
 import { QuickCreateTask } from './QuickCreateTask';
 import { TabStrip } from './tabs/TabStrip';
 import { ShortcutsDialog } from './ShortcutsDialog';
-import { GO_TO, MOD, SHORTCUTS, isTypingTarget } from '../lib/shortcuts';
+import { GO_TO, MOD, SHIFT, SHORTCUTS, isTypingTarget } from '../lib/shortcuts';
 import { isNavActive } from '../lib/navSection';
 import { UpdateIndicator } from './UpdateIndicator';
 import { WhatsNew } from './WhatsNew';
@@ -50,6 +51,8 @@ extendDict({
     'nav.section.operations': 'Operations',
     'nav.section.insights': 'Insights',
     'nav.automations': 'Automations',
+    'nav.toRail': 'Collapse menu',
+    'nav.fromRail': 'Expand menu',
   },
   uk: {
     'ctx.openInNewTab': 'Відкрити в новій вкладці',
@@ -63,6 +66,8 @@ extendDict({
     'nav.section.operations': 'Операції',
     'nav.section.insights': 'Аналітика',
     'nav.automations': 'Автоматизації',
+    'nav.toRail': 'Згорнути меню',
+    'nav.fromRail': 'Розгорнути меню',
   },
 });
 
@@ -111,12 +116,13 @@ const SECTIONS: { key: NavSection; labelKey?: string }[] = [
 const NAV_ORDER_KEY = 'ordi:navOrder';
 const NAV_COLLAPSED_KEY = 'ordi:navCollapsed';
 const SIDEBAR_HIDDEN_KEY = 'ordi:sidebarHidden';
+const SIDEBAR_RAIL_KEY = 'ordi:sidebarRail';
 
 /**
  * Below APP_WITH_MENU_MIN the 224px sidebar would leave the page too little
- * room (a 390px phone kept 166px for content), so it becomes a drawer opened
- * from the tab strip. The desktop app's minimum window width is that, so
- * there it takes the assistant docked beside the app to get here.
+ * room (a 390px phone kept 166px for content). On a window that narrow it
+ * becomes a drawer opened from the tab strip; where it is the assistant docked
+ * beside the app that takes the room, a rail of icons still fits.
  *
  * `beside` is the width the docked assistant takes: the app is as good as on
  * a window that much narrower.
@@ -138,8 +144,11 @@ function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches);
 }
 
-function loadSidebarHidden(): boolean {
-  try { return localStorage.getItem(SIDEBAR_HIDDEN_KEY) === '1'; } catch { return false; }
+function loadFlag(key: string): boolean {
+  try { return localStorage.getItem(key) === '1'; } catch { return false; }
+}
+function saveFlag(key: string, on: boolean): void {
+  try { localStorage.setItem(key, on ? '1' : '0'); } catch { /* private mode */ }
 }
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -212,12 +221,15 @@ function ShellInner({ children }: { children: ReactNode }) {
   const assistantOn = useAssistantStatus(canAsk).data?.enabled === true;
   /* ── Sidebar visibility ──
    * Desktop: shown unless the user hid it (⌘\ or the strip's toggle); the
-   * choice persists. Compact: a modal drawer, closed by default, that closes
-   * again on navigation. */
+   * choice persists), in full or as a rail of icons. Compact: a modal drawer,
+   * closed by default, that closes again on navigation. */
   const dockedWidth = assistant?.isOpen && assistant.mode === 'docked' ? assistant.width : 0;
-  const compact = useMediaQuery(narrowerThan(APP_WITH_MENU_MIN, dockedWidth));
+  const compact = useMediaQuery(narrowerThan(APP_WITH_MENU_MIN, 0));
+  const squeezed = useMediaQuery(narrowerThan(APP_WITH_MENU_MIN, dockedWidth)) && !compact;
   const narrow = useMediaQuery(narrowerThan(1024, dockedWidth));
-  const [sidebarHidden, setSidebarHidden] = useState(loadSidebarHidden);
+  const [sidebarHidden, setSidebarHidden] = useState(() => loadFlag(SIDEBAR_HIDDEN_KEY));
+  const [railWanted, setRailWanted] = useState(() => loadFlag(SIDEBAR_RAIL_KEY));
+  const rail = !compact && (railWanted || squeezed);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const sidebarInline = !compact && !sidebarHidden;
   const sidebarShown = sidebarInline || (compact && drawerOpen);
@@ -262,11 +274,24 @@ function ShellInner({ children }: { children: ReactNode }) {
   const drawerOpener = useRef<HTMLElement | null>(null);
   const toggleSidebar = useCallback(() => {
     if (compact) { setDrawerOpen((o) => !o); return; }
-    setSidebarHidden((h) => {
-      try { localStorage.setItem(SIDEBAR_HIDDEN_KEY, h ? '0' : '1'); } catch { /* private mode */ }
-      return !h;
-    });
-  }, [compact]);
+    setSidebarHidden(!sidebarHidden);
+    saveFlag(SIDEBAR_HIDDEN_KEY, !sidebarHidden);
+  }, [compact, sidebarHidden]);
+  // Search and New task stand in another place in the rail; focus on one goes with it.
+  const railFocus = useRef<string | null>(null);
+  useEffect(() => {
+    const label = railFocus.current;
+    railFocus.current = null;
+    if (label && document.activeElement === document.body) asideRef.current?.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`)?.focus();
+  }, [rail]);
+  /** Icons only, or names again. A hidden sidebar comes back in the other form. */
+  const toggleRail = useCallback(() => {
+    if (compact || squeezed) return;
+    railFocus.current = asideRef.current?.contains(document.activeElement) ? document.activeElement!.getAttribute('aria-label') : null;
+    setRailWanted(!railWanted);
+    saveFlag(SIDEBAR_RAIL_KEY, !railWanted);
+    if (sidebarHidden) toggleSidebar();
+  }, [compact, squeezed, railWanted, sidebarHidden, toggleSidebar]);
   const gChord = useRef<number>(0);
   const contentRef = useRef<HTMLDivElement>(null);
   useScrollRestoration(contentRef, `${tabs?.activeId ?? ''}:${path}`);
@@ -306,6 +331,7 @@ function ShellInner({ children }: { children: ReactNode }) {
       // ⌘\ shows/hides the sidebar, ⌘, opens personal preferences (the
       // profile page holds language, theme, date format and notifications).
       if (hit('sidebar')) { e.preventDefault(); toggleSidebar(); return; }
+      if (hit('sidebarRail')) { e.preventDefault(); toggleRail(); return; }
       if (hit('preferences')) { e.preventDefault(); navigate('/profile'); return; }
       // "?" is Shift+/ – a bare-letter rule would never see it, so it is
       // checked before the typing guard bails on the shift modifier.
@@ -334,7 +360,7 @@ function ShellInner({ children }: { children: ReactNode }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [navigate, toggleSidebar, can, activeTimer.data, activeTimer.isError, stopTimer.mutate, stopTimer.isPending, t, canAsk, assistant?.toggle]);
+  }, [navigate, toggleSidebar, toggleRail, can, activeTimer.data, activeTimer.isError, stopTimer.mutate, stopTimer.isPending, t, canAsk, assistant?.toggle]);
 
   // The drawer belongs to the page it was opened on, and to compact mode.
   useEffect(() => { setDrawerOpen(false); }, [path, compact]);
@@ -497,7 +523,8 @@ function ShellInner({ children }: { children: ReactNode }) {
       { type: 'separator' },
       { key: 'up', label: t('ctx.moveUp'), icon: <ArrowUp size={13} />, disabled: at <= 0, onSelect: () => moveWithinSection(n.key, -1) },
       { key: 'down', label: t('ctx.moveDown'), icon: <ArrowDown size={13} />, disabled: at < 0 || at >= siblings.length - 1, onSelect: () => moveWithinSection(n.key, 1) },
-      ...(n.section === 'main' ? [] : [
+      // The rail shows every section open: it has no headers to open one with.
+      ...(n.section === 'main' || rail ? [] : [
         { type: 'separator' } as ContextMenuEntry,
         {
           key: 'collapse',
@@ -507,6 +534,7 @@ function ShellInner({ children }: { children: ReactNode }) {
         } as ContextMenuEntry,
       ]),
     ];
+    const goTo = GO_TO.find((d) => d.to === n.to);
     return (
       <ContextMenu key={n.key} items={menu}>
       <div
@@ -522,30 +550,25 @@ function ShellInner({ children }: { children: ReactNode }) {
           overKey === n.key && dragKey && dragKey !== n.key && sectionOf.get(dragKey) === n.section && 'ring-1 ring-primary/50',
         )}
       >
+        <RailTip label={t(n.labelKey)} keys={goTo && ['G', goTo.key.toUpperCase()]}>
         <Link
           to={n.to}
           aria-current={active ? 'page' : undefined}
           className={cn(
-            'flex items-center gap-2.5 rounded-md px-2 py-[5px] text-[13px] transition-colors duration-150',
+            'nav-row flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] text-[13px] transition-colors duration-150',
             active ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
           )}
         >
-          <span className={cn('transition-colors', active ? 'text-foreground' : 'text-faint group-hover/nav:text-muted-foreground')}>{n.icon}</span>
-          <span className="flex-1 truncate">{t(n.labelKey)}</span>
-          {n.key === 'inbox' && inboxTotal > 0 && (
-            <span
-              aria-label={`${inboxTotal}`}
-              className="rounded bg-primary/15 px-1.5 text-[11px] font-medium tabular-nums text-primary"
-            >
-              {inboxTotal > 99 ? '99+' : inboxTotal}
-            </span>
-          )}
+          <span className={cn('shrink-0 transition-colors', active ? 'text-foreground' : 'text-faint group-hover/nav:text-muted-foreground')}>{n.icon}</span>
+          <span className="nav-label flex-1 truncate">{t(n.labelKey)}</span>
+          {n.key === 'inbox' && <NavCount count={inboxTotal} tone="primary" label={`${inboxTotal}`} />}
           <GripVertical
             size={12}
-            className="cursor-grab text-faint opacity-0 transition-opacity duration-150 group-hover/nav:opacity-60"
+            className="nav-extra shrink-0 cursor-grab text-faint opacity-0 transition-opacity duration-150 group-hover/nav:opacity-60"
             aria-hidden
           />
         </Link>
+        </RailTip>
       </div>
       </ContextMenu>
     );
@@ -559,6 +582,20 @@ function ShellInner({ children }: { children: ReactNode }) {
   const contentKey = `${tabs?.activeId ?? 'tab'}:${path.split('/')[1] || 'home'}`;
 
   const settingsActive = isNavActive('/settings', path);
+  const identityActions = (
+    <>
+      <Tooltip side={rail ? 'right' : 'top'} label={<span className="flex items-center gap-1.5">{t('nav.search')} <Kbd>{MOD}K</Kbd></span>}>
+        <IconButton onClick={() => { setDrawerOpen(false); setPaletteOpen(true); }} aria-label={t('nav.search')}>
+          <Search size={15} />
+        </IconButton>
+      </Tooltip>
+      <Tooltip side={rail ? 'right' : 'top'} label={<span className="flex items-center gap-1.5">{t('tasks.newTask')} <Kbd>C</Kbd></span>}>
+        <IconButton onClick={() => { setDrawerOpen(false); setQuickOpen(true); }} aria-label={t('tasks.newTask')} className="border border-border bg-card shadow-sm hover:border-border-strong">
+          <SquarePen size={15} />
+        </IconButton>
+      </Tooltip>
+    </>
+  );
   const toggleLabel = sidebarShown ? t('nav.hideSidebar', 'Hide sidebar') : t('nav.showSidebar', 'Show sidebar');
   const skipToContent = () => {
     const el = contentRef.current;
@@ -599,7 +636,9 @@ function ShellInner({ children }: { children: ReactNode }) {
         className="app-sidebar-slot"
         data-hidden={sidebarShown ? undefined : ''}
         data-compact={compact ? '' : undefined}
+        data-rail={rail ? '' : undefined}
       >
+      <RailContext.Provider value={rail}>
       <aside
         id="app-sidebar"
         ref={asideRef}
@@ -635,6 +674,7 @@ function ShellInner({ children }: { children: ReactNode }) {
           className="flex items-center gap-0.5 px-2.5 pb-1 pt-3"
           data-tauri-drag-region={isMacDesktop || undefined}
         >
+          <RailTip label={wsName}>
           <ContextMenu
             items={[
               { key: 'profile', label: t('nav.profile'), icon: <UserIcon size={13} />, onSelect: () => navigate('/profile') },
@@ -655,8 +695,8 @@ function ShellInner({ children }: { children: ReactNode }) {
                       {wsName.slice(0, 1).toUpperCase()}
                     </span>
                   )}
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{wsName}</span>
-                  <ChevronDown size={13} className="shrink-0 text-faint" />
+                  <span className="nav-label min-w-0 flex-1 truncate text-[13px] font-semibold">{wsName}</span>
+                  <ChevronDown size={13} className="nav-extra shrink-0 text-faint" />
                 </button>
               }
             >
@@ -696,16 +736,8 @@ function ShellInner({ children }: { children: ReactNode }) {
               <MenuItem icon={<LogOut size={14} />} danger onSelect={logout}>{t('nav.signOut')}</MenuItem>
             </DropdownMenu>
           </ContextMenu>
-          <Tooltip label={<span className="flex items-center gap-1.5">{t('nav.search')} <Kbd>{MOD}K</Kbd></span>}>
-            <IconButton onClick={() => { setDrawerOpen(false); setPaletteOpen(true); }} aria-label={t('nav.search')}>
-              <Search size={15} />
-            </IconButton>
-          </Tooltip>
-          <Tooltip label={<span className="flex items-center gap-1.5">{t('tasks.newTask')} <Kbd>C</Kbd></span>}>
-            <IconButton onClick={() => { setDrawerOpen(false); setQuickOpen(true); }} aria-label={t('tasks.newTask')} className="border border-border bg-card shadow-sm hover:border-border-strong">
-              <SquarePen size={15} />
-            </IconButton>
-          </Tooltip>
+          </RailTip>
+          {!rail && identityActions}
           {compact && (
             <IconButton onClick={() => setDrawerOpen(false)} aria-label={t('nav.hideSidebar', 'Hide sidebar')}>
               <X size={15} />
@@ -713,8 +745,19 @@ function ShellInner({ children }: { children: ReactNode }) {
           )}
         </div>
 
+        {/* In the rail the two stand under the workspace; the rows below move
+            down for them as a section opens. */}
+        <div
+          className="grid ease-smooth-out"
+          style={{ gridTemplateRows: rail ? '1fr' : '0fr', transition: 'grid-template-rows 250ms var(--ease-smooth-out)' }}
+        >
+          <div className="min-h-0 overflow-hidden">
+            {rail && <div className="anim-fade-in flex flex-col gap-1 px-2.5 pb-2">{identityActions}</div>}
+          </div>
+        </div>
+
         {/* Nav – grouped sections, drag to reorder within a section */}
-        <nav className="flex-1 overflow-y-auto px-2 pt-1">
+        <nav className="nav-scroll flex-1 overflow-y-auto px-2 pt-1">
           {/* Notifications reads as a destination with a count, not a badged
               icon: a two-digit count over a 16px glyph covers the glyph. */}
           <NotificationsBell visible={sidebarShown} />
@@ -725,15 +768,17 @@ function ShellInner({ children }: { children: ReactNode }) {
             if (!sec.labelKey) {
               return <div key={sec.key} className="space-y-px">{items.map(renderNavItem)}</div>;
             }
-            const isCollapsed = !!collapsed[sec.key];
+            const isCollapsed = !rail && !!collapsed[sec.key];
             return (
               <div key={sec.key} className="pt-3">
+                {/* As tall as the header it stands for, so no icon moves. */}
+                {rail ? <div role="separator" className="flex h-5 items-center px-1"><span className="h-px w-full bg-border" /></div> : (
                 <button
                   ref={(el) => { sectionHeaders.current[sec.key] = el; }}
                   onClick={() => toggleSection(sec.key)}
                   aria-expanded={!isCollapsed}
                   aria-controls={`nav-group-${sec.key}`}
-                  className="group/sec flex w-full items-center gap-0.5 rounded-md px-2 py-0.5 text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint transition-colors duration-150 hover:text-muted-foreground"
+                  className="group/sec flex h-5 w-full items-center gap-0.5 rounded-md px-2 text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint transition-colors duration-150 hover:text-muted-foreground"
                 >
                   <span className="truncate">{t(sec.labelKey)}</span>
                   <ChevronRight
@@ -746,6 +791,7 @@ function ShellInner({ children }: { children: ReactNode }) {
                     aria-hidden
                   />
                 </button>
+                )}
                 {/* Accordion collapse (transitions.dev): grid-rows 1fr↔0fr */}
                 {/* Collapsed means out of the Tab order and the accessibility
                   * tree too, not only zero height. */}
@@ -776,7 +822,7 @@ function ShellInner({ children }: { children: ReactNode }) {
         {/* Footer: one identity row. The account opens its menu on a left
             click (the old row only had a right-click menu, which nobody
             finds), and the bell sits beside it instead of owning a row. */}
-        <div className="space-y-1 p-2.5">
+        <div className="space-y-1 px-2 py-2.5">
           {/* A new version waiting (or a server older than the app): one
               quiet row, nothing at all until there is something to do. */}
           <UpdateIndicator />
@@ -791,26 +837,46 @@ function ShellInner({ children }: { children: ReactNode }) {
                 { key: 'copy', label: t('ctx.copyLink'), icon: <LinkIcon size={13} />, onSelect: () => copyLink('/settings') },
               ]}
             >
+              <RailTip label={t('nav.settings')} keys={['G', 'S']}>
               <Link
                 to="/settings"
                 aria-current={settingsActive ? 'page' : undefined}
                 className={cn(
-                  'group/nav flex items-center gap-2.5 rounded-md px-2 py-[5px] text-[13px] transition-colors duration-150',
+                  'nav-row group/nav flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] text-[13px] transition-colors duration-150',
                   settingsActive
                     ? 'bg-muted font-medium text-foreground'
                     : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
                 )}
               >
-                <span className={cn('transition-colors', settingsActive ? 'text-foreground' : 'text-faint group-hover/nav:text-muted-foreground')}>
+                <span className={cn('shrink-0 transition-colors', settingsActive ? 'text-foreground' : 'text-faint group-hover/nav:text-muted-foreground')}>
                   <Settings size={16} />
                 </span>
-                <span className="flex-1 truncate">{t('nav.settings')}</span>
+                <span className="nav-label flex-1 truncate">{t('nav.settings')}</span>
               </Link>
+              </RailTip>
             </ContextMenu>
+          )}
+          {/* While the assistant leaves room for icons only, there is nothing to expand into. */}
+          {!compact && !squeezed && (
+            <RailTip label={t('nav.fromRail')} keys={[MOD, SHIFT, '\\']}>
+              <button
+                type="button"
+                aria-expanded={!rail}
+                aria-controls="app-sidebar"
+                onClick={toggleRail}
+                className="nav-row group/nav flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] text-left text-[13px] text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground"
+              >
+                <span className="shrink-0 text-faint transition-colors group-hover/nav:text-muted-foreground">
+                  {rail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+                </span>
+                <span className="nav-label flex-1 truncate">{rail ? t('nav.fromRail') : t('nav.toRail')}</span>
+              </button>
+            </RailTip>
           )}
           <TimerIndicator />
         </div>
       </aside>
+      </RailContext.Provider>
       </div>
 
       {/* Content column: tab strip above the Linear-style inset surface */}
@@ -819,7 +885,7 @@ function ShellInner({ children }: { children: ReactNode }) {
         className={cn('app-main flex min-w-0 flex-1 flex-col overflow-hidden pb-2 pr-2 pt-1.5', sidebarInline ? 'pl-0' : 'pl-2')}
       >
         <TabStrip
-          trafficLightInset={isMacDesktop && !sidebarInline}
+          trafficLightInset={!isMacDesktop ? undefined : !sidebarInline ? 'hidden' : rail ? 'rail' : undefined}
           leading={(
             <Tooltip label={<span className="flex items-center gap-1.5">{toggleLabel} <Kbd>{`${MOD}\\`}</Kbd></span>} side="bottom">
               <button

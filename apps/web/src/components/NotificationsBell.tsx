@@ -17,6 +17,7 @@ import { useT } from '../lib/i18n';
 import { setBadge } from '../lib/desktop';
 import { notifLink, type Notif } from '../lib/notifications';
 import { cn, fmtRelative, IconButton } from './ui';
+import { NavCount, RailTip, useRail } from './rail';
 import { ContextMenu, useOverlayLayer } from './overlays';
 import { focusIsLost, restoreFocus, tabbables, wrapTabIndex } from '../lib/overlayA11y';
 import { QueryFeedback } from './QueryFeedback';
@@ -40,6 +41,7 @@ export function NotificationsBell({ visible = true }: { visible?: boolean }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const path = usePathname();
+  const inRail = useRail();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -58,10 +60,11 @@ export function NotificationsBell({ visible = true }: { visible?: boolean }) {
     const rail = rootRef.current.closest('aside')?.getBoundingClientRect();
     const h = panelRef.current?.offsetHeight ?? 300;
     setPanelPos({
-      left: Math.max(8, (rail?.left ?? row.left) + 10),
+      // Beside the rail of icons, over the wide sidebar.
+      left: inRail && rail ? rail.right + 6 : Math.max(8, (rail?.left ?? row.left) + 10),
       top: Math.min(Math.max(8, row.top), Math.max(8, window.innerHeight - h - 8)),
     });
-  }, [open]);
+  }, [open, inRail]);
   const notificationsQ = useQuery({
     queryKey: ['notifications'],
     queryFn: () => api.get<{ data: Notif[]; unread: number }>('/notifications'),
@@ -107,6 +110,7 @@ export function NotificationsBell({ visible = true }: { visible?: boolean }) {
           { key: 'read', label: t('notifications.markAllRead'), icon: <CheckCheck size={13} />, disabled: unread === 0, onSelect: () => readAll.mutate() },
         ]}
       >
+      <RailTip label={t('notifications.title')}>
       <button
         ref={triggerRef}
         type="button"
@@ -116,22 +120,19 @@ export function NotificationsBell({ visible = true }: { visible?: boolean }) {
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         className={cn(
-          'group/nav flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] text-left text-[13px] transition-colors duration-150',
+          'nav-row group/nav relative flex w-full items-center gap-2.5 rounded-md px-2 py-[5px] text-left text-[13px] transition-colors duration-150',
           open ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
         )}
       >
-        <span className={cn('transition-colors', open ? 'text-foreground' : 'text-faint group-hover/nav:text-muted-foreground')}>
+        <span className={cn('shrink-0 transition-colors', open ? 'text-foreground' : 'text-faint group-hover/nav:text-muted-foreground')}>
           <Bell size={16} />
         </span>
-        <span className="min-w-0 flex-1 truncate">{t('notifications.title')}</span>
+        <span className="nav-label min-w-0 flex-1 truncate">{t('notifications.title')}</span>
         {/* The count reads at a glance here – as a badge over the glyph, two
-            digits covered the bell. */}
-        {unread > 0 && (
-          <span className="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
-            {unread > 99 ? '99+' : unread}
-          </span>
-        )}
+            digits covered the bell. In the rail it stands on the corner. */}
+        <NavCount count={unread} />
       </button>
+      </RailTip>
       </ContextMenu>
       {open && (
         <div

@@ -13,6 +13,7 @@ import { Sparkles, X } from 'lucide-react';
 import { Dialog, DialogBody } from './overlays';
 import { cn } from './ui';
 import { rowCls } from './UpdateIndicator';
+import { RailTip } from './rail';
 import { ReleaseNotes } from './ReleaseNotes';
 import { extendDict, useT } from '../lib/i18n';
 import { markSeen, parseChangelog, releasesBetween, unseenSince, type ChangelogRelease } from '../lib/changelog';
@@ -66,20 +67,22 @@ export function WhatsNew() {
 
   return (
     <>
+      <RailTip label={t('whatsNew.row').replace('{version}', `v${APP_VERSION}`)}>
       <div className={cn(rowCls('info'), 'group/new pr-1')}>
         <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 flex-1 items-center gap-2.5">
           <Sparkles size={16} className="shrink-0" />
-          <span className="flex-1 truncate text-left">{t('whatsNew.row').replace('{version}', `v${APP_VERSION}`)}</span>
+          <span className="nav-label flex-1 truncate text-left">{t('whatsNew.row').replace('{version}', `v${APP_VERSION}`)}</span>
         </button>
         <button
           type="button"
           aria-label={t('whatsNew.dismiss')}
           onClick={dismiss}
-          className="grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-black/10 focus-visible:opacity-100 group-hover/new:opacity-100 dark:hover:bg-white/10"
+          className="nav-extra grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-black/10 focus-visible:opacity-100 group-hover/new:opacity-100 dark:hover:bg-white/10"
         >
           <X size={13} />
         </button>
       </div>
+      </RailTip>
       <Dialog open={open} onClose={() => { setOpen(false); dismiss(); }} title={t('whatsNew.title')} width={600}>
         <DialogBody space="loose" scroll>
           <ReleaseNotes releases={releases} />

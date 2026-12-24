@@ -12,7 +12,7 @@ const OVERLAY_WIDTH = 420;
 /** Docked from here up. The app behind it keeps at least DOCKED_APP_MIN. */
 const DOCK_FROM = 1024;
 const DOCKED_APP_MIN = 640;
-/** The app's width at which the left menu still stands beside the page (Shell). */
+/** The app's width at which the left menu still stands beside the page with its names; under it, as icons (Shell). */
 export const APP_WITH_MENU_MIN = 900;
 const PHONE_BELOW = 640;
 
