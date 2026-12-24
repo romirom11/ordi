@@ -19,7 +19,10 @@
  *   messenger was linked to it (plan 2026-12-24-006, R10).
  *
  * Suggestions (plan 2026-12-24-003) are the Inbox's too, but read on their own
- * (GET /suggestions); here only the badge counts the ones not seen yet.
+ * (GET /suggestions); here only the badge counts the ones not seen yet. So
+ * are the publications a person reviews or publishes (content plan): the
+ * page reads them from the content plan's own lists, and the badge counts
+ * them by the same rules (contentWaiting).
  *
  * Every row is checked against what the person can open *now*: a project
  * they were removed from, a private one, a deleted task or a page closed to
@@ -36,6 +39,8 @@ import { employeeOfUser, listLeaveRequests } from '../people/service';
 import { visibleToCaller } from './notifications.routes';
 import { countPendingProposalsFor, pendingProposalsFor } from '../agents/proposals';
 import { countUnseenSuggestions } from '../suggestions/service';
+import { countInReview } from '../content/items';
+import { countToPublish } from '../content/publishing';
 
 const { taskQuestions, tasks, projects, users, agentRuns, taskAssignees, externalAgents, notifications, agentAutomations, agentProposals } = schema;
 
@@ -290,16 +295,36 @@ async function countWaiting(actor: Actor, projectIds: string[]): Promise<number>
   return Number(q?.n ?? 0);
 }
 
-/** The nav badge: what needs the person to act – questions, approvals and agents' proposals – and today's suggestions until they are seen. */
+/**
+ * The publications waiting on the person, as the page's two sections from
+ * the content plan count them: in review that they may approve, and approved
+ * ones whose time has come that they publish by hand. Nothing with the
+ * Content module off, as its own routes then answer nothing.
+ */
+async function contentWaiting(actor: Actor): Promise<{ review: number; toPublish: number }> {
+  if (!(await moduleEnabled('content'))) return { review: 0, toPublish: 0 };
+  const [review, toPublish] = await Promise.all([countInReview(actor), countToPublish(actor)]);
+  return { review, toPublish };
+}
+
+/**
+ * The nav badge: what needs the person to act – questions, approvals, agents'
+ * proposals, publications to approve and to publish – and today's suggestions
+ * until they are seen.
+ */
 export async function inboxCount(actor: Actor) {
   const projectIds = await accessibleProjectIds(actor);
-  const [waiting, approvalsCount, proposalsCount, suggestions] = await Promise.all([
+  const [waiting, approvalsCount, proposalsCount, suggestions, content] = await Promise.all([
     countWaiting(actor, projectIds),
     approvals(actor).then((a) => a.length),
     countPendingProposalsFor(actor),
     countUnseenSuggestions(actor),
+    contentWaiting(actor),
   ]);
-  return { waitingOnYou: waiting, approvals: approvalsCount, proposals: proposalsCount, suggestions, total: waiting + approvalsCount + proposalsCount + suggestions };
+  return {
+    waitingOnYou: waiting, approvals: approvalsCount, proposals: proposalsCount, suggestions, ...content,
+    total: waiting + approvalsCount + proposalsCount + suggestions + content.review + content.toPublish,
+  };
 }
 
 export function inboxRoutes() {

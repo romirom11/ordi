@@ -110,6 +110,9 @@ menu built in `src/tray.rs`:
   still, so the counts and the timer went stale.
 - **The dot** of the mark means that something waits for you: the icon has it
   only while the Inbox count is above zero, and is a closed ring otherwise.
+  The count is the one next to Inbox in the left menu (`GET /inbox/count`):
+  questions put to you, leave and agents' proposals to decide, publications to
+  approve or to publish, and today's suggestions you have not seen.
 - **Images.** `icons/tray-template*.png` are black silhouettes with transparency:
   macOS colours them to suit a light or dark menu bar. `icons/tray*.png` (Windows,
   Linux) carry the mark's background, because those trays show them as they are

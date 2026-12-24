@@ -71,6 +71,14 @@ export async function assertBrand(actor: Actor, brandId: string, minRole: Projec
  * members.
  */
 export async function visibleBrands(actor: Actor, projectId?: string): Promise<BrandRow[]> {
+  return (await visibleBrandsWithRole(actor, projectId)).map((r) => r.brand);
+}
+
+/** A member of the brand's project or above: who reviews its publications and comments on them, a guest of the project too (KD6). */
+export const isProjectMember = (role: ProjectRole | null): boolean => role === 'member' || role === 'admin';
+
+/** visibleBrands, each with the role the actor holds on its project. */
+export async function visibleBrandsWithRole(actor: Actor, projectId?: string): Promise<Array<{ brand: BrandRow; role: ProjectRole | null }>> {
   const { contentBrands, projects } = schema;
   const memberIds = [...actor.access.projectMemberships.keys()];
   const byMembership = memberIds.length ? inArray(projects.id, memberIds) : undefined;
@@ -79,14 +87,17 @@ export async function visibleBrands(actor: Actor, projectId?: string): Promise<B
     : byMembership;
   if (!open) return [];
   const { db } = getDb();
-  const rows = await db.select({ brand: contentBrands }).from(contentBrands)
+  const rows = await db.select({ brand: contentBrands, visibility: projects.visibility }).from(contentBrands)
     .innerJoin(projects, eq(projects.id, contentBrands.projectId))
     .where(and(
       isNull(contentBrands.deletedAt), isNull(projects.deletedAt), open,
       projectId ? eq(contentBrands.projectId, projectId) : undefined,
     ))
     .orderBy(asc(contentBrands.position), asc(contentBrands.name));
-  return rows.map((r) => r.brand);
+  return rows.map((r) => ({
+    brand: r.brand,
+    role: effectiveProjectRole(actor, { id: r.brand.projectId, visibility: r.visibility as 'workspace' | 'private' }),
+  }));
 }
 
 /* ─────────────────────────────── Publications (U2) ─────────────────────────────── */

@@ -27,6 +27,7 @@ import { Spinner, Button, Input, Card } from './components/ui';
 import { BrandMark } from './components/BrandMark';
 import { installErrorReporting } from './lib/sentry';
 import { installFileLinkRefresh } from './lib/fileLinks';
+import { inboxCountFollowsContent } from './lib/inboxContent';
 import { isTauri, installExternalLinkHandler, setTrayState } from './lib/desktop';
 import { getInstanceUrl, setInstanceUrl } from './lib/api';
 import { useT } from './lib/i18n';
@@ -44,6 +45,8 @@ setTrayState({ locale: guessLocale(), signedIn: false });
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
 });
+// The Inbox count holds publications to approve and to publish: it follows their lists.
+inboxCountFollowsContent(queryClient);
 // File links expire within the hour: an image that outlived its link asks for
 // a fresh one, or has the documents on screen read again.
 installFileLinkRefresh(() => { void queryClient.invalidateQueries({ type: 'active' }); });

@@ -35,10 +35,10 @@ import { publishEvent } from '../../core/events';
 import { moduleEnabled } from '../../core/modules';
 import { localDateKey } from '../../lib/timezone';
 import { logger } from '../../lib/logger';
-import { assertNotGuest, userWritesContent, visibleBrands } from './access';
+import { assertNotGuest, isGuest, userWritesContent, visibleBrands, type ItemRow } from './access';
 import { addDays, dayWindow, digestSettings } from './digest';
-import { deliveriesOf, sendsItself } from './delivery-state';
-import { itemCards, itemLabel, itemRows, type ContentItemView } from './items';
+import { channelsOf, deliveriesOf, deliveryState, ordiSendsIt, sendsItself, type ContentDeliveryView } from './delivery-state';
+import { itemCards, itemLabel, itemRows, latestApprovals, type ContentItemView } from './items';
 
 const { contentAccounts, contentChannels, contentItems, contentBrands, contentItemApprovals, contentPublishReminders, contentReviewLinks, events, projects, users } = schema;
 
@@ -66,6 +66,41 @@ export interface PublishQueue {
   later: ContentItemView[];
 }
 
+/** Approved publications of these brands that are overdue or go out today, the longest waiting first. */
+function dueRows(brandIds: string[], endOfToday: Date, limit: number): Promise<ItemRow[]> {
+  return getDb().db.select().from(contentItems)
+    .where(and(inArray(contentItems.brandId, brandIds), isNull(contentItems.deletedAt), eq(contentItems.status, 'approved'), lt(contentItems.publishAt, endOfToday)))
+    .orderBy(asc(contentItems.publishAt), asc(contentItems.id)).limit(limit);
+}
+
+/** What says whether a due publication is the reader's to publish. */
+interface DueItem {
+  id: string;
+  publishAt: Date;
+  assigneeId: string | null;
+  createdBy: string | null;
+  projectId: string;
+  /** As its card says it (delivery-state.ts). */
+  delivery: ContentDeliveryView['state'] | null;
+}
+
+/** Whether its time has come and it may be this reader's: settled without a lookup, so the rest is read only for these. */
+const maybeYours = (actor: Actor, i: Pick<DueItem, 'publishAt' | 'assigneeId'>, now: Date): boolean =>
+  i.publishAt <= now && (!i.assigneeId || i.assigneeId === actor.userId);
+
+/** Of the due publications, the ones whose time has come and that this reader publishes: the queue's `yours`. */
+async function yoursOf(actor: Actor, due: DueItem[], now: Date): Promise<string[]> {
+  // ordi's own to send: it is somebody's only once that failed (delivery-state.ts).
+  const open = due.filter((i) => maybeYours(actor, i, now) && !ordiSendsIt(i.delivery));
+  const publishers = publisherLookup();
+  const approvers = await approversOf(open.map((i) => i.id));
+  const yours: string[] = [];
+  for (const i of open) {
+    if (await publishers({ projectId: i.projectId, assigneeId: i.assigneeId, createdBy: i.createdBy, approverId: approvers.get(i.id) ?? null }) === actor.userId) yours.push(i.id);
+  }
+  return yours;
+}
+
 export async function publishQueue(actor: Actor, opts: { brandId?: string } = {}, now = new Date()): Promise<PublishQueue> {
   assertNotGuest(actor, 'the publishing queue');
   const { timeZone } = await digestSettings();
@@ -78,23 +113,58 @@ export async function publishQueue(actor: Actor, opts: { brandId?: string } = {}
   const { db } = getDb();
   const approved = and(inArray(contentItems.brandId, brandIds), isNull(contentItems.deletedAt), eq(contentItems.status, 'approved'));
   const [due, later] = await Promise.all([
-    db.select().from(contentItems).where(and(approved, lt(contentItems.publishAt, endOfToday)))
-      .orderBy(asc(contentItems.publishAt), asc(contentItems.id)).limit(MOST_DUE + 1),
+    dueRows(brandIds, endOfToday, MOST_DUE + 1),
     db.select().from(contentItems).where(and(approved, gte(contentItems.publishAt, endOfToday), lt(contentItems.publishAt, dayWindow(addDays(date, AHEAD_DAYS), timeZone).to)))
       .orderBy(asc(contentItems.publishAt), asc(contentItems.id)).limit(MOST_LATER),
   ]);
   const [dueViews, laterViews] = await Promise.all([itemCards(actor, due.slice(0, MOST_DUE)), itemRows(actor, later)]);
-  const yours: string[] = [];
-  const publishers = publisherLookup();
-  const approvers = await approversOf(dueViews.map((v) => v.id));
-  for (const v of dueViews) {
-    // Another person's own assignment is settled without a lookup.
-    if (new Date(v.publishAt!) > now || (v.assignee && v.assignee.id !== actor.userId)) continue;
-    // ordi's own to send: it is somebody's only once that failed (delivery-state.ts).
-    if (v.delivery && ['scheduled', 'sending', 'waiting'].includes(v.delivery.state)) continue;
-    if (await publishers({ projectId: v.brand.projectId, assigneeId: v.assignee?.id ?? null, createdBy: v.createdBy, approverId: approvers.get(v.id) ?? null }) === actor.userId) yours.push(v.id);
-  }
+  const yours = await yoursOf(actor, dueViews.map((v) => ({
+    id: v.id, publishAt: new Date(v.publishAt!), assigneeId: v.assignee?.id ?? null, createdBy: v.createdBy,
+    projectId: v.brand.projectId, delivery: v.delivery?.state ?? null,
+  })), now);
   return { date, timeZone, due: dueViews, moreDue: due.length > MOST_DUE, yours, later: laterViews };
+}
+
+/**
+ * How many publications the queue calls `yours`: the Inbox's "To publish",
+ * counted for its badge. The same rows the queue shows as due and the same
+ * rule for whose they are (yoursOf), without their cards: only the ones
+ * whose time has come and that may be the reader's are looked at further,
+ * and of those only what the state of their sending is read from.
+ */
+export async function countToPublish(actor: Actor, now = new Date()): Promise<number> {
+  // The queue is not a guest's (publishQueue).
+  if (isGuest(actor)) return 0;
+  const brands = await visibleBrands(actor);
+  if (!brands.length) return 0;
+  const { timeZone } = await digestSettings();
+  const endOfToday = dayWindow(localDateKey(now, timeZone), timeZone).to;
+  const due = (await dueRows(brands.map((b) => b.id), endOfToday, MOST_DUE))
+    .filter((i) => maybeYours(actor, { publishAt: i.publishAt!, assigneeId: i.assigneeId }, now));
+  if (!due.length) return 0;
+  // What a card reads its delivery from (items.ts, itemViews): the account's channel, and for a connected one its approval and what was sent for it.
+  const channels = await channelsOf([...new Set(due.map((i) => i.accountId))]);
+  const connected = due.filter((i) => channels.has(i.accountId));
+  const [approvals, accounts] = await Promise.all([
+    latestApprovals(connected.map((i) => i.id)),
+    connected.length
+      ? getDb().db.select({ id: contentAccounts.id, archivedAt: contentAccounts.archivedAt }).from(contentAccounts).where(inArray(contentAccounts.id, connected.map((i) => i.accountId)))
+      : [],
+  ]);
+  const deliveries = await deliveriesOf([...approvals.values()].map((a) => a.id));
+  const archived = new Set(accounts.filter((a) => a.archivedAt).map((a) => a.id));
+  const projectOf = new Map(brands.map((b) => [b.id, b.projectId]));
+  const yours = await yoursOf(actor, due.map((i) => {
+    const approval = approvals.get(i.id);
+    return {
+      id: i.id, publishAt: i.publishAt!, assigneeId: i.assigneeId, createdBy: i.createdBy, projectId: projectOf.get(i.brandId)!,
+      delivery: deliveryState({
+        item: i, archived: archived.has(i.accountId), approvedAt: approval?.createdAt ?? null,
+        channel: channels.get(i.accountId), delivery: approval && deliveries.get(approval.id),
+      }, now),
+    };
+  }), now);
+  return yours.length;
 }
 
 export interface PublishReminderResult {

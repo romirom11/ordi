@@ -90,17 +90,38 @@ export async function filesOf(versionIds: string[]): Promise<Map<string, Publish
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-export function deliveryView(i: {
+/** What the state is read from: neither the text nor the files, which only say whether the network would take it. */
+interface DeliveryFacts {
   item: { type: string; status: string; publishAt: Date | null };
-  parts: ReadonlyArray<{ body: string }>;
-  files: ReadonlyArray<PublishFile | null>;
-  networkKind: string; archived: boolean;
+  archived: boolean;
   approvedAt: Date | null;
   channel: ChannelRow | undefined;
   delivery: DeliveryRow | undefined;
-}, now = new Date()): ContentDeliveryView | null {
+}
+
+/** The card's `delivery.state` alone; null where the card says nothing about sending. */
+export function deliveryState(i: DeliveryFacts, now = new Date()): ContentDeliveryView['state'] | null {
   const { channel, delivery: d } = i;
   if (!channel || (!d && (!channel.token || i.item.status === 'published'))) return null;
+  if (d) return d.status as ContentDeliveryStatus;
+  if (i.item.status !== 'approved' || !i.approvedAt) return 'planned';
+  const auto = sendsItself({ item: i.item, approvedAt: i.approvedAt, channel, archived: i.archived }, now);
+  if (auto === 'yes') return 'scheduled';
+  return auto === 'no' ? null : 'manual';
+}
+
+/** ordi's own to send, or on its way: nobody's to publish by hand unless that fails. */
+export const ordiSendsIt = (state: ContentDeliveryView['state'] | null): boolean =>
+  state === 'scheduled' || state === 'sending' || state === 'waiting';
+
+export function deliveryView(i: DeliveryFacts & {
+  parts: ReadonlyArray<{ body: string }>;
+  files: ReadonlyArray<PublishFile | null>;
+  networkKind: string;
+}, now = new Date()): ContentDeliveryView | null {
+  const { channel, delivery: d } = i;
+  const state = deliveryState(i, now);
+  if (!channel || !state) return null;
   const plan = publisherFor(i.networkKind)?.plan({ type: i.item.type, parts: [...i.parts] }, i.files);
   const problem = plan && 'problem' in plan ? { ...plan.problem, message: problemText(plan.problem) } : null;
   const base = {
@@ -110,14 +131,14 @@ export function deliveryView(i: {
   if (d) {
     const sent = d.sent as Array<{ messages: SentMessage[] }>;
     return {
-      ...base, state: d.status as ContentDeliveryStatus, error: d.error, sent: sent.length, steps: d.steps || base.steps,
+      ...base, state, error: d.error, sent: sent.length, steps: d.steps || base.steps,
       nextAttemptAt: d.nextAttemptAt?.toISOString() ?? null, attempt: d.status === 'unknown' || d.status === 'failed' ? d.lease : null, links: sent.flatMap((s) => s.messages.map((m) => m.url)).filter((u): u is string => !!u),
       canPublishNow: i.item.status === 'approved' && (d.status === 'failed' || d.status === 'waiting') && !problem && !!channel.token && !i.archived,
     };
   }
-  if (i.item.status !== 'approved' || !i.approvedAt) return { ...base, state: 'planned', reason: onceApproved({ item: i.item, channel, archived: i.archived }, now) };
-  const auto = sendsItself({ item: i.item, approvedAt: i.approvedAt, channel, archived: i.archived }, now);
-  if (auto === 'yes') return { ...base, state: 'scheduled', canPublishNow: !problem };
-  if (auto === 'no') return null;
-  return { ...base, state: 'manual', reason: auto, canPublishNow: auto !== 'type' && !problem };
+  if (state === 'planned') return { ...base, state, reason: onceApproved({ item: i.item, channel, archived: i.archived }, now) };
+  if (state === 'scheduled') return { ...base, state, canPublishNow: !problem };
+  // Why a person has to say so.
+  const reason = sendsItself({ item: i.item, approvedAt: i.approvedAt!, channel, archived: i.archived }, now) as 'before_connect' | 'late' | 'type';
+  return { ...base, state: 'manual', reason, canPublishNow: reason !== 'type' && !problem };
 }

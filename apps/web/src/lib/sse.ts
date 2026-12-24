@@ -195,8 +195,12 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     inv(['inbox']); // a run that stopped, or one that started again
   } else if (type.startsWith('content.')) {
     // A publication submitted, approved, returned or published: the plan, its
-    // card and the Inbox review queue (all under ['content-items']).
+    // card and the Inbox review queue (all under ['content-items']), and the
+    // Inbox count, which holds what waits to be approved or published. The
+    // count is asked here too: with no content list read yet, none comes back
+    // different to take it along (lib/inboxContent.ts).
     inv(['content-items']);
+    inv(['inbox', 'count']);
     const itemId = data?.itemId ?? (data?.aggregateType === 'content_item' ? data?.aggregateId : undefined);
     if (itemId) {
       inv(['content-item', itemId]);

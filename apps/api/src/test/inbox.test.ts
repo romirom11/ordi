@@ -1,10 +1,11 @@
 /**
  * The Inbox: what waits on a person – questions put to them, agent runs that
  * stopped on their work, their mentions and their leave approvals – and,
- * above all, nothing from a project they cannot open now.
+ * above all, nothing from a project they cannot open now. Its badge also
+ * counts the publications they review and publish, as the page lists them.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
-import { getDb, schema, eq } from '@ordi/db';
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { getDb, schema, eq, desc } from '@ordi/db';
 import { ulid } from 'ulid';
 import { resetDb, seedRolesAndUsers, reqAs, json, app } from './helpers';
 import { setupWorkspace, addProjectMember, createAgent, drainOutbox, type Workspace } from './agents-helpers';
@@ -192,5 +193,143 @@ describe('private projects', () => {
     const { token } = await json(owner().post(`/external-agents/${created.id}/tokens`, { expiresInDays: 30 }));
     const res = await app.request('/api/v1/inbox', { headers: { authorization: `Bearer ${token}` } });
     expect(res.status).toBe(403);
+  });
+});
+
+describe('publications on the badge', () => {
+  let contentProject: string;
+  let account: string;
+  const HOUR = 3_600_000;
+  const inHours = (h: number) => new Date(Date.now() + h * HOUR);
+  const as = (key: string) => reqAs(users[key]!.cookie);
+  /** The owner and a project member review; sales only reads the project; a guest of it reviews but does not publish. */
+  const READERS = ['owner', 'member', 'sales', 'guest', 'hr'];
+
+  async function inReview(topic: string, opts: { publishAt?: Date; assigneeId?: string } = {}): Promise<{ id: string; version: number }> {
+    const item = await json(as('member').post('/content/items', {
+      accountId: account, topic, publishAt: (opts.publishAt ?? inHours(1)).toISOString(), parts: [{ body: `${topic}.` }],
+      ...(opts.assigneeId ? { assigneeId: opts.assigneeId } : {}),
+    }));
+    const sent = await json(as('member').post(`/content/items/${item.id}/submit`, { version: item.version }));
+    expect(sent.status).toBe('in_review');
+    return { id: item.id, version: sent.version };
+  }
+
+  /** Written by the member and approved by the owner before its time, which is `at`. */
+  async function approved(topic: string, at: Date, opts: { assigneeId?: string } = {}): Promise<string> {
+    const item = await inReview(topic, { publishAt: at < new Date() ? inHours(1) : at, ...opts });
+    expect((await json(as('owner').post(`/content/items/${item.id}/approve`, { version: item.version }))).status).toBe('approved');
+    if (at < new Date()) await getDb().db.update(schema.contentItems).set({ publishAt: at }).where(eq(schema.contentItems.id, item.id));
+    return item.id;
+  }
+
+  /** The two numbers as the Inbox page arrives at them (web: useContentReviewQueue, usePublishQueue and pages/Inbox.tsx). */
+  async function onThePage(key: string): Promise<{ review: number; toPublish: number }> {
+    const list = await as(key).get('/content/items?status=in_review&undated=1&limit=500');
+    const review = list.status === 200 ? ((await list.json()) as { data: Array<{ access: { review: boolean } }> }).data.filter((i) => i.access.review).length : 0;
+    // The page asks for the queue only with projects.read; a guest is refused it.
+    const res = await as(key).get('/content/publish-queue');
+    const queue = res.status === 200 ? (await res.json()) as { due: Array<{ id: string }>; yours: string[] } : null;
+    return { review, toPublish: queue ? queue.due.filter((i) => queue.yours.includes(i.id)).length : 0 };
+  }
+
+  /** The badge says what the page shows, for every kind of reader, and adds it up. */
+  async function expectBadgeMatchesPage(): Promise<void> {
+    for (const key of READERS) {
+      const count = await countOf(users[key]!.cookie);
+      expect({ key, review: count.review, toPublish: count.toPublish }).toEqual({ key, ...(await onThePage(key)) });
+      expect(count.total).toBe(count.waitingOnYou + count.approvals + count.proposals + count.suggestions + count.review + count.toPublish);
+    }
+  }
+
+  beforeAll(async () => {
+    const type = await json(owner().post('/project-types', { name: 'Marketing', revenueSource: 'none' }));
+    contentProject = (await json(owner().post('/projects', { name: 'Acme content', key: 'ACM', projectTypeId: type.id }))).id;
+    await addProjectMember(users, contentProject, users.member!.userId);
+    await addProjectMember(users, contentProject, users.guest!.userId);
+    const brand = await json(owner().post('/content/brands', { projectId: contentProject, name: 'Solovei', accounts: [{ networkId: 'cnet_x', handle: '@solovei' }] }));
+    account = brand.accounts[0].id;
+  });
+
+  beforeEach(async () => {
+    const { db } = getDb();
+    await db.delete(schema.contentChannels);
+    await db.delete(schema.contentItems);
+  });
+
+  it('counts the publications in review for whoever may approve them, and for nobody else', async () => {
+    await inReview('First');
+    await inReview('Second');
+    // Not in review: a draft, and one already approved.
+    await as('member').post('/content/items', { accountId: account, topic: 'A draft', publishAt: inHours(2).toISOString(), parts: [{ body: 'x' }] });
+    await approved('Approved', inHours(3));
+
+    const before = await countOf(users.owner!.cookie);
+    expect(before).toMatchObject({ review: 2, toPublish: 0 });
+    expect((await countOf(users.member!.cookie)).review).toBe(2);
+    // A guest of the project reviews too.
+    expect((await countOf(users.guest!.cookie)).review).toBe(2);
+    // Sales reads the project and approves nothing; HR does not come near it.
+    expect((await countOf(users.sales!.cookie)).review).toBe(0);
+    expect((await countOf(users.hr!.cookie)).review).toBe(0);
+    await expectBadgeMatchesPage();
+
+    // Closed to the workspace, it is its members' alone; off the project, a guest sees none of it.
+    await owner().patch(`/projects/${contentProject}`, { visibility: 'private' });
+    await owner().del(`/projects/${contentProject}/members/${users.guest!.userId}`);
+    try {
+      expect((await countOf(users.member!.cookie)).review).toBe(2);
+      expect((await countOf(users.guest!.cookie)).review).toBe(0);
+      await expectBadgeMatchesPage();
+    } finally {
+      await owner().patch(`/projects/${contentProject}`, { visibility: 'workspace' });
+      await addProjectMember(users, contentProject, users.guest!.userId);
+    }
+  });
+
+  it('counts an approved publication whose time has come for whoever publishes it, and not one still ahead', async () => {
+    await approved('Due', inHours(-1));
+    await approved('Later today or tomorrow', inHours(2));
+    await approved('Given to the owner', inHours(-2), { assigneeId: users.owner!.userId });
+    // Due, but nobody approved it.
+    await inReview('Still in review', { publishAt: inHours(1) });
+
+    // Its author publishes the first; the owner the one assigned to them, not the one they only approved.
+    expect(await countOf(users.member!.cookie)).toMatchObject({ review: 1, toPublish: 1 });
+    expect(await countOf(users.owner!.cookie)).toMatchObject({ review: 1, toPublish: 1 });
+    // A guest reviews but does not publish; sales does neither.
+    expect(await countOf(users.guest!.cookie)).toMatchObject({ review: 1, toPublish: 0 });
+    expect(await countOf(users.sales!.cookie)).toMatchObject({ review: 0, toPublish: 0 });
+    await expectBadgeMatchesPage();
+  });
+
+  it('leaves out one ordi sends itself, until that fails', async () => {
+    const { db } = getDb();
+    const id = await approved('To the channel', inHours(-0.1));
+    expect((await countOf(users.member!.cookie)).toPublish).toBe(1);
+    // The account was connected before the approval: ordi sends it at its time.
+    await db.insert(schema.contentChannels).values({ accountId: account, kind: 'telegram', token: 'x', chatId: '-100500', title: 'Solovei UA', botUsername: 'b', connectedAt: inHours(-48) });
+    expect((await countOf(users.member!.cookie)).toPublish).toBe(0);
+    await expectBadgeMatchesPage();
+
+    const [approval] = await db.select().from(schema.contentItemApprovals).where(eq(schema.contentItemApprovals.itemId, id)).orderBy(desc(schema.contentItemApprovals.createdAt));
+    await db.insert(schema.contentDeliveries).values({ id: ulid(), approvalId: approval!.id, itemId: id, accountId: account, chatId: '-100500', status: 'failed', error: 'The bot was removed', steps: 1 });
+    expect((await countOf(users.member!.cookie)).toPublish).toBe(1);
+    await expectBadgeMatchesPage();
+  });
+
+  it('counts none of them with the Content module off', async () => {
+    await inReview('Waiting');
+    await approved('Due', inHours(-1));
+    expect(await countOf(users.member!.cookie)).toMatchObject({ review: 1, toPublish: 1 });
+    expect((await owner().patch('/settings/workspace', { modules: { content: false } })).status).toBe(200);
+    try {
+      const off = await countOf(users.member!.cookie);
+      expect(off).toMatchObject({ review: 0, toPublish: 0 });
+      expect(off.total).toBe(off.waitingOnYou + off.approvals + off.proposals + off.suggestions);
+    } finally {
+      await owner().patch('/settings/workspace', { modules: { content: true } });
+    }
+    expect(await countOf(users.member!.cookie)).toMatchObject({ review: 1, toPublish: 1 });
   });
 });
