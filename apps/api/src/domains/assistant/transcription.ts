@@ -8,6 +8,7 @@
  * text, nor the key is logged or put in an error, and what a provider answers
  * to a refused request is not repeated either: OpenAI quotes the key in it.
  */
+import { createHash } from 'node:crypto';
 import { getDb, schema, and, desc, eq, inArray } from '@ordi/db';
 import { DICTATION_MAX_BYTES, type TranscriptionReason, type VoiceProvider } from '@ordi/shared';
 import type { Actor } from '../../context';
@@ -25,6 +26,15 @@ export interface VoiceConnection {
   secret: string | null;
 }
 
+/**
+ * Names where a recording goes, for the speaker who agreed to it: the service
+ * and its address, not the model or the key. A hash, as the whole address is
+ * only for those who manage agents.
+ */
+export function destinationId(conn: Pick<VoiceConnection, 'provider' | 'baseUrl'>): string {
+  return createHash('sha256').update(`${conn.provider}\n${conn.baseUrl ?? ''}`).digest('hex').slice(0, 16);
+}
+
 const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 const PROVIDER_TIMEOUT_MS = 60_000;
 /** Three minutes of speech is a few kilobytes: more is not a transcript. */
@@ -35,6 +45,7 @@ const HOUR_MS = 3600_000;
 
 const MESSAGES: Record<TranscriptionReason, string> = {
   voice_off: 'Transcription is not connected in this workspace. Someone who manages agents connects it in Settings → Agents → Voice.',
+  destination_changed: 'The workspace now sends recordings to another service than the one you were told about',
   too_large: 'The recording is larger than 10 MB',
   bad_type: 'This is not a recording ordi can send: WebM, OGG, MP4, MP3, WAV or FLAC',
   hourly_limit: `You have made ${RECORDINGS_PER_HOUR} recordings within an hour. Try again later.`,
@@ -218,11 +229,16 @@ export async function checkConnection(conn: VoiceConnection): Promise<void> {
   await askProvider(conn, checkTone(), 'wav', []);
 }
 
-/** What was said in a recording of this person. An empty text means nothing was heard. */
-export async function transcribe(input: { actor: Actor; bytes: Uint8Array; mime: string }): Promise<{ text: string }> {
-  const { actor, bytes, mime } = input;
+/**
+ * What was said in a recording of this person. An empty text means nothing
+ * was heard. `destination` is where they were told it goes (`destinationId`):
+ * if the workspace changed that since, it goes nowhere.
+ */
+export async function transcribe(input: { actor: Actor; bytes: Uint8Array; mime: string; destination: string }): Promise<{ text: string }> {
+  const { actor, bytes, mime, destination } = input;
   const [settings, conn] = await Promise.all([loadSettings(), loadVoiceConnection()]);
   if (!settings.enabled || !conn) throw voiceError('voice_off');
+  if (destination !== destinationId(conn)) throw voiceError('destination_changed');
   if (bytes.byteLength > DICTATION_MAX_BYTES) throw voiceError('too_large');
   const format = audioFormat(bytes, mime);
   if (!format) throw voiceError('bad_type');

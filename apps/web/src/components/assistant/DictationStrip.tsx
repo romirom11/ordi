@@ -32,6 +32,8 @@ extendDict({
     'dictation.notice.title': 'Where your voice goes',
     'dictation.notice.server': 'The recording goes to {name}, the service your workspace connected, with the names of your projects as hints. ordi does not keep it. You see the text before you send it.',
     'dictation.notice.browser': 'Your browser turns speech into text and may send the sound to {name}. ordi gets only the text, and you see it before you send it.',
+    'dictation.notice.moved': 'Your workspace has changed the service since you started. Your recording has not been sent yet.',
+    'dictation.notice.send': 'Send the recording',
     'dictation.notice.maker': 'the company that makes it',
     'dictation.notice.go': 'Start dictating',
     'dictation.dismiss': 'Dismiss',
@@ -47,6 +49,7 @@ extendDict({
     'dictation.error.language': 'This browser does not recognise this language.',
     'dictation.error.failed': 'The recording did not become text.',
     'dictation.error.voice_off': 'Transcription was switched off in this workspace.',
+    'dictation.error.destination_changed': 'Your workspace has changed the transcription service, so the recording was not sent. Dictate it again.',
     'dictation.error.too_large': 'The recording is too large.',
     'dictation.error.bad_type': 'This browser records in a format the service does not take.',
     'dictation.error.hourly_limit': 'You have reached the hourly limit of recordings. Try again later.',
@@ -73,6 +76,8 @@ extendDict({
     'dictation.notice.title': 'Куди йде ваш голос',
     'dictation.notice.server': 'Запис іде до {name}, сервісу, який підключив ваш воркспейс, разом із назвами ваших проєктів як підказками. ordi його не зберігає. Ви бачите текст, перш ніж надіслати.',
     'dictation.notice.browser': 'Мову розпізнає браузер і може надсилати звук до {name}. ordi отримує лише текст, і ви бачите його, перш ніж надіслати.',
+    'dictation.notice.moved': 'Поки ви диктували, воркспейс змінив сервіс. Ваш запис ще не надіслано.',
+    'dictation.notice.send': 'Надіслати запис',
     'dictation.notice.maker': 'компанії, яка його створила',
     'dictation.notice.go': 'Почати диктування',
     'dictation.dismiss': 'Закрити',
@@ -88,6 +93,7 @@ extendDict({
     'dictation.error.language': 'Цей браузер не розпізнає цю мову.',
     'dictation.error.failed': 'Запис не вдалося перетворити на текст.',
     'dictation.error.voice_off': 'Розпізнавання вимкнули в цьому воркспейсі.',
+    'dictation.error.destination_changed': 'Воркспейс змінив сервіс розпізнавання, тому запис не надіслано. Надиктуйте ще раз.',
     'dictation.error.too_large': 'Запис завеликий.',
     'dictation.error.bad_type': 'Цей браузер записує у форматі, якого сервіс не приймає.',
     'dictation.error.hourly_limit': 'Ви досягли погодинного обмеження записів. Спробуйте пізніше.',
@@ -157,11 +163,12 @@ export function DictationStrip({ dictation: d, here }: { dictation: Dictation; /
       {phase === 'notice' && (
         <section aria-labelledby="dictation-notice">
           <h3 id="dictation-notice" className="text-xs font-semibold">{t('dictation.notice.title')}</h3>
+          {state.recorded && <p className="mt-0.5 text-xs">{t('dictation.notice.moved')}</p>}
           <p className="mt-0.5 text-xs text-muted-foreground">
             {t(`dictation.notice.${d.mode ?? 'browser'}`).replace('{name}', d.listener ?? t('dictation.notice.maker'))}
           </p>
           <div className="mt-2 flex gap-1.5">
-            <Button data-first="" size="xs" onClick={d.agree}>{t('dictation.notice.go')}</Button>
+            <Button data-first="" size="xs" onClick={d.agree}>{t(state.recorded ? 'dictation.notice.send' : 'dictation.notice.go')}</Button>
             <Button size="xs" variant="ghost" onClick={d.cancel}>{t('dictation.cancel')}</Button>
           </div>
         </section>

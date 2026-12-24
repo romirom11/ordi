@@ -204,12 +204,14 @@ async function vetRequest(c: Context<AppEnv>, actor: Actor | undefined): Promise
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || !c.req.raw.body) return { echoed };
   // The upload is left to its route, which vets the filename it keeps (the
   // file's own bytes are served as they are, never rewritten): buffering a
-  // large upload here would come before its size cap. Only these routes, and
+  // large upload here would come before its size cap. Only that route, and
   // only multipart – a JSON body merely labelled multipart is read as JSON by
   // every other route, so the label alone exempts nothing.
-  // A recording to transcribe is left alone too: it has a cap of its own and is never stored.
-  if (c.req.method === 'POST' && (c.req.path === '/api/v1/attachments' || c.req.path === '/api/v1/assistant/transcriptions')
+  if (c.req.method === 'POST' && c.req.path === '/api/v1/attachments'
     && /multipart\/form-data/i.test(c.req.header('content-type') ?? '')) return { echoed };
+  // A recording to transcribe, whatever it says it is: its route reads nothing
+  // but a form, under a cap of its own, and stores none of it.
+  if (c.req.method === 'POST' && c.req.path === '/api/v1/assistant/transcriptions') return { echoed };
   const raw = await c.req.raw.clone().arrayBuffer();
   const text = new TextDecoder().decode(raw);
   let parsed: { ok: true; value: unknown } | { ok: false } = { ok: false };

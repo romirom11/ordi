@@ -11,6 +11,7 @@ import { api, ApiError } from '../../lib/api';
 import { isTauri } from '../../lib/desktop';
 import { translate, useLocale } from '../../lib/i18n';
 import { loadPref, savePref, stringPref, usePersistedState } from '../../lib/prefs';
+import type { AssistantStatus } from '../../lib/queries';
 import { toast } from '../overlays';
 import { canRecognise, canRecord, CaptureError, recognise, record, type Capture } from './capture';
 import {
@@ -22,6 +23,8 @@ import { loadDraft, onDraftMoved, saveDraft } from './drafts';
 /** One recording and where its text goes. */
 interface Take {
   mode: DictationMode;
+  /** Whom the speaker was told the sound goes to; the API sends it nowhere else. */
+  destination: string;
   /** Follows a new conversation to its id. */
   place: string;
   /** The draft and the cursor in it, as they were at the press. */
@@ -33,6 +36,8 @@ interface Take {
   ended: boolean;
   /** Kept in memory only while sending it once more makes sense. */
   blob: Blob | null;
+  /** On its way to becoming text: a second press changes nothing. */
+  working: boolean;
   forget: () => void;
 }
 
@@ -72,7 +77,7 @@ export function useDictation({ userId, place, composerAt, composerRef, transcrip
   composerAt: RefObject<string | null>;
   composerRef: RefObject<HTMLDivElement | null>;
   /** Whom the workspace's transcription sends recordings to. */
-  transcription: string | null;
+  transcription: { id: string; name: string } | null;
   /** The status was read: until then it is not known which way to listen. */
   ready: boolean;
   closing: boolean;
@@ -86,8 +91,9 @@ export function useDictation({ userId, place, composerAt, composerRef, transcrip
   const lang = chosen ?? locale;
   const mode = useMemo(() => (!ready ? null : dictationMode({
     transcription: !!transcription, recorder: canRecord(), recognition: canRecognise(), desktop: isTauri,
-  })), [ready, transcription]);
-  const listener = mode === 'server' ? transcription : mode === 'browser' ? recognitionVendor(navigator.userAgent) : null;
+  })), [ready, !!transcription]); // eslint-disable-line react-hooks/exhaustive-deps
+  const destination = (mode === 'server' && transcription?.id) || '';
+  const listener = mode === 'server' ? transcription?.name ?? null : mode === 'browser' ? recognitionVendor(navigator.userAgent) : null;
 
   const levelRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
@@ -113,6 +119,19 @@ export function useDictation({ userId, place, composerAt, composerRef, transcrip
     // The panel was closed while it became text: there is nowhere else to say it.
     if (!mounted.current) { drop(); toast.error(translate(`dictation.error.${error}`)); return; }
     // Switched off meanwhile: the button changes with what the workspace has now.
+    if (error === 'destination_changed' && t.blob) {
+      // The recording waits here until the speaker has read where it would go now.
+      void qc.refetchQueries({ queryKey: ['assistant', 'status'] }).then(() => {
+        if (take.current !== t) return;
+        const now = qc.getQueryData<AssistantStatus>(['assistant', 'status'])?.transcription;
+        if (now && mounted.current) { dispatch({ type: 'moved' }); return; }
+        drop();
+        const left: DictationError = now ? 'destination_changed' : 'voice_off';
+        if (mounted.current) dispatch({ type: 'fail', error: left });
+        else toast.error(translate(`dictation.error.${left}`));
+      });
+      return;
+    }
     if (error === 'voice_off') void qc.invalidateQueries({ queryKey: ['assistant', 'status'] });
     const repeat = !!t.blob && canRepeat(error);
     if (!repeat) drop();
@@ -136,11 +155,14 @@ export function useDictation({ userId, place, composerAt, composerRef, transcrip
   }, [userId, composerAt, composerRef]);
 
   const transcribe = useCallback(async (t: Take) => {
+    if (t.working) return;
+    t.working = true;
     try {
       let spoken: string;
       if (t.mode === 'server') {
         t.blob ??= await t.capture!.stop() as Blob;
         const form = new FormData();
+        form.append('destination', t.destination);
         form.append('file', t.blob, 'recording');
         spoken = (await api.postForm<{ text: string }>('/assistant/transcriptions', form, t.abort.signal)).text;
       } else spoken = await t.capture!.stop() as string;
@@ -149,7 +171,7 @@ export function useDictation({ userId, place, composerAt, composerRef, transcrip
       land(t, spoken);
       drop();
       dispatch({ type: 'done' });
-    } catch (e) { fail(t, e); }
+    } catch (e) { t.working = false; fail(t, e); }
   }, [land, drop, fail]);
 
   const stop = useCallback(() => {
@@ -160,12 +182,13 @@ export function useDictation({ userId, place, composerAt, composerRef, transcrip
   }, [transcribe]);
 
   const listen = useCallback(async () => {
-    if (!mode) return;
+    // A double press: the first one is already at it.
+    if (!mode || (take.current && !take.current.blob)) return;
     drop();
     const textarea = composerRef.current?.querySelector('textarea');
     const draft = loadDraft(userId, place);
     const t: Take = {
-      mode, place, draft, caret: textarea?.selectionEnd ?? draft.length, abort: new AbortController(), capture: null, ended: false, blob: null, forget: () => {},
+      mode, destination, place, draft, caret: textarea?.selectionEnd ?? draft.length, abort: new AbortController(), capture: null, ended: false, blob: null, working: false, forget: () => {},
     };
     t.forget = onDraftMoved((from, to) => { if (t.place === from) t.place = to; });
     take.current = t;
@@ -183,17 +206,27 @@ export function useDictation({ userId, place, composerAt, composerRef, transcrip
       dispatch({ type: 'listen', at: Date.now() });
       if (t.ended) stop();
     } catch (e) { fail(t, e); }
-  }, [mode, lang, place, userId, composerRef, drop, stop, fail]);
+  }, [mode, destination, lang, place, userId, composerRef, drop, stop, fail]);
 
   // Said once for each listener: another provider, or another browser, is told again.
   const toldKey = `ordi:dictation:told:${userId}`;
-  const destination = `${mode}:${listener ?? ''}`;
+  const told = `${mode}:${destination || (listener ?? '')}`;
   const press = useCallback(() => {
     dispatch({ type: 'dismiss' });
-    if (loadPref(toldKey, '', stringPref()) === destination) void listen();
+    if (loadPref(toldKey, '', stringPref()) === told) void listen();
     else dispatch({ type: 'notice' });
-  }, [toldKey, destination, listen]);
-  const agree = useCallback(() => { savePref(toldKey, destination); void listen(); }, [toldKey, destination, listen]);
+  }, [toldKey, told, listen]);
+  const agree = useCallback(() => {
+    savePref(toldKey, told);
+    const t = take.current;
+    if (!t?.blob) { void listen(); return; }
+    // Switched off while the notice was read.
+    if (mode !== 'server') { fail(t, new CaptureError('voice_off')); return; }
+    // Made already, for a service that changed since: it goes to the one just read about.
+    t.destination = destination;
+    dispatch({ type: 'repeat' });
+    void transcribe(t);
+  }, [toldKey, told, mode, destination, listen, transcribe, fail]);
 
   const repeat = useCallback(() => {
     const t = take.current;
@@ -212,6 +245,15 @@ export function useDictation({ userId, place, composerAt, composerRef, transcrip
     document.addEventListener('visibilitychange', hidden);
     return () => { clearTimeout(id); document.removeEventListener('visibilitychange', hidden); };
   }, [listening, stop]);
+
+  // Hidden before the microphone was allowed: a yes given later starts nothing.
+  const asking = state.phase === 'asking';
+  useEffect(() => {
+    if (!asking) return;
+    const hidden = () => { if (document.visibilityState === 'hidden') cancel(); };
+    document.addEventListener('visibilitychange', hidden);
+    return () => document.removeEventListener('visibilitychange', hidden);
+  }, [asking, cancel]);
 
   // The panel closes: the microphone goes off with it. What is already recorded still becomes text in its draft.
   const last = useRef(state);

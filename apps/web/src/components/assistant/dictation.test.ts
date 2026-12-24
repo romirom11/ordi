@@ -78,6 +78,14 @@ describe('its states', () => {
     const denied = run({ type: 'ask' }, { type: 'fail', error: 'denied' });
     expect(dictationReducer(denied, { type: 'repeat' })).toBe(denied);
   });
+  it('a recording whose service changed waits for a yes, and needs no second one', () => {
+    const moved = run(...listening, { type: 'stop' }, { type: 'moved' });
+    expect(moved).toEqual({ phase: 'notice', recorded: true });
+    expect(dictationReducer(moved, { type: 'repeat' })).toEqual({ phase: 'transcribing' });
+    expect(dictationReducer(moved, { type: 'cancel' })).toEqual(IDLE);
+    // The first notice has nothing to send.
+    expect(run({ type: 'notice' }, { type: 'repeat' })).toEqual({ phase: 'notice' });
+  });
   it('knows when the microphone is held', () => {
     expect(holdsMicrophone(run({ type: 'ask' }))).toBe(true);
     expect(holdsMicrophone(run(...listening))).toBe(true);

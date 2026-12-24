@@ -26,7 +26,9 @@ const FORM_OVERHEAD_BYTES = 16 * 1024;
  * The recording out of its form. The size is held while the body arrives,
  * whatever length it was announced with, so an endless one is never kept.
  */
-async function readRecording(req: Request): Promise<File> {
+async function readRecording(req: Request): Promise<{ file: File; destination: string }> {
+  const type = req.headers.get('content-type') ?? '';
+  if (!/^multipart\/form-data\b/i.test(type)) throw err.validation('Send the recording as multipart/form-data');
   const max = DICTATION_MAX_BYTES + FORM_OVERHEAD_BYTES;
   if (Number(req.headers.get('content-length')) > max) throw voiceError('too_large');
   const chunks: Uint8Array[] = [];
@@ -42,11 +44,12 @@ async function readRecording(req: Request): Promise<File> {
     }
     chunks.push(value);
   }
-  const form = await new Response(Buffer.concat(chunks), { headers: { 'content-type': req.headers.get('content-type') ?? '' } })
+  const form = await new Response(Buffer.concat(chunks), { headers: { 'content-type': type } })
     .formData().catch(() => null);
   const file = form?.get('file');
   if (!(file instanceof File)) throw err.validation('file field required (multipart/form-data)');
-  return file;
+  const destination = form?.get('destination');
+  return { file, destination: typeof destination === 'string' ? destination : '' };
 }
 
 export function assistantRoutes() {
@@ -107,12 +110,12 @@ export function assistantRoutes() {
     return c.json({ data: await service.getTurnEvents(currentActor(c), c.req.param('id'), c.req.param('runId'), after) });
   });
 
-  // One recording (multipart, field `file`), one text. Nothing of it is kept.
+  // One recording (multipart: `file`, and `destination`, the id of the transcription its speaker was told about), one text. Nothing of it is kept.
   app.post('/transcriptions', guard('assistant.use'), requireSession, async (c) => {
     const actor = currentActor(c);
-    const file = await readRecording(c.req.raw);
+    const { file, destination } = await readRecording(c.req.raw);
     const bytes = new Uint8Array(await file.arrayBuffer());
-    return c.json(await transcribe({ actor, bytes, mime: file.type }));
+    return c.json(await transcribe({ actor, bytes, mime: file.type, destination }));
   });
 
   app.get('/voice', guard('agents.manage'), async (c) => c.json(await voice.loadVoiceSettings()));

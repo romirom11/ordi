@@ -134,6 +134,8 @@ export function VoiceCard() {
                 onChange={(e) => {
                   const next = e.target.value as VoiceProvider;
                   setProvider(next);
+                  // Typed for the other address: it must not go to this one.
+                  setKey('');
                   // Each has its own models: the default belongs to OpenAI.
                   setModel(next === settings.provider ? settings.model : next === 'openai' ? VOICE_DEFAULT_MODEL : '');
                 }}
@@ -144,7 +146,7 @@ export function VoiceCard() {
             </Field>
             {provider === 'custom' && (
               <Field label={t('voiceCard.baseUrl')} className="w-64 max-w-full">
-                <Input type="url" required value={baseUrl} maxLength={500} placeholder="http://whisper:8000/v1" title={t('voiceCard.baseUrlHint')} onChange={(e) => setBaseUrl(e.target.value)} />
+                <Input type="url" required value={baseUrl} maxLength={500} placeholder="http://whisper:8000/v1" title={t('voiceCard.baseUrlHint')} onChange={(e) => { setBaseUrl(e.target.value); setKey(''); }} />
               </Field>
             )}
             <Field label={t('voiceCard.model')} className="w-48">

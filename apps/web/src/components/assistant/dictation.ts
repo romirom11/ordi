@@ -99,8 +99,8 @@ export const canRepeat = (error: DictationError) => REPEATABLE.includes(error);
 export type DictationState =
   /** `landed`: the last one became text, which is said aloud. */
   | { phase: 'idle'; error: DictationError | null; repeat: boolean; landed?: boolean }
-  /** Before the first recording: where the sound goes. */
-  | { phase: 'notice' }
+  /** Before the first recording: where the sound goes. `recorded`: it is made, and now goes elsewhere than was said. */
+  | { phase: 'notice'; recorded?: boolean }
   /** The browser asks for the microphone. */
   | { phase: 'asking' }
   /** `heard`: what the browser's recognition has so far. */
@@ -108,7 +108,7 @@ export type DictationState =
   | { phase: 'transcribing' };
 
 export type DictationEvent =
-  | { type: 'notice' | 'ask' | 'stop' | 'done' | 'cancel' | 'dismiss' | 'repeat' }
+  | { type: 'notice' | 'ask' | 'stop' | 'done' | 'cancel' | 'dismiss' | 'repeat' | 'moved' }
   | { type: 'listen'; at: number }
   | { type: 'heard'; text: string }
   | { type: 'fail'; error: DictationError; repeat?: boolean };
@@ -123,7 +123,8 @@ export function dictationReducer(state: DictationState, event: DictationEvent): 
     case 'listen': return state.phase === 'asking' ? { phase: 'listening', since: event.at, heard: '' } : state;
     case 'heard': return state.phase === 'listening' ? { ...state, heard: event.text } : state;
     case 'stop': return state.phase === 'listening' ? { phase: 'transcribing' } : state;
-    case 'repeat': return state.phase === 'idle' && state.repeat ? { phase: 'transcribing' } : state;
+    case 'moved': return state.phase === 'transcribing' ? { phase: 'notice', recorded: true } : state;
+    case 'repeat': return (state.phase === 'idle' && state.repeat) || (state.phase === 'notice' && state.recorded) ? { phase: 'transcribing' } : state;
     case 'fail': return state.phase === 'idle' ? state : { phase: 'idle', error: event.error, repeat: !!event.repeat };
     case 'done': return state.phase === 'transcribing' ? { phase: 'idle', error: null, repeat: false, landed: true } : state;
     case 'cancel': return state.phase === 'idle' ? state : IDLE;

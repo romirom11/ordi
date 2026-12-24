@@ -328,7 +328,7 @@ export interface AssistantStatus {
   usage: { turns: number; costUsd: number };
   limits: { monthlyTurnLimit: number | null; monthlyCostLimitUsd: number | null };
   /** Whom a dictated recording goes to; null without the workspace's transcription, absent on an older server. */
-  transcription?: { provider: 'openai' | 'custom'; name: string } | null;
+  transcription?: { id: string; provider: 'openai' | 'custom'; name: string } | null;
 }
 
 export interface AssistantConversation {

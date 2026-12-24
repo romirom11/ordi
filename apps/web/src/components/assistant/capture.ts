@@ -156,33 +156,41 @@ export async function recognise(
   let ended = false;
   let stopping = false;
   let settle: () => void = () => {};
+  let refuse: (e: CaptureError) => void = () => {};
   const finished = new Promise<void>((resolve) => { settle = resolve; });
   const over = () => {
     if (ended) return;
     ended = true;
     mic?.release();
     settle();
-    if (started && !stopping) onEnd();
+    if (!started) refuse(new CaptureError(error ?? 'failed'));
+    else if (!stopping) onEnd();
   };
   recognition.addEventListener('result', (e) => {
     // The whole list each time: a phone may send the same words again.
     const results = Array.from((e as unknown as { results: RecognitionResults }).results, (r) => r[0]?.transcript ?? '');
     heard = results.join(' ').replace(/\s+/g, ' ').trim();
-    if (!stopping) onHeard(heard);
+    if (!stopping && !ended) onHeard(heard);
   });
-  recognition.addEventListener('error', (e) => { error = recognitionError((e as unknown as { error: string }).error); });
+  // Safari may say why it stopped and never that it ended: the error is the end.
+  recognition.addEventListener('error', (e) => {
+    if (ended) return;
+    error = recognitionError((e as unknown as { error: string }).error);
+    over();
+    try { recognition.abort(); } catch { /* over anyway */ }
+  });
   if (!mic) {
     recognition.addEventListener('speechstart', () => onLevel(0.6));
     recognition.addEventListener('speechend', () => onLevel(0));
   }
 
-  const cancel = () => { stopping = true; try { recognition.abort(); } catch { /* never started */ } over(); };
+  const cancel = () => { stopping = true; over(); try { recognition.abort(); } catch { /* never started */ } };
   try {
     await new Promise<void>((resolve, reject) => {
-      recognition.addEventListener('start', () => { started = true; resolve(); });
-      // Refused before it began: Safari says so with an error and an end.
-      recognition.addEventListener('end', () => { if (!started) reject(new CaptureError(error ?? 'failed')); over(); });
-      signal.addEventListener('abort', () => { cancel(); reject(new CaptureError('failed')); });
+      refuse = reject;
+      recognition.addEventListener('start', () => { if (ended) return; started = true; resolve(); });
+      recognition.addEventListener('end', over);
+      signal.addEventListener('abort', cancel);
       if (mic) recognition.start(mic.stream.getAudioTracks()[0]);
       else recognition.start();
     });

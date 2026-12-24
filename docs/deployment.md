@@ -329,7 +329,9 @@ plain http, except on `localhost`.
 
 "Check and save" sends one second of a quiet tone and saves only if the service
 answers. The key is encrypted with `ENCRYPTION_KEY` and never shown again;
-change the address and it is dropped, so enter it anew.
+change the address and it is dropped, so enter it anew. "Remove the key" works
+even when the service does not answer; it also switches transcription off, and
+switching it on again asks the service first.
 
 What leaves ordi with a recording: the sound, and the names and keys of up to 50
 active projects the speaker can open, so that they are spelled right. The API

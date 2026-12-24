@@ -149,7 +149,7 @@ export type AssistantVoiceInput = z.infer<typeof assistantVoiceInputSchema>;
 
 /** Why a recording has no text, or why a provider did not pass its check: `details.reason` of the API's error. */
 export const TRANSCRIPTION_REASONS = [
-  'voice_off', 'too_large', 'bad_type', 'hourly_limit',
+  'voice_off', 'destination_changed', 'too_large', 'bad_type', 'hourly_limit',
   'provider_key', 'provider_limit', 'provider_model', 'provider_refused', 'provider_unreachable', 'provider_timeout',
 ] as const;
 export type TranscriptionReason = (typeof TRANSCRIPTION_REASONS)[number];

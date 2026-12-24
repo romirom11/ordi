@@ -302,7 +302,7 @@ function Panel({ closing }: { closing: boolean }) {
 
   const dictation = useDictation({
     userId, place, composerAt, composerRef, closing,
-    transcription: statusQ.data?.transcription?.name ?? null, ready: !!statusQ.data,
+    transcription: statusQ.data?.transcription ?? null, ready: !!statusQ.data,
     // Not on a phone, where the keyboard would cover the text to be checked.
     onLanded: (textarea) => { if (mode !== 'full') textarea.focus(); },
   });

@@ -182,6 +182,100 @@ test('a recording the service did not take is sent again, not spoken again', asy
   expect(await microphones(page)).toHaveLength(1);
 });
 
+test('a service that changed meanwhile gets the recording only after the speaker is told', async ({ page }) => {
+  await setUp(page, true);
+  let elsewhere = 0;
+  const other = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => { elsewhere += 1; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ text: SAID })); });
+  });
+  await new Promise<void>((done) => other.listen(0, '127.0.0.1', done));
+  const host = `127.0.0.1:${(other.address() as AddressInfo).port}`;
+  try {
+    await openPanel(page);
+    await listen(page);
+    await setVoice(page, { baseUrl: `http://${host}/v1` });
+    expect(elsewhere).toBe(1); // the check
+    await stop(page).click();
+    await expect(panel(page).getByRole('heading', { name: 'Where your voice goes' })).toBeVisible();
+    await expect(panel(page).getByText(host)).toBeVisible();
+    expect(recordings).toHaveLength(0);
+    expect(elsewhere).toBe(1);
+    await panel(page).getByRole('button', { name: 'Send the recording' }).click();
+    await expect(composer(page)).toHaveValue(SAID);
+    expect(elsewhere).toBe(2);
+    expect(await microphones(page)).toEqual(['ended']);
+    // Told now: the next one starts at once.
+    await microphone(page).click();
+    await expect(stop(page)).toBeFocused();
+    await page.keyboard.press('Escape');
+  } finally {
+    await new Promise<void>((done) => { other.close(() => done()); other.closeAllConnections(); });
+  }
+});
+
+for (const [how, leave] of [
+  ['the window is hidden', (page: Page) => page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  })],
+  ['the panel is closed', (page: Page) => panel(page).getByRole('button', { name: 'Close the assistant' }).click()],
+] as const) {
+  test(`a microphone allowed only after ${how} is let go at once`, async ({ page }) => {
+    await setUp(page, true);
+    await page.addInitScript(() => {
+      const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (c) => { await new Promise<void>((grant) => Object.assign(window, { grant })); return open(c); };
+    });
+    await openPanel(page);
+    await microphone(page).click();
+    await panel(page).getByRole('button', { name: 'Start dictating' }).click();
+    await expect(panel(page).locator('[data-phase=asking]')).toBeVisible();
+    await leave(page);
+    await page.evaluate(() => (window as unknown as { grant: () => void }).grant());
+    await expect.poll(() => microphones(page)).toEqual(['ended']);
+    await expect(stop(page)).toHaveCount(0);
+    expect(recordings).toHaveLength(0);
+  });
+}
+
+test('a double press opens one microphone', async ({ page }) => {
+  await setUp(page, true);
+  await openPanel(page);
+  await listen(page);
+  await page.keyboard.press('Escape');
+  await expect(microphone(page)).toBeEnabled();
+  await microphone(page).evaluate((el: HTMLElement) => { el.click(); el.click(); });
+  await expect(stop(page)).toBeFocused();
+  expect(await microphones(page)).toEqual(['ended', 'live']);
+  await stop(page).click();
+  await expect(composer(page)).toHaveValue(SAID);
+  expect(recordings).toHaveLength(1);
+  expect(await microphones(page)).toEqual(['ended', 'ended']);
+});
+
+test('the first message of a new chat, sent while a recording becomes text, takes the text with it', async ({ page }) => {
+  await setUp(page, true);
+  await openPanel(page);
+  await listen(page);
+  let release = () => {};
+  answer = { status: 200, wait: new Promise((done) => { release = done; }) };
+  await stop(page).click();
+  await expect.poll(() => recordings.length).toBe(1);
+  const about = `Sent meanwhile ${Date.now()}`;
+  await composer(page).fill(about);
+  await composer(page).press('Enter');
+  await expect(panel(page).locator('[data-message]').getByText(about, { exact: true })).toBeVisible();
+  await expect(composer(page)).toHaveValue('');
+  release();
+  await expect(composer(page)).toHaveValue(SAID);
+  await panel(page).getByRole('button', { name: 'New conversation' }).click();
+  await expect(composer(page)).toHaveValue('');
+  const mine = (await api<{ data: Array<{ id: string; preview: string }> }>(page, 'get', '/assistant/conversations')).data.filter((c) => c.preview.includes(about));
+  expect(mine).toHaveLength(1);
+  await api(page, 'patch', `/assistant/conversations/${mine[0]!.id}`, { archived: true });
+});
+
 test('a refused microphone says how to allow it', async ({ page }) => {
   await setUp(page, true);
   await page.addInitScript(() => {
@@ -242,7 +336,19 @@ test('the Voice card saves a service only after it answered', async ({ page }) =
   await card.getByLabel('Service').selectOption('custom');
   await card.getByLabel('Address, with /v1').fill(address);
   await card.getByLabel('Model').fill('whisper-large');
-  await card.getByLabel('API key, if the server asks for one').fill('a-key-for-the-stub');
+  const key = card.getByLabel('API key, if the server asks for one');
+  // A key is typed for one address: it does not follow to another.
+  await key.fill('typed-for-this-address');
+  await card.getByLabel('Address, with /v1').fill(`${address}/other`);
+  await expect(key).toHaveValue('');
+  await card.getByLabel('Address, with /v1').fill(address);
+  await key.fill('typed-for-this-server');
+  await card.getByLabel('Service').selectOption('openai');
+  await expect(card.getByLabel('API key', { exact: true })).toHaveValue('');
+  await card.getByLabel('Service').selectOption('custom');
+  await card.getByLabel('Address, with /v1').fill(address);
+  await card.getByLabel('Model').fill('whisper-large');
+  await key.fill('a-key-for-the-stub');
   answer = { status: 401 };
   await card.getByRole('button', { name: 'Check and save' }).click();
   await expect(page.getByRole('alert').getByText('The service refused the key.')).toBeVisible();

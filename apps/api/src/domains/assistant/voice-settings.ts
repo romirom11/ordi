@@ -11,7 +11,7 @@ import { err } from '../../lib/errors';
 import { decrypt, encrypt } from '../../lib/crypto';
 import { writeActivity } from '../../core/activity';
 import { assertUpdated } from '../../core/locking';
-import { checkConnection, type VoiceConnection } from './transcription';
+import { checkConnection, destinationId, type VoiceConnection } from './transcription';
 
 const { assistantVoiceSettings } = schema;
 const ROW_ID = 'workspace';
@@ -63,10 +63,11 @@ export async function loadVoiceConnection(): Promise<VoiceConnection | null> {
 }
 
 /** For everyone who may dictate: whether there is transcription, and whom their voice goes to. */
-export async function voiceDestination(): Promise<{ provider: VoiceProvider; name: string } | null> {
+export async function voiceDestination(): Promise<{ id: string; provider: VoiceProvider; name: string } | null> {
   const row = await loadRow();
   if (!row?.enabled || !isConnected(row)) return null;
-  return row.provider === 'openai' ? { provider: 'openai', name: 'OpenAI' } : { provider: 'custom', name: new URL(row.baseUrl!).host };
+  const provider = row.provider as VoiceProvider;
+  return { id: destinationId({ provider, baseUrl: row.baseUrl }), provider, name: provider === 'openai' ? 'OpenAI' : new URL(row.baseUrl!).host };
 }
 
 const cleanBaseUrl = (url: string) => url.replace(/\/+$/, '').replace(/\/audio\/transcriptions$/, '');
@@ -87,21 +88,24 @@ export async function updateVoiceSettings(actor: Actor, input: AssistantVoiceInp
   const stored = row?.secret && !moved ? row.secret : null;
   const secret = input.secret === undefined ? (stored && decrypt(stored)) : input.secret;
   const connected = isConnected({ provider, baseUrl, secret });
-  const enabled = connected && (input.enabled ?? before.enabled);
+  // Taking the key away is never held up by the service: it switches transcription
+  // off, and on again only once the service has answered without the key.
+  const removing = input.secret === null && !input.enabled;
+  const enabled = connected && !removing && (input.enabled ?? before.enabled);
 
   if (!connected) {
-    // Taking the key away disconnects; anything else is an unfinished form.
-    if (input.enabled || input.secret !== null) {
-      throw err.validation(provider === 'openai' ? 'Enter the API key of the provider' : 'Enter the address of the transcription server');
-    }
+    // Without a key OpenAI is disconnected; anything else is an unfinished form.
+    if (!removing) throw err.validation(provider === 'openai' ? 'Enter the API key of the provider' : 'Enter the address of the transcription server');
   }
-  const changed = moved || model !== before.model || input.secret !== undefined;
-  if (connected && changed) await checkConnection({ provider, baseUrl, model, secret });
+  // Whoever names a part of the connection has it checked, changed or not; a switch only when it was not yet.
+  const named = input.provider !== undefined || input.baseUrl !== undefined || input.model !== undefined || input.secret !== undefined;
+  const checking = connected && !removing && (named || (enabled && !row?.checkedAt));
+  if (checking) await checkConnection({ provider, baseUrl, model, secret });
 
   const set = {
     enabled, provider, baseUrl, model,
     secret: input.secret === undefined ? stored : input.secret && encrypt(input.secret),
-    checkedAt: !connected ? null : changed ? new Date() : row?.checkedAt ?? null,
+    checkedAt: !connected || removing ? null : checking ? new Date() : row?.checkedAt ?? null,
     updatedBy: actor.userId,
   };
   return db.transaction(async (tx) => {

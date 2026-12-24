@@ -31,8 +31,12 @@ let restoreFetch: (() => void) | null = null;
 
 const says = (text: string) => ({ status: 200, body: JSON.stringify({ text, languages: [{ code: 'uk' }] }) });
 const webm = (size = 64) => { const b = new Uint8Array(size); b.set([0x1a, 0x45, 0xdf, 0xa3]); return b; };
+/** Whom the speaker was told the recording goes to, as the status names it. */
+let told = '';
+const readTold = async () => { told = (await json(owner.get('/assistant'))).transcription?.id ?? ''; };
 const recording = (bytes: Uint8Array<ArrayBuffer> = webm(), type = 'audio/webm;codecs=opus') => {
   const form = new FormData();
+  form.append('destination', told);
   form.append('file', new Blob([bytes], { type }), 'recording.webm');
   return form;
 };
@@ -41,6 +45,7 @@ const patch = async (body: Record<string, unknown>) =>
 const connect = async () => {
   const res = await patch({ provider: 'custom', baseUrl: `${origin}/v1`, model: 'whisper-large', secret: KEY, enabled: true });
   expect(res.status).toBe(200);
+  await readTold();
   heard = [];
 };
 
@@ -110,7 +115,7 @@ describe('the Voice card', () => {
     expect(log.length).toBeGreaterThan(0);
     expect(JSON.stringify(log)).not.toContain(KEY);
     expect(JSON.stringify(log)).not.toContain(row!.secret);
-    expect((await json(reqAs(users.member!.cookie).get('/assistant'))).transcription).toEqual({ provider: 'custom', name: new URL(origin).host });
+    expect((await json(reqAs(users.member!.cookie).get('/assistant'))).transcription).toMatchObject({ provider: 'custom', name: new URL(origin).host });
   });
 
   it('saves nothing when the provider refuses, and does not repeat what it wrote', async () => {
@@ -149,9 +154,36 @@ describe('the Voice card', () => {
     heard = [];
     expect(await json(patch({ enabled: false }))).toMatchObject({ enabled: false, hasKey: true });
     expect(await json(patch({ enabled: true }))).toMatchObject({ enabled: true });
-    expect(await json(patch({ secret: null }))).toMatchObject({ enabled: false, hasKey: false, connected: false });
+    expect(await json(patch({ secret: null }))).toMatchObject({ enabled: false, hasKey: false, connected: false, checkedAt: null });
     expect(heard).toHaveLength(0);
     expect((await patch({ enabled: true })).status).toBe(400);
+  });
+
+  it('always lets go of a key, and is on again only after the service answered without it', async () => {
+    await connect();
+    reply = { status: 401, body: '{}' };
+    const res = await patch({ secret: null });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ enabled: false, hasKey: false, connected: true, checkedAt: null });
+    expect(heard).toHaveLength(0);
+    expect((await getDb().db.select().from(schema.assistantVoiceSettings))[0]!.secret).toBeNull();
+
+    expect((await json(patch({ enabled: true }))).error.details.reason).toBe('provider_key');
+    expect(heard).toHaveLength(1);
+    expect((await json(owner.get('/assistant/voice'))).enabled).toBe(false);
+    reply = says(SAID);
+    expect(await json(patch({ enabled: true }))).toMatchObject({ enabled: true, checkedAt: expect.any(String) });
+    expect(heard).toHaveLength(2);
+  });
+
+  it('asks the service again when the same settings are checked and saved', async () => {
+    await connect();
+    const same = { provider: 'custom', baseUrl: `${origin}/v1`, model: 'whisper-large' };
+    expect((await patch(same)).status).toBe(200);
+    expect(heard).toHaveLength(1);
+    expect(heard[0]!.auth).toBe(`Bearer ${KEY}`);
+    reply = { status: 503, body: '' };
+    expect((await patch(same)).status).toBe(422);
   });
 
   it('takes https, or http where nobody outside listens', () => {
@@ -206,6 +238,7 @@ describe('a recording', () => {
     expect((await patch({ provider: 'openai', secret: KEY, enabled: true })).status).toBe(200);
     // The check itself carries no names.
     expect(heard[0]!.form.getAll('keywords[]')).toEqual([]);
+    await readTold();
     heard = [];
     await reqAs(users.member!.cookie).postForm('/assistant/transcriptions', recording());
     const { form } = heard[0]!;
@@ -238,6 +271,41 @@ describe('a recording', () => {
     expect((await json(member.get('/assistant'))).transcription).toBeNull();
     await owner.patch('/assistant/settings', { enabled: true });
     expect(heard).toHaveLength(0);
+  });
+
+  it('goes only where its speaker was told it goes', async () => {
+    await connect();
+    const member = reqAs(users.member!.cookie);
+    // Another model or key of the same service is the same listener.
+    expect((await patch({ model: 'whisper-small', secret: 'another-key-000000' })).status).toBe(200);
+    heard = [];
+    expect((await member.postForm('/assistant/transcriptions', recording())).status).toBe(200);
+    // Another address is not, even on the same host.
+    expect((await patch({ baseUrl: `${origin}/other/v1` })).status).toBe(200);
+    heard = [];
+    const res = await member.postForm('/assistant/transcriptions', recording());
+    expect(res.status).toBe(422);
+    expect((await json(res)).error.details).toEqual({ reason: 'destination_changed' });
+    const unsaid = recording();
+    unsaid.delete('destination');
+    expect((await member.postForm('/assistant/transcriptions', unsaid)).status).toBe(422);
+    expect(heard).toHaveLength(0);
+    await readTold();
+    expect((await member.postForm('/assistant/transcriptions', recording())).status).toBe(200);
+    expect(heard.map((h) => h.path)).toEqual(['/other/v1/audio/transcriptions']);
+  });
+
+  it('is refused unread when it is not a form, whatever it says it is', async () => {
+    await connect();
+    for (const type of ['audio/webm', 'application/json', '']) {
+      let sent = 0;
+      const endless = new ReadableStream<Uint8Array>({ pull(c) { sent += 1 << 20; if (sent > 64 << 20) c.close(); else c.enqueue(new Uint8Array(1 << 20)); } });
+      const res = await app.request('/api/v1/assistant/transcriptions', {
+        method: 'POST', body: endless, duplex: 'half', headers: { cookie: users.member!.cookie, ...(type ? { 'content-type': type } : {}) },
+      } as RequestInit);
+      expect(res.status, type).toBe(400);
+      expect(sent, type).toBeLessThan(3 << 20);
+    }
   });
 
   it('is refused when it is too large, also when it does not say so, or is not sound', async () => {
