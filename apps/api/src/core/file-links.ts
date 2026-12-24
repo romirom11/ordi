@@ -34,6 +34,7 @@ import { getDb, schema, inArray } from '@ordi/db';
 import type { Actor, AppEnv } from '../context';
 import { FILE_PATH_PATTERN, deadFileToken, isRecentFileToken, readFileToken, signFileToken } from '../lib/file-tokens';
 import { canReadAttachment, type AttachmentRef } from './file-access';
+import { peekBody, replaceBody } from './request-body';
 
 const MARKER = '/api/v1/files/';
 
@@ -177,18 +178,20 @@ async function signResponse(
   const res = c.res;
   const type = res.headers.get('content-type') ?? '';
   if (!res.body || !SIGNABLE.test(type)) return;
+  // Read once, and answered with a new response made of what was read. Never a
+  // clone(), which can lose the body on Node 22 (request-body.ts).
+  const bytes = new Uint8Array(await res.arrayBuffer());
   // ignoreBOM keeps a leading byte-order mark as a character, so a CSV export
   // that carries one (Excel reads accents by it) keeps it when rewritten.
-  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await res.clone().arrayBuffer());
-  if (!text.includes(MARKER)) return;
-  const signed = await signFilePaths(text, actor, opts);
-  if (signed === text) return;
+  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+  const signed = text.includes(MARKER) ? await signFilePaths(text, actor, opts) : text;
   const headers = new Headers(res.headers);
-  headers.delete('content-length');
+  if (signed !== text) headers.delete('content-length');
   // Cleared first: assigning over a set response merges the old headers in,
   // and an old content-length would cut the new body short.
   c.res = undefined;
-  c.res = new Response(signed, { status: res.status, statusText: res.statusText, headers });
+  // What was not rewritten goes out byte for byte.
+  c.res = new Response(signed === text ? bytes : signed, { status: res.status, statusText: res.statusText, headers });
 }
 
 /**
@@ -212,7 +215,7 @@ async function vetRequest(c: Context<AppEnv>, actor: Actor | undefined): Promise
   // A recording to transcribe, whatever it says it is: its route reads nothing
   // but a form, under a cap of its own, and stores none of it.
   if (c.req.method === 'POST' && c.req.path === '/api/v1/assistant/transcriptions') return { echoed };
-  const raw = await c.req.raw.clone().arrayBuffer();
+  const raw = await peekBody(c);
   const text = new TextDecoder().decode(raw);
   let parsed: { ok: true; value: unknown } | { ok: false } = { ok: false };
   // Routes parse JSON whatever the content type says, so a body that parses
@@ -222,11 +225,7 @@ async function vetRequest(c: Context<AppEnv>, actor: Actor | undefined): Promise
     const canonical = JSON.stringify(parsed.value);
     if (canonical.includes(MARKER)) {
       const vetted = await vetFilePaths(canonical, actor);
-      if (vetted !== canonical) {
-        const headers = new Headers(c.req.raw.headers);
-        headers.delete('content-length');
-        c.req.raw = new Request(c.req.raw.url, { method: c.req.raw.method, headers, body: vetted });
-      }
+      if (vetted !== canonical) replaceBody(c, vetted);
       pathKeys(vetted, echoed);
     }
     return { echoed };
