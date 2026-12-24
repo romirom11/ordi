@@ -76,17 +76,24 @@ export function DocumentBrand() {
   );
 }
 
+/** Something the document cannot do until somebody acts. */
+export function Notice({ children }: { children: ReactNode }) {
+  return (
+    <div className="mb-6 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[13px]">
+      <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warning" />
+      <div>{children}</div>
+    </div>
+  );
+}
+
 export function MailNotConfigured({ children }: { children: ReactNode }) {
   const t = useT();
   const can = useCan();
   return (
-    <div className="mb-6 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[13px]">
-      <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warning" />
-      <div>
-        {children}
-        {can('settings.manage') && <> <Link to="/settings/email" className="text-primary hover:underline">{t('finance.mailSettings')}</Link></>}
-      </div>
-    </div>
+    <Notice>
+      {children}
+      {can('settings.manage') && <> <Link to="/settings/email" className="text-primary hover:underline">{t('finance.mailSettings')}</Link></>}
+    </Notice>
   );
 }
 

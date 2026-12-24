@@ -32,7 +32,17 @@ async function newQuote(over: Record<string, unknown> = {}, sent = false): Promi
 const read = (id: string) => json(owner.get(`/quotes/${id}`));
 /** The client opens the page, then answers what it says. */
 const page = async (q: any) => (await json(anyone.get(`/q/${q.publicToken}`))).quote;
-const answer = async (q: any, decision: 'accept' | 'decline', comment = '') => anyone.post(`/q/${q.publicToken}/decision`, { decision, comment, version: (await page(q)).version });
+const answer = async (q: any, decision: 'accept' | 'decline', comment = '') => {
+  const { quote, acceptance } = await json(anyone.get(`/q/${q.publicToken}`));
+  const { version } = quote;
+  let code: string | undefined;
+  if (decision === 'accept' && acceptance?.code) {
+    // A mail server is set: the acceptance takes the code it sends (quote-codes.test.ts).
+    expect((await anyone.post(`/q/${q.publicToken}/code`, { address: acceptance.addresses[0].id, version })).status).toBe(200);
+    code = (sendMail.mock.calls.at(-1)![0] as { subject: string }).subject.slice(0, 6);
+  }
+  return anyone.post(`/q/${q.publicToken}/decision`, { decision, comment, version, code });
+};
 
 
 beforeAll(async () => {
@@ -90,6 +100,7 @@ describe('sending', () => {
   beforeAll(async () => {
     await owner.patch('/settings/integrations-config', { smtp: { host: 'smtp.test.local', port: 587, secure: false, user: 'ordi', pass: 'secret', from: 'ordi <billing@kdn.test>' } });
   });
+  afterAll(async () => { await setTestSmtp(false); });
   beforeEach(() => { sendMail.mockReset(); sendMail.mockResolvedValue({ messageId: '<fake@ordi.test>' }); });
 
   it('the preview is what goes out, and the send is recorded with its address', async () => {

@@ -72,7 +72,7 @@ export function registerQuoteTools(server: McpServer, client: OrdiClient): void 
     };
   }));
 
-  server.tool('get_quote', 'Read a quote: its lines, totals, dates, wording, version, the emails it went out in, the client\'s answer, the public link (once sent) and the invoice made from it.', {
+  server.tool('get_quote', 'Read a quote: its lines, totals, dates, wording, version, the emails it went out in, the client\'s answer and how it was accepted (by an emailed code, from the link alone or recorded by a teammate) or, while it is open, what became of the last code they asked for, the public link (once sent) and the invoice made from it.', {
     quoteId,
     emailPreview: z.boolean().optional().describe('Also return the email send_quote would send and the senders it can go from; needs the finance.send permission'),
   }, ({ quoteId: id, emailPreview }) => wrap(async () => {
@@ -129,6 +129,11 @@ export function registerQuoteTools(server: McpServer, client: OrdiClient): void 
 
   server.tool('mark_quote_sent', 'Mark a draft quote as sent without emailing anything: for one the client already has another way, such as a messenger or paper. Its amounts are fixed and its public link opens. To email it, use send_quote.', { quoteId },
     ({ quoteId: id }) => wrap(async () => view(await client.post<Quote>(apiPath`/quotes/${id}/mark-sent`, {})), KEEP));
+
+  server.tool('mark_quote_accepted', 'Record that the client agreed to a sent quote some other way than on its public page, such as by phone or in a meeting. It is shown as recorded by you, not as the client\'s own answer, and cannot be undone, so confirm with the person that the client agreed. Refused for a draft, declined or expired quote. No invoice is made; for that, use convert_quote_to_invoice.', {
+    quoteId,
+    note: z.string().max(500).optional().describe('How the client agreed, e.g. by phone; kept with the quote'),
+  }, ({ quoteId: id, note }) => wrap(async () => view(await client.post<Quote>(apiPath`/quotes/${id}/mark-accepted`, { note })), KEEP));
 
   server.tool('convert_quote_to_invoice', 'Create a draft invoice from a quote the client agreed to, with the same items, tax, discount, currency, project and wording, dated today and due by the client\'s payment terms. A quote still waiting for an answer is marked as accepted, which cannot be undone, so confirm with the person that the client agreed. Refused for a draft, declined or expired quote, and for one that already has an invoice. Nothing is sent.', { quoteId },
     ({ quoteId: id }) => wrap(async () => {

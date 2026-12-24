@@ -83,6 +83,7 @@ export const DRY_RUN_WORDS: Record<McpWriteToolName, Words> = {
   update_quote: ['Would edit quote {t}', 'Було б змінено комерційну пропозицію {t}'],
   send_quote: ['Would email quote {t} to the client', 'Було б надіслано клієнтові комерційну пропозицію {t}'],
   mark_quote_sent: ['Would mark quote {t} as sent', 'Було б позначено надісланою комерційну пропозицію {t}'],
+  mark_quote_accepted: ['Would mark quote {t} as accepted', 'Було б позначено прийнятою комерційну пропозицію {t}'],
   convert_quote_to_invoice: ['Would draft an invoice from quote {t}', 'Було б створено чернетку рахунку з комерційної пропозиції {t}'],
   delete_quote: ['Would delete quote {t}', 'Було б видалено комерційну пропозицію {t}'],
   create_recurring_invoice: ['Would set up a recurring invoice for {t}', 'Було б створено регулярний рахунок для {t}'],

@@ -209,6 +209,7 @@ extendDict({
     'assistant.tool.update_quote': 'Редагування пропозиції',
     'assistant.tool.send_quote': 'Надсилання пропозиції',
     'assistant.tool.mark_quote_sent': 'Позначення пропозиції надісланою',
+    'assistant.tool.mark_quote_accepted': 'Позначення пропозиції прийнятою',
     'assistant.tool.convert_quote_to_invoice': 'Створення рахунку за пропозицією',
     'assistant.tool.delete_quote': 'Видалення пропозиції',
     'assistant.tool.list_overdue_invoices': 'Прострочені рахунки',

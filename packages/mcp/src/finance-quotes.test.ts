@@ -50,6 +50,14 @@ describe('reading quotes', () => {
   });
 });
 
+describe('how a quote was accepted', () => {
+  it('comes with the quote', async () => {
+    const accepted = { acceptedAt: '2026-12-24T12:05:00.000Z', acceptedHow: 'code', acceptedEmail: 'anna@client.test', acceptedVersion: 3 };
+    const { call } = await connect({ '/quotes/q1': { ...TAXED, status: 'accepted', ...accepted } });
+    expect(await call('get_quote', { quoteId: 'q1' })).toMatchObject(accepted);
+  });
+});
+
 describe('create_quote', () => {
   it('takes currency, validity, project, discount and a tax rate by name', async () => {
     const { call, writes } = await connect();
@@ -108,13 +116,15 @@ describe('update_quote', () => {
 
 describe('acting on a quote', () => {
   it('calls the endpoint each button calls', async () => {
-    const { call, writes } = await connect({ '/quotes/q1/send': TAXED, '/quotes/q1/mark-sent': TAXED, '/quotes/q1/convert': { id: 'i9' }, '/quotes/q1': { ok: true } });
+    const { call, writes } = await connect({ '/quotes/q1/send': TAXED, '/quotes/q1/mark-sent': TAXED, '/quotes/q1/mark-accepted': TAXED, '/quotes/q1/convert': { id: 'i9' }, '/quotes/q1': { ok: true } });
     await call('send_quote', { quoteId: 'q1', to: 'cfo@acme.test', message: 'Hello' });
     await call('mark_quote_sent', { quoteId: 'q1' });
+    await call('mark_quote_accepted', { quoteId: 'q1', note: 'by phone' });
     expect(await call('convert_quote_to_invoice', { quoteId: 'q1' })).toEqual({ invoiceId: 'i9', url: '/finance/invoices/i9' });
     expect(await call('delete_quote', { quoteId: 'q1' })).toEqual({ ok: true });
-    expect(writes.map(([m, path]) => `${m} ${path}`)).toEqual(['post /quotes/q1/send', 'post /quotes/q1/mark-sent', 'post /quotes/q1/convert', 'del /quotes/q1']);
+    expect(writes.map(([m, path]) => `${m} ${path}`)).toEqual(['post /quotes/q1/send', 'post /quotes/q1/mark-sent', 'post /quotes/q1/mark-accepted', 'post /quotes/q1/convert', 'del /quotes/q1']);
     expect(writes[0]![2]).toEqual({ to: 'cfo@acme.test', body: 'Hello' });
+    expect(writes[2]![2]).toEqual({ note: 'by phone' });
   });
 
   it('says what cannot be undone, and only those wait for approval', async () => {
@@ -123,11 +133,12 @@ describe('acting on a quote', () => {
     const said = (name: string) => tools.find((t) => t.name === name)!.description!;
     expect(said('send_quote')).toMatch(/cannot be recalled/);
     expect(said('mark_quote_sent')).toMatch(/without emailing/);
+    expect(said('mark_quote_accepted')).toMatch(/recorded by you, .* cannot be undone/);
     expect(said('convert_quote_to_invoice')).toMatch(/Nothing is sent/);
     const kinds = Object.entries(MCP_TOOLS).filter(([name]) => name.includes('quote')).map(([name, m]) => [name, m.kind]);
     expect(Object.fromEntries(kinds)).toEqual({
       list_quotes: 'read', get_quote: 'read', create_quote: 'write', update_quote: 'write',
-      send_quote: 'destructive', mark_quote_sent: 'destructive', convert_quote_to_invoice: 'destructive', delete_quote: 'destructive',
+      send_quote: 'destructive', mark_quote_sent: 'destructive', mark_quote_accepted: 'destructive', convert_quote_to_invoice: 'destructive', delete_quote: 'destructive',
     });
   });
 });

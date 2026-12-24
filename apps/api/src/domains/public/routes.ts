@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { getDb, schema, eq, and, or, ne, isNull, isNotNull, asc, desc, inArray, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  publicQuoteDecisionSchema, careersApplySchema,
+  publicQuoteCodeSchema, publicQuoteDecisionSchema, careersApplySchema,
   contentClientDecisionSchema,
   parseTaskRefs, computePaidState, type EventType,
   MAX_UPLOAD_BYTES, normalizeIntakeFormConfig, visibleIntakeFields,
@@ -41,6 +41,8 @@ import { storeGithubAppConfig, runtimeConfig } from '../../lib/runtime-config';
 import { renderInvoicePdf, renderQuotePdf } from '../finance/pdf';
 import { taxRateLabel, invoiceCredited } from '../finance/service';
 import { clientReview, decideByLink } from '../content/review-links';
+import { acceptance, lockForAnswer, questionsTo, sendDecisionCode, takeDecisionCode } from '../finance/decision-codes';
+import { emailConfigured } from '../../lib/email';
 
 /**
  * The invoices and quotes a client may open by link. A draft has a token from
@@ -302,6 +304,10 @@ export function publicRoutes() {
         taxRateLabel: await taxRateLabel(items),
         notes: q.notes, terms: q.terms, acceptedAt: q.acceptedAt,
       },
+      // Whether accepting takes an emailed code, and the masked addresses it can go to.
+      acceptance: ['sent', 'viewed'].includes(q.status) ? await acceptance(q) : null,
+      // An address the client already has, for a question the page does not answer.
+      questionsTo: ['accepted', 'declined'].includes(q.status) ? null : await questionsTo(q.id, (parties.workspace.legalDetails as { email?: string | null }).email),
       items: items.map(({ taxRateId: _taxRateId, ...it }) => it),
       company: parties.company,
       workspace: parties.workspace,
@@ -318,11 +324,23 @@ export function publicRoutes() {
     const items = await db.select().from(schema.quoteItems)
       .where(eq(schema.quoteItems.quoteId, q.id)).orderBy(asc(schema.quoteItems.position));
     const parties = await documentParties(q.companyId);
-    const pdf = await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items) }, items, parties.companyRow, parties.workspaceRow);
+    // Without the billing email: the page masks it, and a forwarded link must not tell it here either.
+    const pdf = await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items) }, items, { ...parties.companyRow, billingEmail: null }, parties.workspaceRow);
     c.header('Content-Type', 'application/pdf');
     c.header('Content-Disposition', contentDisposition('inline', `${q.number}.pdf`));
     c.header('Cache-Control', 'private, no-store');
     return c.body(new Uint8Array(pdf));
+  });
+
+  // ── The code an acceptance is confirmed with (PRD §11.2) ──
+  app.post('/q/:token/code', async (c) => {
+    const { db } = getDb();
+    const body = publicQuoteCodeSchema.parse(await c.req.json());
+    const [q] = await db.select({ id: schema.quotes.id }).from(schema.quotes)
+      .where(and(eq(schema.quotes.publicToken, c.req.param('token')), quoteForClient));
+    if (!q) throw err.notFound();
+    await sendDecisionCode(q.id, { ...body, ip: clientIp(c) });
+    return c.json({ ok: true });
   });
 
   // ── Quote accept/decline (PRD §11.2) ──
@@ -330,29 +348,32 @@ export function publicRoutes() {
     const { db } = getDb();
     const token = c.req.param('token');
     const body = publicQuoteDecisionSchema.parse(await c.req.json());
-    const [q] = await db.select().from(schema.quotes)
+    const [found] = await db.select({ id: schema.quotes.id }).from(schema.quotes)
       .where(and(eq(schema.quotes.publicToken, token), quoteForClient));
-    if (!q) throw err.notFound();
+    if (!found) throw err.notFound();
     const accepted = body.decision === 'accept';
-    await db.transaction(async (tx) => {
-      // The client answers the text they read: dates and terms can change after the send.
-      const [now] = await tx.select({ version: schema.quotes.version, status: schema.quotes.status }).from(schema.quotes).where(eq(schema.quotes.id, q.id)).for('update');
-      // An answer that does not say which text it is to is refused as well.
-      if (now!.version !== body.version && ['sent', 'viewed'].includes(now!.status)) {
-        throw err.conflict('The quote may have changed since this page was opened. Read it again before answering', { code: 'quote_changed' });
-      }
+    const needsCode = accepted && await emailConfigured('invoices');
+    const refused = await db.transaction(async (tx) => {
       // The first answer counts: of two sent at once, the second finds the quote decided.
-      const [decided] = await tx.update(schema.quotes)
-        .set(accepted ? { status: 'accepted', acceptedAt: new Date() } : { status: 'declined', declineComment: body.comment })
-        .where(and(eq(schema.quotes.id, q.id), inArray(schema.quotes.status, ['sent', 'viewed'])))
-        .returning({ id: schema.quotes.id });
-      if (!decided) throw err.domain('Quote is not open for a decision');
-      await writeActivity(tx, { entityType: 'quote', entityId: q.id, action: accepted ? 'accepted' : 'declined', before: { status: q.status }, after: { status: accepted ? 'accepted' : 'declined' }, actorId: null, actorType: 'system' });
+      const q = await lockForAnswer(tx, found.id, body.version);
+      const confirmed = needsCode ? await takeDecisionCode(tx, q, body.code) : null;
+      if (confirmed && 'refused' in confirmed) return confirmed;
+      const answer = accepted
+        ? { status: 'accepted', acceptedAt: new Date(), acceptedVersion: q.version, acceptedEmail: confirmed?.email ?? null }
+        : { status: 'declined', declineComment: body.comment };
+      await tx.update(schema.quotes).set(answer).where(eq(schema.quotes.id, q.id));
+      await writeActivity(tx, {
+        entityType: 'quote', entityId: q.id, action: answer.status, before: { status: q.status },
+        after: { status: answer.status, ...(accepted ? { acceptedVersion: q.version, acceptedEmail: confirmed?.email ?? null } : {}) },
+        actorId: null, actorType: 'system',
+      });
       await publishEvent(tx, {
         type: accepted ? 'quote.accepted' : 'quote.declined', aggregateType: 'quote', aggregateId: q.id,
         payload: { ownerId: null, ref: q.number }, actorId: null, actorType: 'system',
       });
+      return null;
     });
+    if (refused) throw err.domain('The code was not accepted', { code: refused.refused, triesLeft: refused.triesLeft });
     return c.json({ ok: true });
   });
 

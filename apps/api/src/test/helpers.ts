@@ -11,7 +11,7 @@ export const app = createApp();
 
 const TABLES = [
   'time_entries', 'active_timers', 'project_rates', 'payments', 'credit_notes', 'invoice_items',
-  'invoices', 'quote_items', 'quotes', 'recurring_invoices', 'expenses', 'expense_categories', 'reminder_log',
+  'invoices', 'quote_items', 'decision_codes', 'quotes', 'recurring_invoices', 'expenses', 'expense_categories', 'reminder_log',
   'ledger_postings', 'ledger_transactions', 'accounts', 'recurring_payments',
   'comments', 'task_assignees', 'task_labels', 'task_relations', 'task_links', 'tasks',
   'content_ideas', 'content_item_comments', 'content_item_approvals', 'content_item_versions', 'content_item_parts', 'content_items',

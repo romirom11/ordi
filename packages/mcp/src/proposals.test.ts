@@ -57,7 +57,7 @@ describe('which tools wait for approval', () => {
       'update_project', 'delete_workflow_status', 'remove_project_resource', 'renew_client_portal_link',
       'update_note', 'update_kb_page', 'send_invoice', 'mark_invoice_sent', 'send_invoice_reminder',
       'cancel_invoice', 'delete_invoice', 'create_credit_note', 'delete_credit_note', 'delete_payment',
-      'send_quote', 'mark_quote_sent', 'convert_quote_to_invoice', 'delete_quote',
+      'send_quote', 'mark_quote_sent', 'mark_quote_accepted', 'convert_quote_to_invoice', 'delete_quote',
       'delete_expense', 'apply_rate_to_unbilled_time', 'delete_recurring_invoice', 'delete_reminder_rule',
       'delete_brand', 'publish_content_now', 'delete_content', 'delete_idea', 'delete_asset', 'update_skill', 'delete_skill',
     ]);
@@ -127,6 +127,7 @@ describe('a destructive call under the confirm policy', () => {
       delete_payment: { paymentId: 'pay1' },
       send_quote: { quoteId: 'q1' },
       mark_quote_sent: { quoteId: 'q1' },
+      mark_quote_accepted: { quoteId: 'q1', note: 'by phone' },
       convert_quote_to_invoice: { quoteId: 'q1' },
       delete_quote: { quoteId: 'q1' },
       delete_recurring_invoice: { recurringInvoiceId: 'rec1' },

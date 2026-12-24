@@ -275,6 +275,7 @@ const RESOLVERS: Record<string, Resolver> = {
   delete_payment: async (actor, args) => settlementTarget(actor, schema.payments, str(args.paymentId)),
   send_quote: async (actor, args) => quoteTarget(actor, str(args.quoteId), { mailTo: str(args.to) }),
   mark_quote_sent: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
+  mark_quote_accepted: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
   convert_quote_to_invoice: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
   delete_quote: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
   create_recurring_invoice: async (actor, args) => {

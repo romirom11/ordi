@@ -8,14 +8,15 @@ import { useCan } from '../lib/auth';
 import { useT, extendDict } from '../lib/i18n';
 import { Link, useNavigate } from '../lib/router';
 import { usePageTitle } from '../lib/tabs';
-import { Button, Card, Breadcrumbs, Skeleton, Spinner, fmtMoney, fmtDate, cn } from '../components/ui';
-import { ConfirmDialog, Dialog, toast } from '../components/overlays';
+import { formatDateTime } from '../lib/dates';
+import { Button, Card, Input, Breadcrumbs, Skeleton, Spinner, fmtMoney, fmtDate, cn } from '../components/ui';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../components/overlays';
 import { AssistantHere } from '../components/assistant/AssistantContext';
 import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { QueryFeedback } from '../components/QueryFeedback';
 import { DocumentForm } from '../components/finance/DocumentForm';
 import {
-  DocumentBrand, DocumentText, LineItems, MailNotConfigured, Parties, PublicLink, Timeline, TotalRow,
+  DocumentBrand, DocumentText, LineItems, MailNotConfigured, Notice, Parties, PublicLink, Timeline, TotalRow,
   type DocumentClient, type DocumentItem, type DocumentSend, type TimelineEvent,
 } from '../components/finance/document';
 import { SendButton, SendDialog, sendPreviewKey, useSendPreview } from '../components/finance/SendDialog';
@@ -54,6 +55,23 @@ extendDict({
     'quote.acceptedByUs': 'Marked as accepted',
     'quote.declinedByClient': 'Declined by client',
     'quote.expired': 'Expired',
+    'quote.acceptedCode': 'Accepted {when}, confirmed by a code sent to {email}',
+    'quote.acceptedLink': 'Accepted {when} from the link, the address was not confirmed',
+    'quote.acceptedTeam': 'Accepted {when}, recorded by {name}',
+    'quote.acceptedTeamUnnamed': 'Accepted {when}, recorded by a teammate',
+    'quote.markAccepted': 'Mark as accepted',
+    'quote.markAcceptedTitle': 'Mark {number} as accepted?',
+    'quote.markAcceptedBody': 'For a client who agreed some other way than online. It is recorded under your name and cannot be undone.',
+    'quote.markAcceptedNote': 'How they agreed (optional)',
+    'quote.markAcceptedHint': 'By phone',
+    'quote.markedAccepted': 'Quote marked as accepted',
+    'quote.markAcceptedFailed': 'Could not mark the quote as accepted',
+    'quote.codeSent': '{when}: the code to {email} was sent, not entered yet',
+    'quote.codeWrong': '{when}: the code to {email} was sent, but entered wrong. Tries: {n}',
+    'quote.codeFailed': '{when}: the code to {email} could not be sent:',
+    'quote.codeCheck': 'check the email settings',
+    'quote.noAddress': 'The client cannot accept online: there is no email address to send the confirmation code to.',
+    'quote.addAddress': 'Add an email',
   },
   uk: {
     'quote.notFound': 'Пропозицію не знайдено',
@@ -86,6 +104,23 @@ extendDict({
     'quote.acceptedByUs': 'Позначено прийнятою',
     'quote.declinedByClient': 'Відхилено клієнтом',
     'quote.expired': 'Термін минув',
+    'quote.acceptedCode': 'Прийнято {when}, підтверджено кодом, надісланим на {email}',
+    'quote.acceptedLink': 'Прийнято {when} за посиланням, адресу не підтверджено',
+    'quote.acceptedTeam': 'Прийнято {when}, позначив(ла) {name}',
+    'quote.acceptedTeamUnnamed': 'Прийнято {when}, позначив хтось із команди',
+    'quote.markAccepted': 'Позначити прийнятою',
+    'quote.markAcceptedTitle': 'Позначити {number} прийнятою?',
+    'quote.markAcceptedBody': 'Для клієнта, який погодився не онлайн. Це буде записано від вашого імені, скасувати не можна.',
+    'quote.markAcceptedNote': 'Як погодився клієнт (необов’язково)',
+    'quote.markAcceptedHint': 'Телефоном',
+    'quote.markedAccepted': 'Пропозицію позначено прийнятою',
+    'quote.markAcceptedFailed': 'Не вдалося позначити пропозицію прийнятою',
+    'quote.codeSent': '{when}: код на {email} надіслано, ще не введено',
+    'quote.codeWrong': '{when}: код на {email} надіслано, але введено неправильно. Спроб: {n}',
+    'quote.codeFailed': '{when}: код на {email} не вдалося надіслати:',
+    'quote.codeCheck': 'перевірте налаштування пошти',
+    'quote.noAddress': 'Клієнт не може прийняти пропозицію онлайн: немає адреси, на яку надіслати код підтвердження.',
+    'quote.addAddress': 'Додати адресу',
   },
 });
 
@@ -120,6 +155,15 @@ interface Quote {
   acceptedAt?: string | null;
   /** The person who recorded the acceptance; null when the client accepted online. */
   acceptedBy?: string | null;
+  acceptedByName?: string | null;
+  acceptedEmail?: string | null;
+  acceptedNote?: string | null;
+  /** A code sent to acceptedEmail, the public link alone, or a teammate. */
+  acceptedHow?: 'code' | 'link' | 'team' | null;
+  /** What accepting online takes now; null when the quote is not open for it. */
+  acceptsBy?: 'code' | 'link' | 'no_address' | null;
+  /** The last code the client asked for, while nobody has accepted. */
+  lastCode?: { at: string; email: string; sent: boolean; wrongTries: number } | null;
   declinedAt?: string | null;
   declineComment?: string | null;
   invoice?: { id: string; number: string } | null;
@@ -130,7 +174,8 @@ export function QuoteDetailPage({ id }: { id: string }) {
   const qc = useQueryClient();
   const can = useCan();
   const navigate = useNavigate();
-  const [dialog, setDialog] = useState<'edit' | 'send' | 'markSent' | 'convert' | 'delete' | null>(null);
+  const [dialog, setDialog] = useState<'edit' | 'send' | 'markSent' | 'markAccepted' | 'convert' | 'delete' | null>(null);
+  const [note, setNote] = useState('');
   const close = () => setDialog(null);
   const path = `/quotes/${id}`;
   const quote = useQuery({ queryKey: ['quote', id], queryFn: () => api.get<Quote>(path) });
@@ -158,6 +203,11 @@ export function QuoteDetailPage({ id }: { id: string }) {
     mutationFn: () => api.post(`${path}/mark-sent`),
     onSuccess: () => { close(); toast(t('quote.markedSent')); invalidate(); },
     onError: failed('quote.markSentFailed'),
+  });
+  const markAccepted = useMutation({
+    mutationFn: () => api.post(`${path}/mark-accepted`, { note: note.trim() || undefined }),
+    onSuccess: () => { close(); toast(t('quote.markedAccepted')); invalidate(); },
+    onError: failed('quote.markAcceptedFailed'),
   });
   const convert = useMutation({
     mutationFn: () => api.post<{ id: string }>(`${path}/convert`),
@@ -231,6 +281,7 @@ export function QuoteDetailPage({ id }: { id: string }) {
           {can('finance.send') && open && <SendButton preview={preview} again={!draft} onClick={() => setDialog('send')} />}
           <Button size="sm" variant="outline" onClick={() => pdf.mutate()} disabled={pdf.isPending}>{pdf.isPending ? <Spinner className="h-3.5 w-3.5" /> : <Download size={14} />} PDF</Button>
           {can('finance.send') && draft && <Button size="sm" variant="outline" onClick={() => setDialog('markSent')}><CheckCheck size={14} /> {t('finance.markSent')}</Button>}
+          {editable && !draft && <Button size="sm" variant="outline" onClick={() => { setNote(''); setDialog('markAccepted'); }}><CheckCheck size={14} /> {t('quote.markAccepted')}</Button>}
           {convertible && (
             // An accepted quote needs no question: the client has said yes, and the invoice is only a draft.
             <Button size="sm" onClick={() => (q.status === 'accepted' ? convert.mutate() : setDialog('convert'))} disabled={convert.isPending}><Receipt size={14} /> {t('quote.convert')}</Button>
@@ -246,6 +297,21 @@ export function QuoteDetailPage({ id }: { id: string }) {
           <span className="text-muted-foreground">{t('quote.invoice')}</span>
           <Link to={invoicePath(q.invoice.id)} className="font-mono text-primary hover:underline">{q.invoice.number}</Link>
         </Card>
+      )}
+      {q.acceptedHow && q.acceptedAt && (
+        <Card className="mb-6 flex items-start gap-2 px-4 py-2.5 text-[13px]">
+          <CheckCheck size={15} className="mt-0.5 shrink-0 text-success" />
+          <span className="min-w-0 break-words">{acceptedLine(q, t)}</span>
+        </Card>
+      )}
+      {q.acceptsBy === 'no_address' && (
+        <Notice>
+          {t('quote.noAddress')} <Link to={`/companies/${q.companyId}`} className="text-primary hover:underline">{t('quote.addAddress')}</Link>
+        </Notice>
+      )}
+      {q.lastCode && (q.lastCode.sent
+        ? <Card className="mb-6 break-words px-4 py-2.5 text-[13px] text-muted-foreground">{codeLine(q.lastCode, t)}</Card>
+        : <Notice>{codeLine(q.lastCode, t)} {can('settings.manage') ? <Link to="/settings/email" className="text-primary hover:underline">{t('quote.codeCheck')}</Link> : t('quote.codeCheck')}</Notice>
       )}
       {q.status === 'declined' && q.declineComment && (
         <Card className="mb-6 px-4 py-2.5 text-[13px]">
@@ -318,6 +384,19 @@ export function QuoteDetailPage({ id }: { id: string }) {
         open={dialog === 'markSent'} onClose={close} onConfirm={() => markSent.mutate()} pending={markSent.isPending}
         title={t('quote.markSentTitle').replace('{number}', q.number)} body={t('quote.markSentBody')} confirmLabel={t('finance.markSent')}
       />
+      <Dialog open={dialog === 'markAccepted'} onClose={close} title={t('quote.markAcceptedTitle').replace('{number}', q.number)} width={400}>
+        <DialogBody onSubmit={(e) => { e.preventDefault(); if (!markAccepted.isPending) markAccepted.mutate(); }}>
+          <p className="text-[13px] text-muted-foreground">{t('quote.markAcceptedBody')}</p>
+          <label className="mt-3 block text-[13px]">
+            <span className="mb-1 block text-muted-foreground">{t('quote.markAcceptedNote')}</span>
+            <Input value={note} maxLength={500} placeholder={t('quote.markAcceptedHint')} onChange={(e) => setNote(e.target.value)} />
+          </label>
+          <DialogFooter>
+            <Button type="button" variant="ghost" size="sm" onClick={close}>{t('common.cancel')}</Button>
+            <Button type="submit" size="sm" disabled={markAccepted.isPending}>{t('quote.markAccepted')}</Button>
+          </DialogFooter>
+        </DialogBody>
+      </Dialog>
       <ConfirmDialog
         open={dialog === 'convert'} onClose={close} onConfirm={() => convert.mutate()} pending={convert.isPending}
         title={t('quote.convertTitle').replace('{number}', q.number)} body={t('quote.convertBody')} confirmLabel={t('quote.convert')}
@@ -329,6 +408,19 @@ export function QuoteDetailPage({ id }: { id: string }) {
       />
     </div>
   );
+}
+
+/** How sure the acceptance is: the team relies on it when they start the work. */
+function acceptedLine(q: Quote, t: (k: string) => string): string {
+  const key = q.acceptedHow === 'code' ? 'quote.acceptedCode' : q.acceptedHow === 'link' ? 'quote.acceptedLink' : q.acceptedByName ? 'quote.acceptedTeam' : 'quote.acceptedTeamUnnamed';
+  return t(key).replace('{when}', formatDateTime(q.acceptedAt)).replace('{email}', q.acceptedEmail ?? '').replace('{name}', q.acceptedByName ?? '')
+    + (q.acceptedNote ? `: ${q.acceptedNote}` : '');
+}
+
+/** Why the client may be stuck. */
+function codeLine(code: NonNullable<Quote['lastCode']>, t: (k: string) => string): string {
+  return t(!code.sent ? 'quote.codeFailed' : code.wrongTries ? 'quote.codeWrong' : 'quote.codeSent')
+    .replace('{when}', formatDateTime(code.at)).replace('{email}', code.email).replace('{n}', String(code.wrongTries));
 }
 
 function quoteTimeline(q: Quote, t: (k: string) => string): TimelineEvent[] {

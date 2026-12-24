@@ -46,3 +46,20 @@ test('a draft quote is edited, marked as sent and turned into an invoice', async
   await expect(page.getByText('Marked as accepted')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Create invoice' })).toHaveCount(0);
 });
+
+test('with no mail server the client accepts from the link, and the team sees that the address was not confirmed', async ({ page, browser }) => {
+  await login(page);
+  const company = await api<{ id: string }>(page, 'post', '/companies', { name: `Link client ${Date.now()}`, status: 'active', billingEmail: 'client@example.test' });
+  const { id } = await api<{ id: string }>(page, 'post', '/quotes', { companyId: company.id, issueDate: '2026-12-01', items: [{ description: 'Design sprint', quantity: 1, unitPrice: 1000 }] });
+  await api(page, 'post', `/quotes/${id}/mark-sent`);
+  const { publicToken } = await api<{ publicToken: string }>(page, 'get', `/quotes/${id}`);
+
+  const client = await (await browser.newContext()).newPage();
+  await client.goto(`/q/${publicToken}`);
+  await client.getByRole('button', { name: 'Accept' }).click();
+  await expect(client.getByText('Quote accepted – thank you!')).toBeVisible();
+  await client.context().close();
+
+  await page.goto(`/finance/quotes/${id}`);
+  await expect(page.getByText('from the link, the address was not confirmed')).toBeVisible();
+});

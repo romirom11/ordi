@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import {
   invoiceInputSchema, invoiceUpdateSchema, sendDocumentSchema, invoiceReminderSchema, paymentInputSchema, paymentUpdateSchema, creditNoteInputSchema,
-  invoiceFromTimeSchema, invoiceFromTimePreviewSchema, quoteInputSchema, quoteUpdateSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
+  invoiceFromTimeSchema, invoiceFromTimePreviewSchema, quoteInputSchema, quoteUpdateSchema, quoteAcceptedSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
   recurringPaymentInputSchema, recurringPaymentUpdateSchema,
   expenseInputSchema, expenseCategoryInputSchema, expenseCategoryUpdateSchema, taxRateInputSchema, reminderRuleInputSchema, reminderRuleUpdateSchema,
   emailTemplateInputSchema, numberSequenceInputSchema, profitabilityQuerySchema, moneyByMonthQuerySchema,
@@ -189,6 +189,11 @@ export function financeRoutes() {
 
   app.post('/quotes/:id/mark-sent', guard('finance.send'), async (c) =>
     c.json(await quotes.markQuoteSent(currentActor(c), c.req.param('id'))));
+
+  app.post('/quotes/:id/mark-accepted', guard('finance.write'), async (c) => {
+    const { note } = quoteAcceptedSchema.parse(await c.req.json().catch(() => ({})));
+    return c.json(await quotes.markQuoteAccepted(currentActor(c), c.req.param('id'), note));
+  });
 
   app.post('/quotes/:id/convert', guard('finance.write'), async (c) => {
     const id = await quotes.convertQuote(currentActor(c), c.req.param('id'));

@@ -68,6 +68,7 @@ const FINANCE_LINES: Record<string, string> = {
   update_quote: 'changed a quote',
   send_quote: 'emailed a quote',
   mark_quote_sent: 'marked a quote sent',
+  mark_quote_accepted: 'marked a quote accepted',
   convert_quote_to_invoice: 'turned a quote into an invoice',
   delete_quote: 'deleted a quote',
   list_invoices: 'listed invoices',
