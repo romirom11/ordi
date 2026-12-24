@@ -16,6 +16,8 @@ export interface Actor {
   apiTokenId?: string | null;
   /** The agent run the token was minted for (api_tokens.run_id), or null. */
   runId?: string | null;
+  /** The token's name ("Claude Code"), as its person or its client called it; absent for a session. */
+  tokenName?: string | null;
   /** What the token was made for (api_tokens.purpose), which ordi alone sets; absent for a session. */
   tokenPurpose?: string | null;
   /** Set on a turn held in a messenger (api_tokens.restriction). */

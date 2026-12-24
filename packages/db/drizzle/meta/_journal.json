@@ -757,6 +757,13 @@
       "when": 1798095256664,
       "tag": "0107_assistant_in_slack",
       "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1798097187605,
+      "tag": "0108_automation_created_via",
+      "breakpoints": true
     }
   ]
 }

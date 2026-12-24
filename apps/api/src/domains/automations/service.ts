@@ -105,6 +105,10 @@ export interface AutomationView {
   stoppedReason: AutomationStopReason | null;
   /** Runs that did not start in the last 24 hours, by reason (R38). */
   skipped: { total: number; reasons: Record<string, number> };
+  /** The client or agent that made it ("ordi assistant", "Claude Code"); null when it was made by hand in ordi. */
+  createdVia: string | null;
+  /** The same for the last change of its instruction or trigger; null when there was none since, or it was by hand. */
+  changedVia: string | null;
   createdAt: string;
   updatedAt: string;
   version: number;
@@ -221,6 +225,7 @@ async function views(rows: AutomationRow[], now = new Date()): Promise<Automatio
       activeRun: run ? { id: run.id, status: run.status } : null,
       stoppedReason: (r.stoppedReason as AutomationStopReason | null) ?? live,
       skipped: { total: Object.values(reasons).reduce((a, b) => a + b, 0), reasons },
+      createdVia: r.createdVia, changedVia: r.changedVia,
       createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(), version: r.version,
     };
   });
@@ -255,6 +260,12 @@ function snapshot(row: Pick<AutomationRow, 'name' | 'instruction' | 'trigger' | 
 
 /* ─────────────────────────── Writes ─────────────────────────── */
 
+/** What the caller writes through: null for a signed-in session, which is a person's own hand, else the client's or the agent's name. */
+export function writtenVia(actor: Actor): string | null {
+  if (actor.tokenScopes === null) return null;
+  return actor.clientLabel || (actor.actorType === 'agent' ? actor.name : actor.tokenName) || actor.name;
+}
+
 export async function createAutomation(actor: Actor, input: AutomationInput): Promise<AutomationView> {
   assertPerson(actor);
   if (input.runAs === 'me') {
@@ -274,6 +285,7 @@ export async function createAutomation(actor: Actor, input: AutomationInput): Pr
     id, name: input.name, ownerId: actor.userId, runAs: input.runAs, agentUserId: input.runAs === 'agent' ? input.agentUserId! : null,
     instruction: input.instruction, trigger, enabled: input.enabled,
     maxTurns: input.maxTurns, maxRunMinutes: input.maxRunMinutes, maxRunsPerHour: input.maxRunsPerHour, notify: input.notify, nextRunAt,
+    createdVia: writtenVia(actor),
   };
   await db.transaction(async (tx) => {
     await tx.insert(automations).values(values);
@@ -313,6 +325,8 @@ export async function updateAutomation(actor: Actor, id: string, patch: Automati
     ...(patch.maxRunMinutes !== undefined ? { maxRunMinutes: patch.maxRunMinutes } : {}),
     ...(patch.maxRunsPerHour !== undefined ? { maxRunsPerHour: patch.maxRunsPerHour } : {}),
     ...(patch.notify !== undefined ? { notify: patch.notify } : {}),
+    // What it does or when is new: whoever wrote that is who it goes by now.
+    ...(newTrigger || (patch.instruction !== undefined && patch.instruction !== row.instruction) ? { changedVia: writtenVia(actor) } : {}),
     enabled,
     // A new schedule, or one switched on again, starts from now: no slot
     // passed while it was off runs on catch-up. An event has no slots.

@@ -19,15 +19,15 @@ import { serve, type ServerType } from '@hono/node-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { getDb, schema, eq, and, inArray } from '@ordi/db';
-import { ASSISTANT_CLIENT_LABEL, nextScheduledRun, zonedInstant } from '@ordi/shared';
+import { ASSISTANT_CLIENT_LABEL, automationInputSchema, nextScheduledRun, zonedInstant } from '@ordi/shared';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { addCredential, createAgent, setupWorkspace } from './agents-helpers';
 import { AUTOMATION_REPORT_SCHEMA, setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
 import { setGitRunner } from '../domains/agents/workspace';
 import { executeRun } from '../workers/agent-runs';
-import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
+import { agentActor, localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { recordRunEvent } from '../domains/agents/run-events';
-import { runAutomationTicker } from '../domains/automations/service';
+import { createAutomation, runAutomationTicker, writtenVia } from '../domains/automations/service';
 import { env } from '../env';
 import { generateToken, sha256 } from '../lib/crypto';
 import { ulid } from 'ulid';
@@ -214,6 +214,33 @@ describe('AE6 – a weekly personal automation', () => {
     // Its log is readable from the automation, by its owner.
     const events = await json(as('member').get(`/automations/${automation.id}/runs/${run!.id}/events`));
     expect(events.data.some((e: { type: string }) => e.type === 'result')).toBe(true);
+  });
+});
+
+describe('what made it', () => {
+  it('says the client or agent that wrote it, and nothing for a person\'s own hand', async () => {
+    const byHand = await create('member', { name: 'By hand' });
+    expect(byHand).toMatchObject({ createdVia: null, changedVia: null });
+
+    const { userId } = users.member!;
+    const session = (await agentActor(userId))!;
+    const client = { ...session, tokenScopes: [...session.access.permissions], tokenName: 'Claude Code' };
+    const made = await createAutomation(client, automationInputSchema.parse({ name: 'By a client', instruction: 'Look.', runAs: 'me', schedule: { kind: 'interval', minutes: 60 } }));
+    expect(made).toMatchObject({ createdVia: 'Claude Code', changedVia: null, owner: { id: userId } });
+    expect(writtenVia({ ...client, clientLabel: ASSISTANT_CLIENT_LABEL })).toBe(ASSISTANT_CLIENT_LABEL);
+    expect(writtenVia({ ...client, actorType: 'agent', name: 'Coder', tokenName: 'run-1' })).toBe('Coder');
+  });
+
+  it('follows the last change of its instruction or trigger, and forgets it after a change by hand', async () => {
+    const a = await create('member', { name: 'Changed by many' });
+    await getDb().db.update(agentAutomations).set({ createdVia: 'Codex', changedVia: 'ordi assistant' }).where(eq(agentAutomations.id, a.id));
+    const patch = async (body: Record<string, unknown>) =>
+      json(as('member').patch(`/automations/${a.id}`, { version: (await automationRow(a.id)).version, ...body }));
+    // A new name, or the form saved as it was, says nothing about what it does.
+    expect(await patch({ name: 'Renamed', instruction: a.instruction, schedule: a.schedule })).toMatchObject({ createdVia: 'Codex', changedVia: 'ordi assistant' });
+    expect(await patch({ instruction: 'Something else.' })).toMatchObject({ createdVia: 'Codex', changedVia: null });
+    await getDb().db.update(agentAutomations).set({ changedVia: 'ordi assistant' }).where(eq(agentAutomations.id, a.id));
+    expect(await patch({ schedule: { kind: 'interval', minutes: 30 } })).toMatchObject({ createdVia: 'Codex', changedVia: null });
   });
 });
 

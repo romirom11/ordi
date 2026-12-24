@@ -73,6 +73,9 @@ extendDict({
     'auto.startsOn': 'Starts',
     'auto.runAs': 'Runs as',
     'auto.owner': 'Owner',
+    'auto.madeBy': 'Made by',
+    'auto.madeBy.created': 'Created by {name} via {app}',
+    'auto.madeBy.changed': 'Last changed via {app}',
     'auto.limits': 'Limits',
     'auto.limitsValue': '{turns} steps · {minutes} min a run · {perHour} runs an hour',
     'auto.notify': 'Inbox',
@@ -206,6 +209,9 @@ extendDict({
     'auto.startsOn': 'Запускається',
     'auto.runAs': 'Від чийого імені',
     'auto.owner': 'Власник',
+    'auto.madeBy': 'Походження',
+    'auto.madeBy.created': 'Створено: {name}, через {app}',
+    'auto.madeBy.changed': 'Востаннє змінено через {app}',
     'auto.limits': 'Ліміти',
     'auto.limitsValue': 'кроків: {turns} · {minutes} хв на запуск · запусків на годину: {perHour}',
     'auto.notify': 'Вхідні',
@@ -518,6 +524,11 @@ function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; i
         {a.runAs === 'agent' && <Fact label={t('auto.owner')}>{a.owner.name}</Fact>}
         <Fact label={t('auto.notify')}>{t(`auto.notify.${a.notify}`)}</Fact>
         <Fact label={t('auto.limits')}>{fill(t('auto.limitsValue'), { turns: a.maxTurns, minutes: a.maxRunMinutes, perHour: a.maxRunsPerHour })}</Fact>
+        {(a.createdVia || a.changedVia) && (
+          <Fact label={t('auto.madeBy')}>
+            {[a.createdVia && fill(t('auto.madeBy.created'), { name: a.owner.name, app: a.createdVia }), a.changedVia && fill(t('auto.madeBy.changed'), { app: a.changedVia })].filter(Boolean).join(' · ')}
+          </Fact>
+        )}
         {a.skipped.total > 0 && <p className="mt-1 text-xs text-warning">{fill(t('auto.skipped'), { n: a.skipped.total })}: {skipReasons}</p>}
       </div>
       <div>
