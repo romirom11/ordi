@@ -23,6 +23,7 @@ import { registerRecurringInvoiceTools } from './finance-recurring';
 import { registerReminderTools } from './finance-reminders';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
+import { registerSuggestionTools } from './suggestions';
 import { registerContentTools } from './content';
 import { registerContentBrandTools } from './content-brands';
 import { registerContentCrmTools } from './content-crm';
@@ -35,6 +36,7 @@ import { enableToolsOnDemand, type ToolsMode } from './on-demand';
 import type { ConfirmPolicy } from './proposals';
 
 export { decodeEntities, scrub };
+export { toolErrorReason } from './format';
 
 /**
  * Plain text ⇄ tiptap doc, shared with the API so an agent writes and reads
@@ -274,6 +276,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 }));
 
   registerMyTasksTool(server, client);
+  registerSuggestionTools(server, client, { confirm: options.confirm });
 
   server.tool('get_project_status', 'Project details and task summary. description comes back as plain text, version is what update_project takes as expectedVersion.', { projectId: z.string() },
   ({ projectId }) => wrap(async () => {

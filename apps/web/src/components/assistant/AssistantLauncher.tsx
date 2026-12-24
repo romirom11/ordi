@@ -2,7 +2,7 @@
  * The round button that opens the assistant: one, at the bottom right of
  * every page, gone while the assistant is open. It says what the assistant is
  * doing without opening it: the mark itself shows work and a new answer, and
- * a badge counts the approvals waiting.
+ * a badge counts the approvals waiting. A small grey dot is something ordi noticed.
  *
  * It leaves room for what it could cover: a list's last rows (`.launcher-gap`),
  * the floating view controls and the toasts move over for it (index.css). Over
@@ -21,6 +21,7 @@ extendDict({
     'assistant.news.working': 'The assistant is working',
     'assistant.news.answer': 'The assistant has a new answer',
     'assistant.news.approval': 'The assistant waits for your approval',
+    'assistant.news.suggestion': 'ordi noticed something for you',
   },
   uk: {
     'assistant.ask': 'Запитати асистента',
@@ -28,6 +29,7 @@ extendDict({
     'assistant.news.working': 'Асистент працює',
     'assistant.news.answer': 'Асистент відповів',
     'assistant.news.approval': 'Асистент чекає на ваше погодження',
+    'assistant.news.suggestion': 'ordi помітив щось для вас',
   },
 });
 
@@ -56,6 +58,8 @@ export function AssistantLauncher({ beside = 'page' }: { beside?: 'page' | 'pane
           )}
         >
           <AssistantMark size={22} state={state === 'working' || state === 'answer' ? state : 'idle'} />
+          {/* Quieter than an answer: nothing here is waiting on the person. */}
+          {state === 'suggestion' && <span aria-hidden className="absolute right-0 top-0 h-2 w-2 rounded-full bg-muted-foreground ring-2 ring-elevated" />}
           {state === 'approval' && (
             <span aria-hidden className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full border-2 border-elevated bg-warning px-1 text-[10px] font-semibold tabular-nums text-background">
               {count > 9 ? '9+' : count}

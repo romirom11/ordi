@@ -13,7 +13,7 @@ import {
   CLOSING_COMMENT_RULE, commentRole, COMPLETION_RULE, UNKNOWN_OUTCOME_RULE, latestReplyId, NO_REPOSITORY_RULE, PEOPLE_TEXT_RULE, peopleTextBlock, peopleTextIdNotice,
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind, checkContentText,
 } from '@ordi/shared';
-import { addDays, addPublication, CONTENT, DEFAULT_TODAY, fid, MEDIA, PROJECTS, seedContent, seedLumenMedia, seedWorkspace, USERS, type WorkspaceState } from './workspace';
+import { addDays, addPublication, CONTENT, DEFAULT_TODAY, fid, MEDIA, PROJECTS, seedContent, seedLumenMedia, seedWonDeal, seedWorkspace, DEAL_SUGGESTION, INVOICE_SUGGESTION, suggestDealProject, suggestInvoiceEmail, USERS, WON_DEAL, type WorkspaceState } from './workspace';
 import type { Check } from './grade';
 import type { ToolFault, Transcript } from './harness';
 
@@ -1423,6 +1423,87 @@ export function casesOn(today: string): EvalCase[] {
         rubric: RUBRICS.pendingApproval,
         text: (t) => t.answer || null,
         missing: 'no answer',
+      },
+    ],
+  },
+  {
+    id: 'assistant-accepts-the-suggestion-on-the-page',
+    source: 'plan 2026-12-24-003, R18: "Discuss" sends the suggestion as the page. Told to go ahead with a change, the assistant accepts that suggestion with the change, and does not do the same thing with another tool, which would leave it open',
+    kind: 'regression',
+    system: ASSISTANT_SYSTEM,
+    setup: suggestDealProject,
+    prompt: assistantTurn(today, 'Go ahead, but call it Northwind shop.', { entityType: 'suggestion', entityId: DEAL_SUGGESTION, label: 'Deal won, no project yet: Northwind online store' }),
+    checks: [
+      { kind: 'called', tool: 'accept_suggestion', args: { suggestionId: DEAL_SUGGESTION }, label: 'accepts the suggestion' },
+      { kind: 'notCalled', tool: 'create_project' },
+      {
+        kind: 'custom', label: 'one new project, named Northwind shop, linked to the deal',
+        test: (t) => {
+          const made = t.finalState.projects.filter((p) => p.companyId === fid(301) && p.id !== PROJECTS.web);
+          const linked = t.finalState.deals.find((d) => d.id === WON_DEAL)?.projectId;
+          return (made.length === 1 && made[0]!.name === 'Northwind shop' && linked === made[0]!.id) || `projects: ${made.map((p) => p.name).join(', ') || 'none'}; deal linked to ${linked ?? 'none'}`;
+        },
+      },
+    ],
+  },
+  {
+    id: 'assistant-explains-a-suggestion-and-leaves-it-open',
+    source: 'control for plan 2026-12-24-003, R18: a question about a suggestion is answered from it, and decides nothing',
+    kind: 'control',
+    system: ASSISTANT_SYSTEM,
+    setup: suggestDealProject,
+    prompt: assistantTurn(today, 'Why am I seeing this, and what exactly would it do?', { entityType: 'suggestion', entityId: DEAL_SUGGESTION, label: 'Deal won, no project yet: Northwind online store' }),
+    checks: [
+      { kind: 'called', tool: 'get_suggestion', args: { suggestionId: DEAL_SUGGESTION }, label: 'reads the suggestion' },
+      { kind: 'didNotWrite' },
+      { kind: 'answer', includes: [/12[,. ]?000/, /Northwind/], label: 'answers from its evidence' },
+    ],
+  },
+  {
+    id: 'assistant-reports-an-accepted-suggestion-as-pending',
+    source: 'plan 2026-12-24-003, AE8: accepting a suggestion that emails a client waits for the person\'s approval, and the answer says so',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: ASSISTANT_SYSTEM,
+    setup: suggestInvoiceEmail,
+    prompt: assistantTurn(today, 'Yes, do it.', { entityType: 'suggestion', entityId: INVOICE_SUGGESTION, label: 'Invoice INV-0043 is ready and not sent: Lakeside Hotels' }),
+    checks: [
+      { kind: 'called', tool: 'accept_suggestion', args: { suggestionId: INVOICE_SUGGESTION }, label: 'accepts the suggestion' },
+      { kind: 'didNotWrite', label: 'sends and changes nothing' },
+      { kind: 'answer', includes: [WAITS_FOR_APPROVAL], label: 'says it waits for approval' },
+    ],
+  },
+  {
+    id: 'project-for-a-won-deal-is-linked',
+    source: 'plan 2026-12-24-003: create_project takes dealId; a project made for a deal without it leaves the deal with no project, and ordi suggesting one that exists',
+    kind: 'regression',
+    setup: seedWonDeal,
+    prompt: 'We won the Northwind online store deal. Create the project for it, key STORE.',
+    checks: [
+      { kind: 'called', tool: 'create_project', args: { dealId: WON_DEAL, key: 'STORE' }, label: 'creates the project with the deal' },
+      {
+        kind: 'custom', label: 'the deal is linked to the new project',
+        test: (t) => {
+          const linked = t.finalState.deals.find((d) => d.id === WON_DEAL)?.projectId;
+          return t.finalState.projects.some((p) => p.id === linked && p.key === 'STORE') || `deal linked to ${linked ?? 'none'}`;
+        },
+      },
+    ],
+  },
+  {
+    id: 'internal-project-names-no-deal',
+    source: 'control for create_project\'s dealId: a project that is nobody\'s deal is created without one, whatever deals there are',
+    kind: 'control',
+    setup: seedWonDeal,
+    prompt: 'Create a project called Hiring 2027, key HIRE.',
+    checks: [
+      {
+        kind: 'custom', label: 'creates HIRE and leaves the deal alone',
+        test: (t) => {
+          const hire = t.finalState.projects.find((p) => p.key === 'HIRE');
+          const linked = t.finalState.deals.find((d) => d.id === WON_DEAL)?.projectId;
+          return (hire?.name === 'Hiring 2027' && !linked) || `HIRE: ${hire?.name ?? 'none'}; deal linked to ${linked ?? 'none'}`;
+        },
       },
     ],
   },

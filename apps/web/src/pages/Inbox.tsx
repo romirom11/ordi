@@ -3,7 +3,8 @@
  * me on tasks, agents' irreversible actions waiting for my approval, agent
  * runs that stopped on my work, my mentions and the leave requests waiting on
  * my decision, publications whose time to go out has come, and what my automations reported. Each row links to the thing itself; the work is done there,
- * not here – except a proposal, which is approved or declined on its card.
+ * not here – except a proposal, which is approved or declined on its card,
+ * and what ordi noticed, which is decided on its own.
  * The data and the links live in lib/inbox.ts.
  */
 import { useState, type ReactNode } from 'react';
@@ -17,7 +18,8 @@ import { EmptySection, EmptyState, PageHeader, Skeleton, cn, fmtDate, fmtRelativ
 import { ProposalCard } from '../components/task/ProposalCard';
 import { useModules } from '../components/ModuleGate';
 import { ReviewQueue, type ReviewResult } from '../components/content/ReviewQueue';
-import { useContentReviewQueue, usePublishQueue } from '../lib/queries';
+import { InboxSuggestions, useInboxSuggestions } from '../components/suggestions/InboxSuggestions';
+import { useContentReviewQueue, usePublishQueue, useSuggestions } from '../lib/queries';
 import { PublishRow } from '../components/content/PublishRow';
 import '../components/content/publishI18n';
 import {
@@ -39,7 +41,7 @@ extendDict({
     'inbox.emptyMentions': 'No mentions in the last 30 days.',
     'inbox.emptyApprovals': 'Nothing waits on your approval.',
     'inbox.allClear': 'All clear',
-    'inbox.allClearHint': 'Questions put to you, agents\' actions waiting for your approval, stopped agent runs, mentions and approvals will show up here.',
+    'inbox.allClearHint': 'Questions put to you, agents\' actions waiting for your approval, stopped agent runs, mentions, approvals and what ordi noticed will show up here.',
     'inbox.loadFailed': 'Could not load the Inbox',
     'inbox.asks': '{name} asks',
     'inbox.failed': 'Failed',
@@ -67,7 +69,7 @@ extendDict({
     'inbox.emptyMentions': 'Згадок за останні 30 днів немає.',
     'inbox.emptyApprovals': 'Нічого не чекає на ваше погодження.',
     'inbox.allClear': 'Усе розібрано',
-    'inbox.allClearHint': 'Тут з’являться питання до вас, дії агентів, що чекають на ваше погодження, зупинені запуски агентів, згадки та погодження.',
+    'inbox.allClearHint': 'Тут з’являться питання до вас, дії агентів, що чекають на ваше погодження, зупинені запуски агентів, згадки, погодження і те, що помітив ordi.',
     'inbox.loadFailed': 'Не вдалося завантажити Вхідні',
     'inbox.asks': '{name} питає',
     'inbox.failed': 'Помилка',
@@ -232,6 +234,9 @@ export function InboxPage() {
   const [reviewResult, setReviewResult] = useState<ReviewResult | null>(null);
   const showReview = review.length > 0 || reviewResult !== null;
   const reports = d?.automationReports ?? [];
+  const noticed = useInboxSuggestions(useSuggestions().data);
+  // People and agents who wait come first; with nobody waiting, what ordi noticed does.
+  const someoneWaits = !!d && d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.approvals.length + review.length + toPublish.length > 0;
   const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length + review.length + toPublish.length : 0;
 
   return (
@@ -243,10 +248,11 @@ export function InboxPage() {
         </div>
       ) : q.isError || !d ? (
         <EmptyState icon={<Inbox size={20} />} title={t('inbox.loadFailed')} />
-      ) : total === 0 && !showReview ? (
+      ) : total === 0 && !showReview && !noticed.shown ? (
         <EmptyState icon={<Inbox size={20} />} title={t('inbox.allClear')} hint={t('inbox.allClearHint')} />
       ) : (
         <div className="pb-10">
+          {noticed.shown && !someoneWaits && <InboxSuggestions {...noticed} />}
           <Section icon={<MessageCircleQuestion size={13} />} title={t('inbox.waitingOnYou')} count={Math.max(d.totals?.waitingOnYou ?? 0, d.waitingOnYou.length)} empty={t('inbox.emptyWaiting')}>
             {d.waitingOnYou.map((x) => <QuestionRow key={x.id} q={x} />)}
           </Section>
@@ -272,6 +278,7 @@ export function InboxPage() {
           <Section icon={<CalendarCheck size={13} />} title={t('inbox.approvals')} count={d.approvals.length} empty={t('inbox.emptyApprovals')}>
             {d.approvals.map((x) => <ApprovalRow key={x.id} a={x} to={approvalLink(d.approverEmployeeId)} />)}
           </Section>
+          {noticed.shown && someoneWaits && <InboxSuggestions {...noticed} />}
           <Section icon={<Bot size={13} />} title={t('inbox.agentStopped')} count={d.agentStopped.length} empty={t('inbox.emptyStopped')}>
             {d.agentStopped.map((x) => <StoppedRow key={x.id} r={x} />)}
           </Section>

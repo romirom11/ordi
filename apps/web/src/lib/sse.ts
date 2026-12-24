@@ -161,6 +161,11 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
     // A message, an answer, a title: ids only, to the conversation's owner.
     inv(['assistant']);
     return;
+  } else if (type === 'suggestion.updated') {
+    // One appeared, closed or was decided: no ids, to the person whose it is.
+    inv(['suggestions']);
+    inv(['inbox', 'count']);
+    return;
   } else if (type === 'agent.proposal') {
     // Proposed, approved, declined: the task's cards and the Inbox. The frame
     // carries ids only; what a card says is read for this reader.

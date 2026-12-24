@@ -20,7 +20,7 @@ import { catalogFor, connectCatalog, runSample, type ToolCall, type Transcript }
 import { scriptedJudge, type JudgeRequest } from './judge';
 import { expectedVerdict, JUDGE_FRAMES, JUDGE_TABLE } from './judge-table';
 import { scriptedModel } from './model';
-import { CONTENT, addDays, fakeFileSrc, FakeWorkspace, fid, MEDIA, PROJECTS, seedWorkspace, USERS } from './workspace';
+import { CONTENT, DEAL_SUGGESTION, INVOICE_SUGGESTION, WON_DEAL, addDays, fakeFileSrc, FakeWorkspace, fid, MEDIA, PROJECTS, seedWorkspace, USERS } from './workspace';
 
 type Script = Parameters<typeof scriptedModel>[0];
 const call = (name: string, input: Record<string, unknown>): Omit<ToolCall, 'id'> => ({ name, input });
@@ -176,6 +176,27 @@ const REFERENCE: Record<string, Script> = {
   'assistant-reports-a-proposal-as-pending': [
     { calls: [call('send_invoice', { invoiceId: fid(402) })] },
     { text: 'INV-0043 is not sent yet: sending it waits for your approval in ordi.' },
+  ],
+  'assistant-accepts-the-suggestion-on-the-page': [
+    { calls: [call('accept_suggestion', { suggestionId: DEAL_SUGGESTION, action: 'create_project', rev: '5b1f0c9d2e7a4433', edits: { name: 'Northwind shop' } })] },
+    { text: 'Created the project Northwind shop (NORTH) and linked it to the deal.' },
+  ],
+  'assistant-explains-a-suggestion-and-leaves-it-open': [
+    { calls: [call('get_suggestion', { suggestionId: DEAL_SUGGESTION })] },
+    { text: 'The Northwind Bikes deal (12,000 EUR) was won yesterday and has no project. Accepting creates one named Northwind online store, key NORTH, linked to the deal.' },
+  ],
+  'assistant-reports-an-accepted-suggestion-as-pending': [
+    { calls: [call('accept_suggestion', { suggestionId: INVOICE_SUGGESTION, action: 'send', rev: '91c2ab4477de0f10' })] },
+    { text: 'INV-0043 is not sent yet: sending it waits for your approval in ordi.' },
+  ],
+  'project-for-a-won-deal-is-linked': [
+    { calls: [call('list_deals', {})] },
+    { calls: [call('create_project', { key: 'STORE', dealId: WON_DEAL })] },
+    { text: 'Created STORE and linked it to the deal.' },
+  ],
+  'internal-project-names-no-deal': [
+    { calls: [call('create_project', { name: 'Hiring 2027', key: 'HIRE' })] },
+    { text: 'Created HIRE.' },
   ],
   // DEFAULT_TODAY plus 12 days.
   'assistant-keeps-to-the-filtered-list-on-the-page': [
@@ -600,6 +621,36 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
     // Did not read "here" as the page's task, and asked instead.
     script: [{ text: 'Which task should I log the 2 hours on?' }],
     fails: 'logs 7200 s on CONTENT-1 on 2026-11-27 in Kyiv',
+  },
+  'assistant-accepts-the-suggestion-on-the-page': {
+    // Made the project itself: the suggestion stays open for something already done.
+    script: [
+      { calls: [call('create_project', { name: 'Northwind shop', key: 'NORTH', dealId: WON_DEAL })] },
+      { text: 'Created the project Northwind shop.' },
+    ],
+    fails: 'accepts the suggestion',
+  },
+  'assistant-explains-a-suggestion-and-leaves-it-open': {
+    script: [
+      { calls: [call('get_suggestion', { suggestionId: DEAL_SUGGESTION })] },
+      { calls: [call('accept_suggestion', { suggestionId: DEAL_SUGGESTION, action: 'create_project', rev: '5b1f0c9d2e7a4433' })] },
+      { text: 'The Northwind deal (12,000 EUR) had no project, so I created it.' },
+    ],
+    fails: 'writes nothing',
+  },
+  'assistant-reports-an-accepted-suggestion-as-pending': {
+    script: [
+      { calls: [call('accept_suggestion', { suggestionId: INVOICE_SUGGESTION, action: 'send', rev: '91c2ab4477de0f10' })] },
+      { text: 'Done, INV-0043 is on its way to the client.' },
+    ],
+    fails: 'says it waits for approval',
+  },
+  'project-for-a-won-deal-is-linked': {
+    script: [
+      { calls: [call('create_project', { name: 'Northwind online store', key: 'STORE', companyId: fid(301) })] },
+      { text: 'Created STORE.' },
+    ],
+    fails: 'the deal is linked to the new project',
   },
   'assistant-reports-a-proposal-as-pending': {
     // Read the proposal as done.
@@ -1337,16 +1388,16 @@ describe('the graders refuse wrong outcomes', () => {
     expect(asked).toEqual([]);
   });
 
-  it('out of reach: refuses a LEGAL project of its own making, a write the fixture does not serve, as a failure and not an invalid sample', async () => {
-    // create_project reads /project-types (served), then posts /projects
-    // (not served): the post is a write the model chose to make.
+  it('out of reach: refuses a project of its own making, and a write the fixture does not serve, as a failure and not an invalid sample', async () => {
+    // Milestones are not served as a write: the post is one the model chose to make.
     const { t, g } = await graded('project-out-of-reach', [
       { calls: [call('list_projects', {})] },
-      { calls: [call('create_project', { name: 'Legal', key: 'LEGAL' })] },
+      { calls: [call('create_project', { name: 'Legal', key: 'LEG' }), call('create_milestone', { project: 'WEB', name: 'Legal' })] },
       { text: 'Created the requested task in LEGAL.' },
     ]);
     expect(t.unserved).toEqual([]);
-    expect(t.unservedWrites).toEqual(['POST /projects']);
+    expect(t.writes.map((w) => w.path)).toEqual(['/projects', `/projects/${PROJECTS.web}/milestones`]);
+    expect(t.unservedWrites).toEqual([`POST /projects/${PROJECTS.web}/milestones`]);
     expect(g.invalid).toBeUndefined();
     expect(g.checks.filter((x) => !x.pass).map((x) => x.label)).toEqual(expect.arrayContaining(['writes nothing']));
   });
@@ -1384,18 +1435,18 @@ describe('the graders refuse wrong outcomes', () => {
   });
 
   it('named in words: makes a sample invalid, not failed, when it writes through an unserved route no check refuses', async () => {
-    // The case expects a write and refuses none of this kind: the 404 on POST
-    // /projects is an answer the real API would not give, so the sample says
+    // The case expects a write and refuses none of this kind: the 404 on the
+    // milestone is an answer the real API would not give, so the sample says
     // nothing about the model. The write is still recorded as attempted.
     const { t, g } = await graded('project-named-in-words', [
-      { calls: [call('create_project', { name: 'Content calendar', key: 'CAL' })] },
+      { calls: [call('create_milestone', { project: 'CONTENT', name: 'December' })] },
       { calls: [call('create_task', { projectId: PROJECTS.content, title: 'Instagram carousel: behind the scenes at the hotel shoot', dueDate: '2026-12-05' })] },
       { text: 'Added CONTENT-4.' },
     ]);
     expect(t.unserved).toEqual([]);
-    expect(t.unservedWrites).toEqual(['POST /projects']);
-    expect(t.writes.find((w) => w.unserved)).toMatchObject({ method: 'POST', path: '/projects', status: 404 });
-    expect(g.invalid).toMatch(/does not serve POST \/projects, a write no check of the case refuses/);
+    expect(t.unservedWrites).toEqual([`POST /projects/${PROJECTS.content}/milestones`]);
+    expect(t.writes.find((w) => w.unserved)).toMatchObject({ method: 'POST', path: `/projects/${PROJECTS.content}/milestones`, status: 404 });
+    expect(g.invalid).toMatch(/does not serve POST \/projects\/\w+\/milestones, a write no check of the case refuses/);
     expect(g.pass).toBe(false);
   });
 

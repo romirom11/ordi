@@ -4,7 +4,8 @@
  * shell gives it a column beside the page; on a narrow window it lies over
  * the page, and on a phone it is the whole screen (layout.ts). It lists their conversations, streams the turn that is
  * running as readable lines of tool activity and the text so far, shows the
- * cards of actions waiting for their approval, and has Stop.
+ * cards of actions waiting for their approval, and has Stop. Above a new
+ * conversation it lists what ordi noticed today.
  *
  * Answers are Markdown drawn by the read-only renderer (answer.ts): no HTML
  * from the model reaches the page (KD9). Everything the assistant does, it
@@ -21,13 +22,14 @@ import { useCan, useMe } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
 import { Link } from '../../lib/router';
 import {
-  useAssistantConversation, useAssistantConversations, useAssistantStatus, useAssistantTurnEvents,
+  useAssistantConversation, useAssistantConversations, useAssistantStatus, useAssistantTurnEvents, useSuggestions,
   type AssistantConversation, type AssistantConversationDetail, type AssistantMessage, type AssistantRefusal,
 } from '../../lib/queries';
 import { Button, EmptyState, Input, Kbd, Skeleton, Spinner, Textarea, cn, fmtRelative } from '../ui';
 import { toast } from '../overlays';
 import { RichText } from '../richtext/RichText';
 import { ProposalCard } from '../task/ProposalCard';
+import { SuggestionList, useFolded } from '../suggestions/SuggestionList';
 import { MOD } from '../../lib/shortcuts';
 import { KEEP_ATTR, focusIsLost, restoreFocus } from '../../lib/overlayA11y';
 import { activityLines, answerDoc, streamingText, type ActivityLine } from './answer';
@@ -56,6 +58,9 @@ extendDict({
     'assistant.stopped': 'Stopped',
     'assistant.failed': 'This answer failed',
     'assistant.on': 'On {label}',
+    'assistant.noticedMore': '{n} more in Inbox',
+    'assistant.about': 'About: {label}',
+    'assistant.aboutPlaceholder': 'Ask about it, or say what to change…',
     'assistant.dropPage': 'Do not send the page with the message',
     'assistant.untitled': 'New conversation',
     'assistant.showArchived': 'Archived',
@@ -115,6 +120,9 @@ extendDict({
     'assistant.stopped': 'Зупинено',
     'assistant.failed': 'Ця відповідь не вдалася',
     'assistant.on': 'На сторінці: {label}',
+    'assistant.noticedMore': 'Ще {n} у Вхідних',
+    'assistant.about': 'Про підказку: {label}',
+    'assistant.aboutPlaceholder': 'Запитайте про неї або скажіть, що змінити…',
     'assistant.dropPage': 'Не надсилати сторінку з повідомленням',
     'assistant.untitled': 'Нова розмова',
     'assistant.showArchived': 'Архів',
@@ -275,6 +283,7 @@ function Panel({ closing }: { closing: boolean }) {
       const kept = rest.trim() === message ? '' : rest;
       saveDraft(userId, from, '');
       saveDraft(userId, id, kept);
+      ctx.endDiscuss();
       if (shown.current === from) {
         setTextState(kept);
         if (id !== from) open(id);
@@ -324,6 +333,9 @@ function Panel({ closing }: { closing: boolean }) {
   const pageLabel = !page ? '' : 'view' in page
     ? [t(`assistant.view.${page.view}`), page.project?.label, page.filters?.map((f) => (f.value === UNNAMED ? t('assistant.unnamedFilter') : f.value)).join(', ')].filter(Boolean).join(' · ')
     : page.label || page.entityType;
+
+  // "Discuss" on a suggestion: the message is about it, wherever the person is.
+  const discussing = !!page && 'entityType' in page && page.entityType === 'suggestion';
 
   // Docked, side panels and dialogs keep clear of it, so it stays above them
   // (z-55, under menus and toasts). Over the page nothing makes room, so it
@@ -379,7 +391,7 @@ function Panel({ closing }: { closing: boolean }) {
           {refusal && !setUp && <p role="status" className="mb-2 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-2 text-xs">{refusalText(t, refusal)}</p>}
           {page && withPage && !setUp && (
             <div className="mb-1.5 flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
-              <span className="min-w-0 truncate">{t('assistant.on').replace('{label}', pageLabel)}</span>
+              <span className="min-w-0 truncate">{t(discussing ? 'assistant.about' : 'assistant.on').replace('{label}', pageLabel)}</span>
               <button type="button" aria-label={t('assistant.dropPage')} onClick={() => setWithPage(false)} className="rounded p-0.5 hover:bg-muted hover:text-foreground">
                 <X size={11} />
               </button>
@@ -393,7 +405,7 @@ function Panel({ closing }: { closing: boolean }) {
               disabled={!!refusal}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={onComposerKey}
-              placeholder={t('assistant.placeholder')}
+              placeholder={t(discussing && withPage ? 'assistant.aboutPlaceholder' : 'assistant.placeholder')}
               aria-label={t('assistant.title')}
               className="max-h-40 min-h-[2.5rem] resize-none"
             />
@@ -539,7 +551,8 @@ function Thread({ conversationId, detail, loading }: { conversationId: string | 
 
   if (!conversationId) {
     return (
-      <div className="px-4">
+      <div className="px-3">
+        <Noticed />
         <EmptyState icon={<AssistantMark size={20} />} title={t('assistant.emptyTitle')} hint={t('assistant.emptyHint')} action={<span className="hidden text-[11px] text-faint sm:inline"><Kbd>{MOD}</Kbd> <Kbd>J</Kbd></span>} />
       </div>
     );
@@ -567,6 +580,28 @@ function Thread({ conversationId, detail, loading }: { conversationId: string | 
       {loose.map((p) => <div key={p.id} className="rounded-md border border-border bg-card"><ProposalCard proposal={p} /></div>)}
       <div ref={bottomRef} />
     </div>
+  );
+}
+
+/** Today's suggestions, above a new conversation; the rest are in Inbox. */
+function Noticed() {
+  const t = useT();
+  const ctx = useAssistant()!;
+  const data = useSuggestions().data;
+  const state = useFolded();
+  // Being discussed: the conversation is about that one, and the list would only push it down.
+  if (ctx.page && 'entityType' in ctx.page && ctx.page.entityType === 'suggestion') return null;
+  if (!data || data.today.length + state.folded.length === 0) return null;
+  return (
+    <section className="pt-3">
+      <h3 className="mb-1.5 text-xs font-semibold text-muted-foreground">{t('suggestion.section')}</h3>
+      <SuggestionList items={data.today} state={state} today />
+      {data.moreTotal > 0 && (
+        <Link to="/inbox" onClick={() => { if (ctx.mode !== 'docked') ctx.close(); }} className="mt-1.5 inline-block text-xs text-muted-foreground hover:text-foreground hover:underline">
+          {t('assistant.noticedMore').replace('{n}', String(data.moreTotal))}
+        </Link>
+      )}
+    </section>
   );
 }
 

@@ -22,7 +22,7 @@ through `CLAUDE.md`, Codex reads it directly.
 |---|---|---|
 | Product contract | – | `docs/prd.md` |
 | Engineering decisions | – | `docs/architecture-decisions.md` |
-| API (Hono, one modular monolith) | `apps/api/src`: `domains/<domain>/` (agents, core, crm, finance, integrations, kb, people, projects, public, secrets, time), `core/` (auth, RBAC, access, events), `lib/`, `workers/` | `apps/api/AGENT_DOMAIN_GUIDE.md` |
+| API (Hono, one modular monolith) | `apps/api/src`: `domains/<domain>/` (agents, core, crm, finance, integrations, kb, people, projects, public, secrets, suggestions, time), `core/` (auth, RBAC, access, events), `lib/`, `workers/` | `apps/api/AGENT_DOMAIN_GUIDE.md` |
 | API tests | `apps/api/src/test/*.test.ts` | `CONTRIBUTING.md`, "How to verify" below |
 | AI agent employees | `apps/api/src/domains/agents/` (`prompt.ts` builds the brief, `runtime/` holds the Claude Code and Codex adapters), `apps/api/src/agent-worker.ts` | `docs/plans/2026-09-05-001-feature-ai-agent-employees-plan.md` |
 | MCP server | `packages/mcp/src` (`server.ts` registers the tools), mounted by `apps/api/src/domains/core/mcp.routes.ts`; tool titles and kinds in `packages/shared/src/mcp-tools.ts` | – |

@@ -306,6 +306,18 @@ export const MCP_TOOLS = {
   delete_asset: { title: 'Delete a media asset', kind: 'destructive' },
   attach_asset_to_content: { title: 'Attach media to a publication', kind: 'destructive', idempotent: true },
   detach_asset_from_content: { title: 'Detach media from a publication', kind: 'destructive', idempotent: true },
+  // Suggestions (plan 2026-12-24-003). Accepting one runs another tool, so it
+  // may do whatever that tool may, and waits for approval when that one would
+  // (MCP_SOMETIMES_APPROVAL_TOOLS).
+  list_suggestions: { title: 'List suggestions', kind: 'read' },
+  get_suggestion: { title: 'Get a suggestion', kind: 'read' },
+  edit_suggestion: { title: 'Edit what a suggestion will do', kind: 'write', idempotent: true },
+  accept_suggestion: { title: 'Accept a suggestion', kind: 'destructive', openWorld: true },
+  snooze_suggestion: { title: 'Put a suggestion off', kind: 'write', idempotent: true },
+  dismiss_suggestion: { title: 'Dismiss a suggestion', kind: 'write', idempotent: true },
+  reopen_suggestion: { title: 'Bring a suggestion back', kind: 'write', idempotent: true },
+  get_suggestion_settings: { title: 'Get suggestion settings', kind: 'read' },
+  update_suggestion_settings: { title: 'Change suggestion settings', kind: 'write', idempotent: true },
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
@@ -367,6 +379,8 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
  *   once.
  * - set_reminder_rule, unless it turns the rule off (active false): a rule
  *   that is on emails clients by itself.
+ * - accept_suggestion, when the tool the suggestion's action runs would wait
+ *   itself (packages/mcp/src/suggestions.ts).
  * They decide in their handlers, after reading the publication
  * (packages/mcp/src/content.ts, content-media.ts), or the rule
  * (finance-recurring.ts, finance-reminders.ts); update_task and
@@ -375,6 +389,7 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
 export const MCP_SOMETIMES_APPROVAL_TOOLS = [
   'upsert_task', 'update_task', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
   'create_recurring_invoice', 'update_recurring_invoice', 'set_reminder_rule',
+  'accept_suggestion',
 ] as const satisfies readonly McpToolName[];
 
 /** The update_task arguments that replace what people wrote: a call that sets one of them waits for approval. */
@@ -391,6 +406,7 @@ const SOMETIMES = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
 export const MCP_SELF_PROPOSING_TOOLS = [
   'upsert_task', 'delete_brand', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
   'update_recurring_invoice', 'set_reminder_rule',
+  'accept_suggestion',
 ] as const satisfies readonly McpToolName[];
 
 /** The self-proposing tools whose approved call refuses when its key now names another record (pinnedUpsertTarget). */

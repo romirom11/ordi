@@ -9,11 +9,14 @@ import {
 } from '../constants';
 
 export const projectInputSchema = z.object({
-  name: z.string().min(1),
+  /** May be left out with dealId: the project is then named after the deal. */
+  name: z.string().min(1).optional(),
   key: z.string().regex(/^[A-Z]{2,5}$/, '2-5 uppercase letters'),
   /** Required – every project has a user-configurable type. "Type requires a client" is validated server-side against the type row. */
   projectTypeId: idSchema,
   companyId: idSchema.nullable().optional(),
+  /** The deal the project delivers: linked in the same step, and its title and client are the defaults. Refused when it has a project already. */
+  dealId: idSchema.optional(),
   templateSourceId: idSchema.nullable().optional(),
   visibility: z.enum(VISIBILITY).default('workspace'),
   leadId: idSchema.nullable().optional(),
@@ -22,7 +25,7 @@ export const projectInputSchema = z.object({
   description: z.string().nullable().optional(),
   estimateUnit: z.enum(ESTIMATE_UNITS).default('hours'),
   customFields: customFieldsSchema.optional(),
-});
+}).refine((v) => !!v.name || !!v.dealId, { message: 'Required', path: ['name'] });
 
 /**
  * Project resources (Overview → Resources): links, files and KB pages in one

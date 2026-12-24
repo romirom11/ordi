@@ -102,7 +102,8 @@ export interface InboxData {
   totals: { waitingOnYou: number; proposals: number };
 }
 
-export interface InboxCount { waitingOnYou: number; approvals: number; proposals: number; total: number }
+/** `suggestions`: today's that have not been seen. */
+export interface InboxCount { waitingOnYou: number; approvals: number; proposals: number; suggestions: number; total: number }
 
 export const taskLink = (task: InboxTaskRef): string => `/projects/${task.projectId}/tasks/${task.id}`;
 

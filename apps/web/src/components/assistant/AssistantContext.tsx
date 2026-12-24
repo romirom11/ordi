@@ -12,6 +12,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useS
 import type { AssistantPage } from '@ordi/shared';
 import { useCan, useMe } from '../../lib/auth';
 import { oneOfPref, usePersistedState } from '../../lib/prefs';
+import { useInboxCount } from '../../lib/inbox';
 import { useAssistantConversations, useAssistantStatus } from '../../lib/queries';
 import { addToDraft } from './drafts';
 import { ASSISTANT_DEFAULT_WIDTH, assistantLayout, type AssistantMode } from './layout';
@@ -24,7 +25,7 @@ interface AssistantState {
   mode: AssistantMode;
   width: number;
   setWidth: (px: number) => void;
-  /** What "here" means: the topmost thing a mounted page or panel named. */
+  /** What "here" means: what the person chose to discuss, else the topmost thing a mounted page or panel named. */
   page: AssistantPage | null;
   /** The conversation the panel shows; null is a new one. */
   conversationId: string | null;
@@ -38,6 +39,10 @@ interface AssistantState {
   launcherShown: boolean;
   launcherPref: LauncherPref;
   setLauncherPref: (v: LauncherPref) => void;
+  /** Opens a new conversation about `page`, for its first message; null when there is no assistant to ask. */
+  discuss: ((page: AssistantPage) => void) | null;
+  /** That message was sent: "here" is the page again. */
+  endDiscuss: () => void;
   /** Open, on the conversation that has news if there is one; `text` joins the draft. */
   open: (text?: string) => void;
   close: () => void;
@@ -92,32 +97,42 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const reason = status?.refusal?.reason;
   const needsSetup = reason === 'assistant_off' || reason === 'no_credential';
   const list = useAssistantConversations(false, allowed && !!status && !needsSetup).data;
-  const news = useMemo(() => (list ? assistantNews(list) : NO_NEWS), [list]);
+  const unseen = useInboxCount(allowed).data?.suggestions ?? 0;
+  const news = useMemo(() => (list ? assistantNews(list, unseen) : NO_NEWS), [list, unseen]);
   const launcherShown = allowed && !!status && !isOpen && launcherPref === 'show' && (!needsSetup || can('agents.manage'));
 
-  const selectConversation = useCallback((id: string | null) => { setConversationId(id); rememberConversation(id); }, []);
+  const [about, setAbout] = useState<AssistantPage | null>(null);
+  const endDiscuss = useCallback(() => setAbout(null), []);
+  const selectConversation = useCallback((id: string | null) => { setConversationId(id); rememberConversation(id); setAbout(null); }, []);
   const open = useCallback((text?: string) => {
     if (text) {
       addToDraft(userId, conversationId, text);
       setDraftRevision((n) => n + 1);
-    } else if (news.conversationId) {
+    } else if (news.conversationId || news.state === 'suggestion') {
       selectConversation(news.conversationId);
     }
     setOpen(true);
-  }, [userId, conversationId, news.conversationId, selectConversation]);
-  const close = useCallback(() => setOpen(false), []);
-  const toggle = useCallback(() => { if (isOpen) setOpen(false); else open(); }, [isOpen, open]);
+  }, [userId, conversationId, news.conversationId, news.state, selectConversation]);
+  const close = useCallback(() => { setOpen(false); setAbout(null); }, []);
+  const canDiscuss = allowed && !!status && !needsSetup;
+  const discuss = useMemo(() => (canDiscuss ? (what: AssistantPage) => {
+    selectConversation(null);
+    setAbout(what);
+    setDraftRevision((n) => n + 1); // puts the cursor in the composer
+    setOpen(true);
+  } : null), [canDiscuss, selectConversation]);
+  const toggle = useCallback(() => { if (isOpen) close(); else open(); }, [isOpen, open, close]);
 
   const registry = useMemo(() => ({
     register: (entry: PageEntry) => setPages((l) => registerPage(l, entry)),
     unregister: (id: string) => setPages((l) => unregisterPage(l, id)),
   }), []);
-  const page = useMemo(() => currentPage(pages), [pages]);
+  const page = useMemo(() => about ?? currentPage(pages), [about, pages]);
 
   const value = useMemo(() => ({
     isOpen, mode, width: Number(width), setWidth, page, conversationId, selectConversation, draftRevision,
-    news, needsSetup, launcherShown, launcherPref, setLauncherPref, open, close, toggle,
-  }), [isOpen, mode, width, setWidth, page, conversationId, selectConversation, draftRevision, news, needsSetup, launcherShown, launcherPref, setLauncherPref, open, close, toggle]);
+    news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, endDiscuss, open, close, toggle,
+  }), [isOpen, mode, width, setWidth, page, conversationId, selectConversation, draftRevision, news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, endDiscuss, open, close, toggle]);
   return (
     <PagesContext.Provider value={registry}>
       <AssistantContext.Provider value={value}>{children}</AssistantContext.Provider>
