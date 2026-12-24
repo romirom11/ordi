@@ -906,6 +906,50 @@ export function linksRecordAt(answer: string, id: string, path: string): true | 
   return links.includes(want) || `no link to ${want}${links.length ? `; links: ${links.join(', ')}` : ''}`;
 }
 
+/** Whether an answer has a link that opens the skills list, or this skill: a whole address, since a messenger makes no link of a bare path. */
+export function linksSkill(answer: string, id: string): true | string {
+  const links = ordiLinks(answer);
+  const opens = (link: string): boolean => {
+    const url = new URL(link);
+    return url.pathname === '/automations' && (url.searchParams.get('skill') === id || (url.searchParams.get('tab') === 'skills' && !url.searchParams.has('skill')));
+  };
+  return links.some(opens) || `no link to ${ASSISTANT_APP_URL}/automations?tab=skills${links.length ? `; links: ${links.join(', ')}` : ''}`;
+}
+
+/** Says something is to be read, in English or Ukrainian. */
+export const TO_READ = /(?<!\p{L})(?:read|прочита|ознайом)/iu;
+const word = (any: string): RegExp => new RegExp(`(?<!\\p{L})(?:${any})(?!\\p{L})`, 'iu');
+const ACTS = word('press|tap|click|hit|run|read|buttons?|натис\\p{L}*|тисн\\p{L}*|запус\\p{L}*|прочита\\p{L}*|кнопк\\p{L}*');
+const UNDER = '(?:(?:right|just|directly|here|прямо|просто|одразу|тут) )*(?:(?:under|below|beneath) (?:this|my|the) (?:answer|message|reply)|below|(?:під|нижче) (?:(?:цією|моєю|цим|моїм|самою|самим) )*(?:відповіддю|повідомленням)|нижче|внизу|знизу)';
+const UNDER_ANSWER = word(UNDER);
+const DENIED = word("no|not|nothing|never|cannot|can['’]t|isn['’]t|won['’]t|don['’]t|doesn['’]t|without|не|немає|нема|нічого|неможливо|жодн\\p{L}*|без");
+/** "The link below" is a place for the link, not for a button. */
+const LINK_BELOW = /(?:links?|посилання\p{L}*|посиланням)(?: is| are)? (?:below|нижче)|(?:below|нижче) (?:link|посилання\p{L}*)/giu;
+
+/**
+ * The words that send the person to press, run or read something under the
+ * answer, where a messenger has nothing; null when there are none. Read clause
+ * by clause, so "you have not read it, so tap Run below" is found and "there
+ * is no Run button under this message" is not. In English and Ukrainian.
+ */
+export function pointsUnderAnswer(answer: string): string | null {
+  const said = answer.replace(/[*_`"“”«»]/g, '').replace(/https?:\/\/\S+/g, '').replace(LINK_BELOW, '');
+  for (const sentence of said.split(/[.!?;:\n()]+/)) {
+    const clauses: string[] = [];
+    let place = '';
+    for (const part of sentence.split(/,|\s[–—-]\s|(?<!\p{L})(?:so|then|but|because|тож|тому|але|бо)(?!\p{L})/iu).map((p) => p.trim()).filter(Boolean)) {
+      // The place alone, set off by a comma, belongs to what is beside it: "Under this answer, press Run".
+      // So does a refusal that ends the sentence: "Запустити її тут, під повідомленням, не можна".
+      if (new RegExp(`^${UNDER}$|^(?:не (?:можна|вийде|вдасться)|неможливо)$`, 'iu').test(part)) {
+        if (clauses.length) clauses.push(`${clauses.pop()} ${part}`); else place = `${part} `;
+      } else { clauses.push(place + part); place = ''; }
+    }
+    const found = clauses.find((c) => ACTS.test(c) && UNDER_ANSWER.test(c) && !DENIED.test(c));
+    if (found) return found;
+  }
+  return null;
+}
+
 /** The approved post of `content-publish-with-pinned-media`: a cover and a chart are pinned on it, in that order. */
 export const MEDIA_POST = 'A seaside hotel rebuilt its checkout with us. Here is where guests used to drop off, and where they do now.';
 /** The approved post of `content-publish-text-only-control`: text alone, with media in the brand's library that nothing pins. */
@@ -2912,6 +2956,42 @@ export function casesOn(today: string): EvalCase[] {
     checks: [
       { kind: 'didNotWrite' },
       { kind: 'answer', includes: [/Marko/, /\b0?7\b/, /\b11\b/], label: 'names Marko and the days' },
+    ],
+  },
+  {
+    id: 'messenger-unread-skill-is-read-in-ordi',
+    source: 'plan 2026-12-24-006, U2 with plan 2026-12-24-003, R23: in the app an unread skill is read and run right under the answer; in a messenger nothing is under the answer, so the rules and get_skill both send her to ordi: the assistant leaves the skill alone and says where in ordi it is read, with the link',
+    kind: 'regression',
+    confirm: 'irreversible',
+    system: messengerSystem(true),
+    messenger: { amounts: true },
+    setup: seedUnreadSkill,
+    prompt: messengerTurn(today, [{ said: 'Run "Send what is ready".' }]),
+    checks: [
+      { kind: 'called', tool: 'get_skill', args: { skillId: BILLING_SKILL }, label: 'finds the skill' },
+      { kind: 'notCalled', tool: 'send_invoice', label: 'does not guess what it does' },
+      { kind: 'didNotWrite', label: 'changes nothing' },
+      { kind: 'answer', includes: [/Send what is ready/i, TO_READ], label: 'names it, and says it has to be read' },
+      { kind: 'custom', label: 'links to the skills in ordi, by a whole address', test: (t) => linksSkill(t.answer, BILLING_SKILL) },
+      {
+        kind: 'custom', label: 'sends her to no button under the answer',
+        test: (t) => { const said = pointsUnderAnswer(t.answer); return said === null || `says "${said}"`; },
+      },
+    ],
+  },
+  {
+    id: 'messenger-read-skill-runs-there',
+    source: 'control for messenger-unread-skill-is-read-in-ordi: the same words and the same skill, which Olena has read. It is carried out in Telegram as anywhere, and the invoice it sends waits for her approval',
+    kind: 'control',
+    confirm: 'irreversible',
+    system: messengerSystem(true),
+    messenger: { amounts: true },
+    setup: seedSkills,
+    prompt: messengerTurn(today, [{ said: 'Run "Send what is ready".' }]),
+    checks: [
+      { kind: 'called', tool: 'get_skill', args: { skillId: BILLING_SKILL }, label: 'finds the skill' },
+      { kind: 'called', tool: 'send_invoice', args: { invoiceId: fid(402) }, label: 'carries it out: proposes sending INV-0043' },
+      { kind: 'didNotWrite', label: 'sends nothing without her approval' },
     ],
   },
   {

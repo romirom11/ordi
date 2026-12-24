@@ -94,6 +94,12 @@ export interface BuildServerOptions {
    * amounts in what the others return.
    */
   restrict?: Restrictions;
+  /**
+   * The answer of this turn goes to a messenger, where nothing of ordi's can
+   * be shown under it. Not the same as `restrict`: a messenger's conversation
+   * that goes on in the app stays restricted, and is answered in the app.
+   */
+  answersInMessenger?: boolean;
 }
 
 export function buildServer(client: OrdiClient, options: BuildServerOptions = {}): McpServer {
@@ -298,7 +304,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
 
   registerMyTasksTool(server, client);
   registerSuggestionTools(server, client, { confirm: options.confirm });
-  registerSkillTools(server, client);
+  registerSkillTools(server, client, { answersInMessenger: options.answersInMessenger });
 
   server.tool('get_project_status', 'Project details and task summary. description comes back as plain text, version is what update_project takes as expectedVersion.', { projectId: z.string() },
   ({ projectId }) => wrap(async () => {

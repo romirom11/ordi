@@ -252,8 +252,8 @@ export function catalogFor(c: { confirm?: 'irreversible'; dryRun?: true; messeng
   if (c.messenger) {
     const restrict = c.messenger;
     let n = 0;
-    // As mcp.routes.ts builds it for a messenger turn's token: restricted, and asking first.
-    return (client) => buildServer(client, { preload: 'run', restrict, confirm: { propose: async () => ({ proposalId: `proposal-${++n}`, waitingOn: WAITING_ON }) } });
+    // As mcp.routes.ts builds it for a messenger turn's token: restricted, asking first, and answered in the messenger.
+    return (client) => buildServer(client, { preload: 'run', restrict, answersInMessenger: true, confirm: { propose: async () => ({ proposalId: `proposal-${++n}`, waitingOn: WAITING_ON }) } });
   }
   return c.confirm === 'irreversible' ? confirmingCatalog : undefined;
 }
