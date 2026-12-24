@@ -13,6 +13,7 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { getInstanceUrl, getSessionToken } from './api';
 import { isTauri, notifyDesktop } from './desktop';
 import { useT } from './i18n';
+import { invalidateChanged } from './invalidate';
 import { notifLink, notifText } from './notifications';
 import { useNavigate } from './router';
 import { loadPref, oneOfPref } from './prefs';
@@ -91,7 +92,7 @@ function appendRunEvent(qc: QueryClient, data: any): void {
 
 /** Map event families to the query keys they invalidate. */
 function invalidateFor(qc: QueryClient, type: string, data: any): void {
-  const inv = (key: unknown[]) => qc.invalidateQueries({ queryKey: key });
+  const inv = (key: unknown[]) => invalidateChanged(qc, key);
   if (type.startsWith('task.') || type.startsWith('cycle.') || type.startsWith('git.')) {
     inv(['tasks']);
     if (data?.taskId || (data?.aggregateType === 'task' && data?.aggregateId)) inv(['task', data.taskId ?? data.aggregateId]);
@@ -251,9 +252,9 @@ export function useRealtime(): { reconnecting: boolean } {
       let data: any = {};
       try { data = JSON.parse(raw); } catch { /* ignore */ }
       if (type === 'notification.created') {
-        qc.invalidateQueries({ queryKey: ['notifications'] });
+        invalidateChanged(qc, ['notifications']);
         // A mention or a question put to me: the Inbox has news too.
-        qc.invalidateQueries({ queryKey: ['inbox'] });
+        invalidateChanged(qc, ['inbox']);
         personalPing(data, tRef.current, (to) => navigateRef.current(to));
         return;
       }
@@ -271,7 +272,7 @@ export function useRealtime(): { reconnecting: boolean } {
             controller.signal,
             () => {
               setReconnecting(false);
-              if (missedUpdates) void qc.invalidateQueries();
+              if (missedUpdates) invalidateChanged(qc);
               missedUpdates = false;
             },
           );

@@ -7,6 +7,10 @@
 import { test, expect, type Page } from '@playwright/test';
 import { api, login } from './utils';
 
+type Conversations = { data: Array<{ id: string; title: string }> };
+/** The conversations there were before the test; unset while it has not looked. */
+let earlier: Set<string> | undefined;
+
 /** Claude access and the assistant on, as someone who manages agents sets them up. */
 async function assistantOn(page: Page): Promise<void> {
   await login(page);
@@ -15,7 +19,19 @@ async function assistantOn(page: Page): Promise<void> {
     await api(page, 'post', '/agent-credentials', { provider: 'anthropic', kind: 'api_key', label: 'E2E key', secret: 'sk-ant-e2e-not-a-real-key-0000' });
   }
   await api(page, 'patch', '/assistant/settings', { enabled: true });
+  earlier = new Set((await api<Conversations>(page, 'get', '/assistant/conversations')).data.map((c) => c.id));
 }
+
+// What a test started is put away, also when it failed: the assistant opens on
+// an unread answer, which would take the next test to another conversation.
+test.afterEach(async ({ page }) => {
+  const kept = earlier;
+  earlier = undefined;
+  if (!kept) return;
+  for (const { id } of (await api<Conversations>(page, 'get', '/assistant/conversations')).data) {
+    if (!kept.has(id)) await api(page, 'patch', `/assistant/conversations/${id}`, { archived: true });
+  }
+});
 
 const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Assistant' });
 const launcher = (page: Page) => page.locator('[data-assistant-launcher]');
@@ -42,6 +58,36 @@ test('the shortcut opens the assistant, and a message gets its answer', async ({
   await expect(panel).toHaveCount(0);
   // The launcher is back in its corner, with focus.
   await expect(launcher(page)).toBeFocused();
+});
+
+test('a change that lands while a conversation is still opening is shown', async ({ page }) => {
+  await assistantOn(page);
+  await page.goto('/');
+  // The first read of the new conversation is taken between the end of its turn
+  // and the answer, and arrives after the page has heard of the answer.
+  let held = false;
+  await page.route(/\/assistant\/conversations\/[^/]+$/, async (route) => {
+    if (held || route.request().method() !== 'GET') return route.continue();
+    held = true;
+    const path = `/assistant/conversations/${route.request().url().split('/').pop()!}`;
+    type Detail = { conversation: { activeRun: unknown; unread: boolean }; messages: Array<{ role: string }> };
+    await expect.poll(async () => (await api<Detail>(page, 'get', path)).messages.some((m) => m.role === 'assistant'), { timeout: 30_000 }).toBe(true);
+    // One more change now, so that an event surely comes during this read; the list is read again on it too.
+    const heard = page.waitForResponse(async (r) => r.url().endsWith('/assistant/conversations') && r.request().method() === 'GET'
+      && (await r.json() as Conversations).data.some((c) => c.title === 'Named meanwhile'));
+    await api(page, 'patch', path, { title: 'Named meanwhile' });
+    await heard;
+    // An event just before may have caused that read: after the release, the last one would hide the fault.
+    await page.waitForTimeout(500);
+    const now = await api<Detail>(page, 'get', path);
+    await route.fulfill({ json: { ...now, conversation: { ...now.conversation, title: '', activeRun: null, unread: false }, messages: now.messages.filter((m) => m.role === 'user') } });
+  });
+  await launcher(page).click();
+  await composer(page).fill('Quick one');
+  await composer(page).press('Enter');
+  await expect(sidebar(page).getByText('I heard: Quick one')).toBeVisible({ timeout: 40_000 });
+  await expect(sidebar(page).getByRole('heading', { name: 'Named meanwhile' })).toBeVisible();
+  expect(held).toBe(true);
 });
 
 test('the page makes room for the sidebar, which stays through navigation with its draft and its width', async ({ page }) => {
