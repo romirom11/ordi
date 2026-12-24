@@ -29,6 +29,10 @@ describe('finance tools in the run log', () => {
     for (const tool of tools) expect(Object.keys(MCP_TOOLS), tool).toContain(tool);
     expect(tools.filter((t) => !isPrivateTool(`mcp__ordi__${t}`)), 'finance tools whose calls reach the run log: add a line in private-tools.ts').toEqual([]);
     expect(isPrivateTool('get_company_overview')).toBe(true);
+    // The same figures listed in another section, such as a project's rates.
+    const named = Object.entries(MCP_TOOLS).filter(([, t]) => /\b(invoices?|quotes?|payments?|expenses?|rates?|costs?|profitability|receivables)\b/i.test(t.title)).map(([name]) => name);
+    expect(named).toEqual(expect.arrayContaining(['get_project_rates', 'set_project_rate']));
+    expect(named.filter((t) => !isPrivateTool(t))).toEqual([]);
     // Ordinary work stays readable.
     for (const tool of ['get_task', 'comment_on_task', 'log_time']) expect(isPrivateTool(tool), tool).toBe(false);
   });

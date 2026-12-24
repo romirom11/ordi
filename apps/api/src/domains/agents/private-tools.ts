@@ -31,8 +31,9 @@
  * The finance tools are kept out too, every one in the Finance section of the
  * catalog (finance-run-log.test.ts holds the two together): amounts, hourly
  * rates, costs and client emails need finance permissions, and a reader of
- * the task may have none. get_company_overview goes with them for the
- * receivables it carries. Their lines name no record.
+ * the task may have none. The tools for a project's rates, listed with
+ * the project's, go with them, and get_company_overview for the receivables
+ * it carries. Their lines name no record.
  *
  * Pure, so the worker and the API share it: the worker keeps the result of
  * such a call out of what it sends, and the API (run-events.ts) rewrites the
@@ -42,6 +43,8 @@
 /** The finance tools' lines: nothing of the call is in them, so each is one fixed text. */
 const FINANCE_LINES: Record<string, string> = {
   get_company_overview: "read a client's overview",
+  get_project_rates: "read a project's hourly rates",
+  set_project_rate: "set a project's hourly rate",
   list_overdue_invoices: 'listed overdue invoices',
   get_receivables_aging: 'read what clients owe by age',
   get_finance_summary: 'read the finance summary',
