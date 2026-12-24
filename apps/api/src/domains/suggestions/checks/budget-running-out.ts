@@ -70,7 +70,8 @@ interface Row { id: string; name: string; lead_id: string | null; owner_id: stri
 export const budgetRunningOut = defineCheck<Facts>({
   kind: 'budget_running_out',
   modules: ['time'],
-  permissions: [],
+  // Not a guest's, though one may lead the project: a budget is the team's own.
+  permissions: ['projects.read'],
   label: { en: 'Project budget running out', uk: 'Закінчується бюджет проєкту' },
   hint: {
     en: 'Three quarters of a budget are used, or it will not be enough.',
@@ -103,7 +104,7 @@ export const budgetRunningOut = defineCheck<Facts>({
     const visibilities = await projectVisibilities(db, due.map((p) => p.id));
     return due.flatMap((p) => {
       const rank = (id: string): number => projectAccessRank(access.get(id)!, { visibility: visibilities.get(p.id)!, projectId: p.id });
-      const people = [...new Set([p.lead_id, p.owner_id, ...holders])].filter((id): id is string => !!id && access.has(id) && rank(id) > 0);
+      const people = [...new Set([p.lead_id, p.owner_id, ...holders])].filter((id): id is string => !!id && !!access.get(id)?.permissions.has('projects.read') && rank(id) > 0);
       return ofProject(p, budgets.get(p.id)!, people, access, rank);
     });
   },

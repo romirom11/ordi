@@ -257,16 +257,47 @@ describe('without finance.read (R13)', () => {
   });
 
   it('a private project is not found; a viewer reads and does not set', async () => {
-    const p = await ae2({ visibility: 'private' }, { guest: 'viewer', member: 'member' });
+    const p = await ae2({ visibility: 'private' }, { member: 'member' });
     expect((await as('sales').get(`/projects/${p.id}/budget`)).status).toBe(404);
     expect((await put('sales', p, { hours: 1 })).status).toBe(404);
     expect((await as('sales').del(`/projects/${p.id}/budget`)).status).toBe(404);
-    expect((await read('guest', p)).hours.used).toBe(76);
-    for (const role of ['guest', 'member']) {
-      expect((await put(role, p, { hours: 1 })).status).toBe(403);
-      expect((await as(role).del(`/projects/${p.id}/budget`)).status).toBe(403);
-    }
+    expect((await read('member', p)).hours.used).toBe(76);
+    expect((await put('member', p, { hours: 1 })).status).toBe(403);
+    expect((await as('member').del(`/projects/${p.id}/budget`)).status).toBe(403);
     expect((await as('owner').get('/projects/nope/budget')).status).toBe(404);
+  });
+
+  // A guest used to read the hours. The guest is often the client, and how much of the budget is used is the agency's own
+  // business: no part of it is theirs, whatever their role in the project. The estimates stay, they work by them.
+  it('a guest gets no budget at all, and still the estimates of the tasks', async () => {
+    for (const role of ['viewer', 'admin'] as const) {
+      const p = await ae2({}, { guest: role });
+      const answers = [await as('guest').get(`/projects/${p.id}/budget`), await put('guest', p, { hours: 1 }), await as('guest').del(`/projects/${p.id}/budget`)];
+      for (const r of answers) expect([r.status, (await json(r)).error.message]).toEqual([404, 'Not found']);
+      expect(await stored(p)).toMatchObject({ hours: '100.00' });
+      expect(JSON.stringify(await ok(as('guest').get(`/projects/${p.id}`)))).not.toMatch(/budget/i);
+      const tasks = (await ok(as('guest').get(`/tasks?projectId=${p.id}`))).data;
+      expect(tasks.map((x: any) => Number(x.estimate)).sort()).toEqual([0, 10, 30]);
+    }
+  });
+
+  it('a guest whose role lets them see money reads no history of it either', async () => {
+    const p = await ae2({}, { guest: 'viewer' });
+    await ok(put('owner', p, { amount: 7000, currency: 'EUR' }));
+    const [guest] = await db().select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, idOf('guest')));
+    await db().insert(schema.rolePermissions).values({ roleId: guest!.roleId!, permission: 'finance.read' });
+    expect(await (await as('guest').get(`/audit/entity/project_budget/${p.id}`)).text()).not.toContain('7000');
+    expect(await (await as('owner').get(`/audit/entity/project_budget/${p.id}`)).text()).toContain('7000');
+  });
+
+  it('who set the hours and is a guest by now does not read them in their own activity', async () => {
+    const p = await project({}, { member: 'admin' });
+    await ok(put('member', p, { hours: 100 }));
+    const feed = async () => JSON.stringify((await ok(as('member').get('/dashboard'))).recentActivity);
+    expect(await feed()).toContain('budgetHours');
+    const [guest] = await db().select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, idOf('guest')));
+    await db().update(schema.users).set({ roleId: guest!.roleId }).where(eq(schema.users.id, idOf('member')));
+    expect(await feed()).not.toMatch(/budget/i);
   });
 });
 
@@ -584,6 +615,16 @@ describe('budget_running_out', () => {
     expect((await listOf('finance' as Role))[0]!.actions.map((a) => a.id)).toEqual(['open_budget']);
   });
 
+  it('is not a guest\'s, even one who leads the project: the next person gets it', async () => {
+    await ae2({ leadId: idOf('guest') }, { guest: 'admin' });
+    const [m, ...more] = await found(budgetRunningOut);
+    expect(more).toEqual([]);
+    expect(m!.people).toHaveLength(1);
+    expect(m!.people).not.toContain(idOf('guest'));
+    await pass();
+    expect(await listOf('guest')).toEqual([]);
+  });
+
   it('stands in the scale: gone above a waiting client, going below one, three quarters far below', () => {
     expect([1, 1.25, 2].map(SCORE.budgetUsedUp)).toEqual([90, 95, 100]);
     expect([1.01, 1.16, 1.49].map(SCORE.budgetForecastOver)).toEqual([70, 73, 79]);
@@ -646,6 +687,16 @@ describe('over MCP (R14)', () => {
     const view = await (await mcpAs('member'))('get_project_budget', { project: 'WEB' });
     expect(view.hours.budget).toBe(100);
     expect(JSON.stringify(view)).not.toMatch(MONEY);
+  });
+
+  it('a guest is told there is none, to read, set or remove', async () => {
+    const p = await ae2({ key: 'WEB' }, { guest: 'admin' });
+    const guest = await mcpAs('guest');
+    for (const [tool, args] of [['get_project_budget', {}], ['set_project_budget', { hours: 5 }], ['set_project_budget', { hours: null }], ['remove_project_budget', {}]] as const) {
+      const said = await guest(tool, { project: 'WEB', ...args });
+      expect(said, tool).toContain('Not found');
+    }
+    expect(await stored(p)).toMatchObject({ hours: '100.00' });
   });
 });
 

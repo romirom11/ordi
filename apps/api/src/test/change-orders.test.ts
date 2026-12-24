@@ -590,9 +590,10 @@ describe('what others read', () => {
     const q = await sent();
     await ok(accept(q.id));
     await refused(as('guest').get(`/projects/${project}/change-orders`), 404);
+    await refused(as('guest').get(`/projects/${project}/budget`), 404);
     const task = (await tasksOf())[0]!;
     const seen = JSON.stringify([
-      await budget('guest'), await ok(as('guest').get(`/tasks/${task.id}`)), await ok(as('guest').get(`/tasks?projectId=${project}`)), await ok(as('guest').get(`/projects/${project}`)),
+      await ok(as('guest').get(`/tasks/${task.id}`)), await ok(as('guest').get(`/tasks?projectId=${project}`)), await ok(as('guest').get(`/projects/${project}`)),
     ]);
     for (const word of [q.id, q.number, 'change_order', '960']) expect(seen).not.toContain(word);
   });
