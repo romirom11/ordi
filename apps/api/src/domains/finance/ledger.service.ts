@@ -167,7 +167,7 @@ async function postedSourceTx(sourceType: string, sourceId: string, db: DbOrTx) 
  * Negate a posted transaction: create a mirrored `reversal` and flag the
  * original `void`. Sums over all transactions therefore net to zero.
  */
-async function reverseTransaction(actor: Actor | null, tx: typeof schema.ledgerTransactions.$inferSelect, description: string, db: DbOrTx = getDb().db): Promise<string> {
+async function reverseTransaction(actor: By | null, tx: typeof schema.ledgerTransactions.$inferSelect, description: string, db: DbOrTx = getDb().db): Promise<string> {
   const postings = await db.select().from(schema.ledgerPostings).where(eq(schema.ledgerPostings.transactionId, tx.id));
   const id = ulid();
   await db.insert(schema.ledgerTransactions).values({
@@ -184,7 +184,7 @@ async function reverseTransaction(actor: Actor | null, tx: typeof schema.ledgerT
 }
 
 /** Reverse whatever posted transaction mirrors (sourceType, sourceId). No-op when none. */
-export async function reverseSource(actor: Actor | null, sourceType: string, sourceId: string, description: string, db: DbOrTx = getDb().db): Promise<string | null> {
+export async function reverseSource(actor: By | null, sourceType: string, sourceId: string, description: string, db: DbOrTx = getDb().db): Promise<string | null> {
   const tx = await postedSourceTx(sourceType, sourceId, db);
   if (!tx) return null;
   return reverseTransaction(actor, tx, description, db);
@@ -194,14 +194,14 @@ export async function reverseSource(actor: Actor | null, sourceType: string, sou
 interface InvoiceLike { id: string; number: string; total: string; currency: string; issueDate: string; projectId: string | null; companyId: string | null }
 
 /** Invoice first issued (sent, or marked as sent) → debit Accounts receivable / credit Client billing. */
-export async function postInvoiceSent(actor: By | null, inv: InvoiceLike, db: DbOrTx = getDb().db): Promise<void> {
+export async function postInvoiceSent(actor: By | null, inv: InvoiceLike, db: DbOrTx = getDb().db, date = today()): Promise<void> {
   const total = Number(inv.total);
   if (!(total > 0)) return;
   if (await postedSourceTx('invoice', inv.id, db)) return; // idempotent
   const ar = await systemAccount(SYS.receivable, db);
   const revenue = await systemAccount(SYS.clientBilling, db);
   await createTransaction(actor, {
-    date: today(),
+    date,
     description: `Invoice ${inv.number}`,
     sourceType: 'invoice', sourceId: inv.id, projectId: inv.projectId, companyId: inv.companyId,
     postings: [
@@ -212,7 +212,7 @@ export async function postInvoiceSent(actor: By | null, inv: InvoiceLike, db: Db
 }
 
 /** Issued invoice canceled or deleted → mirrored reversal frees the receivable. */
-export async function reverseInvoice(actor: Actor | null, inv: { id: string; number: string }, reason: 'canceled' | 'deleted', db: DbOrTx = getDb().db): Promise<void> {
+export async function reverseInvoice(actor: By | null, inv: { id: string; number: string }, reason: 'canceled' | 'deleted', db: DbOrTx = getDb().db): Promise<void> {
   await reverseSource(actor, 'invoice', inv.id, `Reversal – invoice ${inv.number} ${reason}`, db);
 }
 
@@ -224,7 +224,7 @@ export async function reverseInvoice(actor: Actor | null, inv: { id: string; num
  * booked at 1:1.
  */
 export async function postPayment(
-  actor: Actor | null,
+  actor: By | null,
   payment: { id: string; amount: number; currency: string; date: string; received?: { amount: number; currency: string } | null },
   inv: { number: string; projectId: string | null; companyId: string | null },
   db: DbOrTx = getDb().db,
@@ -254,13 +254,13 @@ export async function postPayment(
 }
 
 /** Payment deleted → mirrored reversal restores the receivable. */
-export async function reversePayment(actor: Actor | null, paymentId: string, invoiceNumber: string, db: DbOrTx = getDb().db): Promise<void> {
+export async function reversePayment(actor: By | null, paymentId: string, invoiceNumber: string, db: DbOrTx = getDb().db): Promise<void> {
   await reverseSource(actor, 'payment', paymentId, `Reversal – payment on invoice ${invoiceNumber} deleted`, db);
 }
 
 /** Credit note → debit Client billing / credit Accounts receivable: less is owed, less was earned. */
 export async function postCreditNote(
-  actor: Actor | null,
+  actor: By | null,
   note: { id: string; amount: number; date: string },
   inv: { number: string; currency: string; projectId: string | null; companyId: string | null },
   db: DbOrTx = getDb().db,
@@ -281,7 +281,7 @@ export async function postCreditNote(
 }
 
 /** Credit note deleted, or its whole invoice canceled → mirrored reversal. */
-export async function reverseCreditNote(actor: Actor | null, creditNoteId: string, invoiceNumber: string, db: DbOrTx = getDb().db): Promise<void> {
+export async function reverseCreditNote(actor: By | null, creditNoteId: string, invoiceNumber: string, db: DbOrTx = getDb().db): Promise<void> {
   await reverseSource(actor, 'credit_note', creditNoteId, `Reversal – credit note on invoice ${invoiceNumber}`, db);
 }
 

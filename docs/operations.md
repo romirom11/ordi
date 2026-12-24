@@ -272,3 +272,36 @@ WHERE sensitivity = 'sensitive'
 ```
 
 Normal audit is kept indefinitely.
+
+## 9. Repairing finance records of older versions
+
+Versions up to 1.57 could leave finance records wrong: an invoice paid while
+it was still a draft missing from the ledger, a deleted invoice still owed in
+it, hours marked as billed that are on no invoice. The bugs are fixed, but no
+migration touches the records they left. After upgrading, look at them once:
+
+```bash
+docker compose exec api pnpm --filter @ordi/api exec tsx src/repair-finance.ts           # a report, changes nothing
+docker compose exec api pnpm --filter @ordi/api exec tsx src/repair-finance.ts --apply
+```
+
+`--apply` adds the missing ledger entries, dated when the invoice was sent
+(or issued) and the money came, reverses the entries of deleted invoices, and
+releases hours whose invoice is canceled or deleted, so they can be billed.
+Invoices, payments, amounts and dates stay as they are. It is safe while the
+app runs and safe to repeat; back up first all the same (§2).
+
+What the records cannot settle is listed under CHECK and never changed by
+`--apply` alone:
+
+- **Hours whose invoice line is gone.** The client may have been billed for
+  them under another line. The report names a group per project and likely
+  invoice; compare the two, then release the groups that were not billed:
+
+  ```bash
+  docker compose exec api pnpm --filter @ordi/api exec tsx src/repair-finance.ts --release-hours=WEB:INV-2026-0004,APP:none --apply
+  ```
+- **Deleted invoices that had payments.** Whether the money was given back is
+  not on record.
+- **Payments in another currency than their invoice.** Older versions counted
+  them one to one. Delete the payment and record it again with the rate.
