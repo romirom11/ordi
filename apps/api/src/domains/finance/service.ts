@@ -10,9 +10,9 @@ import {
 import { ulid } from 'ulid';
 import {
   computeDocumentTotals, computePaidState, settledAmount, wouldOverpay, computeAging,
-  lineAmount, addMonthsIso, INVOICE_TRANSITIONS, QUOTE_TRANSITIONS,
+  lineAmount, addMonthsIso, INVOICE_TRANSITIONS,
   paymentAccountsOf, invoicePayCurrency, invoicePaymentDetails,
-  type InvoiceFromTimeInput, type InvoiceStatus, type QuoteStatus, type PaymentAccountSettings,
+  type InvoiceFromTimeInput, type InvoiceStatus, type PaymentAccountSettings,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { ApiException, err } from '../../lib/errors';
@@ -20,7 +20,7 @@ import { accessibleProjectIds, assertLiveProject } from '../../core/access';
 import { mergeCustomFields } from '../../core/customfields';
 import { assertAttachable } from '../../core/file-access';
 import { writeActivity } from '../../core/activity';
-import { emit, publishEvent } from '../../core/events';
+import { publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { sendEmailNow } from '../../lib/email';
 import { pickSender, runtimeConfig, type MailSender } from '../../lib/runtime-config';
@@ -28,7 +28,7 @@ import { asLocale, loadBranding, renderEmail, tr, type EmailLocale } from '../..
 import { nextNumber } from './numbering';
 import { resumeDate } from './schedule';
 import { env } from '../../env';
-import { renderInvoicePdf, renderQuotePdf } from './pdf';
+import { renderInvoicePdf } from './pdf';
 import { receivedPayments, revenueInvoices } from './revenue';
 import { isUnbilled } from '../time/billing';
 import { billableProjects, pickTimeInvoice, unbilledTime, unratedTime } from './time-invoice';
@@ -37,7 +37,7 @@ import * as ledger from './ledger.service';
 import type { By, DbOrTx } from './ledger.service';
 
 // ─── helpers ───────────────────────────────────────────────────────────────
-function today(): string {
+export function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
@@ -49,12 +49,12 @@ function withOverdue<T extends InvoiceRow>(inv: T): T & { is_overdue: boolean } 
   return { ...inv, is_overdue: isOverdue(inv) };
 }
 
-function assertTransition(map: Record<string, string[]>, from: string, to: string): void {
+export function assertTransition(map: Record<string, string[]>, from: string, to: string): void {
   if (from === to) return;
   if (!map[from]?.includes(to)) throw err.domain(`Invalid status transition ${from} -> ${to}`);
 }
 
-interface ItemInput { id?: string; description: string; quantity: number; unitPrice: number; taxRateId?: string | null; position?: number; source?: string }
+export interface ItemInput { id?: string; description: string; quantity: number; unitPrice: number; taxRateId?: string | null; position?: number; source?: string }
 
 export async function resolveTaxRates(items: { taxRateId?: string | null }[], db: DbOrTx = getDb().db): Promise<Map<string, number>> {
   const ids = [...new Set(items.map((i) => i.taxRateId).filter((x): x is string => !!x))];
@@ -80,7 +80,7 @@ export async function taxRateLabel(items: { taxRateId: string | null }[]): Promi
   return rate.name.includes(pctText) ? rate.name : `${rate.name} ${pctText}`;
 }
 
-function docTotals(items: ItemInput[], rateMap: Map<string, number>, discountType?: string, discountValue?: number, discountBeforeTax?: boolean) {
+export function docTotals(items: ItemInput[], rateMap: Map<string, number>, discountType?: string, discountValue?: number, discountBeforeTax?: boolean) {
   return computeDocumentTotals({
     items: items.map((i) => ({
       quantity: i.quantity,
@@ -93,7 +93,7 @@ function docTotals(items: ItemInput[], rateMap: Map<string, number>, discountTyp
   });
 }
 
-async function insertInvoiceItems(invoiceId: string, items: ItemInput[], db: DbOrTx = getDb().db): Promise<string[]> {
+export async function insertInvoiceItems(invoiceId: string, items: ItemInput[], db: DbOrTx = getDb().db): Promise<string[]> {
   const ids: string[] = [];
   for (const [i, it] of items.entries()) {
     const id = ulid();
@@ -108,27 +108,12 @@ async function insertInvoiceItems(invoiceId: string, items: ItemInput[], db: DbO
   return ids;
 }
 
-async function insertQuoteItems(quoteId: string, items: ItemInput[], db: DbOrTx = getDb().db): Promise<string[]> {
-  const ids: string[] = [];
-  for (const [i, it] of items.entries()) {
-    const id = ulid();
-    ids.push(id);
-    await db.insert(schema.quoteItems).values({
-      id, quoteId, description: it.description, quantity: String(it.quantity),
-      unitPrice: String(it.unitPrice), taxRateId: it.taxRateId ?? null,
-      amount: String(lineAmount({ quantity: it.quantity, unitPrice: it.unitPrice })),
-      position: String(it.position ?? (i + 1) * 1000),
-    });
-  }
-  return ids;
-}
-
 /**
  * Invoices/quotes may only attach to projects whose type bills a client (PRD
  * §5.4). With `companyId`, to that client's or to one that has no client: the
  * money of one client is not another's project.
  */
-async function assertClientProject(projectId: string, db: DbOrTx = getDb().db, companyId?: string): Promise<void> {
+export async function assertClientProject(projectId: string, db: DbOrTx = getDb().db, companyId?: string): Promise<void> {
   const [p] = await db.select({ revenueSource: schema.projectTypes.revenueSource, typeName: schema.projectTypes.name, companyId: schema.projects.companyId })
     .from(schema.projects)
     .innerJoin(schema.projectTypes, eq(schema.projects.projectTypeId, schema.projectTypes.id))
@@ -155,7 +140,7 @@ async function assertIncomeAccount(accountId: string, db: DbOrTx = getDb().db): 
   if (account.archived) throw err.validation('This category is archived. Choose another one', { field: 'incomeAccountId' });
 }
 
-async function getWorkspace(db: DbOrTx = getDb().db) {
+export async function getWorkspace(db: DbOrTx = getDb().db) {
   const [ws] = await db.select().from(schema.workspaceSettings).limit(1);
   return ws ?? null;
 }
@@ -165,7 +150,7 @@ async function getWorkspace(db: DbOrTx = getDb().db) {
  * (Settings → Invoices → defaults). An explicit empty string still wins: it
  * is the caller saying "this one has no terms".
  */
-async function documentText(input: { notes?: string; terms?: string }, db?: DbOrTx): Promise<{ notes: string; terms: string }> {
+export async function documentText(input: { notes?: string; terms?: string }, db?: DbOrTx): Promise<{ notes: string; terms: string }> {
   if (input.notes !== undefined && input.terms !== undefined) return { notes: input.notes, terms: input.terms };
   const ws = await getWorkspace(db);
   const settings = (ws?.invoiceSettings ?? {}) as { defaultNotes?: string | null; defaultTerms?: string | null };
@@ -223,7 +208,7 @@ async function livePaymentDetails(terms: PaymentTerms, db: DbOrTx = getDb().db):
   return invoicePaymentDetails({ ...terms, paymentDetails: null }, ws?.invoiceSettings as PaymentAccountSettings);
 }
 
-async function getCompanyRow(id: string, db: DbOrTx = getDb().db) {
+export async function getCompanyRow(id: string, db: DbOrTx = getDb().db) {
   const [company] = await db.select().from(schema.companies).where(eq(schema.companies.id, id));
   if (!company) throw err.notFound('Company not found');
   return company;
@@ -287,24 +272,24 @@ async function lockInvoice(tx: DbOrTx, id: string) {
   return inv;
 }
 
-export async function getInvoice(id: string) {
+/** The client's requisites as a document's "Bill to" block prints them. */
+export function billedTo(company: { name: string; billingEmail: string | null; address: unknown }) {
+  const billing = (company.address ?? {}) as { legalName?: string | null; taxId?: string | null; address?: string | null };
+  return { name: company.name, billingEmail: company.billingEmail, legalName: billing.legalName ?? null, taxId: billing.taxId ?? null, address: billing.address ?? null };
+}
+
+/**
+ * Every email a document went out in, newest first, from the activity log: who
+ * was mailed and when. The page shows these instead of a bare "sent" flag, so
+ * a wrong address is visible.
+ */
+export async function documentSends(entityType: 'invoice' | 'quote', id: string) {
   const { db } = getDb();
-  const inv = await getInvoiceRow(id);
-  const [items, pays, credits, company, sendRows, incomeAccount] = await Promise.all([
-    db.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id)).orderBy(schema.invoiceItems.position),
-    db.select().from(schema.payments).where(eq(schema.payments.invoiceId, id)).orderBy(desc(schema.payments.date)),
-    db.select().from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, id)).orderBy(desc(schema.creditNotes.date)),
-    db.select({ name: schema.companies.name, billingEmail: schema.companies.billingEmail, address: schema.companies.address })
-      .from(schema.companies).where(eq(schema.companies.id, inv.companyId)),
-    // Every send, from the activity log: who was mailed and when. The page
-    // shows these instead of a bare "sent" flag, so a wrong address is visible.
-    db.select({ createdAt: schema.activityLog.createdAt, diff: schema.activityLog.diff, actorId: schema.activityLog.actorId })
-      .from(schema.activityLog)
-      .where(and(eq(schema.activityLog.entityType, 'invoice'), eq(schema.activityLog.entityId, id), eq(schema.activityLog.action, 'sent')))
-      .orderBy(desc(schema.activityLog.createdAt)),
-    ledger.invoiceIncomeAccount(inv),
-  ]);
-  const sends = sendRows.map((r) => {
+  const rows = await db.select({ createdAt: schema.activityLog.createdAt, diff: schema.activityLog.diff, actorId: schema.activityLog.actorId })
+    .from(schema.activityLog)
+    .where(and(eq(schema.activityLog.entityType, entityType), eq(schema.activityLog.entityId, id), eq(schema.activityLog.action, 'sent')))
+    .orderBy(desc(schema.activityLog.createdAt));
+  return rows.map((r) => {
     // The diff is per field, { field: { from: old, to: new } }: the address
     // mailed is `to`'s new value, the sender's From address `from`'s.
     const diff = (r.diff ?? {}) as { to?: { to?: unknown }; from?: { to?: unknown } };
@@ -315,17 +300,34 @@ export async function getInvoice(id: string) {
       actorId: r.actorId,
     };
   });
+}
+
+export async function getInvoice(id: string) {
+  const { db } = getDb();
+  const inv = await getInvoiceRow(id);
+  const [items, pays, credits, company, sends, quote, incomeAccount] = await Promise.all([
+    db.select().from(schema.invoiceItems).where(eq(schema.invoiceItems.invoiceId, id)).orderBy(schema.invoiceItems.position),
+    db.select().from(schema.payments).where(eq(schema.payments.invoiceId, id)).orderBy(desc(schema.payments.date)),
+    db.select().from(schema.creditNotes).where(eq(schema.creditNotes.invoiceId, id)).orderBy(desc(schema.creditNotes.date)),
+    db.select({ name: schema.companies.name, billingEmail: schema.companies.billingEmail, address: schema.companies.address })
+      .from(schema.companies).where(eq(schema.companies.id, inv.companyId)),
+    documentSends('invoice', id),
+    // The quote it was made from, which the page links to.
+    inv.quoteId
+      ? db.select({ id: schema.quotes.id, number: schema.quotes.number }).from(schema.quotes).where(and(eq(schema.quotes.id, inv.quoteId), isNull(schema.quotes.deletedAt)))
+      : [],
+    ledger.invoiceIncomeAccount(inv),
+  ]);
   // companyName mirrors the list endpoint so the detail header can name the
   // client; `company` carries its billing requisites for the "Bill to" block,
   // so the finance page needs no CRM permission to show them.
-  const billing = (company[0]?.address ?? {}) as { legalName?: string | null; taxId?: string | null; address?: string | null };
   return {
     ...withOverdue(inv), companyName: company[0]?.name ?? null,
     amountCredited: Math.round(credits.reduce((sum, cn) => sum + Number(cn.amount), 0) * 100) / 100,
     taxRateLabel: await taxRateLabel(items),
-    company: company[0] ? { name: company[0].name, billingEmail: company[0].billingEmail, legalName: billing.legalName ?? null, taxId: billing.taxId ?? null, address: billing.address ?? null } : null,
+    company: company[0] ? billedTo(company[0]) : null,
     incomeAccount: incomeAccount && { id: incomeAccount.id, name: incomeAccount.name, code: incomeAccount.code },
-    items, payments: pays, creditNotes: credits, sends,
+    items, payments: pays, creditNotes: credits, sends, quote: quote[0] ?? null,
   };
 }
 
@@ -585,7 +587,7 @@ async function invoiceMail(inv: typeof schema.invoices.$inferSelect, company: { 
 }
 
 /** The senders a Send dialog can offer: id, label and From address, nothing secret. */
-async function senderChoices() {
+export async function senderChoices() {
   const cfg = await runtimeConfig();
   const fallback = pickSender(cfg, null, 'invoices');
   return {
@@ -599,7 +601,7 @@ async function senderChoices() {
  * the invoice default. A picked id that does not exist is refused rather than
  * silently swapped for another address.
  */
-async function documentSender(senderId?: string): Promise<MailSender> {
+export async function documentSender(senderId?: string): Promise<MailSender> {
   const cfg = await runtimeConfig();
   if (senderId && !cfg.senders.some((s) => s.id === senderId)) throw err.validation('Unknown mail sender', { field: 'senderId' });
   const sender = pickSender(cfg, senderId, 'invoices');
@@ -629,7 +631,7 @@ export async function invoiceSendPreview(id: string) {
 }
 
 /** Turn a transport failure into the domain error the UI shows verbatim, never a 500. */
-function deliveryError(e: unknown): never {
+export function deliveryError(e: unknown): never {
   const error = e instanceof Error ? e : new Error(String(e));
   const code = (error as NodeJS.ErrnoException).code;
   throw err.domain(`Email delivery failed: ${code ? `${code} – ` : ''}${error.message}`, { code: code ?? null });
@@ -1094,180 +1096,6 @@ export async function deleteCreditNote(actor: Actor, creditNoteId: string) {
   });
 }
 
-// ─── Quotes ────────────────────────────────────────────────────────────────
-export async function listQuotes(params: { status?: string; companyId?: string; projectId?: string; cursor?: { id?: string } | null; limit: number }) {
-  const { db } = getDb();
-  return db.select().from(schema.quotes).where(and(
-    isNull(schema.quotes.deletedAt),
-    params.status ? eq(schema.quotes.status, params.status) : undefined,
-    params.companyId ? eq(schema.quotes.companyId, params.companyId) : undefined,
-    params.projectId ? eq(schema.quotes.projectId, params.projectId) : undefined,
-    params.cursor?.id ? lte(schema.quotes.id, params.cursor.id) : undefined,
-  )).orderBy(desc(schema.quotes.id)).limit(params.limit + 1);
-}
-
-export async function getQuoteRow(id: string) {
-  const { db } = getDb();
-  const [q] = await db.select().from(schema.quotes).where(and(eq(schema.quotes.id, id), isNull(schema.quotes.deletedAt)));
-  if (!q) throw err.notFound('Quote not found');
-  return q;
-}
-
-export async function getQuote(id: string) {
-  const { db } = getDb();
-  const q = await getQuoteRow(id);
-  const items = await db.select().from(schema.quoteItems).where(eq(schema.quoteItems.quoteId, id)).orderBy(schema.quoteItems.position);
-  return { ...q, items };
-}
-
-export async function createQuote(actor: Actor, input: any) {
-  const { db } = getDb();
-  if (input.projectId) await assertClientProject(input.projectId);
-  await getCompanyRow(input.companyId);
-  const items: ItemInput[] = input.items ?? [];
-  const rateMap = await resolveTaxRates(items);
-  const totals = docTotals(items, rateMap, input.discountType, input.discountValue, input.discountBeforeTax);
-  const id = ulid();
-  const number = await nextNumber('quote');
-  const text = await documentText(input);
-  await db.insert(schema.quotes).values({
-    id, companyId: input.companyId, projectId: input.projectId ?? null, number, status: 'draft',
-    currency: input.currency, issueDate: input.issueDate, validUntil: input.validUntil ?? null, language: input.language,
-    discountType: input.discountType, discountValue: String(input.discountValue ?? 0), subtotal: String(totals.subtotal),
-    taxTotal: String(totals.taxTotal), total: String(totals.total), notes: text.notes, terms: text.terms,
-    publicToken: ulid(), customFields: input.customFields ?? {}, createdBy: actor.userId,
-  });
-  await insertQuoteItems(id, items);
-  await writeActivity(db, { entityType: 'quote', entityId: id, action: 'created', after: { number, total: totals.total }, actorId: actor.userId, actorType: actor.actorType });
-  return id;
-}
-
-export async function updateQuote(actor: Actor, id: string, input: any) {
-  const { db } = getDb();
-  const before = await getQuoteRow(id);
-  assertVersion(before, input.version, before);
-  if (before.status !== 'draft') throw err.domain('A quote is not editable after it has been sent; duplicate it instead', { status: before.status });
-  if (input.projectId) await assertClientProject(input.projectId);
-
-  const patch: Record<string, unknown> = {};
-  for (const k of ['projectId', 'currency', 'issueDate', 'validUntil', 'language', 'notes', 'terms', 'customFields']) {
-    if (input[k] !== undefined) patch[k] = input[k];
-  }
-  const itemsChanged = input.items !== undefined;
-  const discountChanged = ['discountType', 'discountValue'].some((k) => input[k] !== undefined);
-  if (itemsChanged || discountChanged) {
-    const items: ItemInput[] = itemsChanged
-      ? input.items
-      : (await db.select().from(schema.quoteItems).where(eq(schema.quoteItems.quoteId, id))).map((r) => ({
-          description: r.description, quantity: Number(r.quantity), unitPrice: Number(r.unitPrice), taxRateId: r.taxRateId, position: Number(r.position),
-        }));
-    const discountType = input.discountType ?? before.discountType;
-    const discountValue = input.discountValue ?? Number(before.discountValue);
-    const rateMap = await resolveTaxRates(items);
-    const totals = docTotals(items, rateMap, discountType, discountValue, true);
-    patch.discountType = discountType;
-    patch.discountValue = String(discountValue);
-    patch.subtotal = String(totals.subtotal);
-    patch.taxTotal = String(totals.taxTotal);
-    patch.total = String(totals.total);
-    if (itemsChanged) {
-      await db.delete(schema.quoteItems).where(eq(schema.quoteItems.quoteId, id));
-      await insertQuoteItems(id, items);
-    }
-  }
-  await db.update(schema.quotes).set(patch).where(and(eq(schema.quotes.id, id), eq(schema.quotes.version, before.version)));
-  await writeActivity(db, { entityType: 'quote', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
-  return getQuote(id);
-}
-
-export async function sendQuote(actor: Actor, id: string, opts: { to?: string; subject?: string; body?: string; senderId?: string }) {
-  const { db } = getDb();
-  const q = await getQuoteRow(id);
-  if (['accepted', 'declined', 'expired'].includes(q.status)) throw err.domain(`Cannot send a ${q.status} quote`);
-  const company = await getCompanyRow(q.companyId);
-  const workspace = await getWorkspace();
-  const items = await db.select().from(schema.quoteItems).where(eq(schema.quoteItems.quoteId, id)).orderBy(schema.quoteItems.position);
-  const pdf = await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items) }, items, company, workspace);
-
-  const isFirstSend = q.status === 'draft';
-  if (isFirstSend) assertTransition(QUOTE_TRANSITIONS, q.status, 'sent');
-
-  const to = (opts.to ?? company.billingEmail ?? '').trim();
-  if (!to) throw err.validation('No recipient: set the company\'s billing email or enter an address', { field: 'to' });
-  const sender = await documentSender(opts.senderId);
-  const link = `${env.appUrl}/q/${q.publicToken}`;
-  const branding = await loadBranding();
-  const locale = asLocale(q.language);
-  const vars = { number: q.number, workspace: branding.workspaceName, amount: formatMoney(q.total, q.currency) };
-  const rendered = renderEmail({
-    locale,
-    branding,
-    heading: tr(locale, 'quote.heading', vars),
-    paragraphs: [opts.body?.trim() || tr(locale, 'quote.body', vars)],
-    cta: { label: tr(locale, 'quote.cta'), url: link },
-    note: tr(locale, 'quote.attached'),
-  });
-  const subject = opts.subject?.trim() || tr(locale, 'quote.subject', vars);
-  try {
-    await sendEmailNow({
-      to,
-      senderId: sender.id,
-      subject,
-      body: rendered.text,
-      html: rendered.html,
-      attachments: [{ filename: `${q.number}.pdf`, content: pdf, contentType: 'application/pdf' }],
-    });
-  } catch (e) {
-    deliveryError(e);
-  }
-
-  if (isFirstSend) {
-    await db.update(schema.quotes).set({ status: 'sent' }).where(and(eq(schema.quotes.id, id), eq(schema.quotes.version, q.version)));
-  }
-  await writeActivity(db, { entityType: 'quote', entityId: id, action: 'sent', before: { status: q.status }, after: { status: 'sent', to, from: sender.smtp.from, senderId: sender.id }, actorId: actor.userId, actorType: actor.actorType });
-  return getQuote(id);
-}
-
-export async function convertQuote(actor: Actor, id: string) {
-  const { db } = getDb();
-  const q = await getQuoteRow(id);
-  if (q.convertedInvoiceId) throw err.domain('Quote already converted', { invoiceId: q.convertedInvoiceId });
-  const items = await db.select().from(schema.quoteItems).where(eq(schema.quoteItems.quoteId, id)).orderBy(schema.quoteItems.position);
-  const company = await getCompanyRow(q.companyId);
-  const invoiceId = ulid();
-  const number = await nextNumber('invoice');
-  const dueDate = addDays(today(), company.paymentTermsDays ?? 14);
-  await db.insert(schema.invoices).values({
-    id: invoiceId, companyId: q.companyId, projectId: q.projectId, quoteId: q.id, number, status: 'draft',
-    currency: q.currency, issueDate: today(), dueDate, language: q.language, discountType: q.discountType,
-    discountValue: q.discountValue, subtotal: q.subtotal, taxTotal: q.taxTotal, total: q.total,
-    notes: q.notes, terms: q.terms, publicToken: ulid(), source: 'quote', createdBy: actor.userId,
-  });
-  await insertInvoiceItems(invoiceId, items.map((r) => ({
-    description: r.description, quantity: Number(r.quantity), unitPrice: Number(r.unitPrice), taxRateId: r.taxRateId, position: Number(r.position), source: 'quote',
-  })));
-  await db.update(schema.quotes).set({ convertedInvoiceId: invoiceId }).where(eq(schema.quotes.id, id));
-  await writeActivity(db, { entityType: 'invoice', entityId: invoiceId, action: 'created', after: { fromQuote: id, number }, actorId: actor.userId, actorType: actor.actorType });
-  await emit({ type: 'invoice.created', aggregateType: 'invoice', aggregateId: invoiceId, payload: { number, source: 'quote', quoteId: id, companyId: q.companyId }, actorId: actor.userId, actorType: actor.actorType });
-  return invoiceId;
-}
-
-export async function getQuotePdfBuffer(id: string): Promise<{ buffer: Buffer; number: string }> {
-  const { db } = getDb();
-  const q = await getQuoteRow(id);
-  const company = await getCompanyRow(q.companyId);
-  const workspace = await getWorkspace();
-  const items = await db.select().from(schema.quoteItems).where(eq(schema.quoteItems.quoteId, id)).orderBy(schema.quoteItems.position);
-  return { buffer: await renderQuotePdf({ ...q, taxRateName: await taxRateLabel(items) }, items, company, workspace), number: q.number };
-}
-
-export async function softDeleteQuote(actor: Actor, id: string) {
-  const { db } = getDb();
-  await getQuoteRow(id);
-  await db.update(schema.quotes).set({ deletedAt: new Date() }).where(eq(schema.quotes.id, id));
-  await writeActivity(db, { entityType: 'quote', entityId: id, action: 'deleted', actorId: actor.userId, actorType: actor.actorType });
-}
-
 // ─── Recurring invoices ───────────────────────────────────────────────────────
 export async function listRecurring() {
   const { db } = getDb();
@@ -1570,7 +1398,7 @@ export async function financeDashboard(params: { from?: string; to?: string }) {
 }
 
 // ─── misc helpers ─────────────────────────────────────────────────────────────
-function addDays(date: string, days: number): string {
+export function addDays(date: string, days: number): string {
   const d = new Date(date + 'T00:00:00Z');
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
@@ -1584,7 +1412,7 @@ function round2(n: number): number {
 
 
 /** Money for email copy – Intl with a plain fallback for odd currency codes. */
-function formatMoney(amount: string | number | null, currency: string | null): string {
+export function formatMoney(amount: string | number | null, currency: string | null): string {
   const value = Number(amount ?? 0);
   const code = currency || 'USD';
   try {

@@ -10,13 +10,13 @@
  * The person a proposal waits on may not see everything the agent saw.
  */
 import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
-import { MCP_TOOLS, canSeePage, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, type McpToolMeta } from '@ordi/shared';
+import { MCP_TOOLS, canSeePage, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, quotePath, type McpToolMeta } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 import { userCanSeeContentItem } from '../content/access';
 import { itemLabel } from '../content/items';
 
-const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, expenses, contentBrands, contentIdeas, contentAssets } = schema;
+const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, quotes, expenses, contentBrands, contentIdeas, contentAssets } = schema;
 
 /** What a reader who may not open the record sees in its place. */
 export const HIDDEN_RECORD = 'a record you cannot open';
@@ -243,6 +243,10 @@ const RESOLVERS: Record<string, Resolver> = {
   create_credit_note: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
   delete_credit_note: async (actor, args) => settlementTarget(actor, schema.creditNotes, str(args.creditNoteId)),
   delete_payment: async (actor, args) => settlementTarget(actor, schema.payments, str(args.paymentId)),
+  send_quote: async (actor, args) => quoteTarget(actor, str(args.quoteId), { mailTo: str(args.to) }),
+  mark_quote_sent: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
+  convert_quote_to_invoice: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
+  delete_quote: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
 };
 
 /** A payment or a credit note reads as its invoice with the amount and day, so of several the approver knows which. */
@@ -264,6 +268,18 @@ async function invoiceTarget(actor: Actor, id: string): Promise<ProposalTarget> 
     .from(invoices).leftJoin(companies, eq(companies.id, invoices.companyId))
     .where(eq(invoices.id, id));
   return inv ? { label: inv.number, context: inv.company ?? null, link: `/finance/invoices/${inv.id}` } : hidden;
+}
+
+/** With `mail`, the address it goes to comes first: the approver decides on that too, not only on the client's name. */
+async function quoteTarget(actor: Actor, id: string, mail?: { mailTo: string }): Promise<ProposalTarget> {
+  if (!actor.access.permissions.has('finance.read')) return hidden;
+  const { db } = getDb();
+  const [q] = await db.select({ id: quotes.id, number: quotes.number, company: companies.name, billingEmail: companies.billingEmail })
+    .from(quotes).leftJoin(companies, eq(companies.id, quotes.companyId))
+    .where(eq(quotes.id, id));
+  if (!q) return hidden;
+  const to = mail && (mail.mailTo || q.billingEmail);
+  return { label: q.number, context: [to, q.company].filter(Boolean).join(' – ') || null, link: quotePath(q.id) };
 }
 
 /** Tools with a resolver: every one that waits for approval has one (tested). */

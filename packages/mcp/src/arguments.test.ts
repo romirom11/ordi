@@ -66,7 +66,7 @@ describe('unknown arguments', () => {
       arguments: { companyId: 'c1', issueDate: '2026-11-01', items: [{ description: 'Design', quantity: 1, unitPrice: 100, vat: 20 }] },
     });
     expect(res.isError).toBe(true);
-    expect(textOf(res)).toContain('Unknown argument items[0].vat. Accepted fields of items[0]: description, quantity, unitPrice.');
+    expect(textOf(res)).toContain('Unknown argument items[0].vat. Accepted fields of items[0]: description, quantity, unitPrice, taxRate.');
     expect(calls).toEqual([]);
   });
 

@@ -1,9 +1,8 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { appOrigin, api, getAllPages, qs, ApiError } from '../lib/api';
-import { useOpen, type OpenIntent } from '../lib/router';
+import { useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api, qs } from '../lib/api';
+import { useOpen } from '../lib/router';
 import { useCan } from '../lib/auth';
-import { useTabs } from '../lib/tabs';
 import { useAssistantList } from '../components/assistant/AssistantContext';
 import { oneFilter } from '../components/assistant/listFilters';
 import { Button, Select, Card, PageHeader, EmptyState, Reveal, Skeleton, SegmentedControl, fmtMoney, fmtDate, cn } from '../components/ui';
@@ -11,7 +10,6 @@ import { Dialog, ContextMenu, toast, type ContextMenuEntry } from '../components
 import { Plus, Wallet, AlertTriangle, CheckCircle2, Receipt, FileStack, Copy, ExternalLink, Link2, RotateCw } from 'lucide-react';
 import { useT, extendDict } from '../lib/i18n';
 import { usePersistedState, oneOfPref, stringPref } from '../lib/prefs';
-import { byName } from '../lib/queries';
 import { currencyOptions } from '../lib/currency';
 import { useCompanies, type FinanceCompany } from '../components/finance/companies';
 import { InvoicesView } from '../components/finance/InvoicesView';
@@ -22,127 +20,21 @@ import { TransactionsTab, AddIncomeDialog } from '../components/finance/ledger';
 import { MoneyByMonth } from '../components/finance/MoneyByMonth';
 import { DocumentForm, type DocumentFormValues } from '../components/finance/DocumentForm';
 import { BillHoursButton } from '../components/finance/BillHours';
-import { queryView, type QueryView } from '../components/finance/queryState';
+import { queryView } from '../components/finance/queryState';
+import { LoadFailed, StaleNotice } from '../components/finance/notices';
+import { QuotesView } from '../components/finance/QuotesView';
 import { Money, sumByCurrency, type CurrencyAmount } from '../components/finance/money';
 import { PeriodPicker, useFinancePeriod, type PeriodRange } from '../components/finance/period';
 
 extendDict({
   en: {
-    'finance.status.draft': 'Draft',
-    'finance.status.sent': 'Sent',
-    'finance.status.viewed': 'Viewed',
-    'finance.status.partially_paid': 'Partially paid',
-    'finance.status.paid': 'Paid',
-    'finance.status.canceled': 'Canceled',
-    'finance.status.overdue': 'Overdue',
-    'finance.status.accepted': 'Accepted',
-    'finance.status.declined': 'Declined',
-    'finance.status.expired': 'Expired',
-    'finance.status.open': 'Open',
-    'finance.openInNewTab': 'Open in new tab',
-    'finance.copyLink': 'Copy link',
-    'finance.copyPublicLink': 'Copy public link',
-    'finance.linkCopied': 'Link copied',
-    'finance.colNumber': 'Number',
     'finance.nothingOwed': 'Nobody owes anything.',
   },
   uk: {
-    'finance.status.draft': 'Чернетка',
-    'finance.status.sent': 'Надіслано',
-    'finance.status.viewed': 'Переглянуто',
-    'finance.status.partially_paid': 'Частково оплачено',
-    'finance.status.paid': 'Оплачено',
-    'finance.status.canceled': 'Скасовано',
-    'finance.status.overdue': 'Прострочено',
-    'finance.status.accepted': 'Прийнято',
-    'finance.status.declined': 'Відхилено',
-    'finance.status.expired': 'Термін минув',
-    'finance.status.open': 'Відкрито',
-    'finance.openInNewTab': 'Відкрити в новій вкладці',
-    'finance.copyLink': 'Скопіювати посилання',
-    'finance.copyPublicLink': 'Скопіювати публічне посилання',
-    'finance.linkCopied': 'Посилання скопійовано',
-    'finance.colNumber': 'Номер',
     'finance.nothingOwed': 'Ніхто нічого не винен.',
   },
 });
 
-function copyToClipboard(text: string, msg: string) {
-  navigator.clipboard?.writeText(text).then(() => toast(msg)).catch(() => toast.error(msg));
-}
-
-type Tone = 'faint' | 'primary' | 'success' | 'warning' | 'destructive';
-const STATUS_TONE: Record<string, Tone> = {
-  draft: 'faint', open: 'primary', sent: 'primary', viewed: 'primary',
-  partially_paid: 'warning', paid: 'success', accepted: 'success',
-  canceled: 'faint', declined: 'destructive', expired: 'faint', overdue: 'destructive',
-};
-const TONE_CLASS: Record<Tone, string> = {
-  faint: 'bg-muted text-muted-foreground',
-  primary: 'bg-primary/15 text-primary',
-  success: 'bg-success/15 text-success',
-  warning: 'bg-warning/15 text-warning',
-  destructive: 'bg-destructive/15 text-destructive',
-};
-
-function StatusPill({ status, overdue }: { status?: string | null; overdue?: boolean }) {
-  const t = useT();
-  const key = overdue ? 'overdue' : status ?? 'draft';
-  const tone = STATUS_TONE[key] ?? 'faint';
-  return (
-    <span className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium', TONE_CLASS[tone])}>
-      {overdue && <span className="h-1.5 w-1.5 rounded-full bg-destructive" />}
-      {t(`finance.status.${key}`, key.replace('_', ' '))}
-    </span>
-  );
-}
-
-/**
- * A first load that failed. Deliberately not an empty state: "no invoices" or
- * a 0 total would be a claim about the business the app cannot make.
- */
-function LoadFailed({ onRetry, retrying, compact }: { onRetry: () => void; retrying: boolean; compact?: boolean }) {
-  const t = useT();
-  return (
-    <div role="alert" className={cn('flex flex-col items-center justify-center gap-1.5 text-center', compact ? 'px-4 py-6' : 'rounded-xl border border-border py-12')}>
-      <AlertTriangle size={18} className="text-warning" aria-hidden />
-      <p className="text-sm font-medium">{t('finance.loadFailed', 'Couldn’t load this data')}</p>
-      <p className="max-w-sm text-[13px] text-muted-foreground">{t('finance.loadFailedHint', 'Check your connection and try again.')}</p>
-      <Button size="sm" variant="outline" className="mt-2" onClick={onRetry} disabled={retrying}>
-        <RotateCw size={13} className={cn(retrying && 'animate-spin')} /> {t('common.retry', 'Retry')}
-      </Button>
-    </div>
-  );
-}
-
-/** A refetch failed; what is on screen is the last data that did load. */
-export function StaleNotice({ onRetry, retrying, className }: { onRetry: () => void; retrying: boolean; className?: string }) {
-  const t = useT();
-  return (
-    <div role="status" className={cn('flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 text-xs', className)}>
-      <AlertTriangle size={13} className="shrink-0 text-warning" aria-hidden />
-      <span className="min-w-0 flex-1">{t('finance.staleData', 'Couldn’t refresh – showing the last loaded data.')}</span>
-      <Button size="xs" variant="ghost" onClick={onRetry} disabled={retrying}>
-        <RotateCw size={12} className={cn(retrying && 'animate-spin')} /> {t('common.retry', 'Retry')}
-      </Button>
-    </div>
-  );
-}
-
-export interface DocRow {
-  id: string;
-  number?: string | null;
-  companyId?: string | null;
-  companyName?: string | null;
-  status?: string | null;
-  total?: number | string | null;
-  currency?: string | null;
-  dueDate?: string | null;
-  validUntil?: string | null;
-  is_overdue?: boolean;
-  publicToken?: string | null;
-  sentAt?: string | null;
-}
 interface CurrencyProfit { currency: string; revenue: number; cost: number; margin: number; marginPercent: number }
 interface ProfitRow { projectId: string; name: string; amounts: CurrencyProfit[] }
 type Tab = 'dashboard' | 'invoices' | 'quotes' | 'expenses' | 'transactions';
@@ -394,174 +286,5 @@ function ProfitabilityView({ period: { from, to } }: { period: PeriodRange }) {
       </div>
       )}
     </Card>
-  );
-}
-
-function QuotesView() {
-  const t = useT();
-  const qc = useQueryClient();
-  const can = useCan();
-  const [status, setStatus] = usePersistedState('ordi:view:finance.quotes.status', '', stringPref());
-  useAssistantList({ view: 'quotes', filters: status ? oneFilter('status', t(`finance.status.${status}`, status), status) : [] });
-  const [showForm, setShowForm] = useState(false);
-  const companies = useCompanies();
-  const quotes = useQuery({ queryKey: ['quotes', status], queryFn: () => getAllPages<DocRow>('/quotes', { status }) });
-  const defaultCurrency = useDefaultCurrency();
-  const create = useMutation({
-    mutationFn: (v: DocumentFormValues) =>
-      api.post('/quotes', {
-        companyId: v.companyId,
-        issueDate: v.issueDate,
-        validUntil: v.endDate,
-        currency: v.currency,
-        language: v.language,
-        discountType: v.discountType,
-        discountValue: v.discountValue,
-        items: v.items,
-      }),
-    onSuccess: () => {
-      setShowForm(false);
-      qc.invalidateQueries({ queryKey: ['quotes'] });
-      toast(t('common.saved'));
-    },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('common.saveFailed')),
-  });
-  const rows = quotes.data ?? [];
-  const { view, stale } = queryView(quotes, docsEmpty);
-
-  return (
-    <div className="launcher-gap p-6">
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <Select aria-label={t('common.status')} value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">{t('common.allStatuses')}</option>
-          {['draft', 'sent', 'viewed', 'accepted', 'declined', 'expired'].map((s) => <option key={s} value={s}>{t(`finance.status.${s}`, s)}</option>)}
-        </Select>
-        {can('finance.write') && <Button size="sm" className="ml-auto" onClick={() => setShowForm(true)}><Plus size={14} /> {t('finance.newQuote')}</Button>}
-      </div>
-      {stale && <StaleNotice className="mb-3" onRetry={() => void quotes.refetch()} retrying={quotes.isFetching} />}
-      <DocTable rows={rows} view={view} onRetry={() => void quotes.refetch()} retrying={quotes.isFetching} kind="quote" companies={companies.data?.data} />
-
-      {can('finance.write') && (
-        <Dialog open={showForm} onClose={() => setShowForm(false)} title={t('finance.newQuote')} width={560}>
-          {showForm && (
-            <DocumentForm kind="quote" mode="create" companies={companies.data?.data ?? []} defaultCurrency={defaultCurrency} onSubmit={(v) => create.mutate(v)} onCancel={() => setShowForm(false)} pending={create.isPending} submitLabel={t('finance.createDraft')} />
-          )}
-        </Dialog>
-      )}
-    </div>
-  );
-}
-
-/** Lifecycle order per document kind, so the status column sorts by progress. */
-const INVOICE_STATUS_ORDER = ['draft', 'sent', 'viewed', 'partially_paid', 'overdue', 'paid', 'canceled'];
-const QUOTE_STATUS_ORDER = ['draft', 'sent', 'viewed', 'accepted', 'declined', 'expired'];
-
-type DocSortKey = 'number' | 'company' | 'status' | 'date' | 'total';
-
-export const docsEmpty = (d: unknown): boolean => (d as DocRow[]).length === 0;
-
-export function DocTable({ rows, view, onRetry, retrying, kind, onRow, companies }: {
-  rows: DocRow[]; view: QueryView; onRetry: () => void; retrying: boolean;
-  kind: 'invoice' | 'quote'; onRow?: (id: string, e?: OpenIntent) => void; companies?: FinanceCompany[];
-}) {
-  const t = useT();
-  const tabs = useTabs();
-  // The list endpoints return companyId only – resolve names client-side.
-  const companyName = (r: DocRow): string | null =>
-    r.companyName ?? (r.companyId ? companies?.find((c) => c.id === r.companyId)?.name ?? null : null);
-
-  const { sort, toggle: toggleSort } = useTableSort<DocSortKey>({
-    key: `ordi:view:finance.${kind}s.sort`,
-    keys: ['number', 'company', 'status', 'date', 'total'],
-  });
-  const statusRank = useStatusRank(kind === 'invoice' ? INVOICE_STATUS_ORDER : QUOTE_STATUS_ORDER);
-  const sorted = useMemo(() => sortRows(rows, sort, (r, key) => {
-    switch (key) {
-      case 'number': return r.number?.toLowerCase() || null;
-      case 'company': return companyName(r)?.toLowerCase() || null;
-      case 'status': {
-        const s = (kind === 'invoice' && r.is_overdue) ? 'overdue' : r.status;
-        return s ? statusRank.get(s) ?? null : null;
-      }
-      case 'date': return (kind === 'invoice' ? r.dueDate : r.validUntil) ?? null;
-      case 'total': return r.total != null ? Number(r.total) : null;
-    }
-  }), [rows, sort, statusRank, kind, companies]);
-
-  if (view === 'loading') {
-    return (
-      <div className="overflow-hidden rounded-xl border border-border">
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className={cn('flex items-center gap-3 px-4 py-3', i > 0 && 'border-t border-border')}>
-            <Skeleton className="h-4 w-20" />
-            <Skeleton className="h-4 w-32" />
-            <Skeleton className="h-5 w-16 rounded-full" />
-            <Skeleton className="ml-auto h-4 w-20" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-  if (view === 'error') return <LoadFailed onRetry={onRetry} retrying={retrying} />;
-  if (rows.length === 0) {
-    return kind === 'invoice'
-      ? <EmptyState icon={<Receipt size={20} />} title={t('public.noInvoices')} hint={t('finance.noInvoicesHint')} />
-      : <EmptyState icon={<FileStack size={20} />} title={t('public.noQuotes')} hint={t('finance.noQuotesHint')} />;
-  }
-  return (
-    <div className="overflow-hidden rounded-xl border border-border bg-card">
-      {/* The lists never had a header – these double as the sort controls.
-        * Below sm a row is two lines – company and amount first, then number,
-        * status and date – so the company never collapses to nothing; the
-        * header keeps the two sorts that still have a column. */}
-      <div className="flex items-center gap-3 border-b border-border bg-muted/30 px-4 py-2 text-[11px]">
-        <SortHeader label={t('finance.colNumber')} sortKey="number" sort={sort} onToggle={toggleSort} className="hidden w-28 shrink-0 sm:flex" />
-        <SortHeader label={t('common.company')} sortKey="company" sort={sort} onToggle={toggleSort} className="min-w-0 flex-1" />
-        <SortHeader label={t('common.status')} sortKey="status" sort={sort} onToggle={toggleSort} className="hidden w-24 shrink-0 sm:flex" />
-        <SortHeader
-          label={kind === 'invoice' ? t('finance.dueDate') : t('public.validUntil')}
-          sortKey="date" sort={sort} onToggle={toggleSort} className="hidden w-20 shrink-0 justify-end sm:flex"
-        />
-        <SortHeader label={t('public.amount')} sortKey="total" sort={sort} onToggle={toggleSort} className="w-24 shrink-0 justify-end" />
-      </div>
-      {sorted.map((r, i) => {
-        const overdue = kind === 'invoice' && (r.is_overdue || r.status === 'overdue');
-        const detailUrl = `/finance/invoices/${r.id}`;
-        const row = (
-          <div
-            role={onRow ? 'button' : undefined}
-            tabIndex={onRow ? 0 : undefined}
-            onClick={onRow ? (e) => onRow(r.id, e) : undefined}
-            onAuxClick={onRow ? (e) => onRow(r.id, e) : undefined}
-            onKeyDown={onRow ? (e) => { if (e.key === 'Enter' || e.key === ' ') onRow(r.id, e); } : undefined}
-            className={cn(
-              'row-enter grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left transition-colors duration-150 sm:flex sm:gap-3',
-              i > 0 && 'border-t border-border',
-              onRow && 'cursor-pointer hover:bg-muted/60',
-            )}
-            style={{ ['--i' as string]: Math.min(i, 10) }}
-          >
-            <span className="order-1 min-w-0 truncate text-[13px] font-medium sm:order-2 sm:flex-1">{companyName(r) ?? '–'}</span>
-            <span className="order-2 text-right text-[13px] font-semibold tabular-nums sm:order-5 sm:w-24 sm:shrink-0">{fmtMoney(r.total ?? 0, r.currency ?? 'USD')}</span>
-            <span className="order-3 col-span-2 flex min-w-0 items-center gap-2 sm:contents">
-              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground sm:order-1 sm:w-28 sm:shrink-0">{r.number ?? r.id.slice(0, 8)}</span>
-              <span className="flex shrink-0 sm:order-3 sm:w-24"><StatusPill status={r.status} overdue={overdue} /></span>
-              <span className="ml-auto shrink-0 text-right text-xs text-muted-foreground tabular-nums sm:order-4 sm:ml-0 sm:w-20">
-                {fmtDate(kind === 'invoice' ? r.dueDate : r.validUntil)}
-              </span>
-            </span>
-          </div>
-        );
-        if (kind !== 'invoice' || !onRow) return <div key={r.id}>{row}</div>;
-        const menu: ContextMenuEntry[] = [
-          { key: 'open', label: t('finance.openInNewTab'), icon: <ExternalLink size={14} />, onSelect: () => tabs?.openInNewTab(detailUrl) },
-          { key: 'copy', label: t('finance.copyLink'), icon: <Copy size={14} />, onSelect: () => copyToClipboard(`${appOrigin()}${detailUrl}`, t('finance.linkCopied')) },
-          ...(r.publicToken && r.status !== 'draft' && !(r.status === 'canceled' && !r.sentAt)
-            ? [{ key: 'copyPublic', label: t('finance.copyPublicLink'), icon: <Link2 size={14} />, onSelect: () => copyToClipboard(`${appOrigin()}/i/${r.publicToken}`, t('finance.linkCopied')) } as ContextMenuEntry]
-            : []),
-        ];
-        return <ContextMenu key={r.id} items={menu}>{row}</ContextMenu>;
-      })}
-    </div>
   );
 }

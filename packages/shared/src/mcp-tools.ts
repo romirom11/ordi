@@ -185,6 +185,8 @@ export const MCP_TOOLS = {
   // Emails nothing itself, but nothing takes it back: revenue is booked, the amounts lock and payment reminders may follow.
   mark_invoice_sent: { title: 'Mark an invoice as sent', kind: 'destructive' },
   record_payment: { title: 'Record a received payment', kind: 'write' },
+  list_quotes: { title: 'List quotes', kind: 'read' },
+  get_quote: { title: 'Get a quote', kind: 'read' },
   create_quote: { title: 'Create a quote', kind: 'write' },
   list_invoices: { title: 'List invoices', kind: 'read' },
   get_invoice: { title: 'Get an invoice', kind: 'read' },
@@ -199,6 +201,13 @@ export const MCP_TOOLS = {
   delete_credit_note: { title: 'Remove a credit note', kind: 'destructive' },
   update_payment: { title: 'Correct a payment', kind: 'write', idempotent: true },
   delete_payment: { title: 'Remove a payment', kind: 'destructive' },
+  update_quote: { title: 'Edit a quote', kind: 'write', idempotent: true },
+  send_quote: { title: 'Email a quote to the client', kind: 'destructive', openWorld: true },
+  // Mails nothing itself, but the offer is fixed and open to the client from then on.
+  mark_quote_sent: { title: 'Mark a quote as sent', kind: 'destructive' },
+  // The invoice is a draft, but a quote without an answer is recorded as accepted for the client, and that stays.
+  convert_quote_to_invoice: { title: 'Turn a quote into a draft invoice', kind: 'destructive' },
+  delete_quote: { title: 'Delete a quote', kind: 'destructive' },
   get_document_numbering: { title: 'Get how invoices and quotes are numbered', kind: 'read' },
   set_document_numbering: { title: 'Change how invoices or quotes are numbered', kind: 'write', idempotent: true },
   list_expenses: { title: 'List expenses', kind: 'read' },

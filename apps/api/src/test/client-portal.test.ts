@@ -79,9 +79,10 @@ describe('the public page of a document', () => {
 
   it('two answers to a quote at once: the first one counts', async () => {
     const q = await newQuote('sent');
+    const { version } = (await json(anyone.get(`/q/${q.publicToken}`))).quote;
     const answers = await Promise.all([
-      anyone.post(`/q/${q.publicToken}/decision`, { decision: 'accept' }),
-      anyone.post(`/q/${q.publicToken}/decision`, { decision: 'decline', comment: 'Too much' }),
+      anyone.post(`/q/${q.publicToken}/decision`, { decision: 'accept', version }),
+      anyone.post(`/q/${q.publicToken}/decision`, { decision: 'decline', comment: 'Too much', version }),
       anyone.get(`/q/${q.publicToken}`),
     ]);
     expect(answers.slice(0, 2).map((r) => r.status).sort()).toEqual([200, 422]);

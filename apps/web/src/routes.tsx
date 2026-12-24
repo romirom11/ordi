@@ -15,6 +15,7 @@ import { KbPage } from './pages/Kb';
 import { TimePage } from './pages/Time';
 import { FinancePage } from './pages/Finance';
 import { InvoiceDetailPage } from './pages/InvoiceDetail';
+import { QuoteDetailPage } from './pages/QuoteDetail';
 import { PeoplePage } from './pages/People';
 import { EmployeePage } from './pages/EmployeePage';
 import { SettingsPage } from './pages/Settings';
@@ -47,6 +48,7 @@ const routes: RouteDef[] = [
   { pattern: '/time', render: () => <ModuleGate module="time"><TimePage /></ModuleGate> },
   { pattern: '/finance', render: () => <ModuleGate module="finance"><FinancePage /></ModuleGate> },
   { pattern: '/finance/invoices/:id', render: (p) => <ModuleGate module="finance"><InvoiceDetailPage id={p.id!} /></ModuleGate> },
+  { pattern: '/finance/quotes/:id', render: (p) => <ModuleGate module="finance"><QuoteDetailPage id={p.id!} /></ModuleGate> },
   { pattern: '/people', render: () => <ModuleGate module="people"><PeoplePage /></ModuleGate> },
   { pattern: '/people/:id', render: (p) => <ModuleGate module="people"><EmployeePage id={p.id!} /></ModuleGate> },
   { pattern: '/settings', render: () => <SettingsPage /> },

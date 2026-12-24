@@ -5,7 +5,7 @@
  */
 import { getDb, schema, eq, and, desc, isNull, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
-import { contentItemPath, INTERNAL_EVENT_TYPES, type DomainEvent } from '@ordi/shared';
+import { contentItemPath, quotePath, INTERNAL_EVENT_TYPES, type DomainEvent } from '@ordi/shared';
 import { broadcaster } from '../core/events';
 import { eventAudience } from '../core/event-audience';
 import { enqueueEmail, type QueuedEmailInput } from './email-delivery';
@@ -221,7 +221,7 @@ export function notificationPath(type: string, payload: Record<string, unknown>)
   if (type === 'invoice.paid' || type === 'payment.recorded') {
     return payload.invoiceId ? `/finance/invoices/${payload.invoiceId as string}` : '/finance';
   }
-  if (type.startsWith('quote.')) return '/finance';
+  if (type.startsWith('quote.')) return payload.quoteId ? quotePath(payload.quoteId as string) : '/finance';
   if (type.startsWith('leave.')) return '/people';
   if (type === 'sales.work_digest') return '/crm/work';
   if (type.startsWith('agent.credential_')) return '/settings/agents';
@@ -348,6 +348,7 @@ async function enrichNotifyPayload(ev: DomainEvent): Promise<Record<string, unkn
     }
   }
   if (ev.type === 'quote.accepted' || ev.type === 'quote.declined') {
+    p.quoteId = ev.aggregateId;
     const [quote] = await db.select({ number: schema.quotes.number, createdBy: schema.quotes.createdBy, companyId: schema.quotes.companyId })
       .from(schema.quotes).where(eq(schema.quotes.id, ev.aggregateId));
     if (quote) {

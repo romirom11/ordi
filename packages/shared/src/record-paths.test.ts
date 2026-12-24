@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   RECORD_PATTERNS, companyPath, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, dealPath, invoicePath,
-  kbPagePath, leadPath, projectPath, recordPathList, taskPath,
+  kbPagePath, leadPath, projectPath, quotePath, recordPathList, taskPath,
 } from './record-paths';
 
 const ID = '01JZ8Q4W6T3V9X2K5M7N1P0R8S';
@@ -18,6 +18,7 @@ describe('record paths', () => {
     expect(leadPath(ID)).toBe(`/leads/${ID}`);
     expect(dealPath(ID)).toBe(`/deals/${ID}`);
     expect(invoicePath(ID)).toBe(`/finance/invoices/${ID}`);
+    expect(quotePath(ID)).toBe(`/finance/quotes/${ID}`);
     expect(kbPagePath(P, ID)).toBe(`/kb/${P}/${ID}`);
     expect(contentItemPath(ID)).toBe(`/content?item=${ID}`);
     expect(contentBrandPath(ID)).toBe(`/content/brands/${ID}`);

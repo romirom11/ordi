@@ -15,6 +15,7 @@ import * as svc from './service';
 import * as expenses from './expenses';
 import { moneyByMonth } from './months';
 import { previewTimeInvoice } from './time-invoice';
+import * as quotes from './quotes';
 import { profitability } from './profitability';
 import { listNumberSequences, updateNumberSequence } from './numbering';
 import { ledgerRoutes } from './ledger.routes';
@@ -43,7 +44,9 @@ export function financeRoutes() {
 
   app.post('/invoices', guard('finance.write'), async (c) => {
     const body = invoiceInputSchema.parse(await c.req.json());
-    const id = await svc.createInvoiceFor(currentActor(c), body);
+    const id = body.quoteId
+      ? await quotes.createInvoiceForQuote(currentActor(c), body.quoteId, body)
+      : await svc.createInvoiceFor(currentActor(c), body);
     return c.json({ id }, 201);
   });
 
@@ -139,44 +142,51 @@ export function financeRoutes() {
   // ── Quotes ──
   app.get('/quotes', guard('finance.read'), async (c) => {
     const { limit, cursor } = idPage(c, 50, 200);
-    const rows = await svc.listQuotes({
-      status: c.req.query('status'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), cursor, limit,
+    const rows = await quotes.listQuotes({
+      status: c.req.query('status'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), q: c.req.query('q'), cursor, limit,
     });
     return c.json(pageById(rows, limit));
   });
 
   app.post('/quotes', guard('finance.write'), async (c) => {
     const body = quoteInputSchema.parse(await c.req.json());
-    const id = await svc.createQuote(currentActor(c), body);
+    const id = await quotes.createQuote(currentActor(c), body);
     return c.json({ id }, 201);
   });
 
-  app.get('/quotes/:id', guard('finance.read'), async (c) => c.json(await svc.getQuote(c.req.param('id'))));
+  app.get('/quotes/:id', guard('finance.read'), async (c) => c.json(await quotes.getQuote(c.req.param('id'))));
 
   app.patch('/quotes/:id', guard('finance.write'), async (c) => {
     const body = quoteUpdateSchema.parse(await c.req.json());
-    return c.json(await svc.updateQuote(currentActor(c), c.req.param('id'), body));
+    return c.json(await quotes.updateQuote(currentActor(c), c.req.param('id'), body));
   });
+
+  // What the Send dialog confirms, as for an invoice.
+  app.get('/quotes/:id/send-preview', guard('finance.send'), async (c) =>
+    c.json(await quotes.quoteSendPreview(c.req.param('id'))));
 
   app.post('/quotes/:id/send', guard('finance.send'), async (c) => {
     const body = sendDocumentSchema.parse(await c.req.json().catch(() => ({})));
-    return c.json(await svc.sendQuote(currentActor(c), c.req.param('id'), body));
+    return c.json(await quotes.sendQuote(currentActor(c), c.req.param('id'), body));
   });
 
+  app.post('/quotes/:id/mark-sent', guard('finance.send'), async (c) =>
+    c.json(await quotes.markQuoteSent(currentActor(c), c.req.param('id'))));
+
   app.post('/quotes/:id/convert', guard('finance.write'), async (c) => {
-    const id = await svc.convertQuote(currentActor(c), c.req.param('id'));
+    const id = await quotes.convertQuote(currentActor(c), c.req.param('id'));
     return c.json({ id }, 201);
   });
 
   app.get('/quotes/:id/pdf', guard('finance.read'), async (c) => {
-    const { buffer, number } = await svc.getQuotePdfBuffer(c.req.param('id'));
+    const { buffer, number } = await quotes.getQuotePdfBuffer(c.req.param('id'));
     c.header('Content-Type', 'application/pdf');
     c.header('Content-Disposition', contentDisposition('inline', `${number}.pdf`));
     return c.body(toArrayBuffer(buffer));
   });
 
   app.delete('/quotes/:id', guard('finance.delete'), async (c) => {
-    await svc.softDeleteQuote(currentActor(c), c.req.param('id'));
+    await quotes.softDeleteQuote(currentActor(c), c.req.param('id'));
     return c.json({ ok: true });
   });
 

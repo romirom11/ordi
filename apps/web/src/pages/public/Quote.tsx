@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { Button, Badge, Card, Textarea, Skeleton, fmtMoney, fmtDate } from '../../components/ui';
 import { Check, X, Download } from 'lucide-react';
 import { useT, extendDict, I18nProvider, guessLocale } from '../../lib/i18n';
 
 extendDict({
-  en: { 'public.taxId': 'Tax ID', 'public.discount': 'Discount', 'public.decisionFailed': 'Your answer was not saved. Please try again.' },
-  uk: { 'public.taxId': 'Код', 'public.discount': 'Знижка', 'public.decisionFailed': 'Відповідь не збережено. Спробуйте ще раз.' },
+  en: { 'public.taxId': 'Tax ID', 'public.discount': 'Discount', 'public.decisionFailed': 'Your answer was not saved. Please try again.', 'public.quoteChanged': 'The quote was changed after you opened it. Please read it again, then answer.' },
+  uk: { 'public.taxId': 'Код', 'public.discount': 'Знижка', 'public.decisionFailed': 'Відповідь не збережено. Спробуйте ще раз.', 'public.quoteChanged': 'Пропозицію змінили після того, як ви її відкрили. Перегляньте її ще раз і дайте відповідь.' },
 });
 
 const STATUS_COLORS: Record<string, string> = {
@@ -21,6 +21,7 @@ interface PubQuotePayload {
   quote: {
     number?: string | null;
     status?: string | null;
+    version: number;
     currency?: string | null;
     issueDate?: string | null;
     validUntil?: string | null;
@@ -61,7 +62,7 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
   const [showDecline, setShowDecline] = useState(false);
   const [comment, setComment] = useState('');
   const decide = useMutation({
-    mutationFn: (decision: 'accept' | 'decline') => api.post(`/q/${token}/decision`, { decision, comment: decision === 'decline' ? comment : undefined }),
+    mutationFn: (decision: 'accept' | 'decline') => api.post(`/q/${token}/decision`, { decision, comment: decision === 'decline' ? comment : undefined, version: data.quote.version }),
     // Also when it failed: the quote may have been answered or have expired meanwhile.
     onSettled: () => qc.invalidateQueries({ queryKey: ['publicQuote', token] }),
   });
@@ -169,7 +170,7 @@ function QuoteDocument({ token, data }: { token: string; data: PubQuotePayload }
                   <Button variant="destructive" size="sm" onClick={() => decide.mutate('decline')} disabled={decide.isPending}>{t('public.confirmDecline')}</Button>
                 </div>
               )}
-              {decide.isError && <p role="alert" className="mt-3 text-sm text-destructive">{t('public.decisionFailed')}</p>}
+              {decide.isError && <p role="alert" className="mt-3 text-sm text-destructive">{t(decide.error instanceof ApiError && (decide.error.details as { code?: string } | undefined)?.code === 'quote_changed' ? 'public.quoteChanged' : 'public.decisionFailed')}</p>}
             </div>
           ) : (
             <p className="text-center text-sm text-muted-foreground">{t('public.quoteClosed')}</p>

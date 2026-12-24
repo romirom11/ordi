@@ -12,7 +12,7 @@ import { env } from '../../env';
 import { err } from '../../lib/errors';
 import { contentDisposition } from '../../lib/http';
 import { logger } from '../../lib/logger';
-import { emit } from '../../core/events';
+import { emit, publishEvent } from '../../core/events';
 import { hmacSha256, hmacSha256Matches, encrypt, generateToken } from '../../lib/crypto';
 import { fileTokenSecondsLeft } from '../../lib/file-tokens';
 import { signFileLinksOut, vetFileLinksIn, vetFilePaths } from '../../core/file-links';
@@ -263,19 +263,21 @@ export function publicRoutes() {
   app.get('/q/:token', async (c) => {
     const { db } = getDb();
     const token = c.req.param('token');
-    const [q] = await db.select().from(schema.quotes)
-      .where(and(eq(schema.quotes.publicToken, token), quoteForClient));
+    const open = and(eq(schema.quotes.publicToken, token), quoteForClient);
+    // Text and version come from one row: an edit in between must not pair the
+    // old terms with the new version, which an answer would then accept.
+    const q = await db.transaction(async (tx) => {
+      // Only while it is still "sent": a decision made a moment ago stands.
+      const [seen] = await tx.update(schema.quotes).set({ status: 'viewed' })
+        .where(and(open, eq(schema.quotes.status, 'sent'))).returning();
+      if (!seen) return (await tx.select().from(schema.quotes).where(open))[0];
+      // The row keeps no date of its own; the quote page reads it from here.
+      await writeActivity(tx, { entityType: 'quote', entityId: seen.id, action: 'viewed', before: { status: 'sent' }, after: { status: 'viewed' }, actorId: null, actorType: 'system' });
+      return seen;
+    });
     if (!q) throw err.notFound();
 
-    let status = q.status;
-    if (q.status === 'sent') {
-      // Only while it is still "sent": a decision made a moment ago stands.
-      const [seen] = await db.update(schema.quotes).set({ status: 'viewed' })
-        .where(and(eq(schema.quotes.id, q.id), eq(schema.quotes.status, 'sent')))
-        .returning({ status: schema.quotes.status });
-      if (seen) status = seen.status;
-    }
-
+    // Read after it: the lines are fixed once the quote is out.
     const items = await db.select({
       description: schema.quoteItems.description,
       quantity: schema.quoteItems.quantity,
@@ -291,7 +293,7 @@ export function publicRoutes() {
 
     return c.json({
       quote: {
-        number: q.number, status, currency: q.currency,
+        number: q.number, status: q.status, version: q.version, currency: q.currency,
         issueDate: q.issueDate, validUntil: q.validUntil, language: q.language,
         discountType: q.discountType, discountValue: q.discountValue,
         subtotal: q.subtotal, taxTotal: q.taxTotal, total: q.total,
@@ -329,26 +331,26 @@ export function publicRoutes() {
     const [q] = await db.select().from(schema.quotes)
       .where(and(eq(schema.quotes.publicToken, token), quoteForClient));
     if (!q) throw err.notFound();
-    // The first answer counts: of two sent at once, the second finds the quote decided.
-    const [decided] = await db.update(schema.quotes)
-      .set(body.decision === 'accept'
-        ? { status: 'accepted', acceptedAt: new Date() }
-        : { status: 'declined', declineComment: body.comment })
-      .where(and(eq(schema.quotes.id, q.id), inArray(schema.quotes.status, ['sent', 'viewed'])))
-      .returning({ id: schema.quotes.id });
-    if (!decided) throw err.domain('Quote is not open for a decision');
-
-    if (body.decision === 'accept') {
-      await emit({
-        type: 'quote.accepted', aggregateType: 'quote', aggregateId: q.id,
+    const accepted = body.decision === 'accept';
+    await db.transaction(async (tx) => {
+      // The client answers the text they read: dates and terms can change after the send.
+      const [now] = await tx.select({ version: schema.quotes.version, status: schema.quotes.status }).from(schema.quotes).where(eq(schema.quotes.id, q.id)).for('update');
+      // An answer that does not say which text it is to is refused as well.
+      if (now!.version !== body.version && ['sent', 'viewed'].includes(now!.status)) {
+        throw err.conflict('The quote may have changed since this page was opened. Read it again before answering', { code: 'quote_changed' });
+      }
+      // The first answer counts: of two sent at once, the second finds the quote decided.
+      const [decided] = await tx.update(schema.quotes)
+        .set(accepted ? { status: 'accepted', acceptedAt: new Date() } : { status: 'declined', declineComment: body.comment })
+        .where(and(eq(schema.quotes.id, q.id), inArray(schema.quotes.status, ['sent', 'viewed'])))
+        .returning({ id: schema.quotes.id });
+      if (!decided) throw err.domain('Quote is not open for a decision');
+      await writeActivity(tx, { entityType: 'quote', entityId: q.id, action: accepted ? 'accepted' : 'declined', before: { status: q.status }, after: { status: accepted ? 'accepted' : 'declined' }, actorId: null, actorType: 'system' });
+      await publishEvent(tx, {
+        type: accepted ? 'quote.accepted' : 'quote.declined', aggregateType: 'quote', aggregateId: q.id,
         payload: { ownerId: null, ref: q.number }, actorId: null, actorType: 'system',
       });
-    } else {
-      await emit({
-        type: 'quote.declined', aggregateType: 'quote', aggregateId: q.id,
-        payload: { ownerId: null, ref: q.number }, actorId: null, actorType: 'system',
-      });
-    }
+    });
     return c.json({ ok: true });
   });
 

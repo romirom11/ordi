@@ -40,6 +40,7 @@ extendDict({
     'finance.discountPercent': 'Percent',
     'finance.discountFixed': 'Fixed amount',
     'finance.itemsLocked': 'Line items, currency, discount and category are fixed once an invoice has been sent. Cancel and duplicate it to change them.',
+    'finance.quoteItemsLocked': 'Line items, currency and discount are fixed once a quote has been sent. Make a new quote to change them.',
     'finance.editInvoice': 'Edit invoice',
     'finance.subtotal': 'Subtotal',
     'finance.taxAmount': 'Tax',
@@ -70,6 +71,7 @@ extendDict({
     'finance.discountPercent': 'Відсоток',
     'finance.discountFixed': 'Фіксована сума',
     'finance.itemsLocked': 'Позиції, валюта, знижка і категорія надісланого рахунку не змінюються. Скасуйте його і продублюйте, щоб змінити.',
+    'finance.quoteItemsLocked': 'Позиції, валюта і знижка надісланої пропозиції не змінюються. Створіть нову пропозицію, щоб змінити.',
     'finance.editInvoice': 'Редагувати рахунок',
     'finance.subtotal': 'Проміжна сума',
     'finance.taxAmount': 'Податок',
@@ -426,7 +428,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
 
       <fieldset className="min-w-0 space-y-2">
         <legend className="sr-only">{t('finance.lineItems', 'Line items')}</legend>
-        {!itemsEditable && <p className="text-xs text-muted-foreground">{t('finance.itemsLocked')}</p>}
+        {!itemsEditable && <p className="text-xs text-muted-foreground">{t(kind === 'invoice' ? 'finance.itemsLocked' : 'finance.quoteItemsLocked')}</p>}
         {/* Column headings stay on screen once the fields hold values (a
           * placeholder does not). On a narrow dialog each line stacks and the
           * headings move onto the fields themselves. */}

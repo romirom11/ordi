@@ -777,6 +777,20 @@ describe('summaries', () => {
     expect(await db.select().from(schema.payments).where(eq(schema.payments.id, payment!.id))).toHaveLength(1);
   });
 
+  it('sending a quote names the address it goes to, the one given or the billing email', async () => {
+    const { db } = getDb();
+    const [inv] = await db.select({ companyId: schema.invoices.companyId }).from(schema.invoices).where(eq(schema.invoices.id, invoiceId));
+    await db.update(schema.companies).set({ billingEmail: 'billing@acme.test' }).where(eq(schema.companies.id, inv!.companyId));
+    const quoteId = ulid();
+    await db.insert(schema.quotes).values({ id: quoteId, companyId: inv!.companyId, number: 'QUO-0007', issueDate: '2026-12-01', publicToken: ulid() });
+    const summary = async (args: Record<string, unknown>) => {
+      const { proposalId } = JSON.parse(textOf((await agentCalls('send_quote', { quoteId, ...args })).res));
+      return (await json(reqAs(ws.users.owner!.cookie).get(`/agent-proposals/${proposalId}`))).summary;
+    };
+    expect(await summary({})).toBe('Email a quote to the client: QUO-0007 – billing@acme.test – Acme Confidential');
+    expect(await summary({ to: 'someone@else.test' })).toBe('Email a quote to the client: QUO-0007 – someone@else.test – Acme Confidential');
+  });
+
   it('a proposal on a task the reader cannot open does not exist for them', async () => {
     const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Hidden' });
     const { proposalId } = JSON.parse(textOf(res));

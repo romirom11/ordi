@@ -43,8 +43,8 @@ extendDict({
     'notif.invoice.paid': 'Рахунок оплачено',
     'notif.invoice.auto_send_failed': 'Регулярний рахунок не надіслано',
     'notif.payment.recorded': 'Зафіксовано оплату',
-    'notif.quote.accepted': 'Кошторис прийнято',
-    'notif.quote.declined': 'Кошторис відхилено',
+    'notif.quote.accepted': 'Пропозицію прийнято',
+    'notif.quote.declined': 'Пропозицію відхилено',
     'notif.leave.requested': 'Запит на відпустку',
     'notif.leave.decided': 'Рішення щодо відпустки',
     'notif.git.pr_merged': 'Пулреквест злито',
@@ -101,7 +101,7 @@ export function notifLink(n: NotifRef): string | null {
   if (n.type.startsWith('invoice.') || n.type === 'payment.recorded') {
     return p.invoiceId ? `/finance/invoices/${p.invoiceId as string}` : '/finance';
   }
-  if (n.type.startsWith('quote.')) return '/finance';
+  if (n.type.startsWith('quote.')) return p.quoteId ? `/finance/quotes/${p.quoteId as string}` : '/finance';
   if (n.type.startsWith('leave.')) return '/people';
   if (n.type === 'sales.work_digest') return '/crm/work';
   // The server's payload.link is absolute; the route is the part the router takes.

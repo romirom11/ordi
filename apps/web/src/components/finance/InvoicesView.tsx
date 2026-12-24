@@ -6,19 +6,18 @@ import { getAllPages } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT } from '../../lib/i18n';
 import { usePersistedState, stringPref } from '../../lib/prefs';
-import { useOpen } from '../../lib/router';
-import { DocTable, StaleNotice, docsEmpty, type DocRow } from '../../pages/Finance';
 import { useAssistantList } from '../assistant/AssistantContext';
 import { oneFilter } from '../assistant/listFilters';
 import { Button, Select } from '../ui';
 import { BillHoursButton } from './BillHours';
 import { useCompanies } from './companies';
+import { DocTable, docsEmpty, type DocRow } from './DocTable';
 import { NewInvoiceDialog } from './NewInvoiceDialog';
+import { StaleNotice } from './notices';
 import { queryView } from './queryState';
 
 export function InvoicesView() {
   const t = useT();
-  const open = useOpen();
   const can = useCan();
   const [status, setStatus] = usePersistedState('ordi:view:finance.invoices.status', '', stringPref());
   useAssistantList({ view: 'invoices', filters: status ? oneFilter('status', t(`finance.status.${status}`, status), status) : [] });
@@ -42,7 +41,7 @@ export function InvoicesView() {
         )}
       </div>
       {stale && <StaleNotice className="mb-3" onRetry={() => void invoices.refetch()} retrying={invoices.isFetching} />}
-      <DocTable rows={invoices.data ?? []} view={view} onRetry={() => void invoices.refetch()} retrying={invoices.isFetching} kind="invoice" companies={companies.data?.data} onRow={(id, e) => open(`/finance/invoices/${id}`, e)} />
+      <DocTable rows={invoices.data ?? []} view={view} onRetry={() => void invoices.refetch()} retrying={invoices.isFetching} kind="invoice" companies={companies.data?.data} />
       <NewInvoiceDialog open={showForm} onClose={() => setShowForm(false)} />
     </div>
   );

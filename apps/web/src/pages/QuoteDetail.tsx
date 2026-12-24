@@ -1,0 +1,344 @@
+/** One quote (Finance → Quotes): what the client was offered, how they answered, and the steps from a draft to an invoice. */
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Ban, CheckCheck, Clock, Download, Eye, FilePlus2, Pencil, Receipt, Send, Trash2 } from 'lucide-react';
+import { invoicePath } from '@ordi/shared';
+import { api, ApiError } from '../lib/api';
+import { useCan } from '../lib/auth';
+import { useT, extendDict } from '../lib/i18n';
+import { Link, useNavigate } from '../lib/router';
+import { usePageTitle } from '../lib/tabs';
+import { Button, Card, Breadcrumbs, Skeleton, Spinner, fmtMoney, fmtDate, cn } from '../components/ui';
+import { ConfirmDialog, Dialog, toast } from '../components/overlays';
+import { AssistantHere } from '../components/assistant/AssistantContext';
+import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
+import { QueryFeedback } from '../components/QueryFeedback';
+import { DocumentForm } from '../components/finance/DocumentForm';
+import {
+  DocumentBrand, DocumentText, LineItems, MailNotConfigured, Parties, PublicLink, Timeline, TotalRow,
+  type DocumentClient, type DocumentItem, type DocumentSend, type TimelineEvent,
+} from '../components/finance/document';
+import { SendButton, SendDialog, sendPreviewKey, useSendPreview } from '../components/finance/SendDialog';
+import { DocumentStatus } from '../components/finance/status';
+import { useWorkspaceSettings } from '../components/finance/workspace';
+
+extendDict({
+  en: {
+    'quote.notFound': 'Quote not found',
+    'quote.edit': 'Edit quote',
+    'quote.updated': 'Quote updated',
+    'quote.sendTitle': 'Send quote {number}',
+    'quote.sendAttached': '{file} attached, plus a link where the client can accept or decline.',
+    'quote.sendFailed': 'Could not send the quote',
+    'quote.mailNotConfigured': 'Outgoing email is not configured. Add a sender in Settings → Email to send quotes.',
+    'quote.markSentTitle': 'Mark {number} as sent?',
+    'quote.markSentBody': 'No email goes out. Use it when the client already has the quote another way. Its public link starts working, and its lines, currency and discount are fixed.',
+    'quote.markedSent': 'Quote marked as sent',
+    'quote.markSentFailed': 'Could not mark the quote as sent',
+    'quote.convert': 'Create invoice',
+    'quote.convertTitle': 'Create an invoice from {number}?',
+    'quote.convertBody': 'The client has not answered online yet. The quote is marked as accepted, and a draft invoice is created with the same lines and amounts.',
+    'quote.converted': 'Draft invoice created',
+    'quote.convertFailed': 'Could not create the invoice',
+    'quote.invoice': 'Invoice from this quote',
+    'quote.deleteTitle': 'Delete quote {number}?',
+    'quote.deleteDraft': 'This cannot be undone.',
+    'quote.deleteSent': 'The client’s link stops working. This cannot be undone.',
+    'quote.deleteInvoiced': 'The client’s link stops working, and the invoice made from the quote stays. This cannot be undone.',
+    'quote.deleted': 'Quote deleted',
+    'quote.deleteFailed': 'Could not delete the quote',
+    'quote.declineComment': 'Why the client declined',
+    'quote.created': 'Quote created',
+    'quote.markedSentEvent': 'Marked as sent',
+    'quote.acceptedByClient': 'Accepted by client',
+    'quote.acceptedByUs': 'Marked as accepted',
+    'quote.declinedByClient': 'Declined by client',
+    'quote.expired': 'Expired',
+  },
+  uk: {
+    'quote.notFound': 'Пропозицію не знайдено',
+    'quote.edit': 'Редагувати пропозицію',
+    'quote.updated': 'Пропозицію оновлено',
+    'quote.sendTitle': 'Надіслати пропозицію {number}',
+    'quote.sendAttached': 'Додається {file} і посилання, за яким клієнт може прийняти або відхилити пропозицію.',
+    'quote.sendFailed': 'Не вдалося надіслати пропозицію',
+    'quote.mailNotConfigured': 'Вихідна пошта не налаштована. Додайте відправника в Налаштування → Пошта, щоб надсилати пропозиції.',
+    'quote.markSentTitle': 'Позначити {number} надісланою?',
+    'quote.markSentBody': 'Лист не надсилається. Це для випадку, коли клієнт уже отримав пропозицію інакше. Публічне посилання почне працювати, а позиції, валюту і знижку змінити вже не можна.',
+    'quote.markedSent': 'Пропозицію позначено надісланою',
+    'quote.markSentFailed': 'Не вдалося позначити пропозицію надісланою',
+    'quote.convert': 'Створити рахунок',
+    'quote.convertTitle': 'Створити рахунок за {number}?',
+    'quote.convertBody': 'Клієнт ще не відповів онлайн. Пропозицію буде позначено прийнятою, і створиться чернетка рахунку з тими самими позиціями й сумами.',
+    'quote.converted': 'Чернетку рахунку створено',
+    'quote.convertFailed': 'Не вдалося створити рахунок',
+    'quote.invoice': 'Рахунок за цією пропозицією',
+    'quote.deleteTitle': 'Видалити пропозицію {number}?',
+    'quote.deleteDraft': 'Скасувати це не можна.',
+    'quote.deleteSent': 'Посилання клієнта перестане працювати. Скасувати це не можна.',
+    'quote.deleteInvoiced': 'Посилання клієнта перестане працювати, а створений за пропозицією рахунок залишиться. Скасувати це не можна.',
+    'quote.deleted': 'Пропозицію видалено',
+    'quote.deleteFailed': 'Не вдалося видалити пропозицію',
+    'quote.declineComment': 'Чому клієнт відхилив',
+    'quote.created': 'Пропозицію створено',
+    'quote.markedSentEvent': 'Позначено надісланою',
+    'quote.acceptedByClient': 'Прийнято клієнтом',
+    'quote.acceptedByUs': 'Позначено прийнятою',
+    'quote.declinedByClient': 'Відхилено клієнтом',
+    'quote.expired': 'Термін минув',
+  },
+});
+
+interface Quote {
+  id: string;
+  number: string;
+  status: string;
+  version: number;
+  companyId: string;
+  companyName?: string | null;
+  company?: DocumentClient | null;
+  currency: string;
+  language?: string | null;
+  issueDate?: string | null;
+  validUntil?: string | null;
+  discountType?: string | null;
+  discountValue?: number | string | null;
+  taxRateLabel?: string | null;
+  subtotal: number | string;
+  taxTotal: number | string;
+  total: number | string;
+  publicToken: string;
+  items: DocumentItem[];
+  notes?: string | null;
+  terms?: string | null;
+  customFields?: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+  sends: DocumentSend[];
+  markedSentAt?: string | null;
+  viewedAt?: string | null;
+  acceptedAt?: string | null;
+  /** The person who recorded the acceptance; null when the client accepted online. */
+  acceptedBy?: string | null;
+  declinedAt?: string | null;
+  declineComment?: string | null;
+  invoice?: { id: string; number: string } | null;
+}
+
+export function QuoteDetailPage({ id }: { id: string }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const can = useCan();
+  const navigate = useNavigate();
+  const [dialog, setDialog] = useState<'edit' | 'send' | 'markSent' | 'convert' | 'delete' | null>(null);
+  const close = () => setDialog(null);
+  const path = `/quotes/${id}`;
+  const quote = useQuery({ queryKey: ['quote', id], queryFn: () => api.get<Quote>(path) });
+  const preview = useSendPreview(path, can('finance.send'));
+  const settings = useWorkspaceSettings().data?.invoiceSettings ?? {};
+  usePageTitle(quote.data?.number);
+
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ['quote', id] });
+    qc.invalidateQueries({ queryKey: ['quotes'] });
+    qc.invalidateQueries({ queryKey: sendPreviewKey(path) });
+  };
+  const failed = (key: string) => (e: unknown) => { invalidate(); toast.error(e instanceof ApiError ? e.message : t(key)); };
+
+  const save = useMutation({
+    mutationFn: (patch: Record<string, unknown>) => api.patch(path, { ...patch, version: quote.data?.version }),
+    onSuccess: () => { close(); toast(t('quote.updated')); invalidate(); },
+    onError: failed('common.saveFailed'),
+  });
+  const pdf = useMutation({
+    mutationFn: () => api.download(`${path}/pdf`, `${quote.data?.number ?? 'quote'}.pdf`),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('finance.pdfFailed')),
+  });
+  const markSent = useMutation({
+    mutationFn: () => api.post(`${path}/mark-sent`),
+    onSuccess: () => { close(); toast(t('quote.markedSent')); invalidate(); },
+    onError: failed('quote.markSentFailed'),
+  });
+  const convert = useMutation({
+    mutationFn: () => api.post<{ id: string }>(`${path}/convert`),
+    onSuccess: (invoice) => {
+      close();
+      toast(t('quote.converted'));
+      invalidate();
+      qc.invalidateQueries({ queryKey: ['invoices'] });
+      navigate(invoicePath(invoice.id));
+    },
+    onError: failed('quote.convertFailed'),
+  });
+  const remove = useMutation({
+    mutationFn: () => api.del(path),
+    onSuccess: () => {
+      toast(t('quote.deleted'));
+      qc.invalidateQueries({ queryKey: ['quotes'] });
+      navigate('/finance');
+    },
+    onError: failed('quote.deleteFailed'),
+  });
+
+  if (quote.isLoading) {
+    return (
+      <div className="mx-auto max-w-4xl space-y-4 p-4 sm:p-8">
+        <Skeleton className="h-4 w-20" />
+        <Skeleton className="h-10 w-1/3" />
+        <Skeleton className="h-48 w-full" />
+      </div>
+    );
+  }
+  const status = quote.error instanceof ApiError ? quote.error.status : 0;
+  if (!quote.data || [401, 403, 404, 410].includes(status)) return <div className="p-4 sm:p-8">{
+    status === 404
+      ? <p role="alert" className="text-sm text-muted-foreground">{t('quote.notFound')}</p>
+      : <QueryFeedback pending={quote.isFetching} onRetry={() => void quote.refetch()} />
+  }</div>;
+
+  const q = quote.data;
+  const cur = q.currency;
+  const accent = settings.accentColor || undefined;
+  // Once the client answered or the term ran out, the quote is a record.
+  const open = ['draft', 'sent', 'viewed'].includes(q.status);
+  const draft = q.status === 'draft';
+  const editable = can('finance.write') && open;
+  const convertible = can('finance.write') && !q.invoice && ['sent', 'viewed', 'accepted'].includes(q.status);
+  const hasDiscount = !!q.discountType && q.discountType !== 'none' && Number(q.discountValue ?? 0) > 0;
+  const hasTax = Number(q.taxTotal) > 0;
+
+  return (
+    <div className="launcher-gap mx-auto w-full max-w-4xl p-4 sm:p-8">
+      {quote.isError && <QueryFeedback stale pending={quote.isFetching} onRetry={() => void quote.refetch()} />}
+      <Breadcrumbs className="mb-4" items={[{ label: t('nav.finance'), to: '/finance' }]} />
+      <DocumentBrand />
+
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="font-mono text-2xl font-semibold tracking-tight" style={accent ? { color: accent } : undefined}>{q.number}</h1>
+            <DocumentStatus status={q.status} accent={accent} />
+            <AssistantHere page={{ entityType: 'quote', entityId: q.id, label: q.number }} />
+          </div>
+          <p className="mt-1.5 text-[13px] text-muted-foreground">
+            <Link to={`/companies/${q.companyId}`} className="hover:text-foreground hover:underline">{q.companyName ?? t('public.client')}</Link>
+            {q.issueDate && <> · {t('public.issued')} {fmtDate(q.issueDate)}</>}
+            {q.validUntil && <> · {t('public.validUntil')} {fmtDate(q.validUntil)}</>}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {editable && <Button size="sm" variant="outline" onClick={() => setDialog('edit')}><Pencil size={14} /> {t('common.edit')}</Button>}
+          {can('finance.send') && open && <SendButton preview={preview} again={!draft} onClick={() => setDialog('send')} />}
+          <Button size="sm" variant="outline" onClick={() => pdf.mutate()} disabled={pdf.isPending}>{pdf.isPending ? <Spinner className="h-3.5 w-3.5" /> : <Download size={14} />} PDF</Button>
+          {can('finance.send') && draft && <Button size="sm" variant="outline" onClick={() => setDialog('markSent')}><CheckCheck size={14} /> {t('finance.markSent')}</Button>}
+          {convertible && (
+            // An accepted quote needs no question: the client has said yes, and the invoice is only a draft.
+            <Button size="sm" onClick={() => (q.status === 'accepted' ? convert.mutate() : setDialog('convert'))} disabled={convert.isPending}><Receipt size={14} /> {t('quote.convert')}</Button>
+          )}
+          {can('finance.delete') && <Button size="sm" variant="destructive" onClick={() => setDialog('delete')}><Trash2 size={14} /> {t('common.delete')}</Button>}
+        </div>
+      </div>
+
+      {can('finance.send') && open && preview.data && !preview.data.mailConfigured && <MailNotConfigured>{t('quote.mailNotConfigured')}</MailNotConfigured>}
+
+      {q.invoice && (
+        <Card className="mb-6 flex items-center justify-between gap-3 px-4 py-2.5 text-[13px]">
+          <span className="text-muted-foreground">{t('quote.invoice')}</span>
+          <Link to={invoicePath(q.invoice.id)} className="font-mono text-primary hover:underline">{q.invoice.number}</Link>
+        </Card>
+      )}
+      {q.status === 'declined' && q.declineComment && (
+        <Card className="mb-6 px-4 py-2.5 text-[13px]">
+          <div className="text-muted-foreground">{t('quote.declineComment')}</div>
+          <p className="mt-1 whitespace-pre-line break-words">{q.declineComment}</p>
+        </Card>
+      )}
+      {!draft && <PublicLink path={`/q/${q.publicToken}`} />}
+
+      <Parties client={q.company} companyId={q.companyId} companyName={q.companyName} />
+      <LineItems items={q.items} currency={cur} />
+
+      <div className="grid gap-6 md:grid-cols-2">
+        <Timeline events={quoteTimeline(q, t)} />
+        <Card className="p-4">
+          <dl className="space-y-2 text-[13px]">
+            {(hasDiscount || hasTax) && <TotalRow label={t('public.subtotal')} value={fmtMoney(q.subtotal, cur)} />}
+            {hasDiscount && <TotalRow label={t('finance.discount')} value={q.discountType === 'percent' ? `${Number(q.discountValue)}%` : fmtMoney(q.discountValue ?? 0, cur)} />}
+            {hasTax && <TotalRow label={q.taxRateLabel ? `${t('public.tax')} (${q.taxRateLabel})` : t('public.tax')} value={fmtMoney(q.taxTotal, cur)} />}
+            <div className={cn((hasDiscount || hasTax) && 'border-t border-border pt-2')}>
+              <TotalRow label={t('common.total')} value={fmtMoney(q.total, cur)} bold />
+            </div>
+          </dl>
+        </Card>
+      </div>
+
+      <DocumentText notes={q.notes} terms={q.terms} editable={editable} onSave={(patch) => save.mutate(patch)} />
+      {settings.footerNote && <p className="mt-4 whitespace-pre-line text-center text-[13px] italic text-muted-foreground">{settings.footerNote}</p>}
+
+      {/* Internal, not part of the printable document */}
+      <div className="mt-6">
+        <CustomFieldsSection entityType="quotes" values={q.customFields} editable={editable} onSave={(customFields) => save.mutate({ customFields })} />
+      </div>
+
+      {/* Focus on the first field would open its calendar over the form. */}
+      <Dialog open={dialog === 'edit'} onClose={close} title={`${t('quote.edit')} ${q.number}`} width={620} initialFocus="close">
+        {dialog === 'edit' && (
+          <DocumentForm
+            kind="quote"
+            mode="edit"
+            itemsEditable={draft}
+            initial={{
+              companyId: q.companyId, issueDate: q.issueDate, endDate: q.validUntil, currency: cur, language: q.language,
+              discountType: q.discountType, discountValue: q.discountValue, items: q.items,
+            }}
+            pending={save.isPending}
+            submitLabel={t('finance.saveChanges')}
+            onCancel={close}
+            onSubmit={(v, { itemsChanged }) => save.mutate({
+              issueDate: v.issueDate, validUntil: v.endDate, language: v.language,
+              // The offer travels only while it may change; the API refuses it afterwards.
+              ...(draft ? { currency: v.currency, discountType: v.discountType, discountValue: v.discountValue, ...(itemsChanged ? { items: v.items } : {}) } : {}),
+            })}
+          />
+        )}
+      </Dialog>
+
+      <SendDialog
+        open={dialog === 'send'}
+        onClose={close}
+        path={path}
+        preview={preview.data}
+        onSettled={invalidate}
+        title={t('quote.sendTitle').replace('{number}', q.number)}
+        attachedNote={t('quote.sendAttached').replace('{file}', preview.data?.attachment ?? `${q.number}.pdf`)}
+        failed={t('quote.sendFailed')}
+      />
+
+      <ConfirmDialog
+        open={dialog === 'markSent'} onClose={close} onConfirm={() => markSent.mutate()} pending={markSent.isPending}
+        title={t('quote.markSentTitle').replace('{number}', q.number)} body={t('quote.markSentBody')} confirmLabel={t('finance.markSent')}
+      />
+      <ConfirmDialog
+        open={dialog === 'convert'} onClose={close} onConfirm={() => convert.mutate()} pending={convert.isPending}
+        title={t('quote.convertTitle').replace('{number}', q.number)} body={t('quote.convertBody')} confirmLabel={t('quote.convert')}
+      />
+      <ConfirmDialog
+        open={dialog === 'delete'} onClose={close} onConfirm={() => remove.mutate()} pending={remove.isPending} danger
+        title={t('quote.deleteTitle').replace('{number}', q.number)}
+        body={t(q.invoice ? 'quote.deleteInvoiced' : draft ? 'quote.deleteDraft' : 'quote.deleteSent')} confirmLabel={t('common.delete')}
+      />
+    </div>
+  );
+}
+
+function quoteTimeline(q: Quote, t: (k: string) => string): TimelineEvent[] {
+  const events: TimelineEvent[] = [{ label: t('quote.created'), date: q.createdAt, icon: <FilePlus2 size={13} /> }];
+  if (q.markedSentAt) events.push({ label: t('quote.markedSentEvent'), date: q.markedSentAt, icon: <CheckCheck size={13} /> });
+  for (const s of q.sends) events.push({ label: s.to ? `${t('finance.timelineSent')} · ${s.to}` : t('finance.timelineSent'), date: s.at, icon: <Send size={13} /> });
+  if (q.viewedAt) events.push({ label: t('finance.timelineViewed'), date: q.viewedAt, icon: <Eye size={13} /> });
+  if (q.acceptedAt) events.push({ label: t(q.acceptedBy ? 'quote.acceptedByUs' : 'quote.acceptedByClient'), date: q.acceptedAt, icon: <CheckCheck size={13} />, tone: 'success' });
+  // One declined before answers were logged: nothing changes a closed quote, so its last change is the answer.
+  if (q.status === 'declined') events.push({ label: t('quote.declinedByClient'), date: q.declinedAt ?? q.updatedAt, icon: <Ban size={13} />, tone: 'destructive' });
+  if (q.status === 'expired') events.push({ label: t('quote.expired'), date: q.validUntil ?? q.updatedAt, icon: <Clock size={13} /> });
+  return events;
+}

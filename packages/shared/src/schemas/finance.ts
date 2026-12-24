@@ -232,6 +232,8 @@ export type NumberSequenceInput = z.infer<typeof numberSequenceInputSchema>;
 export const publicQuoteDecisionSchema = z.object({
   decision: z.enum(['accept', 'decline']),
   comment: z.string().default(''),
+  /** The quote's version the client was reading; an answer to an older one, or without it, is refused. */
+  version: z.number().int().optional(),
 });
 
 export const profitabilityQuerySchema = z.object({
