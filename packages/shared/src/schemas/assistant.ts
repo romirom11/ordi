@@ -76,8 +76,14 @@ export const assistantMessageInputSchema = z.object({
 });
 export type AssistantMessageInput = z.infer<typeof assistantMessageInputSchema>;
 
+/** The shortest text worth searching the conversations for. */
+export const ASSISTANT_SEARCH_MIN = 2;
+
 /** How far the owner has read: the last answer that was on their screen. */
 export const assistantReadInputSchema = z.object({ upTo: z.string().min(1).max(64) });
+
+/** Words to find in the owner's conversations: their titles and messages. */
+export const assistantSearchInputSchema = z.object({ q: z.string().trim().min(ASSISTANT_SEARCH_MIN).max(200) });
 
 export const assistantConversationPatchSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),

@@ -160,6 +160,8 @@ function invalidateFor(qc: QueryClient, type: string, data: any): void {
   } else if (type === 'assistant.conversation') {
     // A message, an answer, a title: ids only, to the conversation's owner.
     inv(['assistant']);
+    // Read or stopped, it says the same words: an open search need not run again.
+    if (!data?.stateOnly) inv(['assistant-search']);
     return;
   } else if (type === 'suggestion.updated') {
     // One appeared, closed or was decided: no ids, to the person whose it is.

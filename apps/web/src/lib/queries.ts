@@ -12,7 +12,7 @@ import { api, qs } from './api';
 import { compareVersions, isVersion } from './version';
 import type { AgentProposal } from './inbox';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, type AssistantPage, type AutomationEvent, type AutomationNotify, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
+  AGENT_RUN_ACTIVE_STATUSES, ASSISTANT_SEARCH_MIN, type AssistantPage, type AutomationEvent, type AutomationNotify, type AutomationSchedule, type ContentItemStatus, type ContentItemType,
   type ContentAssetStatus, type ContentAssetType, type SuggestionKindView, type SuggestionList, type SuggestionSettings, type SuggestionWorkspaceSettings,
 } from '@ordi/shared';
 
@@ -338,9 +338,16 @@ export interface AssistantConversation {
   activeRun: { id: string; status: string } | null;
   /** An answer the person has not seen, on any of their devices. */
   unread: boolean;
+  /** The last answer failed and nothing has run since. */
+  failed: boolean;
   /** Actions that wait for their approval. */
   pendingApprovals: number;
   version: number;
+}
+
+/** A conversation the search found: in the message `match` names, or by its title alone. */
+export interface AssistantConversationMatch extends AssistantConversation {
+  match: { messageId: string; snippet: string } | null;
 }
 
 export interface AssistantMessage {
@@ -406,6 +413,22 @@ export function useAssistantConversations(archived: boolean, enabled = true): Us
     queryFn: () => api.get<{ data: AssistantConversation[] }>(`/assistant/conversations${archived ? '?archived=1' : ''}`).then((r) => r.data),
     enabled,
     refetchInterval: (query) => (query.state.data?.some((c) => c.activeRun) ? 5000 : false),
+  });
+}
+
+/**
+ * Apart from ['assistant'], which every step of a turn refreshes: the search
+ * runs again only when a message, a title or the archive changed (lib/sse.ts).
+ */
+export const ASSISTANT_SEARCH_KEY = ['assistant-search'] as const;
+
+/** Titles and messages of my conversations, archived ones too. The last results stay while the next are on their way. */
+export function useAssistantSearch(q: string): UseQueryResult<AssistantConversationMatch[]> {
+  return useQuery({
+    queryKey: ['assistant-search', q],
+    queryFn: () => api.get<{ data: AssistantConversationMatch[] }>(`/assistant/conversations/search${qs({ q })}`).then((r) => r.data),
+    enabled: q.length >= ASSISTANT_SEARCH_MIN,
+    placeholderData: (prev) => prev,
   });
 }
 

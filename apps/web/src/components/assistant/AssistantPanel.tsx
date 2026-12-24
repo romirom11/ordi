@@ -2,8 +2,10 @@
  * The ordi assistant's panel (plan 2026-11-28-001, R21, R26-R28). A sidebar,
  * not a dialog: the person keeps working on the page that "here" means. The
  * shell gives it a column beside the page; on a narrow window it lies over
- * the page, and on a phone it is the whole screen (layout.ts). It lists their conversations, streams the turn that is
- * running as readable lines of tool activity and the text so far, shows the
+ * the page, and on a phone it is the whole screen (layout.ts). Conversations
+ * run side by side: the person moves between them freely, each keeps its
+ * draft and its place, and the history button says when another one has
+ * something for them; nothing switches by itself. It streams the turn that is running as readable lines of tool activity and the text so far, shows the
  * cards of actions waiting for their approval, and has Stop. Above a new
  * conversation it lists what ordi noticed today.
  *
@@ -15,17 +17,18 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Archive, ArchiveRestore, ArrowUp, Eye, History, MessageSquarePlus, Pencil, ShieldAlert, Square, Wrench, X,
+  ArrowUp, Clock, Eye, History, MessageSquarePlus, Pencil, ShieldAlert, Square, Wrench, X,
 } from 'lucide-react';
+import type { AssistantPage } from '@ordi/shared';
 import { api, ApiError, appOrigin } from '../../lib/api';
 import { useCan, useMe } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
 import { Link } from '../../lib/router';
 import {
-  useAssistantConversation, useAssistantConversations, useAssistantStatus, useAssistantTurnEvents, useSuggestions,
+  ASSISTANT_SEARCH_KEY, useAssistantConversation, useAssistantConversations, useAssistantStatus, useAssistantTurnEvents, useSuggestions,
   type AssistantConversation, type AssistantConversationDetail, type AssistantMessage, type AssistantRefusal,
 } from '../../lib/queries';
-import { Button, EmptyState, Input, Kbd, Skeleton, Spinner, Textarea, cn, fmtRelative } from '../ui';
+import { Button, EmptyState, Input, Kbd, Skeleton, Spinner, Textarea, cn } from '../ui';
 import { toast } from '../overlays';
 import { RichText } from '../richtext/RichText';
 import { ProposalCard } from '../task/ProposalCard';
@@ -36,16 +39,23 @@ import { activityLines, answerDoc, streamingText, type ActivityLine } from './an
 import { useAssistant } from './AssistantContext';
 import { LAUNCHER_ATTR } from './AssistantLauncher';
 import { AssistantMark } from './AssistantMark';
-import { loadDraft, saveDraft } from './drafts';
+import { ConversationList, waitingKey } from './ConversationList';
+import { saveDraft, useDraft } from './drafts';
 import { UNNAMED } from './listFilters';
 import { ASSISTANT_DEFAULT_WIDTH, ASSISTANT_MAX_WIDTH, ASSISTANT_MIN_WIDTH } from './layout';
+import { NO_NEWS, newsElsewhere, type AssistantNews } from './news';
 import { pageIdentity } from './pageStack';
+import { useThreadScroll } from './useThreadScroll';
 
 extendDict({
   en: {
     'assistant.title': 'Assistant',
     'assistant.new': 'New conversation',
     'assistant.history': 'Conversations',
+    'assistant.elsewhere.approval': 'Another conversation needs your approval',
+    'assistant.elsewhere.answer': 'New answer in another conversation',
+    'assistant.elsewhere.failed': 'An answer failed in another conversation',
+    'assistant.elsewhere.working': 'Working in another conversation',
     'assistant.close': 'Close the assistant',
     'assistant.emptyTitle': 'Ask for what you need done',
     'assistant.emptyHint': 'The assistant works in ordi with your access. Anything that cannot be undone waits for your approval.',
@@ -63,15 +73,10 @@ extendDict({
     'assistant.aboutPlaceholder': 'Ask about it, or say what to change…',
     'assistant.dropPage': 'Do not send the page with the message',
     'assistant.untitled': 'New conversation',
-    'assistant.showArchived': 'Archived',
-    'assistant.showActive': 'Active',
-    'assistant.noConversations': 'No conversations yet',
-    'assistant.noArchived': 'Nothing archived',
-    'assistant.archive': 'Archive',
-    'assistant.unarchive': 'Restore',
     'assistant.rename': 'Rename',
     'assistant.unnamedFilter': 'unnamed',
     'assistant.failedToSend': 'Could not send the message',
+    'assistant.openUnsent': 'Open it',
     'assistant.notice.approved': 'You approved the proposal; the assistant goes on from it.',
     'assistant.notice.declined': 'You declined the proposal; the assistant goes on from it.',
     'assistant.notice.failed': 'The approved action failed; the assistant goes on from it.',
@@ -108,6 +113,10 @@ extendDict({
     'assistant.title': 'Асистент',
     'assistant.new': 'Нова розмова',
     'assistant.history': 'Розмови',
+    'assistant.elsewhere.approval': 'Інша розмова чекає на ваше погодження',
+    'assistant.elsewhere.answer': 'Нова відповідь в іншій розмові',
+    'assistant.elsewhere.failed': 'Відповідь в іншій розмові не вдалася',
+    'assistant.elsewhere.working': 'Асистент працює в іншій розмові',
     'assistant.close': 'Закрити асистента',
     'assistant.emptyTitle': 'Попросіть зробити те, що потрібно',
     'assistant.emptyHint': 'Асистент працює в ordi з вашим доступом. Усе, що не можна скасувати, чекає на ваше погодження.',
@@ -125,15 +134,10 @@ extendDict({
     'assistant.aboutPlaceholder': 'Запитайте про неї або скажіть, що змінити…',
     'assistant.dropPage': 'Не надсилати сторінку з повідомленням',
     'assistant.untitled': 'Нова розмова',
-    'assistant.showArchived': 'Архів',
-    'assistant.showActive': 'Активні',
-    'assistant.noConversations': 'Розмов ще немає',
-    'assistant.noArchived': 'В архіві нічого немає',
-    'assistant.archive': 'В архів',
-    'assistant.unarchive': 'Відновити',
     'assistant.rename': 'Перейменувати',
     'assistant.unnamedFilter': 'без назви',
     'assistant.failedToSend': 'Не вдалося надіслати повідомлення',
+    'assistant.openUnsent': 'Відкрити',
     'assistant.notice.approved': 'Ви погодили пропозицію; асистент продовжує з неї.',
     'assistant.notice.declined': 'Ви відхилили пропозицію; асистент продовжує з цього.',
     'assistant.notice.failed': 'Погоджена дія не вдалася; асистент продовжує з цього.',
@@ -243,12 +247,27 @@ function Panel({ closing }: { closing: boolean }) {
   const canSetUp = useCan()('agents.manage');
   const userId = useMe().user.id;
   const qc = useQueryClient();
-  const { conversationId, selectConversation, mode, page } = ctx;
+  const { conversationId, selectConversation, mode, page, place, isSending, composerAt, sending } = ctx;
   const [view, setView] = useState<'thread' | 'list'>('thread');
-  const [text, setTextState] = useState(() => loadDraft(userId, conversationId));
-  const setText = (value: string) => { setTextState(value); saveDraft(userId, conversationId, value); };
+  // Each conversation keeps its own unsent text; the palette may add to it.
+  const text = useDraft(userId, place);
+  const setText = (value: string) => saveDraft(userId, place, value);
+  // Something outside wants the composer ("Discuss", the palette): the list gives way.
+  const [revision, setRevision] = useState(ctx.draftRevision);
+  if (revision !== ctx.draftRevision) { setRevision(ctx.draftRevision); setView('thread'); }
+  useLayoutEffect(() => {
+    composerAt.current = view === 'thread' && !closing ? place : null;
+    return () => { composerAt.current = null; };
+  }, [composerAt, view, closing, place]);
   const [withPage, setWithPage] = useState(true);
   const statusQ = useAssistantStatus();
+  const conversations = useAssistantConversations(false, !ctx.needsSetup).data ?? [];
+  const elsewhere = newsElsewhere(conversations, conversationId);
+  // From the list, which is fresher than the conversation as it was last open.
+  const unseen = conversations.some((c) => c.id === conversationId && c.unread);
+  const [query, setQuery] = useState('');
+  // The message a search found, while its conversation is on screen.
+  const [foundId, setFoundId] = useState<string | null>(null);
   const detailQ = useAssistantConversation(view === 'thread' ? conversationId : null);
   // The composer's wrapper: the shared Textarea takes no ref.
   const composerRef = useRef<HTMLDivElement>(null);
@@ -259,64 +278,43 @@ function Panel({ closing }: { closing: boolean }) {
   useEffect(() => {
     if (detailQ.error instanceof ApiError && detailQ.error.status === 404) selectConversation(null);
   }, [detailQ.error, selectConversation]);
-  // Each conversation keeps its own unsent text; the palette may add to it.
-  useLayoutEffect(() => { setTextState(loadDraft(userId, conversationId)); }, [userId, conversationId, ctx.draftRevision]);
   // On a phone the keyboard would cover the answer the person came to read.
   useEffect(() => { if (mode !== 'full') focusComposer(); }, [ctx.draftRevision]); // eslint-disable-line react-hooks/exhaustive-deps
   const identity = pageIdentity(page);
   useEffect(() => { setWithPage(true); }, [identity]);
 
-  const open = (id: string | null) => { selectConversation(id); setView('thread'); };
+  // Opened from the list, whose row had the focus: it goes on into the thread.
+  const [fromList, setFromList] = useState(false);
+  const open = (id: string | null, messageId?: string) => { selectConversation(id); setFoundId(messageId ?? null); setFromList(view === 'list'); setView('thread'); };
   const refresh = () => qc.invalidateQueries({ queryKey: ['assistant'] });
 
-  // The conversation on screen, for an answer that comes back after a switch to another one.
-  const shown = useRef(conversationId);
-  shown.current = conversationId;
   const send = useMutation({
-    mutationFn: async ({ message, from }: { message: string; from: string | null }) => {
-      const body = { text: message, page: withPage ? page : null };
-      if (from) return { id: from, ...await api.post<{ runId: string | null }>(`/assistant/conversations/${from}/messages`, body) };
-      const created = await api.post<{ conversation: AssistantConversation; runId: string | null }>('/assistant/conversations', body);
-      return { id: created.conversation.id, runId: created.runId };
-    },
-    onSuccess: ({ id }, { message, from }) => {
-      // What was typed while it was on its way stays, in the conversation it went to.
-      const rest = loadDraft(userId, from);
-      const kept = rest.trim() === message ? '' : rest;
-      saveDraft(userId, from, '');
-      saveDraft(userId, id, kept);
-      ctx.endDiscuss();
-      if (shown.current === from) {
-        setTextState(kept);
-        if (id !== from) open(id);
+    mutationFn: async ({ message, from, page: about }: { message: string; from: string | null; place: string; page: AssistantPage | null }) => {
+      const body = { text: message, page: about };
+      if (from) {
+        await api.post(`/assistant/conversations/${from}/messages`, body);
+        return from;
       }
-      void refresh();
+      return (await api.post<{ conversation: AssistantConversation }>('/assistant/conversations', body)).conversation.id;
     },
-    onError: (e) => {
+    // The composer is free at once: for more here, or for another conversation.
+    onMutate: ({ place: left }) => sending.started(left),
+    onSuccess: (id, { place: left }) => sending.sent(left, id),
+    onError: (e, { message, from, place: left }) => {
+      const why = e instanceof ApiError ? e.message : t('assistant.failedToSend');
+      // A new one is not in the list: the way back to its text is here, and under "New conversation".
+      if (sending.failed(left, message, !from) || from) toast.error(why);
+      else toast.action(why, { label: t('assistant.openUnsent'), onSelect: () => ctx.showUnsent(left) }, 'error');
+    },
+    onSettled: () => {
       void refresh();
-      toast.error(e instanceof ApiError ? e.message : t('assistant.failedToSend'));
+      void qc.invalidateQueries({ queryKey: ASSISTANT_SEARCH_KEY });
     },
   });
   const stop = useMutation({
     mutationFn: () => api.post(`/assistant/conversations/${conversationId}/stop`, {}),
     onSettled: () => { void refresh(); },
   });
-
-  // On screen, an answer is read: the launcher stops announcing it, here and on the person's other devices.
-  // It says how far it was read, so an answer that lands meanwhile stays news.
-  const onScreen = view === 'thread' && !closing && detailQ.data?.conversation.id === conversationId ? detailQ.data : null;
-  const unreadUpTo = onScreen?.conversation.unread ? onScreen.messages.filter((m) => m.role === 'assistant').at(-1)?.id : undefined;
-  useEffect(() => {
-    if (!unreadUpTo) return;
-    const read = () => {
-      if (document.visibilityState !== 'visible') return;
-      document.removeEventListener('visibilitychange', read);
-      api.post(`/assistant/conversations/${conversationId}/read`, { upTo: unreadUpTo }).then(() => qc.invalidateQueries({ queryKey: ['assistant'] })).catch(() => {});
-    };
-    document.addEventListener('visibilitychange', read);
-    read();
-    return () => document.removeEventListener('visibilitychange', read);
-  }, [unreadUpTo, conversationId, qc]);
 
   const detail = detailQ.data;
   const active = detail?.conversation.activeRun ?? null;
@@ -325,8 +323,8 @@ function Panel({ closing }: { closing: boolean }) {
   const setUp = ctx.needsSetup && canSetUp && !conversationId;
   const submit = () => {
     const message = text.trim();
-    if (!message || send.isPending || refusal) return;
-    send.mutate({ message, from: conversationId });
+    if (!message || isSending || refusal) return;
+    send.mutate({ message, from: conversationId, place, page: withPage ? page : null });
   };
   const onComposerKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
@@ -362,9 +360,7 @@ function Panel({ closing }: { closing: boolean }) {
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-3">
         <AssistantMark size={16} />
         <ConversationTitle detail={view === 'thread' ? detail ?? null : null} fallback={view === 'list' ? t('assistant.history') : t('assistant.title')} />
-        <Button size="xs" variant="ghost" aria-label={t('assistant.history')} aria-pressed={view === 'list'} onClick={() => setView(view === 'list' ? 'thread' : 'list')}>
-          <History size={14} />
-        </Button>
+        <HistoryButton news={view === 'list' ? NO_NEWS : elsewhere} pressed={view === 'list'} onClick={() => setView(view === 'list' ? 'thread' : 'list')} />
         <Button size="xs" variant="ghost" aria-label={t('assistant.new')} onClick={() => { open(null); focusComposer(); }}>
           <MessageSquarePlus size={14} />
         </Button>
@@ -373,9 +369,10 @@ function Panel({ closing }: { closing: boolean }) {
         </Button>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      {/* One per conversation, so none starts at another's place. */}
+      <div key={view === 'list' ? 'list' : conversationId ?? 'new'} className="min-h-0 flex-1 overflow-y-auto">
         {view === 'list'
-          ? <ConversationList onOpen={open} currentId={conversationId} />
+          ? <ConversationList onOpen={open} currentId={conversationId} query={query} onQuery={setQuery} focusSearch={mode !== 'full'} />
           : setUp ? (
             <div className="px-4">
             <EmptyState
@@ -385,7 +382,12 @@ function Panel({ closing }: { closing: boolean }) {
               action={<Link to="/settings/agents" onClick={() => { if (mode !== 'docked') ctx.close(); }} className="text-[13px] font-medium text-primary hover:underline">{t('assistant.setup.open')}</Link>}
             />
             </div>
-          ) : <Thread conversationId={conversationId} detail={detail ?? null} loading={!!conversationId && detailQ.isLoading} />}
+          ) : (
+            <Thread
+              conversationId={conversationId} detail={detail ?? null} loading={!!conversationId && detailQ.isLoading}
+              foundId={foundId} unseen={unseen} sending={isSending} fromList={fromList} closing={closing}
+            />
+          )}
       </div>
 
       {view === 'thread' && (
@@ -416,15 +418,15 @@ function Panel({ closing }: { closing: boolean }) {
                 <Square size={13} /> {t('assistant.stop')}
               </Button>
             ) : (
-              <Button size="sm" onClick={submit} disabled={!text.trim() || send.isPending || !!refusal} aria-label={t('assistant.send')}>
-                {send.isPending ? <Spinner className="h-3 w-3" /> : <ArrowUp size={14} />}
+              <Button size="sm" onClick={submit} disabled={!text.trim() || isSending || !!refusal} aria-label={t('assistant.send')}>
+                {isSending ? <Spinner className="h-3 w-3" /> : <ArrowUp size={14} />}
               </Button>
             )}
           </div>
           {/* A message sent while a turn runs waits for it (R11): sending stays open. */}
           {active && text.trim() && (
             <div className="mt-1.5 flex justify-end">
-              <Button size="xs" variant="ghost" onClick={submit} disabled={send.isPending || !!refusal}>{t('assistant.send')}</Button>
+              <Button size="xs" variant="ghost" onClick={submit} disabled={isSending || !!refusal}>{t('assistant.send')}</Button>
             </div>
           )}
         </div>
@@ -478,6 +480,32 @@ function ResizeHandle({ width, onWidth }: { width: number; onWidth: (px: number)
   );
 }
 
+/** Opens the list. Its mark says what goes on in the conversations that are not on screen. */
+function HistoryButton({ news, pressed, onClick }: { news: AssistantNews; pressed: boolean; onClick: () => void }) {
+  const t = useT();
+  const { state } = news;
+  const said = state === 'idle' || state === 'suggestion' ? '' : t(`assistant.elsewhere.${state}`);
+  const label = said ? `${t('assistant.history')}. ${said}` : t('assistant.history');
+  return (
+    <>
+      <span role="status" className="sr-only">{state === 'working' ? '' : said}</span>
+      <Button
+        size="xs" variant="ghost" data-state={state} className="relative" onClick={onClick}
+        aria-label={label} title={label} aria-pressed={pressed}
+      >
+        <History size={14} />
+        {state === 'working' && <Spinner className="absolute right-0 top-0 h-2.5 w-2.5" />}
+        {(state === 'answer' || state === 'failed' || state === 'approval') && (
+          <span
+            aria-hidden
+            className={cn('absolute right-0.5 top-0 h-2.5 w-2.5 rounded-full border-2 border-surface', state === 'answer' ? 'bg-primary' : state === 'failed' ? 'bg-destructive' : 'bg-warning')}
+          />
+        )}
+      </Button>
+    </>
+  );
+}
+
 function ConversationTitle({ detail, fallback }: { detail: AssistantConversationDetail | null; fallback: string }) {
   const t = useT();
   const qc = useQueryClient();
@@ -485,7 +513,7 @@ function ConversationTitle({ detail, fallback }: { detail: AssistantConversation
   const [title, setTitle] = useState('');
   const rename = useMutation({
     mutationFn: (value: string) => api.patch(`/assistant/conversations/${detail!.conversation.id}`, { title: value }),
-    onSuccess: () => { setEditing(false); void qc.invalidateQueries({ queryKey: ['assistant'] }); },
+    onSuccess: () => { setEditing(false); void qc.invalidateQueries({ queryKey: ['assistant'] }); void qc.invalidateQueries({ queryKey: ASSISTANT_SEARCH_KEY }); },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('assistant.failedToSend')),
   });
   const name = detail ? (detail.conversation.title || detail.conversation.preview || t('assistant.untitled')) : fallback;
@@ -508,48 +536,53 @@ function ConversationTitle({ detail, fallback }: { detail: AssistantConversation
   );
 }
 
-function ConversationList({ onOpen, currentId }: { onOpen: (id: string) => void; currentId: string | null }) {
+function Thread({ conversationId, detail, loading, foundId, unseen, sending, fromList, closing }: {
+  conversationId: string | null; detail: AssistantConversationDetail | null; loading: boolean;
+  /** The message a search opened it at. */
+  foundId: string | null;
+  /** It has an answer the person has not seen. */
+  unseen: boolean;
+  /** A message is on its way from its composer. */
+  sending: boolean;
+  /** Opened from the list: the focus of its row comes here. */
+  fromList: boolean;
+  closing: boolean;
+}) {
   const t = useT();
   const qc = useQueryClient();
-  const [archived, setArchived] = useState(false);
-  const listQ = useAssistantConversations(archived);
-  const archive = useMutation({
-    mutationFn: (c: AssistantConversation) => api.patch(`/assistant/conversations/${c.id}`, { archived: !c.archived }),
-    onSettled: () => qc.invalidateQueries({ queryKey: ['assistant'] }),
-  });
-  const rows = listQ.data ?? [];
-  return (
-    <div className="p-2">
-      <div className="mb-2 flex gap-1">
-        <Button size="xs" variant={archived ? 'ghost' : 'outline'} onClick={() => setArchived(false)}>{t('assistant.showActive')}</Button>
-        <Button size="xs" variant={archived ? 'outline' : 'ghost'} onClick={() => setArchived(true)}>{t('assistant.showArchived')}</Button>
-      </div>
-      {listQ.isLoading ? (
-        <div className="space-y-1.5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-9" />)}</div>
-      ) : rows.length === 0 ? (
-        <EmptyState title={archived ? t('assistant.noArchived') : t('assistant.noConversations')} />
-      ) : rows.map((c) => (
-        <div key={c.id} className={cn('group flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-muted', c.id === currentId && 'bg-muted')}>
-          <button type="button" onClick={() => onOpen(c.id)} className="min-w-0 flex-1 text-left">
-            <span className="block truncate">{c.title || c.preview || t('assistant.untitled')}</span>
-            <span className="block text-[11px] text-faint">{fmtRelative(c.lastMessageAt)}{c.activeRun ? ` · ${t('assistant.working')}` : ''}</span>
-          </button>
-          <Button size="xs" variant="ghost" aria-label={c.archived ? t('assistant.unarchive') : t('assistant.archive')} onClick={() => archive.mutate(c)} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100">
-            {c.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
-          </Button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function Thread({ conversationId, detail, loading }: { conversationId: string | null; detail: AssistantConversationDetail | null; loading: boolean }) {
-  const t = useT();
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const origins = useMemo(() => [appOrigin()], []);
   const messages = detail?.messages ?? [];
   const active = detail?.conversation.activeRun ?? null;
-  useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'end' }); }, [messages.length, active?.id]);
+  const ready = !loading && !!detail;
+  const atEnd = useThreadScroll({
+    content: contentRef, conversationId, ready, unseen, messageId: foundId,
+    sending,
+  });
+
+  // Not to the composer, whose keyboard would cover a phone; and not if the focus went elsewhere meanwhile.
+  useEffect(() => {
+    if (!ready || !fromList || !focusIsLost()) return;
+    const body = contentRef.current;
+    const found = foundId ? body?.querySelector<HTMLElement>(`[data-message="${CSS.escape(foundId)}"]`) : null;
+    (found ?? body)?.focus({ preventScroll: true });
+  }, [ready, fromList, foundId]);
+
+  // An answer is read once the end of the thread was on screen: the launcher stops announcing it, here and on the
+  // person's other devices. Opened far above, at what a search found, it stays news until they come down to it.
+  // It says how far it was read, so an answer that lands meanwhile stays news.
+  const unreadUpTo = atEnd && !closing && detail?.conversation.unread ? messages.filter((m) => m.role === 'assistant').at(-1)?.id : undefined;
+  useEffect(() => {
+    if (!unreadUpTo) return;
+    const read = () => {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', read);
+      api.post(`/assistant/conversations/${conversationId}/read`, { upTo: unreadUpTo }).then(() => qc.invalidateQueries({ queryKey: ['assistant'] })).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', read);
+    read();
+    return () => document.removeEventListener('visibilitychange', read);
+  }, [unreadUpTo, conversationId, qc]);
 
   if (!conversationId) {
     return (
@@ -566,21 +599,20 @@ function Thread({ conversationId, detail, loading }: { conversationId: string | 
   const loose = detail.proposals.filter((p) => !shownRuns.has(p.runId));
 
   return (
-    <div className="space-y-3 p-3">
+    <div ref={contentRef} tabIndex={-1} className="space-y-3 p-3 outline-none">
       {messages.map((m) => (
-        <div key={m.id}>
+        <div key={m.id} data-message={m.id} tabIndex={m.id === foundId ? -1 : undefined} className={cn(m.id === foundId && '-mx-1.5 rounded-md bg-primary/10 px-1.5 py-1')}>
           <MessageRow message={m} origins={origins} />
           {m.role === 'assistant' && proposalsOf(m.runId).map((p) => (
             <div key={p.id} className="mt-2 rounded-md border border-border bg-card"><ProposalCard proposal={p} /></div>
           ))}
         </div>
       ))}
-      {active && conversationId && <LiveTurn conversationId={conversationId} runId={active.id} origins={origins} />}
+      {active && conversationId && <LiveTurn conversationId={conversationId} runId={active.id} status={active.status} origins={origins} />}
       {active && proposalsOf(active.id).map((p) => (
         <div key={p.id} className="rounded-md border border-border bg-card"><ProposalCard proposal={p} /></div>
       ))}
       {loose.map((p) => <div key={p.id} className="rounded-md border border-border bg-card"><ProposalCard proposal={p} /></div>)}
-      <div ref={bottomRef} />
     </div>
   );
 }
@@ -656,17 +688,19 @@ function ActivityRow({ line }: { line: ActivityLine }) {
 }
 
 /** The turn as it runs: its tool calls in a few lines, and the text written so far. */
-function LiveTurn({ conversationId, runId, origins }: { conversationId: string; runId: string; origins: string[] }) {
+function LiveTurn({ conversationId, runId, status, origins }: { conversationId: string; runId: string; status: string; origins: string[] }) {
   const t = useT();
   const eventsQ = useAssistantTurnEvents(conversationId, runId);
   const events = eventsQ.data ?? [];
   const lines = activityLines(events);
   const textSoFar = streamingText(events);
+  // Not started: other turns have the places (two at once per person), or Claude's limit is reached.
+  const waits = status === 'queued' || status === 'waiting_quota';
   return (
     <div className="space-y-1.5 text-[13px]" aria-live="polite">
       {lines.length > 0 && <ul className="space-y-0.5">{lines.map((l, i) => <ActivityRow key={`${l.tool}-${i}`} line={l} />)}</ul>}
       {textSoFar && <RichText doc={answerDoc(textSoFar, origins)} />}
-      <p className="flex items-center gap-1.5 text-[11px] text-faint"><Spinner className="h-3 w-3" /> {t('assistant.working')}</p>
+      <p className="flex items-center gap-1.5 text-[11px] text-faint">{waits ? <Clock size={12} aria-hidden /> : <Spinner className="h-3 w-3" />} {t(waits ? waitingKey(status) : 'assistant.working')}</p>
     </div>
   );
 }
