@@ -55,7 +55,9 @@ here waits for approval.
 
 In the app, "New publication" opens on the text. The account, tomorrow's
 time and the rubric are filled in; change what is wrong, and open Details
-for the rest. "Submit for review" saves it and sends it in one step.
+for the rest. Paste, drop or pick the photos right there; they also land in
+the brand's media library. "Submit for review" saves it and sends it in one
+step.
 
 An agent writes the same way over MCP:
 

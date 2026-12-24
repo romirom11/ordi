@@ -195,9 +195,8 @@ test('media from the library is attached to a publication and pinned into its ap
   await page.getByTestId('media-picker').getByRole('button', { name: /launch-cover/ }).click();
   await expect(page.getByText('Media attached').first()).toBeVisible();
   await expect(card.getByTestId('item-media').getByText('launch-cover')).toBeVisible();
-  // The banner is for no network in particular: widen the picker past X to find it.
+  // The banner is for no network in particular, and the picker shows it all the same.
   await card.getByRole('button', { name: 'Attach from library' }).click();
-  await page.getByRole('checkbox', { name: 'Only for X' }).click();
   await page.getByTestId('media-picker').getByRole('button', { name: /december-banner/ }).click();
   await expect(card.getByTestId('item-media').getByText('december-banner')).toBeVisible();
 
