@@ -174,7 +174,7 @@ test('compact CRM keeps related records reachable and sidebar state follows the 
   const companies = await api<{ data: { id: string; name: string }[] }>(page, 'get', '/companies');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/companies/${companies.data[0]!.id}`);
-  const toggle = page.getByRole('button', { name: 'Show sidebar', exact: true });
+  const toggle = page.getByRole('button', { name: 'Show menu', exact: true });
   await expect(toggle).toBeVisible();
   await toggle.click();
   const sidebar = page.getByRole('dialog', { name: 'Sidebar', exact: true });
@@ -286,7 +286,7 @@ test('Back restores the scrolled CRM pane instead of returning to the top', asyn
   const scroller = contacts.locator('xpath=ancestor::div[contains(@class,"overflow-y-auto")]').first();
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(100);
   const position = await scroller.evaluate((element) => element.scrollTop);
-  await page.getByRole('button', { name: 'Show sidebar', exact: true }).click();
+  await page.getByRole('button', { name: 'Show menu', exact: true }).click();
   await page.getByRole('dialog', { name: 'Sidebar', exact: true }).getByRole('link', { name: 'Projects', exact: true }).click();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(contacts).toBeVisible();

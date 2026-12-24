@@ -653,6 +653,8 @@ export function Tooltip({ label, children, side = 'top', className = 'inline-fle
       onMouseLeave={hide}
       onFocus={show}
       onBlur={hide}
+      // A context menu opens at the pointer, which is where the tooltip is.
+      onContextMenu={hide}
     >
       {children}
       {anchor && label && createPortal(
