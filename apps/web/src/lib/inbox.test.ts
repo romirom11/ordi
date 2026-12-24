@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  approvalLink, foldRows, inboxSectionOrder, loadFoldedSections, mentionLink, saveFoldedSections, taskLink, type InboxMention, type InboxSectionKey,
+  approvalLink, foldRows, inboxSectionOrder, loadFoldedSections, mentionLink, noticedCount, saveFoldedSections, taskLink, type InboxMention, type InboxSectionKey,
 } from './inbox';
 
 const mention = (payload: Partial<InboxMention['payload']>, type = 'comment.mentioned'): InboxMention => ({
@@ -56,6 +56,18 @@ describe('rows of a section', () => {
   it('never hides a single row behind a button of the same height', () => {
     expect(foldRows(6, false)).toEqual({ shown: 6, more: 0 });
     expect(foldRows(7, false)).toEqual({ shown: 5, more: 2 });
+  });
+});
+
+describe('the count beside "ordi noticed"', () => {
+  it("is today's while there are any", () => {
+    expect(noticedCount({ today: [1, 2, 3], moreTotal: 43 })).toBe(3);
+  });
+
+  it('is the older ones once today\'s are decided, never a zero on a section that is drawn', () => {
+    expect(noticedCount({ today: [], moreTotal: 43 })).toBe(43);
+    expect(noticedCount({ today: [], moreTotal: 0 })).toBeNull();
+    expect(noticedCount(undefined)).toBeNull();
   });
 });
 

@@ -228,6 +228,7 @@ extendDict({
     'content.review.noDate': 'No date',
     'content.review.moved': 'Changed',
     'content.review.movedHint': 'Changed since you opened it: read it again',
+    'content.review.refreshing': 'Loading the changed text',
   },
   uk: {
     'content.tab.plan': 'План',
@@ -451,5 +452,6 @@ extendDict({
     'content.review.noDate': 'Без дати',
     'content.review.moved': 'Змінено',
     'content.review.movedHint': 'Змінилася після того, як ви її відкривали: перегляньте ще раз',
+    'content.review.refreshing': 'Завантажуємо змінений текст',
   },
 });

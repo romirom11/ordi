@@ -1,8 +1,9 @@
 /**
  * The Inbox as one short column: the review queue's posts are rows that open
  * in place, a post is ticked or approved only after it was opened, a strip
- * under the header jumps to a section, a section folds and stays folded, and
- * a long section keeps its rows behind "Show N more".
+ * under the header jumps to a section, a section folds and stays folded, and a
+ * section of seven rows or more shows five and keeps the rest behind "Show N
+ * more".
  */
 import { test, expect, type Page } from '@playwright/test';
 import { api, login, wholeReviewQueue } from './utils';
@@ -61,8 +62,13 @@ test('a post is ticked only after it was opened, and a post that changed has to 
   await expect(tick).toBeChecked();
 
   // Its text changes while it waits, and nothing tells the page: approving is refused, since that text was never read.
+  // The queue's reload is held here, as on a slow connection: the person is faster than the new text.
   const edited = await api<{ status: string }>(page, 'patch', `/content/items/${first.id}`, { version: first.version, parts: [{ body: `Pricing ${stamp}: rewritten since.` }] });
   expect(edited.status).toBe('in_review');
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const reload = /\/api\/v1\/content\/items\?status=in_review/;
+  await page.route(reload, async (route) => { await held; await route.continue(); });
   await queue.getByRole('button', { name: 'Approve selected (1)' }).click();
   await expect(page.getByTestId('review-result')).toContainText(`Changed while you were reading, so left in review: Pricing ${stamp}`);
   // The tick is gone, and so is the right to tick it unread.
@@ -70,8 +76,20 @@ test('a post is ticked only after it was opened, and a post that changed has to 
   await expect(tick).not.toBeChecked();
   await expect(tick).toBeDisabled();
   await expect(queue.getByRole('button', { name: 'Approve selected (0)' })).toBeDisabled();
+  // What the page still holds is the old text. Pressing the row does not show it as read, and the mark stays.
+  await expect(pricing.getByTestId('review-refreshing')).toBeVisible();
+  await pricing.getByRole('button', { name: new RegExp(`Pricing ${stamp}`), expanded: false }).click();
+  await expect(pricing.getByRole('button', { name: new RegExp(`Pricing ${stamp}`) })).toHaveAttribute('aria-expanded', 'false');
+  await expect(queue.getByText(`Pricing ${stamp}: the text as it was sent.`)).toHaveCount(0);
+  await expect(pricing.getByTestId('review-moved')).toBeVisible();
+  await expect(tick).toBeDisabled();
 
-  // Opened again, at the text as it is now, it is ticked and approved.
+  // The new text arrives: the row can be opened, at the text as it is now, and then ticked and approved.
+  release();
+  await expect(pricing.getByTestId('review-refreshing')).toHaveCount(0);
+  await page.unroute(reload);
+  await expect(pricing.getByTestId('review-moved')).toBeVisible();
+  await expect(tick).toBeDisabled();
   await pricing.getByRole('button', { name: new RegExp(`Pricing ${stamp}`), expanded: false }).click();
   await expect(pricing.getByText(`Pricing ${stamp}: rewritten since.`)).toBeVisible();
   await expect(pricing.getByTestId('review-moved')).toHaveCount(0);
@@ -81,19 +99,48 @@ test('a post is ticked only after it was opened, and a post that changed has to 
   await expect(page.getByTestId('review-result')).toContainText(`Approved: Pricing ${stamp}`);
   await expect(pricing).toHaveCount(0);
 
-  // The other one is opened and ticked, and then changes. This time the page hears of it (another post is
-  // submitted, which refreshes the queue): the row closes and loses its tick before anything is sent.
+  // The other order: the new text is there before the person comes back to the row.
   const hiring = row(page, `Hiring ${stamp}`);
   const hiringTick = hiring.getByRole('checkbox', { name: `Select "Hiring ${stamp}"` });
   await hiring.getByRole('button', { name: new RegExp(`Hiring ${stamp}`), expanded: false }).click();
   await hiringTick.click();
-  await expect(queue.getByRole('button', { name: 'Approve selected (1)' })).toBeEnabled();
   await api(page, 'patch', `/content/items/${second.id}`, { version: second.version, parts: [{ body: `Hiring ${stamp}, rewritten.` }] });
+  await queue.getByRole('button', { name: 'Approve selected (1)' }).click();
+  await expect(page.getByTestId('review-result')).toContainText(`Changed while you were reading, so left in review: Hiring ${stamp}`);
+  await expect(hiring.getByTestId('review-moved')).toBeVisible();
+  await expect(hiring.getByTestId('review-refreshing')).toHaveCount(0);
+  await expect(hiring.getByRole('button', { name: new RegExp(`Hiring ${stamp}`) })).toHaveAttribute('aria-expanded', 'false');
+  await expect(hiringTick).toBeDisabled();
+  await hiring.getByRole('button', { name: new RegExp(`Hiring ${stamp}`), expanded: false }).click();
+  await expect(hiring.getByText(`Hiring ${stamp}, rewritten.`)).toBeVisible();
+  await expect(hiring.getByText(`Hiring ${stamp}, in full.`)).toHaveCount(0);
+  await expect(hiring.getByTestId('review-moved')).toHaveCount(0);
+  await expect(hiringTick).toBeEnabled();
+});
+
+test('a ticked post that changes closes and loses its tick as soon as the queue is refreshed', async ({ page }) => {
+  await login(page);
+  const stamp = stampOf('R');
+  const account = await brandAccount(page, `Refresh ${stamp}`, `R${stamp}`);
+  const post = await inReview(page, account, `Hiring ${stamp}`, inDays(3), [`Hiring ${stamp}, in full.`]);
+
+  await page.goto('/inbox');
+  await wholeReviewQueue(page);
+  const queue = page.getByTestId('review-queue');
+  const hiring = row(page, `Hiring ${stamp}`);
+  const tick = hiring.getByRole('checkbox', { name: `Select "Hiring ${stamp}"` });
+  await hiring.getByRole('button', { name: new RegExp(`Hiring ${stamp}`), expanded: false }).click();
+  await tick.click();
+  await expect(queue.getByRole('button', { name: 'Approve selected (1)' })).toBeEnabled();
+
+  // It changes, and the page hears of it (another post is submitted, which refreshes the queue):
+  // the row closes and loses its tick before anything is sent.
+  await api(page, 'patch', `/content/items/${post.id}`, { version: post.version, parts: [{ body: `Hiring ${stamp}, rewritten.` }] });
   await inReview(page, account, `Later ${stamp}`, inDays(4), [`Later ${stamp}, in full.`]);
   await expect(hiring.getByTestId('review-moved')).toBeVisible();
   await expect(hiring.getByText(`Hiring ${stamp}, rewritten.`)).toHaveCount(0);
-  await expect(hiringTick).not.toBeChecked();
-  await expect(hiringTick).toBeDisabled();
+  await expect(tick).not.toBeChecked();
+  await expect(tick).toBeDisabled();
   await expect(queue.getByRole('button', { name: 'Approve selected (0)' })).toBeDisabled();
 });
 
@@ -164,7 +211,7 @@ test('the strip jumps to a section, and a folded section stays folded after a re
   await expect(row(page, `Waiting ${stamp}`)).toBeVisible();
 });
 
-test('a long section shows five rows and the rest on request', async ({ page }) => {
+test('a section of seven rows or more shows five and the rest on request', async ({ page }) => {
   await login(page);
   const stamp = stampOf('L');
   const account = await brandAccount(page, `Long ${stamp}`, `L${stamp}`);
@@ -184,6 +231,8 @@ test('a long section shows five rows and the rest on request', async ({ page }) 
   await queue.getByRole('button', { name: `Show ${waiting - 5} more` }).click();
   await expect(rows).toHaveCount(waiting);
   await expect(row(page, `Batch ${stamp} 7`)).toBeVisible();
+  // The rows came in above the button: the keyboard is on the first of them, not left behind under them.
+  await expect(rows.nth(5).getByRole('button', { expanded: false })).toBeFocused();
   // Down at the last row, "Approve selected" is still in reach: the section's header stays under the strip.
   await row(page, `Batch ${stamp} 7`).scrollIntoViewIfNeeded();
   await expect(row(page, `Batch ${stamp} 7`)).toBeInViewport();
@@ -191,5 +240,52 @@ test('a long section shows five rows and the rest on request', async ({ page }) 
 
   await queue.getByRole('button', { name: 'Show fewer' }).click();
   await expect(row(page, `Batch ${stamp} 7`)).toBeHidden();
-  await expect(queue.getByRole('button', { name: `Show ${waiting - 5} more` })).toBeVisible();
+  await expect(queue.getByRole('button', { name: `Show ${waiting - 5} more` })).toBeFocused();
+});
+
+test('on a phone the strip scrolls sideways, a post opens in place and "Approve selected" stays in reach', async ({ page }) => {
+  await login(page);
+  const stamp = stampOf('M');
+  const account = await brandAccount(page, `Phone ${stamp}`, `M${stamp}`);
+  const paragraphs = Array.from({ length: 12 }, (_, i) => `Paragraph ${i + 1} of ${stamp}: long enough to wrap onto a second line on a phone.`);
+  await inReview(page, account, `Field notes ${stamp}`, inDays(2), [paragraphs.join('\n\n')]);
+  const due = await inReview(page, account, `Due ${stamp}`, new Date(Date.now() - 3_600_000), [`Due ${stamp}, in full.`]);
+  await api(page, 'post', `/content/items/${due.id}/approve`, { version: due.version });
+  // A third section, so the strip is wider than the phone: today's suggestions are decided, older ones wait.
+  await page.route('**/api/v1/suggestions', (route) => (route.request().method() === 'GET'
+    ? route.fulfill({ json: { enabled: true, today: [], more: [], moreTotal: 43, unseen: 0 } })
+    : route.continue()));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/inbox');
+  await wholeReviewQueue(page);
+  const strip = page.getByTestId('inbox-strip');
+  const queue = page.getByTestId('review-queue');
+
+  // The strip scrolls sideways; the page does not.
+  expect(await strip.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  // Its last chip is reached, and counts what waits behind "N more", not a zero.
+  const noticed = strip.getByRole('button', { name: /^ordi noticed/ });
+  await expect(noticed).toContainText('43');
+  await noticed.click();
+  await expect(noticed).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: /^ordi noticed\s*43/, expanded: true })).toBeFocused();
+
+  // A post opens in place, inside the width of the phone.
+  await strip.getByRole('button', { name: /^In review/ }).click();
+  const post = row(page, `Field notes ${stamp}`);
+  await post.getByRole('button', { name: new RegExp(`Field notes ${stamp}`), expanded: false }).click();
+  await expect(post.getByText(`Paragraph 1 of ${stamp}`)).toBeVisible();
+  const box = (await post.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  // At the end of a long text, "Approve selected" is still on screen, and takes the post ticked there.
+  await post.getByRole('button', { name: 'Approve', exact: true }).scrollIntoViewIfNeeded();
+  await expect(post.getByText(`Paragraph 12 of ${stamp}`)).toBeInViewport();
+  await post.getByRole('checkbox', { name: `Add "Field notes ${stamp}" to the selection` }).click();
+  await expect(queue.getByRole('button', { name: 'Approve selected (1)' })).toBeInViewport({ ratio: 1 });
+  await expect(queue.getByRole('button', { name: 'Approve selected (1)' })).toBeEnabled();
 });

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  BULK_APPROVE_LIMIT, approveInBatches, mergeBulkResults, reconcilePicked, reconcileReview, toBatches, togglePicked, wasOpened, type BulkResult,
+  BULK_APPROVE_LIMIT, approveInBatches, awaitsNewer, mergeBulkResults, reconcilePicked, reconcileRefused, reconcileReview, toBatches, togglePicked,
+  wasOpened, withRefused, type BulkResult,
 } from './reviewSelection';
 
 const it2 = (id: string, version: number) => ({ id, version });
@@ -55,6 +56,31 @@ describe('the review selection', () => {
   it('answers with the same selection when nothing moved', () => {
     const picked = new Map([['a', 3]]);
     expect(reconcilePicked(picked, [it2('a', 3), it2('c', 9)]).picked).toBe(picked);
+  });
+});
+
+describe('a post refused as changed', () => {
+  it('waits for a version newer than the refused one, and only then can be opened as read', () => {
+    const refused = withRefused(new Map(), [it2('a', 3), it2('b', 1)], ['a']);
+    expect([...refused]).toEqual([['a', 3]]);
+    // The page still holds version 3: the old text.
+    expect(awaitsNewer(refused, it2('a', 3))).toBe(true);
+    expect(awaitsNewer(refused, it2('b', 1))).toBe(false);
+    expect(reconcileRefused(refused, [it2('a', 3), it2('b', 1)])).toBe(refused);
+    // The queue was loaded again and brought version 4.
+    expect(awaitsNewer(refused, it2('a', 4))).toBe(false);
+    expect([...reconcileRefused(refused, [it2('a', 4), it2('b', 1)])]).toEqual([]);
+  });
+
+  it('is forgotten when it leaves the queue, and nothing is added when nothing was refused', () => {
+    const refused = new Map([['a', 3]]);
+    expect([...reconcileRefused(refused, [it2('b', 1)])]).toEqual([]);
+    expect(withRefused(refused, [it2('b', 1)], [])).toBe(refused);
+  });
+
+  it('keeps the newest refused version of a post', () => {
+    const refused = withRefused(new Map([['a', 5]]), [it2('a', 3)], ['a']);
+    expect([...refused]).toEqual([['a', 5]]);
   });
 });
 

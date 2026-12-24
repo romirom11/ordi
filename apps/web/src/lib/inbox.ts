@@ -149,18 +149,28 @@ export function inboxSectionOrder(drawn: ReadonlySet<InboxSectionKey>, someoneWa
   return order.filter((k) => drawn.has(k));
 }
 
-/** The most rows a section shows before the rest go behind "Show N more". */
+/** The rows a section keeps in sight once the rest go behind "Show N more", which they do from two rows over this. */
 export const SECTION_ROWS = 5;
 
 /**
  * How many of a section's loaded rows are shown, and how many wait behind
- * "Show N more". A single row is never hidden: the button would take the
+ * "Show N more": up to six are shown whole; from seven, five and the rest
+ * behind the button. A single row is never hidden: the button would take the
  * room of the row it hides.
  */
 export function foldRows(loaded: number, open: boolean, limit = SECTION_ROWS): { shown: number; more: number } {
   if (loaded <= limit + 1) return { shown: loaded, more: 0 };
   return { shown: open ? loaded : limit, more: loaded - limit };
 }
+
+/**
+ * What stands beside "ordi noticed", in its heading and on the page's strip:
+ * today's suggestions while there are any, else the older ones that wait
+ * behind "N more". Null when neither waits and the section only shows what
+ * was just decided: a zero there would say that nothing is in it.
+ */
+export const noticedCount = (data: { today: readonly unknown[]; moreTotal: number } | undefined): number | null =>
+  (data?.today.length || data?.moreTotal) || null;
 
 const FOLDED_KEY = 'ordi:inbox:folded';
 

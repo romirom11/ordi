@@ -10,8 +10,9 @@
  *
  * One column, kept short enough that the next section is on screen: a strip
  * under the header names every section drawn and jumps to it, a section folds
- * on its heading (remembered on this device), and a section shows five rows
- * with the rest behind "Show N more". Folding hides rows and never unmounts
+ * on its heading (remembered on this device), and a section of up to six rows
+ * is shown whole, one of seven or more as five with the rest behind "Show N
+ * more". Folding hides rows and never unmounts
  * them, so a tick, an Undo or a draft typed on a card is kept.
  * The data, the links and the order of sections live in lib/inbox.ts; the
  * pieces a section is built from in components/inbox/InboxSection.tsx.
@@ -28,13 +29,13 @@ import { EmptyState, PageHeader, Skeleton, cn, fmtDate, fmtRelative } from '../c
 import { ProposalCard } from '../components/task/ProposalCard';
 import { useModules } from '../components/ModuleGate';
 import { ReviewQueue, type ReviewResult } from '../components/content/ReviewQueue';
-import { InboxSuggestions, noticedCount, useInboxSuggestions } from '../components/suggestions/InboxSuggestions';
+import { InboxSuggestions, useInboxSuggestions } from '../components/suggestions/InboxSuggestions';
 import { InboxSection, STRIP_HEIGHT, SectionRows, SectionStrip, jumpToSection } from '../components/inbox/InboxSection';
 import { useContentReviewQueue, usePublishQueue, useSuggestions } from '../lib/queries';
 import { PublishRow } from '../components/content/PublishRow';
 import '../components/content/publishI18n';
 import {
-  approvalLink, automationRunLink, inboxSectionOrder, loadFoldedSections, mentionLink, saveFoldedSections, taskLink, useInbox,
+  approvalLink, automationRunLink, inboxSectionOrder, loadFoldedSections, mentionLink, noticedCount, saveFoldedSections, taskLink, useInbox,
   type InboxAccountNote, type InboxApproval, type InboxAutomationReport, type InboxMention, type InboxQuestion, type InboxSectionKey, type InboxStoppedRun,
 } from '../lib/inbox';
 
@@ -266,7 +267,7 @@ export function InboxPage() {
   };
 
   /** Every section the page knows; one is drawn only when something is in it: an empty box is one more thing to read past. */
-  const sections: Array<{ key: InboxSectionKey; title: string; icon: ReactNode; count: number; drawn: boolean; rows?: ReactNode; node?: ReactNode }> = d ? [
+  const sections: Array<{ key: InboxSectionKey; title: string; icon: ReactNode; count: number | null; drawn: boolean; rows?: ReactNode; node?: ReactNode }> = d ? [
     {
       key: 'waiting', title: t('inbox.waitingOnYou'), icon: <MessageCircleQuestion size={13} />,
       count: Math.max(d.totals?.waitingOnYou ?? 0, d.waitingOnYou.length), drawn: true,
@@ -312,7 +313,7 @@ export function InboxPage() {
     },
   ] : [];
   // A section of rows is drawn by its count; the two that draw themselves say so.
-  const drawn = sections.filter((x) => (x.node ? x.drawn : x.count > 0));
+  const drawn = sections.filter((x) => (x.node ? x.drawn : (x.count ?? 0) > 0));
   const order = inboxSectionOrder(new Set(drawn.map((x) => x.key)), someoneWaits).map((key) => drawn.find((x) => x.key === key)!);
   // With one section there is nowhere to jump.
   const strip = order.length > 1;

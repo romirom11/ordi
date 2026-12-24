@@ -2,6 +2,7 @@
 import { Lightbulb } from 'lucide-react';
 import type { SuggestionList as Suggestions } from '@ordi/shared';
 import { useT } from '../../lib/i18n';
+import { noticedCount } from '../../lib/inbox';
 import { InboxSection } from '../inbox/InboxSection';
 import { Disclosure } from '../settings/primitives';
 import { SuggestionList, useFolded } from './SuggestionList';
@@ -13,9 +14,6 @@ export function useInboxSuggestions(data: Suggestions | undefined) {
   const shown = (data?.today.length ?? 0) + (data?.moreTotal ?? 0) + today.folded.length + more.folded.length > 0;
   return { data, today, more, shown };
 }
-
-/** What stands beside the section's name, in its heading and on the page's strip. */
-export const noticedCount = (data: Suggestions | undefined): number => data?.today.length ?? 0;
 
 export function InboxSuggestions({ data, today, more, folded, onToggle }: ReturnType<typeof useInboxSuggestions> & {
   /** The section's own fold, kept by the page. Folded, the cards stay mounted: a draft being edited on one is kept. */

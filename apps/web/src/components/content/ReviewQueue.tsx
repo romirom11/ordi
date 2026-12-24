@@ -10,7 +10,9 @@
  * item with the version that was opened. The API approves those still at
  * that version and lists the ones that changed meanwhile instead of approving
  * them; the section shows that answer as it is. A post that changes loses its
- * tick, closes, and has to be opened again.
+ * tick, closes, and has to be opened again. One refused as changed stays
+ * closed and marked until its new text has arrived: what the page holds until
+ * then is the old one, and opening it would pass that off as read.
  *
  * "Approve selected" sits in the section's header, which stays under the
  * page's strip while the section is on screen. The last answer stays above
@@ -24,14 +26,15 @@ import { useT } from '../../lib/i18n';
 import { Link } from '../../lib/router';
 import type { ContentItem } from '../../lib/queries';
 import { InboxSection, SectionRows } from '../inbox/InboxSection';
-import { Button, Checkbox, Tooltip, cn } from '../ui';
+import { Button, Checkbox, Spinner, Tooltip, cn } from '../ui';
 import { toast } from '../overlays';
 import { fill } from './i18n';
 import { AccountLabel, fmtWhen, itemTitle } from './itemBits';
 import { FullItem } from './PlanViews';
 import { BrandDot } from './shared';
 import {
-  approveInBatches, reconcileReview, togglePicked, wasOpened, type BulkResult, type Opened, type Picked,
+  approveInBatches, awaitsNewer, reconcileRefused, reconcileReview, togglePicked, wasOpened, withRefused,
+  type BulkResult, type Opened, type Picked, type Refused,
 } from './reviewSelection';
 import './planI18n';
 
@@ -66,6 +69,8 @@ export function ReviewQueue({ items, result, onResult, folded, onToggle }: {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   // Posts that changed after they were opened: closed and unticked, to be read again.
   const [moved, setMoved] = useState<ReadonlySet<string>>(new Set());
+  // Posts the API refused as changed, at the version refused: closed until a newer one has arrived.
+  const [refused, setRefused] = useState<Refused>(new Map());
   // In the order they go out; those with no date last.
   const sorted = useMemo(() => [...items].sort((a, b) => (a.publishAt ?? '9999').localeCompare(b.publishAt ?? '9999')), [items]);
   useEffect(() => {
@@ -77,8 +82,15 @@ export function ReviewQueue({ items, result, onResult, folded, onToggle }: {
     setExpanded((e) => without(e, [...e].filter((id) => !r.opened.has(id))));
     if (r.changed.length) setMoved((m) => new Set([...m, ...r.changed]));
   }, [items, opened, picked]);
+  useEffect(() => { setRefused((r) => reconcileRefused(r, items)); }, [items]);
 
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['content-items'] });
+    qc.invalidateQueries({ queryKey: ['content-item'] });
+  };
   const toggleOpen = (it: ContentItem) => {
+    // The text held is the one the API refused as out of date: ask for the new one, and show nothing as read.
+    if (awaitsNewer(refused, it)) { refresh(); return; }
     if (expanded.has(it.id) && wasOpened(opened, it)) { setExpanded((e) => without(e, [it.id])); return; }
     setExpanded((e) => new Set([...e, it.id]));
     setOpened((o) => new Map(o).set(it.id, it.version));
@@ -100,15 +112,16 @@ export function ReviewQueue({ items, result, onResult, folded, onToggle }: {
         changed: r.changed.map(title),
         refused: r.refused.map((x) => ({ title: title(x.id), reason: x.reason })),
       });
-      // Everything sent leaves the selection. What changed meanwhile is closed and marked, to be opened and read again.
+      // Everything sent leaves the selection. What changed meanwhile is closed and marked, to be opened and read
+      // again once its new text is here: until the queue is loaded again the page holds the old one.
       setPicked((p) => { const next = new Map(p); for (const s of sel) next.delete(s.item.id); return next; });
       if (r.changed.length) {
+        setRefused((x) => withRefused(x, sel.map((s) => ({ id: s.item.id, version: s.version })), r.changed));
         setOpened((o) => { const next = new Map(o); for (const id of r.changed) next.delete(id); return next; });
         setExpanded((e) => without(e, r.changed));
         setMoved((m) => new Set([...m, ...r.changed]));
       }
-      qc.invalidateQueries({ queryKey: ['content-items'] });
-      qc.invalidateQueries({ queryKey: ['content-item'] });
+      refresh();
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('content.review.failed')),
   });
@@ -154,8 +167,9 @@ export function ReviewQueue({ items, result, onResult, folded, onToggle }: {
             <ReviewRow
               key={it.id}
               item={it}
-              open={expanded.has(it.id) && wasOpened(opened, it)}
-              canTick={wasOpened(opened, it)}
+              open={expanded.has(it.id) && wasOpened(opened, it) && !awaitsNewer(refused, it)}
+              canTick={wasOpened(opened, it) && !awaitsNewer(refused, it)}
+              refreshing={awaitsNewer(refused, it)}
               ticked={picked.get(it.id) === it.version}
               moved={moved.has(it.id)}
               busy={approve.isPending}
@@ -171,8 +185,10 @@ export function ReviewQueue({ items, result, onResult, folded, onToggle }: {
 }
 
 /** One post: a row that says when, where and what, and opens in place to the whole text. */
-function ReviewRow({ item, open, canTick, ticked, moved, busy, onToggleOpen, onTick, onApprove }: {
+function ReviewRow({ item, open, canTick, ticked, moved, refreshing, busy, onToggleOpen, onTick, onApprove }: {
   item: ContentItem; open: boolean; canTick: boolean; ticked: boolean; moved: boolean; busy: boolean;
+  /** Refused as changed, and the new text is not here yet: the row stays closed, and a press asks for it again. */
+  refreshing: boolean;
   onToggleOpen: () => void; onTick: (on: boolean) => void; onApprove: () => void;
 }) {
   const t = useT();
@@ -183,7 +199,7 @@ function ReviewRow({ item, open, canTick, ticked, moved, busy, onToggleOpen, onT
       <div className="flex min-h-12 items-stretch">
         {/* The label makes the whole corner the checkbox's target, not its 16 pixels. */}
         <label className={cn('flex shrink-0 items-center pl-3 pr-2', canTick && 'cursor-pointer')}>
-          <Tooltip label={canTick ? null : t('content.review.openFirst')}>
+          <Tooltip label={canTick ? null : t(refreshing ? 'content.review.refreshing' : 'content.review.openFirst')}>
             <Checkbox
               checked={ticked}
               disabled={!canTick}
@@ -218,7 +234,12 @@ function ReviewRow({ item, open, canTick, ticked, moved, busy, onToggleOpen, onT
               )}
             </span>
           </span>
-          <ChevronDown size={15} aria-hidden className={cn('shrink-0 text-faint transition-transform duration-150', open && 'rotate-180')} />
+          {refreshing ? (
+            <span role="status" className="inline-flex shrink-0" data-testid="review-refreshing">
+              <Spinner className="h-3.5 w-3.5" />
+              <span className="sr-only">{t('content.review.refreshing')}</span>
+            </span>
+          ) : <ChevronDown size={15} aria-hidden className={cn('shrink-0 text-faint transition-transform duration-150', open && 'rotate-180')} />}
         </button>
       </div>
       {open && (

@@ -1,7 +1,7 @@
 /**
  * What the Inbox page is built from: the strip of sections under its header,
- * a section whose heading folds it, and a list that shows a few rows and
- * keeps the rest behind "Show N more". The page stays one column; these keep
+ * a section whose heading folds it, and a list that shows up to six rows
+ * whole and, from seven, five with the rest behind "Show N more". The page stays one column; these keep
  * it short enough that the next section is on screen.
  */
 import { Children, isValidElement, useEffect, useId, useRef, useState, type ReactNode } from 'react';
@@ -59,7 +59,8 @@ function useStuck(enabled: boolean) {
   return { mark, stuck: enabled && stuck };
 }
 
-export interface StripSection { key: InboxSectionKey; title: string; count: number; icon: ReactNode }
+/** `count` is null where the section has rows and nothing to count: a zero would say it is empty. */
+export interface StripSection { key: InboxSectionKey; title: string; count: number | null; icon: ReactNode }
 
 /** One chip per section drawn, in the page's order. It stays while the page scrolls; on a phone it scrolls sideways. */
 export function SectionStrip({ sections, onJump }: { sections: StripSection[]; onJump: (key: InboxSectionKey) => void }) {
@@ -83,7 +84,7 @@ export function SectionStrip({ sections, onJump }: { sections: StripSection[]; o
           >
             <span aria-hidden className="shrink-0">{s.icon}</span>
             <span>{s.title}</span>
-            <span className="tabular-nums text-faint">{s.count}</span>
+            {s.count !== null && <span className="tabular-nums text-faint">{s.count}</span>}
           </button>
         ))}
       </nav>
@@ -104,7 +105,7 @@ export function InboxSection({ id, icon, title, plainTitle, count, folded, onTog
   title: string;
   /** A title that keeps its own letters, such as the product's name. */
   plainTitle?: boolean;
-  count: number;
+  count: number | null;
   folded: boolean;
   onToggle: () => void;
   actions?: ReactNode;
@@ -138,7 +139,7 @@ export function InboxSection({ id, icon, title, plainTitle, count, folded, onTog
             <ChevronRight size={13} aria-hidden className={cn('shrink-0 transition-transform duration-150', !folded && 'rotate-90')} />
             <span aria-hidden className="shrink-0">{icon}</span>
             <span className={cn('truncate', !plainTitle && 'uppercase tracking-wide')}>{title}</span>
-            <span className="font-normal tabular-nums text-faint">{count}</span>
+            {count !== null && <span className="font-normal tabular-nums text-faint">{count}</span>}
           </button>
         </h2>
         {actions}
@@ -149,10 +150,13 @@ export function InboxSection({ id, icon, title, plainTitle, count, folded, onTog
   );
 }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 /**
- * A section's rows, one `<li>` each: the first five, and the rest behind
- * "Show N more". Rows behind the button are drawn once it is pressed and only
- * hidden after that, so "Show fewer" loses nothing typed on one of them.
+ * A section's rows, one `<li>` each: up to six are shown whole; from seven,
+ * the first five, and the rest behind "Show N more". Rows behind the button
+ * are drawn once it is pressed and only hidden after that, so "Show fewer"
+ * loses nothing typed on one of them.
  */
 export function SectionRows({ children }: { children: ReactNode }) {
   const t = useT();
@@ -160,9 +164,19 @@ export function SectionRows({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [drawn, setDrawn] = useState(false);
   const { shown, more } = foldRows(rows.length, open);
+  const list = useRef<HTMLUListElement>(null);
+  // The rows appear above the button that showed them: the keyboard goes to the first of them,
+  // or Tab would leave for the next section. After "Show fewer" it stays on the button.
+  const revealed = useRef(false);
+  useEffect(() => {
+    if (!revealed.current) return;
+    revealed.current = false;
+    const first = list.current?.children[foldRows(rows.length, false).shown];
+    first?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+  }, [open, rows.length]);
   return (
     <>
-      <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+      <ul ref={list} className="divide-y divide-border rounded-lg border border-border bg-card">
         {rows.map((row, i) => (i < shown || drawn) && (
           <li key={isValidElement(row) && row.key != null ? row.key : i} hidden={i >= shown}>{row}</li>
         ))}
@@ -171,7 +185,7 @@ export function SectionRows({ children }: { children: ReactNode }) {
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => { setDrawn(true); setOpen(!open); }}
+          onClick={() => { revealed.current = !open; setDrawn(true); setOpen(!open); }}
           className="-ml-1 mt-1 flex min-h-8 items-center gap-1 rounded-md px-1 text-[13px] text-muted-foreground transition-colors duration-150 hover:text-foreground"
         >
           <ChevronRight size={14} aria-hidden className={cn('transition-transform duration-150', open && 'rotate-90')} />
