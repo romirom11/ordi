@@ -836,6 +836,31 @@ describe('summaries', () => {
     expect(await db.select().from(schema.recurringInvoices)).toHaveLength(0);
   });
 
+  it('a reminder rule waits before it emails clients, and reads as its day only to who keeps the rules', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const { proposalId } = JSON.parse(textOf((await agentCalls('set_reminder_rule', { days: 7 })).res));
+    expect((await json(owner.get('/reminder-rules'))).data).toEqual([]);
+    expect((await json(owner.get(`/agent-proposals/${proposalId}`))).summary).toBe('Add or change a payment reminder rule: 7 days after the due date');
+    expect((await json(reqAs(ws.users.member!.cookie).get(`/agent-proposals/${proposalId}`))).target.label).toBeNull();
+
+    // Approving turns on the rule on the card, not one moved to another day since.
+    const { db } = getDb();
+    const { id } = await json(owner.post('/reminder-rules', { offsetDays: 3, active: false }));
+    const [agent] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, agentId));
+    await db.insert(schema.rolePermissions).values({ roleId: agent!.roleId!, permission: 'finance.settings' });
+    const turnOn = async () => JSON.parse(textOf((await agentCalls('set_reminder_rule', { ruleId: id, active: true })).res)).proposalId as string;
+    const approve = async (p: string) => { await owner.post(`/agent-proposals/${p}/approve`); return (await json(owner.get(`/agent-proposals/${p}`))).status; };
+    const stale = await turnOn();
+    expect((await json(owner.get(`/agent-proposals/${stale}`))).summary).toBe('Add or change a payment reminder rule: 3 days after the due date – off → on');
+    await owner.patch(`/reminder-rules/${id}`, { offsetDays: -30 });
+    expect(await approve(stale)).toBe('failed');
+    expect((await json(owner.get('/reminder-rules'))).data).toMatchObject([{ offsetDays: -30, active: false }]);
+    expect(await approve(await turnOn())).toBe('approved');
+    expect((await json(owner.get('/reminder-rules'))).data).toMatchObject([{ offsetDays: -30, active: true }]);
+    await db.delete(schema.rolePermissions).where(and(eq(schema.rolePermissions.roleId, agent!.roleId!), eq(schema.rolePermissions.permission, 'finance.settings')));
+    await db.delete(schema.reminderRules);
+  });
+
   it('a proposal on a task the reader cannot open does not exist for them', async () => {
     const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Hidden' });
     const { proposalId } = JSON.parse(textOf(res));

@@ -3,7 +3,7 @@ import {
   invoiceInputSchema, invoiceUpdateSchema, sendDocumentSchema, paymentInputSchema, paymentUpdateSchema, creditNoteInputSchema,
   invoiceFromTimeSchema, invoiceFromTimePreviewSchema, quoteInputSchema, quoteUpdateSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
   recurringPaymentInputSchema, recurringPaymentUpdateSchema,
-  expenseInputSchema, expenseCategoryInputSchema, expenseCategoryUpdateSchema, taxRateInputSchema, reminderRuleInputSchema,
+  expenseInputSchema, expenseCategoryInputSchema, expenseCategoryUpdateSchema, taxRateInputSchema, reminderRuleInputSchema, reminderRuleUpdateSchema,
   emailTemplateInputSchema, numberSequenceInputSchema, profitabilityQuerySchema, moneyByMonthQuerySchema,
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
@@ -18,6 +18,7 @@ import { previewTimeInvoice } from './time-invoice';
 import * as quotes from './quotes';
 import { profitability } from './profitability';
 import * as recurring from './recurring-rules';
+import * as reminders from './reminder-rules';
 import { listNumberSequences, updateNumberSequence } from './numbering';
 import { ledgerRoutes } from './ledger.routes';
 
@@ -302,22 +303,24 @@ export function financeRoutes() {
   });
 
   // ── Settings: reminder rules ──
-  app.get('/reminder-rules', guard('finance.settings'), async (c) => c.json({ data: await svc.listReminderRules() }));
+  app.get('/reminder-rules', guard('finance.settings'), async (c) => c.json(await reminders.listReminderRules()));
+
+  app.get('/reminder-rules/preview', guard('finance.settings'), async (c) => c.json(await reminders.reminderPreview()));
 
   app.post('/reminder-rules', guard('finance.settings'), async (c) => {
     const body = reminderRuleInputSchema.parse(await c.req.json());
-    const id = await svc.createReminderRule(body);
+    const id = await reminders.createReminderRule(body);
     return c.json({ id }, 201);
   });
 
   app.patch('/reminder-rules/:id', guard('finance.settings'), async (c) => {
-    const body = reminderRuleInputSchema.partial().parse(await c.req.json());
-    await svc.updateReminderRule(c.req.param('id'), body);
+    const body = reminderRuleUpdateSchema.parse(await c.req.json());
+    await reminders.updateReminderRule(c.req.param('id'), body);
     return c.json({ ok: true });
   });
 
   app.delete('/reminder-rules/:id', guard('finance.settings'), async (c) => {
-    await svc.deleteReminderRule(c.req.param('id'));
+    await reminders.deleteReminderRule(c.req.param('id'));
     return c.json({ ok: true });
   });
 

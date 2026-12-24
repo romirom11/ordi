@@ -1221,27 +1221,6 @@ export async function deleteTaxRate(id: string) {
   await db.delete(schema.taxRates).where(eq(schema.taxRates.id, id));
 }
 
-export async function listReminderRules() {
-  const { db } = getDb();
-  return db.select().from(schema.reminderRules).orderBy(schema.reminderRules.offsetDays);
-}
-export async function createReminderRule(input: any) {
-  const { db } = getDb();
-  const id = ulid();
-  await db.insert(schema.reminderRules).values({ id, offsetDays: input.offsetDays, templateId: input.templateId ?? null, active: input.active ?? true });
-  return id;
-}
-export async function updateReminderRule(id: string, input: any) {
-  const { db } = getDb();
-  const patch: Record<string, unknown> = {};
-  for (const k of ['offsetDays', 'templateId', 'active']) if (input[k] !== undefined) patch[k] = input[k];
-  await db.update(schema.reminderRules).set(patch).where(eq(schema.reminderRules.id, id));
-}
-export async function deleteReminderRule(id: string) {
-  const { db } = getDb();
-  await db.delete(schema.reminderRules).where(eq(schema.reminderRules.id, id));
-}
-
 export async function listEmailTemplates() {
   const { db } = getDb();
   return db.select().from(schema.emailTemplates).orderBy(schema.emailTemplates.type);

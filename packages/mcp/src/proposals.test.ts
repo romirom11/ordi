@@ -58,7 +58,7 @@ describe('which tools wait for approval', () => {
       'update_note', 'update_kb_page', 'send_invoice', 'mark_invoice_sent',
       'cancel_invoice', 'delete_invoice', 'create_credit_note', 'delete_credit_note', 'delete_payment',
       'send_quote', 'mark_quote_sent', 'convert_quote_to_invoice', 'delete_quote',
-      'delete_expense', 'apply_rate_to_unbilled_time', 'delete_recurring_invoice',
+      'delete_expense', 'apply_rate_to_unbilled_time', 'delete_recurring_invoice', 'delete_reminder_rule',
       'delete_brand', 'delete_content', 'delete_idea', 'delete_asset',
     ]);
     const sometimes = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
@@ -129,6 +129,7 @@ describe('a destructive call under the confirm policy', () => {
       convert_quote_to_invoice: { quoteId: 'q1' },
       delete_quote: { quoteId: 'q1' },
       delete_recurring_invoice: { recurringInvoiceId: 'rec1' },
+      delete_reminder_rule: { ruleId: 'rem1' },
       delete_brand: { brand: BRAND_ID },
       delete_content: { id: 'i1', version: 3 },
       delete_idea: { id: 'd1', version: 2 },

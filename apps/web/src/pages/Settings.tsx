@@ -11,7 +11,7 @@ import {
   KeyRound, Sun, Plug2, Mail, Megaphone,
 } from 'lucide-react';
 import { api, qs, ApiError } from '../lib/api';
-import { Link } from '../lib/router';
+import { Link, useNavigate } from '../lib/router';
 import { useCan } from '../lib/auth';
 import { WORKSPACE_CURRENCIES, currencyOptions } from '../lib/currency';
 import {
@@ -25,6 +25,7 @@ import { AgentsPanel } from '../components/settings/AgentsPanel';
 import { McpConnectorsPanel } from '../components/settings/McpConnectorsPanel';
 import { InvoicesPanel } from '../components/settings/InvoicesPanel';
 import { NumberingBlock } from '../components/settings/NumberingBlock';
+import { ReminderRulesBlock } from '../components/settings/ReminderRulesBlock';
 import { ModulesPanel } from '../components/settings/ModulesPanel';
 import { ContentNetworksPanel } from '../components/settings/ContentNetworksPanel';
 import { ContentBalanceSetting } from '../components/settings/ContentBalanceSetting';
@@ -345,6 +346,7 @@ function VersionFooter() {
 export function SettingsPage({ section }: { section?: string }) {
   const t = useT();
   const can = useCan();
+  const navigate = useNavigate();
   const solo = useSolo();
   const modules = useModules();
   // Solo mode leaves out roles and the settings of modules it switched off.
@@ -367,9 +369,17 @@ export function SettingsPage({ section }: { section?: string }) {
       <div className="flex h-11 shrink-0 items-center border-b border-border px-4">
         <Breadcrumbs items={[{ label: t('nav.settings'), to: '/settings' }, { label: t(active.label) }]} />
       </div>
-      <div className="flex min-h-[calc(100vh-53px)]">
-        <aside className="w-52 shrink-0 border-r border-border p-3">
-          <nav className="space-y-4">
+      {/* On a phone the menu beside the panel would leave it no room: the same choice is a select. */}
+      <Select aria-label={t('nav.settings')} value={active.id} onChange={(e) => navigate(`/settings/${e.target.value}`)} className="mx-4 mt-4 md:hidden">
+        {groups.map((g) => (
+          <optgroup key={g.label} label={t(g.label)}>
+            {g.items.map((i) => <option key={i.id} value={i.id}>{t(i.label)}</option>)}
+          </optgroup>
+        ))}
+      </Select>
+      <div className="flex min-h-[calc(100vh-53px)] flex-col md:flex-row">
+        <aside className="order-last shrink-0 p-3 md:order-none md:w-52 md:border-r md:border-border">
+          <nav className="hidden space-y-4 md:block">
             {groups.map((g) => (
               <div key={g.label}>
                 <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-faint">{t(g.label)}</div>
@@ -1301,6 +1311,9 @@ function FinancePanel() {
       </div>
       <div className="mt-8">
         <NumberingBlock />
+      </div>
+      <div className="mt-8">
+        <ReminderRulesBlock />
       </div>
       <div className="mt-8">
         <ChartOfAccountsBlock />
