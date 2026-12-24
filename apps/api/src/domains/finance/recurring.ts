@@ -114,7 +114,7 @@ async function notifyNotSent(invoiceId: string, reason: string): Promise<void> {
     .where(and(eq(schema.rolePermissions.permission, 'finance.send'), eq(schema.users.isActive, true), eq(schema.users.actorType, 'user')));
   if (!people.length) return;
   await db.insert(schema.notifications).values(people.map(({ userId }) => ({
-    id: ulid(), userId, type: 'invoice.auto_send_failed', dedupeKey: `invoice:${invoiceId}:auto_send_failed:${userId}`, entityRef: inv?.number ?? null,
+    id: ulid(), userId, type: 'invoice.auto_send_failed' as const, dedupeKey: `invoice:${invoiceId}:auto_send_failed:${userId}`, entityRef: inv?.number ?? null,
     payload: { invoiceId, reason, link: appLink(`/finance/invoices/${invoiceId}`) },
   }))).onConflictDoNothing();
 }

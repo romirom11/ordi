@@ -5,11 +5,11 @@
  */
 import { getDb, schema, eq, and, desc, isNull, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AUTOMATION_CHANGES, contentItemPath, quotePath, INTERNAL_EVENT_TYPES, type DomainEvent } from '@ordi/shared';
+import { AUTOMATION_CHANGES, contentItemPath, docToText, quotePath, INTERNAL_EVENT_TYPES, type DomainEvent, type NotificationType } from '@ordi/shared';
 import { broadcaster } from '../core/events';
 import { eventAudience } from '../core/event-audience';
 import { enqueueEmail, type QueuedEmailInput } from './email-delivery';
-import { appLink, asLocale, loadBranding, renderEmail, tr, type Branding } from '../lib/email-templates';
+import { appLink, asLocale, loadBranding, renderEmail, tr, type Branding, type EmailLocale } from '../lib/email-templates';
 import { hmacSha256, decrypt } from '../lib/crypto';
 import { postSlackMessage } from '../domains/integrations/oauth';
 import { writeActivity } from '../core/activity';
@@ -79,7 +79,7 @@ const REACHES_OWNER = new Set(['comment.mentioned', 'page.mentioned', 'task.inpu
 async function notify(
   eventId: string,
   userIds: (string | null | undefined)[],
-  type: string,
+  type: NotificationType,
   entityRef: string | null,
   payload: Record<string, unknown>,
   options: NotifyOptions = {},
@@ -109,7 +109,7 @@ async function notify(
         ref: (payload.ref as string) ?? entityRef ?? '',
         title: (payload.title as string) ?? '',
         status: (payload.statusName as string) ?? '',
-        actor: (payload.actorName as string) ?? tr(locale, payload.clientLink ? 'notify.client' : 'notify.someone'),
+        actor: (payload.actorName as string) ?? clientActor(locale, payload.clientLink as { name: string | null } | undefined) ?? tr(locale, 'notify.someone'),
         decision: (payload.decision as string) ?? '',
         total: Number(payload.total ?? 0),
         overdue: Number(payload.overdue ?? 0),
@@ -175,6 +175,12 @@ async function notify(
       });
     }
   }
+}
+
+/** A client who answered through a link, by the name they typed: it proves the link, not the person. */
+function clientActor(locale: EmailLocale, client: { name: string | null } | undefined): string | undefined {
+  if (!client) return undefined;
+  return client.name ? tr(locale, 'notify.clientNamed', { name: client.name }) : tr(locale, 'notify.client');
 }
 
 /**
@@ -375,6 +381,13 @@ async function enrichNotifyPayload(ev: DomainEvent): Promise<Record<string, unkn
     if (label) {
       if (!p.ref) p.ref = label.ref;
       if (!p.title) p.title = label.title;
+    }
+    // The start of what to correct, for the bell. Read here: the event itself carries no text.
+    if (ev.type === 'content.returned' && p.commentId) {
+      const [comment] = await db.select({ body: schema.contentItemComments.body })
+        .from(schema.contentItemComments).where(eq(schema.contentItemComments.id, p.commentId as string));
+      // By characters: half an emoji is no valid JSON for the database.
+      if (comment) p.comment = [...docToText(comment.body).replace(/\s+/g, ' ').trim()].slice(0, 160).join('');
     }
   }
   // People and agents alike: "someone commented" says nothing about who.

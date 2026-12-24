@@ -61,16 +61,40 @@ function TeamOnly() {
   return <p className="text-xs text-muted-foreground">{t('content.teamOnly')}</p>;
 }
 
+function useItemComments(itemId: string) {
+  return useQuery<ItemComment[]>({
+    queryKey: ['content-item-comments', itemId],
+    queryFn: () => api.get<{ data: ItemComment[] }>(`/content/items/${itemId}/comments`).then((r) => r.data),
+  });
+}
+
+/** Who wrote it. No author at all: a client's words, left on a link's page. */
+function authorName(c: ItemComment, users: ReturnType<typeof useUserMap>, t: (key: string, fallback?: string) => string): string {
+  return (c.authorId ? users.get(c.authorId)?.name : clientLabel(c.clientName, t)) ?? t('common.someone', 'Someone');
+}
+
+/** On a returned publication: who asked for the correction, and their words, above the text to correct. */
+export function ReturnedNote({ itemId }: { itemId: string }) {
+  const t = useT();
+  const users = useUserMap();
+  const { data, isLoading } = useItemComments(itemId);
+  const last = data?.filter((c) => c.kind === 'review').at(-1);
+  if (isLoading) return null;
+  return (
+    <div className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs" data-testid="returned-note">
+      <p>{fill(t('content.item.returned'), { who: last ? authorName(last, users, t) : t('common.someone', 'Someone') })}</p>
+      {last && <div className="mt-1.5 max-h-48 overflow-y-auto border-l-2 border-warning/40 pl-2.5"><RichText doc={last.body} className="text-[13px]" /></div>}
+    </div>
+  );
+}
+
 function Comments({ itemId, canComment }: { itemId: string; canComment: boolean }) {
   const t = useT();
   const qc = useQueryClient();
   const users = useUserMap();
   const [draft, setDraft] = useState<unknown>(EMPTY_DOC);
   const [composerKey, setComposerKey] = useState(0);
-  const q = useQuery<ItemComment[]>({
-    queryKey: ['content-item-comments', itemId],
-    queryFn: () => api.get<{ data: ItemComment[] }>(`/content/items/${itemId}/comments`).then((r) => r.data),
-  });
+  const q = useItemComments(itemId);
   const add = useMutation({
     mutationFn: () => api.post(`/content/items/${itemId}/comments`, { body: draft }),
     onSuccess: () => {
@@ -92,13 +116,11 @@ function Comments({ itemId, canComment }: { itemId: string; canComment: boolean 
         <ul className="space-y-3">
           {(q.data ?? []).map((c) => {
             const author = c.authorId ? users.get(c.authorId) : undefined;
-            // No author at all: a client's words, left on a link's page.
-            const name = c.authorId ? author?.name : clientLabel(c.clientName, t);
             return (
               <li key={c.id} className={cn('rounded-lg border px-3 py-2', c.kind === 'review' ? 'border-warning/40 bg-warning/5' : 'border-border bg-card')}>
                 <div className="mb-1 flex items-center gap-2 text-xs">
                   <Avatar name={author?.name ?? (c.authorId ? '?' : c.clientName || t('content.client'))} src={author?.avatar} size={16} agent={author?.actorType === 'agent'} />
-                  <span className="font-medium">{name ?? t('common.someone', 'Someone')}</span>
+                  <span className="font-medium">{authorName(c, users, t)}</span>
                   {c.kind === 'review' && <span className="rounded bg-warning/15 px-1.5 py-px text-[11px] font-medium text-warning">{t('content.comments.review')}</span>}
                   <span className="text-faint">{fmtRelative(c.createdAt)}</span>
                 </div>

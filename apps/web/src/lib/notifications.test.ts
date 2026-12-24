@@ -7,9 +7,10 @@
  * apps/api/src/test/notifications.test.ts, which builds the button in the
  * email – the two must not drift apart.
  */
+import { NOTIFICATION_TYPES } from '@ordi/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { translate } from './i18n';
-import { notifLabel, notifLink, notifText } from './notifications';
+import { notifAbout, notifLabel, notifLink, notifText } from './notifications';
 
 const task = { projectId: 'p1', taskId: 't1' };
 
@@ -90,5 +91,30 @@ describe('what an app or an agent did with an automation', () => {
     expect(notifLink(n('created'))).toBe('/automations?automation=a1');
     // The bell has the name on a line of its own.
     expect(`${notifLabel(n('created'), translate)}: Morning digest`).toBe(said[0]);
+  });
+});
+
+describe('what the bell says', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const speak = (locale: string) => vi.stubGlobal('localStorage', { getItem: () => locale });
+  const changeOrder = { type: 'quote.accepted', entityRef: 'CO-1', payload: { kind: 'change_order' } };
+
+  it('has words for every type, in both languages', () => {
+    // An automation's label also says what was done to it.
+    const said = (type: string) => notifLabel({ type, entityRef: null, payload: { change: 'changed' } }, (key) => translate(key, ''));
+    speak('en');
+    expect(NOTIFICATION_TYPES.filter((type) => !said(type))).toEqual([]);
+    speak('uk');
+    expect(NOTIFICATION_TYPES.filter((type) => !/[а-яіїєґ]/i.test(said(type)))).toEqual([]);
+  });
+
+  it('calls a change order by its name', () => {
+    speak('en');
+    expect(notifLabel(changeOrder, translate)).toBe('Change order accepted');
+  });
+
+  it('names the publication, not only its brand', () => {
+    expect(notifAbout({ type: 'content.returned', entityRef: 'Lumen', payload: { title: 'Opening hours' } })).toBe('Lumen: Opening hours');
+    expect(notifAbout({ type: 'task.assigned', entityRef: 'DEL-7', payload: { title: 'Fix it' } })).toBe('DEL-7');
   });
 });

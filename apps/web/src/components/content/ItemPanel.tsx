@@ -31,7 +31,7 @@ import { fill } from './i18n';
 import { AccountLabel, StatusBadge, clientLabel, fmtWhen, itemTitle, partLabel } from './itemBits';
 import { PartsEditor } from './PartsEditor';
 import { WritingHelp } from './WritingHelp';
-import { ItemThread } from './ItemThread';
+import { ItemThread, ReturnedNote } from './ItemThread';
 import { CrmLinkSection } from './CrmLinkSection';
 import { ItemMedia } from './ItemMedia';
 import { ItemSiblings } from './ItemSiblings';
@@ -256,9 +256,7 @@ function ItemBody({ item, onGone }: { item: ContentItem; onGone: () => void }) {
           <span><span className="font-semibold">{t('content.item.blocked')}:</span> {item.blocker}</span>
         </div>
       )}
-      {item.returned && status === 'draft' && (
-        <p className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">{t('content.item.returned')}</p>
-      )}
+      {item.returned && status === 'draft' && <ReturnedNote itemId={item.id} />}
       {!edit && <p className="rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">{t('content.item.readOnly')}</p>}
       {(stale || conflict) && (
         <div role="status" className="flex items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
