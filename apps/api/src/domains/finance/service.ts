@@ -32,7 +32,6 @@ import { renderInvoicePdf } from './pdf';
 import { receivedPayments, revenueInvoices } from './revenue';
 import { isUnbilled } from '../time/billing';
 import { billableProjects, pickTimeInvoice, unbilledTime, unratedTime } from './time-invoice';
-import { hasPerm } from '../../core/rbac';
 import * as ledger from './ledger.service';
 import type { By, DbOrTx } from './ledger.service';
 
@@ -1094,65 +1093,6 @@ export async function deleteCreditNote(actor: Actor, creditNoteId: string) {
     await writeActivity(tx, { entityType: 'invoice', entityId: note.invoiceId, action: 'credit_note_deleted', before: { creditNoteId, amount: note.amount }, after: { status: rec.status }, actorId: actor.userId, actorType: actor.actorType });
     await invoiceChanged(tx, actor, inv, 'credit_note_deleted');
   });
-}
-
-// ─── Recurring invoices ───────────────────────────────────────────────────────
-export async function listRecurring() {
-  const { db } = getDb();
-  return db.select().from(schema.recurringInvoices).orderBy(desc(schema.recurringInvoices.createdAt));
-}
-
-/** A running template with auto-send emails clients by itself, so setting it going or changing it takes the right to send. */
-function assertMaySend(actor: Actor, rule: { autoSend: boolean; status: string }): void {
-  if (rule.autoSend && rule.status === 'active' && !hasPerm(actor, 'finance.send')) {
-    throw err.forbidden('Sending invoices automatically needs the permission to send invoices', 'finance.send');
-  }
-}
-
-export async function createRecurring(actor: Actor, input: any) {
-  const { db } = getDb();
-  assertMaySend(actor, { autoSend: input.autoSend ?? false, status: 'active' });
-  if (input.projectId) {
-    await assertOpenProject(actor, input.projectId);
-    await assertClientProject(input.projectId, db, input.companyId);
-  }
-  await getCompanyRow(input.companyId);
-  const id = ulid();
-  await db.insert(schema.recurringInvoices).values({
-    id, companyId: input.companyId, projectId: input.projectId ?? null, frequency: input.frequency,
-    nextIssueDate: input.nextIssueDate, itemsTemplate: input.itemsTemplate ?? [], autoSend: input.autoSend ?? false,
-    currency: input.currency, language: input.language, endDate: input.endDate ?? null, status: 'active',
-  });
-  await writeActivity(db, { entityType: 'recurring_invoice', entityId: id, action: 'created', after: input, actorId: actor.userId, actorType: actor.actorType });
-  return id;
-}
-
-export async function updateRecurring(actor: Actor, id: string, input: any) {
-  const { db } = getDb();
-  return db.transaction(async (tx) => {
-    // Locked: two edits at once, each harmless alone, must not add up to a rule that sends.
-    const [before] = await tx.select().from(schema.recurringInvoices).where(eq(schema.recurringInvoices.id, id)).for('update');
-    if (!before) throw err.notFound('Recurring invoice not found');
-    const patch: Record<string, unknown> = {};
-    for (const k of ['frequency', 'nextIssueDate', 'autoSend', 'itemsTemplate', 'currency', 'language', 'endDate', 'status']) {
-      if (input[k] !== undefined) patch[k] = input[k];
-    }
-    // Resumed without naming a date: the client is not billed for the pause.
-    if (input.status === 'active' && before.status !== 'active' && (input.nextIssueDate ?? before.nextIssueDate) === before.nextIssueDate) {
-      patch.nextIssueDate = resumeDate(before.nextIssueDate, input.frequency ?? before.frequency);
-    }
-    if (!Object.keys(patch).length) return before;
-    assertMaySend(actor, { ...before, ...patch });
-    await tx.update(schema.recurringInvoices).set(patch).where(eq(schema.recurringInvoices.id, id));
-    await writeActivity(tx, { entityType: 'recurring_invoice', entityId: id, action: 'updated', before: Object.fromEntries(Object.keys(patch).map((k) => [k, before[k as keyof typeof before]])), after: patch, actorId: actor.userId, actorType: actor.actorType });
-    return { ...before, ...patch };
-  });
-}
-
-export async function deleteRecurring(actor: Actor, id: string) {
-  const { db } = getDb();
-  await db.delete(schema.recurringInvoices).where(eq(schema.recurringInvoices.id, id));
-  await writeActivity(db, { entityType: 'recurring_invoice', entityId: id, action: 'deleted', actorId: actor.userId, actorType: actor.actorType });
 }
 
 // ─── Recurring payments / subscriptions ─────────────────────────────────────

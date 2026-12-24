@@ -15,6 +15,7 @@ import { useCompanies, type FinanceCompany } from '../components/finance/compani
 import { InvoicesView } from '../components/finance/InvoicesView';
 import { useDefaultCurrency } from '../components/finance/workspace';
 import { ExpensesView } from '../components/finance/ExpensesView';
+import { InvoicesOrRecurring } from '../components/finance/RecurringInvoices';
 import { SortHeader, sortRows, useStatusRank, useTableSort } from '../components/tableSort';
 import { TransactionsTab, AddIncomeDialog } from '../components/finance/ledger';
 import { MoneyByMonth } from '../components/finance/MoneyByMonth';
@@ -85,7 +86,7 @@ export function FinancePage() {
       />
       <Reveal key={tab}>
         {tab === 'dashboard' && <DashboardView onOpenTransactions={() => setTab('transactions')} />}
-        {tab === 'invoices' && <InvoicesView />}
+        {tab === 'invoices' && <InvoicesOrRecurring><InvoicesView /></InvoicesOrRecurring>}
         {tab === 'quotes' && <QuotesView />}
         {tab === 'expenses' && <ExpensesView />}
         {tab === 'transactions' && <TransactionsTab />}

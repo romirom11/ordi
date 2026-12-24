@@ -10,11 +10,13 @@
  * The person a proposal waits on may not see everything the agent saw.
  */
 import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
-import { MCP_TOOLS, canSeePage, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, quotePath, type McpToolMeta } from '@ordi/shared';
+import { MCP_TOOLS, canSeePage, changedRecurringLines, computeDocumentTotals, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, findTaxRate, quotePath, type McpToolMeta, type RecurringLine } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 import { userCanSeeContentItem } from '../content/access';
 import { itemLabel } from '../content/items';
+import { findRecurring } from '../finance/recurring-rules';
+import { resumeDate } from '../finance/schedule';
 
 const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, quotes, expenses, contentBrands, contentIdeas, contentAssets } = schema;
 
@@ -247,6 +249,18 @@ const RESOLVERS: Record<string, Resolver> = {
   mark_quote_sent: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
   convert_quote_to_invoice: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
   delete_quote: async (actor, args) => quoteTarget(actor, str(args.quoteId)),
+  create_recurring_invoice: async (actor, args) => {
+    if (!actor.access.permissions.has('finance.read')) return hidden;
+    const { db } = getDb();
+    const [c] = await db.select({ id: companies.id, name: companies.name, billingEmail: companies.billingEmail })
+      .from(companies).where(and(eq(companies.id, str(args.companyId)), isNull(companies.deletedAt)));
+    if (!c) return hidden;
+    const made = await changedRule({ currency: '', frequency: '', nextIssueDate: '', status: 'active', autoSend: false, itemsTemplate: [] }, args);
+    return { label: c.name, context: ruleParts(made, c.billingEmail).join(', '), link: `/companies/${c.id}` };
+  },
+  // What the rule becomes, next to what it is: that is what gets approved.
+  update_recurring_invoice: async (actor, args) => recurringTarget(actor, str(args.recurringInvoiceId), args),
+  delete_recurring_invoice: async (actor, args) => recurringTarget(actor, str(args.recurringInvoiceId)),
 };
 
 /** A payment or a credit note reads as its invoice with the amount and day, so of several the approver knows which. */
@@ -280,6 +294,50 @@ async function quoteTarget(actor: Actor, id: string, mail?: { mailTo: string }):
   if (!q) return hidden;
   const to = mail && (mail.mailTo || q.billingEmail);
   return { label: q.number, context: [to, q.company].filter(Boolean).join(' – ') || null, link: quotePath(q.id) };
+}
+
+interface RuleState { currency: string; frequency: string; nextIssueDate: string; status: string; autoSend: boolean; itemsTemplate: RecurringLine[] }
+/** `total` is null when the arguments name a tax rate that is not there: the call would fail. */
+type RuleReading = RuleState & { total: number | null };
+
+/** The rule after the call, worked out the way the tool and the API do it. */
+async function changedRule(rule: RuleState, args: Args): Promise<RuleReading> {
+  const rates = await getDb().db.select().from(schema.taxRates);
+  const named = typeof args.taxRate === 'string' ? findTaxRate(rates, args.taxRate) : undefined;
+  const items = Array.isArray(args.items) ? args.items as RecurringLine[] : undefined;
+  const lines = args.taxRate && !named ? null
+    : changedRecurringLines(rule.itemsTemplate, { items, taxRateId: named ? named.id : args.taxRate === null ? null : undefined });
+  const percent = new Map(rates.map((r) => [r.id, Number(r.ratePercent)]));
+  const frequency = str(args.frequency) || rule.frequency;
+  const status = str(args.status) || rule.status;
+  const date = str(args.nextIssueDate) || rule.nextIssueDate;
+  return {
+    currency: str(args.currency) || rule.currency, frequency, status,
+    nextIssueDate: status === 'active' && rule.status !== 'active' && date === rule.nextIssueDate ? resumeDate(date, frequency) : date,
+    autoSend: typeof args.autoSend === 'boolean' ? args.autoSend : rule.autoSend,
+    itemsTemplate: lines ?? [],
+    total: lines && computeDocumentTotals({ items: lines.map((l) => ({ quantity: l.quantity, unitPrice: l.unitPrice, taxRatePercent: l.taxRateId ? percent.get(l.taxRateId) ?? 0 : 0 })) }).total,
+  };
+}
+
+/** How much, how often, when next, and who gets the email. */
+function ruleParts(rule: RuleReading, billingEmail: string | null): string[] {
+  return [
+    rule.total === null ? 'unknown tax rate' : `${rule.total.toFixed(2)} ${rule.currency}`,
+    rule.frequency,
+    rule.status === 'active' ? `next ${rule.nextIssueDate}` : rule.status,
+    !rule.autoSend ? 'left as a draft' : billingEmail ? `emailed to ${billingEmail}` : 'to be emailed, but the client has no billing email',
+  ];
+}
+
+async function recurringTarget(actor: Actor, id: string, args?: Args): Promise<ProposalTarget> {
+  if (!actor.access.permissions.has('finance.read')) return hidden;
+  const rule = await findRecurring(actor, id);
+  if (!rule) return hidden;
+  const state = { ...rule, itemsTemplate: rule.itemsTemplate as RecurringLine[] };
+  const now = ruleParts(state, rule.billingEmail);
+  const then = args ? ruleParts(await changedRule(state, args), rule.billingEmail) : now;
+  return { label: rule.companyName, context: then.map((part, i) => (part === now[i] ? part : `${now[i]} → ${part}`)).join(', '), link: '/finance' };
 }
 
 /** Tools with a resolver: every one that waits for approval has one (tested). */

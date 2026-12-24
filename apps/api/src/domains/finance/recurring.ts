@@ -35,10 +35,11 @@ export async function runRecurringInvoices(): Promise<void> {
     let rule: Rule | undefined;
     try {
       const made = await db.transaction(async (tx) => {
-        // Locked and read again: a second worker at once skips it.
+        // Locked and read again: a second worker, or a person saving the rule
+        // right now, goes first, and what they changed counts.
         [rule] = await tx.select().from(schema.recurringInvoices)
           .where(and(eq(schema.recurringInvoices.id, id), eq(schema.recurringInvoices.status, 'active'), lte(schema.recurringInvoices.nextIssueDate, today)))
-          .for('update', { skipLocked: true });
+          .for('update');
         return rule ? await issueDue(tx, rule, today) : null;
       });
       if (made && rule!.autoSend) await autoSend(rule!, made);
@@ -70,6 +71,7 @@ async function issueDue(tx: Parameters<Parameters<ReturnType<typeof getDb>['db']
   const next = advanceRecurringDate(rule.nextIssueDate, rule.frequency);
   await tx.update(schema.recurringInvoices).set({
     nextIssueDate: next, ...(ended(next) ? { status: 'ended' } : {}), sendingInvoiceId: rule.autoSend ? invoiceId : null,
+    lastInvoiceId: invoiceId,
   }).where(eq(schema.recurringInvoices.id, rule.id));
   return invoiceId;
 }

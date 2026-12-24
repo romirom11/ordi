@@ -38,6 +38,9 @@ extendDict({
     'proposal.tool.mark_quote_sent': 'Mark a quote as sent',
     'proposal.tool.convert_quote_to_invoice': 'Turn a quote into a draft invoice',
     'proposal.tool.delete_quote': 'Delete a quote',
+    'proposal.tool.create_recurring_invoice': 'Email a client an invoice on a schedule',
+    'proposal.tool.update_recurring_invoice': 'Change a recurring invoice that is emailed by itself',
+    'proposal.tool.delete_recurring_invoice': 'Delete a recurring invoice',
     'proposal.tool.delete_brand': 'Delete a content brand',
     'proposal.tool.delete_content': 'Delete a publication',
     'proposal.tool.delete_idea': 'Delete a content idea',
@@ -87,6 +90,9 @@ extendDict({
     'proposal.tool.mark_quote_sent': 'Позначення пропозиції надісланою',
     'proposal.tool.convert_quote_to_invoice': 'Створення рахунку за пропозицією',
     'proposal.tool.delete_quote': 'Видалення пропозиції',
+    'proposal.tool.create_recurring_invoice': 'Регулярне надсилання рахунку клієнтові',
+    'proposal.tool.update_recurring_invoice': 'Зміна повторюваного рахунку, який надсилається сам',
+    'proposal.tool.delete_recurring_invoice': 'Видалення повторюваного рахунку',
     'proposal.tool.delete_brand': 'Видалення контент-бренду',
     'proposal.tool.delete_content': 'Видалення публікації',
     'proposal.tool.delete_idea': 'Видалення контент-ідеї',
@@ -173,7 +179,7 @@ export function ProposalCard({ proposal: p, showTask = false }: {
           {p.target.link && p.target.label
             ? <Link to={p.target.link} className="min-w-0 truncate text-primary hover:underline">{label}</Link>
             : <span className={cn('min-w-0 truncate', !p.target.label && 'italic text-muted-foreground')}>{label}</span>}
-          {p.target.context && <span className="truncate text-muted-foreground">· {p.target.context}</span>}
+          {p.target.context && <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">· {p.target.context}</span>}
           {p.status !== 'pending' && <Badge className={statusClass(p.status)}>{t(`proposal.status.${p.status}`, p.status)}</Badge>}
         </div>
         <p className="mt-0.5 truncate text-xs text-faint">

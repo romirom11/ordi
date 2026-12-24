@@ -187,9 +187,12 @@ export const recurringInvoices = pgTable('recurring_invoices', {
   language: text('language').notNull().default('en'),
   /** The invoice being emailed right now: set with the invoice, cleared once it went out or was given up on, so a restart in between is noticed. */
   sendingInvoiceId: text('sending_invoice_id'),
+  /** The invoice it made last. */
+  lastInvoiceId: text('last_invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
   endDate: text('end_date'),
   status: text('status').notNull().default('active'),
   ...timestamps,
+  version: version(),
 });
 
 export const expenseCategories = pgTable('expense_categories', {

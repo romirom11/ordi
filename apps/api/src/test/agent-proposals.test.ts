@@ -791,6 +791,51 @@ describe('summaries', () => {
     expect(await summary({ to: 'someone@else.test' })).toBe('Email a quote to the client: QUO-0007 – someone@else.test – Acme Confidential');
   });
 
+  it('a recurring invoice that emails the client by itself waits, one that leaves drafts does not, and the card names the client', async () => {
+    const owner = reqAs(ws.users.owner!.cookie);
+    const { db } = getDb();
+    const [inv] = await db.select({ companyId: schema.invoices.companyId }).from(schema.invoices).where(eq(schema.invoices.id, invoiceId));
+    await db.update(schema.companies).set({ billingEmail: null }).where(eq(schema.companies.id, inv!.companyId));
+    const rule = { companyId: inv!.companyId, items: [{ description: 'Retainer', unitPrice: 100 }], frequency: 'monthly', nextIssueDate: '2099-01-01', currency: 'EUR' };
+    const { res } = await agentCalls('create_recurring_invoice', { ...rule, autoSend: true });
+    expect(await db.select().from(schema.recurringInvoices)).toHaveLength(0);
+    expect((await json(owner.get(`/agent-proposals/${JSON.parse(textOf(res)).proposalId}`))).summary)
+      .toBe('Create a recurring invoice: Acme Confidential – 100.00 EUR, monthly, next 2099-01-01, to be emailed, but the client has no billing email');
+
+    const { id } = await json(owner.post('/recurring-invoices', { ...rule, items: undefined, itemsTemplate: rule.items }));
+    // Approved after someone changed the rule: refused, since that is not what the person read.
+    // The tool reads the rule to tell whether the call waits, so the agent needs finance.read.
+    const [agent] = await db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, agentId));
+    await db.insert(schema.rolePermissions).values({ roleId: agent!.roleId!, permission: 'finance.read' });
+    const sending = JSON.parse(textOf((await agentCalls('update_recurring_invoice', { recurringInvoiceId: id, autoSend: true })).res));
+    await owner.patch(`/recurring-invoices/${id}`, { itemsTemplate: [{ description: 'Retainer', unitPrice: 900 }] });
+    await owner.post(`/agent-proposals/${sending.proposalId}/approve`);
+    expect((await json(owner.get(`/agent-proposals/${sending.proposalId}`))).status).toBe('failed');
+    expect((await db.select().from(schema.recurringInvoices))[0]!.autoSend).toBe(false);
+    await owner.patch(`/recurring-invoices/${id}`, { itemsTemplate: rule.items });
+
+    // The card reads out what the rule becomes, next to what it is.
+    const cardOf = async (change: Record<string, unknown>) => {
+      const { proposalId } = JSON.parse(textOf((await agentCalls('update_recurring_invoice', { recurringInvoiceId: id, ...change })).res));
+      return (await json(owner.get(`/agent-proposals/${proposalId}`))).target.context;
+    };
+    await db.update(schema.companies).set({ billingEmail: 'ap@acme.test' }).where(eq(schema.companies.id, inv!.companyId!));
+    const [vat] = await db.insert(schema.taxRates).values({ id: 'card-vat', name: 'Card VAT', ratePercent: '20' }).returning();
+    expect(await cardOf({ autoSend: true, items: [{ description: 'Retainer', unitPrice: 900 }], taxRate: 'card vat', currency: 'USD', frequency: 'weekly', nextIssueDate: '2099-02-01' }))
+      .toBe('100.00 EUR → 1080.00 USD, monthly → weekly, next 2099-01-01 → next 2099-02-01, left as a draft → emailed to ap@acme.test');
+    await owner.patch(`/recurring-invoices/${id}`, { status: 'paused', autoSend: true });
+    expect(await cardOf({ status: 'active' })).toBe('100.00 EUR, monthly, paused → next 2099-01-01, emailed to ap@acme.test');
+    await owner.patch(`/recurring-invoices/${id}`, { status: 'active', autoSend: false });
+    await db.delete(schema.taxRates).where(eq(schema.taxRates.id, vat!.id));
+    await db.update(schema.companies).set({ billingEmail: null }).where(eq(schema.companies.id, inv!.companyId!));
+    await db.delete(schema.rolePermissions).where(and(eq(schema.rolePermissions.roleId, agent!.roleId!), eq(schema.rolePermissions.permission, 'finance.read')));
+
+    const deleting = JSON.parse(textOf((await agentCalls('delete_recurring_invoice', { recurringInvoiceId: id })).res));
+    expect((await json(owner.get(`/agent-proposals/${deleting.proposalId}`))).summary).toBe('Delete a recurring invoice: Acme Confidential – 100.00 EUR, monthly, next 2099-01-01, left as a draft');
+    expect((await owner.post(`/agent-proposals/${deleting.proposalId}/approve`)).status).toBe(200);
+    expect(await db.select().from(schema.recurringInvoices)).toHaveLength(0);
+  });
+
   it('a proposal on a task the reader cannot open does not exist for them', async () => {
     const { res } = await agentCalls('update_task', { taskId: 'AGT-1', title: 'Hidden' });
     const { proposalId } = JSON.parse(textOf(res));

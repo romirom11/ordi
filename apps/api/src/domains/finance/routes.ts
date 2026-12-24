@@ -17,6 +17,7 @@ import { moneyByMonth } from './months';
 import { previewTimeInvoice } from './time-invoice';
 import * as quotes from './quotes';
 import { profitability } from './profitability';
+import * as recurring from './recurring-rules';
 import { listNumberSequences, updateNumberSequence } from './numbering';
 import { ledgerRoutes } from './ledger.routes';
 
@@ -192,21 +193,24 @@ export function financeRoutes() {
 
   // ── Recurring invoices ──
   app.get('/recurring-invoices', guard('finance.read'), async (c) =>
-    c.json({ data: await svc.listRecurring() }));
+    c.json(await recurring.listRecurring(currentActor(c))));
+
+  app.get('/recurring-invoices/:id', guard('finance.read'), async (c) =>
+    c.json(await recurring.getRecurring(currentActor(c), c.req.param('id'))));
 
   app.post('/recurring-invoices', guard('finance.write'), async (c) => {
     const body = recurringInvoiceInputSchema.parse(await c.req.json());
-    const id = await svc.createRecurring(currentActor(c), body);
+    const id = await recurring.createRecurring(currentActor(c), body);
     return c.json({ id }, 201);
   });
 
   app.patch('/recurring-invoices/:id', guard('finance.write'), async (c) => {
     const body = recurringInvoiceUpdateSchema.parse(await c.req.json());
-    return c.json(await svc.updateRecurring(currentActor(c), c.req.param('id'), body));
+    return c.json(await recurring.updateRecurring(currentActor(c), c.req.param('id'), body));
   });
 
   app.delete('/recurring-invoices/:id', guard('finance.write'), async (c) => {
-    await svc.deleteRecurring(currentActor(c), c.req.param('id'));
+    await recurring.deleteRecurring(currentActor(c), c.req.param('id'));
     return c.json({ ok: true });
   });
 
@@ -292,6 +296,7 @@ export function financeRoutes() {
   });
 
   app.delete('/tax-rates/:id', guard('finance.settings'), async (c) => {
+    await recurring.assertTaxRateUnused(c.req.param('id'));
     await svc.deleteTaxRate(c.req.param('id'));
     return c.json({ ok: true });
   });
