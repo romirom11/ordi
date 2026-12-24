@@ -346,6 +346,7 @@ describe('notification delivery', () => {
     expect(notificationPath('quote.accepted', {})).toBe('/finance');
     expect(notificationPath('quote.declined', {})).toBe('/finance');
     expect(notificationPath('content.publish_due', { itemId: 'c1' })).toBe('/content/publish?item=c1');
+    expect(notificationPath('automation.changed', { automationId: 'a1' })).toBe('/automations?automation=a1');
     expect(notificationPath('content.digest', { date: '2026-12-02' })).toBe('/content?mode=list&date=2026-12-02');
     expect(notificationPath('content.returned', { itemId: 'c1' })).toBe('/content?item=c1');
     expect(notificationPath('leave.requested', {})).toBe('/people');

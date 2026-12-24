@@ -59,7 +59,7 @@ describe('which tools wait for approval', () => {
       'cancel_invoice', 'delete_invoice', 'create_credit_note', 'delete_credit_note', 'delete_payment',
       'send_quote', 'mark_quote_sent', 'mark_quote_accepted', 'convert_quote_to_invoice', 'delete_quote',
       'delete_expense', 'apply_rate_to_unbilled_time', 'delete_recurring_invoice', 'delete_reminder_rule',
-      'delete_brand', 'publish_content_now', 'delete_content', 'delete_idea', 'delete_asset', 'update_skill', 'delete_skill',
+      'delete_brand', 'publish_content_now', 'delete_content', 'delete_idea', 'delete_asset', 'update_skill', 'delete_skill', 'delete_automation',
     ]);
     const sometimes = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
     for (const [name, meta] of Object.entries(MCP_TOOLS)) expect(mcpToolNeedsApproval(name), name).toBe(meta.kind === 'destructive' && !sometimes.has(name));
@@ -140,6 +140,7 @@ describe('a destructive call under the confirm policy', () => {
       delete_asset: { id: 'a1' },
       update_skill: { skillId: 's1', instruction: 'X' },
       delete_skill: { skillId: 's1' },
+      delete_automation: { automationId: 'a1' },
     };
     for (const name of mcpApprovalTools()) {
       const res = await client.callTool({ name, arguments: args[name]! });

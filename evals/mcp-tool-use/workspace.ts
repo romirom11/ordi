@@ -25,7 +25,7 @@ import { OrdiApiError, OrdiClient } from '@ordi/mcp/client';
 import { ContentRoutes, contentFingerprint, contentItemRow, contentSnapshot, emptyContent, type ContentState } from './workspace-content';
 export { fakeFileSrc } from './workspace-content';
 import {
-  addMonthsIso,
+  addMonthsIso, automationInputSchema, automationPatchSchema, AUTOMATION_BOUNDS, AUTOMATION_DEFAULTS, AUTOMATION_NOTIFY, DEFAULT_SCHEDULE_TIMEZONE, EVENT_TRIGGERS, eventPlaceholders, filterableFields, isPullRequestTrigger, TRIGGER_EVENT_TYPES,
   commentInputSchema, computeAging, LABEL_SCOPES, taskInputSchema, taskQuestionInputSchema, taskUpdateSchema,
   suggestionAcceptSchema, suggestionEditSchema, suggestionSettingsPatchSchema, suggestionSnoozeSchema, messengerLinkPatchSchema, projectInputSchema, invoiceReminderSchema, skillInputSchema, skillPatchSchema, textToDoc, timeEntryInputSchema, type AgingRow, type InvoiceReminderInput, type SkillView, type SuggestionView, type SuggestionSettings, type MyMessengerView,
 } from '@ordi/shared';
@@ -83,6 +83,29 @@ export function seedSkills(s: WorkspaceState): void {
 export function seedUnreadSkill(s: WorkspaceState): void {
   seedSkills(s);
   Object.assign(s.skills.find((x) => x.id === BILLING_SKILL)!, { needsConfirm: true, instruction: '' });
+}
+
+/** Two automations of Olena's with names close to each other, both on. */
+export const OVERDUE_AUTOMATION = fid(380);
+export const TASKS_AUTOMATION = fid(381);
+
+export function seedAutomations(s: WorkspaceState): void {
+  const add = (id: string, name: string, instruction: string, days: number[]) => s.automations.push(automationRow(s, id, {
+    name, instruction, runAs: 'me', schedule: { kind: 'weekly', days, time: '09:00', timezone: DEFAULT_SCHEDULE_TIMEZONE }, enabled: true, ...AUTOMATION_DEFAULTS,
+  }));
+  add(OVERDUE_AUTOMATION, 'Overdue invoices check', 'List the invoices that are past due, with the client and the amount.', [1, 2, 3, 4, 5]);
+  add(TASKS_AUTOMATION, 'Overdue tasks check', 'List my tasks that are past due, with who waits for each.', [1]);
+}
+
+/** An automation as the API describes it to its owner (AutomationView). */
+function automationRow(s: WorkspaceState, id: string, input: Row): Row {
+  const at = `${addDays(s.today, -10)}T09:00:00.000Z`;
+  const { schedule = null, event = null, agentUserId: _agent, ...rest } = input;
+  return {
+    id, ...rest, owner: { id: s.me, name: 'Olena Hrytsenko' }, agent: null, trigger: event ? 'event' : 'schedule', schedule, event,
+    nextRunAt: event || !input.enabled ? null : `${addDays(s.today, 1)}T07:00:00.000Z`, lastRun: null, activeRun: null, stoppedReason: null, skipped: { total: 0, reasons: {} },
+    createdVia: null, changedVia: null, createdAt: at, updatedAt: at, version: 1, rev: 'r1',
+  };
 }
 
 /** Olena's own skill after a connected app rewrote it: as the API answers her assistant's turn before she has read that. */
@@ -214,6 +237,8 @@ export interface WorkspaceState extends ContentState {
   suggestions: SuggestionView[];
   /** The skills Olena can run, as the API describes them to her. None by default; a case adds them (seedSkills). */
   skills: SkillView[];
+  /** Olena's automations, as the API describes them to her. None by default; a case adds them (seedAutomations). */
+  automations: Row[];
   /** Olena's own suggestion settings, and whether they also go to her linked Telegram. */
   suggestionSettings: SuggestionSettings & { telegram: boolean };
 }
@@ -332,6 +357,7 @@ export function seedWorkspace(today: string = DEFAULT_TODAY): WorkspaceState {
     leaveRequests: [],
     suggestions: [],
     skills: [],
+    automations: [],
     suggestionSettings: { enabled: true, dailyLimit: 3, fromHour: 9, toHour: 18, off: [], telegram: false },
     invoices: [
       invoice(400, 'INV-0041', fid(300), 'sent', '4200.00', '0.00', day(-32), day(-18)),
@@ -1016,6 +1042,36 @@ export class FakeWorkspace {
         s.skills = s.skills.filter((x) => x !== found);
         return new Reply(204, undefined);
       }
+      // Automations (automations/routes.ts), for Olena's own token: nothing here is refused her.
+      case 'GET /automations':
+        return { data: s.automations };
+      case 'POST /automations': {
+        const row = automationRow(s, fid(382 + s.automations.length), parse(automationInputSchema, body));
+        s.automations.push(row);
+        return created(row);
+      }
+      case 'GET /automations/:':
+        return seg[1] === 'options' ? this.automationOptions() : this.automation(seg[1]!);
+      case 'POST /automations/:':
+        if (seg[1] === 'matching-events') return { data: [] };
+        break;
+      case 'GET /automations/:/runs':
+        this.automation(seg[1]!);
+        return { data: [] };
+      case 'PATCH /automations/:': {
+        const found = this.automation(seg[1]!);
+        const { version: _version, rev, ...set } = parse(automationPatchSchema, body);
+        if (rev !== found.rev) throw new OrdiApiError(409, 'conflict', 'The automation changed meanwhile');
+        return Object.assign(found, set, set.event ? { trigger: 'event', schedule: null } : set.schedule ? { trigger: 'schedule', event: null } : {}, { rev: `${found.rev}+` });
+      }
+      case 'POST /automations/:/run':
+        this.automation(seg[1]!);
+        return created({ runId: this.nextId() });
+      case 'DELETE /automations/:': {
+        const found = this.automation(seg[1]!);
+        s.automations = s.automations.filter((x) => x !== found);
+        return new Reply(204, undefined);
+      }
       case 'GET /invoices': {
         const like = (k: string) => qs.get(k);
         const rows = s.invoices.filter((i) => !i.deletedAt
@@ -1059,6 +1115,28 @@ export class FakeWorkspace {
     s.projects.push(row);
     if (deal) deal.projectId = row.id;
     return { id: row.id, key: row.key, name: row.name, companyId: row.companyId };
+  }
+
+  private automation(id: string): Row {
+    const found = this.state.automations.find((x) => x.id === id);
+    if (!found) throw notFound('Automation');
+    return found;
+  }
+
+  /** `automationOptions` (automations/service.ts). */
+  private automationOptions(): Row {
+    const limit = (key: 'maxTurns' | 'maxRunMinutes' | 'maxRunsPerHour') => ({ min: AUTOMATION_BOUNDS[key][0], max: AUTOMATION_BOUNDS[key][1], default: AUTOMATION_DEFAULTS[key] });
+    return {
+      timeZone: DEFAULT_SCHEDULE_TIMEZONE, runAs: [{ id: 'me', name: 'Olena Hrytsenko' }],
+      events: TRIGGER_EVENT_TYPES.map((type) => ({
+        type, words: EVENT_TRIGGERS[type].words, filters: filterableFields(type).map((f) => ({ key: f.key, kind: f.filter })), placeholders: eventPlaceholders(type), forks: isPullRequestTrigger(type),
+      })),
+      limits: {
+        maxTurns: limit('maxTurns'), maxRunMinutes: limit('maxRunMinutes'), maxRunsPerHour: limit('maxRunsPerHour'),
+        intervalMinutes: { min: AUTOMATION_BOUNDS.intervalMinutes[0], max: AUTOMATION_BOUNDS.intervalMinutes[1] },
+      },
+      notify: { default: AUTOMATION_DEFAULTS.notify, options: AUTOMATION_NOTIFY },
+    };
   }
 
   private skill(id: string): SkillView {

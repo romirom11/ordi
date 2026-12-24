@@ -11,7 +11,7 @@
  */
 import type { DryRunPolicy, DryRunRecord } from '@ordi/mcp/server';
 import { getDb, schema, eq, sql } from '@ordi/db';
-import { mcpCallApproval, type AutomationDryRunSpec, type McpCallApproval } from '@ordi/shared';
+import { MCP_AUTOMATION_TOOLS, mcpCallApproval, type AutomationDryRunSpec, type McpCallApproval } from '@ordi/shared';
 import { ulid } from 'ulid';
 import { activeRunSecrets, scrubDeep } from '../../core/agent-write-scrub';
 import { stripNul, withoutFileLinks } from './run-events';
@@ -44,6 +44,9 @@ export interface DryRunCall {
   connector?: string | null;
 }
 
+/** An ordi tool that a run of an automation is refused, though it is recorded here: it changes no automation (automations/access.ts), so nobody would be asked either. */
+export const runMayNot = (tool: string): boolean => (MCP_AUTOMATION_TOOLS as readonly string[]).includes(tool);
+
 /** Records one call of the dry run the token was made for, and says how a real run's would have gone. */
 export async function recordDryRunCall(tokenId: string, call: DryRunCall): Promise<DryRunRecord> {
   const { db } = getDb();
@@ -52,8 +55,9 @@ export async function recordDryRunCall(tokenId: string, call: DryRunCall): Promi
   if (!run || !spec) throw new Error('This token belongs to no dry run.');
   const secrets = await activeRunSecrets(tokenId);
   const args = cutLong(stripNul(withoutFileLinks(scrubDeep(call.arguments, secrets?.values ?? []))));
+  const refused = !call.connector && runMayNot(call.tool);
   // A connector's tool never waits: the approval is ordi's own.
-  const approval: McpCallApproval = spec.asksFirst && !call.connector ? mcpCallApproval(call.tool, call.arguments) : 'never';
+  const approval: McpCallApproval = spec.asksFirst && !call.connector && !refused ? mcpCallApproval(call.tool, call.arguments) : 'never';
   const n = await db.transaction(async (tx) => {
     // Calls made at once number themselves one after the other.
     await tx.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.id, run.id)).for('update');
@@ -64,7 +68,7 @@ export async function recordDryRunCall(tokenId: string, call: DryRunCall): Promi
     return seq;
   });
   const [owner] = approval === 'never' ? [] : await db.select({ name: users.name }).from(users).where(eq(users.id, spec.ownerId));
-  return { n, approval, waitingOn: owner?.name ?? null };
+  return { n, approval, waitingOn: owner?.name ?? null, ...(refused ? { refused } : {}) };
 }
 
 /** The policy the MCP endpoint builds the catalog with for a dry run's token. */

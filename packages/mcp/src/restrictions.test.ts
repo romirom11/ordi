@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { AMOUNTS_HIDDEN_NOTE, MCP_FINANCE_TOOLS, MCP_PAY_TOOLS, MCP_SECRET_TOOLS, MCP_TOOLS, PRIVATE_HIDDEN_NOTE } from '@ordi/shared';
+import { AMOUNTS_HIDDEN_NOTE, MCP_AUTOMATION_TOOLS, MCP_FINANCE_TOOLS, MCP_PAY_TOOLS, MCP_SECRET_TOOLS, MCP_TOOLS, PRIVATE_HIDDEN_NOTE } from '@ordi/shared';
 import { buildServer, type BuildServerOptions } from './server';
 import { OrdiApiError, OrdiClient } from './client';
 
@@ -23,10 +23,10 @@ const call = (c: Client, name: string, args: Record<string, unknown>) => c.callT
 describe('without amounts', () => {
   const restrict = { amounts: false };
 
-  it('lists every tool but the finance and the secrets ones', async () => {
+  it('lists every tool but the finance, the secrets and the automation ones', async () => {
     const all = (await (await connect({})).listTools()).tools.map((t) => t.name);
     const listed = (await (await connect({ restrict })).listTools()).tools.map((t) => t.name);
-    const gone = [...MCP_FINANCE_TOOLS, ...MCP_SECRET_TOOLS] as string[];
+    const gone = [...MCP_FINANCE_TOOLS, ...MCP_SECRET_TOOLS, ...MCP_AUTOMATION_TOOLS] as string[];
     for (const name of gone) expect(Object.keys(MCP_TOOLS)).toContain(name);
     expect(listed).toEqual(all.filter((n) => !gone.includes(n)));
   });
@@ -56,12 +56,12 @@ describe('without amounts', () => {
   });
 });
 
-it('with amounts, leaves out the secrets tools and those that need finance.read_costs', async () => {
+it('with amounts, leaves out the secrets and the automation tools and those that need finance.read_costs', async () => {
   const client = await connect({ restrict: { amounts: true } });
   const { tools } = await client.listTools();
   const all = (await (await connect({})).listTools()).tools;
   const gone = all.map((t) => t.name).filter((n) => !tools.some((t) => t.name === n));
-  expect(gone.sort()).toEqual([...MCP_SECRET_TOOLS, ...MCP_PAY_TOOLS].sort());
+  expect(gone.sort()).toEqual([...MCP_SECRET_TOOLS, ...MCP_PAY_TOOLS, ...MCP_AUTOMATION_TOOLS].sort());
   expect(tools.filter((t) => /requires finance\.read_costs/.test(t.description ?? '')).map((t) => t.name)).toEqual([]);
   expect(textOf(await call(client, 'get_deal', { dealId: 'd1' }))).toContain('5000');
 });

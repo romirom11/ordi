@@ -6,7 +6,7 @@
 import { z } from 'zod';
 import { idSchema } from './common';
 import type { McpCallApproval } from '../mcp-tools';
-import { EVENT_TRIGGERS, TRIGGER_EVENT_TYPES, filterableFields, isPullRequestTrigger, type TriggerEventType } from '../events';
+import { EVENT_TRIGGERS, TRIGGER_EVENT_TYPES, filterableFields, isPullRequestTrigger, type EventFilterKind, type TriggerEventType } from '../events';
 
 /** "09:00": a time of day on the 24-hour clock. */
 const timeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM, 24-hour');
@@ -63,6 +63,14 @@ export const automationEventSchema = z.object({
 });
 export type AutomationEvent = z.infer<typeof automationEventSchema>;
 
+/**
+ * How the MCP tools name who an automation runs as: "me" (or nothing) for the
+ * person, else the id of a team agent.
+ */
+export function automationIdentity(runAs: string | undefined): { runAs: AutomationRunAs; agentUserId: string | null } {
+  return !runAs || runAs === 'me' ? { runAs: 'me', agentUserId: null } : { runAs: 'agent', agentUserId: runAs };
+}
+
 /** What an automation is started by: its schedule, or an event in the workspace (U7). */
 export type AutomationTrigger =
   | { type: 'schedule'; schedule: AutomationSchedule }
@@ -86,15 +94,18 @@ export type AutomationNotify = (typeof AUTOMATION_NOTIFY)[number];
 /** R42: conservative by default. */
 export const AUTOMATION_DEFAULTS = { maxTurns: 30, maxRunMinutes: 10, maxRunsPerHour: 10, notify: 'when_found' } as const;
 
+/** The bounds of the limits and of an interval, for the schema and for whoever is told them. */
+export const AUTOMATION_BOUNDS = { maxTurns: [1, 200], maxRunMinutes: [1, 120], maxRunsPerHour: [1, 60], intervalMinutes: [AUTOMATION_MIN_INTERVAL_MINUTES, 7 * 24 * 60] } as const;
+
 const fields = {
   name: z.string().trim().min(1).max(120),
   instruction: z.string().trim().min(1).max(8000),
   schedule: automationScheduleSchema,
   event: automationEventSchema,
   enabled: z.boolean(),
-  maxTurns: z.number().int().min(1).max(200),
-  maxRunMinutes: z.number().int().min(1).max(120),
-  maxRunsPerHour: z.number().int().min(1).max(60),
+  maxTurns: z.number().int().min(AUTOMATION_BOUNDS.maxTurns[0]).max(AUTOMATION_BOUNDS.maxTurns[1]),
+  maxRunMinutes: z.number().int().min(AUTOMATION_BOUNDS.maxRunMinutes[0]).max(AUTOMATION_BOUNDS.maxRunMinutes[1]),
+  maxRunsPerHour: z.number().int().min(AUTOMATION_BOUNDS.maxRunsPerHour[0]).max(AUTOMATION_BOUNDS.maxRunsPerHour[1]),
   notify: z.enum(AUTOMATION_NOTIFY),
 };
 
@@ -128,8 +139,12 @@ export const automationPatchSchema = z.object({
   maxRunMinutes: fields.maxRunMinutes.optional(),
   maxRunsPerHour: fields.maxRunsPerHour.optional(),
   notify: fields.notify.optional(),
-  version: z.number().int(),
-}).refine((v) => !(v.schedule && v.event), { message: 'Give the automation a schedule or an event to start on, not both', path: ['schedule'] });
+  /** The row as it was read. A run moves it too, so a change that waits for approval names `rev` instead. */
+  version: z.number().int().optional(),
+  /** What the automation said when it was read (AutomationView.rev): only an edit changes it. */
+  rev: z.string().min(1).max(64).optional(),
+}).refine((v) => !(v.schedule && v.event), { message: 'Give the automation a schedule or an event to start on, not both', path: ['schedule'] })
+  .refine((v) => v.version !== undefined || !!v.rev, { message: 'Say which version you read: version or rev', path: ['version'] });
 export type AutomationPatch = z.infer<typeof automationPatchSchema>;
 
 /* ─────────────────────────── Trying it out ─────────────────────────── */
@@ -227,6 +242,8 @@ export interface DryRunCallView {
   /** The connector's slug, for a connector's tool. */
   connector: string | null;
   approval: McpCallApproval;
+  /** A real run would be refused it: a run of an automation changes no automation. */
+  refused?: true;
   /**
    * The record it is about. `label` null: one the call names and the reader
    * cannot open, or that is not there. The whole null: it names none.
@@ -257,4 +274,41 @@ export interface AutomationDryRunView {
   finishedAt: string | null;
   durationMs: number | null;
   costUsd: number | null;
+}
+
+/* ─────────────────────────── Over MCP ─────────────────────────── */
+
+/** What an owner is told a client or an agent did with their automation. */
+export const AUTOMATION_CHANGES = ['created', 'changed', 'switched_on'] as const;
+export type AutomationChange = (typeof AUTOMATION_CHANGES)[number];
+
+/** What a new automation can choose from, for this caller (GET /automations/options). */
+export interface AutomationOptions {
+  /** Local times without a zone of their own are read in it. */
+  timeZone: string;
+  /** Who one of this caller's may run as: "me", or a team agent by id. */
+  runAs: { id: string; name: string }[];
+  events: { type: TriggerEventType; words: string; filters: { key: string; kind: EventFilterKind }[]; placeholders: string[]; forks: boolean }[];
+  limits: { maxTurns: AutomationLimit; maxRunMinutes: AutomationLimit; maxRunsPerHour: AutomationLimit; intervalMinutes: { min: number; max: number } };
+  notify: { default: AutomationNotify; options: readonly AutomationNotify[] };
+}
+export interface AutomationLimit { min: number; max: number; default: number }
+
+/** An automation that waits for approval, as the person who decides reads it: all it will do, when, and as whom. */
+export interface AutomationProposalView {
+  name: string;
+  instruction: string;
+  trigger: AutomationTrigger;
+  /** Its event's filters by name; `name` null for a record the reader cannot open. */
+  filters: { kind: EventFilterKind; name: string | null }[];
+  runAs: AutomationRunAs;
+  /** Whose access it runs with. */
+  runsAsName: string;
+  enabled: boolean;
+  maxTurns: number;
+  maxRunMinutes: number;
+  maxRunsPerHour: number;
+  notify: AutomationNotify;
+  /** For a change: the fields that become something else. */
+  changes: string[];
 }

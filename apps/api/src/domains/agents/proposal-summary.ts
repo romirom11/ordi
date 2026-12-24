@@ -20,6 +20,7 @@ import { findRecurring } from '../finance/recurring-rules';
 import { resumeDate } from '../finance/schedule';
 import { getSuggestion } from '../suggestions/service';
 import { getSkill } from '../assistant/skills';
+import { automationTarget } from '../automations/proposals';
 
 const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, quotes, expenses, contentBrands, contentIdeas, contentAssets, reminderRules } = schema;
 
@@ -301,6 +302,10 @@ const RESOLVERS: Record<string, Resolver> = {
   create_skill: async (_actor, args) => ({ label: str(args.name) || 'Skill', context: null, link: null }),
   update_skill: async (actor, args) => skillTarget(actor, str(args.skillId)),
   delete_skill: async (actor, args) => skillTarget(actor, str(args.skillId)),
+  // What it is told to do and when is ProposalView.automation's to say.
+  create_automation: async (_actor, args) => ({ label: str(args.name) || 'Automation', context: null, link: null }),
+  update_automation: async (actor, args) => await automationTarget(actor, str(args.automationId)) ?? hidden,
+  delete_automation: async (actor, args) => await automationTarget(actor, str(args.automationId)) ?? hidden,
 };
 
 /** A payment or a credit note reads as its invoice with the amount and day, so of several the approver knows which. */
@@ -316,7 +321,7 @@ async function settlementTarget(actor: Actor, table: typeof schema.payments | ty
 }
 
 /** Tools whose arguments are nobody's business but the decider's: they name no record a reader could be checked against. */
-const DECIDER_ONLY = new Set(['create_skill']);
+const DECIDER_ONLY = new Set(['create_skill', 'create_automation']);
 
 async function skillTarget(actor: Actor, id: string): Promise<ProposalTarget> {
   if (!actor.access.permissions.has('assistant.use') && !actor.access.permissions.has('agents.manage')) return hidden;

@@ -18,8 +18,10 @@
  * instead of running (domains/agents/proposals.ts, plan 2026-11-28-001 KTD2).
  * So does every token of a person's own agent whose owner switched on
  * "Ask before irreversible actions" (external_agents.confirm_irreversible),
- * read on each request. Every other token – personal, OAuth, external – has
- * policy `none` and behaves as before.
+ * read on each request. With that off, one kind of its calls still waits: an
+ * automation it wants saved, which would run with access it does not have
+ * (domains/automations/access.ts). Every other token – personal, OAuth,
+ * external – has policy `none` and behaves as before.
  *
  * A dry run's token (api_tokens.dry_run, plan 2026-12-24-003, R24) gets the
  * catalog with every tool that is not a read recording its call instead of
@@ -42,7 +44,7 @@ import { Hono, type Context } from 'hono';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { buildServer, preloadOfQuery, toolsModeOfQuery } from '@ordi/mcp/server';
+import { buildServer, preloadOfQuery, toolsModeOfQuery, type BuildServerOptions } from '@ordi/mcp/server';
 import { MCP_PRELOAD_PARAM, MCP_TOOLS_ON_DEMAND, MCP_TOOLS_PARAM } from '@ordi/shared';
 import { OrdiClient } from '@ordi/mcp/client';
 import { getDb, schema, eq, and, isNull } from '@ordi/db';
@@ -51,7 +53,7 @@ import type { AppEnv } from '../../context';
 import { env } from '../../env';
 import { proposalPolicy } from '../agents/proposals';
 import { dryRunPolicy } from '../agents/dry-run-calls';
-import { personalAgentAsking } from '../agents/external';
+import { personalAgent } from '../agents/external';
 import { turnChannel } from '../assistant/channel';
 import { mcpInternalHeaders } from '../../core/mcp-internal';
 
@@ -136,6 +138,15 @@ function unauthorized(c: Context) {
 
 type TokenRow = typeof schema.apiTokens.$inferSelect;
 
+/** What of the token's calls is recorded, or waits for a person, instead of running. */
+async function policyOf(token: TokenRow | null): Promise<Pick<BuildServerOptions, 'dryRun' | 'confirm' | 'confirmSaves'>> {
+  if (!token) return {};
+  if (token.dryRun) return { dryRun: dryRunPolicy(token) };
+  const own = await personalAgent(token.userId);
+  if (token.confirmPolicy === 'irreversible' || own?.asks) return { confirm: proposalPolicy(token) };
+  return own ? { confirmSaves: proposalPolicy(token) } : {};
+}
+
 /**
  * Whether the bearer is a live credential, and its api_tokens row when it is
  * one (a desktop session token has none): the row carries the confirm policy.
@@ -185,8 +196,7 @@ export function mcpRoutes() {
     const server = buildServer(client, {
       tools: toolsModeOfQuery(c.req.query(MCP_TOOLS_PARAM)),
       preload: preloadOfQuery(c.req.query(MCP_PRELOAD_PARAM)),
-      ...(bearer.token?.dryRun ? { dryRun: dryRunPolicy(bearer.token) } : bearer.token && (bearer.token.confirmPolicy === 'irreversible' || await personalAgentAsking(bearer.token.userId))
-        ? { confirm: proposalPolicy(bearer.token) } : {}),
+      ...await policyOf(bearer.token),
       ...(bearer.token?.restriction ? {
         restrict: { amounts: bearer.token.restriction === 'messenger' },
         answersInMessenger: !!bearer.token.runId && await turnChannel(bearer.token.runId) !== null,

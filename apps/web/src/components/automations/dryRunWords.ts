@@ -153,6 +153,13 @@ export const DRY_RUN_WORDS: Record<McpWriteToolName, Words> = {
   create_skill: ['Would save the skill {t}', 'Було б збережено навичку {t}'],
   update_skill: ['Would change the skill {t}', 'Було б змінено навичку {t}'],
   delete_skill: ['Would delete the skill {t}', 'Було б видалено навичку {t}'],
+  // A run of an automation only reads automations (docs/prd.md §16.4), so a real one gets no further than this.
+  create_automation: ['Would be refused: creating the automation {t}', 'Було б відхилено створення автоматизації {t}'],
+  update_automation: ['Would be refused: changing the automation {t}', 'Було б відхилено зміну автоматизації {t}'],
+  delete_automation: ['Would be refused: deleting the automation {t}', 'Було б відхилено видалення автоматизації {t}'],
+  run_automation: ['Would be refused: starting the automation {t}', 'Було б відхилено запуск автоматизації {t}'],
+  try_automation: ['Would be refused: trying an automation', 'Було б відхилено пробний запуск автоматизації'],
+  stop_automation_trial: ['Would be refused: stopping a trial of an automation', 'Було б відхилено зупинку пробного запуску'],
 };
 
 /** The sentence around the record's name, in two parts; `named` is false when it has no place for one. */

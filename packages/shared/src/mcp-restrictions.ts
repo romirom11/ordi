@@ -35,6 +35,17 @@ export const MCP_FINANCE_TOOLS = [
   'list_reminder_rules', 'preview_payment_reminder', 'set_reminder_rule', 'delete_reminder_rule',
 ] as const satisfies readonly McpToolName[];
 
+/**
+ * Never either, reads included: a run's report is free text a model wrote with
+ * its person's whole access, and the amounts and private data in it cannot be
+ * told apart from the rest. A person sees to their automations in ordi.
+ */
+export const MCP_AUTOMATION_TOOLS = [
+  'list_automations', 'get_automation', 'get_automation_run', 'get_automation_options', 'list_automation_events',
+  'create_automation', 'update_automation', 'delete_automation', 'run_automation',
+  'try_automation', 'get_automation_trial', 'stop_automation_trial',
+] as const satisfies readonly McpToolName[];
+
 /** Tools whose texts ordi writes itself, amounts included: "Acme · 12 000 EUR · won yesterday". */
 export const MCP_COMPOSED_TEXT_TOOLS = [
   'list_suggestions', 'get_suggestion', 'edit_suggestion', 'accept_suggestion', 'snooze_suggestion', 'dismiss_suggestion', 'reopen_suggestion',

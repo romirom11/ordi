@@ -1,6 +1,6 @@
 /**
  * The catalog of a messenger turn (plan 2026-12-24-006, KD7, KTD8): always
- * without the secrets and the pay tools and with people's private data taken
+ * without the secrets, the pay and the automation tools and with people's private data taken
  * out of the results, and while amounts are off without the finance tools and
  * with the amounts taken out of every other tool's result. One
  * place: annotateTools calls it for each tool as it registers, so a direct
@@ -8,7 +8,7 @@
  */
 import type { RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
-  AMOUNTS_HIDDEN_NOTE, MCP_COMPOSED_TEXT_TOOLS, MCP_FINANCE_TOOLS, MCP_PAY_TOOLS, MCP_SECRET_TOOLS, PRIVATE_HIDDEN_NOTE, readsPeople, resultTextWithoutAmounts, resultTextWithoutPrivate,
+  AMOUNTS_HIDDEN_NOTE, MCP_AUTOMATION_TOOLS, MCP_COMPOSED_TEXT_TOOLS, MCP_FINANCE_TOOLS, MCP_PAY_TOOLS, MCP_SECRET_TOOLS, PRIVATE_HIDDEN_NOTE, readsPeople, resultTextWithoutAmounts, resultTextWithoutPrivate,
 } from '@ordi/shared';
 
 export interface Restrictions {
@@ -16,7 +16,7 @@ export interface Restrictions {
   amounts: boolean;
 }
 
-const NEVER = new Set<string>([...MCP_SECRET_TOOLS, ...MCP_PAY_TOOLS]);
+const NEVER = new Set<string>([...MCP_SECRET_TOOLS, ...MCP_PAY_TOOLS, ...MCP_AUTOMATION_TOOLS]);
 const FINANCE = new Set<string>(MCP_FINANCE_TOOLS);
 const COMPOSED = new Set<string>(MCP_COMPOSED_TEXT_TOOLS);
 

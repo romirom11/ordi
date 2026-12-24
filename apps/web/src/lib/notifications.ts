@@ -37,6 +37,9 @@ extendDict({
     'notif.secret.access_overridden': 'Someone changed who can access your secret',
     'notif.secret.expiring': 'A secret stops working in two weeks',
     'notif.secret.expired': 'A secret stops working today',
+    'notif.automation.changed.created': '{via} created an automation',
+    'notif.automation.changed.changed': '{via} changed your automation',
+    'notif.automation.changed.switched_on': '{via} switched on your automation',
     'notif.messenger.linked': 'A messenger account was connected to your assistant',
   },
   uk: {
@@ -69,6 +72,9 @@ extendDict({
     'notif.secret.access_overridden': 'Змінено доступ до вашого секрету',
     'notif.secret.expiring': 'Секрет перестане працювати за два тижні',
     'notif.secret.expired': 'Секрет сьогодні перестає працювати',
+    'notif.automation.changed.created': 'Створено автоматизацію через {via}',
+    'notif.automation.changed.changed': 'Змінено вашу автоматизацію через {via}',
+    'notif.automation.changed.switched_on': 'Увімкнено вашу автоматизацію через {via}',
     'notif.messenger.linked': 'До вашого асистента підключено акаунт месенджера',
   },
 });
@@ -120,16 +126,23 @@ export function notifLink(n: NotifRef): string | null {
   // The server's payload.link is absolute; the route is the part the router takes.
   if (n.type.startsWith('agent.credential_')) return '/settings/agents';
   if (n.type === 'messenger.linked') return '/profile';
+  if (n.type === 'automation.changed') return p.automationId ? `/automations?automation=${p.automationId as string}` : '/automations';
   return null;
+}
+
+/** What happened, without the record it happened to: the bell shows that on a line of its own. */
+export function notifLabel(n: NotifRef, t: (key: string, fallback?: string) => string): string {
+  const type = n.payload?.kind === 'change_order' ? n.type.replace(/^quote\./, 'change.')
+    // Approved after its time: one is named, several are counted.
+    : n.type === 'content.publish_due' && n.payload?.late ? `content.publish_late${n.payload.count ? '_many' : ''}`
+      : n.type === 'automation.changed' ? `${n.type}.${String(n.payload?.change)}` : n.type;
+  return t(`notif.${type}`, n.type.replace(/[._]/g, ' ')).replace('{via}', () => String(n.payload?.via ?? ''));
 }
 
 /** One line describing a notification: its label, and the ref when it has one. */
 export function notifText(n: NotifRef, t: (key: string, fallback?: string) => string): string {
+  const label = notifLabel(n, t);
   const count = n.payload?.count as number | undefined;
-  const type = n.payload?.kind === 'change_order' ? n.type.replace(/^quote\./, 'change.')
-    // Approved after its time: one is named, several are counted.
-    : n.type === 'content.publish_due' && n.payload?.late ? `content.publish_late${count ? '_many' : ''}` : n.type;
-  const label = t(`notif.${type}`, n.type.replace(/[._]/g, ' '));
   const ref = n.entityRef ?? (n.payload?.ref as string | undefined) ?? (count ? String(count) : '');
   return ref ? `${label}: ${ref}` : label;
 }

@@ -557,13 +557,13 @@ export async function setMyAgentConfirm(actor: Actor, confirmIrreversible: boole
 }
 
 /**
- * The owner of a personal agent that asks before irreversible actions, or
- * null: a team bot, a personal agent with the switch off, or not an agent.
+ * The owner of a personal agent, and whether it asks them before irreversible
+ * actions; null for a team bot and for anybody who is not an agent.
  */
-export async function personalAgentAsking(agentUserId: string): Promise<{ ownerUserId: string } | null> {
+export async function personalAgent(agentUserId: string): Promise<{ ownerUserId: string; asks: boolean } | null> {
   const { db } = getDb();
-  const [row] = await db.select({ ownerUserId: externalAgents.ownerUserId }).from(externalAgents)
-    .where(and(eq(externalAgents.userId, agentUserId), eq(externalAgents.kind, 'personal'), eq(externalAgents.confirmIrreversible, true)));
+  const [row] = await db.select({ ownerUserId: externalAgents.ownerUserId, asks: externalAgents.confirmIrreversible }).from(externalAgents)
+    .where(and(eq(externalAgents.userId, agentUserId), eq(externalAgents.kind, 'personal')));
   return row ?? null;
 }
 

@@ -441,6 +441,11 @@ const READERS: Record<string, Reader> = {
   create_skill: (_actor, args) => skillRead(args, null),
   update_skill: (_actor, args) => skillRead(args, str(args.skillId)),
   delete_skill: record(assistantSkills, 'skillId'),
+  // Its instruction, when it runs and as whom are decided on together, and a message holds no more than a part: in ordi.
+  create_automation: async () => ({ facts: [], state: null, hidden: true }),
+  update_automation: async () => ({ facts: [], state: null, hidden: true }),
+  // Pinned to what it said when it was proposed (`rev`): a run since is no news.
+  delete_automation: async () => ({ facts: [], state: null }),
 
   delete_brand: record(contentBrands, 'brand'),
   delete_content: (_actor, args) => contentRead(str(args.id), []),
@@ -504,6 +509,7 @@ const TOLD: Record<string, string[]> = {
   delete_recurring_invoice: ['recurringInvoiceId'],
   set_reminder_rule: ['ruleId', 'days', 'active', 'expectedUpdatedAt'], delete_reminder_rule: ['ruleId'],
   create_skill: ['name', 'instruction'], update_skill: ['skillId', 'name', 'instruction', 'version'], delete_skill: ['skillId', 'version'],
+  create_automation: [], update_automation: [], delete_automation: ['automationId', 'rev'],
   delete_brand: ['brand'], delete_content: ['id', 'version'], delete_idea: ['id', 'version'], delete_asset: ['id', 'version'],
   update_content: ['id', 'version', 'parts'],
   upsert_content: ['brand', 'key', 'parts', 'force', 'version'],

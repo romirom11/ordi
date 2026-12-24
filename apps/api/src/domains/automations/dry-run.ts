@@ -37,8 +37,9 @@ import { dryRunSpec } from '../agents/dry-run-calls';
 import { readerScope } from '../agents/proposal-summary';
 import { describeCalls, describeEventRecord } from './dry-run-view';
 import {
-  assertPerson, assertPlaceholders, assertTeamAgent, identityRefusal, loadManageable, runAsActor, runView, triggerOf, withZone, workspaceTimeZone,
+  assertPlaceholders, assertTeamAgent, identityRefusal, loadManageable, runAsActor, runView, triggerOf, withZone, workspaceTimeZone,
 } from './service';
+import { assertAttended, assertMayTry, assertMayTryAs, assertNotMessenger, assertOwnAgent, assertRight, callerOf, personBehind, type Caller } from './access';
 
 const { agentDryRunCalls, agentProfiles, agentRuns, events, users } = schema;
 
@@ -53,22 +54,21 @@ const EVENTS_READ = 10_000;
 
 /* ─────────────────────────── What is tried ─────────────────────────── */
 
-/** Who a new automation of this person's would run as, checked as saving it would be. */
-async function draftIdentity(actor: Actor, draft: { runAs: 'me' | 'agent'; agentUserId?: string | null }): Promise<Identity> {
-  if (draft.runAs === 'me') {
-    if (!actor.access.permissions.has('assistant.use')) throw err.forbidden('A personal automation runs through the assistant, which your role does not allow', 'assistant.use');
-    return { runAs: 'me', ownerId: actor.userId, agentUserId: null };
-  }
-  if (!actor.access.permissions.has('agents.manage')) throw err.forbidden('Only someone who manages agents tries a team automation', 'agents.manage');
-  await assertTeamAgent(draft.agentUserId ?? '');
-  return { runAs: 'agent', ownerId: actor.userId, agentUserId: draft.agentUserId! };
+/** Who a new automation of this caller's would run as, checked as saving it would be. */
+async function draftIdentity(c: Caller, draft: { runAs: 'me' | 'agent'; agentUserId?: string | null }): Promise<Identity> {
+  assertRight(c, draft.runAs === 'me' ? 'assistant.use' : 'agents.manage');
+  const identity = { runAs: draft.runAs, agentUserId: draft.runAs === 'me' ? null : draft.agentUserId ?? '' };
+  assertOwnAgent(c, identity);
+  if (identity.agentUserId !== null) await assertTeamAgent(identity.agentUserId);
+  return { ...identity, ownerId: c.kind === 'team_agent' ? await personBehind(c) : c.personId };
 }
 
-async function specOf(actor: Actor, input: AutomationDryRunInput): Promise<AutomationDryRunSpec> {
-  const saved = input.automationId ? await loadManageable(actor, input.automationId) : null;
+async function specOf(c: Caller, input: AutomationDryRunInput): Promise<AutomationDryRunSpec> {
+  const saved = input.automationId ? await loadManageable(c, input.automationId) : null;
+  if (saved) assertOwnAgent(c, saved);
   const { draft } = input;
   // Who a saved automation runs as is fixed, and its report stays its owner's.
-  const identity: Identity = saved ? { runAs: saved.runAs as Identity['runAs'], ownerId: saved.ownerId, agentUserId: saved.agentUserId } : await draftIdentity(actor, draft!);
+  const identity: Identity = saved ? { runAs: saved.runAs as Identity['runAs'], ownerId: saved.ownerId, agentUserId: saved.agentUserId } : await draftIdentity(c, draft!);
   const trigger: AutomationTrigger = !draft ? triggerOf(saved!)
     : draft.event ? { type: 'event', event: draft.event } : { type: 'schedule', schedule: withZone(draft.schedule!, await workspaceTimeZone()) };
   const instruction = draft?.instruction ?? saved!.instruction;
@@ -143,9 +143,10 @@ async function matchingEvents(actor: Actor, event: AutomationEvent, identity: Id
 }
 
 export async function listMatchingEvents(actor: Actor, input: AutomationMatchingEventsInput): Promise<AutomationMatchingEvent[]> {
-  assertPerson(actor);
-  const saved = input.automationId ? await loadManageable(actor, input.automationId) : null;
-  const identity: Identity = saved ? { runAs: saved.runAs as Identity['runAs'], ownerId: saved.ownerId, agentUserId: saved.agentUserId } : await draftIdentity(actor, input);
+  const c = await callerOf(actor);
+  assertNotMessenger(c);
+  const saved = input.automationId ? await loadManageable(c, input.automationId) : null;
+  const identity: Identity = saved ? { runAs: saved.runAs as Identity['runAs'], ownerId: saved.ownerId, agentUserId: saved.agentUserId } : await draftIdentity(c, input);
   const rows = await matchingEvents(actor, input.event, identity, EVENTS_SHOWN);
   const ids = [...new Set(rows.map((r) => r.actorId).filter((id): id is string => !!id))];
   const names = ids.length ? await getDb().db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, ids)) : [];
@@ -172,8 +173,11 @@ async function eventFor(actor: Actor, spec: AutomationDryRunSpec, event: Automat
 /* ─────────────────────────── Starting, reading, stopping ─────────────────────────── */
 
 export async function startDryRun(actor: Actor, input: AutomationDryRunInput): Promise<AutomationDryRunView> {
-  assertPerson(actor);
-  const spec = await specOf(actor, input);
+  const c = await callerOf(actor);
+  assertAttended(c);
+  assertMayTry(c);
+  const spec = await specOf(c, input);
+  await assertMayTryAs(c, spec);
   const event = spec.trigger.type === 'event' ? await eventFor(actor, spec, spec.trigger.event, input.eventId) : null;
   spec.eventId = event && input.eventId ? input.eventId : null;
   const { db } = getDb();
@@ -197,12 +201,14 @@ export async function startDryRun(actor: Actor, input: AutomationDryRunInput): P
 }
 
 async function loadDryRun(actor: Actor, id: string): Promise<{ run: RunRow; spec: AutomationDryRunSpec }> {
-  assertPerson(actor);
+  const c = await callerOf(actor);
+  assertMayTry(c);
   const [run] = await getDb().db.select().from(agentRuns).where(and(eq(agentRuns.id, id), eq(agentRuns.requestedBy, actor.userId), isNotNull(agentRuns.dryRun)));
   const spec = run && dryRunSpec(run);
   if (!run || !spec) throw err.notFound('Dry run not found');
   // A team agent's shows what the agent sees: only while they may still run it.
   if (!actor.access.permissions.has(spec.runAs === 'me' ? 'assistant.use' : 'agents.manage')) throw err.notFound('Dry run not found');
+  await assertMayTryAs(c, spec);
   return { run, spec };
 }
 
@@ -231,7 +237,9 @@ export async function getDryRun(actor: Actor, id: string): Promise<AutomationDry
  * none of this version, the last of any, whose `tried` says it is not this.
  */
 export async function latestDryRun(actor: Actor, automationId: string): Promise<AutomationDryRunView | null> {
-  const saved = await loadManageable(actor, automationId);
+  const c = await callerOf(actor);
+  assertMayTry(c);
+  const saved = await loadManageable(c, automationId);
   const runs = await getDb().db.select({ id: agentRuns.id, dryRun: agentRuns.dryRun }).from(agentRuns)
     .where(and(eq(agentRuns.requestedBy, actor.userId), isNotNull(agentRuns.dryRun), sql`${agentRuns.dryRun}->>'automationId' = ${automationId}`))
     .orderBy(desc(agentRuns.createdAt)).limit(20);
@@ -241,6 +249,7 @@ export async function latestDryRun(actor: Actor, automationId: string): Promise<
 }
 
 export async function stopDryRun(actor: Actor, id: string): Promise<AutomationDryRunView> {
+  assertAttended(await callerOf(actor));
   const { run } = await loadDryRun(actor, id);
   if (run.status === 'running') {
     // The worker polls for this and aborts; the run ends there.

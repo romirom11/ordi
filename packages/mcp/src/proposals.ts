@@ -34,6 +34,8 @@ export interface StoredProposal {
   proposalId: string;
   /** The name of the person who decides, when there is one. */
   waitingOn: string | null;
+  /** Why it waits, when that is not the connection's own "Ask before irreversible actions". */
+  note?: string;
 }
 
 export interface ConfirmPolicy {
@@ -52,7 +54,7 @@ export function proposalMessage(waitingOn: string | null): string {
 
 /** What the agent reads instead of the result: the stored proposal and what to do about it. */
 export function proposalBody(stored: StoredProposal) {
-  return { proposed: true as const, proposalId: stored.proposalId, waitingOn: stored.waitingOn, message: proposalMessage(stored.waitingOn) };
+  return { proposed: true as const, proposalId: stored.proposalId, waitingOn: stored.waitingOn, message: [proposalMessage(stored.waitingOn), stored.note].filter(Boolean).join(' ') };
 }
 
 export function proposalResult(stored: StoredProposal): CallToolResult {
