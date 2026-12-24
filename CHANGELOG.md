@@ -5,6 +5,20 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.59.0](https://github.com/romirom11/ordi/compare/v1.58.0...v1.59.0) (2026-12-24)
+
+
+### Features
+
+* One button collapses the left menu to icons ([#388](https://github.com/romirom11/ordi/issues/388)) ([a604393](https://github.com/romirom11/ordi/commit/a6043931cd74d4bce1dab069ca578831b8cc63e1))
+* The Inbox fits a screen: posts to approve fold to a row and sections jump from the top ([#392](https://github.com/romirom11/ordi/issues/392)) ([d01d960](https://github.com/romirom11/ordi/commit/d01d9609128f3482ca5b786d77ae7d357e6b829f))
+
+
+### Fixes
+
+* The Inbox count includes posts waiting to be approved or published ([#390](https://github.com/romirom11/ordi/issues/390)) ([57f9702](https://github.com/romirom11/ordi/commit/57f97029584e6c938d358215b3cbeb37b32044c9))
+* The tray icon is always the ordi mark, with the number waiting in the Inbox beside it ([#389](https://github.com/romirom11/ordi/issues/389)) ([d89b6b7](https://github.com/romirom11/ordi/commit/d89b6b76af99b3cb11ed2c9221289d01d17347aa))
+
 ## [1.58.0](https://github.com/romirom11/ordi/compare/v1.57.0...v1.58.0) (2026-12-24)
 
 
