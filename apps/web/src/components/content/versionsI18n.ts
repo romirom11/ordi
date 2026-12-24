@@ -1,0 +1,81 @@
+/**
+ * Strings of one publication on several networks (plan 2026-12-24-004, U4):
+ * the versions in the composer and on the card, and the preview. Imported
+ * for its side effect, like ./planI18n.ts.
+ */
+import { extendDict } from '../../lib/i18n';
+
+extendDict({
+  en: {
+    'content.preview.write': 'Text',
+    'content.preview.show': 'Preview',
+    'content.preview.empty': 'Write something to see how it looks.',
+    'content.preview.more': 'more',
+    'content.preview.over': '{n} characters over the {network} limit',
+    'content.preview.foldHint': 'The grey text hides behind "more" on a phone. {network} decides the exact place, so take it as approximate.',
+
+    'content.versions.add': 'Another network',
+    'content.versions.addAria': 'Publish on another account too',
+    'content.versions.label': 'Versions by account',
+    'content.versions.remove': 'Remove the version for {handle}',
+    'content.versions.removeTitle': 'Remove this version?',
+    'content.versions.removeBody': 'The text written for {handle} is lost.',
+    'content.versions.removeConfirm': 'Remove',
+    'content.versions.follows': 'Same text as {handle}. Change it here to give this account its own.',
+    'content.versions.own': 'This account has its own text.',
+    'content.versions.useMain': 'Use the text of {handle}',
+    'content.versions.missing': 'Write the text for {handle}.',
+    'content.versions.needsWork': 'needs changes',
+    'content.versions.created': 'Publications created: {n}',
+    'content.versions.submitted': 'Publications sent to review: {n}',
+    'content.versions.refused': 'Saved, but {handle} was not sent to review: {why}',
+
+    'content.siblings.title': 'Also on',
+    'content.siblings.add': 'Another network',
+    'content.siblings.copy': 'Copy text to…',
+    'content.siblings.copyTitle': 'Copy this text to other versions',
+    'content.siblings.copyHint': 'It replaces the text of the versions you pick. Their earlier text stays in their history. Versions already in review, approved or published are not listed.',
+    'content.siblings.copyConfirm': 'Copy the text',
+    'content.siblings.copied': 'Versions with the new text: {n}',
+    'content.siblings.copyFailed': '{handle} was not changed: {why}',
+    'content.siblings.changed': 'it was changed meanwhile, open it first',
+    'content.siblings.sourceChanged': 'This publication was changed while the window was open. Close it, read the new text and copy again.',
+    'content.siblings.over': 'over the {network} limit by {n}',
+  },
+  uk: {
+    'content.preview.write': 'Текст',
+    'content.preview.show': 'Перегляд',
+    'content.preview.empty': 'Напишіть щось, щоб побачити, який це матиме вигляд.',
+    'content.preview.more': 'більше',
+    'content.preview.over': 'На {n} символів більше за ліміт {network}',
+    'content.preview.foldHint': 'Сірий текст на телефоні ховається за «більше». Точне місце визначає {network}, тож це приблизно.',
+
+    'content.versions.add': 'Ще одна мережа',
+    'content.versions.addAria': 'Опублікувати ще й на іншому акаунті',
+    'content.versions.label': 'Версії за акаунтами',
+    'content.versions.remove': 'Прибрати версію для {handle}',
+    'content.versions.removeTitle': 'Прибрати цю версію?',
+    'content.versions.removeBody': 'Текст, написаний для {handle}, буде втрачено.',
+    'content.versions.removeConfirm': 'Прибрати',
+    'content.versions.follows': 'Той самий текст, що й для {handle}. Змініть його тут, щоб у цього акаунта був власний.',
+    'content.versions.own': 'Цей акаунт має власний текст.',
+    'content.versions.useMain': 'Узяти текст {handle}',
+    'content.versions.missing': 'Напишіть текст для {handle}.',
+    'content.versions.needsWork': 'потребує змін',
+    'content.versions.created': 'Створено публікацій: {n}',
+    'content.versions.submitted': 'Передано на перевірку публікацій: {n}',
+    'content.versions.refused': 'Збережено, але {handle} не передано на перевірку: {why}',
+
+    'content.siblings.title': 'Також на',
+    'content.siblings.add': 'Ще одна мережа',
+    'content.siblings.copy': 'Копіювати текст до…',
+    'content.siblings.copyTitle': 'Скопіювати цей текст до інших версій',
+    'content.siblings.copyHint': 'Він замінить текст вибраних версій. Їхній попередній текст лишиться в історії. Версій, що вже на перевірці, погоджені чи опубліковані, у списку немає.',
+    'content.siblings.copyConfirm': 'Скопіювати текст',
+    'content.siblings.copied': 'Версій із новим текстом: {n}',
+    'content.siblings.copyFailed': '{handle} не змінено: {why}',
+    'content.siblings.changed': 'версію тим часом змінили, спершу відкрийте її',
+    'content.siblings.sourceChanged': 'Цю публікацію змінили, поки вікно було відкрите. Закрийте його, прочитайте новий текст і скопіюйте ще раз.',
+    'content.siblings.over': 'на {n} більше за ліміт {network}',
+  },
+});

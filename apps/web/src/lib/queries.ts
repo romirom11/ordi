@@ -661,6 +661,12 @@ export interface ContentTextWarningView {
   message: string;
 }
 
+/** Another account's version of the same publication, as its card lists it. */
+export interface ContentSibling extends Pick<ContentItem, 'id' | 'brand' | 'account' | 'type' | 'status' | 'returned' | 'publishAt' | 'publishedUrl' | 'version'> {
+  sameText: boolean;
+  access: { edit: boolean };
+}
+
 /** A publication as GET /content/items and /content/items/:id describe it to the reader. */
 export interface ContentItem {
   id: string;
@@ -699,6 +705,8 @@ export interface ContentItem {
   warnings?: ContentTextWarningView[];
   /** The card only: the media pinned on it, in order (U6). */
   assets?: ContentItemAsset[];
+  /** The card only: its versions for other accounts, as this reader sees them. */
+  siblings?: ContentSibling[];
   /** `comment`: may post a comment, by the rule the comments route applies (member of the brand's project). */
   access: { edit: boolean; review: boolean; delete: boolean; admin: boolean; comment: boolean };
 }

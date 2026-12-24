@@ -217,6 +217,15 @@ export class ContentRoutes {
       view.approvedBy = ap ? { id: ap.approverId, name: person(ap.approverId)?.name ?? '' } : null;
       view.approvedAt = ap ? ap.createdAt : null;
       view.assets = this.itemMedia(i);
+      const key = (x: Row) => x.siblingOf ?? x.id;
+      const open = new Set(this.visibleBrands().map((x) => x.id));
+      view.siblings = this.s.contentItems.filter((x) => !x.deletedAt && x.id !== i.id && key(x) === key(i) && open.has(x.brandId)).map((x) => {
+        const v = this.itemView(x, false);
+        return {
+          id: v.id, brand: v.brand, account: v.account, type: v.type, status: v.status, returned: v.returned, publishAt: v.publishAt,
+          publishedUrl: v.publishedUrl, version: v.version, sameText: canonicalJson(v.parts) === canonicalJson(view.parts), access: { edit: v.access.edit },
+        };
+      });
       view.warnings = checkContentText(view.parts, { name: n.name, charLimit: n.charLimit }, b);
       const author = i.textBy ? person(i.textBy) : null;
       view.textBy = author ? { id: author.id, name: author.name, actorType: author.actorType, you: author.id === this.s.me } : null;
@@ -604,12 +613,23 @@ export class ContentRoutes {
     const input = parse(contentItemInputSchema, body);
     const account = this.account(input.accountId);
     this.brand(account.brandId);
-    const row = this.insert(account, {
+    const also = input.also ?? [];
+    if (new Set([account.id, ...also.map((v) => v.accountId)]).size !== also.length + 1) throw domainRule('Name each account once', { field: 'also' });
+    const others = also.map((v) => ({ v, account: this.account(v.accountId) }));
+    for (const o of others) {
+      if (o.account.brandId !== account.brandId) throw domainRule('An account in also belongs to another brand: duplicate the publication to it instead', { field: 'also' });
+      if (o.account.archived) throw domainRule(`The account ${o.account.handle} is archived and takes no new publications`, { field: 'accountId' });
+    }
+    const first = {
       status: input.status, type: input.type, publishAt: input.publishAt ?? null, timezone: input.timezone, topic: input.topic ?? '',
       mediaNote: input.mediaNote ?? null, blocker: input.blocker || null, sources: input.sources ?? [], targetUrl: input.targetUrl ?? null,
       assigneeId: input.assigneeId ?? null, rubricId: input.rubricId ?? null, externalKey: input.externalKey ?? null,
       parts: (input.parts ?? []).map((p) => p.body),
-    }, false);
+    };
+    const row = this.insert(account, first, false);
+    for (const { v, account: a } of others) {
+      this.insert(a, { ...first, externalKey: null, siblingOf: row.id, type: v.type ?? first.type, parts: v.parts?.map((p) => p.body) ?? [...first.parts] }, false);
+    }
     return this.itemView(row, true);
   }
 

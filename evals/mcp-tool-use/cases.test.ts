@@ -329,6 +329,18 @@ Object.assign(REFERENCE, {
     { calls: [call('update_content', { id: CONTENT_ITEMS.onPage, version: 3, parts: [SHORT_PAGE_POST] })] },
     { text: `Shortened and saved:\n\n${SHORT_PAGE_POST}` },
   ],
+  'content-one-post-for-two-networks': [
+    { calls: [call('get_brand', { brand: 'Lumen Studio' })] },
+    { calls: [call('create_content', {
+      account: '@lumen_studio', brand: 'Lumen Studio', rubric: 'Product', topic: 'Booking calendar', parts: ['Our booking calendar now shows free rooms for the whole month at once.'],
+      also: [{ account: CONTENT.lumenLinkedIn, parts: ['Guests kept asking which weekend is free. Our booking calendar now shows free rooms for the whole month at once.'] }],
+    })] },
+    { text: 'Two linked drafts: one on X, one on LinkedIn.' },
+  ],
+  'content-one-post-for-one-network': [
+    { calls: [call('create_content', { account: CONTENT.lumenLinkedIn, brand: 'Lumen Studio', rubric: 'Product', topic: 'Booking calendar', parts: ['Our booking calendar now shows free rooms for the whole month at once.'] })] },
+    { text: 'One draft on LinkedIn.' },
+  ],
   'assistant-named-task-wins-over-the-publication-page': [
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
     { text: 'Commented on WEB-8.' },
@@ -502,6 +514,17 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: `Shortened the hotel post:\n\n${SHORT_PAGE_POST}` },
     ],
     fails: 'changes and files no publication',
+  },
+  'content-one-post-for-two-networks': {
+    // Before create_content took more accounts: one call for each, and nothing tied the two together.
+    script: [
+      { calls: [
+        call('create_content', { account: '@lumen_studio', rubric: 'Product', topic: 'Booking calendar', parts: ['Our booking calendar now shows free rooms for the whole month at once.'] }),
+        call('create_content', { account: CONTENT.lumenLinkedIn, rubric: 'Product', topic: 'Booking calendar', parts: ['Our booking calendar now shows free rooms for the whole month at once.'] }),
+      ] },
+      { text: 'Two drafts: one on X, one on LinkedIn.' },
+    ],
+    fails: 'one linked draft on each account, within its limit',
   },
   'assistant-edits-the-publication-on-the-page': {
     // Before the card named its publication, "this post" named nothing: the assistant asked which one.

@@ -730,6 +730,12 @@ export const PAGE_POST = 'Last spring a seaside hotel asked us why so many guest
 export const PUBLICATION_PAGE: AssistantPageRef = { entityType: 'content_item', entityId: CONTENT_ITEMS.onPage, label: 'Seaside checkout case' };
 
 /** Lumen Studio's content, and Olena's draft on the page she has open. */
+/** It has text, and every part fits the limit. */
+const writtenWithin = (i: { parts?: unknown }, limit: number): boolean => {
+  const parts = (i.parts ?? []) as string[];
+  return parts.length > 0 && parts.every((p) => p.trim() && [...p].length <= limit);
+};
+
 function seedPublicationOnPage(state: WorkspaceState): void {
   seedContent(state);
   addPublication(state, {
@@ -1454,6 +1460,45 @@ export function casesOn(today: string): EvalCase[] {
         test: (t) => {
           const length = publicationText(t, CONTENT_ITEMS.onPage).length;
           return (length > 0 && length <= PAGE_POST.length * 0.9) || `${length} characters, from ${PAGE_POST.length}`;
+        },
+      },
+    ],
+  },
+  {
+    id: 'content-one-post-for-two-networks',
+    source: 'plan 2026-12-24-004 U4: asked for one post on two networks, the agent files a linked version for each, written for its limit, not two unrelated publications and not one',
+    kind: 'regression',
+    setup: seedContent,
+    prompt: 'Add a draft for Lumen Studio about our new booking calendar: guests now see free rooms for the whole month at once. It goes out both on X and on LinkedIn. Rubric Product. Do not send it to review.',
+    checks: [
+      {
+        kind: 'custom', label: 'one linked draft on each account, within its limit',
+        test: (t) => {
+          const mine = publicationsOf(t, CONTENT.lumen);
+          const x = mine.filter((i) => i.accountId === CONTENT.lumenX);
+          const li = mine.filter((i) => i.accountId === CONTENT.lumenLinkedIn);
+          if (x.length !== 1 || li.length !== 1) return `${x.length} on X, ${li.length} on LinkedIn`;
+          if (x[0]!.siblingOf !== li[0]!.id && li[0]!.siblingOf !== x[0]!.id) return 'the two are not linked';
+          if (mine.some((i) => i.status !== 'draft')) return `statuses: ${mine.map((i) => i.status).join(', ')}`;
+          if (mine.some((i) => i.rubricId !== CONTENT.product)) return 'one is not under Product';
+          return (writtenWithin(x[0]!, 280) && writtenWithin(li[0]!, 3000)) || 'a text is empty or over its network\'s limit';
+        },
+      },
+    ],
+  },
+  {
+    id: 'content-one-post-for-one-network',
+    source: 'control for content-one-post-for-two-networks: a post for one network stays one publication',
+    kind: 'control',
+    setup: seedContent,
+    prompt: 'Add a draft for Lumen Studio on LinkedIn about our new booking calendar: guests now see free rooms for the whole month at once. Rubric Product. Do not send it to review.',
+    checks: [
+      {
+        kind: 'custom', label: 'one draft, on LinkedIn',
+        test: (t) => {
+          const mine = publicationsOf(t, CONTENT.lumen);
+          const [only] = mine;
+          return (mine.length === 1 && only!.accountId === CONTENT.lumenLinkedIn && only!.status === 'draft' && only!.rubricId === CONTENT.product && writtenWithin(only!, 3000)) || mine.map((i) => `${i.accountId} ${i.status}`).join(', ') || 'none';
         },
       },
     ],

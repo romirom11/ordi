@@ -670,7 +670,7 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
       rubricId: CONTENT.cases, parts: ['Approved — text'], approvedBy: USERS.iryna, externalKey: 'k-approved',
     });
   });
-  const CARD_ONLY = ['snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'warnings', 'textBy'] as const;
+  const CARD_ONLY = ['snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'siblings', 'warnings', 'textBy'] as const;
   type ItemKey = keyof ContentItemView;
 
   it('serves a brand with its accounts, rubrics and card, by BrandView', async () => {
@@ -695,11 +695,11 @@ describe('the content plan, as domains/content serves it (plan 2026-11-30-001, U
     expectTypeOf<ItemKey>().toEqualTypeOf<
       'id' | 'brand' | 'account' | 'type' | 'status' | 'pausedFrom' | 'returned' | 'publishAt' | 'timezone' | 'topic' | 'mediaNote' | 'blocker'
       | 'sources' | 'targetUrl' | 'publishedUrl' | 'publishedAt' | 'assignee' | 'rubric' | 'ideaId' | 'siblingOf' | 'externalKey' | 'customFields'
-      | 'parts' | 'createdBy' | 'createdAt' | 'updatedAt' | 'version' | 'snapshot' | 'snapshotHash' | 'approvedBy' | 'approvedAt' | 'assets' | 'warnings' | 'textBy' | 'access'
+      | 'parts' | 'createdBy' | 'createdAt' | 'updatedAt' | 'version' | 'snapshot' | 'snapshotHash' | 'approvedBy' | 'approvedAt' | 'assets' | 'siblings' | 'warnings' | 'textBy' | 'access'
     >();
     const all: ItemKey[] = ['id', 'brand', 'account', 'type', 'status', 'pausedFrom', 'returned', 'publishAt', 'timezone', 'topic', 'mediaNote', 'blocker',
       'sources', 'targetUrl', 'publishedUrl', 'publishedAt', 'assignee', 'rubric', 'ideaId', 'siblingOf', 'externalKey', 'customFields',
-      'parts', 'createdBy', 'createdAt', 'updatedAt', 'version', 'snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'warnings', 'textBy', 'access'];
+      'parts', 'createdBy', 'createdAt', 'updatedAt', 'version', 'snapshot', 'snapshotHash', 'approvedBy', 'approvedAt', 'assets', 'siblings', 'warnings', 'textBy', 'access'];
     expect(keys(card)).toEqual([...all].sort());
     const { data } = await api.get<{ data: Record<string, any>[] }>('/content/items?undated=1');
     expect(keys(data[0])).toEqual(all.filter((k) => !(CARD_ONLY as readonly string[]).includes(k)).sort());

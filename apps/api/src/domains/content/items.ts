@@ -70,6 +70,13 @@ export interface ContentSnapshot {
   assets: string[];
 }
 
+/** Another account's version of the same publication: enough to show its state and to write to it. */
+export interface ContentSiblingView extends Pick<ContentItemView, 'id' | 'brand' | 'account' | 'type' | 'status' | 'returned' | 'publishAt' | 'publishedUrl' | 'version'> {
+  /** Its text is this publication's, word for word. */
+  sameText: boolean;
+  access: { edit: boolean };
+}
+
 export interface ContentItemView {
   id: string;
   brand: { id: string; name: string; color: string; projectId: string };
@@ -121,6 +128,8 @@ export interface ContentItemView {
    * rewrites text it did not write (U4).
    */
   textBy?: { id: string; name: string; actorType: string; you: boolean } | null;
+  /** The card: its versions for other accounts (R12), as this reader sees them. */
+  siblings?: ContentSiblingView[];
   /** What this reader may do with it. */
   access: { edit: boolean; review: boolean; delete: boolean; admin: boolean; comment: boolean };
 }
@@ -218,6 +227,30 @@ function brandCard(b: BrandRow) {
   return { bannedSymbols: strings(b.bannedSymbols), bannedWords: strings(b.bannedWords), neverMention: strings(b.neverMention) };
 }
 
+/** A cross-posted publication and its versions share one key: the id of the one they were made from. */
+const groupKey = (i: Pick<ItemRow, 'id' | 'siblingOf'>): string => i.siblingOf ?? i.id;
+
+/** Every live version in the groups these publications belong to that the reader may see, by group. */
+async function groupsOf(actor: Actor, items: ItemRow[]): Promise<Map<string, ContentItemView[]>> {
+  const keys = [...new Set(items.map(groupKey))];
+  const brandIds = (await visibleBrands(actor)).map((b) => b.id);
+  const groups = new Map<string, ContentItemView[]>();
+  if (!keys.length || !brandIds.length) return groups;
+  const rows = await getDb().db.select().from(contentItems)
+    .where(and(isNull(contentItems.deletedAt), inArray(contentItems.brandId, brandIds), or(inArray(contentItems.id, keys), inArray(contentItems.siblingOf, keys))))
+    .orderBy(asc(contentItems.createdAt), asc(contentItems.id));
+  // Alone in its group: nothing to show, so nothing more is read.
+  const size = new Map<string, number>();
+  for (const r of rows) size.set(groupKey(r), (size.get(groupKey(r)) ?? 0) + 1);
+  const seen = rows.filter((r) => size.get(groupKey(r))! > 1 && (!isGuest(actor) || contentItemVisibleToGuest(r.status, r.pausedFrom)));
+  const views = await itemViews(actor, seen);
+  views.forEach((v, n) => {
+    const key = groupKey(seen[n]!);
+    groups.set(key, [...(groups.get(key) ?? []), v]);
+  });
+  return groups;
+}
+
 async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean } = {}): Promise<ContentItemView[]> {
   if (!items.length) return [];
   const { db } = getDb();
@@ -226,7 +259,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
   const accountIds = [...new Set(items.map((i) => i.accountId))];
   const rubricIds = [...new Set(items.map((i) => i.rubricId).filter((x): x is string => !!x))];
   const guest = isGuest(actor);
-  const [brands, accounts, rubrics, parts, approvals, textAuthors, media] = await Promise.all([
+  const [brands, accounts, rubrics, parts, approvals, textAuthors, media, groups] = await Promise.all([
     db.select({ brand: contentBrands, visibility: projects.visibility }).from(contentBrands)
       .innerJoin(projects, eq(projects.id, contentBrands.projectId)).where(inArray(contentBrands.id, brandIds)),
     db.select({ account: contentAccounts, network: contentNetworks }).from(contentAccounts)
@@ -236,6 +269,7 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
     opts.card ? latestApprovals(ids.filter((id) => snapshotStands(items.find((i) => i.id === id)!))) : Promise.resolve(new Map<string, ApprovalRow>()),
     opts.card && !guest ? latestTextAuthors(ids) : Promise.resolve(new Map<string, TextAuthor>()),
     opts.card ? itemMediaViews(actor, ids) : Promise.resolve(new Map<string, ContentItemAssetView[]>()),
+    opts.card ? groupsOf(actor, items) : Promise.resolve(new Map<string, ContentItemView[]>()),
   ]);
   const userIds = [...new Set([
     ...items.map((i) => i.assigneeId),
@@ -303,6 +337,11 @@ async function itemViews(actor: Actor, items: ItemRow[], opts: { card?: boolean 
       view.approvedBy = approval ? { id: approval.approverId, name: people.get(approval.approverId)?.name ?? '' } : null;
       view.approvedAt = approval ? approval.createdAt.toISOString() : null;
       view.assets = media.get(i.id) ?? [];
+      view.siblings = (groups.get(groupKey(i)) ?? []).filter((v) => v.id !== i.id).map((v) => ({
+        id: v.id, brand: v.brand, account: v.account, type: v.type, status: v.status, returned: v.returned,
+        publishAt: v.publishAt, publishedUrl: v.publishedUrl, version: v.version,
+        sameText: sameParts(v.parts, itemParts), access: { edit: v.access.edit },
+      }));
       // The checks quote the card's bans, which a guest does not read.
       if (!guest) view.warnings = checkContentText(itemParts, { name: a.network.name, charLimit: a.network.charLimit }, brandCard(b.brand));
       if (!guest) {
@@ -455,17 +494,45 @@ function externalKeyTaken(key: string | null | undefined) {
   return err.domain(`This brand already has a publication with the external key "${key}"`, { field: 'externalKey' });
 }
 
+/**
+ * A new publication, and with `also` one linked version for each more account
+ * of the brand (R11). They are written in one transaction, so a refused
+ * account leaves none behind; from then on each is its own publication, with
+ * its own text, review and approval (KD5).
+ */
 export async function createItem(actor: Actor, input: z.infer<typeof contentItemInputSchema>): Promise<ContentItemView> {
   const account = await loadAccount(input.accountId);
   const brand = await assertBrand(actor, account.brandId, 'member');
   assertItemWriter(actor);
-  return insertItem(actor, brand, account, {
+  const also = input.also ?? [];
+  if (new Set([account.id, ...also.map((v) => v.accountId)]).size !== also.length + 1) {
+    throw err.domain('Name each account once', { field: 'also' });
+  }
+  const others = await Promise.all(also.map(async (v) => {
+    const a = await loadAccount(v.accountId);
+    if (a.brandId !== brand.id) {
+      // One of a brand the actor cannot open reads as one that does not exist.
+      await assertBrand(actor, a.brandId).catch(() => { throw err.notFound('Account not found'); });
+      throw err.domain('An account in also belongs to another brand: duplicate the publication to it instead', { field: 'also' });
+    }
+    return { account: a, v };
+  }));
+  const first: NewItem = {
     status: input.status, type: input.type, publishAt: input.publishAt ? new Date(input.publishAt) : null,
     timezone: input.timezone, topic: input.topic ?? '', mediaNote: input.mediaNote ?? null, blocker: input.blocker || null,
     sources: input.sources ?? [], targetUrl: input.targetUrl ?? null, assigneeId: input.assigneeId ?? null,
     rubricId: input.rubricId ?? null, ideaId: input.ideaId ?? null, externalKey: input.externalKey ?? null,
     customFields: input.customFields ?? {}, siblingOf: null, parts: input.parts ?? [],
-  }, { action: 'created' });
+  };
+  const versions: PreparedItem[] = [];
+  for (const { account: a, v } of others) {
+    versions.push(await prepareItem(brand, a, { ...first, externalKey: null, type: v.type ?? first.type, parts: v.parts ?? first.parts }));
+  }
+  return insertItem(actor, brand, account, first, { action: 'created' }, async (tx, row) => {
+    for (const p of versions) {
+      await writeItem(tx, actor, brand, { ...p, v: { ...p.v, siblingOf: row.id } }, { action: 'created', diff: { versionOf: row.id } });
+    }
+  });
 }
 
 export interface NewItem {
@@ -491,56 +558,67 @@ export interface NewItem {
   media?: string[];
 }
 
-/**
- * Every new publication is written here, with the rules that hold for all of
- * them. `within` runs inside the same transaction once the row is written:
- * an idea becoming this publication is marked taken there (ideas.ts), so the
- * two never disagree.
- */
-export async function insertItem(
-  actor: Actor, brand: BrandRow, account: AccountRow, v: NewItem, trail: { action: string; diff?: Record<string, unknown> },
-  within?: (tx: Tx, row: ItemRow) => Promise<void>,
-): Promise<ContentItemView> {
+/** A new publication that passed the rules which hold for all of them, ready to write. */
+interface PreparedItem { account: AccountRow; v: NewItem; timezone: string }
+
+async function prepareItem(brand: BrandRow, account: AccountRow, v: NewItem): Promise<PreparedItem> {
   if (account.archivedAt) throw err.domain(`The account ${account.handle} is archived and takes no new publications`, { field: 'accountId' });
   if (v.rubricId) await checkRubric(brand.id, v.rubricId);
   if (v.ideaId) await checkIdea(brand.id, v.ideaId);
   if (v.assigneeId) await checkAssignee(brand.projectId, v.assigneeId);
-  const timezone = v.timezone ?? (await workspaceTimezone());
+  return { account, v, timezone: v.timezone ?? (await workspaceTimezone()) };
+}
+
+async function writeItem(tx: Tx, actor: Actor, brand: BrandRow, { account, v, timezone }: PreparedItem, trail: { action: string; diff?: Record<string, unknown> }): Promise<ItemRow> {
+  const id = ulid();
   const upsertFingerprint = v.upsert
     ? fingerprintOf({
       accountId: account.id, type: v.type, publishAt: iso(v.publishAt), timezone, topic: v.topic, rubricId: v.rubricId,
       targetUrl: v.targetUrl, mediaNote: v.mediaNote, sources: v.sources, assigneeId: v.assigneeId, parts: v.parts,
     })
     : null;
-  const { db } = getDb();
-  const id = ulid();
-  let row: ItemRow | undefined;
+  const [created] = await tx.insert(contentItems).values({
+    id, brandId: brand.id, accountId: account.id, type: v.type, status: v.status, publishAt: v.publishAt, timezone,
+    topic: v.topic, mediaNote: v.mediaNote, blocker: v.blocker, sources: v.sources, targetUrl: v.targetUrl,
+    assigneeId: v.assigneeId, rubricId: v.rubricId, ideaId: v.ideaId, siblingOf: v.siblingOf, externalKey: v.externalKey,
+    customFields: v.customFields, createdBy: actor.userId, upsertFingerprint,
+  }).returning();
+  await writeParts(tx, actor, id, v.parts, false);
+  if (v.media?.length) {
+    await tx.insert(contentItemAssets).values(v.media.map((assetVersionId, position) => ({ itemId: id, assetVersionId, position })));
+  }
+  await writeActivity(tx, {
+    entityType: 'content_item', entityId: id, action: trail.action,
+    after: { status: v.status, type: v.type, accountId: account.id, publishAt: iso(v.publishAt), parts: v.parts.length },
+    ...(trail.diff ? { diff: trail.diff } : {}),
+    actorId: actor.userId, actorType: actor.actorType,
+  });
+  return created!;
+}
+
+/**
+ * Every new publication is written here, with the rules that hold for all of
+ * them. `within` runs inside the same transaction once the row is written:
+ * an idea becoming this publication is marked taken there (ideas.ts), so the
+ * two never disagree, and its versions for other accounts are written there.
+ */
+export async function insertItem(
+  actor: Actor, brand: BrandRow, account: AccountRow, v: NewItem, trail: { action: string; diff?: Record<string, unknown> },
+  within?: (tx: Tx, row: ItemRow) => Promise<void>,
+): Promise<ContentItemView> {
+  const prepared = await prepareItem(brand, account, v);
+  let row: ItemRow;
   try {
-    row = await db.transaction(async (tx) => {
-      const [created] = await tx.insert(contentItems).values({
-        id, brandId: brand.id, accountId: account.id, type: v.type, status: v.status, publishAt: v.publishAt, timezone,
-        topic: v.topic, mediaNote: v.mediaNote, blocker: v.blocker, sources: v.sources, targetUrl: v.targetUrl,
-        assigneeId: v.assigneeId, rubricId: v.rubricId, ideaId: v.ideaId, siblingOf: v.siblingOf, externalKey: v.externalKey,
-        customFields: v.customFields, createdBy: actor.userId, upsertFingerprint,
-      }).returning();
-      await writeParts(tx, actor, id, v.parts, false);
-      if (v.media?.length) {
-        await tx.insert(contentItemAssets).values(v.media.map((assetVersionId, position) => ({ itemId: id, assetVersionId, position })));
-      }
-      await writeActivity(tx, {
-        entityType: 'content_item', entityId: id, action: trail.action,
-        after: { status: v.status, type: v.type, accountId: account.id, publishAt: iso(v.publishAt), parts: v.parts.length },
-        ...(trail.diff ? { diff: trail.diff } : {}),
-        actorId: actor.userId, actorType: actor.actorType,
-      });
-      if (within) await within(tx, created!);
+    row = await getDb().db.transaction(async (tx) => {
+      const created = await writeItem(tx, actor, brand, prepared, trail);
+      if (within) await within(tx, created);
       return created;
     });
   } catch (e) {
     if (uniqueViolation(e)) throw externalKeyTaken(v.externalKey);
     throw e;
   }
-  return cardView(actor, row!);
+  return cardView(actor, row);
 }
 
 export async function updateItem(

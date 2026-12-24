@@ -531,6 +531,70 @@ describe('duplicating to another account', () => {
   });
 });
 
+describe('one publication for several accounts', () => {
+  const both = (extra: Record<string, unknown> = {}) => owner.post('/content/items', {
+    accountId: xAccount, topic: 'Launch', rubricId: rubric, publishAt: PUBLISH_AT, type: 'thread', externalKey: `multi-${ulid()}`,
+    parts: [{ body: 'One' }, { body: 'Two' }], also: [{ accountId: linkedinAccount, type: 'post', parts: [{ body: 'One and two' }] }], ...extra,
+  });
+
+  it('creates a linked version for each account, each with its own text', async () => {
+    const first = await json(await both());
+    expect(first).toMatchObject({
+      siblingOf: null, account: { id: xAccount },
+      siblings: [{ account: { id: linkedinAccount }, type: 'post', status: 'draft', version: 1, sameText: false, access: { edit: true } }],
+    });
+    const other = await json(owner.get(`/content/items/${first.siblings[0].id}`));
+    expect(other).toMatchObject({
+      siblingOf: first.id, topic: 'Launch', rubric: { id: rubric }, publishAt: PUBLISH_AT, externalKey: null, parts: [{ body: 'One and two' }],
+      siblings: [{ id: first.id, type: 'thread' }],
+    });
+    const trail = (await json(owner.get(`/content/items/${other.id}/activity`))).data;
+    expect(trail[0]).toMatchObject({ action: 'created', diff: { versionOf: first.id } });
+    // Left without its own text, a version takes the first one's.
+    const same = await json(await both({ also: [{ accountId: linkedinAccount }] }));
+    expect(same.siblings).toMatchObject([{ type: 'thread', sameText: true }]);
+  });
+
+  it('writes none when one account is refused', async () => {
+    const count = async () => (await getDb().db.select({ id: schema.contentItems.id }).from(schema.contentItems)).length;
+    const before = await count();
+    expect((await both({ also: [{ accountId: ordiAccount }] })).status).toBe(422);
+    expect((await both({ also: [{ accountId: xAccount }] })).status).toBe(422);
+    expect((await both({ also: [{ accountId: linkedinAccount }, { accountId: 'nope' }] })).status).toBe(404);
+    // The agent is not on Beta: its account answers as one that does not exist.
+    const asked = async (accountId: string) => {
+      const res = await agent.post('/content/items', { accountId: xAccount, also: [{ accountId }] });
+      return { status: res.status, body: await json(res) };
+    };
+    expect(await asked(ordiAccount)).toEqual(await asked('nope'));
+    expect(await count()).toBe(before);
+  });
+
+  it('keeps review and approval apart: approving one leaves the other a draft', async () => {
+    const first = await json(await both());
+    const sent = await json(owner.post(`/content/items/${first.id}/submit`, { version: first.version }));
+    const done = await json(owner.post(`/content/items/${first.id}/approve`, { version: sent.version }));
+    expect(done).toMatchObject({ status: 'approved', siblings: [{ status: 'draft' }] });
+    // Writing to the other withdraws nothing here.
+    const [other] = done.siblings;
+    expect((await owner.patch(`/content/items/${other.id}`, { version: other.version, parts: [{ body: 'New' }] })).status).toBe(200);
+    expect(await json(owner.get(`/content/items/${first.id}`))).toMatchObject({ status: 'approved', snapshotHash: done.snapshotHash });
+  });
+
+  it('shows a reader only the versions they may see', async () => {
+    const first = await json(await both());
+    const sent = await json(owner.post(`/content/items/${first.id}/submit`, { version: first.version }));
+    // A guest reads what is in review; the other version is still a draft.
+    expect(await json(guest.get(`/content/items/${sent.id}`))).toMatchObject({ status: 'in_review', siblings: [] });
+    // One on a brand the agent is not on, and one deleted since, are not listed.
+    await owner.post(`/content/items/${first.id}/duplicate`, { accountId: ordiAccount });
+    expect((await json(owner.get(`/content/items/${first.id}`))).siblings).toHaveLength(2);
+    expect((await json(agent.get(`/content/items/${first.id}`))).siblings).toHaveLength(1);
+    await owner.del(`/content/items/${first.siblings[0].id}`);
+    expect((await json(agent.get(`/content/items/${first.id}`))).siblings).toEqual([]);
+  });
+});
+
 describe('external keys', () => {
   it('are unique per brand among live publications', async () => {
     const key = `import-${ulid()}`;

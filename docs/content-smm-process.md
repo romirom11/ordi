@@ -71,6 +71,14 @@ An agent writes the same way over MCP:
   rubrics) before it can go to review. Something it waits for (a chart, a fact to confirm) goes in its
   blocker, which stops it from being submitted.
 
+**For several networks.** Write the post once, press "Another network" and
+pick the account. It starts with the same text; change it there to give that
+network its own, and the first text stays as it was. "Preview" shows how it
+reads and roughly where the network hides the rest. Saving makes one
+publication per account, linked on their cards under "Also on", and each is
+reviewed, approved and published by itself. An agent does the same with
+`create_content` and `also`.
+
 **With AI in the editor.** Under the text there are four actions: write a
 draft, shorten, the brand's tone, adapt to the network. The result is a
 suggestion next to your text: nothing changes until you press "Use this
