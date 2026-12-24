@@ -650,9 +650,10 @@ function ShellInner({ children }: { children: ReactNode }) {
         {/* macOS overlay title bar: the native buttons are drawn over the
             window's top-left corner, which is this sidebar. Nothing can live
             underneath them, so the sidebar opens with an empty strip that is
-            theirs. Keep it in step with tauri.conf trafficLightPosition: the
-            48px strip and y=18 leave an even 18px above and below a 12px
-            light, so the buttons sit centred instead of crowding the frame.
+            theirs. Keep it in step with tauri.conf trafficLightPosition, which
+            centres them on the row of tabs beside it, 26px from the top. Its y
+            is not the distance to their top edge: macOS 27 puts that 10px
+            higher (docs/desktop.md §5c).
             The strip is also the drag handle; without a drag region (and the
             core:window:allow-start-dragging permission) the window cannot be
             moved at all. */}

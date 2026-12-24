@@ -228,9 +228,15 @@ right column.
 
 The buttons are drawn by the system, so you cannot "put them in a div" – but their position
 is set by `trafficLightPosition` in `tauri.conf.json` (requires `titleBarStyle:
-Overlay` and `decorations: true`). Ours are at `{x:16, y:12}` – centred in the
-empty `h-9` strip the sidebar starts with **on macOS only**
-(`isMacDesktop`). The workspace name goes below it, from the left edge of the sidebar, the same on
+Overlay` and `decorations: true`). Ours are at `{x:18, y:28}`, which puts them on
+the row of tabs, 26px from the top, inside the empty `h-12` strip the sidebar
+starts with **on macOS only** (`isMacDesktop`). `y` is not their top edge: on
+macOS 27 the 16px buttons start at `y - 10`. They end 79px from the left, wider
+than the menu as a rail of icons (48px), so with the rail, or with the menu
+hidden, the tab strip starts at 86px (`trafficLightInset` in `TabStrip.tsx`).
+Check all three states of the menu after changing any of these.
+
+The workspace name goes below the strip, from the left edge of the sidebar, the same on
 all platforms. The tab strip, meanwhile, is in the right column, so the
 tabs are still on the same row as the window buttons.
 

@@ -247,7 +247,7 @@ export function TabStrip({ leading, trafficLightInset }: {
   return (
     <div className="shrink-0" data-tauri-drag-region={isMacDesktop || undefined}>
       <div
-        className={cn('tab-strip-row flex items-center gap-1 pb-1 pr-1 pt-1.5', trafficLightInset === 'hidden' ? 'pl-[78px]' : trafficLightInset === 'rail' ? 'pl-[30px]' : 'pl-2.5')}
+        className={cn('tab-strip-row flex items-center gap-1 pb-1 pr-1 pt-1.5', trafficLightInset === 'hidden' ? 'pl-[78px]' : trafficLightInset === 'rail' ? 'pl-[38px]' : 'pl-2.5')}
         data-tauri-drag-region={isMacDesktop || undefined}
       >
         {leading}
