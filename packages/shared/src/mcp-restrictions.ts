@@ -18,10 +18,11 @@ export const MCP_PAY_TOOLS = ['get_labor_cost', 'get_project_profitability'] as 
 /**
  * The tools that are about money: the Finance section of the catalog and a
  * project's hourly rates (apps/api/src/test/finance-run-log.test.ts holds the
- * list to the catalog). Not in the catalog while amounts are off.
+ * list to the catalog), and a client's page, whose preview is mostly invoices.
+ * Not in the catalog while amounts are off.
  */
 export const MCP_FINANCE_TOOLS = [
-  'get_project_rates', 'set_project_rate',
+  'get_project_rates', 'set_project_rate', 'get_client_portal',
   'list_overdue_invoices', 'get_receivables_aging', 'get_finance_summary', 'get_money_by_month', 'list_unbilled_time',
   'get_project_profitability', 'get_labor_cost', 'preview_invoice_from_time', 'create_invoice_from_time', 'create_invoice_from_project',
   'send_invoice', 'mark_invoice_sent', 'preview_invoice_reminder', 'send_invoice_reminder', 'record_payment',

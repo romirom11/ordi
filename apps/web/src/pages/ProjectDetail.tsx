@@ -23,6 +23,7 @@ import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { ProjectIcon } from '../components/project/ProjectIcon';
 import { PropertiesRail } from '../components/project/PropertiesRail';
 import { ProjectResources } from '../components/project/ProjectResources';
+import { ClientNote } from '../components/project/ClientNote';
 import { ProjectUpdates } from '../components/project/ProjectUpdates';
 import { type Milestone } from '../components/project/ProjectMilestones';
 import { ProjectActivity } from '../components/project/ProjectActivity';
@@ -1265,6 +1266,7 @@ function OverviewTab({ id, project, users, canWrite, isAdmin, onPatch, onManageM
                 <RichEditor key={project.id} value={doc} onChange={onDescChange} editable={canWrite} placeholder={t('projects.aboutPlaceholder')} compact />
               </div>
               {project.companyId && <AddScopeLine projectId={id} offer={canWrite} />}
+              {project.companyId && <ClientNote projectId={id} />}
             </div>
 
             <ProjectResources projectId={id} canWrite={canWrite} users={users} />
@@ -1294,7 +1296,7 @@ function OverviewTab({ id, project, users, canWrite, isAdmin, onPatch, onManageM
       </div>
 
       {/* Right: properties rail (single source for project metadata) */}
-      <div className="relative order-1 lg:order-2">
+      <div className="relative order-1 min-w-0 lg:order-2">
         <RailResizeHandle width={rail.width} base={rail.base} onWidth={rail.onWidth} className="lg:block" />
         {project ? (
           <PropertiesRail

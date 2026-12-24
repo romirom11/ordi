@@ -7,7 +7,7 @@
  */
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import {
-  companyInputSchema, contactInputSchema, dealInputSchema, projectInputSchema, projectBudgetChangeSchema,
+  clientPortalChangeSchema, companyInputSchema, contactInputSchema, dealInputSchema, projectInputSchema, projectBudgetChangeSchema,
   leadInputSchema, salesActivityInputSchema, salesActivityUpdateSchema,
   salesActivityCompleteSchema, salesActivityCancelSchema,
   salesMessageTemplateInputSchema, salesMessageTemplateUpdateSchema,
@@ -20,6 +20,7 @@ import {
 
 const SCHEMAS = {
   CompanyInput: companyInputSchema,
+  ClientPortalChange: clientPortalChangeSchema,
   ContactInput: contactInputSchema,
   DealInput: dealInputSchema,
   LeadInput: leadInputSchema,
@@ -171,6 +172,10 @@ const ROWS: Row[] = [
   // crm
   ...crud('companies', 'crm', 'crm', 'CompanyInput'),
   ['/companies/{id}/overview', 'get', 'Company 360 overview', 'crm.read', undefined, 'crm'],
+  ['/companies/{id}/portal', 'get', 'The client portal: its address, what it shows, until when, when the client last opened it', 'crm.read and finance.read', undefined, 'crm'],
+  ['/companies/{id}/portal', 'patch', 'Change the client portal: on or off, sections, projects, language, last day', 'crm.write and finance.read', 'ClientPortalChange', 'crm'],
+  ['/companies/{id}/portal', 'post', 'Give the client portal a new address; the old one stops working', 'crm.write and finance.read', 'ClientPortalChange', 'crm'],
+  ['/companies/{id}/portal/preview', 'get', 'The client portal as the client sees it, without links', 'crm.read and finance.read', undefined, 'crm'],
   ...crud('contacts', 'crm', 'crm', 'ContactInput'),
   ...crud('leads', 'crm', 'crm', 'LeadInput'),
   ['/leads/{id}/convert', 'post', 'Convert engaged lead to deal', 'crm.write + deals.write', 'free', 'crm'],
@@ -206,6 +211,8 @@ const ROWS: Row[] = [
   ['/projects/{id}/budget', 'get', 'A project\'s budget: used, forecast and what is not counted; the money only with finance.read', 'projects.read', undefined, 'projects'],
   ['/projects/{id}/budget', 'put', 'Set or change the budget (project admin); what is left out stays, null removes that part; an amount needs finance.read', 'projects.write', 'ProjectBudgetChange', 'projects'],
   ['/projects/{id}/budget', 'delete', 'Remove the budget (project admin)', 'projects.write', undefined, 'projects'],
+  ['/projects/{id}/client-note', 'get', 'Whether the project is on its client\'s page, and the note written for the client', 'projects.read', undefined, 'projects'],
+  ['/projects/{id}/client-note', 'put', 'Write or remove the note the client reads (project lead or admin)', 'projects.write', 'free', 'projects'],
   ['/project-types', 'get', 'List project types', 'projects.read', undefined, 'projects'],
   ['/projects/{id}/scope', 'get', 'What was agreed: lines included, not included, rounds of revisions', 'projects.read', undefined, 'projects'],
   ['/projects/{id}/scope', 'patch', 'Write the scope (project lead or admin)', 'projects.write', 'free', 'projects'],

@@ -173,6 +173,7 @@ async function fixtures(): Promise<void> {
     set_project_budget: { project: 'AUT', amount: 5000, currency: 'EUR' }, remove_project_budget: { project: 'AUT' },
     set_scope: { projectId: p, lines: [{ kind: 'included', text: 'Up to 5 pages' }], revisions: 2 }, create_client_request: { projectId: p, text: 'Add a blog' }, set_request_verdict: { requestId: none, basis: 'person', verdict: 'inside' },
     create_change_order: { project: 'AUT', description: 'Price page', price: 960, currency: 'EUR' },
+    set_client_note: { project: 'AUT', note: 'The photos look great.' },
     set_person_rate: { project: 'AUT', userId: member, hourlyRate: 60 }, apply_rate_to_unbilled_time: { project: 'AUT' }, pin_project: { project: 'AUT' },
     update_code_review_settings: { projectId: p, instructions: 'Look at the tests.' }, request_pull_request_review: { projectId: p, number: 7 }, send_review_to_author: { reviewId: none },
     create_workflow_status: { project: 'AUT', name: 'Blocked', category: 'in_progress' }, update_workflow_status: { project: 'AUT', status: done.name, name: 'Shipped' },

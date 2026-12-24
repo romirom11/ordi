@@ -64,6 +64,9 @@ export function useProjectPatch(id: string, version: number | undefined) {
       qc.invalidateQueries({ queryKey: ['project', id] });
       qc.invalidateQueries({ queryKey: ['projects'] });
       qc.invalidateQueries({ queryKey: ['project-audit', id] });
+      // Made private or given to another client, it left the client's page.
+      qc.invalidateQueries({ queryKey: ['client-note', id] });
+      qc.invalidateQueries({ queryKey: ['client-portal'] });
     },
     onError: (e) => {
       if (e instanceof ApiError && (e.status === 409 || e.code === 'conflict')) {

@@ -106,10 +106,11 @@ function answerable(address: string | null | undefined): string | null {
 /**
  * Where the client can ask about the quote: where their reply to its email
  * would go, else the workspace's own email. The client has seen both, in that
- * email and on the quote itself, so the page tells nothing new.
+ * email and on the quote itself, so the page tells nothing new. Without a
+ * quote (the client's page, when none was sent) it is the latter.
  */
-export async function questionsTo(quoteId: string, legalEmail: string | null | undefined): Promise<string | null> {
-  const last = (await sentIn(quoteId, getDb().db))[0];
+export async function questionsTo(quoteId: string | null, legalEmail: string | null | undefined): Promise<string | null> {
+  const last = quoteId ? (await sentIn(quoteId, getDb().db))[0] : undefined;
   const sender = last?.senderId ? (await runtimeConfig()).senders.find((s) => s.id === last.senderId) : undefined;
   // Settings changed since: the reply-to of another address is not the one in their inbox.
   const replyTo = sender && sender.smtp.from === last?.from ? sender.replyTo : null;

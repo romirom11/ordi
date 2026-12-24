@@ -212,6 +212,7 @@ const SHAPES: Record<McpWriteToolName, Shape> = {
   set_project_budget: { on: [['project', 'project']], needs: 'budget' }, remove_project_budget: { on: [['project', 'project']] },
   set_scope: { on: [['projectId', 'project'], ['quoteId', 'quote']] },
   create_client_request: { on: [['projectId', 'project'], ['taskId', 'task']], needs: 'team' }, set_request_verdict: { on: [['requestId', 'clientRequest']] },
+  set_client_note: { on: [['project', 'project']] },
   pin_project: { on: [['project', 'project']] }, update_code_review_settings: { on: [['projectId', 'project']] },
   send_review_to_author: { on: [['reviewId', 'review']] },
   request_pull_request_review: { on: [['pullRequestId', 'pullRequest'], ['url', 'pullRequest'], ['projectId', 'project']] },

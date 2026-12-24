@@ -67,7 +67,11 @@ export function mountPublicPages(app: Hono<AppEnv>, dist: string): void {
   const indexHtml = readFileSync(path.join(dist, 'index.html'), 'utf8');
   app.use('*', (c, next) => {
     if (c.req.method === 'GET' && isPublicPagePath(c.req.path) && wantsHtml(c.req.header('accept'))) {
-      return Promise.resolve(c.html(indexHtml, 200, { 'Cache-Control': 'no-cache' }));
+      // The client's page: the address opens it to anyone, so no search engine keeps it and no cache does.
+      const headers: Record<string, string> = c.req.path.startsWith('/portal/')
+        ? { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }
+        : { 'Cache-Control': 'no-cache' };
+      return Promise.resolve(c.html(indexHtml, 200, headers));
     }
     return next();
   });

@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { getDb, schema, eq, and, isNull, desc, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  companyInputSchema, companyUpdateSchema, companyPortalSchema, contactInputSchema, contactUpdateSchema,
+  companyInputSchema, companyUpdateSchema, clientPortalChangeSchema, contactInputSchema, contactUpdateSchema,
   dealStageInputSchema, dealInputSchema, dealUpdateSchema, dealMoveSchema, noteInputSchema,
   leadInputSchema, leadUpdateSchema, leadBulkUpdateSchema, salesActivityInputSchema,
   salesActivityUpdateSchema, salesActivityCancelSchema, salesActivityCompleteSchema, leadConvertSchema,
@@ -45,7 +45,7 @@ export function crmRoutes() {
       q: c.req.query('q'), status: c.req.query('status'), ownerId: c.req.query('ownerId'),
       cfFilters: parseCfFilters(c), cursor, limit,
     });
-    return c.json(pageById(rows.map((row) => svc.hidePortalToken(currentActor(c), row)), limit));
+    return c.json(pageById(rows.map((row) => svc.hidePortalToken(row)), limit));
   });
 
   app.post('/companies', guard('crm.write'), async (c) => {
@@ -55,7 +55,7 @@ export function crmRoutes() {
   });
 
   app.get('/companies/:id', guard('crm.read'), async (c) =>
-    c.json(svc.hidePortalToken(currentActor(c), await svc.getCompany(c.req.param('id')))));
+    c.json(svc.hidePortalToken(await svc.getCompany(c.req.param('id')))));
 
   app.get('/companies/:id/overview', guard('crm.read'), async (c) =>
     c.json(await svc.companyOverview(currentActor(c), c.req.param('id'))));
@@ -73,14 +73,14 @@ export function crmRoutes() {
   // The portal shows the client's invoices and quotes to whoever holds its
   // link, so it is opened, and its address read, only by someone who may see
   // those documents. POST gives it a new address, PATCH keeps the one it has.
-  app.post('/companies/:id/portal', guardAll('crm.write', 'finance.read'), async (c) => {
-    const { enabled } = companyPortalSchema.partial().parse(await c.req.json().catch(() => ({})));
-    return c.json(await svc.setCompanyPortal(currentActor(c), c.req.param('id'), { enabled, newLink: true }));
-  });
-  app.patch('/companies/:id/portal', guardAll('crm.write', 'finance.read'), async (c) => {
-    const { enabled } = companyPortalSchema.parse(await c.req.json());
-    return c.json(await svc.setCompanyPortal(currentActor(c), c.req.param('id'), { enabled }));
-  });
+  app.get('/companies/:id/portal', guardAll('crm.read', 'finance.read'), async (c) =>
+    c.json(await svc.readClientPortal(currentActor(c), c.req.param('id'))));
+  app.get('/companies/:id/portal/preview', guardAll('crm.read', 'finance.read'), async (c) =>
+    c.json(await svc.previewClientPage(currentActor(c), c.req.param('id'))));
+  app.post('/companies/:id/portal', guardAll('crm.write', 'finance.read'), async (c) =>
+    c.json(await svc.setClientPortal(currentActor(c), c.req.param('id'), { ...clientPortalChangeSchema.parse(await c.req.json().catch(() => ({}))), newLink: true })));
+  app.patch('/companies/:id/portal', guardAll('crm.write', 'finance.read'), async (c) =>
+    c.json(await svc.setClientPortal(currentActor(c), c.req.param('id'), clientPortalChangeSchema.parse(await c.req.json()))));
 
   // ── Contacts ──
   app.get('/contacts', guard('crm.read'), async (c) => {

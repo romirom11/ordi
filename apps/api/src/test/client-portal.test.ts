@@ -93,7 +93,7 @@ describe('the public page of a document', () => {
 
 describe('the client portal', () => {
   it('is off until switched on, keeps its address through off and on, and gets a new one when asked', async () => {
-    const { portalToken } = await json(owner.get(`/companies/${companyId}`));
+    const { portalToken } = await json(owner.get(`/companies/${companyId}/portal`));
     expect(await statusOf(`/portal/${portalToken}`)).toBe(404);
 
     const on = await json(owner.patch(`/companies/${companyId}/portal`, { enabled: true }));
@@ -116,11 +116,12 @@ describe('the client portal', () => {
     const [openQuote, draftQuote] = [await newQuote('sent'), await newQuote()];
     const { portalToken } = await json(owner.patch(`/companies/${companyId}/portal`, { enabled: true }));
     const portal = await json(anyone.get(`/portal/${portalToken}`));
-    const numbers = [...portal.invoices, ...portal.quotes].map((d: any) => d.number);
+    const listed = [...portal.toPay, ...portal.decisions, ...portal.documents];
+    const numbers = listed.map((d: any) => d.number);
     expect(numbers).toEqual(expect.arrayContaining([sent.number, openQuote.number]));
     expect(numbers).not.toContain(draft.number);
     expect(numbers).not.toContain(draftQuote.number);
-    for (const d of [...portal.invoices, ...portal.quotes]) expect(await statusOf(d.link), d.number).toBe(200);
+    for (const d of listed) expect(await statusOf(d.link), d.number).toBe(200);
   });
 
   it('keeps its address out of the run log of an agent that switched it', () => {
@@ -131,7 +132,7 @@ describe('the client portal', () => {
     const sales = await userWith(['crm.read', 'crm.write']);
     expect((await sales.patch(`/companies/${companyId}/portal`, { enabled: true })).status).toBe(403);
     expect((await sales.post(`/companies/${companyId}/portal`, {})).status).toBe(403);
-    const { portalToken } = await json(owner.get(`/companies/${companyId}`));
+    const { portalToken } = await json(owner.get(`/companies/${companyId}/portal`));
     const seen = [
       await sales.get(`/companies/${companyId}`), await sales.get('/companies'), await sales.get(`/companies/${companyId}/overview`),
       await sales.patch(`/companies/${companyId}`, { domain: 'acme.test' }), await sales.patch(`/companies/${companyId}`, { domain: 'x.test', version: 0 }),

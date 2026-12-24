@@ -52,7 +52,7 @@ extendDict({
   },
   uk: {
     'intakeForm.heading': 'Надіслати запит',
-    'intakeForm.forProject': 'Для {project}',
+    'intakeForm.forProject': 'Проєкт «{project}»',
     'intakeForm.name': 'Ваше ім’я',
     'intakeForm.email': 'Email',
     'intakeForm.title': 'Тема',
