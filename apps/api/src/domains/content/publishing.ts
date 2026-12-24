@@ -24,6 +24,9 @@
  * several in one sitting, so a person is told of all of theirs together, when
  * no more has come for a while. The approval's event says that it was late;
  * one approved before ordi wrote that keeps to the day after its time.
+ *
+ * A reminder speaks for the approval it was claimed for: approved again
+ * before it was written, the publication has a reminder of its own coming.
  */
 import { getDb, schema, eq, and, isNull, isNotNull, gt, gte, lt, lte, or, asc, desc, inArray, sql, type SQL } from '@ordi/db';
 import { ulid } from 'ulid';
@@ -184,14 +187,15 @@ export async function runPublishReminders(now = new Date()): Promise<PublishRemi
     const userId = await toTell(row);
     if (!userId) continue;
     const queued = await db.transaction(async (tx) => {
-      const claimed = await tx.insert(contentPublishReminders).values({ id: ulid(), itemId: item.id, publishAt: item.publishAt!, userId })
+      const claim = ulid();
+      const claimed = await tx.insert(contentPublishReminders).values({ id: claim, itemId: item.id, publishAt: item.publishAt!, userId })
         .onConflictDoNothing({ target: [contentPublishReminders.itemId, contentPublishReminders.publishAt] })
         .returning({ id: contentPublishReminders.id });
       if (!claimed.length) return false;
       // Which one and who: the consumer reads the publication as it stands then.
       await publishEvent(tx, {
         type: 'content.publish_due', aggregateType: 'content_item', aggregateId: item.id,
-        payload: { itemId: item.id, userId, projectId, publishAt: item.publishAt!.toISOString() },
+        payload: { itemId: item.id, userId, projectId, publishAt: item.publishAt!.toISOString(), claim },
       });
       return true;
     });
@@ -200,9 +204,9 @@ export async function runPublishReminders(now = new Date()): Promise<PublishRemi
 
   // Reminded of at its time, then changed and approved again: that is news too, so the older reminder does not count.
   const late = await waiting(and(
-    sql`${approvedAt} > ${dayAgo.toISOString()}::timestamptz`, approvedLate,
+    approvedLate,
     sql`not exists (select 1 from ${contentPublishReminders} r where r.item_id = ${contentItems.id} and r.publish_at = ${contentItems.publishAt} and r.created_at >= ${approvedAt})`,
-  ), asc(approvedAt));
+  ), desc(approvedAt));
   const byPerson = new Map<string, typeof late>();
   for (const row of late) {
     const userId = await toTell(row);
@@ -212,20 +216,24 @@ export async function runPublishReminders(now = new Date()): Promise<PublishRemi
     const waited = theirs.map((r) => now.getTime() - r.approvedAt.getTime());
     if (Math.min(...waited) < LATE_QUIET_MS && Math.max(...waited) < LATE_LONGEST_MS) continue;
     result.reminded += await db.transaction(async (tx) => {
-      const claimed: typeof late = [];
+      const claimed: Array<{ row: (typeof late)[number]; claim: string }> = [];
       for (const row of theirs) {
-        const [mine] = await tx.insert(contentPublishReminders).values({ id: ulid(), itemId: row.item.id, publishAt: row.item.publishAt!, userId })
+        const claim = ulid();
+        const [mine] = await tx.insert(contentPublishReminders).values({ id: claim, itemId: row.item.id, publishAt: row.item.publishAt!, userId })
           .onConflictDoUpdate({
-            target: [contentPublishReminders.itemId, contentPublishReminders.publishAt], set: { userId, createdAt: sql`now()`, updatedAt: sql`now()` },
+            target: [contentPublishReminders.itemId, contentPublishReminders.publishAt], set: { id: claim, userId, createdAt: sql`now()`, updatedAt: sql`now()` },
             setWhere: lt(contentPublishReminders.createdAt, row.approvedAt),
           }).returning({ id: contentPublishReminders.id });
-        if (mine) claimed.push(row);
+        if (mine) claimed.push({ row, claim });
       }
       const [one] = claimed;
       if (!one) return 0;
       await publishEvent(tx, {
-        type: 'content.publish_due', aggregateType: 'content_item', aggregateId: one.item.id,
-        payload: { itemId: one.item.id, userId, projectId: one.projectId, late: claimed.map(({ item }) => ({ itemId: item.id, publishAt: item.publishAt!.toISOString() })) },
+        type: 'content.publish_due', aggregateType: 'content_item', aggregateId: one.row.item.id,
+        payload: {
+          itemId: one.row.item.id, userId, projectId: one.row.projectId,
+          late: claimed.map(({ row: { item }, claim }) => ({ itemId: item.id, publishAt: item.publishAt!.toISOString(), claim })),
+        },
       });
       return claimed.length;
     });
@@ -256,9 +264,11 @@ export async function publishFailureFor(itemId: string, startedBy: string | null
  * the publication no longer waits at that time, or nobody is left to publish
  * it. The claim is then given back: approved again for the same time, or
  * given to somebody else, it is reminded of. With `only`, it is also given
- * back when it is somebody else's now.
+ * back when it is somebody else's now. `claim` is the claim it was queued
+ * with: taken over by a newer one, or older than the approval that stands,
+ * it says nothing, as that approval is reminded of itself.
  */
-export async function publishReminderFor(itemId: string, publishAt: string, only?: string): Promise<{ userId: string; payload: { ref: string } & Record<string, unknown> } | null> {
+export async function publishReminderFor(itemId: string, publishAt: string, { claim, only }: { claim?: string; only?: string } = {}): Promise<{ userId: string; payload: { ref: string } & Record<string, unknown> } | null> {
   const { db } = getDb();
   const [row] = (await moduleEnabled('content'))
     ? await db.select({ item: contentItems, brand: contentBrands }).from(contentItems)
@@ -268,24 +278,31 @@ export async function publishReminderFor(itemId: string, publishAt: string, only
   const userId = waits ? await publisherOf(row.item, row.brand.projectId) : null;
   if (!waits || !userId || (only && userId !== only)) {
     await db.delete(contentPublishReminders)
-      .where(and(eq(contentPublishReminders.itemId, itemId), eq(contentPublishReminders.publishAt, new Date(publishAt))));
+      .where(claim ? eq(contentPublishReminders.id, claim) : and(eq(contentPublishReminders.itemId, itemId), eq(contentPublishReminders.publishAt, new Date(publishAt))));
     return null;
+  }
+  if (claim) {
+    const [held] = await db.select({ id: contentPublishReminders.id }).from(contentPublishReminders).where(and(
+      eq(contentPublishReminders.id, claim),
+      sql`not exists (select 1 from ${contentItemApprovals} a where a.item_id = ${itemId} and a.created_at > ${contentPublishReminders.createdAt})`,
+    ));
+    if (!held) return null;
   }
   const label = await itemLabel(itemId);
   return { userId, payload: { itemId, projectId: row.brand.projectId, publishAt, ref: label?.ref ?? row.brand.name, title: label?.title ?? '' } };
 }
 
 /** The same for publications approved after their time, told of together: one is named, several are counted. `first` is one of them. */
-export async function lateReminderFor(userId: string, items: ReadonlyArray<{ itemId: string; publishAt: string }>): Promise<{ first: { itemId: string; projectId: string }; ref: string | null; payload: Record<string, unknown> } | null> {
+export async function lateReminderFor(userId: string, items: ReadonlyArray<{ itemId: string; publishAt: string; claim: string }>): Promise<{ first: { itemId: string; projectId: string }; ref: string | null; payload: Record<string, unknown> } | null> {
   const still: Array<{ ref: string } & Record<string, unknown>> = [];
   for (const i of items) {
-    const due = await publishReminderFor(i.itemId, i.publishAt, userId);
+    const due = await publishReminderFor(i.itemId, i.publishAt, { claim: i.claim, only: userId });
     if (due) still.push(due.payload);
   }
   const [one] = still;
   if (!one) return null;
   return {
     first: { itemId: one.itemId as string, projectId: one.projectId as string },
-    ...(still.length === 1 ? { ref: one.ref, payload: { ...one, late: true } } : { ref: null, payload: { late: true, count: still.length } }),
+    ...(still.length === 1 ? { ref: one.ref, payload: { ...one, late: true } } : { ref: null, payload: { late: true, count: still.length, projectIds: [...new Set(still.map((s) => s.projectId))] } }),
   };
 }

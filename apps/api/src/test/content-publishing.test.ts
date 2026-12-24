@@ -238,7 +238,15 @@ describe('the reminder of one approved after its time', () => {
     expect(await remind()).toBe(4);
     const rows = await told();
     expect(rows).toHaveLength(2);
-    expect(rows.find((r) => r.userId === id('member'))).toEqual({ userId: id('member'), entityRef: null, payload: { late: true, count: 3 } });
+    expect(rows.find((r) => r.userId === id('member'))).toEqual({ userId: id('member'), entityRef: null, payload: { late: true, count: 3, projectIds: [project] } });
+    // As the digest, it is not shown to somebody who can no longer open the project.
+    const bell = async () => (await json(as('member').get('/notifications'))).data.length;
+    expect(await bell()).toBe(1);
+    await as('owner').patch(`/projects/${project}`, { visibility: 'private' });
+    const [membership] = await db.delete(schema.projectMembers).where(and(eq(schema.projectMembers.projectId, project), eq(schema.projectMembers.userId, id('member')))).returning();
+    expect(await bell()).toBe(0);
+    await db.insert(schema.projectMembers).values(membership!);
+    await as('owner').patch(`/projects/${project}`, { visibility: 'workspace' });
     expect(rows.find((r) => r.userId === id('owner'))!.payload).toMatchObject({ itemId: other.id });
 
     // A sitting that goes on and on is not waited out for more than an hour.
@@ -265,6 +273,27 @@ describe('the reminder of one approved after its time', () => {
     expect(await remind()).toBe(1);
     expect(await remind()).toBe(0);
     expect((await told()).map((r) => r.payload.late ?? false).sort()).toEqual([false, true]);
+  });
+
+  it('says nothing for an approval that was replaced before the message was written, and once for the one that stands', async () => {
+    const item = await approved('Replaced', inHours(-30), { late: true });
+    const again = async (version: number, body: string) => {
+      const draft = await json(as('member').patch(`/content/items/${item.id}`, { version, parts: [{ body }] }));
+      const sent = await json(as('member').post(`/content/items/${item.id}/submit`, { version: draft.version }));
+      return json(as('owner').post(`/content/items/${item.id}/approve`, { version: sent.version }));
+    };
+    expect((await runPublishReminders(quiet())).reminded).toBe(1);
+    await again(item.version, 'Better.');
+    await drainOutbox();
+    expect(await told()).toEqual([]);
+    expect(await remind()).toBe(1);
+    expect(await remind()).toBe(0);
+    expect(await told()).toHaveLength(1);
+  });
+
+  it('is not lost when nothing ran for days after the approval', async () => {
+    await approved('Down', inHours(-50), { late: true });
+    expect(await remind(inHours(72))).toBe(1);
   });
 
   it('names the one that is left when the rest is published meanwhile, and follows one given to somebody else', async () => {

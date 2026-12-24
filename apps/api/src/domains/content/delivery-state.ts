@@ -31,7 +31,10 @@ export function sendsItself(
   if (!i.channel?.token || i.archived || !i.item.publishAt) return 'no';
   if (!SENT_TYPES.includes(i.item.type)) return 'type';
   if (i.approvedAt < i.channel.connectedAt) return 'before_connect';
-  if (i.item.publishAt.getTime() <= now.getTime() - AUTO_LATE_MS) return 'late';
+  // Approved within that hour it goes out at once, so what was said at the approval holds until the next run too.
+  const at = i.item.publishAt.getTime();
+  const since = Math.max(at, i.approvedAt.getTime());
+  if (since - at >= AUTO_LATE_MS || now.getTime() - since >= AUTO_LATE_MS) return 'late';
   return 'yes';
 }
 

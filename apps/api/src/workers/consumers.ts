@@ -528,7 +528,7 @@ const notifications: Consumer = {
           if (late) await notify(ev.id, [p.userId], 'content.publish_due', late.ref, late.payload, { ...self, projectId: late.first.projectId, contentItemId: late.first.itemId });
           break;
         }
-        const due = await publishReminderFor(ev.aggregateId, p.publishAt);
+        const due = await publishReminderFor(ev.aggregateId, p.publishAt, { claim: p.claim });
         if (due) await notify(ev.id, [due.userId], 'content.publish_due', due.payload.ref, due.payload, { ...self, contentItemId: ev.aggregateId });
         break;
       }

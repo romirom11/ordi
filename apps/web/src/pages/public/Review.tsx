@@ -163,7 +163,7 @@ function Post({ token, item: i, color, name, onDecided, onStale }: {
   return (
     <article ref={top} className="scroll-mt-4 rounded-xl border border-border bg-card" aria-label={`${i.account.network.name} ${i.account.handle}`} data-testid="review-post">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 text-[13px]">
-        <span className="font-medium">{i.publishAt ? fill(t('review.goesOut'), { when: whenLabel(i.publishAt) }) : t('review.noTime')}</span>
+        <span className="font-medium">{i.publishAt ? fill(t(!i.channel && new Date(i.publishAt).getTime() < Date.now() ? 'review.wasPlanned' : 'review.goesOut'), { when: whenLabel(i.publishAt) }) : t('review.noTime')}</span>
         {i.type !== 'post' && <span className="text-muted-foreground">{t(`content.type.${i.type}`, i.type)}</span>}
         {i.channel && <span className="min-w-0 text-muted-foreground">{fill(t(i.channel.atOnce ? 'review.channelNow' : 'review.channel'), { channel: i.channel.username ? `${i.channel.title} (@${i.channel.username})` : i.channel.title })}</span>}
         {i.targetUrl && /^https?:/i.test(i.targetUrl) && (

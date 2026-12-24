@@ -261,6 +261,11 @@ describe('sending', () => {
     expect((await card(ahead.id)).status).toBe('approved');
     expect((await card(late.id)).delivery).toMatchObject({ state: 'manual', reason: 'late', canPublishNow: true });
     expect((await runPublishReminders(minutes(11))).reminded).toBe(1);
+
+    // Approved in the last minute of the hour, it still goes out with the next run.
+    const lastMinute = await approved(['Just in time'], minutes(-59.5));
+    await runDeliveries(minutes(1));
+    expect((await card(lastMinute.id)).status).toBe('published');
   });
 
   it('does not send what was approved before the channel was connected, or is over an hour late, until a person says so', async () => {
