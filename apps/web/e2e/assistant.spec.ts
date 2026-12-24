@@ -129,6 +129,37 @@ test('the page makes room for the sidebar, which stays through navigation with i
   await composer(page).fill('');
 });
 
+test('beside the assistant the left menu is a rail its button hides and shows; it is whole again once the assistant closes', async ({ page }) => {
+  await assistantOn(page);
+  // Docked, the assistant leaves the app under 900px: room for icons only.
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.goto('/projects');
+  const menu = page.locator('#app-sidebar');
+  const width = async () => (await menu.boundingBox())?.width;
+  await expect.poll(width).toBe(224);
+  await launcher(page).click();
+  await expect(sidebar(page)).toBeVisible();
+  await expect.poll(width).toBe(48);
+
+  // Nothing to expand into, so the button puts the rail away and brings it back.
+  const hide = page.getByRole('button', { name: 'Hide menu', exact: true });
+  await expect(hide).toHaveAttribute('aria-expanded', 'true');
+  await hide.click();
+  await expect(menu).toBeHidden();
+  await page.getByRole('button', { name: 'Show menu', exact: true }).click();
+  await expect.poll(width).toBe(48);
+  await page.keyboard.press('ControlOrMeta+Backslash');
+  await expect(menu).toBeHidden();
+  await page.keyboard.press('ControlOrMeta+Backslash');
+  await expect.poll(width).toBe(48);
+
+  // The person never asked for a rail: without the assistant the names are back.
+  await page.keyboard.press('ControlOrMeta+j');
+  await expect(sidebar(page)).toHaveCount(0);
+  await expect.poll(width).toBe(224);
+  await expect(page.getByRole('button', { name: 'Collapse menu', exact: true })).toBeVisible();
+});
+
 test('the launcher says the assistant is working, then that it answered', async ({ page }) => {
   await assistantOn(page);
   await page.goto('/');

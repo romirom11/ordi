@@ -41,7 +41,7 @@ test('phone width: sidebar is a drawer that keeps its links out of the Tab order
   const sidebar = page.locator('#app-sidebar');
   await expect(sidebar).toBeHidden();
 
-  const toggle = page.getByRole('button', { name: 'Show sidebar' });
+  const toggle = page.getByRole('button', { name: 'Show menu' });
   await expect(toggle).toBeVisible();
   // Tab never lands on a link of the hidden sidebar.
   for (let i = 0; i < 6; i++) {
@@ -69,32 +69,52 @@ test('phone width: sidebar is a drawer that keeps its links out of the Tab order
   await expectNoPageOverflow(page);
 });
 
-test('desktop: Cmd/Ctrl+\\ hides the sidebar, the choice survives a reload', async ({ page }) => {
-  await page.setViewportSize(DESKTOP);
-  await login(page);
-  const sidebar = page.locator('#app-sidebar');
-  await expect(sidebar).toBeVisible();
-  expect((await sidebar.boundingBox())?.width).toBe(224);
-
-  await page.keyboard.press('ControlOrMeta+Backslash');
-  await expect(sidebar).toBeHidden();
-  await page.reload();
-  await expect(sidebar).toBeHidden();
-  await page.getByRole('button', { name: 'Show sidebar' }).click();
-  await expect(sidebar).toBeVisible();
-});
-
-test('desktop: the sidebar collapses to icons that keep their names, counts and tooltips, and stays so after a reload', async ({ page }) => {
+test('desktop: Cmd/Ctrl+Shift+\\ hides the sidebar, the choice survives a reload, and one click brings it back', async ({ page }) => {
   await page.setViewportSize(DESKTOP);
   await login(page);
   const sidebar = page.locator('#app-sidebar');
   const width = async () => (await sidebar.boundingBox())?.width;
-  const toggle = sidebar.getByRole('button', { name: 'Collapse menu' });
+  await expect(sidebar).toBeVisible();
+  expect(await width()).toBe(224);
+
+  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
+  await expect(sidebar).toBeHidden();
+  await page.reload();
+  await expect(sidebar).toBeHidden();
+  const show = page.getByRole('button', { name: 'Show menu', exact: true });
+  await expect(show).toHaveAttribute('aria-expanded', 'false');
+  await show.click();
+  // Back whole, as it was hidden: not as a rail.
+  await expect(sidebar).toBeVisible();
+  await expect.poll(width).toBe(224);
+  await expect(page.getByRole('button', { name: 'Collapse menu', exact: true })).toBeFocused();
+
+  // The same shortcut shows it again.
+  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
+  await expect(sidebar).toBeHidden();
+  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
+  await expect(sidebar).toBeVisible();
+  await expect.poll(width).toBe(224);
+});
+
+test('desktop: one button collapses the sidebar to icons that keep their names, counts and tooltips, and it stays so after a reload', async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  await login(page);
+  const sidebar = page.locator('#app-sidebar');
+  const width = async () => (await sidebar.boundingBox())?.width;
+  // The one control is in the tab strip: the menu has no row of its own for it.
+  await expect(sidebar.getByRole('button', { name: /^(Collapse|Expand|Hide|Show) menu$/ })).toHaveCount(0);
+  const toggle = page.getByRole('button', { name: 'Collapse menu', exact: true });
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggle).toHaveAttribute('aria-controls', 'app-sidebar');
+  await toggle.hover();
+  await expect(page.getByRole('tooltip')).toHaveText(/^Collapse menu .+\\$/);
   await toggle.click();
   await expect.poll(width).toBe(48);
   // The same button, focus and all, now offers the way back.
-  await expect(sidebar.getByRole('button', { name: 'Expand menu' })).toBeFocused();
+  const expand = page.getByRole('button', { name: 'Expand menu', exact: true });
+  await expect(expand).toBeFocused();
+  await expect(expand).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect.poll(width).toBe(48);
 
@@ -110,30 +130,76 @@ test('desktop: the sidebar collapses to icons that keep their names, counts and 
   expect((await panel.boundingBox())!.x).toBeGreaterThanOrEqual(48);
   await page.keyboard.press('Escape');
 
-  // Hidden and shown again, it is still the rail; the shortcut brings the names back.
-  await page.keyboard.press('ControlOrMeta+Backslash');
+  // Hidden and shown again with a click, it is still the rail.
+  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
   await expect(sidebar).toBeHidden();
-  await page.keyboard.press('ControlOrMeta+Backslash');
+  await page.getByRole('button', { name: 'Show menu', exact: true }).click();
   await expect.poll(width).toBe(48);
   // Its panel still opens whole, out of the rail that has just slid back in.
   await sidebar.getByRole('button', { name: /^Notifications/ }).click();
   await panel.getByRole('button', { name: 'Close' }).click();
   await expect(panel).toHaveCount(0);
+  // The shortcut brings the names back, and focus follows Search to its other place.
   await sidebar.getByRole('button', { name: 'Search', exact: true }).focus();
-  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
+  await page.keyboard.press('ControlOrMeta+Backslash');
   await expect.poll(width).toBe(224);
   await expect(sidebar.getByRole('button', { name: 'Search', exact: true })).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+Backslash');
+  await expect.poll(width).toBe(48);
+});
+
+test('desktop: a right click on the button hides the sidebar, and a hidden one comes back as it was', async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  await login(page);
+  const sidebar = page.locator('#app-sidebar');
+  const width = async () => (await sidebar.boundingBox())?.width;
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+
+  await button('Collapse menu').hover();
+  await expect(page.getByRole('tooltip')).toBeVisible();
+  await button('Collapse menu').click({ button: 'right' });
+  // The menu opens where the tooltip was.
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
+  await page.getByRole('menuitem', { name: /^Hide menu/ }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(button('Show menu')).toBeFocused();
+
+  await button('Show menu').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /^Show menu/ }).click();
+  await expect(sidebar).toBeVisible();
+  await expect.poll(width).toBe(224);
+
+  // As a rail it is hidden the same way, and both the shortcut and a click bring the rail back.
+  await button('Collapse menu').click();
+  await expect.poll(width).toBe(48);
+  await button('Expand menu').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /^Hide menu/ }).click();
+  await expect(sidebar).toBeHidden();
+  await page.keyboard.press('ControlOrMeta+Backslash');
+  await expect(sidebar).toBeVisible();
+  await expect.poll(width).toBe(48);
+  await expect(button('Expand menu')).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('a phone keeps the whole drawer although the desktop sidebar is a rail', async ({ page }) => {
   await page.setViewportSize(DESKTOP);
   await login(page);
-  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: 'Show sidebar' }).click();
+  await page.keyboard.press('ControlOrMeta+Backslash');
+  await expect.poll(async () => (await page.locator('#app-sidebar').boundingBox())?.width).toBe(48);
+  await page.setViewportSize(PHONE);
+  const toggle = page.getByRole('button', { name: 'Show menu', exact: true });
+  // There is no hiding a drawer for good: a right click offers nothing of ours.
+  await toggle.click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: /menu/ })).toHaveCount(0);
+  await toggle.click();
   const drawer = page.getByRole('dialog', { name: 'Sidebar' });
   await expect(drawer.getByText('Operations')).toBeVisible();
-  await expect(drawer.getByRole('button', { name: /menu$/ })).toHaveCount(0);
+  await expect(drawer.getByRole('button', { name: /^(Collapse|Expand) menu$/ })).toHaveCount(0);
+  await drawer.getByRole('button', { name: 'Hide menu', exact: true }).click();
+  await expect(drawer).toBeHidden();
+  // Wide again, the rail is still what was chosen.
+  await page.setViewportSize(DESKTOP);
+  await expect.poll(async () => (await page.locator('#app-sidebar').boundingBox())?.width).toBe(48);
 });
 
 test('Cmd/Ctrl+, opens personal preferences', async ({ page }) => {

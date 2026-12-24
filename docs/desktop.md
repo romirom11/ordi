@@ -69,7 +69,7 @@ Windows/Linux add `http://tauri.localhost` to the instance's `CORS_ORIGINS`.
 | Auto-update | `updater` plugin + CI | signed artefacts from releases; endpoint and pubkey are in `tauri.conf.json → plugins.updater` |
 | Signing in to third-party services (GitHub App, GitHub OAuth, Slack, MCP connectors) | `lib/desktop.ts` → `startExternalFlow()` | on the web the tab itself goes to the provider; on the desktop the flow opens in the system browser, the window shows "Continue in your browser" and re-fetches what changed when focus returns (15 min). Provider callbacks are public and authenticated with a signed `state`, because the redirect does not carry the desktop bearer token. The browser gets the GitHub App manifest from the `GET /integrations/github-app/manifest/launch` page, which posts the form itself |
 | Two-finger swipe back/forward | web `components/tabs/SwipeNavigation.tsx` + `lib/swipeNav.ts` | read from plain wheel events and steps the **active tab's** history (`tabs.go`). The page stays still; an arrow slides in from the window edge as the swipe builds up. A gesture that opens vertically stays a scroll, content that can still scroll sideways (kanban, wide tables) keeps the swipe until its edge, and an open dialog blocks it. The webview's own gesture (`WKWebView.allowsBackForwardNavigationGestures` / WebKitGTK) is deliberately left off: it slides a snapshot of the whole window, sidebar included, the snapshot of an SPA page is often missing (a black half-window mid-swipe), and it walks the webview's global history rather than the tab's. Desktop app only – browsers answer the swipe themselves |
-| "Workspace" menu (macOS) | Rust `main.rs` | New Task `⌘N`, Search `⌘K`, Toggle Sidebar `⌘\`, Settings… `⌘,`, Keyboard Shortcuts `⌘/` – the items emit `ordi://menu` with the command id, and the web layer does the rest |
+| "Workspace" menu (macOS) | Rust `main.rs` | New Task `⌘N`, Search `⌘K`, Toggle Sidebar `⌘\` (to a rail of icons and back, as the button in the tab strip does), Settings… `⌘,`, Keyboard Shortcuts `⌘/` – the items emit `ordi://menu` with the command id, and the web layer does the rest |
 
 The Rust code (`apps/desktop/src-tauri/src/main.rs`) is deliberately minimal: plugin
 initialisation, hotkey registration with its handler, the macOS menu, the tray menu (`src/tray.rs`), updates and enabling swipe. All the logic is in the web layer, so that
@@ -108,20 +108,27 @@ menu built in `src/tray.rs`:
   `tauri.conf.json` stops macOS 14+ from suspending the webview while the window
   is hidden. Suspended, it sent the tray nothing and its live stream stood
   still, so the counts and the timer went stale.
-- **The dot** of the mark means that something waits for you: the icon has it
-  only while the Inbox count is above zero, and is a closed ring otherwise.
-  The count is the one next to Inbox in the left menu (`GET /inbox/count`):
-  questions put to you, leave and agents' proposals to decide, publications to
-  approve or to publish, and today's suggestions you have not seen.
-- **Images.** `icons/tray-template*.png` are black silhouettes with transparency:
-  macOS colours them to suit a light or dark menu bar. `icons/tray*.png` (Windows,
-  Linux) carry the mark's background, because those trays show them as they are
-  and a bare ring would vanish on one of a light and a dark bar.
+- **The icon** is always the ordi mark, the open ring with its dot, so the app
+  can be told apart in the bar. What waits in the Inbox is said beside it:
+  - macOS writes the number next to the icon (the tray title), "99+" above 99,
+    and nothing while the Inbox is empty.
+  - Windows and Linux have no such number, so there the dot takes the mark's
+    lime colour while something waits and the ring's colour otherwise.
+  - The tooltip is "ordi" alone, or "ordi · Inbox: 3" in the person's language
+    (Linux trays show no tooltip).
+  - The number is the one next to Inbox in the left menu (`GET /inbox/count`):
+    questions put to you, leave and agents' proposals to decide, publications to
+    approve or to publish, and today's suggestions you have not seen.
+- **Images.** `icons/tray-template.png` is a black silhouette with transparency:
+  macOS colours it to suit a light or dark menu bar. `icons/tray.png` and
+  `icons/tray-waiting.png` (Windows, Linux) carry the mark's background, because
+  those trays show them as they are and a bare ring would vanish on one of a
+  light and a dark bar.
 
 ## 4b. Closing the window keeps ordi running
 
 Closing the window (the red button, ⌘W, Alt+F4) hides it, and ordi stays in the
-tray with its dot, notifications, the timer and the quick-add shortcut. The code
+tray with its Inbox count, notifications, the timer and the quick-add shortcut. The code
 is `src/background.rs`.
 
 - **⌘W** is the native "Close Window" and always was: ordi's own tabs close with
