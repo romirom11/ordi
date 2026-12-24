@@ -4,6 +4,7 @@
  * runReminders (workers/scheduled.ts).
  */
 import { getDb, schema, eq, and, ne } from '@ordi/db';
+import { documentDate, documentMoney } from '@ordi/shared';
 import { ulid } from 'ulid';
 import { emailConfigured } from '../../lib/email';
 import { loadBranding, tr, type EmailLocale } from '../../lib/email-templates';
@@ -71,10 +72,13 @@ export function reminderText(
 export async function reminderPreview() {
   const { workspaceName } = await loadBranding();
   const year = new Date().getUTCFullYear();
-  const vars = { number: `INV-${year}-0042`, workspace: workspaceName, amount: '1200.00 EUR', total: '1200.00 EUR', dueDate: `${year}-06-15` };
-  const letters = (locale: EmailLocale) => ({
-    before: reminderText(locale, vars, { overdue: false, partly: false }),
-    after: reminderText(locale, vars, { overdue: true, partly: false }),
-  });
+  const letters = (locale: EmailLocale) => {
+    const amount = documentMoney(1200, 'EUR', locale);
+    const vars = { number: `INV-${year}-0042`, workspace: workspaceName, amount, total: amount, dueDate: documentDate(`${year}-06-15`, locale) };
+    return {
+      before: reminderText(locale, vars, { overdue: false, partly: false }),
+      after: reminderText(locale, vars, { overdue: true, partly: false }),
+    };
+  };
   return { en: letters('en'), uk: letters('uk') };
 }

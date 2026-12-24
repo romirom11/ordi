@@ -225,7 +225,7 @@ describe('an overdue invoice', () => {
     expect(s!.reasons[0]!.text).toBe('Залишилося сплатити 500 EUR із 600 EUR · термін був 2 грудня');
     const { text } = s!.actions[0]!.preview as { text: string };
     expect(text).toContain(`Тема: Рахунок ${inv.number} ще не сплачено`);
-    expect(text).toContain(`За рахунком ${inv.number} залишилося сплатити €500.00 із €600.00. Термін оплати минув 2 грудня 2026 р.\n\nПідкажіть, будь ласка, коли очікувати на оплату?`);
+    expect(text.replace(/\u00a0/g, ' ')).toContain(`За рахунком ${inv.number} залишилося сплатити 500,00 EUR із 600,00 EUR. Термін оплати минув 2 грудня 2026 р.\n\nПідкажіть, будь ласка, коли очікувати на оплату?`);
     expect(text).not.toMatch(/р\.\./);
     const old = await invoice('2026-11-10');
     expect((await ok(as('finance').get(`/invoices/${old.id}/reminder-preview`))).subject).toBe(`Invoice ${old.number} is more than a month past due`);
@@ -345,7 +345,7 @@ describe('a letter that waits in the outbox', () => {
     today('2026-12-24');
     await runReminders();
     expect((await deliver()).taken).toEqual(['ap@lumen.test']);
-    expect((await letters()).map((l) => [l.status, l.body.includes('500.00 EUR')])).toEqual([['canceled', false], ['sent', true]]);
+    expect((await letters()).map((l) => [l.status, l.body.includes('€500.00')])).toEqual([['canceled', false], ['sent', true]]);
   });
 
   it('pausing holds back a rule’s letter, not one a person sent; a card never speaks of a paused invoice', async () => {

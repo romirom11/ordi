@@ -1,6 +1,7 @@
 /** The reminder rules of Settings → Finance, and that their preview is the letter a client gets. */
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { getDb, schema } from '@ordi/db';
+import { documentDate } from '@ordi/shared';
 import { resetDb, seedRolesAndUsers, reqAs, json, setTestSmtp, userWith } from './helpers';
 import { runReminders } from '../workers/scheduled';
 
@@ -62,7 +63,7 @@ describe('reminder rules', () => {
     const [letter] = await getDb().db.select().from(schema.emailDeliveries);
     const { number } = await json(owner.get(`/invoices/${id}`));
     const shown = preview.uk.after;
-    const real = (s: string) => s.replace(/INV-\d{4}-0042/, number).replace(/\d{4}-06-15/, dueDate);
+    const real = (s: string) => s.replace(/INV-\d{4}-0042/, number).replace(/15 червня \d{4} р\./, documentDate(dueDate, 'uk'));
     expect(letter!.subject).toBe(real(shown.subject));
     for (const part of [shown.heading, shown.body, shown.button, shown.note]) expect(letter!.body).toContain(real(part));
     expect(preview.en.before.body).not.toBe(preview.en.after.body);

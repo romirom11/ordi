@@ -1287,7 +1287,7 @@ pino JSON logs with request_id and actor; metrics: per-route latency, queue dept
 
 ### 19.5. Localisation
 
-UI in uk/en (i18n keys from day one); Intl for dates/numbers/currencies; per-document language for PDFs.
+UI in uk/en (i18n keys from day one); Intl for dates/numbers/currencies; an invoice, quote or change order in its own language: words, amounts and dates on its public page, in its PDF and in the emails about it, whatever the reader's device is set to.
 
 ---
 

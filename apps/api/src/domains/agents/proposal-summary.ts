@@ -10,14 +10,13 @@
  * The person a proposal waits on may not see everything the agent saw.
  */
 import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
-import { MCP_TOOLS, canSeePage, changedRecurringLines, computeDocumentTotals, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, findTaxRate, projectBudgetPath, quotePath, reminderDay, type McpToolMeta, type RecurringLine } from '@ordi/shared';
+import { MCP_TOOLS, canSeePage, changedRecurringLines, computeDocumentTotals, documentMoney, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, findTaxRate, projectBudgetPath, quotePath, reminderDay, type McpToolMeta, type RecurringLine } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 import { userCanSeeContentItem } from '../content/access';
 import { itemLabel } from '../content/items';
 import { findRecurring } from '../finance/recurring-rules';
 import { resumeDate } from '../finance/schedule';
-import { formatMoney } from '../finance/service';
 import { getSuggestion } from '../suggestions/service';
 import { getSkill } from '../assistant/skills';
 
@@ -243,7 +242,7 @@ const RESOLVERS: Record<string, Resolver> = {
     const target = await invoiceTarget(actor, str(args.invoiceId));
     if (target.label === null) return target;
     const [inv] = await getDb().db.select({ currency: invoices.currency }).from(invoices).where(eq(invoices.id, str(args.invoiceId)));
-    const owed = typeof args.expectedOwed === 'number' ? formatMoney(args.expectedOwed, inv?.currency ?? null) : null;
+    const owed = typeof args.expectedOwed === 'number' ? documentMoney(args.expectedOwed, inv?.currency, 'en') : null;
     return { ...target, label: [target.label, owed, str(args.expectedTo) || null].filter(Boolean).join(', ') };
   },
 

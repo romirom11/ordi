@@ -1,6 +1,7 @@
 /** Payment reminders: one letter at a time, about what is still owed, and only for an invoice that still stands. */
 import { describe, it, expect, afterAll, beforeAll, beforeEach } from 'vitest';
 import { getDb, schema, eq, like } from '@ordi/db';
+import { documentDate } from '@ordi/shared';
 import { resetDb, seedRolesAndUsers, reqAs, json, setTestSmtp } from './helpers';
 import { runOverdueInvoices, runReminders } from '../workers/scheduled';
 
@@ -69,8 +70,23 @@ describe('payment reminders', () => {
     await owner.post(`/invoices/${id}/credit-notes`, { amount: 10, reason: 'Goodwill', date: day(-1) });
     await runReminders();
     const [letter] = await letters(id);
-    expect(letter!.body).toContain('60.00 USD of it is still outstanding');
-    expect(letter!.body).toContain('100.00 USD in total');
+    expect(letter!.body).toContain('$60.00 of it is still outstanding');
+    expect(letter!.body).toContain('$100.00 in total');
+  });
+
+  it('writes to the client in the language of the invoice: words, amounts and dates', async () => {
+    const uk = async (id: string) => {
+      await getDb().db.update(schema.invoices).set({ language: 'uk', currency: 'UAH', total: '33120', dueDate: day(-5) }).where(eq(schema.invoices.id, id));
+      await runReminders();
+      return (await letters(id))[0]!.body.replace(/\u00a0/g, ' ');
+    };
+    await rule(1);
+    const due = documentDate(day(-5), 'uk').replace(/\u00a0/g, ' ');
+    expect(await uk(await invoice(-5, -30))).toContain(`на суму 33 120,00 грн мав бути сплачений до ${due} і досі не оплачений.`);
+    const partly = await invoice(-5, -30);
+    await owner.post(`/invoices/${partly}/payments`, { amount: 20, currency: 'USD', date: day(-1), method: 'bank' });
+    // The date ends in a full stop of its own.
+    expect(await uk(partly)).toContain(`(усього 33 120,00 грн) мав бути сплачений до ${due} Залишок 33 100,00 грн досі не оплачено.`);
   });
 
   it('a deleted invoice is neither reminded about nor announced as overdue', async () => {
@@ -139,6 +155,6 @@ describe('payment reminders', () => {
       await tx.update(schema.invoices).set({ amountPaid: '75', status: 'partially_paid' }).where(eq(schema.invoices.id, id));
     });
     await running!;
-    expect((await letters(id))[0]!.body).toContain('25.00 USD of it is still outstanding');
+    expect((await letters(id))[0]!.body).toContain('$25.00 of it is still outstanding');
   });
 });

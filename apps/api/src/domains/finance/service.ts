@@ -10,7 +10,7 @@ import {
 import { ulid } from 'ulid';
 import {
   computeDocumentTotals, computePaidState, settledAmount, wouldOverpay, computeAging,
-  lineAmount, addMonthsIso, INVOICE_TRANSITIONS,
+  lineAmount, addMonthsIso, documentDate, documentMoney, INVOICE_TRANSITIONS,
   paymentAccountsOf, invoicePayCurrency, invoicePaymentDetails,
   type InvoiceFromTimeInput, type InvoiceStatus, type PaymentAccountSettings,
 } from '@ordi/shared';
@@ -24,7 +24,7 @@ import { publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { sendEmailNow } from '../../lib/email';
 import { pickSender, runtimeConfig, type MailSender } from '../../lib/runtime-config';
-import { asLocale, loadBranding, renderEmail, tr, type EmailLocale } from '../../lib/email-templates';
+import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templates';
 import { nextNumber } from './numbering';
 import { resumeDate } from './schedule';
 import { env } from '../../env';
@@ -568,8 +568,8 @@ async function invoiceMail(inv: typeof schema.invoices.$inferSelect, company: { 
   const locale = asLocale(inv.language);
   const vars = {
     number: inv.number, workspace: branding.workspaceName,
-    amount: formatMoney(inv.total, inv.currency),
-    dueDate: inv.dueDate ? formatDate(inv.dueDate, locale) : '',
+    amount: documentMoney(inv.total, inv.currency, locale),
+    dueDate: documentDate(inv.dueDate, locale),
   };
   const link = `${env.appUrl}/i/${inv.publicToken}`;
   const paragraph = opts.body?.trim() || tr(locale, inv.dueDate ? 'invoice.body' : 'invoice.bodyNoDue', vars);
@@ -1337,9 +1337,7 @@ function daysBetween(from: string, to: string): number {
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
-
-
-/** Money for email copy – Intl with a plain fallback for odd currency codes. */
+/** Money as an approval says it to the team; what a client reads goes by documentMoney. */
 export function formatMoney(amount: string | number | null, currency: string | null): string {
   const value = Number(amount ?? 0);
   const code = currency || 'USD';
@@ -1348,10 +1346,4 @@ export function formatMoney(amount: string | number | null, currency: string | n
   } catch {
     return `${value.toFixed(2)} ${code}`;
   }
-}
-
-export function formatDate(date: string, locale: EmailLocale): string {
-  const d = new Date(date);
-  if (Number.isNaN(d.getTime())) return date;
-  return d.toLocaleDateString(locale === 'uk' ? 'uk-UA' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 }

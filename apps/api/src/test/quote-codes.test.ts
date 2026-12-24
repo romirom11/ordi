@@ -77,7 +77,7 @@ describe('the code', () => {
     const mail = sendMail.mock.calls[0]![0];
     expect(mail.to).toBe(email);
     expect(mail.subject).toBe(`${sent} – код, щоб прийняти пропозицію ${q.number}`);
-    expect(mail.text).toContain(`${q.number} на суму €11,500.00`);
+    expect(mail.text.replace(/\u00a0/g, ' ')).toContain(`${q.number} на суму 11 500,00 EUR`);
     // Only the email has it.
     const [row] = await db().select().from(schema.decisionCodes).where(eq(schema.decisionCodes.quoteId, q.id));
     expect(JSON.stringify(row)).not.toContain(sent);

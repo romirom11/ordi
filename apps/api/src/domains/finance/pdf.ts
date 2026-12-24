@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
-import { changeEndText, quotedProject, invoicePaymentDetails, equivalentAmount, type PaymentAccountSettings } from '@ordi/shared';
+import { changeEndText, documentDate, documentMoney, documentNumber, quotedProject, invoicePaymentDetails, equivalentAmount, type PaymentAccountSettings } from '@ordi/shared';
 import { env } from '../../env';
 
 export interface PdfDoc {
@@ -151,32 +151,6 @@ function fonts(): { regular: Buffer; bold: Buffer } | null {
 }
 
 /* ───────────────────────── Helpers ───────────────────────── */
-
-function fmtMoney(n: string | number | null | undefined, currency: string): string {
-  const v = Number(n ?? 0);
-  const [int, frac] = Math.abs(v).toFixed(2).split('.');
-  const grouped = int!.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-  return `${v < 0 ? '-' : ''}${grouped}.${frac} ${currency}`;
-}
-
-/** An exchange rate as typed: up to six decimals, no trailing zeros. */
-function fmtRate(n: string | number | null | undefined): string {
-  return String(Math.round(Number(n ?? 0) * 1e6) / 1e6);
-}
-
-function fmtQty(n: string | number): string {
-  const v = Number(n);
-  return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
-}
-
-/** A readable date in the document's language: "28 вересня 2026 р." / "28 September 2026". */
-function fmtDate(iso: string | null | undefined, language: string | undefined): string {
-  if (!iso) return '';
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
-  if (!m) return iso;
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  return new Intl.DateTimeFormat(language === 'uk' ? 'uk-UA' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(d);
-}
 
 function str(v: unknown): string {
   return typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '';
@@ -319,6 +293,7 @@ function render(
   const settings = settingsOf(workspace);
   const accent = accentOf(settings);
   const cur = doc.currency;
+  const lang = doc.language ?? 'en';
   const docName = kind === 'invoice' ? L.invoice : doc.change ? L.change : L.quote;
   const title = `${docName} ${doc.number}`;
   const w = new DocWriter(L, accent, title);
@@ -373,8 +348,8 @@ function render(
   // Dates only: the internal status (draft/sent/viewed) is not something a
   // client's document should carry. A missing due date or validity leaves no row.
   const metaRows: [string, string][] = [
-    [L.issue, fmtDate(doc.issueDate, doc.language)],
-    kind === 'invoice' ? [L.due, fmtDate(doc.dueDate, doc.language)] : [L.validUntil, fmtDate(doc.validUntil, doc.language)],
+    [L.issue, documentDate(doc.issueDate, lang)],
+    kind === 'invoice' ? [L.due, documentDate(doc.dueDate, lang)] : [L.validUntil, documentDate(doc.validUntil, lang)],
   ];
   const fromH = w.block(fromLines, MARGIN.x, w.y, colW);
   const toH = w.block(toLines, MARGIN.x + colW + 12, w.y, colW);
@@ -391,8 +366,8 @@ function render(
 
   /* ── Change order: what it changes, and what it does to the end of the project ── */
   if (doc.change) {
-    w.y += w.text(L.changeTo.replace('{project}', () => quotedProject(doc.change!.project, doc.language ?? 'en')), MARGIN.x, w.y, CONTENT_W, { size: 12, bold: true }) + 6;
-    const facts = [[L.projectEnd, changeEndText(doc.change, doc.language ?? 'en')], [L.hours, doc.change.hours === null ? null : fmtQty(doc.change.hours)]] as const;
+    w.y += w.text(L.changeTo.replace('{project}', () => quotedProject(doc.change!.project, lang)), MARGIN.x, w.y, CONTENT_W, { size: 12, bold: true }) + 6;
+    const facts = [[L.projectEnd, changeEndText(doc.change, lang)], [L.hours, doc.change.hours === null ? null : documentNumber(doc.change.hours, lang)]] as const;
     for (const [label, value] of facts) {
       if (value) w.y += w.text(`${label}: ${value}`, MARGIN.x, w.y, CONTENT_W, { size: 9.5, color: '#374151' }) + 3;
     }
@@ -422,9 +397,9 @@ function render(
     if (w.y + h > PAGE.height - MARGIN.bottom) { pdf.addPage(); drawTableHead(); }
     const ty = w.y + 6;
     w.text(it.description, MARGIN.x + 8, ty, descW - 16, { size: 9.5 });
-    w.text(fmtQty(it.quantity), xQty, ty, cols.qty, { size: 9.5, color: MUTED, align: 'right' });
-    w.text(fmtMoney(it.unitPrice, cur), xUnit, ty, cols.unit, { size: 9.5, color: MUTED, align: 'right' });
-    w.text(fmtMoney(it.amount, cur), xAmount, ty, cols.amount - 8, { size: 9.5, bold: true, align: 'right' });
+    w.text(documentNumber(it.quantity, lang), xQty, ty, cols.qty, { size: 9.5, color: MUTED, align: 'right' });
+    w.text(documentMoney(it.unitPrice, cur, lang), xUnit, ty, cols.unit, { size: 9.5, color: MUTED, align: 'right' });
+    w.text(documentMoney(it.amount, cur, lang), xAmount, ty, cols.amount - 8, { size: 9.5, bold: true, align: 'right' });
     w.y += h;
     w.rule(w.y);
   }
@@ -439,32 +414,32 @@ function render(
   const totals: { label: string; value: string; bold?: boolean; final?: boolean; note?: boolean }[] = [];
   const hasDiscount = !!doc.discountType && doc.discountType !== 'none' && Number(doc.discountValue ?? 0) > 0;
   const hasTax = Number(doc.taxTotal ?? 0) > 0;
-  if (hasDiscount || hasTax) totals.push({ label: L.subtotal, value: fmtMoney(doc.subtotal, cur) });
+  if (hasDiscount || hasTax) totals.push({ label: L.subtotal, value: documentMoney(doc.subtotal, cur, lang) });
   if (hasDiscount) {
-    totals.push({ label: L.discount, value: doc.discountType === 'percent' ? `${Number(doc.discountValue)}%` : fmtMoney(doc.discountValue, cur) });
+    totals.push({ label: L.discount, value: doc.discountType === 'percent' ? `${documentNumber(doc.discountValue, lang)}%` : documentMoney(doc.discountValue, cur, lang) });
   }
   // Only a taxed document carries a tax row; it names the rate when there is one.
   if (hasTax) {
-    totals.push({ label: doc.taxRateName ? `${L.tax} (${doc.taxRateName})` : L.tax, value: fmtMoney(doc.taxTotal, cur) });
+    totals.push({ label: doc.taxRateName ? `${L.tax} (${doc.taxRateName})` : L.tax, value: documentMoney(doc.taxTotal, cur, lang) });
   }
   if (kind === 'quote') {
-    totals.push({ label: L.total, value: fmtMoney(doc.total, cur), bold: true });
+    totals.push({ label: L.total, value: documentMoney(doc.total, cur, lang), bold: true });
   } else {
     const paid = Number(doc.amountPaid ?? 0);
     const credited = Number(doc.amountCredited ?? 0);
     const settled = paid + credited;
     const balance = Math.round((Number(doc.total) - settled) * 100) / 100;
     if (settled > 0) {
-      totals.push({ label: L.total, value: fmtMoney(doc.total, cur), bold: true });
-      if (paid > 0) totals.push({ label: L.paid, value: fmtMoney(paid, cur) });
-      if (credited > 0) totals.push({ label: L.credited, value: fmtMoney(credited, cur) });
+      totals.push({ label: L.total, value: documentMoney(doc.total, cur, lang), bold: true });
+      if (paid > 0) totals.push({ label: L.paid, value: documentMoney(paid, cur, lang) });
+      if (credited > 0) totals.push({ label: L.credited, value: documentMoney(credited, cur, lang) });
     }
-    totals.push({ label: balance <= 0 && settled > 0 ? L.paidInFull : L.balance, value: fmtMoney(Math.max(0, balance), cur), bold: true, final: true });
+    totals.push({ label: balance <= 0 && settled > 0 ? L.paidInFull : L.balance, value: documentMoney(Math.max(0, balance), cur, lang), bold: true, final: true });
     // Paid as the equivalent in another currency: what the client transfers.
     const equivalent = doc.paymentCurrency ? equivalentAmount(Math.max(0, balance), doc.exchangeRate) : null;
     if (equivalent != null && balance > 0) {
-      totals.push({ label: L.payableIn.replace('{currency}', doc.paymentCurrency!), value: fmtMoney(equivalent, doc.paymentCurrency!), bold: true });
-      totals.push({ note: true, label: '', value: L.rate.replace('{rate}', fmtRate(doc.exchangeRate)).replace('{currency}', doc.paymentCurrency!).replace('{base}', cur) });
+      totals.push({ label: L.payableIn.replace('{currency}', doc.paymentCurrency!), value: documentMoney(equivalent, doc.paymentCurrency!, lang), bold: true });
+      totals.push({ note: true, label: '', value: L.rate.replace('{rate}', documentNumber(doc.exchangeRate, lang)).replace('{currency}', doc.paymentCurrency!).replace('{base}', cur) });
     }
   }
   const totalsW = 230;

@@ -6,7 +6,7 @@ import { getDb, schema, eq, and, or, gt, lt, lte, isNull, isNotNull, sql, inArra
 import { ulid } from 'ulid';
 import { notInDeletedProject } from '../core/access';
 import { giveToSoloPerson } from '../core/solo';
-import { addMonthsIso, type EventFieldValues } from '@ordi/shared';
+import { addMonthsIso, documentDate, documentMoney, type EventFieldValues } from '@ordi/shared';
 import { emit, publishEvent } from '../core/events';
 import { postExpense } from '../domains/finance/ledger.service';
 import { categoryIdByName } from '../domains/finance/expenses';
@@ -182,9 +182,9 @@ export async function runReminders(): Promise<void> {
       const vars = {
         number: inv.number,
         workspace: branding.workspaceName,
-        amount: `${owed.toFixed(2)} ${inv.currency}`,
-        total: `${inv.total} ${inv.currency}`,
-        dueDate: inv.dueDate,
+        amount: documentMoney(owed, inv.currency, locale),
+        total: documentMoney(inv.total, inv.currency, locale),
+        dueDate: documentDate(inv.dueDate, locale),
       };
       const letter = reminderText(locale, vars, { overdue, partly });
       const rendered = renderEmail({
