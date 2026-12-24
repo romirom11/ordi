@@ -28,7 +28,7 @@
  */
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
-import { MCP_PRELOAD_RUN, MCP_SELF_PROPOSING_TOOLS, MCP_SOMETIMES_APPROVAL_TOOLS, MCP_TOOLS, mcpCallNeedsApproval, mcpToolNeedsApproval, type McpToolMeta } from '@ordi/shared';
+import { MCP_PRELOAD_RUN, MCP_SELF_PROPOSING_TOOLS, MCP_SOMETIMES_APPROVAL_TOOLS, MCP_TOOLS, mcpCallNeedsApproval, mcpToolNeedsApproval, savesAutomation, type McpToolMeta } from '@ordi/shared';
 import { proposingHandler, type ConfirmPolicy } from './proposals';
 import { recordingHandler, type DryRunPolicy } from './dry-run';
 import { restrictTool, type Restrictions } from './restrictions';
@@ -124,7 +124,7 @@ const PROPOSES_ITSELF = new Set<string>(MCP_SELF_PROPOSING_TOOLS);
  * swapped here for one that stores the call as a proposal – for a tool that
  * waits only sometimes (update_task), for one that asks mcpCallNeedsApproval
  * per call: the same one place, so a direct call and tool_call both reach
- * the proposal.
+ * the proposal. Under `confirmSaves` alone only saving an automation waits.
  *
  * In a dry run (dry-run.ts) every tool that is not a read is swapped the same
  * way, for one that records the call: it comes before the confirm policy, and
@@ -138,7 +138,7 @@ const PROPOSES_ITSELF = new Set<string>(MCP_SELF_PROPOSING_TOOLS);
  * swapped in with update() – is what a lookup in it finds; the SDK's private
  * table is never read.
  */
-export function annotateTools(server: McpServer, preload: Preload = 'none', confirm?: ConfirmPolicy, dryRun?: DryRunPolicy, restrict?: Restrictions): ToolRegistry {
+export function annotateTools(server: McpServer, preload: Preload = 'none', confirm?: ConfirmPolicy, dryRun?: DryRunPolicy, restrict?: Restrictions, confirmSaves?: ConfirmPolicy): ToolRegistry {
   const registry = new Map<string, RegisteredTool>();
   const register = server.tool.bind(server) as (name: string, ...rest: unknown[]) => RegisteredTool;
   server.tool = ((name: string, ...rest: unknown[]) => {
@@ -150,13 +150,14 @@ export function annotateTools(server: McpServer, preload: Preload = 'none', conf
     if (dryRun) {
       if (meta.kind !== 'read') tool.update({ callback: recordingHandler(name, dryRun, !!tool.inputSchema) as never });
     } else if (confirm && mcpToolNeedsApproval(name) && !PROPOSES_ITSELF.has(name)) tool.update({ callback: proposingHandler(name, confirm) as never });
-    else if (confirm && !PROPOSES_ITSELF.has(name) && (MCP_SOMETIMES_APPROVAL_TOOLS as readonly string[]).includes(name)) {
+    else if ((confirm ?? confirmSaves) && !PROPOSES_ITSELF.has(name) && (MCP_SOMETIMES_APPROVAL_TOOLS as readonly string[]).includes(name)) {
       // Waits only when this call does (mcpCallNeedsApproval): update_task
       // rewriting a task's text or title is proposed, moving it runs.
+      const waits = confirm ? mcpCallNeedsApproval : savesAutomation;
       const runs = tool.handler as (args: unknown, extra: unknown) => unknown;
-      const proposes = proposingHandler(name, confirm);
+      const proposes = proposingHandler(name, (confirm ?? confirmSaves)!);
       tool.update({
-        callback: ((args: unknown, extra: unknown) => (mcpCallNeedsApproval(name, args as Record<string, unknown>) ? proposes(args) : runs(args, extra))) as never,
+        callback: ((args: unknown, extra: unknown) => (waits(name, args as Record<string, unknown>) ? proposes(args) : runs(args, extra))) as never,
       });
     }
     // Before the cut below, which would leave JSON nobody can read.

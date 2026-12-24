@@ -38,28 +38,36 @@
 import { getDb, schema, eq, and, or, desc, asc, inArray, sql, lte, gte, isNotNull } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, buildAutomationBrief, buildAutomationRules, DEFAULT_SCHEDULE_TIMEZONE, eventMatchesFilters, fillPlaceholders,
-  isForkEvent, isTriggerEventType, nextScheduledRun, unknownPlaceholderMessage, unknownPlaceholders,
-  type AutomationEvent, type AutomationInput, type AutomationNotify, type AutomationPatch, type AutomationSchedule, type AutomationTrigger, type DomainEvent,
+  AGENT_RUN_ACTIVE_STATUSES, AUTOMATION_BOUNDS, AUTOMATION_DEFAULTS, AUTOMATION_NOTIFY, automationChange, buildAutomationBrief, buildAutomationRules, DEFAULT_SCHEDULE_TIMEZONE, eventMatchesFilters, eventPlaceholders, EVENT_TRIGGERS,
+  fillPlaceholders, filterableFields, isForkEvent, isPullRequestTrigger, isTriggerEventType, nextScheduledRun, TRIGGER_EVENT_TYPES,
+  unknownPlaceholderMessage, unknownPlaceholders,
+  type AutomationChange, type AutomationEvent, type AutomationInput, type AutomationLimit, type AutomationNotify, type AutomationOptions, type AutomationPatch, type AutomationSchedule, type AutomationTrigger, type DomainEvent,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { env } from '../../env';
+import { sha256 } from '../../lib/crypto';
 import { logger } from '../../lib/logger';
 import { safeTimeZone } from '../../lib/timezone';
 import { writeActivity } from '../../core/activity';
 import { loadRolePermissions } from '../../core/rbac';
 import { buildAccessContext } from '../../core/access';
 import { actorWouldHear, type EventAudience } from '../../core/event-audience';
+import { publishEvent } from '../../core/events';
+import { moduleEnabled } from '../../core/modules';
+import { proposedBy } from '../agents/approval-token';
 import { announceQueuedRun, finishRun, insertSubjectRun, revokeRunToken, type DbOrTx, type RunRow } from '../agents/runs';
 import { listRunEvents, recordRunEvent } from '../agents/run-events';
 import type { AutomationHooks } from '../agents/automation-hooks';
 import { dryRunSpec } from '../agents/dry-run-calls';
 import { turnRefusal } from '../assistant/settings';
+import {
+  agentsToRunAs, assertAttended, assertMaySave, assertNotMessenger, assertOwnAgent, assertRight, callerOf, mayReadReports, personBehind, REPORT_WITHHELD, type Caller,
+} from './access';
 
 const { agentAutomations: automations, agentAutomationSkips: skips, agentRuns, agentProfiles, users, workspaceSettings, processedEvents } = schema;
 
-type AutomationRow = typeof automations.$inferSelect;
+export type AutomationRow = typeof automations.$inferSelect;
 
 const ACTIVE = AGENT_RUN_ACTIVE_STATUSES as readonly string[];
 const HOUR = 3_600_000;
@@ -72,6 +80,9 @@ export interface AutomationRunView {
   status: string;
   trigger: string;
   summary: string | null;
+  /** The run wrote something this caller may not read: `summary` is null, and `note` says where to read it. */
+  reportWithheld?: true;
+  note?: string;
   /** It checked and found nothing: under `when_found` its report stayed out of the Inbox. */
   nothingToReport: boolean;
   error: string | null;
@@ -112,6 +123,8 @@ export interface AutomationView {
   createdAt: string;
   updatedAt: string;
   version: number;
+  /** What it says now, in one word: only an edit changes it, while `version` moves with every run. A change waiting for approval holds to it. */
+  rev: string;
 }
 
 export function triggerOf(row: Pick<AutomationRow, 'trigger'>): AutomationTrigger {
@@ -152,6 +165,11 @@ function canonical(value: unknown): string {
     : v));
 }
 
+/** AutomationView.rev. */
+export function revOf(row: Pick<AutomationRow, 'name' | 'instruction' | 'trigger' | 'enabled' | 'maxTurns' | 'maxRunMinutes' | 'maxRunsPerHour' | 'notify'>): string {
+  return sha256(canonical([row.name, row.instruction, row.trigger, row.enabled, row.maxTurns, row.maxRunMinutes, row.maxRunsPerHour, row.notify])).slice(0, 12);
+}
+
 /** The first run of a schedule saved or switched on now; a `once` in the past is refused. */
 function firstRun(schedule: AutomationSchedule, now: Date): Date {
   const next = nextScheduledRun(schedule, now);
@@ -161,22 +179,18 @@ function firstRun(schedule: AutomationSchedule, now: Date): Date {
 
 /* ─────────────────────────── Access ─────────────────────────── */
 
-/** Only a person manages automations: an agent's token never makes one. */
-export function assertPerson(actor: Actor): void {
-  if (actor.actorType !== 'user') throw err.forbidden('Only a person can manage automations');
-}
-
-/** A personal automation is its owner's alone; a team one is every agents manager's. */
-function mayManage(actor: Actor, row: Pick<AutomationRow, 'runAs' | 'ownerId'>): boolean {
-  if (row.runAs === 'me') return row.ownerId === actor.userId && actor.access.permissions.has('assistant.use');
-  return actor.access.permissions.has('agents.manage');
-}
-
-export async function loadManageable(actor: Actor, id: string): Promise<AutomationRow> {
-  assertPerson(actor);
+/** A personal automation is its owner's alone, and their own agent's to see to; a team one is every agents manager's. */
+export async function loadManageable(c: Caller, id: string): Promise<AutomationRow> {
+  assertNotMessenger(c);
   const [row] = await getDb().db.select().from(automations).where(eq(automations.id, id));
   // Someone else's personal automation does not exist for them, whatever their role.
-  if (!row || !mayManage(actor, row)) throw err.notFound('Automation not found');
+  if (!row || (row.runAs === 'me' && row.ownerId !== c.personId)) throw err.notFound('Automation not found');
+  const permission = row.runAs === 'me' ? 'assistant.use' : 'agents.manage';
+  if (!c.actor.access.permissions.has(permission)) {
+    // A client is told what to ask for; to a person at the page it is not there.
+    if (c.actor.tokenScopes !== null) assertRight(c, permission);
+    throw err.notFound('Automation not found');
+  }
   return row;
 }
 
@@ -226,22 +240,53 @@ async function views(rows: AutomationRow[], now = new Date()): Promise<Automatio
       stoppedReason: (r.stoppedReason as AutomationStopReason | null) ?? live,
       skipped: { total: Object.values(reasons).reduce((a, b) => a + b, 0), reasons },
       createdVia: r.createdVia, changedVia: r.changedVia,
-      createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(), version: r.version,
+      createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(), version: r.version, rev: revOf(r),
     };
   });
 }
 
 /** What the caller may manage: their own personal automations, and with agents.manage every team one. */
 export async function listAutomations(actor: Actor): Promise<AutomationView[]> {
-  assertPerson(actor);
-  const mine = actor.access.permissions.has('assistant.use') ? and(eq(automations.runAs, 'me'), eq(automations.ownerId, actor.userId)) : sql`false`;
+  const c = await callerOf(actor);
+  assertNotMessenger(c);
+  const mine = actor.access.permissions.has('assistant.use') ? and(eq(automations.runAs, 'me'), eq(automations.ownerId, c.personId)) : sql`false`;
   const team = actor.access.permissions.has('agents.manage') ? eq(automations.runAs, 'agent') : sql`false`;
   const rows = await getDb().db.select().from(automations).where(or(mine, team)).orderBy(asc(automations.name), asc(automations.id));
   return views(rows);
 }
 
 export async function getAutomation(actor: Actor, id: string): Promise<AutomationView> {
-  return (await views([await loadManageable(actor, id)]))[0]!;
+  return (await views([await loadManageable(await callerOf(actor), id)]))[0]!;
+}
+
+const limitOf = (key: 'maxTurns' | 'maxRunMinutes' | 'maxRunsPerHour'): AutomationLimit =>
+  ({ min: AUTOMATION_BOUNDS[key][0], max: AUTOMATION_BOUNDS[key][1], default: AUTOMATION_DEFAULTS[key] });
+
+/** What the form offers, for a client that has no form. */
+export async function automationOptions(actor: Actor): Promise<AutomationOptions> {
+  const c = await callerOf(actor);
+  assertNotMessenger(c);
+  const person = c.kind !== 'team_agent' && actor.access.permissions.has('assistant.use') ? [{ id: 'me', name: await nameOf(c.personId) }] : [];
+  const content = await moduleEnabled('content');
+  return {
+    timeZone: await workspaceTimeZone(),
+    runAs: [...person, ...await agentsToRunAs(c)],
+    events: TRIGGER_EVENT_TYPES.filter((type) => content || !type.startsWith('content.')).map((type) => ({
+      type, words: EVENT_TRIGGERS[type].words,
+      filters: filterableFields(type).map((f) => ({ key: f.key, kind: f.filter! })),
+      placeholders: eventPlaceholders(type), forks: isPullRequestTrigger(type),
+    })),
+    limits: {
+      maxTurns: limitOf('maxTurns'), maxRunMinutes: limitOf('maxRunMinutes'), maxRunsPerHour: limitOf('maxRunsPerHour'),
+      intervalMinutes: { min: AUTOMATION_BOUNDS.intervalMinutes[0], max: AUTOMATION_BOUNDS.intervalMinutes[1] },
+    },
+    notify: { default: AUTOMATION_DEFAULTS.notify, options: AUTOMATION_NOTIFY },
+  };
+}
+
+async function nameOf(userId: string): Promise<string> {
+  const [user] = await getDb().db.select({ name: users.name }).from(users).where(eq(users.id, userId));
+  return user?.name ?? '';
 }
 
 /**
@@ -260,44 +305,70 @@ function snapshot(row: Pick<AutomationRow, 'name' | 'instruction' | 'trigger' | 
 
 /* ─────────────────────────── Writes ─────────────────────────── */
 
-/** What the caller writes through: null for a signed-in session, which is a person's own hand, else the client's or the agent's name. */
-export function writtenVia(actor: Actor): string | null {
+/**
+ * What made the change: null for a signed-in session, which is a person's own
+ * hand, else the client's or the agent's name. For an approved proposal it is
+ * whoever proposed it.
+ */
+export async function writtenVia(actor: Actor): Promise<string | null> {
   if (actor.tokenScopes === null) return null;
-  return actor.clientLabel || (actor.actorType === 'agent' ? actor.name : actor.tokenName) || actor.name;
+  return await proposedBy(actor) ?? (actor.clientLabel || (actor.actorType === 'agent' ? actor.name : actor.tokenName) || actor.name);
 }
 
-export async function createAutomation(actor: Actor, input: AutomationInput): Promise<AutomationView> {
-  assertPerson(actor);
-  if (input.runAs === 'me') {
-    if (!actor.access.permissions.has('assistant.use')) throw err.forbidden('A personal automation runs through the assistant, which your role does not allow', 'assistant.use');
-  } else {
-    if (!actor.access.permissions.has('agents.manage')) throw err.forbidden('Only someone who manages agents creates a team automation', 'agents.manage');
-    await assertTeamAgent(input.agentUserId!);
-  }
-  const { db } = getDb();
+/**
+ * Tells the owner (workers/consumers.ts). Somebody at the page or approving a
+ * proposal knows already; anything else changed what ordi does by itself with
+ * nobody looking on.
+ */
+async function announceChange(tx: DbOrTx, actor: Actor, automationId: string, change: AutomationChange, via: string | null): Promise<void> {
+  if (actor.tokenScopes === null || actor.tokenPurpose === 'approval') return;
+  await publishEvent(tx, {
+    type: 'automation.changed', aggregateType: 'automation', aggregateId: automationId, payload: { change, via }, actorId: actor.userId, actorType: actor.actorType,
+  });
+}
+
+/**
+ * A new automation as it would be saved, checked. Who may save it is asked by
+ * the caller: a proposal is checked here before it is stored, by somebody who
+ * may not (proposals.ts).
+ */
+export async function newAutomation(c: Caller, input: AutomationInput) {
+  assertAttended(c);
+  assertRight(c, input.runAs === 'me' ? 'assistant.use' : 'agents.manage');
+  const agentUserId = input.runAs === 'agent' ? input.agentUserId! : null;
+  assertOwnAgent(c, { runAs: input.runAs, agentUserId });
+  if (agentUserId) await assertTeamAgent(agentUserId);
   assertPlaceholders(input.instruction, input.event ?? null);
   const trigger: AutomationTrigger = input.event
     ? { type: 'event', event: input.event }
     : { type: 'schedule', schedule: withZone(input.schedule!, await workspaceTimeZone()) };
-  const nextRunAt = trigger.type === 'schedule' ? firstRun(trigger.schedule, new Date()) : null;
-  const id = ulid();
-  const values = {
-    id, name: input.name, ownerId: actor.userId, runAs: input.runAs, agentUserId: input.runAs === 'agent' ? input.agentUserId! : null,
-    instruction: input.instruction, trigger, enabled: input.enabled,
-    maxTurns: input.maxTurns, maxRunMinutes: input.maxRunMinutes, maxRunsPerHour: input.maxRunsPerHour, notify: input.notify, nextRunAt,
-    createdVia: writtenVia(actor),
+  return {
+    name: input.name, runAs: input.runAs, agentUserId, instruction: input.instruction, trigger, enabled: input.enabled,
+    maxTurns: input.maxTurns, maxRunMinutes: input.maxRunMinutes, maxRunsPerHour: input.maxRunsPerHour, notify: input.notify,
+    nextRunAt: trigger.type === 'schedule' ? firstRun(trigger.schedule, new Date()) : null,
   };
-  await db.transaction(async (tx) => {
-    await tx.insert(automations).values(values);
-    await writeActivity(tx, { entityType: 'agent_automation', entityId: id, action: 'created', actorId: actor.userId, actorType: actor.actorType, after: snapshot(values) });
-  });
-  return getAutomation(actor, id);
 }
 
-export async function updateAutomation(actor: Actor, id: string, patch: AutomationPatch): Promise<AutomationView> {
-  const row = await loadManageable(actor, id);
-  if (patch.version !== row.version) throw err.conflict('The automation changed meanwhile', await getAutomation(actor, id));
-  const now = new Date();
+export async function createAutomation(actor: Actor, input: AutomationInput): Promise<AutomationView> {
+  const c = await callerOf(actor);
+  const checked = await newAutomation(c, input);
+  assertMaySave(c);
+  const via = await writtenVia(actor);
+  const values = { ...checked, id: ulid(), ownerId: c.kind === 'team_agent' ? await personBehind(c) : actor.userId, createdVia: via };
+  await getDb().db.transaction(async (tx) => {
+    await tx.insert(automations).values(values);
+    await writeActivity(tx, { entityType: 'agent_automation', entityId: values.id, action: 'created', actorId: actor.userId, actorType: actor.actorType, after: snapshot(values) });
+    await announceChange(tx, actor, values.id, 'created', via);
+  });
+  return getAutomation(actor, values.id);
+}
+
+/** Whether the patch was made for the automation as it is: `version` moves with every write, `rev` only with an edit. */
+const isAsRead = (patch: Pick<AutomationPatch, 'version' | 'rev'>, row: AutomationRow): boolean =>
+  (patch.version === undefined || patch.version === row.version) && (patch.rev === undefined || patch.rev === revOf(row));
+
+/** What an edit writes, checked; `changed` says whether it leaves anything but the switch different. */
+export async function editedAutomation(row: AutomationRow, patch: AutomationPatch) {
   // The form sends the trigger with every save: only one that differs from
   // the stored one is a new trigger. A rename moves nothing, and a `once`
   // that already ran stays editable.
@@ -317,7 +388,7 @@ export async function updateAutomation(actor: Actor, id: string, patch: Automati
     const [view] = await views([{ ...row, stoppedReason: null }]);
     if (view!.stoppedReason === 'agent_disabled') throw err.domain('Its agent is disabled; enable the agent under Settings → Agents first');
   }
-  const set: Partial<typeof automations.$inferInsert> = {
+  const set = {
     ...(patch.name !== undefined ? { name: patch.name } : {}),
     ...(patch.instruction !== undefined ? { instruction: patch.instruction } : {}),
     ...(newTrigger ? { trigger } : {}),
@@ -325,23 +396,46 @@ export async function updateAutomation(actor: Actor, id: string, patch: Automati
     ...(patch.maxRunMinutes !== undefined ? { maxRunMinutes: patch.maxRunMinutes } : {}),
     ...(patch.maxRunsPerHour !== undefined ? { maxRunsPerHour: patch.maxRunsPerHour } : {}),
     ...(patch.notify !== undefined ? { notify: patch.notify } : {}),
-    // What it does or when is new: whoever wrote that is who it goes by now.
-    ...(newTrigger || (patch.instruction !== undefined && patch.instruction !== row.instruction) ? { changedVia: writtenVia(actor) } : {}),
     enabled,
     // A new schedule, or one switched on again, starts from now: no slot
     // passed while it was off runs on catch-up. An event has no slots.
-    ...(newTrigger || switchedOn ? { nextRunAt: trigger.type === 'schedule' ? firstRun(trigger.schedule, now) : null } : {}),
+    ...(newTrigger || switchedOn ? { nextRunAt: trigger.type === 'schedule' ? firstRun(trigger.schedule, new Date()) : null } : {}),
     ...(switchedOn ? { stoppedReason: null } : {}),
   };
-  const { db } = getDb();
-  await db.transaction(async (tx) => {
-    const updated = await tx.update(automations).set(set).where(and(eq(automations.id, id), eq(automations.version, row.version))).returning({ id: automations.id });
-    if (!updated.length) throw err.conflict('The automation changed meanwhile', null);
+  return {
+    set, switchedOn, changed: revOf({ ...row, ...set, enabled: row.enabled }) !== revOf(row),
+    // What it does or when is new: it goes by whoever wrote that from now on.
+    rewritten: newTrigger || (patch.instruction !== undefined && patch.instruction !== row.instruction),
+  };
+}
+
+/** Loads an automation for a change by this caller, and refuses one made for another version of it. */
+export async function loadChangeable(c: Caller, id: string, read: Pick<AutomationPatch, 'version' | 'rev'>): Promise<AutomationRow> {
+  assertAttended(c);
+  const row = await loadManageable(c, id);
+  assertOwnAgent(c, row);
+  if (!isAsRead(read, row)) throw err.conflict('The automation changed meanwhile', (await views([row]))[0]!);
+  return row;
+}
+
+export async function updateAutomation(actor: Actor, id: string, patch: AutomationPatch): Promise<AutomationView> {
+  const c = await callerOf(actor);
+  const row = await loadChangeable(c, id, patch);
+  // Switching one off or on again changes nothing of what it does.
+  if (automationChange(patch) === 'save') assertMaySave(c);
+  const { set, switchedOn, changed, rewritten } = await editedAutomation(row, patch);
+  const via = await writtenVia(actor);
+  await getDb().db.transaction(async (tx) => {
+    // A run may have moved the row since; an edit may not.
+    const [now] = await tx.select().from(automations).where(eq(automations.id, id)).for('update');
+    if (!now || !isAsRead(patch, now) || revOf(now) !== revOf(row)) throw err.conflict('The automation changed meanwhile', null);
+    await tx.update(automations).set({ ...set, ...(rewritten ? { changedVia: via } : {}) }).where(eq(automations.id, id));
     const action = patch.enabled !== undefined && patch.enabled !== row.enabled ? (patch.enabled ? 'enabled' : 'disabled') : 'updated';
     await writeActivity(tx, {
       entityType: 'agent_automation', entityId: id, action, actorId: actor.userId, actorType: actor.actorType,
-      before: snapshot(row), after: snapshot({ ...row, ...set } as AutomationRow),
+      before: snapshot(row), after: snapshot({ ...row, ...set }),
     });
+    if (changed || switchedOn) await announceChange(tx, actor, id, changed ? 'changed' : 'switched_on', via);
   });
   return getAutomation(actor, id);
 }
@@ -361,14 +455,19 @@ async function cancelActiveRun(automationId: string, reason: string): Promise<vo
   }
 }
 
-export async function deleteAutomation(actor: Actor, id: string): Promise<void> {
-  const row = await loadManageable(actor, id);
-  await cancelActiveRun(id, 'automation deleted');
-  const { db } = getDb();
-  await db.transaction(async (tx) => {
+/** `rev`: delete it as it was read, and not what it has become since. */
+export async function deleteAutomation(actor: Actor, id: string, rev?: string): Promise<void> {
+  const row = await loadChangeable(await callerOf(actor), id, { rev });
+  await getDb().db.transaction(async (tx) => {
+    // An edit saved since it was read holds this up, and then refuses it.
+    const [now] = await tx.select().from(automations).where(eq(automations.id, id)).for('update');
+    if (!now) throw err.notFound('Automation not found');
+    if (!isAsRead({ rev }, now)) throw err.conflict('The automation changed meanwhile', null);
     await tx.delete(automations).where(eq(automations.id, id));
     await writeActivity(tx, { entityType: 'agent_automation', entityId: id, action: 'deleted', actorId: actor.userId, actorType: actor.actorType, before: snapshot(row) });
   });
+  // Once it is gone nothing starts another run of it.
+  await cancelActiveRun(id, 'automation deleted');
 }
 
 /* ─────────────────────────── Starting a run ─────────────────────────── */
@@ -593,18 +692,19 @@ export async function startFromEvent(ev: DomainEvent, audience: EventAudience | 
 
 /** "Run now" (R39): a run outside the schedule, which stays as it is. */
 export async function runNow(actor: Actor, id: string): Promise<{ runId: string }> {
-  const manageable = await loadManageable(actor, id);
-  // Its instruction is about the event that starts it: without one there is nothing for it to work on.
-  if (eventOf(manageable)) throw err.domain('It starts when its event happens in the workspace; it has no Run now.');
+  const c = await callerOf(actor);
+  await loadChangeable(c, id, {});
   const { db } = getDb();
   const now = new Date();
   const runId = await db.transaction(async (tx) => {
     // The ticker's lock: a Run now and a due slot never start two runs at once.
     const [row] = await tx.select().from(automations).where(eq(automations.id, id)).for('update');
     if (!row) throw err.notFound('Automation not found');
+    // Its instruction is about the event that starts it: without one there is nothing for it to work on.
+    if (eventOf(row)) throw err.domain('It starts when its event happens in the workspace; it has no Run now.');
     const admitted = await admission(tx, row, now);
     if (!admitted.ok) throw err.domain(`It cannot run now: ${admitted.message}.`, 'stop' in admitted ? { stop: admitted.stop } : { skip: admitted.skip });
-    const queued = await insertRun(tx, row, now, 'manual', actor.userId);
+    const queued = await insertRun(tx, row, now, 'manual', c.personId);
     if (!queued) throw err.domain('It cannot run now: its previous run is still going.', { skip: 'busy' });
     await writeActivity(tx, { entityType: 'agent_automation', entityId: id, action: 'run_now', actorId: actor.userId, actorType: actor.actorType, diff: { runId: queued } });
     return queued;
@@ -615,10 +715,16 @@ export async function runNow(actor: Actor, id: string): Promise<{ runId: string 
 
 /* ─────────────────────────── Run history ─────────────────────────── */
 
-export function runView(r: RunRow): AutomationRunView {
+/** One of ordi's own words for how a run ended ("timeout", "max_budget"): any other error may be what the model wrote last. */
+const ERROR_CODE = /^\w+$/;
+
+/** `reads`: whether the caller may read what the run wrote; without it the report, and an error that may quote it, stay out and the view says so. */
+export function runView(r: RunRow, reads = true): AutomationRunView {
+  const quoted = !!r.error && !ERROR_CODE.test(r.error);
   const usage = (r.usage as { durationMs?: number; costUsd?: number }) ?? {};
   return {
-    id: r.id, status: r.status, trigger: r.trigger, summary: r.summary, nothingToReport: r.nothingToReport, error: r.error,
+    id: r.id, status: r.status, trigger: r.trigger, summary: reads ? r.summary : null,
+    ...(!reads && (r.summary || quoted) ? { reportWithheld: true as const, note: REPORT_WITHHELD } : {}), nothingToReport: r.nothingToReport, error: reads || !quoted ? r.error : null,
     createdAt: r.createdAt.toISOString(), startedAt: r.startedAt?.toISOString() ?? null, finishedAt: r.finishedAt?.toISOString() ?? null,
     durationMs: typeof usage.durationMs === 'number' ? usage.durationMs
       : r.startedAt && r.finishedAt ? r.finishedAt.getTime() - r.startedAt.getTime() : null,
@@ -628,22 +734,25 @@ export function runView(r: RunRow): AutomationRunView {
 
 /** The automation's runs, newest first: status, duration and cost (R39). */
 export async function listAutomationRuns(actor: Actor, id: string, limit = 20): Promise<AutomationRunView[]> {
-  await loadManageable(actor, id);
+  const c = await callerOf(actor);
+  const reads = await mayReadReports(c, await loadManageable(c, id));
   const rows = await getDb().db.select().from(agentRuns).where(eq(agentRuns.automationId, id)).orderBy(desc(agentRuns.createdAt)).limit(limit);
-  return rows.map(runView);
+  return rows.map((run) => runView(run, reads));
 }
 
 /** One of its runs, however old: an Inbox report may link to one past the newest page. */
 export async function getAutomationRun(actor: Actor, id: string, runId: string): Promise<AutomationRunView> {
-  await loadManageable(actor, id);
+  const c = await callerOf(actor);
+  const reads = await mayReadReports(c, await loadManageable(c, id));
   const [run] = await getDb().db.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.automationId, id)));
   if (!run) throw err.notFound('Run not found');
-  return runView(run);
+  return runView(run, reads);
 }
 
 /** A run's live log, for whoever manages the automation (R37: the Inbox links here). */
 export async function getAutomationRunEvents(actor: Actor, id: string, runId: string, afterSeq: number) {
-  await loadManageable(actor, id);
+  const c = await callerOf(actor);
+  if (!await mayReadReports(c, await loadManageable(c, id))) throw err.forbidden(REPORT_WITHHELD);
   const [run] = await getDb().db.select({ automationId: agentRuns.automationId }).from(agentRuns).where(eq(agentRuns.id, runId));
   if (!run || run.automationId !== id) throw err.notFound('Run not found');
   return listRunEvents(runId, afterSeq);

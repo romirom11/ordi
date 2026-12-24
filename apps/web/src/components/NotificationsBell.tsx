@@ -15,7 +15,7 @@ import { api } from '../lib/api';
 import { useNavigate, usePathname } from '../lib/router';
 import { useT } from '../lib/i18n';
 import { setBadge } from '../lib/desktop';
-import { notifLink, type Notif } from '../lib/notifications';
+import { notifLabel, notifLink, type Notif } from '../lib/notifications';
 import { cn, fmtRelative, IconButton } from './ui';
 import { NavCount, RailTip, useRail } from './rail';
 import { ContextMenu, useOverlayLayer } from './overlays';
@@ -195,7 +195,7 @@ export function NotificationsBell({ visible = true }: { visible?: boolean }) {
                     {!n.readAt && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-primary ring-2 ring-elevated" />}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] font-medium">{t(`notif.${n.type}`, n.type.replace(/[._]/g, ' '))}</div>
+                    <div className="line-clamp-2 text-[13px] font-medium">{notifLabel(n, t)}</div>
                     {n.entityRef && <div className="truncate font-mono text-[11px] text-muted-foreground">{n.entityRef}</div>}
                     {n.type === 'invoice.auto_send_failed' && typeof n.payload.reason === 'string' && <div className="line-clamp-3 text-xs text-muted-foreground">{n.payload.reason}</div>}
                     {n.type === 'content.digest' && <DigestSummary payload={n.payload} />}

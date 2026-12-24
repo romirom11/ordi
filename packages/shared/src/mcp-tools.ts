@@ -357,6 +357,20 @@ export const MCP_TOOLS = {
   create_skill: { title: 'Save a skill', kind: 'write' },
   update_skill: { title: 'Change a skill', kind: 'destructive', idempotent: true },
   delete_skill: { title: 'Delete a skill', kind: 'destructive' },
+  // Automations (PRD 16.4): instructions ordi carries out by itself. What each
+  // caller may do is the API's (apps/api/src/domains/automations/access.ts).
+  list_automations: { title: 'List automations', kind: 'read' },
+  get_automation: { title: 'Get an automation', kind: 'read' },
+  get_automation_run: { title: 'Get a run of an automation', kind: 'read' },
+  get_automation_options: { title: 'Get what an automation can choose from', kind: 'read' },
+  list_automation_events: { title: 'List events an automation would start on', kind: 'read' },
+  create_automation: { title: 'Create an automation', kind: 'write' },
+  update_automation: { title: 'Change an automation', kind: 'destructive', idempotent: true },
+  delete_automation: { title: 'Delete an automation', kind: 'destructive' },
+  run_automation: { title: 'Run an automation now', kind: 'write' },
+  try_automation: { title: 'Try an automation without changing anything', kind: 'write' },
+  get_automation_trial: { title: 'Get the result of trying an automation', kind: 'read' },
+  stop_automation_trial: { title: 'Stop trying an automation', kind: 'write', idempotent: true },
 } as const satisfies Record<string, McpToolMeta>;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
@@ -430,6 +444,8 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
  * - create_skill, always: nothing is overwritten, so it is a plain write to a
  *   client, but a skill is an instruction an agent follows later, and only a
  *   person saves one.
+ * - create_automation, always, for the same reason; update_automation, unless
+ *   all it does is switch the automation off, which starts nothing.
  * They decide in their handlers, after reading the publication
  * (packages/mcp/src/content.ts, content-media.ts), or the rule
  * (finance-recurring.ts, finance-reminders.ts); update_task and
@@ -440,6 +456,7 @@ export const MCP_SOMETIMES_APPROVAL_TOOLS = [
   'create_recurring_invoice', 'update_recurring_invoice', 'set_reminder_rule',
   'accept_suggestion', 'create_skill',
   'approve_content', 'pause_content',
+  'create_automation', 'update_automation',
 ] as const satisfies readonly McpToolName[];
 
 /** The update_task arguments that replace what people wrote: a call that sets one of them waits for approval. */
@@ -487,10 +504,31 @@ export function mcpApprovalTools(): McpToolName[] {
  */
 export function mcpCallNeedsApproval(name: string, args: Record<string, unknown> | undefined): boolean {
   if (mcpToolNeedsApproval(name)) return true;
-  if (name === 'create_skill') return true;
+  if (name === 'create_skill' || name === 'create_automation') return true;
+  if (name === 'update_automation') return automationChange(args) !== 'switch_off';
   if (name === 'update_task') return UPDATE_TASK_REWRITE_FIELDS.some((f) => args?.[f] !== undefined);
   if (name === 'create_recurring_invoice') return args?.autoSend === true;
   return false;
+}
+
+/**
+ * What an edit of an automation does: only switches it off, only switches it
+ * on, or changes what will run (`save`). `version`, `rev` and the id say which
+ * automation is meant, not what becomes of it.
+ */
+export function automationChange(args: Record<string, unknown> | undefined): 'switch_off' | 'switch_on' | 'save' {
+  const set = Object.entries(args ?? {}).filter(([k, v]) => v !== undefined && !['automationId', 'version', 'rev'].includes(k));
+  if (set.length !== 1 || set[0]![0] !== 'enabled') return 'save';
+  return set[0]![1] === false ? 'switch_off' : 'switch_on';
+}
+
+/**
+ * Whether the call saves what an automation will do. From a person's own
+ * agent such a call waits for its owner even with "Ask before irreversible
+ * actions" off: the automation would run with access the agent does not have.
+ */
+export function savesAutomation(name: string, args: Record<string, unknown> | undefined): boolean {
+  return name === 'create_automation' || (name === 'update_automation' && automationChange(args) === 'save');
 }
 
 /** Whether a call waits for approval under that policy: every time, never, or as the record it names turns out to be. */
@@ -503,8 +541,9 @@ export function mcpCallApproval(name: string, args: Record<string, unknown> | un
 
 /**
  * The requests that are not a GET and still only read: the writing brief,
- * whose text comes in the body. A dry run may make these (get_writing_brief
- * needs it) and no other: packages/mcp/src/dry-run.ts keeps its client to
+ * whose text comes in the body, and the events an automation would start on,
+ * whose filters do. A dry run may make these (get_writing_brief and
+ * list_automation_events need them) and no other: packages/mcp/src/dry-run.ts keeps its client to
  * them, and the API its token (core/auth.ts).
  */
-export const DRY_RUN_READING_POSTS: readonly string[] = ['/content/writing-brief'];
+export const DRY_RUN_READING_POSTS: readonly string[] = ['/content/writing-brief', '/automations/matching-events'];

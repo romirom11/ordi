@@ -29,7 +29,7 @@ import { agentSecretPlan, resolveRunSecrets } from '../secrets/service';
 import { redactPastedSecrets } from './pasted-secrets';
 import {
   cancelRequested, claimRuns, finishRun, isFollowUp, loadRun, newestHumanCommentSince, parkRunForQuota, passToFollowUp, prunableAgentDirs, queueRun,
-  recordRunProgress, requeueStaleRuns, revokeRunToken, RUN_QUEUED_WAKE, startRun, touchRun, unclaimRuns, type RunRow,
+  originOfComment, recordRunProgress, requeueStaleRuns, revokeRunToken, RUN_QUEUED_WAKE, startRun, touchRun, unclaimRuns, type RunRow,
 } from './runs';
 import type {
   ClaimedRun, ClaimOptions, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo,
@@ -864,7 +864,7 @@ async function queueFollowUp(agentUserId: string, taskId: string, projectId: str
   if (!followUp) return;
   const queued = await queueRun({
     agentUserId, taskId, projectId, trigger: sessionId ? 'comment' : 'assigned', requestedBy: followUp.authorId,
-    commentId: followUp.id, parentRunId, sessionId, branch,
+    commentId: followUp.id, parentRunId, sessionId, branch, originRunId: await originOfComment(followUp.id),
   });
   if (!queued) await passToFollowUp(taskId, agentUserId, followUp.id);
 }

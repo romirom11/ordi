@@ -43,6 +43,9 @@
  * private until its owner shares it, and a task's run is read by everyone on
  * its project. A line names a skill only by its id, which opens nothing.
  *
+ * The automation tools (PRD §16.4) for the same reason: a personal one is its
+ * owner's alone, and a report says whatever its run could read.
+ *
  * The scope and client request tools (plan 2026-12-24-005) too: what a client
  * asked for and whether it is outside the scope is never a guest's to read.
  *
@@ -199,6 +202,18 @@ const LINES: Record<string, (input: unknown) => string> = {
   create_skill: () => 'saved a skill',
   update_skill: (input) => byId(input, 'changed skill', 'changed a skill', 'skillId'),
   delete_skill: (input) => byId(input, 'deleted skill', 'deleted a skill', 'skillId'),
+  list_automations: () => 'listed automations',
+  get_automation: (input) => byId(input, 'read automation', 'read an automation', 'automationId'),
+  get_automation_run: (input) => byId(input, 'read a run of automation', 'read a run of an automation', 'automationId'),
+  get_automation_options: () => 'read what an automation can choose from',
+  list_automation_events: () => 'listed events an automation would start on',
+  create_automation: () => 'created an automation',
+  update_automation: (input) => byId(input, 'changed automation', 'changed an automation', 'automationId'),
+  delete_automation: (input) => byId(input, 'deleted automation', 'deleted an automation', 'automationId'),
+  run_automation: (input) => byId(input, 'started automation', 'started an automation', 'automationId'),
+  try_automation: (input) => byId(input, 'tried automation', 'tried an automation', 'automationId'),
+  get_automation_trial: () => 'read what trying an automation did',
+  stop_automation_trial: () => 'stopped trying an automation',
 };
 
 const ID = /^[0-9a-hjkmnp-tv-z]{26}$/i;
@@ -240,6 +255,8 @@ const WRITTEN = new RegExp(`^(${[
   'attached media to a publication', 'detached media from a publication', 'read a client portal', 'switched a client portal', 'replaced a client portal link',
   '(?:read the|sent a) reminder about invoice [0-9a-hjkmnp-tv-z]{26}', 'read a payment reminder', 'sent a payment reminder',
   'listed skills', '(?:read|changed|deleted) skill [0-9a-hjkmnp-tv-z]{26}', 'read a skill', 'saved a skill', 'changed a skill', 'deleted a skill',
+  'listed automations', '(?:read|read a run of|changed|deleted|started|tried) automation [0-9a-hjkmnp-tv-z]{26}', '(?:read|read a run of|created|changed|deleted|started|tried) an automation',
+  'read what an automation can choose from', 'listed events an automation would start on', 'read what trying an automation did', 'stopped trying an automation',
 ].join('|')})$`, 'i');
 
 /** The line that stands for such a call's arguments, or null for any other tool. */
@@ -251,4 +268,4 @@ export function privateToolLine(name: unknown, input: unknown): string | null {
 }
 
 /** What stands for such a call's result. */
-export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, a deal, the media library, a client portal\'s link, a skill, a client\'s request or finance figures.';
+export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, a deal, the media library, a client portal\'s link, a skill, an automation, a client\'s request or finance figures.';

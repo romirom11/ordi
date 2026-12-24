@@ -7,8 +7,9 @@
  * apps/api/src/test/notifications.test.ts, which builds the button in the
  * email – the two must not drift apart.
  */
-import { describe, expect, it } from 'vitest';
-import { notifLink, notifText } from './notifications';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { translate } from './i18n';
+import { notifLabel, notifLink, notifText } from './notifications';
 
 const task = { projectId: 'p1', taskId: 't1' };
 
@@ -72,5 +73,22 @@ describe('notifText', () => {
 
   it('falls back to a readable type instead of the dictionary key', () => {
     expect(notifText({ type: 'something.new', entityRef: null, payload: {} }, t)).toBe('something new');
+  });
+});
+
+describe('what an app or an agent did with an automation', () => {
+  const n = (change: string) => ({ type: 'automation.changed', entityRef: 'Morning digest', payload: { automationId: 'a1', change, via: 'Claude Code' } });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each([
+    ['en', ['Claude Code created an automation: Morning digest', 'Claude Code changed your automation: Morning digest', 'Claude Code switched on your automation: Morning digest']],
+    ['uk', ['Створено автоматизацію через Claude Code: Morning digest', 'Змінено вашу автоматизацію через Claude Code: Morning digest', 'Увімкнено вашу автоматизацію через Claude Code: Morning digest']],
+  ])('says who did what, in %s, and opens it', (locale, said) => {
+    vi.stubGlobal('localStorage', { getItem: () => locale });
+    expect(['created', 'changed', 'switched_on'].map((c) => notifText(n(c), translate))).toEqual(said);
+    expect(notifLink(n('created'))).toBe('/automations?automation=a1');
+    // The bell has the name on a line of its own.
+    expect(`${notifLabel(n('created'), translate)}: Morning digest`).toBe(said[0]);
   });
 });

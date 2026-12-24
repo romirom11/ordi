@@ -47,6 +47,7 @@ extendDict({
     'dry.nothingYet': 'Nothing yet.',
     'dry.approval.always': 'Waits for approval first',
     'dry.approval.maybe': 'May wait for approval',
+    'dry.refused': 'A real run is refused this',
     'dry.hidden': 'a record you cannot open, or one that is not there',
     'dry.details': 'Details',
     'dry.caution': 'These calls were written down, not checked: a real run may still be refused one, for its rights or a wrong value.',
@@ -82,6 +83,7 @@ extendDict({
     'dry.nothingYet': 'Поки нічого.',
     'dry.approval.always': 'Спершу чекатиме на погодження',
     'dry.approval.maybe': 'Може чекати на погодження',
+    'dry.refused': 'Справжньому запуску в цьому відмовлять',
     'dry.hidden': 'запис, до якого у вас немає доступу або якого не існує',
     'dry.details': 'Подробиці',
     'dry.caution': 'Ці дії записано, а не перевірено: справжньому запуску в чомусь можуть відмовити через права або хибне значення.',
@@ -265,6 +267,7 @@ function CallLine({ call: c }: { call: DryRunCallView }) {
           {named && c.target?.context && <span className="text-muted-foreground"> · {c.target.context}</span>}
         </p>
         {c.text && <p className="mt-1 line-clamp-4 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-muted-foreground [overflow-wrap:anywhere]">{c.text}</p>}
+        {c.refused && <Badge className="mt-1 bg-destructive/10 text-destructive">{t('dry.refused')}</Badge>}
         {c.approval !== 'never' && <Badge className="mt-1 bg-warning/10 text-warning">{t(`dry.approval.${c.approval}`)}</Badge>}
         {c.arguments && Object.keys(c.arguments).length > 0 && (
           <details className="mt-1">

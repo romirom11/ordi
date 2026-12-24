@@ -5,7 +5,7 @@
  */
 import { getDb, schema, eq, and, desc, isNull, inArray } from '@ordi/db';
 import { ulid } from 'ulid';
-import { contentItemPath, quotePath, INTERNAL_EVENT_TYPES, type DomainEvent } from '@ordi/shared';
+import { AUTOMATION_CHANGES, contentItemPath, quotePath, INTERNAL_EVENT_TYPES, type DomainEvent } from '@ordi/shared';
 import { broadcaster } from '../core/events';
 import { eventAudience } from '../core/event-audience';
 import { enqueueEmail, type QueuedEmailInput } from './email-delivery';
@@ -131,7 +131,7 @@ async function notify(
       // The same news, and the same setting, as of any quote; only the words differ.
       const known = payload.kind === 'change_order' ? type.replace(/^quote\./, 'change.')
         : type === 'content.publish_due' && payload.late ? (payload.count ? 'content.publish_late_many' : 'content.publish_late')
-          : templateFor(type);
+          : templateFor(type, payload);
       const link = notificationLink(type, payload);
       const { html, text } = renderEmail({
         locale,
@@ -199,7 +199,8 @@ const NOTIFY_TEMPLATE_ALIASES: Record<string, string> = {
   'git.pr_merged': 'task.status_changed',
 };
 
-function templateFor(type: string): string {
+function templateFor(type: string, payload: Record<string, unknown>): string {
+  if (type === 'automation.changed') return `${type}.${AUTOMATION_CHANGES.find((c) => c === payload.change) ?? 'changed'}`;
   const alias = NOTIFY_TEMPLATE_ALIASES[type];
   if (alias) return alias;
   return NOTIFY_KEYS.has(type) ? type : 'generic';
@@ -234,6 +235,7 @@ export function notificationPath(type: string, payload: Record<string, unknown>)
   if (type === 'sales.work_digest') return '/crm/work';
   if (type.startsWith('agent.credential_')) return '/settings/agents';
   if (type === 'messenger.linked') return '/profile';
+  if (type === 'automation.changed') return payload.automationId ? `/automations?automation=${payload.automationId as string}` : '/automations';
   return null;
 }
 
@@ -491,6 +493,17 @@ const notifications: Consumer = {
         // the task's reporter, if someone else, gets it too.
         if (p.status === 'succeeded' || p.status === 'failed') {
           await notify(ev.id, [p.requestedBy, reporterOf(p)], 'agent.run_finished', p.ref ?? null, { ...p, outcome: p.status }, self);
+        }
+        break;
+      }
+      // A client or an agent changed what ordi does by itself in this person's name, or in the team's. Their own token
+      // and their own agent are no exception: nobody but them can tell whether they meant it.
+      case 'automation.changed': {
+        const [automation] = await getDb().db.select({ name: schema.agentAutomations.name, ownerId: schema.agentAutomations.ownerId })
+          .from(schema.agentAutomations).where(eq(schema.agentAutomations.id, ev.aggregateId));
+        if (automation) {
+          await notify(ev.id, [automation.ownerId], 'automation.changed', automation.name,
+            { automationId: ev.aggregateId, change: p.change, via: p.via, actorName: p.via, title: automation.name });
         }
         break;
       }
@@ -938,7 +951,7 @@ const agents: Consumer = {
         if (!profile.enabled) continue;
         await queueRun({
           agentUserId, taskId: p.taskId, projectId: p.projectId, trigger: 'assigned',
-          requestedBy: ev.actorId ?? null, actorType: ev.actorType ?? 'system',
+          requestedBy: ev.actorId ?? null, actorType: ev.actorType ?? 'system', originRunId: ev.originRunId ?? null,
         });
       }
       return;
@@ -970,7 +983,7 @@ const agents: Consumer = {
         const queued = await queueRun({
           agentUserId, taskId: p.taskId, projectId: p.projectId, trigger: last?.sessionId ? 'comment' : 'assigned',
           requestedBy: ev.actorId ?? null, commentId, sessionId: last?.sessionId ?? null,
-          branch: last?.branch ?? null, actorType: ev.actorType ?? 'user',
+          branch: last?.branch ?? null, actorType: ev.actorType ?? 'user', originRunId: ev.originRunId ?? null,
         });
         if (!queued) await passToFollowUp(p.taskId, agentUserId, commentId);
       }

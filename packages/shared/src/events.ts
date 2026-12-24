@@ -76,6 +76,8 @@ export const EVENT_TYPES = [
   'content.digest_due',
   // Another: an approved publication's time has come, and a person publishes it (plan 2026-12-24-004, R10).
   'content.publish_due',
+  // Another: a client or an agent made, changed or switched on an automation without anybody approving it; its owner is told.
+  'automation.changed',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -85,7 +87,7 @@ export type EventType = (typeof EVENT_TYPES)[number];
  * through a notification; the job itself is not streamed and is not offered
  * to, or sent to, outgoing webhooks.
  */
-export const INTERNAL_EVENT_TYPES: readonly EventType[] = ['sales.work_digest_due', 'content.digest_due', 'content.publish_due'];
+export const INTERNAL_EVENT_TYPES: readonly EventType[] = ['sales.work_digest_due', 'content.digest_due', 'content.publish_due', 'automation.changed'];
 
 export const AGGREGATE_TYPES = [
   'deal',
@@ -108,6 +110,7 @@ export const AGGREGATE_TYPES = [
   'content_item',
   'pull_request',
   'client_request',
+  'automation',
 ] as const;
 
 export type AggregateType = (typeof AGGREGATE_TYPES)[number];

@@ -25,6 +25,8 @@ export interface DryRunRecord {
   /** Whether a real run's call would wait for a person first, and for whom. */
   approval: McpCallApproval;
   waitingOn: string | null;
+  /** A real run may not make this call at all. */
+  refused?: boolean;
 }
 
 export interface DryRunPolicy {
@@ -53,8 +55,14 @@ export function dryRunBody({ n, approval, waitingOn }: DryRunRecord) {
   };
 }
 
+/** For a call a real run would get no further with: there is nothing to wait for and nothing it would have made. */
+const REFUSED = {
+  dryRun: true, refused: true,
+  message: 'Dry run: this call was recorded, not run. A real run would be refused it: a run started by an automation may read automations and nothing else. Leave it out, do the rest, and say so in the report.',
+};
+
 export function dryRunResult(recorded: DryRunRecord): CallToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(dryRunBody(recorded)) }] };
+  return { content: [{ type: 'text', text: JSON.stringify(recorded.refused ? REFUSED : dryRunBody(recorded)) }] };
 }
 
 /** The handler a tool that is not a read gets in a dry run: record, never run. */

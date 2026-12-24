@@ -12,6 +12,7 @@ import { logger } from '../../lib/logger';
 import { generateToken, sha256 } from '../../lib/crypto';
 import { writeActivity } from '../../core/activity';
 import { broadcaster, emit } from '../../core/events';
+import { originRunId } from '../../core/request-client';
 import { loadRolePermissions } from '../../core/rbac';
 import { accessibleProjectIds, assertProject, effectiveProjectRole } from '../../core/access';
 import { assertCanAssignAgents } from './profiles';
@@ -100,6 +101,11 @@ export interface QueueRunInput {
   /** A follow-up on the agent's own pull request (domains/reviews/follow-ups.ts). */
   followUp?: { pullRequestId: string; reviewId: string | null; buildId: string | null; round: number | null; startSha: string | null; sentBy: string | null; prUrl: string | null };
   actorType?: 'user' | 'agent' | 'system' | 'integration';
+  /**
+   * The run whose write asks for this one, null when a person does
+   * (agent_runs.origin_run_id). Left out: the run whose token made the request, if one did.
+   */
+  originRunId?: string | null;
 }
 
 /**
@@ -151,6 +157,7 @@ export async function insertTaskRun(db: DbOrTx, input: QueueRunInput): Promise<s
       trigger: input.trigger, status: 'queued', runtime: profile.runtime,
       requestedBy: input.requestedBy, commentId: input.commentId ?? null, parentRunId: input.parentRunId ?? null,
       sessionId: input.sessionId ?? null, branch: input.branch ?? null, ...input.followUp,
+      originRunId: input.originRunId === undefined ? originRunId() : input.originRunId,
     }));
   } catch (e) {
     // The partial unique index refuses a second active run per task.
@@ -292,6 +299,14 @@ export async function passToFollowUp(taskId: string, agentUserId: string, commen
   return taken.length > 0;
 }
 
+/** The run that wrote the comment as a person – an assistant turn, a personal automation's run – or null when they wrote it themselves. */
+export async function originOfComment(commentId: string): Promise<string | null> {
+  const { events } = schema;
+  const [ev] = await getDb().db.select({ originRunId: events.originRunId }).from(events)
+    .where(and(eq(events.type, 'comment.created'), eq(events.aggregateId, commentId))).limit(1);
+  return ev?.originRunId ?? null;
+}
+
 /** The comment mentioned the agent, by somebody who may put work on it: the dispatcher started it for that. */
 const mentionedToStart = (agentUserId: string) =>
   sql`exists (select 1 from ${schema.events} where ${schema.events.type} = 'comment.created' and ${schema.events.aggregateId} = ${comments.id} and ${schema.events.payload} -> 'agentMentions' @> ${JSON.stringify([agentUserId])}::jsonb)`;
@@ -325,7 +340,7 @@ async function answerWaitingComment(run: RunRow): Promise<void> {
   if (!comment?.authorId) return;
   const queued = await queueRun({
     agentUserId: agent, taskId: run.taskId, projectId: run.projectId, trigger: run.sessionId ? 'comment' : 'assigned', requestedBy: comment.authorId,
-    commentId: comment.id, parentRunId: run.id, sessionId: run.sessionId, branch: run.branch,
+    commentId: comment.id, parentRunId: run.id, sessionId: run.sessionId, branch: run.branch, originRunId: await originOfComment(comment.id),
   });
   if (!queued) await passToFollowUp(run.taskId, agent, comment.id);
 }

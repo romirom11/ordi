@@ -17,6 +17,7 @@ import { getDb, schema, eq, and, isNull, inArray, sql } from '@ordi/db';
 import { clientRequestPath, companyPath, dealPath, leadPath, type DryRunCallView, type McpCallApproval, type McpWriteToolName, type Permission } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { assertProject, isGuest } from '../../core/access';
+import { runMayNot } from '../agents/dry-run-calls';
 import { readerScope, resolveTarget, type ProposalTarget, type ReaderScope } from '../agents/proposal-summary';
 import { isPayrollCategory, seesPayroll } from '../finance/payroll';
 import { findRecurring } from '../finance/recurring-rules';
@@ -36,7 +37,7 @@ const isId = (v: string): boolean => /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(v);
 
 export type RecordKind =
   | 'task' | 'project' | 'company' | 'contact' | 'lead' | 'deal' | 'quote' | 'invoice' | 'note' | 'page' | 'space' | 'milestone' | 'cycle' | 'resource'
-  | 'activity' | 'applicant' | 'brand' | 'account' | 'content' | 'idea' | 'asset' | 'assetVersion' | 'suggestion' | 'skill'
+  | 'activity' | 'applicant' | 'brand' | 'account' | 'content' | 'idea' | 'asset' | 'assetVersion' | 'suggestion' | 'skill' | 'automation'
   | 'expense' | 'payment' | 'creditNote' | 'recurringInvoice' | 'reminderRule' | 'pullRequest' | 'review' | 'clientRequest';
 
 const may = (actor: Actor, permission: Permission): boolean => actor.access.permissions.has(permission);
@@ -76,6 +77,7 @@ const RECORDS: Record<RecordKind, (actor: Actor, id: string, scope: ReaderScope)
   asset: (a, id, s) => resolveTarget(a, 'delete_asset', { id }, s),
   suggestion: (a, id, s) => resolveTarget(a, 'accept_suggestion', { suggestionId: id }, s),
   skill: (a, id, s) => resolveTarget(a, 'update_skill', { skillId: id }, s),
+  automation: (a, id, s) => resolveTarget(a, 'update_automation', { automationId: id }, s),
   company: async (a, id) => {
     if (!may(a, 'crm.read')) return HIDDEN;
     const [r] = await getDb().db.select({ name: companies.name }).from(companies).where(and(eq(companies.id, id), isNull(companies.deletedAt)));
@@ -270,6 +272,8 @@ const SHAPES: Record<McpWriteToolName, Shape> = {
   edit_suggestion: { on: [['suggestionId', 'suggestion']] }, accept_suggestion: { on: [['suggestionId', 'suggestion']] }, snooze_suggestion: { on: [['suggestionId', 'suggestion']] },
   dismiss_suggestion: { on: [['suggestionId', 'suggestion']] }, reopen_suggestion: { on: [['suggestionId', 'suggestion']] }, update_suggestion_settings: { needs: 'anyone' },
   create_skill: { names: 'name', needs: 'anyone' }, update_skill: { on: [['skillId', 'skill']] }, delete_skill: { on: [['skillId', 'skill']] },
+  create_automation: { names: 'name', needs: 'agents.manage' }, update_automation: { on: [['automationId', 'automation']] }, delete_automation: { on: [['automationId', 'automation']] },
+  run_automation: { on: [['automationId', 'automation']] }, try_automation: { on: [['automationId', 'automation']], needs: 'agents.manage' }, stop_automation_trial: { needs: 'agents.manage' },
 };
 
 const TEXT_ARGS = ['text', 'question', 'body', 'description', 'instruction', 'note', 'reason', 'message', 'instructions', 'notes', 'subject'];
@@ -343,7 +347,7 @@ export async function describeCalls(actor: Actor, rows: CallRow[], own: boolean)
     // One without a name is known by its number in the list; one withheld stays so for the calls that build on it.
     made.set(`dry-run-${row.seq}`, withheld ? HIDDEN : { label: named || `#${row.seq}`, context: named ? on?.label ?? null : null, link: null });
     out.push({
-      id: row.id, seq: row.seq, tool: row.tool, connector: row.connector, approval: row.approval as McpCallApproval,
+      id: row.id, seq: row.seq, tool: row.tool, connector: row.connector, approval: row.approval as McpCallApproval, ...(!row.connector && runMayNot(row.tool) ? { refused: true as const } : {}),
       target: withheld ? HIDDEN : named ? { label: named, context: on?.label ?? null, link: on?.link ?? null } : on,
       becomes: withheld || missing ? null
         : (shape?.becomes && await becomesOf(shape.becomes[1], args[shape.becomes[0]])) || (shape?.changes && await changeOf(shape.changes, args)) || null,

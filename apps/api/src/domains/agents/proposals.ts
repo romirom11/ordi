@@ -27,11 +27,12 @@
 import type { ConfirmPolicy, ProposedCall, StoredProposal } from '@ordi/mcp/server';
 import { getDb, schema, eq, and, desc, sql, inArray, lte, lt, isNull, or, asc } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AGENT_PROPOSAL_TTL_DAYS, ASSISTANT_CLIENT_LABEL, MCP_PINNED_UPSERT_TOOLS, type AgentProposalStatus } from '@ordi/shared';
+import { AGENT_PROPOSAL_TTL_DAYS, ASSISTANT_CLIENT_LABEL, MCP_PINNED_UPSERT_TOOLS, type AgentProposalStatus, type AutomationProposalView } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { err } from '../../lib/errors';
 import { writeActivity } from '../../core/activity';
 import { broadcaster } from '../../core/events';
+import { actorOfToken } from '../../core/auth';
 import { loadRolePermissions } from '../../core/rbac';
 import { accessibleProjectIds, assertProject } from '../../core/access';
 import { activeRunSecrets, scrubDeep, stillCarriesSecret } from '../../core/agent-write-scrub';
@@ -42,13 +43,16 @@ import { agentActor } from './run-service';
 import { innerOutcome } from './inner-outcome';
 import { OUTCOME_UNKNOWN, runAsPerson, type PersonCallOutcome } from './run-as-person';
 import { describeProposal, readerScope, type ProposalTarget, type ReaderScope } from './proposal-summary';
-import { personalAgentAsking } from './external';
+import { personalAgent } from './external';
+import { activePeople, agentsManagers, type Person } from './people';
+import { approvalTokenName } from './approval-token';
 import { assistantHooks } from './assistant-hooks';
 import { skillVersionNow } from '../assistant/skills';
+import { AUTOMATION_PROPOSALS, automationProposal, checkAutomationProposal } from '../automations/proposals';
 
 export { OUTCOME_UNKNOWN, setApprovalTimeoutForTests } from './run-as-person';
 
-const { agentProposals, agentRuns, agentProfiles, apiTokens, users, tasks, projects, externalAgents, rolePermissions } = schema;
+const { agentProposals, agentRuns, agentProfiles, apiTokens, users, tasks, projects, externalAgents } = schema;
 
 type ProposalRow = typeof agentProposals.$inferSelect;
 type TokenRow = typeof apiTokens.$inferSelect;
@@ -77,6 +81,8 @@ export interface ProposalView {
   target: ProposalTarget;
   /** The stored arguments, only for a reader who may open the record they change. */
   arguments: Record<string, unknown> | null;
+  /** An automation as it would be left, for a reader of the arguments: what they decide on is read whole. */
+  automation: AutomationProposalView | null;
   agent: { id: string; name: string };
   runId: string | null;
   subject: string | null;
@@ -101,27 +107,6 @@ function effectiveStatus(row: ProposalRow, now = new Date()): AgentProposalStatu
 
 /* ─────────────────────────── Storing ─────────────────────────── */
 
-type Person = { id: string; name: string };
-
-/** The active people among the ids, in the order given; agents never decide. */
-async function activePeople(ids: (string | null | undefined)[]): Promise<Person[]> {
-  const wanted = [...new Set(ids.filter((id): id is string => !!id))];
-  if (!wanted.length) return [];
-  const { db } = getDb();
-  const rows = await db.select({ id: users.id, name: users.name }).from(users)
-    .where(and(inArray(users.id, wanted), eq(users.isActive, true), eq(users.actorType, 'user')));
-  return wanted.map((id) => rows.find((r) => r.id === id)).filter((r): r is Person => !!r);
-}
-
-/** Every active person holding agents.manage, the longest-standing first. */
-async function agentsManagers(): Promise<Person[]> {
-  const { db } = getDb();
-  return db.select({ id: users.id, name: users.name }).from(users)
-    .innerJoin(rolePermissions, and(eq(rolePermissions.roleId, users.roleId), eq(rolePermissions.permission, 'agents.manage')))
-    .where(and(eq(users.isActive, true), eq(users.actorType, 'user')))
-    .orderBy(asc(users.createdAt), asc(users.id));
-}
-
 /** Whether the person can open the project now; any project-less subject passes. */
 async function canOpen(userId: string, projectId: string | null): Promise<boolean> {
   if (!projectId) return true;
@@ -133,10 +118,11 @@ async function canOpen(userId: string, projectId: string | null): Promise<boolea
  * wrote the comment), else the task's reporter, else its creator, else the
  * person who set the agent up (or owns it, for a personal agent), else the
  * longest-standing holder of agents.manage – the first of them who can open
- * the run's project, since one who cannot could never decide. Null only
- * when nobody can.
+ * the run's project, since one who cannot could never decide. A team agent's
+ * automation takes one of the holders themselves (`managersOnly`): approving
+ * runs as whoever approves. Null only when nobody can.
  */
-async function waitingOnFor(agentUserId: string, run: typeof agentRuns.$inferSelect | null): Promise<Person | null> {
+async function waitingOnFor(agentUserId: string, run: typeof agentRuns.$inferSelect | null, managersOnly = false): Promise<Person | null> {
   const { db } = getDb();
   // A conversation's proposal is its person's alone (ORD-47): nobody else decides it.
   if (run?.subject === 'conversation') return (await activePeople([run.requestedBy]))[0] ?? null;
@@ -146,7 +132,8 @@ async function waitingOnFor(agentUserId: string, run: typeof agentRuns.$inferSel
   const [profile] = await db.select({ createdBy: agentProfiles.createdBy }).from(agentProfiles).where(eq(agentProfiles.userId, agentUserId));
   const [ext] = await db.select({ ownerUserId: externalAgents.ownerUserId }).from(externalAgents).where(eq(externalAgents.userId, agentUserId));
   const named = await activePeople([run?.requestedBy, task?.reporterId, task?.createdBy, profile?.createdBy, ext?.ownerUserId]);
-  for (const person of [...named, ...await agentsManagers()]) {
+  const managers = await agentsManagers();
+  for (const person of [...(managersOnly ? named.filter((p) => managers.some((m) => m.id === p.id)) : named), ...managers]) {
     if (await canOpen(person.id, run?.projectId ?? null)) return person;
   }
   return null;
@@ -177,14 +164,21 @@ async function storeProposal(token: TokenRow, call: ProposedCall): Promise<Store
   if ((token.purpose === 'run' || token.restriction) && JSON.stringify(args).includes(PASTED_SECRET_MARKER)) throw new Error(MARKER_WRITE_REFUSAL);
   // A person's own agent asks its owner and nobody else: the proposal is
   // theirs alone, as an assistant conversation's is.
-  const personal = run ? null : await personalAgentAsking(token.userId);
+  const personal = run ? null : await personalAgent(token.userId);
+  let note: string | undefined;
+  const automation = AUTOMATION_PROPOSALS.includes(call.tool);
+  if (automation) {
+    const actor = await actorOfToken(token);
+    if (!actor) throw err.unauthenticated();
+    ({ args, note } = await checkAutomationProposal(actor, call.tool, args));
+  }
   // What is approved is a change of the skill as it is now, not of whatever it has become by then.
   if ((call.tool === 'update_skill' || call.tool === 'delete_skill') && args.version === undefined) {
     args = { ...args, version: await skillVersionNow(personal?.ownerUserId ?? token.userId, String(args.skillId)) };
   }
   const waitingOn = personal
     ? (await activePeople([personal.ownerUserId]))[0] ?? null
-    : await waitingOnFor(token.userId, run ?? null);
+    : await waitingOnFor(token.userId, run ?? null, automation);
   // A proposal nobody can decide would only wait out its week: say so now.
   if (!waitingOn) throw new Error('Nobody in this workspace can approve this action (no active person who can open this project asked for the work or holds agents.manage). Do not try it again; tell the person it needs someone who can approve it.');
   const id = ulid();
@@ -203,7 +197,7 @@ async function storeProposal(token: TokenRow, call: ProposedCall): Promise<Store
   });
   if (run) await recordRunEvent(run.id, 'log', { message: `${call.tool} was not run: it waits for ${waitingOn.name} to approve it (proposal ${id}).` });
   broadcastProposal(row, run?.projectId ?? null);
-  return { proposalId: id, waitingOn: waitingOn.name };
+  return { proposalId: id, waitingOn: waitingOn.name, ...(note ? { note } : {}) };
 }
 
 /** The policy the MCP endpoint builds the catalog with for a token whose confirm policy is `irreversible`. */
@@ -274,6 +268,7 @@ async function toViews(actor: Actor, rows: ProposalRow[]): Promise<ProposalView[
     views.push({
       id: row.id, status, tool: row.tool, title: described.title, summary: described.summary, target: described.target,
       arguments: described.visible ? row.arguments as Record<string, unknown> : null,
+      automation: described.visible && AUTOMATION_PROPOSALS.includes(row.tool) ? await automationProposal(actor, row.tool, row.arguments as Record<string, unknown>, scope) : null,
       // A conversation's proposal is the ordi assistant's, made with the person's own token; so is a personal automation's.
       agent: row.subject === 'conversation' || (row.subject === 'automation' && persons.has(row.agentUserId))
         ? { id: row.agentUserId, name: ASSISTANT_CLIENT_LABEL } : person(row.agentUserId)!, runId: row.runId, subject: row.subject, taskId: task ? row.taskId : null, task,
@@ -449,7 +444,7 @@ async function runAsApprover(
   const [me] = await db.select({ roleId: users.roleId }).from(users).where(eq(users.id, actor.userId));
   if (!me) throw err.notFound('User not found');
   return innerOutcome(proposal.tool, await runAsPerson(actor, {
-    name: `approved proposal ${proposal.id}`, purpose: 'approval', tool: proposal.tool, arguments: proposal.arguments as Record<string, unknown>,
+    name: approvalTokenName(proposal.id), purpose: 'approval', tool: proposal.tool, arguments: proposal.arguments as Record<string, unknown>,
     scopes: [...(await loadRolePermissions(me.roleId))],
     ...((MCP_PINNED_UPSERT_TOOLS as readonly string[]).includes(proposal.tool) ? { pinnedUpsertTarget: proposal.targetId } : {}),
   }, (outcome) => late(innerOutcome(proposal.tool, outcome))));

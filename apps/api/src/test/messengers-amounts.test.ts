@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getDb, schema, eq, desc, sql } from '@ordi/db';
 import { ulid } from 'ulid';
-import { AMOUNTS_HIDDEN_NOTE, isMoneyKey, MCP_FINANCE_TOOLS, MCP_PAY_TOOLS, MCP_SECRET_TOOLS, MCP_TOOLS, PRIVATE_HIDDEN_NOTE } from '@ordi/shared';
+import { AMOUNTS_HIDDEN_NOTE, isMoneyKey, MCP_AUTOMATION_TOOLS, MCP_FINANCE_TOOLS, MCP_PAY_TOOLS, MCP_SECRET_TOOLS, MCP_TOOLS, PRIVATE_HIDDEN_NOTE } from '@ordi/shared';
 import { app, json } from './helpers';
 import { ANN, as, clean, connectBot, conversationsOf, idOf, link, messagesIn, playing, runTurn, say, startSuite, stopSuite, telegram, ws } from './messengers-helpers';
 import { outcomeWithoutAmounts, outcomeWithoutSecrets } from '../domains/assistant/channel';
@@ -206,7 +206,7 @@ describe('the catalog of a messenger turn', () => {
 
   it('returns no amount from any read tool (the walk)', async () => {
     const reads = READS();
-    const known = Object.entries(MCP_TOOLS).filter(([name, t]) => t.kind === 'read' && ![...MCP_FINANCE_TOOLS, ...MCP_SECRET_TOOLS].includes(name as never)).map(([name]) => name);
+    const known = Object.entries(MCP_TOOLS).filter(([name, t]) => t.kind === 'read' && ![...MCP_FINANCE_TOOLS, ...MCP_SECRET_TOOLS, ...MCP_AUTOMATION_TOOLS].includes(name as never)).map(([name]) => name);
     expect(known.filter((n) => !(n in reads)), 'new read tools: add them to READS and see that they return no amount').toEqual([]);
     const cleaned: string[] = [];
     const failed: string[] = [];

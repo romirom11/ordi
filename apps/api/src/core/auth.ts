@@ -34,13 +34,7 @@ export async function resolveActor(
   const cookieToken = getCookie(c, SESSION_COOKIE);
 
   let userId: string | null = null;
-  let tokenScopes: string[] | null = null;
-  let readOnly = false;
-  let apiTokenId: string | null = null;
-  let tokenName: string | null = null;
-  let tokenPurpose: string | null = null;
-  let runId: string | null = null;
-  let restriction: string | null = null;
+  let credential = SESSION;
 
   if (authHeader?.startsWith('Bearer ')) {
     const raw = authHeader.slice(7).trim();
@@ -61,13 +55,7 @@ export async function resolveActor(
         throw err.forbidden('This token works only through ordi\'s MCP server: call the ordi tools, where an irreversible action waits for a person to approve it.');
       }
       userId = token.userId;
-      tokenScopes = (token.scopes as string[]) ?? [];
-      readOnly = token.readOnly;
-      apiTokenId = token.id;
-      tokenName = token.name.replace(/\s*\(OAuth\)$/, '');
-      tokenPurpose = token.purpose;
-      runId = token.runId;
-      restriction = token.restriction;
+      credential = credentialOf(token);
       // Never stamped on a token revoked since it was read (the OAuth clean-up
       // may have just taken it): a revoked row keeps its last real use.
       if (opts.touch !== false) db.update(schema.apiTokens).set({ lastUsedAt: new Date() }).where(and(eq(schema.apiTokens.id, token.id), isNull(schema.apiTokens.revokedAt))).catch(() => {});
@@ -85,7 +73,35 @@ export async function resolveActor(
     userId = session.userId;
   }
 
-  if (!userId) return null;
+  return userId ? actorAs(userId, credential, isMcpInternal(c.req.header(MCP_INTERNAL_HEADER))) : null;
+}
+
+type TokenRow = typeof schema.apiTokens.$inferSelect;
+interface Credential {
+  tokenScopes: string[] | null;
+  readOnly: boolean;
+  apiTokenId: string | null;
+  tokenName: string | null;
+  tokenPurpose: string | null;
+  runId: string | null;
+  restriction: string | null;
+}
+
+/** A signed-in session: all of the role. */
+const SESSION: Credential = { tokenScopes: null, readOnly: false, apiTokenId: null, tokenName: null, tokenPurpose: null, runId: null, restriction: null };
+
+const credentialOf = (token: TokenRow): Credential => ({
+  tokenScopes: (token.scopes as string[]) ?? [], readOnly: token.readOnly, apiTokenId: token.id, tokenName: token.name.replace(/\s*\(OAuth\)$/, ''),
+  tokenPurpose: token.purpose, runId: token.runId, restriction: token.restriction,
+});
+
+/** Who a live token's calls come from, for ordi's own MCP endpoint, which checked the token itself. */
+export const actorOfToken = (token: TokenRow): Promise<Actor | null> => actorAs(token.userId, credentialOf(token), true);
+
+/** The person or agent with the reach the credential leaves them. */
+async function actorAs(userId: string, credential: Credential, viaMcp: boolean): Promise<Actor | null> {
+  const { db } = getDb();
+  const { tokenScopes, readOnly, apiTokenId, tokenName, tokenPurpose, runId, restriction } = credential;
 
   const [user] = await db.select().from(schema.users).where(eq(schema.users.id, userId));
   if (!user || !user.isActive) return null;
@@ -102,7 +118,7 @@ export async function resolveActor(
       // Asking before irreversible actions holds only if the agent cannot go
       // around ordi's MCP server, where the question is asked: its tokens are
       // then no REST credential, like a run token under the same policy.
-      if (ext.confirmIrreversible && apiTokenId && !isMcpInternal(c.req.header(MCP_INTERNAL_HEADER))) {
+      if (ext.confirmIrreversible && apiTokenId && !viaMcp) {
         throw err.forbidden('Your owner asks you to check with them before irreversible actions, so this token works only through ordi\'s MCP server: call the ordi tools, where such an action waits for their approval.');
       }
       const [owner] = await db.select({ isActive: schema.users.isActive, roleId: schema.users.roleId })

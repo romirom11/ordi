@@ -27,6 +27,7 @@ import { registerProjectBudgetTools } from './project-budget';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
 import { registerSkillTools } from './skills';
+import { registerAutomationTools } from './automations';
 import { registerSuggestionTools } from './suggestions';
 import { registerContentTools } from './content';
 import { registerContentBrandTools } from './content-brands';
@@ -78,6 +79,12 @@ export interface BuildServerOptions {
    */
   confirm?: ConfirmPolicy;
   /**
+   * A person's own agent that asks before nothing else: only saving what an
+   * automation will do waits for its owner (savesAutomation). `confirm` covers
+   * that by itself.
+   */
+  confirmSaves?: ConfirmPolicy;
+  /**
    * The token is a dry run's: every tool that is not a read records its call
    * instead of running, and the client sends nothing but reads (dry-run.ts).
    */
@@ -89,8 +96,8 @@ export interface BuildServerOptions {
    */
   pinnedUpsertTarget?: string | null;
   /**
-   * A messenger turn's catalog (restrictions.ts): no secrets or pay tools, no
-   * private data of people and, while amounts are off, no finance tools and no
+   * A messenger turn's catalog (restrictions.ts): no secrets, pay or
+   * automation tools, no private data of people and, while amounts are off, no finance tools and no
    * amounts in what the others return.
    */
   restrict?: Restrictions;
@@ -104,7 +111,7 @@ export interface BuildServerOptions {
 
 export function buildServer(client: OrdiClient, options: BuildServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'ordi', version: '1.0.0' });
-  const registry = annotateTools(server, options.preload, options.confirm, options.dryRun, options.restrict);
+  const registry = annotateTools(server, options.preload, options.confirm, options.dryRun, options.restrict, options.confirmSaves);
   refuseUnknownArguments(server);
 
   // Every write goes through one decode pass: whatever tool the text arrives
@@ -305,6 +312,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerMyTasksTool(server, client);
   registerSuggestionTools(server, client, { confirm: options.confirm });
   registerSkillTools(server, client, { answersInMessenger: options.answersInMessenger });
+  registerAutomationTools(server, client);
 
   server.tool('get_project_status', 'Project details and task summary. description comes back as plain text, version is what update_project takes as expectedVersion.', { projectId: z.string() },
   ({ projectId }) => wrap(async () => {

@@ -15,6 +15,7 @@ import { Link } from '../../lib/router';
 import { useT, extendDict } from '../../lib/i18n';
 import { Badge, Button, Input, Spinner, cn, fmtRelative } from '../ui';
 import { toast } from '../overlays';
+import { AutomationProposal } from '../automations/AutomationProposal';
 
 const titles = (locale: 'en' | 'uk') => Object.fromEntries(Object.entries(PROPOSAL_TITLES).map(([tool, title]) => [`proposal.tool.${tool}`, title[locale]]));
 
@@ -120,15 +121,16 @@ export function ProposalCard({ proposal: p, showTask = false }: {
   const label = p.target.label ?? t('proposal.hidden');
 
   return (
-    <div className="flex min-w-0 items-start gap-3 px-3 py-2.5 text-[13px]">
+    // An automation's text is read before it is approved: where there is no room beside it, the buttons go under it.
+    <div className={cn('flex min-w-0 items-start gap-3 px-3 py-2.5 text-[13px]', p.automation && 'flex-wrap')}>
       <ShieldAlert size={15} className={cn('mt-0.5 shrink-0', p.status === 'pending' ? 'text-warning' : 'text-faint')} aria-hidden />
-      <div className="min-w-0 flex-1">
+      <div className={cn('min-w-0', p.automation ? 'flex-[1_1_min(24rem,calc(100%-2rem))]' : 'flex-1')}>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="font-medium">{title}</span>
           {p.target.link && p.target.label
             ? <Link to={p.target.link} className="min-w-0 truncate text-primary hover:underline">{label}</Link>
             : <span className={cn('min-w-0 truncate', !p.target.label && 'italic text-muted-foreground')}>{label}</span>}
-          {p.target.context && <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">· {p.target.context}</span>}
+          {p.target.context && !p.automation && <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">· {p.target.context}</span>}
           {p.status !== 'pending' && <Badge className={statusClass(p.status)}>{t(`proposal.status.${p.status}`, p.status)}</Badge>}
         </div>
         <p className="mt-0.5 truncate text-xs text-faint">
@@ -147,6 +149,7 @@ export function ProposalCard({ proposal: p, showTask = false }: {
         </p>
         {p.declineReason && <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">{p.declineReason}</p>}
         {p.error && <p className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs text-destructive">{p.error}</p>}
+        {p.automation && <AutomationProposal automation={p.automation} />}
         {p.arguments && (
           // Approving a skill's text counts as having read it (api: assistant/skills.ts), so it is not folded away.
           <details className="mt-1" open={p.status === 'pending' && ['create_skill', 'update_skill'].includes(p.tool)}>
@@ -176,7 +179,7 @@ export function ProposalCard({ proposal: p, showTask = false }: {
         )}
       </div>
       {p.canDecide && !declining && (
-        <div className="flex shrink-0 items-center gap-1">
+        <div className={cn('flex shrink-0 items-center gap-1', p.automation && 'ml-auto')}>
           <Button size="xs" onClick={() => approve.mutate()} disabled={busy}>
             {approve.isPending ? <Spinner className="h-3 w-3" /> : <Check size={12} />} {t('proposal.approve')}
           </Button>

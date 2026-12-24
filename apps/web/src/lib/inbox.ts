@@ -4,7 +4,7 @@
  * the bell's – are tested on their own.
  */
 import { useQuery } from '@tanstack/react-query';
-import type { MessengerProvider } from '@ordi/shared';
+import type { AutomationProposalView, MessengerProvider } from '@ordi/shared';
 import { api } from './api';
 import { notifLink } from './notifications';
 
@@ -61,6 +61,8 @@ export interface AgentProposal {
   summary: string;
   target: { label: string | null; context: string | null; link: string | null };
   arguments: Record<string, unknown> | null;
+  /** An automation as it would be left: read whole by whoever decides. */
+  automation: AutomationProposalView | null;
   agent: { id: string; name: string };
   runId: string | null;
   subject: string | null;

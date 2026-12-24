@@ -11,7 +11,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronRight, Pencil, Play, Plus, Repeat, Trash2, User } from 'lucide-react';
 import {
   AGENT_RUN_ACTIVE_STATUSES, AUTOMATION_DEFAULTS, AUTOMATION_MIN_INTERVAL_MINUTES, AUTOMATION_NOTIFY, TRIGGER_EVENT_TYPES, eventPlaceholders, filterableFields, isPullRequestTrigger,
-  timeZoneCity, unknownPlaceholderMessage, unknownPlaceholders,
+  unknownPlaceholderMessage, unknownPlaceholders,
   type AutomationEvent, type AutomationNotify, type AutomationSchedule, type AutomationVersion, type EventFilterKind, type TriggerEventType,
 } from '@ordi/shared';
 import { api, ApiError } from '../lib/api';
@@ -30,6 +30,7 @@ import { useCompanies, useDealStages, useProjectsLookup } from '../components/cr
 import { useBoundRepositories, useContentBrands } from '../lib/queries';
 import { useModules } from '../components/ModuleGate';
 import { TryIt } from '../components/automations/TryIt';
+import { cityOf, fill, useTriggerWords, weekdayName } from '../components/automations/words';
 import { SkillDialog } from '../components/skills/SkillDialog';
 import { SkillsList } from '../components/skills/SkillsList';
 import '../components/skills/i18n';
@@ -41,9 +42,6 @@ extendDict({
     'auto.emptyTitle': 'No automations yet',
     'auto.emptyHint': 'Save an instruction – "every Monday at 09:00, summarize my open deals and what is due this week" – and ordi runs it on schedule. The report lands in your Inbox.',
     'auto.loadFailed': 'Could not load automations',
-    'auto.asMe': 'As you',
-    'auto.asAgent': 'As {name}',
-    'auto.off': 'Off',
     'auto.next': 'Next {when}',
     'auto.nothingScheduled': 'Nothing scheduled',
     'auto.listening': 'Waits for its event',
@@ -68,21 +66,12 @@ extendDict({
     'auto.deleted': 'Automation deleted',
     'auto.saved': 'Automation saved',
     'auto.actionFailed': 'Could not do that',
-    'auto.instruction': 'Instruction',
     'auto.schedule': 'Schedule',
-    'auto.startsOn': 'Starts',
-    'auto.runAs': 'Runs as',
     'auto.owner': 'Owner',
     'auto.madeBy': 'Made by',
     'auto.madeBy.created': 'Created by {name} via {app}',
     'auto.madeBy.changed': 'Last changed via {app}',
-    'auto.limits': 'Limits',
-    'auto.limitsValue': '{turns} steps · {minutes} min a run · {perHour} runs an hour',
-    'auto.notify': 'Inbox',
-    'auto.notify.when_found': 'When there is something to report',
-    'auto.notify.always': 'Every report, even an empty one',
     'auto.notifyHint': 'Failures, questions and proposals always arrive. Every run stays in Recent runs.',
-    'auto.notify.needs_attention': 'Only when it needs me, fails or proposes something',
     'auto.recentRuns': 'Recent runs',
     'auto.noRuns': 'No runs yet. Run it now to see what it reports.',
     'auto.trigger.schedule': 'on schedule',
@@ -125,51 +114,11 @@ extendDict({
     'auto.form.startsOn.event': 'When something happens in the workspace',
     'auto.form.event': 'Event',
     'auto.form.any': 'Any',
-    'auto.form.filter.project': 'Project',
-    'auto.form.filter.company': 'Company',
-    'auto.form.filter.deal_stage': 'Deal stage',
-    'auto.form.filter.brand': 'Brand',
-    'auto.form.filter.repository': 'Repository',
     'auto.form.forks': 'Also start on pull requests from forks',
     'auto.form.forksHint': 'On a public repository anyone can open one. The run can read its title and branch name, and it works with the access of whoever it runs as.',
-    'auto.forks': 'From forks',
-    'auto.forks.on': 'Start it too',
-    'auto.forks.off': 'Do not start it',
     'auto.form.placeholders': 'Placeholders, filled in from the event:',
     'auto.form.eventHint': 'It starts only on events that whoever it runs as can see. What an automation run does starts no other automation.',
-    // the event in words, after "When"
-    'auto.event.words': 'When {event}',
-    'auto.event.task.created': 'a task is created',
-    'auto.event.task.updated': 'a task is edited',
-    'auto.event.task.status_changed': 'a task changes status',
-    'auto.event.task.assigned': 'a task is assigned',
-    'auto.event.comment.created': 'someone comments on a task',
-    'auto.event.project.created': 'a project is created',
-    'auto.event.lead.created': 'a lead is created',
-    'auto.event.deal.stage_changed': 'a deal moves to another stage',
-    'auto.event.deal.won': 'a deal is won',
-    'auto.event.deal.lost': 'a deal is lost',
-    'auto.event.quote.accepted': 'a client accepts a quote',
-    'auto.event.quote.declined': 'a client declines a quote',
-    'auto.event.invoice.created': 'an invoice is created',
-    'auto.event.invoice.sent': 'an invoice is sent',
-    'auto.event.invoice.overdue': 'an invoice becomes overdue',
-    'auto.event.invoice.paid': 'an invoice is paid',
-    'auto.event.payment.recorded': 'a payment is recorded',
-    'auto.event.content.submitted': 'a publication is submitted for review',
-    'auto.event.content.approved': 'a publication is approved',
-    'auto.event.content.returned': 'a publication is returned with a correction',
-    'auto.event.content.published': 'a publication is marked published',
-    'auto.event.pull_request.opened': 'a pull request is opened',
-    'auto.event.pull_request.updated': 'a pull request gets new commits',
-    'auto.event.pull_request.merged': 'a pull request is merged',
-    'auto.event.pull_request.ci_failed': 'checks fail on a pull request',
     // the schedule in words
-    'auto.sched.weekly': 'Every {days} at {time}, {city} time',
-    'auto.sched.daily': 'Every day at {time}, {city} time',
-    'auto.sched.minutes': 'Every {n} minutes',
-    'auto.sched.hours': 'Every {n} h',
-    'auto.sched.once': 'Once, {date} at {time}, {city} time',
   },
   uk: {
     'auto.subtitle': 'Інструкції, які ordi виконує за розкладом або коли щось стається',
@@ -177,9 +126,6 @@ extendDict({
     'auto.emptyTitle': 'Автоматизацій ще немає',
     'auto.emptyHint': 'Збережіть інструкцію – «щопонеділка о 09:00 підсумуй мої відкриті угоди та що треба зробити цього тижня» – і ordi виконуватиме її за розкладом. Звіт приходить у Вхідні.',
     'auto.loadFailed': 'Не вдалося завантажити автоматизації',
-    'auto.asMe': 'Від вашого імені',
-    'auto.asAgent': 'Від імені {name}',
-    'auto.off': 'Вимкнено',
     'auto.next': 'Наступний запуск {when}',
     'auto.nothingScheduled': 'Нічого не заплановано',
     'auto.listening': 'Чекає на свою подію',
@@ -204,21 +150,12 @@ extendDict({
     'auto.deleted': 'Автоматизацію видалено',
     'auto.saved': 'Автоматизацію збережено',
     'auto.actionFailed': 'Не вдалося виконати дію',
-    'auto.instruction': 'Інструкція',
     'auto.schedule': 'Розклад',
-    'auto.startsOn': 'Запускається',
-    'auto.runAs': 'Від чийого імені',
     'auto.owner': 'Власник',
     'auto.madeBy': 'Походження',
     'auto.madeBy.created': 'Створено: {name}, через {app}',
     'auto.madeBy.changed': 'Востаннє змінено через {app}',
-    'auto.limits': 'Ліміти',
-    'auto.limitsValue': 'кроків: {turns} · {minutes} хв на запуск · запусків на годину: {perHour}',
-    'auto.notify': 'Вхідні',
-    'auto.notify.when_found': 'Коли є про що звітувати',
-    'auto.notify.always': 'Кожен звіт, навіть порожній',
     'auto.notifyHint': 'Помилки, запитання та пропозиції надходять завжди. Кожен запуск видно в останніх запусках.',
-    'auto.notify.needs_attention': 'Лише коли потрібен я, сталася помилка або є пропозиція',
     'auto.recentRuns': 'Останні запуски',
     'auto.noRuns': 'Запусків ще не було. Запустіть зараз, щоб побачити звіт.',
     'auto.trigger.schedule': 'за розкладом',
@@ -260,92 +197,14 @@ extendDict({
     'auto.form.startsOn.event': 'Коли щось стається в робочому просторі',
     'auto.form.event': 'Подія',
     'auto.form.any': 'Будь-який',
-    'auto.form.filter.project': 'Проєкт',
-    'auto.form.filter.company': 'Компанія',
-    'auto.form.filter.deal_stage': 'Етап угоди',
-    'auto.form.filter.brand': 'Бренд',
-    'auto.form.filter.repository': 'Репозиторій',
     'auto.form.forks': 'Запускати й на пулреквести з форків',
     'auto.form.forksHint': 'У публічному репозиторії такий пулреквест може відкрити будь-хто. Запуск може прочитати його назву й назву гілки, а працює він із доступом того, від чийого імені запущений.',
-    'auto.forks': 'З форків',
-    'auto.forks.on': 'Теж запускають',
-    'auto.forks.off': 'Не запускають',
     'auto.form.placeholders': 'Підстановки, які заповнюються з події:',
     'auto.form.eventHint': 'Вона працює від імені того, кого ви обрали, тож запускається лише на події, які він бачить. Те, що робить запуск автоматизації, не запускає інших автоматизацій.',
-    'auto.event.words': 'Коли {event}',
-    'auto.event.task.created': 'створено задачу',
-    'auto.event.task.updated': 'задачу змінено',
-    'auto.event.task.status_changed': 'задача змінює статус',
-    'auto.event.task.assigned': 'задачу призначено',
-    'auto.event.comment.created': 'хтось коментує задачу',
-    'auto.event.project.created': 'створено проєкт',
-    'auto.event.lead.created': 'створено лід',
-    'auto.event.deal.stage_changed': 'угода переходить на інший етап',
-    'auto.event.deal.won': 'угоду виграно',
-    'auto.event.deal.lost': 'угоду програно',
-    'auto.event.quote.accepted': 'клієнт приймає комерційну пропозицію',
-    'auto.event.quote.declined': 'клієнт відхиляє комерційну пропозицію',
-    'auto.event.invoice.created': 'створено рахунок',
-    'auto.event.invoice.sent': 'рахунок надіслано',
-    'auto.event.invoice.overdue': 'рахунок прострочено',
-    'auto.event.invoice.paid': 'рахунок оплачено',
-    'auto.event.payment.recorded': 'записано оплату',
-    'auto.event.content.submitted': 'публікацію надіслано на погодження',
-    'auto.event.content.approved': 'публікацію погоджено',
-    'auto.event.content.returned': 'публікацію повернуто на виправлення',
-    'auto.event.content.published': 'публікацію позначено опублікованою',
-    'auto.event.pull_request.opened': 'відкрито пулреквест',
-    'auto.event.pull_request.updated': 'у пулреквесті нові коміти',
-    'auto.event.pull_request.merged': 'пулреквест змерджено',
-    'auto.event.pull_request.ci_failed': 'у пулреквесті впали перевірки',
-    'auto.sched.weekly': '{days} о {time} (час: {city})',
-    'auto.sched.daily': 'Щодня о {time} (час: {city})',
-    'auto.sched.minutes': 'Кожні {n} хв',
-    'auto.sched.hours': 'Кожні {n} год',
-    'auto.sched.once': 'Один раз, {date} о {time} (час: {city})',
   },
 });
 
-const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{(\w+)\}/g, (_m, k: string) => String(vars[k] ?? ''));
 const ACTIVE: readonly string[] = AGENT_RUN_ACTIVE_STATUSES;
-/** The zone shown before the workspace's has loaded: the one ordi defaults to. */
-const DEFAULT_ZONE = 'Europe/Kyiv';
-
-/** "Monday" in the app's language; 1 = Monday … 7 = Sunday. */
-function weekdayName(day: number, locale: string, style: 'long' | 'short' = 'long'): string {
-  // 1 January 2024 was a Monday.
-  return new Intl.DateTimeFormat(locale === 'uk' ? 'uk-UA' : 'en-US', { weekday: style, timeZone: 'UTC' }).format(new Date(Date.UTC(2024, 0, day)));
-}
-
-function cityOf(timeZone: string | undefined, locale: string): string {
-  const tz = timeZone ?? DEFAULT_ZONE;
-  return locale === 'uk' && tz === 'Europe/Kyiv' ? 'Київ' : timeZoneCity(tz);
-}
-
-/** The schedule in words (R39): "Every Monday at 09:00, Kyiv time". */
-function useScheduleWords(): (s: AutomationSchedule) => string {
-  const t = useT();
-  const locale = useLocale();
-  return (s) => {
-    if (s.kind === 'interval') {
-      return s.minutes % 60 === 0 ? fill(t('auto.sched.hours'), { n: s.minutes / 60 }) : fill(t('auto.sched.minutes'), { n: s.minutes });
-    }
-    const city = cityOf(s.timezone, locale);
-    if (s.kind === 'once') return fill(t('auto.sched.once'), { date: s.date, time: s.time, city });
-    if (s.days.length === 7) return fill(t('auto.sched.daily'), { time: s.time, city });
-    const days = s.days.map((d) => weekdayName(d, locale)).join(', ');
-    const words = fill(t('auto.sched.weekly'), { days, time: s.time, city });
-    return words.charAt(0).toUpperCase() + words.slice(1);
-  };
-}
-
-/** What starts it, in words: its schedule, or "When a task is created". */
-function useTriggerWords(): (a: Pick<Automation, 'schedule' | 'event'>) => string {
-  const t = useT();
-  const schedule = useScheduleWords();
-  return (a) => (a.event ? fill(t('auto.event.words'), { event: t(`auto.event.${a.event.type}`, a.event.type) }) : a.schedule ? schedule(a.schedule) : '');
-}
-
 function errorText(e: unknown, fallback: string): string {
   return e instanceof ApiError ? e.message : fallback;
 }

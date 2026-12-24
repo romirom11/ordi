@@ -227,8 +227,8 @@ describe('what made it', () => {
     const client = { ...session, tokenScopes: [...session.access.permissions], tokenName: 'Claude Code' };
     const made = await createAutomation(client, automationInputSchema.parse({ name: 'By a client', instruction: 'Look.', runAs: 'me', schedule: { kind: 'interval', minutes: 60 } }));
     expect(made).toMatchObject({ createdVia: 'Claude Code', changedVia: null, owner: { id: userId } });
-    expect(writtenVia({ ...client, clientLabel: ASSISTANT_CLIENT_LABEL })).toBe(ASSISTANT_CLIENT_LABEL);
-    expect(writtenVia({ ...client, actorType: 'agent', name: 'Coder', tokenName: 'run-1' })).toBe('Coder');
+    expect(await writtenVia({ ...client, clientLabel: ASSISTANT_CLIENT_LABEL })).toBe(ASSISTANT_CLIENT_LABEL);
+    expect(await writtenVia({ ...client, actorType: 'agent', name: 'Coder', tokenName: 'run-1' })).toBe('Coder');
   });
 
   it('follows the last change of its instruction or trigger, and forgets it after a change by hand', async () => {
@@ -355,7 +355,7 @@ describe('who may', () => {
     expect(actions).toEqual(expect.arrayContaining(['created', 'updated']));
   });
 
-  it('see a personal automation: its owner alone, from a signed-in session', async () => {
+  it('see a personal automation: its owner alone', async () => {
     at('2026-11-20T10:00:00Z');
     const mine = await create('member', { name: 'Private' });
     expect((await as('owner').get(`/automations/${mine.id}`)).status).toBe(404);
@@ -364,13 +364,6 @@ describe('who may', () => {
     expect((await json(as('owner').get('/automations'))).data.some((a: { id: string }) => a.id === mine.id)).toBe(false);
     // Without assistant.use (a guest) there is no personal automation to make.
     expect((await as('guest').post('/automations', { name: 'x', instruction: 'x', runAs: 'me', schedule: { kind: 'interval', minutes: 60 } })).status).toBe(403);
-    // An API token, however wide, does not manage automations: a personal one runs with the whole role.
-    const raw = `ordi_${generateToken(24)}`;
-    await getDb().db.insert(apiTokens).values({
-      id: ulid(), userId: users.member!.userId, name: 'CLI', hash: sha256(raw), prefix: raw.slice(0, 12), scopes: ['assistant.use', 'projects.read'], readOnly: false,
-    });
-    const bearer = await app.request('/api/v1/automations', { headers: { authorization: `Bearer ${raw}` } });
-    expect(bearer.status).toBe(403);
     // The owner deletes it, and the activity log keeps that.
     expect((await as('member').del(`/automations/${mine.id}`)).status).toBe(204);
     const actions = (await getDb().db.select().from(activityLog).where(eq(activityLog.entityId, mine.id))).map((a) => a.action);

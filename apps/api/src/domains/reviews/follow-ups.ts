@@ -18,7 +18,7 @@ import { FOLLOW_UP_ROUNDS, textToDoc, type ReviewComparison, type ReviewFinding,
 import type { Actor } from '../../context';
 import { assertProject, effectiveProjectRole, userCanOpenProject } from '../../core/access';
 import { broadcaster, publishEvent } from '../../core/events';
-import { withRunOrigin } from '../../core/request-client';
+import { originRunId, withRunOrigin } from '../../core/request-client';
 import { ApiException } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { agentAssignRefusals } from '../agents/profiles';
@@ -214,6 +214,8 @@ export async function sendToAuthor(tx: DbOrTx, pr: PullRequestRow, errand: Erran
     // Nobody's access to project secrets, whoever sent it: `sentBy` is only told (R28).
     requestedBy: null,
     parentRunId: earlier[0]?.id ?? null, sessionId: earlier.find((r) => r.sessionId)?.sessionId ?? null, branch: pr.headRef,
+    // Sent by hand, it is a person's. Else its round says that nobody asked (automations/access.ts), whatever run led here.
+    originRunId: byHand ? null : originRunId(),
     actorType: errand.by.kind === 'ordi' ? 'system' : errand.by.kind === 'agent' ? 'agent' : 'user',
     followUp: {
       pullRequestId: pr.id, reviewId: errand.reviewId, buildId: errand.buildId ?? null, round: byHand ? null : used + 1, startSha: byHand ? null : errand.headSha,

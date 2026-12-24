@@ -17,7 +17,7 @@ import { serve, type ServerType } from '@hono/node-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { getDb, schema, eq, and, desc, inArray, sql } from '@ordi/db';
-import { MCP_TOOLS, mcpToolsOfKind, type AutomationDryRunView, type McpToolMeta, type McpToolName, type McpWriteToolName } from '@ordi/shared';
+import { MCP_TOOLS, MCP_AUTOMATION_TOOLS, mcpToolsOfKind, type AutomationDryRunView, type McpToolMeta, type McpToolName, type McpWriteToolName } from '@ordi/shared';
 import { ulid } from 'ulid';
 import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { addCredential, addProjectMember, createAgent, drainOutbox, setupWorkspace, startTestMcpServer, type TestMcpServer, type Workspace } from './agents-helpers';
@@ -226,10 +226,14 @@ async function fixtures(): Promise<void> {
     edit_suggestion: { suggestionId: none, edits: {} }, accept_suggestion: { suggestionId: none, action: 'a', rev: 'r' }, snooze_suggestion: { suggestionId: none, until: 'tomorrow' }, dismiss_suggestion: { suggestionId: none },
     reopen_suggestion: { suggestionId: none }, update_suggestion_settings: { scope: 'mine', enabled: false },
     create_skill: { name: 'New one', instruction: 'Do it.' }, update_skill: { skillId: skill.id, instruction: 'X' }, delete_skill: { skillId: skill.id },
+    create_automation: { name: 'New one', instruction: 'Look.', schedule: { kind: 'interval', minutes: 60 } }, update_automation: { automationId: none, enabled: true }, delete_automation: { automationId: none },
+    run_automation: { automationId: none }, try_automation: { automationId: none }, stop_automation_trial: { trialId: none },
   };
 }
 
 const WRITES = mcpToolsOfKind('write', 'destructive') as McpWriteToolName[];
+/** What a run of an automation is refused, dry or real. */
+const AUTOMATION: readonly string[] = MCP_AUTOMATION_TOOLS;
 
 beforeAll(async () => {
   await resetDb();
@@ -299,7 +303,10 @@ describe('a dry run changes nothing', () => {
     expect(refused).toEqual([]);
     expect(await everything()).toEqual(before);
     expect(outside).toEqual([]);
-    for (const [i, name] of WRITES.entries()) expect(answers.get(name), name).toMatchObject({ dryRun: true, placeholder: `dry-run-${i + 1}` });
+    for (const [i, name] of WRITES.entries()) expect(answers.get(name), name).toMatchObject({ dryRun: true, ...(AUTOMATION.includes(name) ? { refused: true } : { placeholder: `dry-run-${i + 1}` }) });
+    // What a real run may not do is said to be refused, and never to wait for somebody.
+    expect(view.calls.filter((c) => AUTOMATION.includes(c.tool)).map((c) => c.approval)).toEqual(WRITES.filter((n) => AUTOMATION.includes(n)).map(() => 'never'));
+    expect(view.calls.filter((c) => c.refused).map((c) => c.tool)).toEqual(WRITES.filter((n) => AUTOMATION.includes(n)));
     expect(view.calls.map((c) => c.tool)).toEqual(WRITES);
     expect(view).toMatchObject({ status: 'succeeded', summary: 'Done.', wouldReport: true });
     // Whose approval a real run would wait for is the identity's: a person's always, this agent's never.
@@ -380,7 +387,7 @@ describe('its token', () => {
     method, headers: { authorization: `Bearer ${raw}`, 'content-type': 'application/json', ...mcpInternalHeaders() }, ...(method === 'GET' ? {} : { body }),
   });
 
-  it('is refused by every write route there is but the writing brief', async () => {
+  it('is refused by every write route there is but the two that only read', async () => {
     const raw = await token(true);
     // These take no person's token at all: they check their own credentials, or none.
     const elsewhere = ['/api/v1/oauth/', '/api/v1/mcp', '/api/v1/agent-worker/', '/api/v1/messengers/telegram/webhook', '/api/v1/integrations/slack/events', '/api/v1/integrations/slack/interactivity'];
@@ -395,7 +402,7 @@ describe('its token', () => {
       const res = await send(raw, method, path.replace(/:\w+(\{[^}]*\})?/g, ids.company!));
       if (res.status !== 403 || !/dry run/.test(await res.text())) passed.push(route);
     }
-    expect(passed).toEqual(['POST /api/v1/content/writing-brief']);
+    expect(passed.sort()).toEqual(['POST /api/v1/automations/matching-events', 'POST /api/v1/content/writing-brief']);
     expect(await everything()).toEqual(before);
   }, 120_000);
 
@@ -490,8 +497,8 @@ describe('what the person sees', () => {
     expect((await describeCalls(guest, about, false)).map((c) => [c.target?.label ?? null, c.text, !!c.arguments])).toEqual([[null, null, false], [null, null, false], ['Project AUT', null, true]]);
     // Somebody in no project, with no part of the workspace to read. Made afresh: a request's actor carries what it has already looked up.
     const none: Actor = { ...await agentActor(users.sales!.userId), access: await buildAccessContext(users.sales!.userId, new Set(['agents.manage']), false, 'user') };
-    // What is nobody's record: the workspace's own vocabulary and settings.
-    const open = ['create_custom_field', 'update_custom_field', 'update_suggestion_settings', 'create_skill'].sort();
+    // What is nobody's record: the workspace's own vocabulary and settings, and what is for whoever manages agents.
+    const open = ['create_custom_field', 'update_custom_field', 'update_suggestion_settings', 'create_skill', 'create_automation', 'stop_automation_trial'].sort();
     const seen = await describeCalls(none, rows, false);
     expect(seen.filter((c) => c.arguments).map((c) => c.tool).sort()).toEqual(open);
     expect(seen.filter((c) => c.text || c.becomes || c.target?.label).map((c) => c.tool).sort()).toEqual(open);
