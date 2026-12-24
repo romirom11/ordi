@@ -22,6 +22,7 @@ import { registerInvoiceTools } from './finance-invoices';
 import { registerQuoteTools } from './finance-quotes';
 import { registerRecurringInvoiceTools } from './finance-recurring';
 import { registerReminderTools } from './finance-reminders';
+import { registerProjectBudgetTools } from './project-budget';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
 import { registerSkillTools } from './skills';
@@ -730,6 +731,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerQuoteTools(server, client);
   registerRecurringInvoiceTools(server, client, { confirm: options.confirm });
   registerReminderTools(server, client, { confirm: options.confirm });
+  registerProjectBudgetTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentBrandTools(server, client, { confirm: options.confirm });

@@ -42,6 +42,8 @@ function fill(pattern: string, ids: Record<string, string>): string {
 export const taskPath = (projectId: string, id: string): string => fill(RECORD_ROUTES.task.pattern, { projectId, id });
 /** A project: /projects/<id>. */
 export const projectPath = (id: string): string => fill(RECORD_ROUTES.project.pattern, { id });
+/** A project with the details of its budget open: /projects/<id>?budget=details. */
+export const projectBudgetPath = (projectId: string): string => `${projectPath(projectId)}?budget=details`;
 /** A company: /companies/<id>. */
 export const companyPath = (id: string): string => fill(RECORD_ROUTES.company.pattern, { id });
 /** A lead: /leads/<id>. */

@@ -46,6 +46,7 @@ export * from './calc/payment-accounts';
 export * from './calc/git-mentions';
 export * from './calc/fractional';
 export * from './calc/cost';
+export * from './calc/budget';
 export * from './calc/aging';
 export * from './calc/dates';
 export * from './calc/schedule';

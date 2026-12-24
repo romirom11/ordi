@@ -12,6 +12,8 @@ export const weekdayOf = (day: string): number => new Date(`${day}T00:00:00Z`).g
 
 export interface WorkCalendar {
   timeZone: string;
+  /** 1 Monday … 7 Sunday. */
+  workingDays: readonly number[];
   /** Today in the workspace, YYYY-MM-DD. */
   today: string;
   dayOf(at: Date): string;
@@ -54,7 +56,7 @@ export async function workCalendar(db: CheckReader, now: Date): Promise<WorkCale
     return n;
   };
   return {
-    timeZone, today, workingDaysSince, dayOf, nextWorkingDay, addWorkingDays,
+    timeZone, workingDays: [...working], today, workingDaysSince, dayOf, nextWorkingDay, addWorkingDays,
     waited: (at, n) => now.getTime() - at.getTime() >= n * DAY_MS && addWorkingDays(dayOf(at), n) <= today,
   };
 }

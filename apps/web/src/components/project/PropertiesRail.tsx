@@ -14,6 +14,7 @@ import {
   type UserLite, type CompanyLite, type ProjectStatus,
 } from './pickers';
 import { ProjectProgressPanel } from './ProjectProgress';
+import { ProjectBudget } from './budget/ProjectBudget';
 import { useT, extendDict } from '../../lib/i18n';
 import { useHasTeammates, useSolo } from '../../lib/solo';
 
@@ -148,6 +149,8 @@ export function PropertiesRail({ project, users, canWrite, canManageMembers, onP
           />
         </RailField>
       </div>
+
+      <ProjectBudget projectId={project.id} companyId={project.companyId} canSet={canManageMembers} />
 
       {/* Progress (scope / started / completed + burnup) */}
       <ProjectProgressPanel projectId={project.id} />

@@ -77,13 +77,13 @@ function useRateMutation<V>(projectId: string, mutationFn: (v: V) => Promise<unk
     mutationFn,
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('common.saveFailed')),
     onSettled: () => {
-      for (const queryKey of [ratesKey(projectId), ['projects-without-rate'], ['bill-hours'], ['timeReport']]) void qc.invalidateQueries({ queryKey });
+      for (const queryKey of [ratesKey(projectId), ['project-budget', projectId], ['projects-without-rate'], ['bill-hours'], ['timeReport']]) void qc.invalidateQueries({ queryKey });
     },
   });
 }
 
 /** What the rates of this project are offered in: the client's currency, which is what its invoices are in, else the workspace's. */
-function useRateCurrency(companyId?: string | null): { suggested: string; options: (current: string) => string[] } {
+export function useRateCurrency(companyId?: string | null): { suggested: string; options: (current: string) => string[] } {
   const can = useCan();
   const wsQ = useQuery<{ defaultCurrency?: string }>({
     queryKey: ['workspace-settings'],

@@ -37,6 +37,7 @@ const FEED_VISIBILITY: Record<string, Permission> = {
   overhead_settings: 'finance.read_costs',
   time_entry: 'time.read_all',
   project_rate: 'time.manage',
+  project_budget: 'finance.read',
   kb_space: 'kb.read',
   kb_page: 'kb.read',
   kb_page_comment: 'kb.read',
@@ -88,7 +89,7 @@ export const PRIVATE_ACTIVITY_TYPES: readonly string[] = ['project_secret', 'con
 const PRIVATE_ACTIVITY = new Set(PRIVATE_ACTIVITY_TYPES);
 
 /** Where an activity record lives: entity type -> the project or space that owns it. */
-const PROJECT_SCOPED = new Set(['project', 'task', 'comment', 'cycle', 'time_entry', 'project_rate', 'allocation']);
+const PROJECT_SCOPED = new Set(['project', 'task', 'comment', 'cycle', 'time_entry', 'project_rate', 'project_budget', 'allocation']);
 /** Project-owned rows that may be hard-deleted: their project is also read from their own trail. */
 const ROW_PROJECT: Record<string, { table: typeof schema.timeEntries | typeof schema.projectRates | typeof schema.allocations }> = {
   time_entry: { table: schema.timeEntries },
@@ -144,7 +145,8 @@ export async function activityOwners(rows: { entityType: string; entityId: strin
   const spaceOf = new Map<string, string>();
   const pageMetaOf = new Map<string, PageVisibilityMeta>();
 
-  for (const id of idsOf('project')) projectOf.set(id, id);
+  // The money of a project's budget: its trail is kept under the project's own id.
+  for (const id of [...idsOf('project'), ...idsOf('project_budget')]) projectOf.set(id, id);
   for (const id of idsOf('kb_space')) spaceOf.set(id, id);
 
   const taskIds = idsOf('task');
@@ -343,7 +345,9 @@ export async function scopeActivityToResources<T extends { entityType: string; e
   actor: Actor,
   all: T[],
 ): Promise<T[]> {
-  const rows = all.filter((r) => !PRIVATE_ACTIVITY.has(r.entityType)).map((r) => redactEntryCost(r, actor));
+  // That a project has a budget in money is itself for finance.read alone, whoever set it and whatever else they may audit.
+  const money = actor.access.permissions.has('finance.read');
+  const rows = all.filter((r) => !PRIVATE_ACTIVITY.has(r.entityType) && (money || r.entityType !== 'project_budget')).map((r) => redactEntryCost(r, actor));
   if (actor.access.permissions.has('audit.read')) return rows;
   const scoped = rows.filter((r) => PROJECT_SCOPED.has(r.entityType) || SPACE_SCOPED.has(r.entityType)
     || r.entityType === 'attachment' || r.entityType === 'custom_field');

@@ -54,7 +54,7 @@ const textOf = (res: any): string => res.content[0].text;
 describe('which tools wait for approval', () => {
   it('every call: exactly the destructive ones but those that wait only sometimes, and openWorld alone is not enough', () => {
     expect(mcpApprovalTools()).toEqual([
-      'update_project', 'delete_workflow_status', 'remove_project_resource', 'renew_client_portal_link',
+      'update_project', 'remove_project_budget', 'delete_workflow_status', 'remove_project_resource', 'renew_client_portal_link',
       'update_note', 'update_kb_page', 'send_invoice', 'mark_invoice_sent', 'send_invoice_reminder',
       'cancel_invoice', 'delete_invoice', 'create_credit_note', 'delete_credit_note', 'delete_payment',
       'send_quote', 'mark_quote_sent', 'mark_quote_accepted', 'convert_quote_to_invoice', 'delete_quote',
@@ -110,6 +110,7 @@ describe('a destructive call under the confirm policy', () => {
     const client = await connect(api.client, { confirm: policy });
     const args: Record<string, Record<string, unknown>> = {
       update_project: { project: 'CONTENT', name: 'X' },
+      remove_project_budget: { project: 'CONTENT' },
       delete_workflow_status: { project: 'CONTENT', status: 'Done', moveTasksTo: 'Todo' },
       remove_project_resource: { resourceId: 'r1' },
       renew_client_portal_link: { companyId: 'c1' },

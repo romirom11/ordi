@@ -694,6 +694,13 @@
       "when": 1798087453588,
       "tag": "0098_faulty_sphinx",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798087456130,
+      "tag": "0099_early_mojo",
+      "breakpoints": true
     }
   ]
 }

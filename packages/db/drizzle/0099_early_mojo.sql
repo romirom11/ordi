@@ -1,0 +1,2 @@
+ALTER TABLE "project_budgets" ADD COLUMN "hours_period" text;--> statement-breakpoint
+ALTER TABLE "project_budgets" ADD CONSTRAINT "project_budgets_hours_period_check" CHECK ("project_budgets"."hours_period" in ('total', 'month'));
