@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
 import { useCan, useMe } from '../lib/auth';
 import { useAssistant } from '../components/assistant/AssistantContext';
+import { MessengerLinkCard } from '../components/assistant/MessengerLinkCard';
 import { MOD } from '../lib/shortcuts';
 import { Button, Input, Select, Card, Badge, Switch, Avatar, PageBody, Breadcrumbs, Skeleton, Spinner, cn } from '../components/ui';
 import { toast } from '../components/overlays';
@@ -170,6 +171,7 @@ export function ProfilePage({ section }: { section?: string }) {
                 <PreferencesCard />
                 <DesktopCard />
                 <AssistantCard />
+                <MessengerLinkCard />
               </div>
             )}
             {active.id === 'notifications' && (

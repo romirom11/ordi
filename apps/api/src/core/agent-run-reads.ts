@@ -9,7 +9,9 @@
  * For a request made with a run's token (api_tokens.purpose = 'run'), the
  * people-written text of those answers is redacted the same way. A person,
  * the assistant (which acts as its person) and personal or external clients
- * keep reading the real text.
+ * keep reading the real text. A turn held in a messenger (api_tokens.restriction)
+ * is covered on every route and in every text rather than these: no secret
+ * ever reaches a messenger (plan 2026-12-24-006).
  *
  * The other direction: a run that writes the marker back – update_task with
  * the text it read, update_kb_page with the page – would store the marker
@@ -71,17 +73,37 @@ export function redactDoc(doc: Json): Json {
   return textToDoc(redactPastedSecrets(text));
 }
 
-/** The response with every people-written field redacted, at any depth. */
-export function redactForRun(value: Json): Json {
-  if (Array.isArray(value)) return value.map(redactForRun);
+/**
+ * The response with every people-written field redacted, at any depth. With
+ * `everything`, whatever field a text is in: a note, a lead's summary, a
+ * custom field, which is read with its name ("portal_password"). Ids, links
+ * and dates read as no secret and stay.
+ */
+export function redactForRun(value: Json, opts: { everything?: boolean } = {}): Json {
+  if (Array.isArray(value)) return value.map((v) => redactOne(v, !!opts.everything, opts));
   if (!value || typeof value !== 'object') return value;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (TEXT_KEYS.has(k) && typeof v === 'string') out[k] = redactPastedSecrets(v);
-    else if (TEXT_KEYS.has(k) && isDoc(v)) out[k] = redactDoc(v);
-    else out[k] = redactForRun(v);
+    out[k] = opts.everything && k === 'customFields' && v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).map(([name, item]) => [name, redactNamed(name, item, opts)]))
+      : redactOne(v, !!opts.everything || TEXT_KEYS.has(k), opts);
   }
   return out;
+}
+
+/** A value whose field says what it is: "password: 1234" is a secret where "1234" is not. */
+function redactNamed(name: string, v: Json, opts: { everything?: boolean }): Json {
+  if (typeof v !== 'string' && typeof v !== 'number') return redactOne(v, true, opts);
+  const label = `${name.replace(/[_-]+/g, ' ')}: `;
+  const clean = redactPastedSecrets(`${label}${v}`);
+  if (clean === `${label}${v}`) return v;
+  return clean.startsWith(label) ? clean.slice(label.length) : PASTED_SECRET_MARKER;
+}
+
+function redactOne(v: Json, isText: boolean, opts: { everything?: boolean }): Json {
+  if (isText && typeof v === 'string') return redactPastedSecrets(v);
+  if (isText && isDoc(v)) return redactDoc(v);
+  return redactForRun(v, opts);
 }
 
 /** Whether a run's write carries the marker. Only text bodies are read: an upload is never decoded. */
@@ -106,9 +128,10 @@ const apiPath = (path: string) => path.replace(/^\/api\/v1(?=\/)/, '');
 
 export const agentRunReads: MiddlewareHandler<AppEnv> = async (c, next) => {
   const mutating = isMutatingMethod(c.req.method);
-  const covered = (mutating || c.req.method === 'GET') && COVERED_ROUTES.some((r) => r.test(apiPath(c.req.path)));
+  const messenger = !!c.get('actor')?.restriction;
+  const covered = (mutating || c.req.method === 'GET') && (messenger || COVERED_ROUTES.some((r) => r.test(apiPath(c.req.path))));
   if (!mutating && !covered) return next();
-  if (!(await isRunToken(c))) return next();
+  if (!messenger && !(await isRunToken(c))) return next();
   if (mutating && await writesMarker(c)) return c.json({ error: { code: 'domain_rule', message: MARKER_WRITE_REFUSAL } }, 422);
 
   await next();
@@ -117,5 +140,5 @@ export const agentRunReads: MiddlewareHandler<AppEnv> = async (c, next) => {
   const body = await c.res.json();
   const headers = new Headers(c.res.headers);
   headers.delete('content-length');
-  c.res = new Response(JSON.stringify(redactForRun(body)), { status: c.res.status, headers });
+  c.res = new Response(JSON.stringify(redactForRun(body, { everything: messenger })), { status: c.res.status, headers });
 };

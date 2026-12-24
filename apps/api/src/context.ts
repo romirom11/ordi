@@ -18,6 +18,8 @@ export interface Actor {
   runId?: string | null;
   /** What the token was made for (api_tokens.purpose), which ordi alone sets; absent for a session. */
   tokenPurpose?: string | null;
+  /** Set on a turn held in a messenger (api_tokens.restriction). */
+  restriction?: string | null;
   /** A person's own agent: whose it is. Its reach is that person's, bounded. */
   ownerUserId?: string | null;
   agentKind?: 'personal' | null;

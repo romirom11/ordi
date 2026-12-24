@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Archive, ArchiveRestore, CircleAlert, Clock, Search, ShieldAlert } from 'lucide-react';
-import { ASSISTANT_SEARCH_MIN } from '@ordi/shared';
+import { ASSISTANT_SEARCH_MIN, MESSENGER_NAMES } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useT, extendDict } from '../../lib/i18n';
 import { ASSISTANT_SEARCH_KEY, useAssistantConversations, useAssistantSearch, type AssistantConversation, type AssistantConversationMatch } from '../../lib/queries';
@@ -175,6 +175,7 @@ function Row({ conversation: c, current, query, onOpen, onArchive }: {
             </>
           )}
           {c.archived && query && <><span className="shrink-0">{t('assistant.archivedMark')}</span><span aria-hidden>·</span></>}
+          {c.channel && <><span className="shrink-0">{MESSENGER_NAMES[c.channel.provider]}</span><span aria-hidden>·</span></>}
           <span className="shrink-0">{fmtRelative(c.lastMessageAt)}</span>
         </span>
       </button>

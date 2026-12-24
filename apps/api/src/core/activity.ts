@@ -57,6 +57,7 @@ const FEED_VISIBILITY: Record<string, Permission> = {
   mcp_connector: 'integrations.manage',
   agent: 'agents.manage',
   agent_credential: 'agents.manage',
+  messenger_connection: 'agents.manage',
   agent_run: 'projects.read',
   dead_letter_event: 'audit.read',
   event: 'audit.read',

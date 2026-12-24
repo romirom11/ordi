@@ -9,7 +9,8 @@
  */
 import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AtSign, Bot, CalendarCheck, Inbox, Megaphone, MessageCircleQuestion, Repeat, Send, ShieldAlert } from 'lucide-react';
+import { AtSign, Bot, CalendarCheck, Inbox, Megaphone, MessageCircleQuestion, Repeat, Send, ShieldAlert, UserRound } from 'lucide-react';
+import { MESSENGER_NAMES } from '@ordi/shared';
 import { api } from '../lib/api';
 import { useCan } from '../lib/auth';
 import { Link } from '../lib/router';
@@ -24,7 +25,7 @@ import { PublishRow } from '../components/content/PublishRow';
 import '../components/content/publishI18n';
 import {
   approvalLink, automationRunLink, mentionLink, taskLink, useInbox,
-  type InboxApproval, type InboxAutomationReport, type InboxMention, type InboxQuestion, type InboxStoppedRun,
+  type InboxAccountNote, type InboxApproval, type InboxAutomationReport, type InboxMention, type InboxQuestion, type InboxStoppedRun,
 } from '../lib/inbox';
 
 extendDict({
@@ -50,6 +51,9 @@ extendDict({
     'inbox.report.failed': 'Failed',
     'inbox.report.needs_input': 'Needs you',
     'inbox.report.empty': 'No report.',
+    'inbox.account': 'Your account',
+    'inbox.messengerLinked': '{name} account {account} is connected to your assistant',
+    'inbox.messengerLinkedHint': 'It works in ordi with your access. If this was not you, disconnect it in your profile.',
   },
   uk: {
     'inbox.subtitle': 'Що чекає на вас',
@@ -73,6 +77,9 @@ extendDict({
     'inbox.report.failed': 'Помилка',
     'inbox.report.needs_input': 'Потрібні ви',
     'inbox.report.empty': 'Без звіту.',
+    'inbox.account': 'Ваш акаунт',
+    'inbox.messengerLinked': 'Акаунт {name} {account} підключено до вашого асистента',
+    'inbox.messengerLinkedHint': 'Він працює в ordi з вашим доступом. Якщо це були не ви, відключіть його у профілі.',
   },
 });
 
@@ -151,16 +158,36 @@ function StoppedRow({ r }: { r: InboxStoppedRun }) {
   );
 }
 
-function MentionRow({ m }: { m: InboxMention }) {
-  const t = useT();
+/** Marks the bell's row read, here and in the bell. */
+function useRead(id: string) {
   const qc = useQueryClient();
-  const open = () => {
-    if (m.readAt) return;
-    void api.post(`/notifications/${m.id}/read`).then(() => {
+  return () => {
+    void api.post(`/notifications/${id}/read`).then(() => {
       qc.invalidateQueries({ queryKey: ['notifications'] });
       qc.invalidateQueries({ queryKey: ['inbox'] });
     }).catch(() => {});
   };
+}
+
+function AccountNoteRow({ n }: { n: InboxAccountNote }) {
+  const t = useT();
+  const read = useRead(n.id);
+  return (
+    <Row to="/profile" onOpen={read} unread>
+      <Send size={15} className="mt-0.5 shrink-0 text-primary" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{fill(t('inbox.messengerLinked'), { name: MESSENGER_NAMES[n.provider] ?? n.provider, account: n.account })}</p>
+        <p className="mt-0.5 text-muted-foreground">{t('inbox.messengerLinkedHint')}</p>
+      </div>
+      <span className="shrink-0 text-xs text-faint">{fmtRelative(n.at)}</span>
+    </Row>
+  );
+}
+
+function MentionRow({ m }: { m: InboxMention }) {
+  const t = useT();
+  const read = useRead(m.id);
+  const open = () => { if (!m.readAt) read(); };
   return (
     <Row to={mentionLink(m)} onOpen={open} unread={!m.readAt}>
       <AtSign size={15} className="mt-0.5 shrink-0 text-primary" aria-hidden />
@@ -226,10 +253,11 @@ export function InboxPage() {
   const [reviewResult, setReviewResult] = useState<ReviewResult | null>(null);
   const showReview = review.length > 0 || reviewResult !== null;
   const reports = d?.automationReports ?? [];
+  const accountNotes = d?.accountNotes ?? [];
   const noticed = useInboxSuggestions(useSuggestions().data);
   // People and agents who wait come first; with nobody waiting, what ordi noticed does.
   const someoneWaits = !!d && d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.approvals.length + review.length + toPublish.length > 0;
-  const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length + review.length + toPublish.length : 0;
+  const total = d ? d.waitingOnYou.length + (d.proposals?.length ?? 0) + d.agentStopped.length + d.mentions.length + d.approvals.length + reports.length + accountNotes.length + review.length + toPublish.length : 0;
 
   return (
     <div className="launcher-gap flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -274,6 +302,9 @@ export function InboxPage() {
           </Section>
           <Section icon={<AtSign size={13} />} title={t('inbox.mentions')} count={d.mentions.length}>
             {d.mentions.map((x) => <MentionRow key={x.id} m={x} />)}
+          </Section>
+          <Section icon={<UserRound size={13} />} title={t('inbox.account')} count={accountNotes.length}>
+            {accountNotes.map((x) => <AccountNoteRow key={x.id} n={x} />)}
           </Section>
           <Section icon={<Repeat size={13} />} title={t('inbox.automationReports')} count={reports.length}>
             {reports.map((x) => <ReportRow key={x.id} r={x} />)}

@@ -205,6 +205,12 @@ export const apiTokens = pgTable('api_tokens', {
    * request that could change something (core/auth.ts).
    */
   dryRun: boolean('dry_run').notNull().default(false),
+  /**
+   * Set on the token of a turn held in a messenger (plan 2026-12-24-006,
+   * KTD8): `messenger` lists no secrets tools, `messenger_no_amounts` no
+   * finance tools either, and takes the amounts out of the others' results.
+   */
+  restriction: text('restriction'),
   ...timestamps,
 }, (t) => ({
   hashIdx: uniqueIndex('api_tokens_hash_idx').on(t.hash),

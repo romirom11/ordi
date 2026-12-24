@@ -1,0 +1,320 @@
+/**
+ * What comes in (plan 2026-12-24-006, R12-R16). An update is stored before the
+ * messenger is told it arrived, and handled once: in one transaction its
+ * message joins the conversation, the reply is written and the update is
+ * marked, its text erased. A process that dies before that leaves it for the
+ * next one; one that dies after it leaves at most a turn to queue, which the
+ * worker finds (strandedChannelConversations).
+ *
+ * A chat is handled by one worker at a time and in order. Messages sent one
+ * after another within a moment make one turn.
+ */
+import { getDb, schema, eq, and, asc, isNull, inArray, notInArray, gt, like, sql } from '@ordi/db';
+import { ulid } from 'ulid';
+import { assistantRefusalText } from '@ordi/shared';
+import { logger } from '../../lib/logger';
+import type { DbOrTx } from '../agents/runs';
+import { openChannelConversation, storeChannelMessages, type ChannelMessage } from '../assistant/channel';
+import { notify, queueNextTurn, stopTurn } from '../assistant/service';
+import { turnRefusal } from '../assistant/settings';
+import type { InboundMessage } from './adapter';
+import { announceLinked, codeOwner, readCode, redeemCode } from './links';
+import { enqueue, line } from './outbox';
+import { errorKind, liveConnection, personWithAccess, wakeMessengers, type ConnectionRow, type LinkRow, type LinkedPerson } from './store';
+import { botLocale, say, type BotLocale, type BotWord } from './words';
+
+const { messengerUpdates, messengerLinks, messengerMessages, assistantMessages, agentRuns } = schema;
+type UpdateRow = typeof messengerUpdates.$inferSelect;
+
+/** How long after the last message a turn starts, and how long a chat that keeps writing is waited for. */
+export const timing = { joinMs: 1_500, joinAtMostMs: 10_000 };
+/** A conversation this long silent is over: the next message opens another (R12). */
+const SILENCE_MS = 12 * 3_600_000;
+/** Messages an account may send (R16). */
+const RATE = { messages: 40, minutes: 10 };
+/** Codes an account that is not linked may try in an hour. */
+const CODE_TRIES = 5;
+/** An update that keeps failing is given up, so the chat behind it goes on. */
+const MAX_ATTEMPTS = 5;
+
+/** Stores the messages, each once whatever is delivered twice. */
+export async function storeUpdates(tx: Pick<DbOrTx, 'insert'>, connection: Pick<ConnectionRow, 'provider' | 'botId'>, messages: InboundMessage[]): Promise<void> {
+  if (!messages.length) return;
+  await tx.insert(messengerUpdates).values(messages.map((m) => ({
+    id: ulid(), provider: connection.provider, botId: connection.botId, updateId: m.updateId, externalUserId: m.user.id, chatId: m.chatId, body: m,
+  }))).onConflictDoNothing({ target: [messengerUpdates.provider, messengerUpdates.botId, messengerUpdates.updateId] });
+}
+
+const COMMAND = /^\/(start|new|stop|help)(?:@\w+)?(?:\s+([\s\S]*))?$/i;
+/** A command the person typed: a forwarded one is somebody else's text. */
+function commandOf(m: InboundMessage): { name: string; rest: string } | null {
+  const match = m.kind === 'text' && !m.forwardedFrom ? COMMAND.exec(m.text.trim()) : null;
+  return match ? { name: match[1]!.toLowerCase(), rest: match[2]?.trim() ?? '' } : null;
+}
+
+/** What to do once the transaction has committed. */
+interface After { turns: Array<{ userId: string; conversationId: string }>; linked: string[]; rest: boolean }
+
+class Chat {
+  private replies = 0;
+  constructor(
+    readonly tx: DbOrTx, readonly connection: ConnectionRow, readonly chatId: string, readonly after: After,
+  ) {}
+
+  /** One of the bot's own lines, once per update. */
+  async reply(update: Pick<UpdateRow, 'updateId'>, linkId: string | null, text: string, key = `reply:${update.updateId}:${this.replies}`): Promise<void> {
+    await enqueue(this.tx, { connection: this.connection, chatId: this.chatId, linkId, key, kind: 'note', texts: line(this.connection.provider, text), part: this.replies });
+    this.replies += 1;
+  }
+
+  async done(updates: UpdateRow[], outcome: string): Promise<void> {
+    if (!updates.length) return;
+    await this.tx.update(messengerUpdates).set({ handledAt: sql`now()`, outcome, body: null }).where(inArray(messengerUpdates.id, updates.map((u) => u.id)));
+  }
+}
+
+const bodyOf = (u: UpdateRow): InboundMessage => u.body as InboundMessage;
+
+/** How many the account sent within the last `minutes`, up to this one: what is behind it has not had its turn. */
+async function countUpdates(tx: DbOrTx, update: UpdateRow, minutes: number, outcome?: string): Promise<number> {
+  const [row] = await tx.select({ n: sql<number>`count(*)::int` }).from(messengerUpdates).where(and(
+    eq(messengerUpdates.provider, update.provider), eq(messengerUpdates.externalUserId, update.externalUserId),
+    gt(messengerUpdates.receivedAt, sql`now() - make_interval(mins => ${minutes})`),
+    sql`${messengerUpdates.updateId}::numeric <= ${update.updateId}::numeric`, ...(outcome ? [eq(messengerUpdates.outcome, outcome)] : []),
+  ));
+  return Number(row?.n ?? 0);
+}
+
+/** Whether a line of this kind went to the chat within the last `minutes`. */
+async function saidLately(chat: Chat, prefix: string, minutes: number): Promise<boolean> {
+  const [row] = await chat.tx.select({ id: messengerMessages.id }).from(messengerMessages).where(and(
+    eq(messengerMessages.provider, chat.connection.provider), eq(messengerMessages.chatId, chat.chatId), like(messengerMessages.key, `${prefix}:%`),
+    gt(messengerMessages.createdAt, sql`now() - make_interval(mins => ${minutes})`),
+  )).limit(1);
+  return !!row;
+}
+
+/**
+ * An account that is not linked, or whose person may no longer use the
+ * assistant (R16, KD10): a code may link it, and everything else gets the one
+ * line, at most once an hour. Nothing says why, or whose bot this is.
+ */
+async function stranger(chat: Chat, updates: UpdateRow[], linked: boolean): Promise<void> {
+  for (const update of updates) {
+    const m = bodyOf(update);
+    const command = commandOf(m);
+    const code = linked || m.forwardedFrom || m.kind !== 'text' ? null : readCode(command?.name === 'start' ? command.rest : m.text);
+    if (code) {
+      // Counted before it is looked at: past the limit a right code is a wrong one.
+      const tried = await countUpdates(chat.tx, update, 60, 'bad_code');
+      const done = tried < CODE_TRIES ? await redeem(chat, code, m) : null;
+      if (done) {
+        await chat.done([update], 'linked');
+        await chat.reply(update, done.link.id, say(botLocale(done.locale), 'linked', { name: done.name }));
+        chat.after.linked.push(done.link.userId);
+        // What came after the code is the person's: the next look finds them linked.
+        return;
+      }
+    }
+    if (!await saidLately(chat, 'stranger', 60)) {
+      await chat.reply(update, null, say(botLocale(m.user.language), 'stranger'), `stranger:${update.updateId}`);
+    }
+    await chat.done([update], code ? 'bad_code' : 'stranger');
+  }
+}
+
+/** In a savepoint: a code that cannot be used is not used up. */
+async function redeem(chat: Chat, code: string, m: InboundMessage): Promise<Awaited<ReturnType<typeof redeemCode>>> {
+  const refused = Symbol('refused');
+  try {
+    return await chat.tx.transaction(async (sp) => {
+      const done = await redeemCode(sp, chat.connection, code, m.user, m.chatId);
+      if (!done) throw refused;
+      return done;
+    });
+  } catch (e) {
+    if (e === refused) return null;
+    throw e;
+  }
+}
+
+/** The conversation of the bot's message this one replies to, if it may go on there. */
+async function repliedConversation(chat: Chat, link: LinkRow, m: InboundMessage): Promise<string | null> {
+  if (!m.replyTo) return null;
+  const [sent] = await chat.tx.select({ conversationId: messengerMessages.conversationId }).from(messengerMessages)
+    .where(and(eq(messengerMessages.linkId, link.id), eq(messengerMessages.externalMessageId, m.replyTo))).limit(1);
+  if (!sent?.conversationId) return null;
+  return (await openChannelConversation(chat.tx, { id: sent.conversationId, ownerId: link.userId, channel: link.provider }))?.id ?? null;
+}
+
+/** Where a message with no reply goes: the conversation at hand, unless it has been silent for long. */
+async function currentConversation(chat: Chat, link: LinkRow): Promise<string | null> {
+  if (!link.conversationId) return null;
+  const conv = await openChannelConversation(chat.tx, { id: link.conversationId, ownerId: link.userId, channel: link.provider });
+  return conv && Date.now() - conv.lastMessageAt.getTime() < SILENCE_MS ? conv.id : null;
+}
+
+/** A person's messages, in order: commands at once, words gathered into one turn per conversation. */
+async function person(chat: Chat, link: LinkRow, who: LinkedPerson, updates: UpdateRow[]): Promise<void> {
+  const { tx, after } = chat;
+  const locale: BotLocale = botLocale(who.locale);
+  const tell = (update: UpdateRow, word: BotWord) => chat.reply(update, link.id, say(locale, word));
+  let current = await currentConversation(chat, link);
+  let gathered: { updates: UpdateRow[]; messages: ChannelMessage[] } = { updates: [], messages: [] };
+
+  const move = async (to: string | null) => {
+    current = to;
+    await tx.update(messengerLinks).set({ conversationId: to }).where(eq(messengerLinks.id, link.id));
+  };
+  const flush = async () => {
+    const { updates: from, messages } = gathered;
+    gathered = { updates: [], messages: [] };
+    if (!messages.length) return;
+    const refusal = await turnRefusal(link.userId, tx);
+    if (refusal) {
+      await chat.reply(from.at(-1)!, link.id, assistantRefusalText(who.locale, refusal));
+      await chat.done(from, 'refused');
+      return;
+    }
+    const id = await storeChannelMessages(tx, { ownerId: link.userId, channel: link.provider, conversationId: current, messages });
+    if (id !== current) await move(id);
+    after.turns.push({ userId: link.userId, conversationId: id });
+    await chat.done(from, 'turn');
+  };
+
+  for (const update of updates) {
+    const m = bodyOf(update);
+    if (await countUpdates(tx, update, RATE.minutes) > RATE.messages) {
+      if (!await saidLately(chat, 'limited', RATE.minutes)) await chat.reply(update, link.id, say(locale, 'tooMany'), `limited:${update.updateId}`);
+      await chat.done([update], 'limited');
+      continue;
+    }
+    const command = commandOf(m);
+    if (command) {
+      if (command.name === 'stop') {
+        // It stops what is committed: what this pass has stored is not yet, so the next one starts here.
+        if (after.turns.some((t) => t.conversationId === current)) {
+          after.rest = true;
+          return;
+        }
+        // What was gathered is part of what is stopped.
+        await chat.done(gathered.updates, 'stopped');
+        const waited = gathered.messages.length > 0;
+        gathered = { updates: [], messages: [] };
+        const running = !!current && await isBusy(current);
+        // Not in this transaction, and harmless twice: a repeat finds nothing to stop.
+        if (running) await stopTurn({ userId: link.userId }, current!);
+        await tell(update, waited || running ? 'stopped' : 'nothingToStop');
+      } else if (command.name === 'new') {
+        await flush();
+        await move(null);
+        if (command.rest) {
+          gathered = { updates: [update], messages: [{ text: command.rest, quote: null }] };
+          continue;
+        }
+        await tell(update, 'fresh');
+      } else if (command.name === 'start' && command.rest) {
+        const code = readCode(command.rest);
+        const owner = code ? await codeOwner(tx, link.provider, code) : null;
+        await tell(update, owner && owner !== link.userId ? 'otherAccount' : 'alreadyLinked');
+      } else await tell(update, 'help');
+      await chat.done([update], 'command');
+      continue;
+    }
+    if (m.kind !== 'text' || !m.text.trim()) {
+      await tell(update, m.kind === 'voice' ? 'noVoice' : 'noFiles');
+      await chat.done([update], 'unread');
+      continue;
+    }
+    const replied = await repliedConversation(chat, link, m);
+    if (replied && replied !== current) {
+      await flush();
+      await move(replied);
+    }
+    const quote = m.forwardedFrom ? { how: 'forwarded' as const, text: m.text, from: m.forwardedFrom.name }
+      : m.quoted ? { how: 'quoted' as const, text: m.quoted.text, from: m.quoted.from } : null;
+    gathered.updates.push(update);
+    gathered.messages.push({ text: m.forwardedFrom ? '' : m.text, quote });
+  }
+  await flush();
+}
+
+/** A turn is running or waiting in the conversation, or a message waits for one. */
+async function isBusy(conversationId: string): Promise<boolean> {
+  const { db } = getDb();
+  const [run] = await db.select({ id: agentRuns.id }).from(agentRuns)
+    .where(and(eq(agentRuns.conversationId, conversationId), inArray(agentRuns.status, ['queued', 'claimed', 'running', 'waiting_quota']))).limit(1);
+  if (run) return true;
+  const [message] = await db.select({ id: assistantMessages.id }).from(assistantMessages)
+    .where(and(eq(assistantMessages.conversationId, conversationId), eq(assistantMessages.status, 'queued'))).limit(1);
+  return !!message;
+}
+
+/**
+ * Handles what waits in one chat. Answers in how many milliseconds to look at
+ * it again: null when nothing is left, or another worker has it.
+ */
+export async function handleChat(provider: string, chatId: string): Promise<number | null> {
+  const { db } = getDb();
+  const after: After = { turns: [], linked: [], rest: false };
+  let again: number | null = null;
+  await db.transaction(async (tx) => {
+    const [lock] = await tx.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${`messenger:${provider}:${chatId}`}, 0)) as mine`) as unknown as { mine: boolean }[];
+    if (!lock?.mine) { again = 1_000; return; }
+    const connection = await liveConnection(provider, tx);
+    if (!connection) return;
+    const rows = await tx.select({ update: messengerUpdates, ageMs: sql<number>`(extract(epoch from clock_timestamp() - ${messengerUpdates.receivedAt}) * 1000)::float8` })
+      .from(messengerUpdates)
+      .where(and(eq(messengerUpdates.provider, provider), eq(messengerUpdates.botId, connection.botId), eq(messengerUpdates.chatId, chatId), isNull(messengerUpdates.handledAt)))
+      .orderBy(asc(sql`${messengerUpdates.updateId}::numeric`)).limit(50);
+    if (!rows.length) return;
+    const updates = rows.map((r) => r.update);
+    const last = rows.at(-1)!;
+    // More may be coming: a thought split in three, a long text cut by the messenger.
+    if (!commandOf(bodyOf(last.update)) && last.ageMs < timing.joinMs && rows[0]!.ageMs < timing.joinAtMostMs) {
+      again = Math.max(20, timing.joinMs - last.ageMs);
+      return;
+    }
+    const chat = new Chat(tx, connection, chatId, after);
+    const [link] = await tx.select().from(messengerLinks)
+      .where(and(eq(messengerLinks.provider, provider), eq(messengerLinks.botId, connection.botId), eq(messengerLinks.externalUserId, updates[0]!.externalUserId)));
+    const who = link ? await personWithAccess(link.userId, tx) : null;
+    if (link && who) await person(chat, link, who, updates);
+    else await stranger(chat, updates, !!link);
+    // A link made on the way leaves the rest for the person it now has; so does a full page.
+    if (after.linked.length || after.rest || rows.length === 50) again = 0;
+  });
+  for (const userId of after.linked) announceLinked(userId);
+  for (const { userId, conversationId } of after.turns) {
+    await queueNextTurn(conversationId);
+    notify(userId, conversationId);
+  }
+  wakeMessengers();
+  return again;
+}
+
+/** The chats something waits in. */
+export async function waitingChats(connection: ConnectionRow, except: string[]): Promise<string[]> {
+  const rows = await getDb().db.selectDistinct({ chatId: messengerUpdates.chatId }).from(messengerUpdates).where(and(
+    eq(messengerUpdates.provider, connection.provider), eq(messengerUpdates.botId, connection.botId), isNull(messengerUpdates.handledAt),
+    ...(except.length ? [notInArray(messengerUpdates.chatId, except)] : []),
+  )).limit(50);
+  return rows.map((r) => r.chatId);
+}
+
+/** Handling failed: counted, and after a few times given up, so what is behind it is read. */
+export async function handlingFailed(provider: string, chatId: string, e: unknown): Promise<void> {
+  logger.error({ provider, ...errorKind(e) }, 'messenger update not handled');
+  const { db } = getDb();
+  const open = and(eq(messengerUpdates.provider, provider), eq(messengerUpdates.chatId, chatId), isNull(messengerUpdates.handledAt));
+  await db.update(messengerUpdates).set({ attempts: sql`${messengerUpdates.attempts} + 1` }).where(open);
+  const given = await db.update(messengerUpdates).set({ handledAt: sql`now()`, outcome: 'failed', body: null })
+    .where(and(open, sql`${messengerUpdates.attempts} >= ${MAX_ATTEMPTS}`)).returning();
+  if (!given.length) return;
+  const connection = await liveConnection(provider);
+  const [link] = await db.select().from(messengerLinks).where(and(eq(messengerLinks.provider, provider), eq(messengerLinks.externalUserId, given[0]!.externalUserId)));
+  const who = link && await personWithAccess(link.userId);
+  if (connection && link && who) {
+    await enqueue(db, { connection, chatId, linkId: link.id, key: `failed:${given.at(-1)!.updateId}`, kind: 'note', texts: line(provider, say(botLocale(who.locale), 'broken')) });
+  }
+}

@@ -28,6 +28,13 @@ export const assistantConversations = pgTable('assistant_conversations', {
   /** When the owner last had it open: an answer written since is news. */
   readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
   archivedAt: timestamp('archived_at', { withTimezone: true }),
+  /**
+   * The messenger it is held in (plan 2026-12-24-006, KD6), or null. It keeps
+   * the messenger's restrictions wherever it is continued.
+   */
+  channel: text('channel'),
+  /** The messenger no longer reaches it: its account was unlinked, or amounts it may hold were switched off. */
+  channelDetachedAt: timestamp('channel_detached_at', { withTimezone: true }),
   ...timestamps,
   version: version(),
 }, (t) => ({
@@ -49,7 +56,10 @@ export const assistantMessages = pgTable('assistant_messages', {
   runId: text('run_id'),
   /** The page a message was sent from (R22): { entityType, entityId, label }. */
   page: jsonb('page'),
-  /** A notice's proposal and decision: { proposalId, status }. */
+  /**
+   * A notice's proposal and decision: { proposalId, status }. A message from a
+   * messenger: { channel } and, with somebody else's text, { quote }.
+   */
   meta: jsonb('meta').notNull().default({}),
   error: text('error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -69,6 +79,8 @@ export const assistantSettings = pgTable('assistant_settings', {
   /** Per person and calendar month (UTC); null = no limit. */
   monthlyTurnLimit: integer('monthly_turn_limit'),
   monthlyCostLimitUsd: numeric('monthly_cost_limit_usd', { precision: 10, scale: 2 }),
+  /** Whether a messenger conversation may read amounts of money (plan 2026-12-24-006, KD7). */
+  messengerAmounts: boolean('messenger_amounts').notNull().default(false),
   updatedBy: text('updated_by'),
   ...timestamps,
   version: version(),

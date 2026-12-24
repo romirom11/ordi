@@ -14,6 +14,7 @@ import { createPasswordReset, sendPasswordResetEmail } from '../../core/password
 import { env } from '../../env';
 import { handOffOpenTasks, openTasksPreview } from '../projects/service';
 import { withdrawQuestionsWaitingOn } from '../projects/questions';
+import { stopTurnsOfDeactivated } from '../assistant/service';
 import { leaveSoloMode, withSoloMode } from '../../core/solo';
 import { assertCanGrantRole, assertNotPersonalAgent, assertSignedInPerson, externalAgentsOwnedBy, handOverOwnedAgents } from '../agents/external';
 
@@ -330,6 +331,8 @@ export function usersRoutes() {
       });
       return { handedOff, agents };
     });
+    // What they had asked for in a messenger ends with their access.
+    await stopTurnsOfDeactivated(id);
     return c.json({ ok: true, handedOffTasks: handedOff.count, reassignTo, externalAgents: agents });
   });
 

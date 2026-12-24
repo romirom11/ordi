@@ -11,6 +11,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import type { AssistantPage } from '@ordi/shared';
 import { useCan, useMe } from '../../lib/auth';
+import { useNavigate, usePathname, useSearchParams } from '../../lib/router';
 import { oneOfPref, usePersistedState } from '../../lib/prefs';
 import { useInboxCount } from '../../lib/inbox';
 import { useAssistantConversations, useAssistantStatus } from '../../lib/queries';
@@ -182,6 +183,17 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     setOpen(true);
   } : null), [canDiscuss, newChats, hasDraft, userId]);
   const toggle = useCallback(() => { if (isOpen) close(); else open(); }, [isOpen, open, close]);
+
+  // A link to a conversation, as the messengers' answers carry it: opens it, and leaves the address clean.
+  const linked = useSearchParams().get('assistant');
+  const path = usePathname();
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!linked || !allowed) return;
+    selectConversation(linked);
+    setOpen(true);
+    navigate(path, { replace: true });
+  }, [linked, allowed, selectConversation, navigate, path]);
 
   const registry = useMemo(() => ({
     register: (entry: PageEntry) => setPages((l) => registerPage(l, entry)),

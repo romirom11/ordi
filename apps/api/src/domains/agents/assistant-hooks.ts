@@ -31,6 +31,8 @@ export interface AssistantTurnStart {
 export interface AssistantHooks {
   profile(): AssistantRunProfile;
   start(run: RunRow): Promise<AssistantTurnStart>;
+  /** Why this turn may no longer start, or null: asked for in a messenger, and access there has ended since. */
+  startRefusal(run: RunRow): Promise<string | null>;
   /** The turn ended, however it ended: its answer, the next queued message, the title. */
   finished(run: RunRow, extra: { title: string | null }): Promise<void>;
   /** A proposal made in a conversation was decided (R5): the outcome becomes the next turn. */

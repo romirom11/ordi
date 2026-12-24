@@ -100,6 +100,14 @@ export function seedWonDeal(s: WorkspaceState): void {
   });
 }
 
+/** One pending request, with the reason and the kind of leave as HR reads them. */
+export function seedLeave(s: WorkspaceState): void {
+  s.leaveRequests.push({
+    id: fid(990), employeeId: fid(991), leaveTypeId: fid(992), fromDate: '2026-12-07', toDate: '2026-12-11', halfDay: false, reason: 'Knee surgery on Monday', status: 'pending',
+    approverId: USERS.olena, decidedAt: null, decisionComment: null, createdAt: '2026-11-26T09:00:00.000Z', employeeName: 'Marko Bilyk', employeeUserId: null, employeeAvatar: null, leaveTypeName: 'Sick leave',
+  });
+}
+
 /** As describe() of deal-won-no-project.ts writes it. */
 export function suggestDealProject(s: WorkspaceState): void {
   seedWonDeal(s);
@@ -194,6 +202,8 @@ export interface WorkspaceState extends ContentState {
   leads: Row[];
   /** deals rows. None by default: the review cases need an empty pipeline; a case adds them. */
   deals: Row[];
+  /** leave_requests as listLeaveRequests returns them (people/service.ts). None by default. */
+  leaveRequests: Row[];
   invoices: Row[];
   /** project_secrets rows; `value` stands for the encrypted store and is never served. */
   secrets: Row[];
@@ -317,6 +327,7 @@ export function seedWorkspace(today: string = DEFAULT_TODAY): WorkspaceState {
     })),
     leads: [],
     deals: [],
+    leaveRequests: [],
     suggestions: [],
     skills: [],
     invoices: [
@@ -920,11 +931,11 @@ export class FakeWorkspace {
           throw validation('Give exactly one of leadId, contactId or companyId');
         }
         return { data: [] };
-      // No employees, leave or allocations either.
+      // No employees or allocations either, and leave only where a case adds it.
       case 'GET /leave-requests':
         // scope=mine needs the caller's employee record, which the fixture has none of.
         if (qs.get('scope') === 'mine') throw new OrdiApiError(403, 'forbidden', 'This account is not linked to an employee record', { requiredPermission: 'people.read' });
-        return { data: [] };
+        return { data: s.leaveRequests.filter((r) => !qs.get('status') || r.status === qs.get('status')) };
       case 'GET /allocations':
         return { data: [] };
       // No knowledge base spaces (find_kb_page searches through /search).

@@ -259,11 +259,15 @@ export function financeRoutes() {
   });
 
   // ── Expenses ──
-  app.get('/expenses', guard('finance.read'), async (c) =>
-    c.json({ data: await expenses.listExpenses(currentActor(c), {
+  app.get('/expenses', guard('finance.read'), async (c) => {
+    const actor = currentActor(c);
+    const filters = {
       projectId: c.req.query('projectId'), companyId: c.req.query('companyId'), categoryId: c.req.query('categoryId'),
       from: c.req.query('from'), to: c.req.query('to'),
-    }) }));
+    };
+    if (actor.restriction) return c.json(await expenses.listExpensesWithoutPayroll(actor, filters));
+    return c.json({ data: await expenses.listExpenses(actor, filters) });
+  });
 
   app.post('/expenses', guard('finance.write'), async (c) => {
     const body = expenseInputSchema.parse(await c.req.json());

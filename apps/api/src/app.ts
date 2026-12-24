@@ -48,6 +48,7 @@ import { agentsRoutes } from './domains/agents/routes';
 import { gatewayRoutes } from './domains/agents/gateway';
 import { agentWorkerRoutes } from './domains/agents/worker-routes';
 import { assistantRoutes } from './domains/assistant/routes';
+import { messengerWebhookRoutes, messengersRoutes } from './domains/messengers/routes';
 import { automationsRoutes } from './domains/automations/routes';
 import { reviewsRoutes } from './domains/reviews/routes';
 import { contentRoutes } from './domains/content/routes';
@@ -123,6 +124,9 @@ export function createApp() {
   // The run backend for a worker process without the database: bearer = AGENT_WORKER_SECRET, checked there.
   app.route('/api/v1/agent-worker', agentWorkerRoutes());
 
+  // A messenger's updates (webhook mode): the bot's own secret, checked there.
+  app.route('/api/v1/messengers', messengerWebhookRoutes());
+
   // Public routes (no auth): invoices/quotes/portal/intake/careers/git webhooks.
   // Mounted twice: at the root (direct API access) and under /api/v1, because the
   // Vite dev proxy forwards only /api/* to this service and the SPA's
@@ -181,6 +185,7 @@ export function createApp() {
   api.route('/', agentsRoutes()); // /agents, /agent-credentials, /mcp-connectors, /agent-runs
   api.route('/assistant', assistantRoutes());
   api.route('/skills', skillsRoutes());
+  api.route('/messengers', messengersRoutes());
   api.route('/automations', automationsRoutes());
   api.route('/', reviewsRoutes()); // /projects/:id/code-review, /projects/:id/pull-requests, /pull-request-reviews…
   api.route('/', scopeRoutes()); // /projects/:id/scope, /client-requests

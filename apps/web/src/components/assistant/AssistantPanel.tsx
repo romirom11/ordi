@@ -19,7 +19,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUp, BookmarkCheck, BookmarkPlus, Clock, Eye, History, MessageSquarePlus, Pencil, ShieldAlert, Square, Wrench, X,
 } from 'lucide-react';
-import type { AssistantPage, SkillView } from '@ordi/shared';
+import { ASSISTANT_REFUSALS, MESSENGER_NAMES, type AssistantPage, type AssistantQuote, type SkillView } from '@ordi/shared';
 import { api, ApiError, appOrigin } from '../../lib/api';
 import { useCan, useMe } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
@@ -96,11 +96,12 @@ extendDict({
     'assistant.notice.failed': 'The approved action failed; the assistant goes on from it.',
     'assistant.notice.expired': 'The proposal expired.',
     'assistant.notice.notStarted': 'The next turn was not started.',
-    'assistant.refusal.no_permission': 'Your role no longer lets you use the assistant.',
-    'assistant.refusal.assistant_off': 'The assistant is off in this workspace. Someone who manages agents turns it on in Settings → Agents.',
-    'assistant.refusal.no_credential': 'No Claude access is connected. Someone who manages agents connects Claude in Settings → Agents.',
-    'assistant.refusal.turn_limit': 'You have used your {limit} assistant turns for this month.',
-    'assistant.refusal.cost_limit': 'You have used your ${limit} of assistant spend for this month.',
+    'assistant.channel.noAmounts': 'From {name}: here the assistant sees neither amounts of money nor project secrets.',
+    'assistant.channel.amounts': 'From {name}: here the assistant does not see project secrets.',
+    'assistant.quote.forwarded': 'Forwarded from {name}',
+    'assistant.quote.forwardedAnon': 'Forwarded',
+    'assistant.quote.quoted': 'Quotes {name}',
+    'assistant.quote.quotedAnon': 'Quote',
     'assistant.resize': 'Resize the assistant',
     'assistant.setup.title': 'Set up the assistant',
     'assistant.setup.off': 'The assistant answers questions and does work in ordi with each person’s own access. It is off in this workspace: turn it on in Settings → Agents.',
@@ -157,11 +158,12 @@ extendDict({
     'assistant.notice.failed': 'Погоджена дія не вдалася; асистент продовжує з цього.',
     'assistant.notice.expired': 'Термін пропозиції минув.',
     'assistant.notice.notStarted': 'Наступне звернення не розпочато.',
-    'assistant.refusal.no_permission': 'Ваша роль більше не дозволяє користуватися асистентом.',
-    'assistant.refusal.assistant_off': 'Асистента вимкнено в цьому воркспейсі. Його вмикає той, хто керує агентами, у Налаштування → Агенти.',
-    'assistant.refusal.no_credential': 'Доступ до Claude не підключено. Його підключає той, хто керує агентами, у Налаштування → Агенти.',
-    'assistant.refusal.turn_limit': 'Ви використали свої {limit} звернень до асистента цього місяця.',
-    'assistant.refusal.cost_limit': 'Ви використали свої ${limit} витрат на асистента цього місяця.',
+    'assistant.channel.noAmounts': 'З {name}: тут асистент не бачить ні сум, ні секретів проєктів.',
+    'assistant.channel.amounts': 'З {name}: тут асистент не бачить секретів проєктів.',
+    'assistant.quote.forwarded': 'Переслано від {name}',
+    'assistant.quote.forwardedAnon': 'Переслано',
+    'assistant.quote.quoted': 'Цитата: {name}',
+    'assistant.quote.quotedAnon': 'Цитата',
     'assistant.resize': 'Змінити ширину асистента',
     'assistant.setup.title': 'Налаштуйте асистента',
     'assistant.setup.off': 'Асистент відповідає на запитання й виконує роботу в ordi з доступом того, хто просить. У цьому воркспейсі його вимкнено: увімкніть його в Налаштування → Агенти.',
@@ -262,6 +264,10 @@ export function AssistantPanel() {
   }, [isOpen]);
   return visible ? <Panel closing={!isOpen} /> : null;
 }
+
+// The words are shared with the messengers, which answer with them too.
+const refusals = (locale: 'en' | 'uk') => Object.fromEntries(Object.entries(ASSISTANT_REFUSALS[locale]).map(([reason, text]) => [`assistant.refusal.${reason}`, text]));
+extendDict({ en: refusals('en'), uk: refusals('uk') });
 
 function refusalText(t: (k: string, f?: string) => string, refusal: AssistantRefusal): string {
   return t(`assistant.refusal.${refusal.reason}`, refusal.message).replace('{limit}', String(refusal.limit ?? ''));
@@ -463,6 +469,11 @@ function Panel({ closing }: { closing: boolean }) {
                 <X size={11} />
               </button>
             </div>
+          )}
+          {detail?.conversation.channel && (
+            <p className="mb-1.5 text-[11px] text-muted-foreground">
+              {t(detail.conversation.channel.amounts ? 'assistant.channel.amounts' : 'assistant.channel.noAmounts').replace('{name}', MESSENGER_NAMES[detail.conversation.channel.provider])}
+            </p>
           )}
           {picker.open && <SkillPicker picker={picker} onManage={() => { if (mode !== 'docked') ctx.close(); }} />}
           {skill && (
@@ -755,6 +766,7 @@ function MessageRow({ message: m, origins }: { message: AssistantMessage; origin
     return (
       <div className="ml-8 flex flex-col items-end">
         <div className={cn('flex max-w-full flex-col items-start gap-1 rounded-lg bg-muted px-3 py-2 text-[13px]', m.status === 'cancelled' && 'opacity-60')}>
+          {m.meta.quote && <Quote quote={m.meta.quote} />}
           {m.meta.skill && <SkillChip name={m.meta.skill.name} by={m.meta.skill.by} />}
           {m.text && <p className="max-w-full whitespace-pre-wrap break-words">{m.text}</p>}
         </div>
@@ -786,6 +798,17 @@ function MessageRow({ message: m, origins }: { message: AssistantMessage; origin
       {m.status === 'failed' && <p className="mt-1 text-xs text-destructive">{t('assistant.failed')}{m.error ? `: ${m.error}` : ''}</p>}
       {m.status === 'cancelled' && <p className="mt-1 text-xs text-faint">{t('assistant.stopped')}</p>}
     </div>
+  );
+}
+
+/** Somebody else's words, passed on from a messenger. */
+function Quote({ quote }: { quote: AssistantQuote }) {
+  const t = useT();
+  return (
+    <blockquote className="border-l-2 border-border-strong pl-2 text-muted-foreground">
+      <p className="text-[11px] text-faint">{t(`assistant.quote.${quote.how}${quote.from ? '' : 'Anon'}`).replace('{name}', quote.from ?? '')}</p>
+      <p className="line-clamp-6 whitespace-pre-wrap break-words">{quote.text}</p>
+    </blockquote>
   );
 }
 

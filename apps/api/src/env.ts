@@ -75,7 +75,7 @@ export const env = {
   ],
   /** GitHub repo the in-app download page offers desktop builds from. */
   desktopReleasesRepo: process.env.DESKTOP_RELEASES_REPO ?? 'romirom11/ordi',
-  /** The Telegram Bot API: Telegram's own, or a Bot API server you run (docs/deployment.md). Content publishes through it. */
+  /** The Telegram Bot API: Telegram's own, or a Bot API server you run (docs/deployment.md). Content publishes and the assistant talks through it. */
   telegramApiUrl: (process.env.TELEGRAM_API_URL ?? 'https://api.telegram.org').replace(/\/+$/, ''),
   /** disable workers (e.g. in tests) */
   workersEnabled: process.env.WORKERS_ENABLED !== 'false',

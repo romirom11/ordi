@@ -4,6 +4,7 @@
  * the bell's – are tested on their own.
  */
 import { useQuery } from '@tanstack/react-query';
+import type { MessengerProvider } from '@ordi/shared';
 import { api } from './api';
 import { notifLink } from './notifications';
 
@@ -87,6 +88,9 @@ export interface InboxAutomationReport {
   automation: { id: string; name: string };
 }
 
+/** An account of a messenger was linked to me: read once, it is gone. */
+export interface InboxAccountNote { id: string; type: 'messenger.linked'; at: string; provider: MessengerProvider; account: string }
+
 export interface InboxData {
   waitingOnYou: InboxQuestion[];
   agentStopped: InboxStoppedRun[];
@@ -96,6 +100,8 @@ export interface InboxData {
   proposals: AgentProposal[];
   /** My automations' reports, newest first; absent from an API before ORD-48. */
   automationReports?: InboxAutomationReport[];
+  /** News about my own account; absent from an older API. */
+  accountNotes?: InboxAccountNote[];
   /** The approver's own employee card, where leave is decided; null without one. */
   approverEmployeeId: string | null;
   /** Full counts where a section shows only the newest rows. */

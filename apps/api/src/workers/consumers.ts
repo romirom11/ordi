@@ -229,6 +229,7 @@ export function notificationPath(type: string, payload: Record<string, unknown>)
   if (type.startsWith('leave.')) return '/people';
   if (type === 'sales.work_digest') return '/crm/work';
   if (type.startsWith('agent.credential_')) return '/settings/agents';
+  if (type === 'messenger.linked') return '/profile';
   return null;
 }
 
