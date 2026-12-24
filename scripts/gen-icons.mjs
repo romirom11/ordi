@@ -40,8 +40,6 @@ const turned = (x, y, degrees) => {
 };
 const openRing = (colour) =>
   `<path d="M${turned(+RING[1], +RING[2], SMALL_GAP)}A${R} ${R} 0 1 1 ${turned(+RING[4], +RING[5], -SMALL_GAP)}" fill="none" stroke="${colour}" stroke-width="${RING[7]}" stroke-linecap="round"/>`;
-const closedRing = (colour) =>
-  `<circle cx="${C}" cy="${C}" r="${R}" fill="none" stroke="${colour}" stroke-width="${RING[7]}"/>`;
 const dot = (colour) => `<circle cx="${DOT[1]}" cy="${DOT[2]}" r="${DOT[3]}" fill="${colour}"/>`;
 const svg = (viewBox, body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">${body}</svg>`;
 
@@ -51,14 +49,17 @@ const onTile = (body) =>
     .replace('</svg>', `<g transform="translate(${C} ${C}) scale(1.3) translate(-${C} -${C})">${body}</g></svg>`);
 const SMALL = onTile(openRing(RING[6]) + dot(DOT[4]));
 
-// ── The tray: the dot is there only while something waits in the Inbox ──
+// ── The tray: always the mark, so the app can be told apart in the bar ──
+// What waits in the Inbox is said beside the picture, not by changing its
+// shape. macOS writes the number next to the icon (the tray title), so it has
+// one picture. Windows and Linux have no such number: there the dot is the
+// mark's own colour while something waits and the ring's colour otherwise.
 const TRAY_BOX = '5 5 22 22';
 const TRAY = {
   // macOS: black and transparency; the system picks the colour.
-  'tray-template.png': [36, svg(TRAY_BOX, closedRing('#000'))],
-  'tray-template-waiting.png': [36, svg(TRAY_BOX, openRing('#000') + dot('#000'))],
+  'tray-template.png': [36, svg(TRAY_BOX, openRing('#000') + dot('#000'))],
   // Windows and Linux: on the mark's own background, for light and dark bars.
-  'tray.png': [32, onTile(closedRing(RING[6]))],
+  'tray.png': [32, onTile(openRing(RING[6]) + dot(RING[6]))],
   'tray-waiting.png': [32, SMALL],
 };
 
