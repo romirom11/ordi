@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
+use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
@@ -24,6 +25,8 @@ use tauri_plugin_notification::NotificationExt;
 /// touches the icon. Pointing at it refreshes them too, except on Linux, which
 /// reports no tray events.
 const REFRESH_EVERY: Duration = Duration::from_secs(10);
+
+const ICON_ID: &str = "main";
 
 /// The optional items go in right after "New task".
 const OPTIONAL_ITEMS_AT: usize = 3;
@@ -49,6 +52,8 @@ pub struct Tray {
     checking: Mutex<bool>,
     /// Which optional items are in the menu now: the assistant, the timer.
     shown: Mutex<(bool, bool)>,
+    /// The icon has its dot now.
+    dotted: Mutex<bool>,
     menu: Menu<Wry>,
     open: MenuItem<Wry>,
     new_task: MenuItem<Wry>,
@@ -144,6 +149,25 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// The mark's dot means that something waits for the person, so the icon has it
+/// only while the Inbox is not empty.
+///
+/// macOS tints a template image to suit the menu bar. The other platforms show
+/// the picture as it is, so theirs carries its own background.
+fn image(waiting: bool) -> Image<'static> {
+    #[cfg(target_os = "macos")]
+    let (plain, dotted) = (
+        tauri::include_image!("icons/tray-template.png"),
+        tauri::include_image!("icons/tray-template-waiting.png"),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (plain, dotted) = (
+        tauri::include_image!("icons/tray.png"),
+        tauri::include_image!("icons/tray-waiting.png"),
+    );
+    if waiting { dotted } else { plain }
+}
+
 /// Build the icon and its menu. Called once, from `setup`.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
@@ -151,6 +175,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         state: Mutex::default(),
         checking: Mutex::default(),
         shown: Mutex::default(),
+        dotted: Mutex::default(),
         menu: Menu::new(app)?,
         open: item("tray-open", EN.open)?,
         new_task: item("tray-new-task", EN.new_task)?,
@@ -179,15 +204,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         &tray.quit,
     ])?;
 
-    // macOS tints a template image to suit the menu bar. The other platforms
-    // show the picture as it is, so theirs carries its own background.
-    #[cfg(target_os = "macos")]
-    let icon = tauri::include_image!("icons/tray-template.png");
-    #[cfg(not(target_os = "macos"))]
-    let icon = tauri::include_image!("icons/tray.png");
-
-    TrayIconBuilder::with_id("main")
-        .icon(icon)
+    TrayIconBuilder::with_id(ICON_ID)
+        .icon(image(false))
         .icon_as_template(true)
         .tooltip("ordi")
         .menu(&tray.menu)
@@ -259,6 +277,13 @@ fn render(app: &AppHandle) {
     let _ = tray.autostart.set_checked(app.autolaunch().is_enabled().unwrap_or(false));
     set(&tray.settings, l.settings);
     set(&tray.quit, l.quit);
+
+    let waiting = state.inbox > 0;
+    if let (Ok(mut dotted), Some(icon)) = (tray.dotted.lock(), app.tray_by_id(ICON_ID)) {
+        if *dotted != waiting && icon.set_icon_with_as_template(Some(image(waiting)), true).is_ok() {
+            *dotted = waiting;
+        }
+    }
 
     let Ok(mut shown) = tray.shown.lock() else { return };
     let wanted = (state.assistant, state.timer_started_at.is_some());

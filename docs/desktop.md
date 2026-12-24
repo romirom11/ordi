@@ -110,19 +110,35 @@ menu built in `src/tray.rs`:
   still, so the counts and the timer went stale.
 - **Closing the window quits the app** on every platform, and the tray icon goes
   with it. Minimising, or hiding with ⌘H, keeps it.
-- **Images.** `icons/tray-template.png` is a black silhouette with transparency:
-  macOS colours it to suit a light or dark menu bar. `icons/tray.png` (Windows,
-  Linux) carries its own background, because those trays show it as it is.
+- **The dot** of the mark means that something waits for you: the icon has it
+  only while the Inbox count is above zero, and is a closed ring otherwise.
+- **Images.** `icons/tray-template*.png` are black silhouettes with transparency:
+  macOS colours them to suit a light or dark menu bar. `icons/tray*.png` (Windows,
+  Linux) carry the mark's background, because those trays show them as they are
+  and a bare ring would vanish on one of a light and a dark bar.
 
 ## 5. Icons
 
+The mark has one source, `apps/web/src/assets/ordi-mark.svg`. The favicon and
+`BrandMark.tsx` show the file itself. Everything that has to be a picture –
 `apps/desktop/src-tauri/icons/` (32/128/128@2x/512 PNG, `icon.ico`,
-`icon.icns`, the tray images) – generated and **committed**; the bundler does not need to
-fetch anything. Regeneration (plain Node, no dependencies):
+`icon.icns`, the tray images) and `docs/images/logo.png` – is generated from it
+and **committed**, so the bundler does not need to fetch anything. Regeneration
+draws with the Chromium of the e2e suite:
 
 ```bash
-node scripts/gen-desktop-icons.mjs
+node scripts/gen-icons.mjs
 ```
+
+- macOS gets Apple's margins (an 824 px tile on a 1024 px canvas) and a soft
+  shadow; Windows and Linux get the tile edge to edge.
+- Up to 24 px, and in the tray, the ring opens 9° wider on each side and the
+  mark fills more of the tile. Drawn to scale, the gap between the ring and the
+  dot closes there.
+
+An installed app gets a new icon with its next update. macOS keeps app icons in
+a cache, so the Dock or Finder may show the old one for a while; restarting the
+Dock (`killall Dock`) or signing out and in refreshes it.
 
 ## 6. Build and releases
 
