@@ -350,7 +350,7 @@ function Fields({ action, running, saving, onRun, onSave, onCancel }: {
 
 function Preview({ preview: p }: { preview: SuggestionPreview }) {
   if (p.kind === 'text') {
-    return <p className="mt-2 max-h-40 max-w-xl overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted/60 px-2.5 py-2">{p.text}</p>;
+    return <p className="mt-2 max-h-80 max-w-xl overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted/60 px-2.5 py-2">{p.text}</p>;
   }
   return (
     <div className="mt-2 max-w-xl rounded-md bg-muted/60 px-2.5 py-1.5">

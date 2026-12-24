@@ -195,6 +195,8 @@ extendDict({
     'assistant.tool.get_finance_summary': 'Зведення фінансів',
     'assistant.tool.get_money_by_month': 'Гроші за місяцями',
     'assistant.tool.send_invoice': 'Надсилання рахунку',
+    'assistant.tool.preview_invoice_reminder': 'Перегляд нагадування про оплату',
+    'assistant.tool.send_invoice_reminder': 'Нагадування про оплату',
     'assistant.tool.find_kb_page': 'Пошук у базі знань',
     'assistant.tool.get_kb_page': 'Читання сторінки бази знань',
   },

@@ -55,7 +55,7 @@ describe('which tools wait for approval', () => {
   it('every call: exactly the destructive ones but those that wait only sometimes, and openWorld alone is not enough', () => {
     expect(mcpApprovalTools()).toEqual([
       'update_project', 'delete_workflow_status', 'remove_project_resource', 'renew_client_portal_link',
-      'update_note', 'update_kb_page', 'send_invoice', 'mark_invoice_sent',
+      'update_note', 'update_kb_page', 'send_invoice', 'mark_invoice_sent', 'send_invoice_reminder',
       'cancel_invoice', 'delete_invoice', 'create_credit_note', 'delete_credit_note', 'delete_payment',
       'send_quote', 'mark_quote_sent', 'convert_quote_to_invoice', 'delete_quote',
       'delete_expense', 'apply_rate_to_unbilled_time', 'delete_recurring_invoice', 'delete_reminder_rule',
@@ -116,6 +116,7 @@ describe('a destructive call under the confirm policy', () => {
       update_note: { noteId: 'n1', text: 'X' },
       update_kb_page: { pageId: 'pg1', text: 'X' },
       send_invoice: { invoiceId: 'inv1' },
+      send_invoice_reminder: { invoiceId: 'inv1', rev: 'r1', expectedTo: 'ap@acme.test', expectedOwed: 600 },
       mark_invoice_sent: { invoiceId: 'inv1' },
       delete_expense: { expenseId: 'e1' },
       apply_rate_to_unbilled_time: { project: 'CONTENT' },

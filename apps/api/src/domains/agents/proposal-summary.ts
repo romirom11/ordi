@@ -17,6 +17,7 @@ import { userCanSeeContentItem } from '../content/access';
 import { itemLabel } from '../content/items';
 import { findRecurring } from '../finance/recurring-rules';
 import { resumeDate } from '../finance/schedule';
+import { formatMoney } from '../finance/service';
 import { getSuggestion } from '../suggestions/service';
 
 const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, quotes, expenses, contentBrands, contentIdeas, contentAssets, reminderRules } = schema;
@@ -228,7 +229,24 @@ const RESOLVERS: Record<string, Resolver> = {
 
   send_invoice: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
   mark_invoice_sent: async (actor, args) => invoiceTarget(actor, str(args.invoiceId)),
+  // What leaves cannot be recalled: who it goes to and how much it asks for, as the call has them. The send refuses any other.
+  send_invoice_reminder: async (actor, args) => {
+    const target = await invoiceTarget(actor, str(args.invoiceId));
+    if (target.label === null) return target;
+    const [inv] = await getDb().db.select({ currency: invoices.currency }).from(invoices).where(eq(invoices.id, str(args.invoiceId)));
+    const owed = typeof args.expectedOwed === 'number' ? formatMoney(args.expectedOwed, inv?.currency ?? null) : null;
+    return { ...target, label: [target.label, owed, str(args.expectedTo) || null].filter(Boolean).join(', ') };
+  },
 
+  // A suggestion is one person's: anybody else who reads the proposal sees a hidden record.
+  accept_suggestion: async (actor, args) => {
+    const s = await getSuggestion(actor, str(args.suggestionId)).catch(() => null);
+    if (!s) return hidden;
+    // An email's first line says who it goes to: the title does not.
+    const action = s.actions.find((a) => a.id === str(args.action)) ?? s.actions.find((a) => a.tool);
+    const preview = action?.preview?.kind === 'text' ? action.preview.text.split('\n')[0]! : null;
+    return { label: s.title, context: [s.reasons[0]?.text, preview].filter(Boolean).join(' · ') || null, link: '/inbox' };
+  },
   // The Expenses list shows the same to every finance reader; its project may be closed to them and is not named.
   delete_expense: async (actor, args) => {
     if (!actor.access.permissions.has('finance.read')) return hidden;
@@ -264,11 +282,6 @@ const RESOLVERS: Record<string, Resolver> = {
   delete_recurring_invoice: async (actor, args) => recurringTarget(actor, str(args.recurringInvoiceId)),
   set_reminder_rule: async (actor, args) => reminderTarget(actor, str(args.ruleId), args),
   delete_reminder_rule: async (actor, args) => reminderTarget(actor, str(args.ruleId)),
-  // A suggestion is one person's: anybody else who reads the proposal sees a hidden record.
-  accept_suggestion: async (actor, args) => {
-    const s = await getSuggestion(actor, str(args.suggestionId)).catch(() => null);
-    return s ? { label: s.title, context: null, link: '/inbox' } : hidden;
-  },
 };
 
 /** A payment or a credit note reads as its invoice with the amount and day, so of several the approver knows which. */

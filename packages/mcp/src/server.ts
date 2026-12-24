@@ -17,6 +17,7 @@ import { registerFinanceTools } from './finance';
 import { registerExpenseTools } from './finance-expenses';
 import { registerFinanceMonthsTools } from './finance-months';
 import { registerFinanceHoursTools } from './finance-hours';
+import { registerInvoiceReminderTools } from './finance-reminder';
 import { registerInvoiceTools } from './finance-invoices';
 import { registerQuoteTools } from './finance-quotes';
 import { registerRecurringInvoiceTools } from './finance-recurring';
@@ -704,6 +705,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerExpenseTools(server, client);
   registerFinanceMonthsTools(server, client);
   registerFinanceHoursTools(server, client);
+  registerInvoiceReminderTools(server, client);
   registerInvoiceTools(server, client);
   registerQuoteTools(server, client);
   registerRecurringInvoiceTools(server, client, { confirm: options.confirm });

@@ -301,13 +301,18 @@ export const emailDeliveries = pgTable('email_deliveries', {
   // The mail sender to deliver through (Settings → Email); null means the
   // system sender. An id that no longer exists falls back the same way.
   senderId: text('sender_id'),
-  status: text('status').notNull().default('pending'), // pending | sending | sent | dead
+  status: text('status').notNull().default('pending'), // pending | sending | sent | dead | canceled
   attempts: integer('attempts').notNull().default(0),
   nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp('sent_at', { withTimezone: true }),
   lastError: text('last_error'),
+  // A payment reminder: the invoice it is about, and what it says of it ({ owed, currency, dueDate }).
+  // Checked before each attempt: a letter that is no longer true is canceled, last_error holding why.
+  invoiceId: text('invoice_id'),
+  stated: jsonb('stated').$type<{ owed: number; currency: string; dueDate: string }>(),
   ...timestamps,
 }, (t) => ({
+  invoiceIdx: index('email_deliveries_invoice_idx').on(t.invoiceId),
   idempotencyIdx: uniqueIndex('email_deliveries_idempotency_idx').on(t.idempotencyKey),
   dueIdx: index('email_deliveries_due_idx').on(t.status, t.nextAttemptAt),
 }));

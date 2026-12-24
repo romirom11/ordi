@@ -1,7 +1,9 @@
 import { eq, getDb, schema, sql, type Database } from '@ordi/db';
 import { ulid } from 'ulid';
+import { reopenRule, whyHeldBack } from '../domains/finance/reminder-letters';
 import { sendEmailNow, type EmailInput } from '../lib/email';
 import { logger } from '../lib/logger';
+import { pickSender, runtimeConfig } from '../lib/runtime-config';
 
 const RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 3_600_000, 12 * 3_600_000];
 const MAX_ATTEMPTS = RETRY_MS.length + 1;
@@ -11,6 +13,8 @@ type EmailDeliveryWriter = Pick<Database, 'insert'>;
 
 export interface QueuedEmailInput extends Omit<EmailInput, 'attachments'> {
   idempotencyKey: string;
+  /** A payment reminder: its invoice and what the letter says of it, checked again before each attempt. */
+  reminderOf?: { invoiceId: string; owed: number; currency: string; dueDate: string };
 }
 
 /**
@@ -21,6 +25,7 @@ export async function enqueueEmail(
   input: QueuedEmailInput,
   writer: EmailDeliveryWriter = getDb().db,
 ): Promise<void> {
+  const { invoiceId, ...stated } = input.reminderOf ?? {};
   await writer.insert(schema.emailDeliveries).values({
     id: ulid(),
     idempotencyKey: input.idempotencyKey,
@@ -29,6 +34,7 @@ export async function enqueueEmail(
     body: input.body,
     html: input.html ?? null,
     senderId: input.senderId ?? null,
+    ...(invoiceId ? { invoiceId, stated: stated as { owed: number; currency: string; dueDate: string }, createdAt: new Date() } : {}),
   }).onConflictDoNothing({ target: schema.emailDeliveries.idempotencyKey });
 }
 
@@ -40,6 +46,9 @@ interface ClaimedDelivery {
   html: string | null;
   sender_id: string | null;
   attempts: number;
+  idempotency_key: string;
+  invoice_id: string | null;
+  stated: { owed: number; currency: string; dueDate: string } | null;
 }
 
 export interface ProcessEmailDeliveriesOptions {
@@ -53,6 +62,8 @@ export interface EmailDeliveryResult {
   sent: number;
   failed: number;
   dead: number;
+  /** Reminders that were no longer true, so they did not go. */
+  heldBack: number;
 }
 
 /**
@@ -95,7 +106,10 @@ export async function processEmailDeliveries(
       delivery.body,
       delivery.html,
       delivery.sender_id,
-      delivery.attempts
+      delivery.attempts,
+      delivery.idempotency_key,
+      delivery.invoice_id,
+      delivery.stated
   `) as unknown as ClaimedDelivery[];
 
   const result: EmailDeliveryResult = {
@@ -103,10 +117,23 @@ export async function processEmailDeliveries(
     sent: 0,
     failed: 0,
     dead: 0,
+    heldBack: 0,
   };
 
   for (const delivery of claimed) {
     try {
+      if (delivery.invoice_id) {
+        const letter = { key: delivery.idempotency_key, invoiceId: delivery.invoice_id, to: delivery.to, stated: delivery.stated };
+        const why = await whyHeldBack(letter);
+        if (why) {
+          await db.update(schema.emailDeliveries).set({ status: 'canceled', lastError: why }).where(eq(schema.emailDeliveries.id, delivery.id));
+          await reopenRule(letter);
+          result.heldBack++;
+          continue;
+        }
+        // Sending without a server only writes a line in the log: a reminder must not count as sent by that.
+        if (!pickSender(await runtimeConfig(), delivery.sender_id)?.smtp.host) throw new Error('Outgoing email is not configured');
+      }
       await send({
         to: delivery.to,
         subject: delivery.subject,

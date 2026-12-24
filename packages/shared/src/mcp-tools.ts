@@ -184,6 +184,8 @@ export const MCP_TOOLS = {
   send_invoice: { title: 'Email an invoice to the client', kind: 'destructive', openWorld: true },
   // Emails nothing itself, but nothing takes it back: revenue is booked, the amounts lock and payment reminders may follow.
   mark_invoice_sent: { title: 'Mark an invoice as sent', kind: 'destructive' },
+  preview_invoice_reminder: { title: 'Preview a payment reminder', kind: 'read' },
+  send_invoice_reminder: { title: 'Email the client a payment reminder', kind: 'destructive', openWorld: true },
   record_payment: { title: 'Record a received payment', kind: 'write' },
   list_quotes: { title: 'List quotes', kind: 'read' },
   get_quote: { title: 'Get a quote', kind: 'read' },

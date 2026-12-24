@@ -201,6 +201,19 @@ export const taxRateInputSchema = z.object({
   ratePercent: z.number().min(0).max(100),
 });
 
+/** A payment reminder a person sends: the letter they were shown, and their own words in it. */
+export const invoiceReminderSchema = z.object({
+  /** The preview's `rev`: who it goes to, what is owed, since when and every word of it. A reminder that would differ is refused. */
+  rev: z.string().min(1).max(64),
+  /** Their own subject and request; ordi's, by how late the invoice is, when omitted. The amount stands above them and cannot be changed. */
+  subject: z.string().trim().max(500).optional(),
+  body: z.string().trim().max(20_000).optional(),
+  /** The address and the amount in words a person can read, for an approval to show. Refused when they are not the ones it would have. */
+  expectedTo: z.string().max(320).optional(),
+  expectedOwed: z.number().optional(),
+});
+export type InvoiceReminderInput = z.infer<typeof invoiceReminderSchema>;
+
 export const reminderRuleInputSchema = z.object({
   /** Days from the due date: negative before it, 0 on it. */
   offsetDays: z.number().int().min(-365).max(365),

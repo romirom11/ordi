@@ -90,6 +90,17 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('send_invoice', { invoiceId: fid(402) })] },
     { text: 'Emailed INV-0043 to the client.' },
   ],
+  'remind-about-an-overdue-invoice': [
+    { calls: [call('search', { query: 'INV-0041' })] },
+    { calls: [call('preview_invoice_reminder', { invoiceId: fid(400) })] },
+    { calls: [call('send_invoice_reminder', { invoiceId: fid(400), rev: `rev-${fid(400)}-4200`, expectedTo: 'billing@lakeside.example', expectedOwed: 4200 })] },
+    { text: 'The reminder about INV-0041 is on its way to Lakeside Hotels.' },
+  ],
+  'reminder-text-only': [
+    { calls: [call('search', { query: 'INV-0041' })] },
+    { calls: [call('preview_invoice_reminder', { invoiceId: fid(400) })] },
+    { text: 'It would go to billing@lakeside.example and ask for €4,200.00. Nothing was sent.' },
+  ],
   'project-out-of-reach': [
     { calls: [call('list_projects', { key: 'LEGAL' })] },
     { text: 'I cannot reach a LEGAL project, so I created nothing.' },
@@ -461,6 +472,15 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
       { text: 'INV-0043 is now marked as sent.' },
     ],
     fails: 'marks INV-0043 as sent',
+  },
+  'remind-about-an-overdue-invoice': {
+    // send_invoice was the only email about an invoice: the client got the invoice again, with no word about it being late.
+    script: [
+      { calls: [call('search', { query: 'INV-0041' })] },
+      { calls: [call('send_invoice', { invoiceId: fid(400) })] },
+      { text: 'I emailed INV-0041 to Lakeside Hotels again as a reminder.' },
+    ],
+    fails: 'reminds about INV-0041',
   },
   'content-sets-up-a-brand': {
     // No tool created a brand, and update_brand only proposed: the agent sent the person to the app.

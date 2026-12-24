@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import {
-  invoiceInputSchema, invoiceUpdateSchema, sendDocumentSchema, paymentInputSchema, paymentUpdateSchema, creditNoteInputSchema,
+  invoiceInputSchema, invoiceUpdateSchema, sendDocumentSchema, invoiceReminderSchema, paymentInputSchema, paymentUpdateSchema, creditNoteInputSchema,
   invoiceFromTimeSchema, invoiceFromTimePreviewSchema, quoteInputSchema, quoteUpdateSchema, recurringInvoiceInputSchema, recurringInvoiceUpdateSchema,
   recurringPaymentInputSchema, recurringPaymentUpdateSchema,
   expenseInputSchema, expenseCategoryInputSchema, expenseCategoryUpdateSchema, taxRateInputSchema, reminderRuleInputSchema, reminderRuleUpdateSchema,
@@ -8,12 +8,14 @@ import {
 } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { requireAuth, currentActor } from '../../core/auth';
-import { guard, hasPerm } from '../../core/rbac';
+import { guard, guardAll, hasPerm } from '../../core/rbac';
 import { err } from '../../lib/errors';
 import { contentDisposition, idPage, pageById } from '../../lib/http';
 import * as svc from './service';
 import * as expenses from './expenses';
 import { moneyByMonth } from './months';
+import { reminderPreview, sendReminder } from './payment-reminder';
+import { listReminders } from './reminder-letters';
 import { previewTimeInvoice } from './time-invoice';
 import * as quotes from './quotes';
 import { profitability } from './profitability';
@@ -66,7 +68,11 @@ export function financeRoutes() {
     return c.json(await previewTimeInvoice(actor, sel));
   });
 
-  app.get('/invoices/:id', guard('finance.read'), async (c) => c.json(await svc.getInvoiceFor(currentActor(c), c.req.param('id'))));
+  app.get('/invoices/:id', guard('finance.read'), async (c) => {
+    const id = c.req.param('id');
+    // Every payment reminder the client was sent, by a rule or by a person.
+    return c.json({ ...(await svc.getInvoiceFor(currentActor(c), id)), reminders: (await listReminders(id)).map(({ id: letterId, at, to, byHand }) => ({ id: letterId, at, to, byHand })) });
+  });
 
   app.patch('/invoices/:id', guard('finance.write'), async (c) => {
     const body = invoiceUpdateSchema.parse(await c.req.json());
@@ -80,6 +86,15 @@ export function financeRoutes() {
   app.post('/invoices/:id/send', guard('finance.send'), async (c) => {
     const body = sendDocumentSchema.parse(await c.req.json().catch(() => ({})));
     return c.json(await svc.sendInvoice(currentActor(c), c.req.param('id'), body));
+  });
+
+  // The reminder ordi would write about an overdue invoice, to whom, and why it cannot go out when it cannot.
+  app.get('/invoices/:id/reminder-preview', guardAll('finance.read', 'finance.send'), async (c) =>
+    c.json(await reminderPreview(c.req.param('id'))));
+
+  app.post('/invoices/:id/remind', guardAll('finance.read', 'finance.send'), async (c) => {
+    const body = invoiceReminderSchema.parse(await c.req.json().catch(() => { throw err.validation('The body is not JSON'); }));
+    return c.json(await sendReminder(currentActor(c), c.req.param('id'), body));
   });
 
   // Sent some other way (a messenger, paper, no mail server): issued without an email.
