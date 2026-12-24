@@ -1039,6 +1039,7 @@ export function registerTaskTools(server: McpServer, client: OrdiClient, options
     taskId: taskIdArg(),
     title: z.string().optional(),
     ...writeSchema,
+    assigneeIds: writeSchema.assigneeIds.describe('User ids (see list_users); replaces the list. To add or take off one person use assign_task'),
     addLinks: z.array(linkSchema).optional().describe('Links to append – sources, or the permalink of the published post. Already-present urls are skipped.'),
     expectedVersion: z.number().int().optional().describe('The version get_task returned; omit only for a blind write'),
   }, ({ taskId: named, addLinks, expectedVersion, ...args }) => wrap(async () => {

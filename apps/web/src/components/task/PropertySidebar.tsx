@@ -19,7 +19,7 @@ import { GitBlock } from './GitBlock';
 import { useT, extendDict } from '../../lib/i18n';
 import { TaskTimer } from './TaskTimer';
 import { TaskTimeRow } from './TaskTime';
-import type { MilestoneLite, TaskDetail, TaskPatch, TaskStatus, UserLite } from './types';
+import { assigneeChange, labelChange, type MilestoneLite, type TaskDetail, type TaskPatch, type TaskStatus, type UserLite } from './types';
 import { activeUsers, useProjectMembers } from '../../lib/queries';
 import { Calendar } from '../DatePicker';
 import { useMe } from '../../lib/auth';
@@ -277,14 +277,6 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
     && new Date(task.dueDate).setHours(0, 0, 0, 0) < new Date().setHours(0, 0, 0, 0)
     && status?.category !== 'done' && status?.category !== 'canceled';
 
-  const toggleAssignee = (id: string) => {
-    if (!assigneeIds.includes(id)) { onPatch({ assigneeIds: [...assigneeIds, id] }); return; }
-    const next = assigneeIds.filter((a) => a !== id);
-    // The last person comes off a task an agent does only when that is said:
-    // the list alone would keep them responsible.
-    const agentOnly = next.length > 0 && !splitAssignees(assignees.filter((a) => next.includes(a.id))).people.length;
-    onPatch({ assigneeIds: next, ...(agentOnly ? { agentOnly } : {}) });
-  };
   // Deactivated people are not offered, but one already on the task stays in
   // the list so they can be taken off it (ORD-22): hiding them left the task
   // stuck with an assignee nobody could remove. Someone missing from the
@@ -397,7 +389,7 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
               key={u.id}
               icon={<Avatar name={u.name} src={u.avatar} size={18} agent={u.actorType === 'agent'} className={u.isActive === false ? 'opacity-60' : undefined} />}
               checked={assigneeIds.includes(u.id)}
-              onToggle={() => toggleAssignee(u.id)}
+              onToggle={() => onPatch(assigneeChange(u.id, !assigneeIds.includes(u.id)))}
             >
               {u.isActive === false ? (
                 <span className="text-muted-foreground">{u.name} <span className="text-[11px] text-faint">· {t('task.deactivatedUser')}</span></span>
@@ -474,7 +466,7 @@ export function PropertySidebar({ task, statuses, users, onPatch, hasRepos }: {
             </Chip>
           }
         >
-          <LabelsMenu scope="task" value={labelIds} onChange={(ids) => onPatch({ labelIds: ids })} />
+          <LabelsMenu scope="task" value={labelIds} onChange={(_ids, { id, on }) => onPatch(labelChange(id, on))} />
         </DropdownMenu>
       </Row>
 

@@ -449,6 +449,7 @@ describe('what the person sees', () => {
       await call(mcp, 'send_invoice', args.send_invoice);
       await call(mcp, 'move_deal', args.move_deal);
       await call(mcp, 'assign_task', args.assign_task);
+      await call(mcp, 'assign_task', { taskId: ws.taskId, addAssigneeIds: args.assign_task.assigneeIds, removeAssigneeIds: [users.owner!.userId] });
       await call(mcp, 'update_company', { companyId: ulid(), name: 'Nobody' });
       return report('Asked about the task.');
     });
@@ -461,11 +462,12 @@ describe('what the person sees', () => {
       ['send_invoice', ids.invoiceNumber, 'Acme', null, null, 'always'],
       ['move_deal', 'Site rebuild', 'Acme', 'Won', null, 'never'],
       ['assign_task', `${ids.ref} Fix the flaky login test`, 'Project AUT', 'Member', null, 'never'],
+      ['assign_task', `${ids.ref} Fix the flaky login test`, 'Project AUT', '+Member, −Owner', null, 'never'],
       ['update_company', null, null, null, null, 'never'],
     ]);
     expect(calls[2]!.target!.link).toBe(`/projects/${ws.projectId}/tasks/${ws.taskId}`);
     // Not there: said so, with what it was called with, since the run was their own.
-    expect(calls[6]!.arguments).toMatchObject({ name: 'Nobody' });
+    expect(calls[7]!.arguments).toMatchObject({ name: 'Nobody' });
   });
 
   it('of a team agent\'s calls, only what they may read themselves, whatever the call leaves out', async () => {

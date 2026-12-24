@@ -163,6 +163,8 @@ interface Shape {
   /** The list of records it changes at once, each an id or by its `id`. */
   each?: [arg: string, kind: RecordKind];
   becomes?: [arg: string, what: Becomes];
+  /** The people it adds and takes off, when it does not name them all in `becomes`. */
+  changes?: [added: string, removed: string];
   /**
    * What it takes to read the data the call writes, over and above opening
    * the record it writes it to; `anyone` for what everybody in the workspace
@@ -202,7 +204,7 @@ const SHAPES: Record<McpWriteToolName, Shape> = {
   add_project_resource: { on: [['project', 'project']] }, update_project_link: { on: [['resourceId', 'resource']] }, remove_project_resource: { on: [['resourceId', 'resource']] },
   create_task: { names: 'title', on: [['projectId', 'project']] }, update_task: { on: [['taskId', 'task']], becomes: ['status', 'text'] },
   upsert_task: { names: 'title', on: [['project', 'project']] }, update_task_status: { on: [['taskId', 'task']], becomes: ['statusId', 'status'] },
-  assign_task: { on: [['taskId', 'task']], becomes: ['assigneeIds', 'people'] }, add_task_link: { on: [['taskId', 'task']], becomes: ['url', 'text'] },
+  assign_task: { on: [['taskId', 'task']], becomes: ['assigneeIds', 'people'], changes: ['addAssigneeIds', 'removeAssigneeIds'] }, add_task_link: { on: [['taskId', 'task']], becomes: ['url', 'text'] },
   comment_on_task: { on: [['taskId', 'task']] }, ask_for_input: { on: [['task', 'task']] }, log_time: { on: [['taskId', 'task']], needs: 'time.read_all' },
   upload_attachment: { names: 'filename' }, rename_attachment: { names: 'filename' },
   create_company: { names: 'name', needs: 'crm.read' }, update_company: { on: [['companyId', 'company']] },
@@ -257,14 +259,22 @@ function textOf(args: Args): string | null {
   return text ? (text.length > EXCERPT ? `${text.slice(0, EXCERPT)}…` : text) : null;
 }
 
+async function namesOf(value: unknown): Promise<string[]> {
+  const ids = (Array.isArray(value) ? value : []).filter((v): v is string => typeof v === 'string');
+  if (!ids.length) return [];
+  return (await getDb().db.select({ name: users.name }).from(users).where(inArray(users.id, ids))).map((u) => u.name);
+}
+
+/** "+Olena, −Marko": whom the call adds and whom it takes off. */
+async function changeOf([added, removed]: [string, string], args: Args): Promise<string | null> {
+  const [on, off] = [await namesOf(args[added]), await namesOf(args[removed])];
+  return [...on.map((n) => `+${n}`), ...off.map((n) => `−${n}`)].join(', ') || null;
+}
+
 async function becomesOf(what: Becomes, value: unknown): Promise<string | null> {
   const { db } = getDb();
   const id = str(value);
-  if (what === 'people') {
-    const ids = (Array.isArray(value) ? value : []).filter((v): v is string => typeof v === 'string');
-    if (!ids.length) return null;
-    return (await db.select({ name: users.name }).from(users).where(inArray(users.id, ids))).map((u) => u.name).join(', ') || null;
-  }
+  if (what === 'people') return (await namesOf(value)).join(', ') || null;
   if (!id || what === 'text') return id || null;
   const table = what === 'status' ? taskStatuses : what === 'dealStage' ? dealStages : applicantStages;
   const [row] = await db.select({ name: table.name }).from(table).where(eq(table.id, id));
@@ -312,7 +322,8 @@ export async function describeCalls(actor: Actor, rows: CallRow[], own: boolean)
     out.push({
       id: row.id, seq: row.seq, tool: row.tool, connector: row.connector, approval: row.approval as McpCallApproval,
       target: withheld ? HIDDEN : named ? { label: named, context: on?.label ?? null, link: on?.link ?? null } : on,
-      becomes: !withheld && !missing && shape?.becomes ? await becomesOf(shape.becomes[1], args[shape.becomes[0]]) : null,
+      becomes: withheld || missing ? null
+        : (shape?.becomes && await becomesOf(shape.becomes[1], args[shape.becomes[0]])) || (shape?.changes && await changeOf(shape.changes, args)) || null,
       text: text === named ? null : text,
       arguments: withheld ? null : args,
     });

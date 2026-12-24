@@ -34,7 +34,7 @@ export const DRY_RUN_WORDS: Record<McpWriteToolName, Words> = {
   update_task: ['Would edit {t}', 'Було б змінено {t}'],
   upsert_task: ['Would create or update the task {t}', 'Було б створено або оновлено задачу {t}'],
   update_task_status: ['Would move {t}', 'Було б переведено {t}'],
-  assign_task: ['Would assign {t}', 'Було б призначено {t}'],
+  assign_task: ['Would change the assignees of {t}', 'Було б змінено виконавців {t}'],
   add_task_link: ['Would add a link to {t}', 'Було б додано посилання до {t}'],
   comment_on_task: ['Would comment on {t}', 'Було б додано коментар до {t}'],
   ask_for_input: ['Would ask a question on {t}', 'Було б поставлено запитання в {t}'],

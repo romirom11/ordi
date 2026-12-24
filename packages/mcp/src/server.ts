@@ -361,11 +361,20 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   server.tool('update_task_status', 'Change a task status (statusId from get_project_schema); update_task changes the status together with the rest of the card', { taskId: taskIdArg(), statusId: z.string() },
   ({ taskId, statusId }) => wrap(() => client.patch(taskPath(taskId), { statusId })));
 
-  server.tool('assign_task', 'Set who a task is assigned to. assigneeIds replaces the current assignees (ids from list_users); send an empty list to unassign everyone. '
-    + 'An agent works beside a responsible person: when assigneeIds names only agents, the people already on the task stay on it, and a task with nobody gets the person who gave it to the agent (you, or whoever you act for). To take the last person off and leave an agent alone, send agentOnly: true.', {
-    taskId: taskIdArg(), assigneeIds: z.array(z.string()),
+  server.tool('assign_task', 'Set who a task is assigned to (ids from list_users). To add or take off someone, use addAssigneeIds and removeAssigneeIds; assigneeIds replaces everybody, and an empty list unassigns everyone. '
+    + 'An agent works beside a responsible person: giving a task to an agent alone keeps the people already on it, and a task with nobody gets the person who gave it to the agent (you, or whoever you act for). To take the last person off and leave an agent alone, use removeAssigneeIds, or agentOnly: true with assigneeIds.', {
+    taskId: taskIdArg(),
+    addAssigneeIds: z.array(z.string()).optional().describe('Added to whoever is on the task'),
+    removeAssigneeIds: z.array(z.string()).optional().describe('Taken off the task; the others stay'),
+    assigneeIds: z.array(z.string()).optional().describe('Replaces everybody; not together with add or remove'),
     agentOnly: z.boolean().optional().describe('With only agents in assigneeIds: leave the task without a responsible person. Only when asked to take the person off'),
-  }, ({ taskId, assigneeIds, agentOnly }) => wrap(() => client.patch(taskPath(taskId), { assigneeIds, ...(agentOnly ? { agentOnly } : {}) })));
+  }, ({ taskId, assigneeIds, addAssigneeIds, removeAssigneeIds, agentOnly }) => wrap(() => {
+    if (!assigneeIds && !addAssigneeIds && !removeAssigneeIds) throw new Error('One of addAssigneeIds, removeAssigneeIds or assigneeIds is required');
+    return client.patch(taskPath(taskId), {
+      ...(assigneeIds ? { assigneeIds } : {}), ...(addAssigneeIds ? { addAssigneeIds } : {}), ...(removeAssigneeIds ? { removeAssigneeIds } : {}),
+      ...(agentOnly ? { agentOnly } : {}),
+    });
+  }));
 
   server.tool('comment_on_task', 'Comment on a task (line breaks are preserved). To address people, pass their user ids in mentionUserIds (see list_users) and write @Their Name in the text where the mention belongs; a mentioned person the text does not name is put at the start. If you are blocked until a person answers, use ask_for_input instead: it leaves the task waiting on them and list_answered tells you when they replied.', {
     taskId: taskIdArg(), text: z.string(),

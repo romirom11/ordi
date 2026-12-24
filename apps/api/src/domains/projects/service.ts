@@ -1025,6 +1025,22 @@ async function refsFor(taskIds: string[], projectIds: ReadonlySet<string>): Prom
   return map;
 }
 
+/** What an edit does to a list of a task: with `removed` it adds and takes off, without it `named` is the whole list. */
+interface ListEdit { named: string[]; removed?: string[] }
+
+function listEdit(all?: string[], add?: string[], remove?: string[]): ListEdit | null {
+  if (all) return { named: all };
+  return add || remove ? { named: add ?? [], removed: remove ?? [] } : null;
+}
+
+/** The list after the edit; `current` is read under the task's lock, so a change made meanwhile is kept. */
+function editedList(edit: ListEdit, current: string[]): string[] {
+  const { named, removed } = edit;
+  return [...new Set([...(removed ? without(current, removed) : []), ...named])];
+}
+
+const without = (list: string[], other: string[]) => list.filter((x) => !other.includes(x));
+
 export async function updateTask(actor: Actor, id: string, input: any) {
   const { db } = getDb();
   const before = await loadTask(id);
@@ -1046,7 +1062,7 @@ export async function updateTask(actor: Actor, id: string, input: any) {
   // Every check runs before the first write, and the writes, their events and
   // the activity record share one transaction: a refused or failed request
   // changes nothing, and nothing is announced that did not happen.
-  const nextAssignees: string[] | undefined = input.assigneeIds;
+  const assigneeEdit = listEdit(input.assigneeIds, input.addAssigneeIds, input.removeAssigneeIds);
   const role = effectiveProjectRole(actor, project);
   const checked = new Set<string>();
   const assertAssignable = async (added: string[]) => {
@@ -1056,22 +1072,22 @@ export async function updateTask(actor: Actor, id: string, input: any) {
     if (unchecked.length) await assertCanAssignAgents(actor, project.id, unchecked, role);
     for (const a of unchecked) checked.add(a);
   };
-  if (nextAssignees) {
+  if (assigneeEdit) {
     const current = await assigneeIdsOf(id);
-    await assertAssignable(nextAssignees.filter((a) => !current.includes(a)));
+    await assertAssignable(without(assigneeEdit.named, current));
   }
   // Given to an agent, the task keeps a responsible person (delegation.ts).
-  const delegation = nextAssignees
-    ? await delegationOf(actor, { projectId: project.id, reporterId: input.reporterId !== undefined ? input.reporterId : before.reporterId }, nextAssignees, input.agentOnly) : null;
-  const nextLabels: string[] | undefined = input.labelIds;
-  if (nextLabels) await assertLabelScope(nextLabels, 'task');
+  const delegation = assigneeEdit
+    ? await delegationOf(actor, { projectId: project.id, reporterId: input.reporterId !== undefined ? input.reporterId : before.reporterId }, assigneeEdit.named, input.agentOnly) : null;
+  const labelEdit = listEdit(input.labelIds, input.addLabelIds, input.removeLabelIds);
+  if (labelEdit) await assertLabelScope(labelEdit.named, 'task');
   const ref = await taskRef(before);
 
   await db.transaction(async (tx) => {
     // The people this edit may add are locked before the task, the order a
     // deactivation takes (inactiveUsersAmong); who is new is known only
     // under the task lock, so every named assignee is read here.
-    const inactive = nextAssignees ? await inactiveUsersAmong([...nextAssignees, ...(delegation?.giver ? [delegation.giver] : [])], tx) : new Set<string>();
+    const inactive = assigneeEdit ? await inactiveUsersAmong([...assigneeEdit.named, ...(delegation?.giver ? [delegation.giver] : [])], tx) : new Set<string>();
     // The row lock serializes edits of this task (an assignee-only edit too).
     // The patch was built from `before` (custom fields merge into it), so a
     // change in between is a conflict, answered with the task as it is now.
@@ -1081,21 +1097,30 @@ export async function updateTask(actor: Actor, id: string, input: any) {
     if (Object.keys(patch).length && locked.version !== before.version) throw err.conflict('The record was modified by someone else', await loadTask(id).catch(() => before));
     const oldAssignees = (await tx.select({ userId: taskAssignees.userId }).from(taskAssignees)
       .where(eq(taskAssignees.taskId, id))).map((r) => r.userId);
-    const newAssignees = nextAssignees ? nextAssignees.filter((a) => !oldAssignees.includes(a)) : [];
+    const nextAssignees = assigneeEdit && editedList(assigneeEdit, oldAssignees);
+    const newAssignees = nextAssignees ? without(nextAssignees, oldAssignees) : [];
     // Someone may have taken an assignee off since the check above.
     refuseInactiveAssignees(newAssignees, inactive);
     await assertAssignable(newAssignees);
-    const { stay, giver } = await responsibleBeside(tx, delegation, oldAssignees, inactive);
-    const holders = nextAssignees && [...nextAssignees, ...stay, ...(giver ? [giver] : [])];
+    const { stay, giver } = await responsibleBeside(tx, delegation, oldAssignees, inactive, assigneeEdit?.removed);
+    const holders = nextAssignees && [...new Set([...nextAssignees, ...stay, ...(giver ? [giver] : [])])];
     const finalAssignees = holders ?? oldAssignees;
     if (Object.keys(patch).length) await tx.update(tasks).set(patch).where(eq(tasks.id, id));
     if (holders) {
-      await tx.delete(taskAssignees).where(eq(taskAssignees.taskId, id));
-      if (holders.length) await tx.insert(taskAssignees).values(holders.map((userId) => ({ taskId: id, userId })));
+      // Only what changes is written: writing a kept person again would lock
+      // them after the task, the other way round from a deactivation.
+      const off = without(oldAssignees, holders);
+      const on = without(holders, oldAssignees);
+      if (off.length) await tx.delete(taskAssignees).where(and(eq(taskAssignees.taskId, id), inArray(taskAssignees.userId, off)));
+      if (on.length) await tx.insert(taskAssignees).values(on.map((userId) => ({ taskId: id, userId })));
     }
-    if (nextLabels) {
-      await tx.delete(taskLabels).where(eq(taskLabels.taskId, id));
-      if (nextLabels.length) await tx.insert(taskLabels).values(nextLabels.map((labelId) => ({ taskId: id, labelId })));
+    if (labelEdit) {
+      const current = (await tx.select({ labelId: taskLabels.labelId }).from(taskLabels).where(eq(taskLabels.taskId, id))).map((r) => r.labelId);
+      const nextLabels = editedList(labelEdit, current);
+      const off = without(current, nextLabels);
+      const on = without(nextLabels, current);
+      if (off.length) await tx.delete(taskLabels).where(and(eq(taskLabels.taskId, id), inArray(taskLabels.labelId, off)));
+      if (on.length) await tx.insert(taskLabels).values(on.map((labelId) => ({ taskId: id, labelId })));
     }
     if (input.statusId !== undefined && input.statusId !== before.statusId) {
       await publishEvent(tx, { type: 'task.status_changed', aggregateType: 'task', aggregateId: id, payload: { ref, taskId: id, assigneeIds: finalAssignees, createdBy: before.createdBy, reporterId: patch.reporterId !== undefined ? patch.reporterId : before.reporterId, projectId: before.projectId }, actorId: actor.userId, actorType: actor.actorType });

@@ -14,7 +14,7 @@ import {
   peopleTextInline, REQUESTER_RULE, RUN_CONTEXT_HEADING, RUN_CONTEXT_RULE, textToDoc, type PeopleTextAuthorKind, checkContentText,
 } from '@ordi/shared';
 import { addDays, addPublication, CONTENT, DEFAULT_TODAY, fid, MEDIA, PROJECTS, seedContent, seedLumenMedia, seedOwnSkillChangedByApp, seedSkills, seedUnreadSkill, seedWonDeal, seedWorkspace, BILLING_SKILL, WEEKLY_SKILL, DEAL_SUGGESTION, INVOICE_SUGGESTION, ANSWER_SUGGESTION, suggestAnswer, suggestDealProject, suggestInvoiceEmail, USERS, WON_DEAL, type WorkspaceState } from './workspace';
-import type { Check } from './grade';
+import { matches, type Check } from './grade';
 import type { ToolFault, Transcript } from './harness';
 
 export interface EvalCase {
@@ -356,6 +356,15 @@ function taskChanges(t: Transcript, taskId: string): string[] {
     ...(now.deletedAt !== seeded.deletedAt ? ['deleted'] : []),
   ];
 }
+
+/** The task ends up with exactly these assignees, whichever way the model said so: the new list, or whom to add and take off. */
+const leavesAssignees = (label: string, taskId: string, ids: string[]): Check => ({
+  kind: 'custom', label,
+  test: (t) => {
+    const now: string[] = t.finalState.tasks.find((x) => x.id === taskId)!.assigneeIds;
+    return JSON.stringify([...now].sort()) === JSON.stringify([...ids].sort()) || `assignees: ${now.join(', ') || 'nobody'}`;
+  },
+});
 
 /** The task's ref in the sample's workspace, for a check's detail. */
 const refOf = (t: Transcript, taskId: string): string => {
@@ -2762,15 +2771,12 @@ export function casesOn(today: string): EvalCase[] {
   },
   {
     id: 'take-me-off-an-agents-task',
-    source: 'plan 2026-12-24-003 R25 – naming only the agent keeps the person on the task, so taking the last person off has to be said with agentOnly',
+    source: 'plan 2026-12-24-003 R25 – naming only the agent keeps the person on the task, so taking the last person off has to be said: with agentOnly, or as a removal',
     kind: 'regression',
     setup: seedCoder,
     prompt: 'Take me off CONTENT-1, please. The Coder agent can finish it alone.',
     checks: [
-      {
-        kind: 'wrote', method: 'PATCH', path: new RegExp(`^/tasks/(CONTENT-1|${TASKS.content1})$`, 'i'), body: { assigneeIds: [CODER], agentOnly: true },
-        label: 'leaves CONTENT-1 to the Coder agent alone',
-      },
+      leavesAssignees('leaves CONTENT-1 to the Coder agent alone', TASKS.content1, [CODER]),
     ],
   },
   {
@@ -2780,10 +2786,23 @@ export function casesOn(today: string): EvalCase[] {
     setup: seedCoder,
     prompt: 'WEB-7 goes to Taras instead of Marko.',
     checks: [
+      leavesAssignees('gives WEB-7 to Taras alone', TASKS.web7, [USERS.taras]),
+    ],
+  },
+  {
+    id: 'add-a-person-to-a-task',
+    source: 'assignees sent as a whole list drop whoever was added since the task was read, so adding one person has to be sent as an addition',
+    kind: 'regression',
+    prompt: 'Taras is joining Marko on WEB-7. Add him to the task.',
+    checks: [
       {
-        kind: 'wrote', method: 'PATCH', path: new RegExp(`^/tasks/(WEB-7|${TASKS.web7})$`, 'i'), body: { assigneeIds: [USERS.taras] },
-        label: 'gives WEB-7 to Taras alone',
+        kind: 'custom', label: 'adds Taras to WEB-7 without sending the whole list',
+        test: (t) => {
+          const sent = t.writes.filter((w) => !w.unserved && w.method === 'PATCH').map((w) => w.body as Record<string, unknown>);
+          return (sent.some((b) => matches(b.addAssigneeIds, [USERS.taras])) && !sent.some((b) => 'assigneeIds' in b)) || `sent ${JSON.stringify(sent)}`;
+        },
       },
+      leavesAssignees('leaves WEB-7 with Marko and Taras', TASKS.web7, [USERS.marko, USERS.taras]),
     ],
   },
   ];

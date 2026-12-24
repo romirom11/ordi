@@ -129,16 +129,23 @@ export interface TaskPatch {
   dueDate?: string | null;
   startDate?: string | null;
   estimate?: number | null;
-  assigneeIds?: string[];
-  /** With only agents left in assigneeIds: take the last person off. */
-  agentOnly?: boolean;
-  labelIds?: string[];
+  /** Changes, not the whole list: this page may not have seen the latest one. */
+  addAssigneeIds?: string[];
+  removeAssigneeIds?: string[];
+  addLabelIds?: string[];
+  removeLabelIds?: string[];
   parentId?: string | null;
   milestoneId?: string | null;
   cycleId?: string | null;
   reporterId?: string | null;
   customFields?: Record<string, unknown>;
 }
+
+/** One assignee ticked or unticked in the panel. */
+export const assigneeChange = (id: string, on: boolean): TaskPatch => (on ? { addAssigneeIds: [id] } : { removeAssigneeIds: [id] });
+
+/** One label ticked or unticked in the panel. */
+export const labelChange = (id: string, on: boolean): TaskPatch => (on ? { addLabelIds: [id] } : { removeLabelIds: [id] });
 
 /** A project milestone as the task sidebar needs it. */
 export interface MilestoneLite {

@@ -1148,12 +1148,14 @@ export class FakeWorkspace {
     if (input.parentId && !s.tasks.some((x) => x.id === input.parentId && x.projectId === p.id && !x.deletedAt)) {
       throw validation('parentId must be a task of the same project');
     }
-    if (input.assigneeIds) {
-      const inactive = (input.assigneeIds as string[]).filter((id) => !this.user(id)?.isActive);
+    const assigned: string[] | undefined = input.assigneeIds ?? input.addAssigneeIds;
+    if (assigned) {
+      const inactive = assigned.filter((id) => !this.user(id)?.isActive);
       if (inactive.length) throw validation('Assignees must be active users', { userIds: inactive });
     }
-    if (input.labelIds) {
-      const bad = (input.labelIds as string[]).filter((id) => !s.labels.some((l) => l.id === id && l.scope === 'task'));
+    const labelled: string[] | undefined = input.labelIds ?? input.addLabelIds;
+    if (labelled) {
+      const bad = labelled.filter((id) => !s.labels.some((l) => l.id === id && l.scope === 'task'));
       if (bad.length) throw domainRule(`Not task labels: ${bad.join(', ')}`);
     }
     if (input.reporterId) {
@@ -1200,9 +1202,18 @@ export class FakeWorkspace {
       throw new OrdiApiError(409, 'version_conflict', 'The record was modified by someone else', this.taskRow(t));
     }
     this.checkTaskRefs(p, input);
-    const { version, assigneeIds, agentOnly, labelIds, ...columns } = input;
+    const { version, assigneeIds, addAssigneeIds, removeAssigneeIds, agentOnly, labelIds, addLabelIds, removeLabelIds, ...columns } = input;
+    const changed = (list: string[], add: string[] = [], remove: string[] = []) => [...new Set([...list.filter((x) => !remove.includes(x)), ...add])];
     if (assigneeIds !== undefined) t.assigneeIds = this.withResponsible(assigneeIds, t.assigneeIds, agentOnly);
+    else if (addAssigneeIds || removeAssigneeIds) {
+      const next = changed(t.assigneeIds, addAssigneeIds, removeAssigneeIds);
+      // Only a task being given to an agent gets a responsible person, and never one it just lost.
+      const given = (addAssigneeIds ?? []).some((id: string) => !t.assigneeIds.includes(id) && this.user(id)?.actorType === 'agent');
+      const alone = next.every((id) => this.user(id)?.actorType === 'agent') && !t.assigneeIds.some((id: string) => this.user(id)?.actorType === 'agent');
+      t.assigneeIds = given && alone && !agentOnly && !t.assigneeIds.includes(this.state.me) ? [...next, this.state.me] : next;
+    }
     if (labelIds !== undefined) t.labelIds = labelIds;
+    else if (addLabelIds || removeLabelIds) t.labelIds = changed(t.labelIds, addLabelIds, removeLabelIds);
     if (Object.keys(columns).length) {
       Object.assign(t, columns, columns.estimate === undefined ? {} : { estimate: columns.estimate == null ? null : String(columns.estimate) });
       t.version += 1;

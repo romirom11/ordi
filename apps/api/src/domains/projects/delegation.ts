@@ -12,7 +12,9 @@
  *   whoever gave the task to the agent becomes responsible;
  * - a task an agent already had without a person stays that way: somebody took
  *   the person off, and nothing puts them back.
- * `agentOnly` on the write is how the person is taken off.
+ * `agentOnly` on the write is how the person is taken off. A write that adds
+ * and removes says so itself: everybody it does not remove stays, and whoever
+ * it removes is not put back.
  */
 import { getDb, schema, eq, and, asc, inArray, sql } from '@ordi/db';
 import type { AgentRunStatus } from '@ordi/shared';
@@ -87,27 +89,29 @@ export async function delegationOf(
 /**
  * The people to keep or put on a task beside the agents of the write, read
  * inside its transaction. `inactive` is what the caller found under lock.
+ * `removed` is for a write that adds and removes: whom it takes off.
  */
 export async function responsibleBeside(
   tx: any,
   delegation: Delegation | null,
   current: string[],
   inactive: ReadonlySet<string>,
+  removed?: string[],
 ): Promise<{ stay: string[]; giver: string | null }> {
   if (!delegation) return { stay: [], giver: null };
   const { agents, people, giver, canAnswer } = delegation;
   const rows: { id: string; actorType: string; isActive: boolean }[] = current.length
     ? await tx.select({ id: users.id, actorType: users.actorType, isActive: users.isActive }).from(users).where(inArray(users.id, current))
     : [];
-  const stay = people.length ? [] : rows.filter((r) => r.actorType === 'user').map((r) => r.id);
+  const stay = people.length && !removed ? [] : rows.filter((r) => r.actorType === 'user' && !removed?.includes(r.id)).map((r) => r.id);
   const none = { stay, giver: null };
   const beside = [...people, ...stay];
   // Only a task being given to an agent gets a giver, so an edit that repeats
   // the list, or takes the giver off by hand, does not put them back.
-  if (!giver || inactive.has(giver) || current.includes(giver) || beside.includes(giver)) return none;
+  if (!giver || inactive.has(giver) || current.includes(giver) || beside.includes(giver) || removed?.includes(giver)) return none;
   if (agents.every((id) => current.includes(id))) return none;
-  // Somebody took the last person off: an agent taking over from another does not undo it.
-  if (!beside.length && rows.some((r) => r.actorType === 'agent' && r.isActive)) return none;
+  // Somebody took the last person off before: an agent taking over from another does not undo it.
+  if (!beside.length && rows.some((r) => r.actorType === 'agent' && r.isActive) && !rows.some((r) => r.actorType === 'user')) return none;
   // A person who has left the project stays where they are, but cannot answer for the task.
   for (const id of beside) if (!inactive.has(id) && await canAnswer(id)) return none;
   return { stay, giver };
