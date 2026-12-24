@@ -23,6 +23,8 @@ let clientType: string;
 let company: string;
 /** A fresh project per test, 100 hours and 8 000 EUR, billed at 80 EUR an hour, due 15 January. */
 let project: string;
+/** Next year, so the project never ends before the test runs: an end already past is not shown. */
+const YEAR = new Date().getFullYear() + 1;
 let n = 0;
 let keys = 0;
 const freshKey = () => `C${(1000 + ++keys).toString().replace(/\d/g, (d) => 'ABCDEFGHIJ'[Number(d)]!)}`;
@@ -60,7 +62,7 @@ async function newProject(over: Record<string, unknown> = {}): Promise<string> {
   await addProjectMember(users, id, users.manager!.userId, 'admin');
   await addProjectMember(users, id, users.member!.userId, 'member');
   await addProjectMember(users, id, users.guest!.userId, 'viewer');
-  await db().update(schema.projects).set({ targetDate: '2027-01-15', ...over }).where(eq(schema.projects.id, id));
+  await db().update(schema.projects).set({ targetDate: `${YEAR}-01-15`, ...over }).where(eq(schema.projects.id, id));
   await db().insert(schema.projectRates).values({ id: ulid(), projectId: id, hourlyRate: '80', currency: 'EUR' });
   await db().insert(schema.projectBudgets).values({ projectId: id, amount: '8000', currency: 'EUR', hours: '100' });
   return id;
@@ -100,7 +102,7 @@ describe('preparing one', () => {
     const q = await read(id);
     expect(q).toMatchObject({
       kind: 'change_order', number: expect.stringMatching(/^CO-\d{4}-\d{4}$/), status: 'draft', total: '960.00', projectId: project, deadlineDays: 5, showHours: false, appliedAt: null, notApplied: null,
-      change: { project: 'Clinic site', hours: null, days: 5, endDate: '2027-01-20' }, request: { id: r.id },
+      change: { project: 'Clinic site', hours: null, days: 5, endDate: `${YEAR}-01-20` }, request: { id: r.id },
     });
     expect(await request(r.id)).toMatchObject({ status: 'change_order', verdict: 'outside', verdictBy: 'person', changeOrder: { id, number: q.number, status: 'draft', title: 'Price page' } });
     // One request has one at a time.
@@ -135,7 +137,7 @@ describe('preparing one', () => {
     const r = await ask();
     const draft = await ok(as('owner').get(`/quotes/change-draft?projectId=${project}&requestId=${r.id}`));
     expect(draft).toMatchObject({
-      project: { name: 'Clinic site', targetDate: '2027-01-15' }, company: { id: company }, description: 'Sixth page',
+      project: { name: 'Clinic site', targetDate: `${YEAR}-01-15` }, company: { id: company }, description: 'Sixth page',
       tasks: [{ title: 'Sixth page', hours: null }], currency: 'EUR', rate: 80, otherRate: null, taxRateId: rate!.id, language: 'uk',
     });
     await db().update(schema.projectBudgets).set({ currency: 'USD' }).where(eq(schema.projectBudgets.projectId, project));
@@ -181,7 +183,7 @@ describe('preparing one', () => {
   it('changes freely as a draft and is fixed once it is out', async () => {
     const id = await create();
     const edited = await ok(as('owner').patch(`/quotes/${id}`, { hours: 14, deadlineDays: 7, showHours: true, tasks: [{ title: 'Two', hours: 14 }] }));
-    expect(edited).toMatchObject({ hours: '14.00', change: { hours: 14, days: 7, endDate: '2027-01-22' }, tasks: [{ title: 'Two', hours: 14 }] });
+    expect(edited).toMatchObject({ hours: '14.00', change: { hours: 14, days: 7, endDate: `${YEAR}-01-22` }, tasks: [{ title: 'Two', hours: 14 }] });
     await refused(as('owner').patch(`/quotes/${id}`, { projectId: await newProject() }), 422);
     await ok(as('owner').post(`/quotes/${id}/mark-sent`));
     // The form sends everything back; only a real difference is refused.
@@ -203,9 +205,9 @@ describe('accepting it', () => {
     const made = await tasksOf();
     expect(made.map((t) => [t.title, t.estimate])).toEqual([['Price page', '10'], ['Put it live', '2']]);
     expect(made.map((t) => t.reporterId)).toEqual([users.owner!.userId, users.owner!.userId]);
-    expect(await targetDate()).toBe('2027-01-20');
+    expect(await targetDate()).toBe(`${YEAR}-01-20`);
     const after = await read(q.id);
-    expect(after).toMatchObject({ status: 'accepted', movedEnd: { from: '2027-01-15', to: '2027-01-20' }, notApplied: null });
+    expect(after).toMatchObject({ status: 'accepted', movedEnd: { from: `${YEAR}-01-15`, to: `${YEAR}-01-20` }, notApplied: null });
     expect(after.appliedAt).toBeTruthy();
     expect(after.changeTasks.map((t: any) => t.id)).toEqual(made.map((t) => t.id));
     expect((await budget()).hours).toMatchObject({ set: 100, budget: 112, changes: [{ quoteId: q.id, title: 'Price page', value: 12 }] });
@@ -214,7 +216,7 @@ describe('accepting it', () => {
     await sweepChangeOrders();
     await refused(accept(q.id), 422);
     expect(await tasksOf()).toHaveLength(2);
-    expect(await targetDate()).toBe('2027-01-20');
+    expect(await targetDate()).toBe(`${YEAR}-01-20`);
   });
 
   it('takes over the task the request already has instead of making another', async () => {
@@ -294,7 +296,7 @@ describe('accepting it', () => {
       expect(statuses.filter((s) => s === 200)).toHaveLength(1);
       expect((await tasksOf()).length - before).toBe(1);
     }
-    expect(await targetDate()).toBe('2027-01-30');
+    expect(await targetDate()).toBe(`${YEAR}-01-30`);
     expect((await budget()).hours.budget).toBe(136);
   });
 
@@ -314,7 +316,7 @@ describe('accepting it', () => {
       const invoices = await db().select().from(schema.invoices).where(eq(schema.invoices.quoteId, q.id));
       expect(invoices.map((x) => [x.status, x.projectId, x.total])).toEqual([['draft', project, '960.00']]);
     }
-    expect(await targetDate()).toBe('2027-01-30');
+    expect(await targetDate()).toBe(`${YEAR}-01-30`);
   });
 
   it('leaves the end alone when there is none, and estimates alone where the project counts points', async () => {
@@ -355,13 +357,13 @@ describe('accepting it', () => {
     expect((await budget()).money.budget).toBe(8960);
     const q = await sent();
     const other = (await ok(as('owner').post('/companies', { name: 'Newcomer', status: 'active' }))).id;
-    await db().update(schema.projects).set({ companyId: other, name: 'SECRETPROJECT', targetDate: '2028-08-08' }).where(eq(schema.projects.id, project));
+    await db().update(schema.projects).set({ companyId: other, name: 'SECRETPROJECT', targetDate: `${YEAR + 1}-08-08` }).where(eq(schema.projects.id, project));
 
     const text = vi.spyOn(PDFDocument.prototype, 'text');
     const page = await open(q);
     expect(page.change).toEqual({ project: null, hours: null, days: 5, endDate: null });
     // What was applied while the project was theirs stays as it was.
-    expect((await open(await read(applied.id))).change).toEqual({ project: null, hours: null, days: 5, endDate: '2027-01-20' });
+    expect((await open(await read(applied.id))).change).toEqual({ project: null, hours: null, days: 5, endDate: `${YEAR}-01-20` });
     expect((await anon().get(`/q/${q.publicToken}/pdf`)).status).toBe(200);
     await ok(anon().post(`/q/${q.publicToken}/code`, { address: page.acceptance.addresses[0].id, version: page.quote.version }));
     const code = sendMail.mock.calls.at(-1)![0];
@@ -371,7 +373,7 @@ describe('accepting it', () => {
     const pdf = text.mock.calls.map((c) => String(c[0])).join('\n');
     text.mockRestore();
     expect(pdf).toMatch(/^Change to the project$/m);
-    for (const secret of ['SECRETPROJECT', '2028']) expect([JSON.stringify(page), pdf, ...sendMail.mock.calls.flatMap(([m]) => [m.subject, m.text, m.html])].join('\n')).not.toContain(secret);
+    for (const secret of ['SECRETPROJECT', `${YEAR + 1}`]) expect([JSON.stringify(page), pdf, ...sendMail.mock.calls.flatMap(([m]) => [m.subject, m.text, m.html])].join('\n')).not.toContain(secret);
 
     const before = (await tasksOf()).length;
     await ok(accept(q.id));
@@ -379,7 +381,7 @@ describe('accepting it', () => {
     expect(await read(q.id)).toMatchObject({ status: 'accepted', appliedAt: null, notApplied: 'project_moved' });
     expect((await changes()).data[0]).toMatchObject({ id: q.id, notApplied: 'project_moved' });
     expect((await tasksOf()).length).toBe(before);
-    expect(await targetDate()).toBe('2028-08-08');
+    expect(await targetDate()).toBe(`${YEAR + 1}-08-08`);
     expect(await budget()).toMatchObject({ money: { budget: 8000, changes: [] }, hours: { budget: 100, changes: [] } });
     expect((await ok(as('manager').get(`/projects/${project}/scope`))).scope.lines).toHaveLength(2);
 
@@ -399,14 +401,14 @@ describe('accepting it', () => {
       expect(await read(q.id)).toMatchObject({ status: 'accepted', appliedAt: null, notApplied: 'failed', changeTasks: [] });
       expect((await changes()).data[0].notApplied).toBe('failed');
       expect(await tasksOf()).toEqual([]);
-      expect(await targetDate()).toBe('2027-01-15');
+      expect(await targetDate()).toBe(`${YEAR}-01-15`);
     } finally {
       await db().execute(sql.raw('drop trigger test_no_change on change_order_tasks'));
       await db().execute(sql.raw('drop function test_no_change()'));
     }
     await sweepChangeOrders();
     expect(await tasksOf()).toHaveLength(1);
-    expect(await targetDate()).toBe('2027-01-20');
+    expect(await targetDate()).toBe(`${YEAR}-01-20`);
   });
 });
 
@@ -448,17 +450,17 @@ describe('what others read', () => {
     const q = await read(id);
     const mail = sendMail.mock.calls.at(-1)![0];
     expect(mail.subject).toBe(`${q.number}: change to the project “Clinic site”`);
-    expect(mail.text).toContain('Here is a change to the project “Clinic site”: Price page. Price: €960.00. The project would end 5 days later, on 20 January 2027.');
+    expect(mail.text).toContain(`Here is a change to the project “Clinic site”: Price page. Price: €960.00. The project would end 5 days later, on 20 January ${YEAR}.`);
 
     const page = await open(q);
-    expect(page.change).toEqual({ project: 'Clinic site', hours: null, days: 5, endDate: '2027-01-20' });
+    expect(page.change).toEqual({ project: 'Clinic site', hours: null, days: 5, endDate: `${YEAR}-01-20` });
     expect(Object.keys(page.quote).sort()).toEqual(['acceptedAt', 'currency', 'discountType', 'discountValue', 'issueDate', 'language', 'notes', 'number', 'scope', 'status', 'subtotal', 'taxRateLabel', 'taxTotal', 'terms', 'total', 'validUntil', 'version']);
     expect((await anon().get(`/q/${q.publicToken}/pdf`)).status).toBe(200);
     await ok(anon().post(`/q/${q.publicToken}/code`, { address: page.acceptance.addresses[0].id, version: page.quote.version }));
     const pdf = text.mock.calls.map((c) => String(c[0])).join('\n');
     text.mockRestore();
     expect(pdf).toContain('Change to the project “Clinic site”');
-    expect(pdf).toContain('End of the project: 5 days later, on 20 January 2027');
+    expect(pdf).toContain(`End of the project: 5 days later, on 20 January ${YEAR}`);
     const seen = [JSON.stringify(page), pdf, ...sendMail.mock.calls.flatMap(([m]) => [m.subject, m.text, m.html])].join('\n');
     for (const secret of [...secrets, r.id, 'outside']) expect(seen).not.toContain(secret);
     expect(seen).not.toMatch(/\b37\b/);
@@ -467,14 +469,14 @@ describe('what others read', () => {
 
   it('the hours only when the person leaves them in', async () => {
     const q = await sent({ showHours: true, language: 'uk' });
-    expect((await open(q)).change).toEqual({ project: 'Clinic site', hours: 12, days: 5, endDate: '2027-01-20' });
+    expect((await open(q)).change).toEqual({ project: 'Clinic site', hours: 12, days: 5, endDate: `${YEAR}-01-20` });
   });
 
   it('two accepted at the same moment: the one that comes second is asked to read the later end first', async () => {
     const [a, b] = [await sent(), await sent({ deadlineDays: 3 })];
-    const answers = await Promise.all([decide(a, 'accept', { endDate: '2027-01-20' }), decide(b, 'accept', { endDate: '2027-01-18' })]);
+    const answers = await Promise.all([decide(a, 'accept', { endDate: `${YEAR}-01-20` }), decide(b, 'accept', { endDate: `${YEAR}-01-18` })]);
     expect(answers.map((r) => r.status).sort()).toEqual([200, 409]);
-    expect(await targetDate()).toBe(answers[0]!.status === 200 ? '2027-01-20' : '2027-01-18');
+    expect(await targetDate()).toBe(answers[0]!.status === 200 ? `${YEAR}-01-20` : `${YEAR}-01-18`);
   });
 
   it('two wait: once the first is accepted, the second shows the end it will really give, and gives it', async () => {
@@ -482,34 +484,34 @@ describe('what others read', () => {
     const first = await sent();
     const id = await create({ deadlineDays: 3 });
     await ok(as('owner').post(`/quotes/${id}/send`, {}));
-    expect(sendMail.mock.calls.at(-1)![0].text).toContain('on 18 January 2027');
+    expect(sendMail.mock.calls.at(-1)![0].text).toContain(`on 18 January ${YEAR}`);
     const second = await read(id);
     const stale = await open(second);
-    expect(stale.change.endDate).toBe('2027-01-18');
+    expect(stale.change.endDate).toBe(`${YEAR}-01-18`);
     await ok(accept(first.id));
-    expect(await targetDate()).toBe('2027-01-20');
+    expect(await targetDate()).toBe(`${YEAR}-01-20`);
 
     const text = vi.spyOn(PDFDocument.prototype, 'text');
     await anon().get(`/q/${second.publicToken}/pdf`);
     const pdf = text.mock.calls.map((c) => String(c[0])).join('\n');
     text.mockRestore();
-    expect(pdf).toContain('on 23 January 2027');
+    expect(pdf).toContain(`on 23 January ${YEAR}`);
     const page = await open(second);
-    expect(page.change).toMatchObject({ days: 3, endDate: '2027-01-23' });
-    expect((await read(id)).change.endDate).toBe('2027-01-23');
-    expect((await ok(as('owner').get(`/quotes/${id}/send-preview`))).body).toContain('on 23 January 2027');
+    expect(page.change).toMatchObject({ days: 3, endDate: `${YEAR}-01-23` });
+    expect((await read(id)).change.endDate).toBe(`${YEAR}-01-23`);
+    expect((await ok(as('owner').get(`/quotes/${id}/send-preview`))).body).toContain(`on 23 January ${YEAR}`);
 
     // A page opened before that named another day: they read it again before they agree, and the code is not used up.
     await ok(anon().post(`/q/${second.publicToken}/code`, { address: page.acceptance.addresses[0].id, version: page.quote.version }));
     const code = /^\d{6}/.exec(sendMail.mock.calls.at(-1)![0].subject)![0];
     expect((await refused(decide(second, 'accept', { code, endDate: stale.change.endDate }), 409)).details.code).toBe('quote_changed');
     await ok(decide(second, 'accept', { code, endDate: page.change.endDate }));
-    expect(await targetDate()).toBe('2027-01-23');
+    expect(await targetDate()).toBe(`${YEAR}-01-23`);
 
     // Frozen from then on, whatever happens to the project.
-    await db().update(schema.projects).set({ targetDate: '2027-06-01' }).where(eq(schema.projects.id, project));
-    expect((await open(second)).change.endDate).toBe('2027-01-23');
-    expect((await open(first)).change.endDate).toBe('2027-01-20');
+    await db().update(schema.projects).set({ targetDate: `${YEAR}-06-01` }).where(eq(schema.projects.id, project));
+    expect((await open(second)).change.endDate).toBe(`${YEAR}-01-23`);
+    expect((await open(first)).change.endDate).toBe(`${YEAR}-01-20`);
   });
 
   it('the project\'s history says that the client accepted it, not that somebody updated the project', async () => {
@@ -522,7 +524,7 @@ describe('what others read', () => {
     const fresh = (await history()).slice(0, -before);
     expect(fresh.map((e: any) => [e.action, e.actorId, e.diff])).toEqual([
       ['change_order_accepted', users.owner!.userId, { changeOrder: { from: null, to: recorded.number }, fields: { from: null, to: ['scope'] } }],
-      ['change_order_accepted', null, { changeOrder: { from: null, to: byClient.number }, targetDate: { from: '2027-01-15', to: '2027-01-20' }, fields: { from: null, to: ['scope'] } }],
+      ['change_order_accepted', null, { changeOrder: { from: null, to: byClient.number }, targetDate: { from: `${YEAR}-01-15`, to: `${YEAR}-01-20` }, fields: { from: null, to: ['scope'] } }],
     ]);
   });
 

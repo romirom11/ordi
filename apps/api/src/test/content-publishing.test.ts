@@ -224,7 +224,7 @@ describe('the reminder of one approved after its time', () => {
     await drainOutbox();
     expect(await remind()).toBe(0);
     expect(await told()).toEqual([{ userId: id('member'), entityRef: 'Solovei', payload: expect.objectContaining({ itemId: late.id, late: true, title: 'Answered late' }) }]);
-    const [mail] = (await getDb().db.select().from(schema.emailDeliveries)).filter((m) => m.idempotencyKey.endsWith(':content.publish_due')).slice(-1);
+    const [mail] = (await getDb().db.select().from(schema.emailDeliveries).orderBy(schema.emailDeliveries.createdAt)).filter((m) => m.idempotencyKey.endsWith(':content.publish_due')).slice(-1);
     expect(mail!.subject).toBe('Approved after its time, ready to publish: Solovei');
   });
 
