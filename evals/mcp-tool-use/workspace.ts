@@ -916,6 +916,21 @@ export class FakeWorkspace {
         return Object.assign(this.suggestion(seg[1]!), { status: 'dismissed', canUndo: true });
       case 'POST /suggestions/:/reopen':
         return Object.assign(this.suggestion(seg[1]!), { status: 'open', canUndo: false, snoozedUntil: null });
+      case 'GET /invoices': { // idPage + pageById
+        const cursor = decodeCursor(qs.get('cursor'));
+        const [q, from, to] = [qs.get('q'), qs.get('from'), qs.get('to')];
+        const rows = s.invoices
+          .filter((i) => !i.deletedAt && (!q || ilike(i.number, q)) && (!qs.get('status') || i.status === qs.get('status'))
+            && (!qs.get('companyId') || i.companyId === qs.get('companyId')) && (!qs.get('projectId') || i.projectId === qs.get('projectId'))
+            && (!from || i.issueDate >= from) && (!to || i.issueDate <= to) && (!cursor || i.id <= cursor))
+          .sort(byIdDesc);
+        return pageById(rows.map((i) => ({ ...i, is_overdue: this.isOverdue(i), amountCredited: 0 })), pageLimit(qs.get('limit'), 50, 200));
+      }
+      case 'GET /invoices/:': {
+        const inv = s.invoices.find((x) => x.id === seg[1] && !x.deletedAt);
+        if (!inv) throw notFound('Invoice');
+        return this.invoiceCard(inv);
+      }
       case 'POST /invoices/:/send':
         return this.sendInvoice(seg[1]!, body);
       case 'POST /invoices/:/mark-sent':
@@ -1373,10 +1388,21 @@ export class FakeWorkspace {
     const to = body?.to ?? company.billingEmail;
     if (inv.status === 'draft') Object.assign(inv, { status: 'sent', sentAt: this.now, updatedAt: this.now, version: inv.version + 1 });
     const delivery = { to, from: 'billing@agency.example', subject: body?.subject ?? `Invoice ${inv.number}`, sentAt: this.now };
+    return { ...this.invoiceCard(inv), sends: [{ at: this.now, to, from: delivery.from, actorId: s.me }], delivery };
+  }
+
+  /** `withOverdue`: an open invoice past its due date. */
+  private isOverdue(inv: Row): boolean {
+    return ['sent', 'viewed', 'partially_paid'].includes(inv.status) && inv.dueDate < this.today;
+  }
+
+  /** `getInvoiceFor`: the invoice with its client. The seeded ones have no lines, payments, project or sends on record. */
+  private invoiceCard(inv: Row): Row {
+    const company = this.state.companies.find((c) => c.id === inv.companyId)!;
     return {
-      ...inv, is_overdue: inv.dueDate < this.today && inv.status !== 'paid', companyName: company.name, amountCredited: 0, taxRateLabel: null,
+      ...inv, is_overdue: this.isOverdue(inv), companyName: company.name, amountCredited: 0, taxRateLabel: null, project: null,
       company: { name: company.name, billingEmail: company.billingEmail, legalName: null, taxId: null, address: company.address },
-      items: [], payments: [], creditNotes: [], sends: [{ at: this.now, to, from: delivery.from, actorId: s.me }], delivery,
+      items: [], payments: [], creditNotes: [], sends: [],
     };
   }
 
@@ -1395,7 +1421,7 @@ export class FakeWorkspace {
     if (!inv) throw notFound('Invoice');
     const owed = round2(Number(inv.total) - Number(inv.amountPaid));
     const to: string | null = this.state.companies.find((c) => c.id === inv.companyId)!.billingEmail;
-    const overdue = ['sent', 'viewed', 'partially_paid'].includes(inv.status) && inv.dueDate < this.today && owed > 0;
+    const overdue = this.isOverdue(inv) && owed > 0;
     const blocked = !overdue ? 'not_overdue' : !to ? 'no_email' : null;
     const due = new Date(inv.dueDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
     const money = (n: number) => new Intl.NumberFormat('en', { style: 'currency', currency: inv.currency }).format(n);
