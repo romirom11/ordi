@@ -674,6 +674,18 @@ Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
   request on a public repository. Its title, branch and author stay out of
   the payload, and the address is built from the connection's host, the
   repository and the number instead of being copied.
+- **A fork's pull request starts no automation unless one allows it.** Keeping
+  a stranger's words out of the event is not enough: the run it starts acts
+  with a member's or an agent's access and can read the title, the branch and
+  the author with `list_pull_requests`. The payload carries `fork` beside the
+  declared fields, so it is no placeholder and no line of the brief, and the
+  dispatcher counts a skip with the reason `fork` when the automation's
+  `event.forks` is not set. An event without the flag counts as a fork's. This
+  holds for a merge too, though a maintainer decides that: one rule is easier
+  to explain, and the switch is there. Status rules (`git.pr_opened`) still
+  move the task a fork's pull request names, and that move announces no event,
+  so it starts nothing. Reviews are not affected: they have no token and no
+  tool that acts (section 17).
 - **Only signed deliveries write here.** They start runs, which cost money.
   The older fallback that accepts an unsigned delivery for a single
   connection keeps linking tasks and stops there.

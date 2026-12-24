@@ -399,12 +399,16 @@ Claude Code; its reviews use the Claude credential above and the slots of
   attempt. What a stopped worker leaves there goes after two
   days.
 - **Pull requests from strangers.** On a public repository anyone can open a
-  pull request and name any task of the project it is bound to, which starts
-  an automation on that event or a review. What bounds it is the automation's
-  cap of runs per hour (10 unless changed), and for reviews the project's monthly budget and
-  size limit. The reviewer has no tool that acts, so what the pull request
-  says can at worst spoil its own review; an automation's agent has the tools
-  it was given, so filter such automations and keep their agents' access small.
+  pull request from a fork and name any task of the project it is bound to.
+  On GitHub that starts a review where automatic review is on, bounded by the
+  project's monthly budget and size limit, and a status rule of the project
+  moves the task. The reviewer has no tool that acts, so what the pull request says can
+  at worst spoil its own review. It starts no automation, unless the automation
+  has "Also start on pull requests from forks" on; the automation's card counts
+  the ones it passed over. Such an automation's agent can read the pull
+  request's title, branch and author through ordi and has the tools it was
+  given, so switch this on only for an agent with little access. The cap of
+  runs per hour (10 unless changed) bounds how often it starts.
 - **An agent's own pull request.** What a review finds in it goes back to the
   agent that wrote it, which can run commands, twice at most and only on a
   commit it pushed itself. The findings are a model's reading of the code, the

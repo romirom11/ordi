@@ -232,6 +232,8 @@ async function announce(tx: Tx, type: PullRequestEvent, pr: PullRequestRow, proj
           headSha: pr.headSha, url: pr.url, ref: task?.ref ?? '', taskId: task?.taskId ?? '',
         } satisfies EventFieldValues<'pull_request.opened'>),
         occurrence,
+        // Not a declared field: what an automation goes by before it starts (isForkEvent), nothing its run is told.
+        fork: pr.isFork,
       },
       actorId: null, actorType: 'integration', inOrder: true,
     });

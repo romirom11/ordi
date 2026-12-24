@@ -10,7 +10,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronRight, Pencil, Play, Plus, Repeat, Trash2, User } from 'lucide-react';
 import {
-  AGENT_RUN_ACTIVE_STATUSES, AUTOMATION_DEFAULTS, AUTOMATION_MIN_INTERVAL_MINUTES, AUTOMATION_NOTIFY, TRIGGER_EVENT_TYPES, eventPlaceholders, filterableFields,
+  AGENT_RUN_ACTIVE_STATUSES, AUTOMATION_DEFAULTS, AUTOMATION_MIN_INTERVAL_MINUTES, AUTOMATION_NOTIFY, TRIGGER_EVENT_TYPES, eventPlaceholders, filterableFields, isPullRequestTrigger,
   timeZoneCity, unknownPlaceholderMessage, unknownPlaceholders,
   type AutomationEvent, type AutomationNotify, type AutomationSchedule, type EventFilterKind, type TriggerEventType,
 } from '@ordi/shared';
@@ -54,6 +54,7 @@ extendDict({
     'auto.skip.turn_limit': 'the monthly turn limit',
     'auto.skip.cost_limit': 'the monthly spend limit',
     'auto.skip.no_permission': 'the role no longer allows the assistant',
+    'auto.skip.fork': 'a pull request from a fork',
     'auto.runNow': 'Run now',
     'auto.runQueued': 'A run is queued',
     'auto.edit': 'Edit',
@@ -121,6 +122,11 @@ extendDict({
     'auto.form.filter.deal_stage': 'Deal stage',
     'auto.form.filter.brand': 'Brand',
     'auto.form.filter.repository': 'Repository',
+    'auto.form.forks': 'Also start on pull requests from forks',
+    'auto.form.forksHint': 'On a public repository anyone can open one. The run can read its title and branch name, and it works with the access of whoever it runs as.',
+    'auto.forks': 'From forks',
+    'auto.forks.on': 'Start it too',
+    'auto.forks.off': 'Do not start it',
     'auto.form.placeholders': 'Placeholders, filled in from the event:',
     'auto.form.eventHint': 'It starts only on events that whoever it runs as can see. What an automation run does starts no other automation.',
     // the event in words, after "When"
@@ -180,6 +186,7 @@ extendDict({
     'auto.skip.turn_limit': 'місячний ліміт звернень',
     'auto.skip.cost_limit': 'місячний ліміт витрат',
     'auto.skip.no_permission': 'роль більше не дозволяє асистента',
+    'auto.skip.fork': 'пулреквест із форку',
     'auto.runNow': 'Запустити зараз',
     'auto.runQueued': 'Запуск у черзі',
     'auto.edit': 'Редагувати',
@@ -246,6 +253,11 @@ extendDict({
     'auto.form.filter.deal_stage': 'Етап угоди',
     'auto.form.filter.brand': 'Бренд',
     'auto.form.filter.repository': 'Репозиторій',
+    'auto.form.forks': 'Запускати й на пулреквести з форків',
+    'auto.form.forksHint': 'У публічному репозиторії такий пулреквест може відкрити будь-хто. Запуск може прочитати його назву й назву гілки, а працює він із доступом того, від чийого імені запущений.',
+    'auto.forks': 'З форків',
+    'auto.forks.on': 'Теж запускають',
+    'auto.forks.off': 'Не запускають',
     'auto.form.placeholders': 'Підстановки, які заповнюються з події:',
     'auto.form.eventHint': 'Вона працює від імені того, кого ви обрали, тож запускається лише на події, які він бачить. Те, що робить запуск автоматизації, не запускає інших автоматизацій.',
     'auto.event.words': 'Коли {event}',
@@ -489,6 +501,7 @@ function AutomationDetail({ a, initialRun, onEdit, onClose }: { a: Automation; i
         {a.event && filterableFields(a.event.type).filter((fd) => a.event!.filters[fd.key]).map((fd) => (
           <Fact key={fd.key} label={t(`auto.form.filter.${fd.filter}`)}><FilterName kind={fd.filter!} id={a.event!.filters[fd.key]!} /></Fact>
         ))}
+        {a.event && isPullRequestTrigger(a.event.type) && <Fact label={t('auto.forks')}>{t(a.event.forks ? 'auto.forks.on' : 'auto.forks.off')}</Fact>}
         <Fact label={t('auto.runAs')}>{a.runAs === 'me' ? t('auto.asMe') : fill(t('auto.asAgent'), { name: a.agent?.name ?? '' })}</Fact>
         {a.runAs === 'agent' && <Fact label={t('auto.owner')}>{a.owner.name}</Fact>}
         <Fact label={t('auto.notify')}>{t(`auto.notify.${a.notify}`)}</Fact>
@@ -606,6 +619,8 @@ interface FormState {
   eventType: TriggerEventType;
   /** Filter values by field key; empty is "any". */
   filters: Record<string, string>;
+  /** A pull request from a fork starts it too. */
+  forks: boolean;
   kind: AutomationSchedule['kind'];
   days: number[];
   time: string;
@@ -623,7 +638,7 @@ function initialForm(a: Automation | null, canPersonal: boolean): FormState {
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
   return {
     name: a?.name ?? '', instruction: a?.instruction ?? '', runAs: a?.runAs ?? (canPersonal ? 'me' : 'agent'), agentUserId: a?.agent?.id ?? '',
-    startsOn: a?.event ? 'event' : 'schedule', eventType: a?.event?.type ?? 'task.created', filters: a?.event?.filters ?? {},
+    startsOn: a?.event ? 'event' : 'schedule', eventType: a?.event?.type ?? 'task.created', filters: a?.event?.filters ?? {}, forks: a?.event?.forks ?? false,
     kind: s?.kind ?? 'weekly', days: s?.kind === 'weekly' ? s.days : [1], time: s && s.kind !== 'interval' ? s.time : '09:00',
     date: s?.kind === 'once' ? s.date : tomorrow, minutes: s?.kind === 'interval' ? s.minutes : 60,
     enabled: a?.enabled ?? true, maxTurns: a?.maxTurns ?? AUTOMATION_DEFAULTS.maxTurns, maxRunMinutes: a?.maxRunMinutes ?? AUTOMATION_DEFAULTS.maxRunMinutes,
@@ -634,7 +649,7 @@ function initialForm(a: Automation | null, canPersonal: boolean): FormState {
 /** The event part of the form, with the filters its type declares and that are set. */
 function eventOf(f: FormState): AutomationEvent {
   const keys = new Set(filterableFields(f.eventType).map((fd) => fd.key));
-  return { type: f.eventType, filters: Object.fromEntries(Object.entries(f.filters).filter(([k, v]) => keys.has(k) && v)) };
+  return { type: f.eventType, filters: Object.fromEntries(Object.entries(f.filters).filter(([k, v]) => keys.has(k) && v)), ...(isPullRequestTrigger(f.eventType) && f.forks ? { forks: true } : {}) };
 }
 
 function scheduleOf(f: FormState, zone: string | undefined): AutomationSchedule {
@@ -749,6 +764,15 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
               onChange={(v) => set('filters', { ...f.filters, [fd.key]: v, ...(fd.filter === 'project' && v ? { repositoryId: '' } : {}) })}
             />
           ))}
+          {isPullRequestTrigger(f.eventType) && (
+            <div>
+              <label className="flex items-center gap-2 text-[13px]">
+                <Switch checked={f.forks} onChange={(v) => set('forks', v)} label={t('auto.form.forks')} />
+                {t('auto.form.forks')}
+              </label>
+              <p className="mt-1 text-xs text-faint">{t('auto.form.forksHint')}</p>
+            </div>
+          )}
           <p className="text-xs text-faint">{t('auto.form.eventHint')}</p>
         </>
       ) : (

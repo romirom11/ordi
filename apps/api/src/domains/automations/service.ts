@@ -36,7 +36,7 @@ import { getDb, schema, eq, and, or, desc, asc, inArray, sql, lte, gte, isNotNul
 import { ulid } from 'ulid';
 import {
   AGENT_RUN_ACTIVE_STATUSES, buildAutomationBrief, buildAutomationRules, DEFAULT_SCHEDULE_TIMEZONE, eventMatchesFilters, fillPlaceholders,
-  isTriggerEventType, nextScheduledRun, unknownPlaceholderMessage, unknownPlaceholders,
+  isForkEvent, isTriggerEventType, nextScheduledRun, unknownPlaceholderMessage, unknownPlaceholders,
   type AutomationEvent, type AutomationInput, type AutomationNotify, type AutomationPatch, type AutomationSchedule, type AutomationTrigger, type DomainEvent,
 } from '@ordi/shared';
 import type { Actor } from '../../context';
@@ -532,11 +532,20 @@ export async function startFromEvent(ev: DomainEvent, audience: EventAudience | 
       // The ticker's lock: the hourly cap is counted by one dispatch at a time.
       const [row] = await tx.select().from(automations).where(eq(automations.id, candidate.id)).for('update');
       if (!row?.enabled) return null;
+      // As it is now: an edit since it was picked may have given it another event.
+      const event = eventOf(row);
+      if (event?.type !== ev.type || !eventMatchesFilters(ev, event.filters)) return null;
       const admitted = await admission(tx, row, now, { forEvent: true });
       if (!admitted.ok && 'stop' in admitted) {
         await tx.update(automations).set({ enabled: false, stoppedReason: admitted.stop }).where(eq(automations.id, row.id));
         await writeActivity(tx, { entityType: 'agent_automation', entityId: row.id, action: 'stopped', actorId: null, actorType: 'system', diff: { reason: admitted.stop } });
         return 'stopped' as const;
+      }
+      // Anybody can open a pull request from a fork, and the run acts with a
+      // member's or an agent's access: it starts only where that was allowed.
+      if (isForkEvent(ev) && !event.forks) {
+        await recordSkip(tx, row.id, now, 'fork');
+        return 'skipped' as const;
       }
       const runId = admitted.ok ? await insertRun(tx, row, now, 'event', row.ownerId, ev) : null;
       if (!runId) {

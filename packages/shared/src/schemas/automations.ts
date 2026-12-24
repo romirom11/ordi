@@ -5,7 +5,7 @@
  */
 import { z } from 'zod';
 import { idSchema } from './common';
-import { EVENT_TRIGGERS, TRIGGER_EVENT_TYPES, filterableFields, type TriggerEventType } from '../events';
+import { EVENT_TRIGGERS, TRIGGER_EVENT_TYPES, filterableFields, isPullRequestTrigger, type TriggerEventType } from '../events';
 
 /** "09:00": a time of day on the 24-hour clock. */
 const timeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM, 24-hour');
@@ -43,12 +43,18 @@ export type AutomationSchedule = z.infer<typeof automationScheduleSchema>;
 /**
  * An event an automation starts on (R31): its type, and optional filters on
  * the fields that type declares filterable (EVENT_TRIGGERS) – the project,
- * the company, the deal stage – each equal to one id.
+ * the company, the deal stage – each equal to one id. `forks`, for a pull
+ * request's events alone: whether one from a fork starts it too. It does not
+ * unless this says so, as whoever opened it may be a stranger.
  */
 export const automationEventSchema = z.object({
   type: z.enum(TRIGGER_EVENT_TYPES as [TriggerEventType, ...TriggerEventType[]]),
   filters: z.record(idSchema).default({}),
+  forks: z.boolean().optional(),
 }).superRefine((v, ctx) => {
+  if (v.forks !== undefined && !isPullRequestTrigger(v.type)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['forks'], message: 'Only an automation that starts on a pull request can allow forks' });
+  }
   const allowed = new Set(filterableFields(v.type).map((f) => f.key));
   for (const key of Object.keys(v.filters)) {
     if (!allowed.has(key)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['filters', key], message: `${EVENT_TRIGGERS[v.type].words} has no ${key} to filter on` });

@@ -221,6 +221,20 @@ export const EVENT_TRIGGERS = {
 
 export type TriggerEventType = keyof typeof EVENT_TRIGGERS;
 
+/** The events of a pull request: the only ones a stranger to the workspace can cause, by opening one from a fork. */
+export function isPullRequestTrigger(type: string): boolean {
+  return isTriggerEventType(type) && type.startsWith('pull_request.');
+}
+
+/**
+ * Whether the event is about a pull request from a fork, which anybody can
+ * open on a public repository. Its payload says so beside the declared
+ * fields; one that does not say counts as a fork's.
+ */
+export function isForkEvent(ev: Pick<DomainEvent, 'type' | 'payload'>): boolean {
+  return isPullRequestTrigger(ev.type) && ev.payload.fork !== false;
+}
+
 /**
  * The declared fields of an event type, as its publisher writes them (KTD7):
  * `{ ...({ ref, taskId, projectId } satisfies EventFieldValues<'task.created'>), source }`
