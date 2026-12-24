@@ -24,7 +24,7 @@ import { app, resetDb, seedRolesAndUsers, reqAs, json } from './helpers';
 import { setupWorkspace, addCredential, drainOutbox, type Workspace } from './agents-helpers';
 import { setRuntimeAdapter, type RuntimeAdapter, type RuntimeOutcome, type RuntimeRunInput, type RuntimeUsage } from '../domains/agents/runtime';
 import { setGitRunner } from '../domains/agents/workspace';
-import { executeRun } from '../workers/agent-runs';
+import { executeRun, inFlightRunIds, pollOnce } from '../workers/agent-runs';
 import { localRunBackend, toClaimedRun } from '../domains/agents/run-service';
 import { SUPPORTED_RUN_SUBJECTS } from '../domains/agents/run-backend';
 import { cancelRequested, claimRuns, loadRun, startRun } from '../domains/agents/runs';
@@ -539,6 +539,185 @@ describe('the conversation', () => {
     expect(rebuilt).toContain('<conversation_so_far>\nMember: When is the newsletter due?\n\nYou: The newsletter is due Friday.\n</conversation_so_far>');
     expect(rebuilt.endsWith('Move it to Monday')).toBe(true);
     expect(rebuilt).not.toMatch(/conversation_so_far>[\s\S]*Move it to Monday[\s\S]*<\/conversation_so_far/);
+  });
+});
+
+describe('several conversations at once (plan 2026-12-24-003, U6)', () => {
+  const states = async (key: string, ids: string[]) => {
+    const list = (await json(as(key).get('/assistant/conversations'))).data as any[];
+    return ids.map((id) => list.find((c) => c.id === id)?.activeRun?.status ?? null);
+  };
+
+  const lastSaid = async (id: string) => (await json(as('member').get(`/assistant/conversations/${id}`))).messages.at(-1).text as string;
+
+  it('two of one person run side by side; a third waits its turn, and somebody else is not held up by it', async () => {
+    await clearQueue();
+    const started: string[] = [];
+    const finish = new Map<string, () => void>();
+    playing(async (input) => {
+      const said = input.prompt.split('\n\n').at(-1)!;
+      started.push(said);
+      await new Promise<void>((resolve) => finish.set(said, resolve));
+      return `Done: ${said}`;
+    });
+    const savedConcurrency = env.agentWorkerConcurrency;
+    env.agentWorkerConcurrency = 4;
+    try {
+      const ids: string[] = [];
+      for (const text of ['one', 'two', 'three']) ids.push((await json(as('member').post('/assistant/conversations', { text }))).conversation.id);
+      const other = (await json(as('manager').post('/assistant/conversations', { text: 'theirs' }))).conversation.id;
+      expect(await pollOnce(localRunBackend)).toBe(3);
+      await expect.poll(() => [...started].sort(), { timeout: 10_000 }).toEqual(['one', 'theirs', 'two']);
+      expect(await states('member', ids)).toEqual(['running', 'running', 'queued']);
+      expect(await states('manager', [other])).toEqual(['running']);
+
+      // They end in any order, each with its own answer, and the third takes the place.
+      finish.get('two')!();
+      await expect.poll(() => states('member', ids), { timeout: 10_000 }).toEqual(['running', null, 'queued']);
+      await expect.poll(() => lastSaid(ids[1]!), { timeout: 10_000 }).toBe('Done: two');
+      await expect.poll(() => inFlightRunIds().length, { timeout: 10_000 }).toBe(2);
+      expect(await pollOnce(localRunBackend)).toBe(1);
+      await expect.poll(() => started.at(-1), { timeout: 10_000 }).toBe('three');
+      for (const said of ['one', 'three', 'theirs']) finish.get(said)!();
+      await expect.poll(() => states('member', ids), { timeout: 10_000 }).toEqual([null, null, null]);
+      await expect.poll(() => lastSaid(ids[0]!), { timeout: 10_000 }).toBe('Done: one');
+    } finally {
+      env.agentWorkerConcurrency = savedConcurrency;
+      for (const end of finish.values()) end();
+      await expect.poll(() => inFlightRunIds().length, { timeout: 10_000 }).toBe(0);
+    }
+  });
+
+  it('a full worker leaves a turn queued, and takes it when a place is free', async () => {
+    await clearQueue();
+    let finish = () => {};
+    playing(async () => { await new Promise<void>((resolve) => { finish = resolve; }); return 'Done.'; });
+    const savedConcurrency = env.agentWorkerConcurrency;
+    env.agentWorkerConcurrency = 1;
+    try {
+      const a = (await json(as('member').post('/assistant/conversations', { text: 'first' }))).conversation.id;
+      const b = (await json(as('member').post('/assistant/conversations', { text: 'second' }))).conversation.id;
+      expect(await pollOnce(localRunBackend)).toBe(1);
+      await expect.poll(() => states('member', [a, b]), { timeout: 10_000 }).toEqual(['running', 'queued']);
+      expect(await pollOnce(localRunBackend)).toBe(0);
+      await expect.poll(async () => { finish(); return inFlightRunIds().length; }, { timeout: 10_000 }).toBe(0);
+      expect(await pollOnce(localRunBackend)).toBe(1);
+      await expect.poll(() => states('member', [a, b]), { timeout: 10_000 }).toEqual([null, 'running']);
+    } finally {
+      env.agentWorkerConcurrency = savedConcurrency;
+      await expect.poll(async () => { finish(); return inFlightRunIds().length; }, { timeout: 10_000 }).toBe(0);
+    }
+  });
+
+  it('says that the last answer failed, until the conversation goes on', async () => {
+    await clearQueue();
+    playing(async () => { throw new Error('The model went away'); });
+    const { conversation: { id } } = await json(as('member').post('/assistant/conversations', { text: 'Try this' }));
+    const listed = async () => (await json(as('member').get('/assistant/conversations'))).data.find((c: any) => c.id === id);
+    expect(await listed()).toMatchObject({ failed: false });
+    await runNextTurn();
+    expect(await listed()).toMatchObject({ failed: true, unread: true, activeRun: null });
+    restoreAdapter?.();
+    playing(async () => 'It worked.');
+    await as('member').post(`/assistant/conversations/${id}/messages`, { text: 'Again' });
+    expect(await listed()).toMatchObject({ failed: false, activeRun: { status: 'queued' } });
+    await runNextTurn();
+    expect(await listed()).toMatchObject({ failed: false, unread: true });
+  });
+});
+
+describe('searching the conversations (plan 2026-12-24-003, U6)', () => {
+  const made: Record<string, string> = {};
+  const messageIds: Record<string, string> = {};
+  const search = async (key: string, q: string) => (await json(as(key).get(`/assistant/conversations/search?q=${encodeURIComponent(q)}`))).data as any[];
+  const found = async (q: string, key = 'member') => (await search(key, q)).map((c) => Object.keys(made).find((name) => made[name] === c.id) ?? c.id);
+
+  beforeAll(async () => {
+    const { db } = getDb();
+    let minute = 0;
+    const add = async (name: string, key: string, title: string, said: Array<[role: string, text: string]>, over: Record<string, unknown> = {}) => {
+      const id = ulid();
+      made[name] = id;
+      minute += 1;
+      const at = (n: number) => new Date(Date.UTC(2026, 11, 1, 10, minute, n));
+      await db.insert(schema.assistantConversations).values({ id, ownerId: users[key]!.userId, title, lastMessageAt: at(59), readAt: at(59), ...over });
+      for (const [i, [role, text]] of said.entries()) {
+        const messageId = ulid();
+        messageIds[`${name}.${i}`] = messageId;
+        await db.insert(schema.assistantMessages).values({ id: messageId, conversationId: id, role, text, createdAt: at(i) });
+      }
+    };
+    await add('invoice', 'member', 'Рахунки за листопад', [
+      ['user', 'Скільки нам винен Zebrafish?'],
+      ['assistant', 'Прострочений рахунок [INV-0077](https://ordi.example/invoices/walrus-id) для **Zebrafish** Studio на 1 200 USD.\n\nНагадати їм?'],
+    ]);
+    await add('archived', 'member', 'Pricing of the retainer', [['user', 'What did we agree with Zebrafish in October?']], { archivedAt: new Date() });
+    await add('percent', 'member', 'Discount', [['user', 'Give them 15% off, code spring_sale']]);
+    await add('notice', 'member', 'Something else', [['notice', 'Declined: Zebrafish reminder']]);
+    await add('text', 'member', 'Draft', [['user', 'A post about Zebrafish']], { kind: 'text' });
+    await add('others', 'manager', 'Zebrafish and me', [['user', 'Zebrafish salary talk']]);
+  });
+
+  it('finds titles and messages, archived ones too and marked, the newest first, with the passage', async () => {
+    const list = await search('member', 'zebrafish');
+    expect(list.map((c) => c.id)).toEqual([made.archived, made.invoice]);
+    expect(list[0]).toMatchObject({ archived: true, title: 'Pricing of the retainer', match: { messageId: messageIds['archived.0'], snippet: 'What did we agree with Zebrafish in October?' } });
+    // The latest message that says it, without the Markdown.
+    expect(list[1]).toMatchObject({ archived: false, match: { messageId: messageIds['invoice.1'], snippet: 'Прострочений рахунок INV-0077 для Zebrafish Studio на 1 200 USD. Нагадати їм?' } });
+    // By its title alone: there is no passage to show.
+    expect(await search('member', 'retainer')).toMatchObject([{ id: made.archived, match: null }]);
+  });
+
+  it('reads Ukrainian in any case, and takes % and _ as they are', async () => {
+    expect(await found('ПРОСТРОЧЕНИЙ РАХУНОК')).toEqual(['invoice']);
+    expect(await found('рахунки за')).toEqual(['invoice']);
+    expect(await found('15%')).toEqual(['percent']);
+    expect(await found('spring_sale')).toEqual(['percent']);
+    expect(await found('spring%sale')).toEqual([]);
+    expect(await found('springXsale')).toEqual([]);
+    expect(await found('spring\\_sale')).toEqual([]);
+    expect(await found('Zebrafish Studio')).toEqual(['invoice']);
+    // An address behind a link is not what the answer says.
+    expect(await found('walrus-id')).toEqual([]);
+  });
+
+  it('never finds somebody else\'s, whatever the role, and is not open to a token', async () => {
+    expect(await found('zebrafish', 'manager')).toEqual(['others']);
+    for (const key of ['owner', 'admin']) expect(await found('zebrafish', key), key).toEqual([]);
+    expect((await as('guest').get('/assistant/conversations/search?q=zebrafish')).status).toBe(403);
+    const { token } = await json(as('member').post('/auth/tokens', { name: 'reader', scopes: ['assistant.use'] }));
+    const res = await app.request('/api/v1/assistant/conversations/search?q=zebrafish', { headers: { Authorization: `Bearer ${token}` } });
+    expect(res.status).toBe(403);
+  });
+
+  it('asks for at least two characters', async () => {
+    expect((await as('member').get('/assistant/conversations/search?q=%20z%20')).status).toBe(400);
+    expect((await as('member').get('/assistant/conversations/search')).status).toBe(400);
+  });
+
+  it('is told to run again by what changes its results, not by reading or stopping', async () => {
+    await clearQueue();
+    playing(async () => 'A penguin.');
+    const frames: any[] = [];
+    const unsubscribe = broadcaster.subscribe((m) => { if (m.event === 'assistant.conversation') frames.push(m.data); });
+    const during = async (act: () => Promise<unknown>) => { frames.length = 0; await act(); return frames.map((f) => Boolean(f.stateOnly)); };
+    let id = '';
+    try {
+      expect(await during(async () => { id = (await json(as('member').post('/assistant/conversations', { text: 'Which bird?' }))).conversation.id; })).toEqual([false]);
+      expect(await during(runNextTurn)).toContain(false);
+      const answer = (await json(as('member').get(`/assistant/conversations/${id}`))).messages.at(-1).id;
+      expect(await during(async () => as('member').post(`/assistant/conversations/${id}/read`, { upTo: answer }))).toEqual([true]);
+      expect(await during(async () => as('member').post(`/assistant/conversations/${id}/stop`, {}))).toEqual([true]);
+      expect(await during(async () => as('member').patch(`/assistant/conversations/${id}`, { title: 'Birds' }))).toEqual([false]);
+      expect(await during(async () => as('member').patch(`/assistant/conversations/${id}`, { archived: true }))).toEqual([false]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('restores an archived one', async () => {
+    expect((await json(as('member').patch(`/assistant/conversations/${made.archived}`, { archived: false }))).archived).toBe(false);
+    expect((await search('member', 'retainer'))[0]).toMatchObject({ archived: false });
   });
 });
 

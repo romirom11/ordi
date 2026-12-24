@@ -17,7 +17,7 @@
  * A conversation is its owner's alone: every read and write here answers
  * "not found" to anyone else, whatever their role.
  */
-import { getDb, schema, eq, and, desc, asc, gt, inArray, sql, isNull, isNotNull } from '@ordi/db';
+import { getDb, schema, eq, and, desc, asc, gt, inArray, or, sql, isNull, isNotNull } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
   AGENT_RUN_ACTIVE_STATUSES, buildAssistantRules, buildAssistantTurn, buildAssistantTurnAfterLostSession, dayIn, proposalOutcomeNotice,
@@ -34,6 +34,7 @@ import { agentActor } from '../agents/run-service';
 import type { AssistantHooks, AssistantRunProfile } from '../agents/assistant-hooks';
 import { loadRolePermissions } from '../../core/rbac';
 import { turnRefusal, type TurnRefusal } from './settings';
+import { matchSnippet } from './snippet';
 
 const { assistantConversations: conversations, assistantMessages: messages, agentRuns, agentProposals, users } = schema;
 
@@ -60,9 +61,16 @@ export interface ConversationView {
   activeRun: { id: string; status: string } | null;
   /** An answer written since the owner last had the conversation open. */
   unread: boolean;
+  /** Its last answer failed and nothing has run since. */
+  failed: boolean;
   /** Actions it proposed that wait for the owner's approval. */
   pendingApprovals: number;
   version: number;
+}
+
+/** A conversation the search found, and where: a passage of its latest matching message, or only its title. */
+export interface ConversationMatch extends ConversationView {
+  match: { messageId: string; snippet: string } | null;
 }
 
 export interface MessageView {
@@ -108,7 +116,7 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
   if (!rows.length) return [];
   const { db } = getDb();
   const ids = rows.map((r) => r.id);
-  const [active, firsts, answers, pending] = await Promise.all([
+  const [active, firsts, answers, lasts, pending] = await Promise.all([
     db.select({ id: agentRuns.id, status: agentRuns.status, conversationId: agentRuns.conversationId }).from(agentRuns)
       .where(and(inArray(agentRuns.conversationId, ids), inArray(agentRuns.status, [...ACTIVE]))),
     db.selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, text: messages.text }).from(messages)
@@ -118,6 +126,9 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
     db.selectDistinct({ conversationId: messages.conversationId }).from(messages)
       .innerJoin(conversations, eq(conversations.id, messages.conversationId))
       .where(and(inArray(messages.conversationId, ids), eq(messages.role, 'assistant'), inArray(messages.status, ['sent', 'failed']), gt(messages.createdAt, conversations.readAt))),
+    db.selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, status: messages.status }).from(messages)
+      .where(and(inArray(messages.conversationId, ids), eq(messages.role, 'assistant')))
+      .orderBy(messages.conversationId, desc(messages.createdAt)),
     db.select({ conversationId: agentProposals.conversationId, count: sql<number>`count(*)::int` }).from(agentProposals)
       .where(and(inArray(agentProposals.conversationId, ids), eq(agentProposals.status, 'pending'), gt(agentProposals.expiresAt, new Date())))
       .groupBy(agentProposals.conversationId),
@@ -129,6 +140,7 @@ async function views(rows: ConversationRow[]): Promise<ConversationView[]> {
       archived: Boolean(r.archivedAt), lastMessageAt: r.lastMessageAt.toISOString(), createdAt: r.createdAt.toISOString(),
       activeRun: run ? { id: run.id, status: run.status } : null,
       unread: answers.some((a) => a.conversationId === r.id),
+      failed: !run && lasts.find((l) => l.conversationId === r.id)?.status === 'failed',
       pendingApprovals: pending.find((p) => p.conversationId === r.id)?.count ?? 0,
       version: r.version,
     };
@@ -142,6 +154,43 @@ export async function listConversations(actor: Actor, opts: { archived?: boolean
     .where(and(eq(conversations.ownerId, actor.userId), eq(conversations.kind, 'chat'), opts.archived ? isNotNull(conversations.archivedAt) : isNull(conversations.archivedAt)))
     .orderBy(desc(conversations.lastMessageAt)).limit(100);
   return views(rows);
+}
+
+/**
+ * What a message says, without the Markdown of an answer: a link is its text,
+ * so a word of an address that every record link carries is not a match.
+ */
+const READABLE = sql`case when ${messages.role} = 'assistant'
+  then regexp_replace(regexp_replace(${messages.text}, '\\[([^\\]]*)\\]\\([^)]*\\)', '\\1', 'g'), '\\*\\*|\`|^#+ ', '', 'gn')
+  else ${messages.text} end`;
+
+/**
+ * The person's conversations whose title or messages contain `q`, archived
+ * ones too, newest first. ordi's own notices are not searched: the panel
+ * shows them in other words.
+ */
+export async function searchConversations(actor: Actor, q: string): Promise<ConversationMatch[]> {
+  assertPerson(actor);
+  const { db } = getDb();
+  const contains = (text: string) => `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const like = contains(q);
+  // Its longest word in the stored text first: clearing an answer of Markdown costs ten times the look.
+  const word = contains(q.split(/\s+/).reduce((a, b) => (b.length > a.length ? b : a)));
+  const own = and(eq(conversations.ownerId, actor.userId), eq(conversations.kind, 'chat'));
+  const said = db.selectDistinctOn([messages.conversationId], {
+    conversationId: messages.conversationId, messageId: messages.id, text: sql<string>`${READABLE}`.as('readable'),
+  }).from(messages).innerJoin(conversations, eq(conversations.id, messages.conversationId))
+    .where(and(own, inArray(messages.role, ['user', 'assistant']), sql`${messages.text} ilike ${word}`, sql`${READABLE} ilike ${like}`))
+    .orderBy(messages.conversationId, desc(messages.createdAt)).as('said');
+  const found = await db.select({ conversation: conversations, messageId: said.messageId, text: said.text }).from(conversations)
+    .leftJoin(said, eq(said.conversationId, conversations.id))
+    .where(and(own, or(isNotNull(said.messageId), sql`${conversations.title} ilike ${like}`)))
+    .orderBy(desc(conversations.lastMessageAt)).limit(50);
+  const list = await views(found.map((f) => f.conversation));
+  return list.map((view, i) => {
+    const { messageId, text } = found[i]!;
+    return { ...view, match: messageId ? { messageId, snippet: matchSnippet(text ?? '', q) } : null };
+  });
 }
 
 export interface ConversationDetail {
@@ -170,9 +219,10 @@ export async function getTurnEvents(actor: Actor, conversationId: string, runId:
   return listRunEvents(runId, afterSeq);
 }
 
-function notify(ownerId: string, conversationId: string): void {
+function notify(ownerId: string, conversationId: string, opts: { stateOnly?: boolean } = {}): void {
   // Ids only, to the owner alone: the panel reads the conversation again.
-  broadcaster.broadcast({ event: 'assistant.conversation', data: { conversationId }, userScope: [ownerId], sessionOnly: true });
+  // stateOnly: no message, title or archive changed, so a search says the same.
+  broadcaster.broadcast({ event: 'assistant.conversation', data: { conversationId, ...opts }, userScope: [ownerId], sessionOnly: true });
 }
 
 /** A turn is refused before it is queued, with the limit or the reason named (R23, R43). */
@@ -278,7 +328,7 @@ async function queueNextTurn(conversationId: string, opts: { automatic?: boolean
 export async function stopConversation(actor: Actor, id: string): Promise<ConversationView> {
   const row = await loadOwn(actor, id);
   await stopTurn(actor, id);
-  notify(actor.userId, id);
+  notify(actor.userId, id, { stateOnly: true });
   return (await views([row]))[0]!;
 }
 
@@ -318,7 +368,7 @@ export async function markConversationRead(actor: Actor, id: string, upTo: strin
   await getDb().db.update(conversations).set({
     readAt: sql`greatest(${conversations.readAt}, (select ${messages.createdAt} from ${messages} where ${messages.id} = ${upTo} and ${messages.conversationId} = ${id}))`,
   }).where(eq(conversations.id, id));
-  notify(actor.userId, id);
+  notify(actor.userId, id, { stateOnly: true });
   return (await views([await loadOwn(actor, id)]))[0]!;
 }
 

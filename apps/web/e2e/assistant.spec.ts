@@ -49,7 +49,7 @@ test('the shortcut opens the assistant, and a message gets its answer', async ({
   await composer(page).fill('Hello from the e2e suite');
   await composer(page).press('Enter');
 
-  await expect(panel.getByText('Hello from the e2e suite', { exact: true })).toBeVisible();
+  await expect(panel.locator('[data-message]').getByText('Hello from the e2e suite', { exact: true })).toBeVisible();
   await expect(panel.getByText('I heard: Hello from the e2e suite')).toBeVisible({ timeout: 30_000 });
   // The first exchange names the conversation.
   await expect(panel.getByRole('heading', { name: 'About Hello from the e2e suite' })).toBeVisible({ timeout: 15_000 });
@@ -135,7 +135,7 @@ test('the launcher says the assistant is working, then that it answered', async 
   await launcher(page).click();
   await composer(page).fill('Take your time');
   await composer(page).press('Enter');
-  await expect(sidebar(page).getByText('Take your time', { exact: true })).toBeVisible();
+  await expect(sidebar(page).locator('[data-message]').getByText('Take your time', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(launcher(page)).toHaveAccessibleName('The assistant is working');
   await expect(launcher(page)).toHaveAccessibleName('The assistant has a new answer', { timeout: 30_000 });
@@ -145,6 +145,254 @@ test('the launcher says the assistant is working, then that it answered', async 
   await expect.poll(async () => (await api<{ data: Array<{ unread: boolean }> }>(page, 'get', '/assistant/conversations')).data.some((c) => c.unread)).toBe(false);
   await page.keyboard.press('Escape');
   await expect(launcher(page)).toHaveAccessibleName('Ask the assistant');
+});
+
+test('one conversation works while another is started: each keeps its draft, and the header says when the other answered', async ({ page }) => {
+  await assistantOn(page);
+  await page.goto('/');
+  await page.evaluate(() => localStorage.removeItem('ordi:assistant:conversation'));
+  await page.reload();
+  await launcher(page).click();
+  const panel = sidebar(page);
+  const history = panel.getByRole('button', { name: /^Conversations/ });
+  const say = async (text: string) => { await composer(page).fill(text); await composer(page).press('Enter'); };
+  await panel.getByRole('button', { name: 'New conversation' }).click();
+  await say('Take your time with the walrus report');
+  await expect(panel.getByText('Working…')).toBeVisible();
+  await composer(page).fill('Walrus draft');
+
+  // The first one is still at work.
+  await panel.getByRole('button', { name: 'New conversation' }).click();
+  await expect(composer(page)).toHaveValue('');
+  await expect(history).toHaveAccessibleName('Conversations. Working in another conversation');
+  // Sent and left at once: the next message does not land in it.
+  await say('Take your time with the seal report');
+  await panel.getByRole('button', { name: 'New conversation' }).click();
+  await say('A quick question');
+  await expect(panel.getByText('Take your time with the seal report')).toHaveCount(0);
+  await expect(panel.getByText('I heard: A quick question')).toBeVisible({ timeout: 30_000 });
+  await expect(history).toHaveAccessibleName('Conversations. New answer in another conversation', { timeout: 30_000 });
+  // Nothing switched by itself.
+  await expect(panel.getByText('I heard: A quick question')).toBeVisible();
+
+  await history.click();
+  const rows = panel.getByRole('listitem');
+  const walrus = rows.filter({ hasText: 'walrus' }).first();
+  await expect(walrus).toContainText('New answer');
+  await expect(rows.filter({ hasText: 'seal' }).first()).toContainText('New answer', { timeout: 30_000 });
+  // Those with news stand above the one that was read.
+  await expect(rows.nth(2)).toContainText('quick question');
+  await walrus.getByRole('button').first().click();
+  await expect(panel.getByText('I heard: Take your time with the walrus report')).toBeVisible();
+  await expect(composer(page)).toHaveValue('Walrus draft');
+  await composer(page).fill('');
+  await expect(history).toHaveAccessibleName('Conversations. New answer in another conversation');
+  await history.click();
+  await rows.filter({ hasText: 'seal' }).first().getByRole('button').first().click();
+  await expect(history).toHaveAccessibleName('Conversations');
+});
+
+test('a conversation is found where it was left, and an own message goes to its end', async ({ page }) => {
+  await assistantOn(page);
+  const long = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`).join('\n');
+  const { conversation: { id } } = await api<{ conversation: { id: string } }>(page, 'post', '/assistant/conversations', { text: long });
+  await expect.poll(async () => (await api<{ messages: unknown[] }>(page, 'get', `/assistant/conversations/${id}`)).messages.length, { timeout: 30_000 }).toBe(2);
+  await page.goto('/');
+  await launcher(page).click();
+  const panel = sidebar(page);
+  const row = panel.getByRole('listitem').filter({ hasText: 'Line 1' }).first();
+  const openRow = async () => {
+    await panel.getByRole('button', { name: /^Conversations/ }).click();
+    // Seen once, it opens where it was left and not at its new answer.
+    await expect(row).not.toContainText('New answer');
+    await row.getByRole('button').first().click();
+  };
+  await expect(panel.locator('[data-message]').last()).toBeInViewport();
+  await openRow();
+  const scroller = panel.locator('[data-message]').first().locator('xpath=../..');
+  const at = () => scroller.evaluate((el) => Math.round(el.scrollTop));
+  const fromEnd = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+  await expect.poll(fromEnd).toBe(0);
+
+  await scroller.evaluate((el) => { el.scrollTop = 200; });
+  await expect.poll(at).toBe(200);
+  await panel.getByRole('button', { name: 'New conversation' }).click();
+  await openRow();
+  await expect.poll(at).toBe(200);
+  await composer(page).fill('And one more');
+  await composer(page).press('Enter');
+  await expect(panel.getByText('I heard: And one more')).toBeVisible({ timeout: 30_000 });
+  await expect.poll(fromEnd).toBe(0);
+});
+
+test('the search reads titles and messages, the archive too, opens at the message, and an archived one is restored', async ({ page }) => {
+  await assistantOn(page);
+  const made = await api<{ conversation: { id: string } }>(page, 'post', '/assistant/conversations', { text: 'Де договір із Narwhal Studio?' });
+  const { id } = made.conversation;
+  await expect.poll(async () => (await api<{ messages: unknown[] }>(page, 'get', `/assistant/conversations/${id}`)).messages.length, { timeout: 30_000 }).toBe(2);
+  await api(page, 'patch', `/assistant/conversations/${id}`, { title: 'Папери', archived: true });
+
+  await page.goto('/');
+  await launcher(page).click();
+  const panel = sidebar(page);
+  await panel.getByRole('button', { name: /^Conversations/ }).click();
+  const box = panel.getByRole('searchbox', { name: 'Search conversations' });
+  await expect(box).toBeFocused();
+  await box.fill('narwhal');
+  const row = panel.getByRole('listitem').filter({ hasText: 'Папери' });
+  await expect(row).toContainText('Archived');
+  await expect(row.locator('mark').first()).toHaveText('Narwhal');
+  await row.getByRole('button').first().click();
+  await expect(panel.locator('[data-message]').filter({ hasText: 'I heard: Де договір' })).toBeInViewport();
+
+  // Back to the results as they were; Escape clears the search before it closes the assistant.
+  await panel.getByRole('button', { name: /^Conversations/ }).click();
+  await expect(box).toHaveValue('narwhal');
+  await row.getByRole('button', { name: 'Restore' }).click();
+  await expect(row).not.toContainText('Archived');
+  await box.press('Escape');
+  await expect(box).toHaveValue('');
+  await expect(panel.getByRole('listitem').filter({ hasText: 'Папери' })).toBeVisible();
+  await box.fill('nothing says this');
+  await expect(panel.getByText('Nothing found')).toBeVisible();
+});
+
+/** Holds the creation of a conversation until the test lets it go, or makes it fail. */
+async function holdCreation(page: Page): Promise<(how: 'ok' | 'fail') => Promise<void>> {
+  let go!: (how: 'ok' | 'fail') => void;
+  const how = new Promise<'ok' | 'fail'>((resolve) => { go = resolve; });
+  await page.route('**/api/v1/assistant/conversations', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    if (await how === 'fail') return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'internal', message: 'No luck' } }) });
+    return route.continue();
+  }, { times: 1 });
+  return async (result) => {
+    const answered = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/assistant/conversations'));
+    go(result);
+    await answered;
+  };
+}
+
+test('a new conversation whose first message failed keeps its text apart from the next one', async ({ page }) => {
+  await assistantOn(page);
+  await page.goto('/');
+  await launcher(page).click();
+  const panel = sidebar(page);
+  const startNew = panel.getByRole('button', { name: 'New conversation' });
+  await startNew.click();
+  const answerWith = await holdCreation(page);
+  await composer(page).fill('The first, which fails');
+  await composer(page).press('Enter');
+  await composer(page).fill('typed after it');
+  await startNew.click();
+  await expect(composer(page)).toHaveValue('');
+  await composer(page).fill('The second one');
+  await answerWith('fail');
+  await expect(page.getByText('No luck').first()).toBeVisible();
+  await expect(composer(page)).toHaveValue('The second one');
+  await page.getByRole('button', { name: 'Open it' }).click();
+  await expect(composer(page)).toHaveValue('The first, which fails\ntyped after it');
+  await composer(page).fill('');
+  // Empty, it gives way to the one that is still being written.
+  await startNew.click();
+  await expect(composer(page)).toHaveValue('The second one');
+  await composer(page).fill('');
+});
+
+test('a conversation created late switches nothing: the list stays, and what was typed goes with it', async ({ page }) => {
+  await assistantOn(page);
+  await page.goto('/');
+  await launcher(page).click();
+  const panel = sidebar(page);
+  const history = panel.getByRole('button', { name: /^Conversations/ });
+  await panel.getByRole('button', { name: 'New conversation' }).click();
+  const answerWith = await holdCreation(page);
+  await composer(page).fill('Ocelot question');
+  await composer(page).press('Enter');
+  await composer(page).fill('and a follow-up');
+  await history.click();
+  const box = panel.getByRole('searchbox', { name: 'Search conversations' });
+  await box.fill('ocelot');
+  await answerWith('ok');
+  const row = panel.getByRole('listitem').filter({ hasText: 'Ocelot question' }).first();
+  await expect(row).toContainText('New answer', { timeout: 30_000 });
+  await expect(box).toHaveValue('ocelot');
+  await row.getByRole('button').first().click();
+  await expect(composer(page)).toHaveValue('and a follow-up');
+  await composer(page).fill('');
+  // Read, so the launcher below speaks of the next one.
+  await expect.poll(async () => (await api<{ data: Array<{ unread: boolean }> }>(page, 'get', '/assistant/conversations')).data.some((c) => c.unread)).toBe(false);
+
+  // Closed before it was created: it is not what opens next.
+  await panel.getByRole('button', { name: 'New conversation' }).click();
+  const answerAgain = await holdCreation(page);
+  await composer(page).fill('Take your time, ocelot');
+  await composer(page).press('Enter');
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await answerAgain('ok');
+  await expect(launcher(page)).toHaveAccessibleName('The assistant is working');
+  await launcher(page).click();
+  await expect(panel.locator('[data-message]')).toHaveCount(0);
+  await expect(composer(page)).toHaveValue('');
+});
+
+test('opened with the keyboard at a hit far above, the focus is on it, and the new answer stays news until it is seen', async ({ page }) => {
+  await assistantOn(page);
+  const long = Array.from({ length: 70 }, (_, i) => `Line ${i + 1}`).join('\n');
+  const { conversation: { id } } = await api<{ conversation: { id: string } }>(page, 'post', '/assistant/conversations', { text: 'Find the axolotl here' });
+  const count = async () => (await api<{ messages: unknown[]; conversation: { unread: boolean } }>(page, 'get', `/assistant/conversations/${id}`));
+  await expect.poll(async () => (await count()).messages.length, { timeout: 30_000 }).toBe(2);
+  await api(page, 'post', `/assistant/conversations/${id}/messages`, { text: long });
+  await expect.poll(async () => (await count()).messages.length, { timeout: 30_000 }).toBe(4);
+
+  await page.goto('/');
+  await launcher(page).click();
+  const panel = sidebar(page);
+  await panel.getByRole('button', { name: 'New conversation' }).click();
+  // Opening it by the launcher showed the answer: another one comes while it is not on screen.
+  await api(page, 'post', `/assistant/conversations/${id}/messages`, { text: 'And the last word' });
+  await expect.poll(async () => (await count()).messages.length, { timeout: 30_000 }).toBe(6);
+  await expect.poll(async () => (await count()).conversation.unread).toBe(true);
+
+  const searches: string[] = [];
+  page.on('request', (r) => { if (r.url().includes('/conversations/search')) searches.push(r.url()); });
+  await panel.getByRole('button', { name: /^Conversations/ }).click();
+  await panel.getByRole('searchbox', { name: 'Search conversations' }).fill('axolotl');
+  const row = panel.getByRole('listitem').filter({ hasText: 'axolotl' }).first();
+  await expect(row).toContainText('New answer');
+  await row.getByRole('button').first().focus();
+  await page.keyboard.press('Enter');
+  const focused = panel.locator('[data-message]:focus');
+  await expect(focused).toContainText('axolotl');
+  await expect(focused).toBeInViewport();
+  await page.waitForTimeout(500);
+  expect((await count()).conversation.unread).toBe(true);
+  await panel.locator('[data-message]').last().locator('xpath=../..').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect.poll(async () => (await count()).conversation.unread).toBe(false);
+  expect(searches.length).toBe(1);
+});
+
+test('an open search follows a turn from the list, and runs again only for what was written', async ({ page }) => {
+  await assistantOn(page);
+  const { conversation: { id } } = await api<{ conversation: { id: string } }>(page, 'post', '/assistant/conversations', { text: 'A capybara' });
+  await expect.poll(async () => (await api<{ messages: unknown[] }>(page, 'get', `/assistant/conversations/${id}`)).messages.length, { timeout: 30_000 }).toBe(2);
+  await page.goto('/');
+  await launcher(page).click();
+  const panel = sidebar(page);
+  await panel.getByRole('button', { name: /^Conversations/ }).click();
+  await panel.getByRole('searchbox', { name: 'Search conversations' }).fill('capybara');
+  const row = panel.getByRole('listitem').filter({ hasText: 'capybara' }).first();
+  await expect(row).toBeVisible();
+  let searches = 0;
+  page.on('request', (r) => { if (r.url().includes('/conversations/search')) searches += 1; });
+  await api(page, 'post', `/assistant/conversations/${id}/messages`, { text: 'Take your time' });
+  await expect(row).toContainText('Working');
+  await expect(row).toContainText('New answer', { timeout: 30_000 });
+  await page.waitForTimeout(500);
+  // The message, and its answer with the end of the turn; the turn's own steps ask for nothing.
+  expect(searches).toBeGreaterThan(0);
+  expect(searches).toBeLessThanOrEqual(2);
 });
 
 test('a list tells the assistant what it shows, with its filters', async ({ page }) => {

@@ -8,15 +8,16 @@
  * `AssistantHere`, a list or calendar with `useAssistantList`. A message sent
  * meanwhile carries it, so "here" means that record or list (pageStack.ts).
  */
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import type { AssistantPage } from '@ordi/shared';
 import { useCan, useMe } from '../../lib/auth';
 import { oneOfPref, usePersistedState } from '../../lib/prefs';
 import { useInboxCount } from '../../lib/inbox';
 import { useAssistantConversations, useAssistantStatus } from '../../lib/queries';
-import { addToDraft } from './drafts';
+import { addToDraft, loadDraft, moveDraft, returnToDraft, saveDraft } from './drafts';
 import { ASSISTANT_DEFAULT_WIDTH, assistantLayout, type AssistantMode } from './layout';
 import { NO_NEWS, assistantNews, type AssistantNews } from './news';
+import { restoreNewChats, sendEnded, sendStarted, showNew, startNew } from './newChats';
 import { currentPage, registerPage, unregisterPage, type AssistantPageLayer, type PageEntry } from './pageStack';
 
 interface AssistantState {
@@ -30,7 +31,26 @@ interface AssistantState {
   /** The conversation the panel shows; null is a new one. */
   conversationId: string | null;
   selectConversation: (id: string | null) => void;
-  /** Goes up when text was added to the draft from outside the composer. */
+  /** Where its draft is: the conversation's id, or the name of the new one. */
+  place: string;
+  /** A message from `place` is on its way. */
+  isSending: boolean;
+  /** The place whose composer is on screen, which the panel keeps: null while it is closed or shows the list. */
+  composerAt: RefObject<string | null>;
+  /**
+   * A message left `place`, and how it ended. These outlive the panel, which
+   * may be closed before the answer comes.
+   */
+  sending: {
+    started: (place: string) => void;
+    /** Shows the conversation it went to only if the person is still in the composer it left from. */
+    sent: (place: string, id: string) => void;
+    /** The text is back in the draft of `place`. Answers whether it is on screen. */
+    failed: (place: string, message: string, isNew: boolean) => boolean;
+  };
+  /** Opens a new conversation whose message was not sent. */
+  showUnsent: (place: string) => void;
+  /** Goes up when something outside the panel wants its composer: text was added to the draft, or a conversation is to be written. */
   draftRevision: number;
   news: AssistantNews;
   /** Off, or nothing to run it on: only someone who can set it up is offered it. */
@@ -41,9 +61,7 @@ interface AssistantState {
   setLauncherPref: (v: LauncherPref) => void;
   /** Opens a new conversation about `page`, for its first message; null when there is no assistant to ask. */
   discuss: ((page: AssistantPage) => void) | null;
-  /** That message was sent: "here" is the page again. */
-  endDiscuss: () => void;
-  /** Open, on the conversation that has news if there is one; `text` joins the draft. */
+  /** Open, on the conversation that needs the person if there is one, else where they were; `text` joins the draft. */
   open: (text?: string) => void;
   close: () => void;
   toggle: () => void;
@@ -102,17 +120,48 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const launcherShown = allowed && !!status && !isOpen && launcherPref === 'show' && (!needsSetup || can('agents.manage'));
 
   const [about, setAbout] = useState<AssistantPage | null>(null);
-  const endDiscuss = useCallback(() => setAbout(null), []);
-  const selectConversation = useCallback((id: string | null) => { setConversationId(id); rememberConversation(id); setAbout(null); }, []);
+  const hasDraft = useCallback((name: string) => !!loadDraft(userId, name).trim(), [userId]);
+  const [newChats, setNewChats] = useState(() => restoreNewChats(hasDraft));
+  const place = conversationId ?? newChats.current;
+  const isSending = newChats.sending.includes(place);
+  const composerAt = useRef<string | null>(null);
+  const selectConversation = useCallback((id: string | null) => {
+    if (!id) setNewChats((s) => startNew(s, hasDraft));
+    setConversationId(id); rememberConversation(id); setAbout(null);
+  }, [hasDraft]);
+  // Read when an answer comes back, maybe long after the render that asked.
+  const now = useRef({ place });
+  now.current = { place };
+  const sending = useMemo<AssistantState['sending']>(() => ({
+    started: (from) => { saveDraft(userId, from, ''); setNewChats((s) => sendStarted(s, from)); },
+    sent: (from, id) => {
+      if (from !== id) moveDraft(userId, from, id);
+      setNewChats((s) => sendEnded(s, from));
+      // That was the message about it: "here" is the page again.
+      if (now.current.place === from) setAbout(null);
+      if (from !== id && composerAt.current === from) selectConversation(id);
+    },
+    failed: (from, message, isNew) => {
+      returnToDraft(userId, from, message);
+      setNewChats((s) => sendEnded(s, from, isNew));
+      return composerAt.current === from;
+    },
+  }), [userId, selectConversation]);
+  const showUnsent = useCallback((name: string) => {
+    setNewChats((s) => showNew(s, name, hasDraft));
+    setConversationId(null); rememberConversation(null); setAbout(null);
+    setDraftRevision((n) => n + 1);
+    setOpen(true);
+  }, [hasDraft]);
   const open = useCallback((text?: string) => {
     if (text) {
-      addToDraft(userId, conversationId, text);
+      addToDraft(userId, place, text);
       setDraftRevision((n) => n + 1);
     } else if (news.conversationId || news.state === 'suggestion') {
       selectConversation(news.conversationId);
     }
     setOpen(true);
-  }, [userId, conversationId, news.conversationId, news.state, selectConversation]);
+  }, [userId, place, news.conversationId, news.state, selectConversation]);
   const close = useCallback(() => { setOpen(false); setAbout(null); }, []);
   const canDiscuss = allowed && !!status && !needsSetup;
   const discuss = useMemo(() => (canDiscuss ? (what: AssistantPage) => {
@@ -131,8 +180,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(() => ({
     isOpen, mode, width: Number(width), setWidth, page, conversationId, selectConversation, draftRevision,
-    news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, endDiscuss, open, close, toggle,
-  }), [isOpen, mode, width, setWidth, page, conversationId, selectConversation, draftRevision, news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, endDiscuss, open, close, toggle]);
+    place, isSending, composerAt, sending, showUnsent,
+    news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, open, close, toggle,
+  }), [isOpen, mode, width, setWidth, page, conversationId, selectConversation, draftRevision, place, isSending, sending, showUnsent, news, needsSetup, launcherShown, launcherPref, setLauncherPref, discuss, open, close, toggle]);
   return (
     <PagesContext.Provider value={registry}>
       <AssistantContext.Provider value={value}>{children}</AssistantContext.Provider>

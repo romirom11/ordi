@@ -3,7 +3,7 @@
  * search in the tab strip, status behind the Filter button, staggered row
  * entrance. Row click → company detail.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Building2, ExternalLink, Copy, CircleDot, Trash2 } from 'lucide-react';
 import { useNavigate, useOpen } from '../../lib/router';
@@ -26,17 +26,9 @@ import {
   type Company, type Deal, type Stage,
 } from './shared';
 import { useHasTeammates } from '../../lib/solo';
+import { useDebounced } from '../../lib/useDebounced';
 
 type CompanySortKey = 'name' | 'status' | 'deals' | 'owner';
-
-function useDebounced<T>(value: T, delay = 250): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const id = setTimeout(() => setV(value), delay);
-    return () => clearTimeout(id);
-  }, [value, delay]);
-  return v;
-}
 
 interface Rollup { open: number; value: number; currency: string }
 
