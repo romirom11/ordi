@@ -10,9 +10,10 @@ import { addMonthsIso, type EventFieldValues } from '@ordi/shared';
 import { emit, publishEvent } from '../core/events';
 import { postExpense, type DbOrTx } from '../domains/finance/ledger.service';
 import { categoryIdByName } from '../domains/finance/expenses';
+import { reminderText } from '../domains/finance/reminder-rules';
 import { runRecurringInvoices } from '../domains/finance/recurring';
 import { advanceRecurringDate } from '../domains/finance/schedule';
-import { appLink, asLocale, loadBranding, renderEmail, tr } from '../lib/email-templates';
+import { appLink, asLocale, loadBranding, renderEmail } from '../lib/email-templates';
 import { logger } from '../lib/logger';
 import { runtimeConfig } from '../lib/runtime-config';
 import { enqueueEmail } from './email-delivery';
@@ -179,13 +180,14 @@ export async function runReminders(): Promise<void> {
         total: `${inv.total} ${inv.currency}`,
         dueDate: inv.dueDate,
       };
+      const letter = reminderText(locale, vars, { overdue, partly });
       const rendered = renderEmail({
         locale,
         branding,
-        heading: tr(locale, 'reminder.heading', vars),
-        paragraphs: [tr(locale, `reminder.${partly ? 'rest' : 'body'}${overdue ? 'Overdue' : ''}`, vars)],
-        cta: { label: tr(locale, 'reminder.cta'), url: appLink(`/i/${inv.publicToken}`) },
-        note: tr(locale, 'reminder.thanks'),
+        heading: letter.heading,
+        paragraphs: [letter.body],
+        cta: { label: letter.button, url: appLink(`/i/${inv.publicToken}`) },
+        note: letter.note,
       });
       await enqueueEmail({
         // The log row's id: a moved deadline clears the log, and its reminders are new letters.
@@ -193,7 +195,7 @@ export async function runReminders(): Promise<void> {
         // Follow up from the address the invoice went out from.
         senderId: (await lastInvoiceSenderId(id, tx)) ?? invoiceSenderId,
         to: company.billingEmail,
-        subject: tr(locale, overdue ? 'reminder.subjectOverdue' : 'reminder.subject', vars),
+        subject: letter.subject,
         body: rendered.text,
         html: rendered.html,
       }, tx);

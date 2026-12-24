@@ -200,9 +200,15 @@ export const taxRateInputSchema = z.object({
 });
 
 export const reminderRuleInputSchema = z.object({
-  offsetDays: z.number().int(),
+  /** Days from the due date: negative before it, 0 on it. */
+  offsetDays: z.number().int().min(-365).max(365),
   templateId: idSchema.nullable().optional(),
   active: z.boolean().default(true),
+});
+
+export const reminderRuleUpdateSchema = reminderRuleInputSchema.partial().extend({
+  /** The rule's updatedAt as it was read: refused when it has changed since. */
+  expectedUpdatedAt: z.string().datetime().optional(),
 });
 
 export const emailTemplateInputSchema = z.object({

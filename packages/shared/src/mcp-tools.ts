@@ -226,6 +226,11 @@ export const MCP_TOOLS = {
   create_recurring_invoice: { title: 'Create a recurring invoice', kind: 'destructive', openWorld: true },
   update_recurring_invoice: { title: 'Change, pause or resume a recurring invoice', kind: 'destructive', idempotent: true, openWorld: true },
   delete_recurring_invoice: { title: 'Delete a recurring invoice', kind: 'destructive' },
+  // A rule that is on emails clients by itself, as a recurring invoice with autoSend does.
+  list_reminder_rules: { title: 'List payment reminder rules', kind: 'read' },
+  preview_payment_reminder: { title: 'Preview the payment reminder letter', kind: 'read' },
+  set_reminder_rule: { title: 'Add or change a payment reminder rule', kind: 'destructive', idempotent: true, openWorld: true },
+  delete_reminder_rule: { title: 'Delete a payment reminder rule', kind: 'destructive' },
 
   // ── People ──
   get_team_availability: { title: 'Get team availability', kind: 'read' },
@@ -360,14 +365,16 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
  *   client later with nobody asked again. The API asks for finance.send in
  *   the same cases. Leaving drafts, pausing and turning autoSend off run at
  *   once.
+ * - set_reminder_rule, unless it turns the rule off (active false): a rule
+ *   that is on emails clients by itself.
  * They decide in their handlers, after reading the publication
  * (packages/mcp/src/content.ts, content-media.ts), or the rule
- * (finance-recurring.ts); update_task and create_recurring_invoice by their
- * arguments (mcpCallNeedsApproval).
+ * (finance-recurring.ts, finance-reminders.ts); update_task and
+ * create_recurring_invoice by their arguments (mcpCallNeedsApproval).
  */
 export const MCP_SOMETIMES_APPROVAL_TOOLS = [
   'upsert_task', 'update_task', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
-  'create_recurring_invoice', 'update_recurring_invoice',
+  'create_recurring_invoice', 'update_recurring_invoice', 'set_reminder_rule',
 ] as const satisfies readonly McpToolName[];
 
 /** The update_task arguments that replace what people wrote: a call that sets one of them waits for approval. */
@@ -383,7 +390,7 @@ const SOMETIMES = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
  */
 export const MCP_SELF_PROPOSING_TOOLS = [
   'upsert_task', 'delete_brand', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
-  'update_recurring_invoice',
+  'update_recurring_invoice', 'set_reminder_rule',
 ] as const satisfies readonly McpToolName[];
 
 /** The self-proposing tools whose approved call refuses when its key now names another record (pinnedUpsertTarget). */

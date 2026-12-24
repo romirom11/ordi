@@ -10,7 +10,7 @@
  * The person a proposal waits on may not see everything the agent saw.
  */
 import { getDb, schema, eq, and, isNull, sql } from '@ordi/db';
-import { MCP_TOOLS, canSeePage, changedRecurringLines, computeDocumentTotals, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, findTaxRate, quotePath, type McpToolMeta, type RecurringLine } from '@ordi/shared';
+import { MCP_TOOLS, canSeePage, changedRecurringLines, computeDocumentTotals, contentAssetPath, contentBrandPath, contentIdeaPath, contentItemPath, findTaxRate, quotePath, reminderDay, type McpToolMeta, type RecurringLine } from '@ordi/shared';
 import type { Actor } from '../../context';
 import { accessibleProjectIds, accessibleSpaceIds, editableSpaceIds } from '../../core/access';
 import { userCanSeeContentItem } from '../content/access';
@@ -18,7 +18,7 @@ import { itemLabel } from '../content/items';
 import { findRecurring } from '../finance/recurring-rules';
 import { resumeDate } from '../finance/schedule';
 
-const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, quotes, expenses, contentBrands, contentIdeas, contentAssets } = schema;
+const { projects, tasks, taskStatuses, projectResources, attachments, notes, companies, leads, deals, kbPages, kbSpaces, invoices, quotes, expenses, contentBrands, contentIdeas, contentAssets, reminderRules } = schema;
 
 /** What a reader who may not open the record sees in its place. */
 export const HIDDEN_RECORD = 'a record you cannot open';
@@ -261,6 +261,8 @@ const RESOLVERS: Record<string, Resolver> = {
   // What the rule becomes, next to what it is: that is what gets approved.
   update_recurring_invoice: async (actor, args) => recurringTarget(actor, str(args.recurringInvoiceId), args),
   delete_recurring_invoice: async (actor, args) => recurringTarget(actor, str(args.recurringInvoiceId)),
+  set_reminder_rule: async (actor, args) => reminderTarget(actor, str(args.ruleId), args),
+  delete_reminder_rule: async (actor, args) => reminderTarget(actor, str(args.ruleId)),
 };
 
 /** A payment or a credit note reads as its invoice with the amount and day, so of several the approver knows which. */
@@ -338,6 +340,20 @@ async function recurringTarget(actor: Actor, id: string, args?: Args): Promise<P
   const now = ruleParts(state, rule.billingEmail);
   const then = args ? ruleParts(await changedRule(state, args), rule.billingEmail) : now;
   return { label: rule.companyName, context: then.map((part, i) => (part === now[i] ? part : `${now[i]} → ${part}`)).join(', '), link: '/finance' };
+}
+
+/** The day a rule writes on and whether it is on; for a rule being changed, as it is and as it becomes. */
+async function reminderTarget(actor: Actor, id: string, args: Args = {}): Promise<ProposalTarget> {
+  if (!actor.access.permissions.has('finance.settings')) return hidden;
+  const link = '/settings/finance';
+  const day = typeof args.days === 'number' ? reminderDay(args.days) : null;
+  if (!id) return day ? { label: day, context: null, link } : hidden;
+  const [rule] = await getDb().db.select({ offsetDays: reminderRules.offsetDays, active: reminderRules.active }).from(reminderRules).where(eq(reminderRules.id, id));
+  if (!rule) return hidden;
+  const change = (from: string, to: string) => (from === to ? from : `${from} → ${to}`);
+  const now = reminderDay(rule.offsetDays);
+  const on = (active: boolean) => (active ? 'on' : 'off');
+  return { label: change(now, day ?? now), context: change(on(rule.active), on(typeof args.active === 'boolean' ? args.active : rule.active)), link };
 }
 
 /** Tools with a resolver: every one that waits for approval has one (tested). */
