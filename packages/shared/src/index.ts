@@ -29,6 +29,7 @@ export * from './mcp-tools';
 export * from './people-text';
 export * from './content-checks';
 export * from './content-writing';
+export * from './project-brief';
 export * from './record-paths';
 export * from './agent-rules';
 export * from './assistant-prompt';

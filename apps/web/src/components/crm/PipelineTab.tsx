@@ -6,6 +6,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, ExternalLink, ArrowRightLeft, FolderKanban, Trash2 } from 'lucide-react';
+import { projectSetupPath } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
 import { useNavigate, useOpen } from '../../lib/router';
 import { useTabs } from '../../lib/tabs';
@@ -117,8 +118,13 @@ export function PipelineTab() {
 
   const move = useMutation({
     mutationFn: (v: { id: string; stageId: string; lostReason?: string; version?: number }) =>
-      api.post(`/deals/${v.id}/move`, { stageId: v.stageId, lostReason: v.lostReason, version: v.version }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['deals'] }); toast(t('crm.moved')); },
+      api.post<{ hasProject: boolean }>(`/deals/${v.id}/move`, { stageId: v.stageId, lostReason: v.lostReason, version: v.version }),
+    onSuccess: (deal, { id, stageId }) => {
+      qc.invalidateQueries({ queryKey: ['deals'] });
+      if (stages.find((s) => s.id === stageId)?.isWon && !deal.hasProject && can('projects.create')) {
+        toast.action(t('crm.wonNoProject'), { label: t('dealProject.title'), onSelect: () => navigate(projectSetupPath(id)) }, 'success');
+      } else toast(t('crm.moved'));
+    },
     onError: (e) => {
       qc.invalidateQueries({ queryKey: ['deals'] });
       if (e instanceof ApiError && (e.code === 'version_conflict' || e.status === 409)) toast.error(t('crm.conflict'));

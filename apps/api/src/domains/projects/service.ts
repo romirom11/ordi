@@ -19,11 +19,12 @@ import { writeActivity } from '../../core/activity';
 import { broadcaster, emit, publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { moduleEnabled } from '../../core/modules';
-import { soloPerson } from '../../core/solo';
+import { giveToSoloPerson, soloPerson } from '../../core/solo';
 import {
   assertProject, accessibleProjectIds, effectiveProjectRole, effectiveProjectRolesIncludingDeleted, userCanOpenProject,
 } from '../../core/access';
 import { closeProjectTimers, closeTimersOfOutsiders } from '../time/service';
+import { giveQuoteToProject } from '../finance/quotes';
 import { cancelProjectRuns } from '../agents/runs';
 import { agentAssignRefusals, agentProfilesAmong, assertCanAssignAgents } from '../agents/profiles';
 import { assertNotPersonalAgent, personalAgentIdsOf } from '../agents/external';
@@ -248,21 +249,77 @@ async function lockDealForProject(tx: Pick<Database, 'select'>, actor: Actor, de
   for (const p of ['deals.read', 'deals.write'] as const) {
     if (!actor.access.permissions.has(p)) throw err.forbidden(`Missing permission ${p}`, p);
   }
-  const [deal] = await tx.select({ id: schema.deals.id, title: schema.deals.title, companyId: schema.deals.companyId, projectId: schema.deals.projectId, version: schema.deals.version })
+  const [deal] = await tx.select({ id: schema.deals.id, title: schema.deals.title, companyId: schema.deals.companyId, projectId: schema.deals.projectId, version: schema.deals.version, amount: schema.deals.amount, currency: schema.deals.currency })
     .from(schema.deals).where(and(eq(schema.deals.id, dealId), isNull(schema.deals.deletedAt))).for('update');
   if (!deal) throw err.validation('Unknown deal', { field: 'dealId' });
-  if (deal.projectId) throw err.domain('This deal already has a project');
+  const existing = await projectOfDeal(actor, deal.projectId);
+  if (existing) throw err.domain('This deal already has a project', { code: 'deal_has_project', projectId: existing.project?.id ?? null });
   return deal;
+}
+
+/**
+ * The project a deal is linked to, or null when it has none; a deleted one
+ * does not count, so the deal's project can be set up again. `project` is
+ * null for someone who may not open it. Read fresh: it may be a moment old.
+ */
+export async function projectOfDeal(actor: Actor, projectId: string | null): Promise<{ project: { id: string; name: string; key: string } | null } | null> {
+  if (!projectId) return null;
+  const [project] = await getDb().db.select({ id: projects.id, name: projects.name, key: projects.key })
+    .from(projects).where(and(eq(projects.id, projectId), isNull(projects.deletedAt)));
+  if (!project) return null;
+  if ((await accessibleProjectIds(actor, { fresh: true })).includes(projectId)) return { project };
+  // They may have become its member since this request began: they pressed twice.
+  const [member] = await getDb().db.select({ id: projectMembers.userId }).from(projectMembers)
+    .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, actor.userId)));
+  return { project: member ? project : null };
+}
+
+/** Money needs finance.read. Without it the budget can only repeat what the project's deal, locked by now, says to them anyway. */
+function assertMayBudget(actor: Actor, budget: any, deal: { amount: string | null; currency: string } | null): void {
+  if (budget?.amount == null || actor.access.permissions.has('finance.read')) return;
+  if (!deal) throw err.forbidden('Missing permission finance.read', 'finance.read');
+  if (deal.amount == null || budget.amount !== Number(deal.amount) || budget.currency !== deal.currency.toUpperCase()) {
+    throw err.domain("Without finance.read the budget can only be the deal's own amount and currency", { code: 'budget_not_of_deal', field: 'budget' });
+  }
+}
+
+/** What a new project starts with: its milestones, and its tasks in the default status. */
+async function addFirstWork(tx: any, actor: Actor, project: { id: string; key: string }, statusId: string, input: any): Promise<void> {
+  const milestoneIds: string[] = [];
+  for (const [i, m] of (input.milestones ?? []).entries()) {
+    const id = ulid();
+    milestoneIds.push(id);
+    await tx.insert(schema.milestones).values({ id, projectId: project.id, name: m.name, targetDate: m.targetDate ?? null, position: (i + 1) * 1000 });
+  }
+  const taskIds: string[] = [];
+  for (const t of input.tasks ?? []) {
+    const id = ulid();
+    taskIds.push(id);
+    const milestoneId = t.milestone === undefined ? null : milestoneIds[t.milestone] ?? null;
+    const [row] = await tx.insert(tasks).values({
+      id, projectId: project.id, number: 0, title: t.title, statusId, milestoneId,
+      estimate: t.estimate != null ? String(t.estimate) : null, position: await nextTaskPosition(project.id, tx),
+      // As for any new task: a person's own agent files work for its owner.
+      createdBy: actor.userId, reporterId: actor.ownerUserId ?? actor.userId,
+    }).returning({ number: tasks.number });
+    await publishEvent(tx, { type: 'task.created', aggregateType: 'task', aggregateId: id, payload: { ref: refOf(project.key, row!.number), taskId: id, projectId: project.id } satisfies EventFieldValues<'task.created'>, actorId: actor.userId, actorType: actor.actorType });
+    await writeActivity(tx, { entityType: 'task', entityId: id, action: 'created', after: { title: t.title, milestoneId }, actorId: actor.userId, actorType: actor.actorType });
+  }
+  await giveToSoloPerson(tx, taskIds);
 }
 
 /** One transaction: a project without its statuses, or a deal left unlinked, never stays behind. */
 export async function createProject(actor: Actor, input: any): Promise<{ id: string; key: string; name: string; companyId: string | null }> {
+  // A deal's project has its lead in it from the first moment (the web adds the lead of any other after it).
+  const lead = input.dealId && input.leadId && input.leadId !== actor.userId ? input.leadId as string : null;
+  if (lead) await assertNotPersonalAgent(lead, 'added to a project');
   const { db } = getDb();
   return db.transaction(async (tx) => {
     const deal = input.dealId ? await lockDealForProject(tx, actor, input.dealId) : null;
     if (deal && input.companyId && input.companyId !== deal.companyId) {
       throw err.validation("The project's client is not the deal's", { field: 'companyId' });
     }
+    assertMayBudget(actor, input.budget, deal);
     // Friendly duplicate-key guard – otherwise the unique index surfaces as a 500.
     const [dupe] = await tx
       .select({ id: projects.id })
@@ -306,13 +363,15 @@ export async function createProject(actor: Actor, input: any): Promise<{ id: str
         if (first && !statusSeed.some((s) => s.isDefault)) first.isDefault = true;
       }
     }
-    await tx.insert(taskStatuses).values(statusSeed.map((s, i) => ({
+    const statuses = statusSeed.map((s, i) => ({
       id: ulid(), projectId: id, name: s.name, category: s.category, color: s.color,
       position: (i + 1) * 1000, isDefault: s.isDefault,
-    })));
+    }));
+    await tx.insert(taskStatuses).values(statuses);
 
     // Creator is a project admin (PRD §4.4).
     await tx.insert(projectMembers).values({ projectId: id, userId: actor.userId, role: 'admin', canWriteTasks: true });
+    if (lead) await tx.insert(projectMembers).values({ projectId: id, userId: lead, role: 'member', canWriteTasks: true });
 
     // Intake settings row with a random form token, disabled by default (PRD §8.6).
     await tx.insert(schema.intakeSettings).values({ projectId: id, formToken: generateToken(), formEnabled: false });
@@ -324,8 +383,19 @@ export async function createProject(actor: Actor, input: any): Promise<{ id: str
         actorId: actor.userId, actorType: actor.actorType,
       });
     }
+    if (input.quoteId) await giveQuoteToProject(tx, actor, input.quoteId, { projectId: id, dealId: deal?.id ?? null, companyId });
+    if (input.budget) {
+      const { period, amount, currency, hours } = input.budget;
+      await tx.insert(schema.projectBudgets).values({
+        projectId: id, period, amount: amount != null ? String(amount) : null, currency: currency ?? null,
+        hours: hours != null ? String(hours) : null, createdBy: actor.userId,
+      });
+    }
     await publishEvent(tx, { type: 'project.created', aggregateType: 'project', aggregateId: id, payload: { key: input.key, typeId, companyId, ...(deal ? { dealId: deal.id } : {}) }, actorId: actor.userId, actorType: actor.actorType });
-    await writeActivity(tx, { entityType: 'project', entityId: id, action: 'created', after: input, actorId: actor.userId, actorType: actor.actorType });
+    // Everybody in the project reads its history: neither the quote nor the budget is in it.
+    const { quoteId: _quote, budget: _budget, tasks: _tasks, milestones, ...told } = input;
+    await writeActivity(tx, { entityType: 'project', entityId: id, action: 'created', after: { ...told, ...(milestones?.length ? { milestones } : {}) }, actorId: actor.userId, actorType: actor.actorType });
+    await addFirstWork(tx, actor, { id, key: input.key }, (statuses.find((s) => s.isDefault) ?? statuses[0]!).id, input);
     return { id, key: input.key as string, name, companyId };
   });
 }

@@ -8,6 +8,19 @@ import {
   LABEL_SCOPES,
 } from '../constants';
 
+export const PROJECT_BUDGET_PERIODS = ['total', 'month'] as const;
+
+/** Money in one currency, hours, or both; for the whole project or for each month. */
+export const projectBudgetInputSchema = z.object({
+  period: z.enum(PROJECT_BUDGET_PERIODS).default('total'),
+  amount: z.number().min(0.01).max(999_999_999_999).nullable().optional(),
+  currency: z.string().regex(/^[A-Z]{3}$/, 'a currency code such as EUR').nullable().optional(),
+  hours: z.number().min(0.01).max(99_999_999).nullable().optional(),
+})
+  .refine((b) => b.amount != null || b.hours != null, { message: 'An amount, hours or both', path: ['amount'] })
+  .refine((b) => (b.amount != null) === (b.currency != null), { message: 'An amount and its currency go together', path: ['currency'] });
+export type ProjectBudgetInput = z.infer<typeof projectBudgetInputSchema>;
+
 export const projectInputSchema = z.object({
   /** May be left out with dealId: the project is then named after the deal. */
   name: z.string().min(1).optional(),
@@ -25,7 +38,22 @@ export const projectInputSchema = z.object({
   description: z.string().nullable().optional(),
   estimateUnit: z.enum(ESTIMATE_UNITS).default('hours'),
   customFields: customFieldsSchema.optional(),
-}).refine((v) => !!v.name || !!v.dealId, { message: 'Required', path: ['name'] });
+  /** The accepted quote the project delivers: it, and the invoice made from it, go to the project. */
+  quoteId: idSchema.optional(),
+  budget: projectBudgetInputSchema.optional(),
+  /** What the project starts with, in this order. A task names its milestone by its place in the list, from 0. */
+  milestones: z.array(z.object({
+    name: z.string().trim().min(1).max(500),
+    targetDate: z.string().nullable().optional(),
+  })).max(100).default([]),
+  tasks: z.array(z.object({
+    title: z.string().trim().min(1).max(500),
+    estimate: z.number().min(0).nullable().optional(),
+    milestone: z.number().int().min(0).optional(),
+  })).max(200).default([]),
+})
+  .refine((v) => !!v.name || !!v.dealId, { message: 'Required', path: ['name'] })
+  .refine((v) => v.tasks.every((t) => t.milestone === undefined || t.milestone < v.milestones.length), { message: 'A task names a milestone that is not in the list', path: ['tasks'] });
 
 /**
  * Project resources (Overview → Resources): links, files and KB pages in one
@@ -85,6 +113,13 @@ export const projectUpdateSchema = z.object({
     cycles: z.boolean().optional(),
   }).partial().optional(),
   version: z.number().int().optional(),
+});
+
+/** What to write a project's brief from (POST /deals/:id/project-brief): the chosen quote, and the text as the person has it. */
+export const projectBriefInputSchema = z.object({
+  /** Left out: the quote the draft proposes. null: none. */
+  quoteId: idSchema.nullable().optional(),
+  text: z.string().max(100_000).optional(),
 });
 
 /** Milestones (project overview checklist). */

@@ -1,8 +1,8 @@
 /** One quote (Finance → Quotes): what the client was offered, how they answered, and the steps from a draft to an invoice. */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, CheckCheck, Clock, Download, Eye, FilePlus2, Pencil, Receipt, Send, Trash2 } from 'lucide-react';
-import { invoicePath } from '@ordi/shared';
+import { dealPath, invoicePath, projectPath } from '@ordi/shared';
 import { api, ApiError } from '../lib/api';
 import { useCan } from '../lib/auth';
 import { useT, extendDict } from '../lib/i18n';
@@ -12,6 +12,7 @@ import { formatDateTime } from '../lib/dates';
 import { Button, Card, Input, Breadcrumbs, Skeleton, Spinner, fmtMoney, fmtDate, cn } from '../components/ui';
 import { ConfirmDialog, Dialog, DialogBody, DialogFooter, toast } from '../components/overlays';
 import { AssistantHere } from '../components/assistant/AssistantContext';
+import '../components/crm/i18n';
 import { CustomFieldsSection } from '../components/crm/CustomFieldsSection';
 import { QueryFeedback } from '../components/QueryFeedback';
 import { DocumentForm } from '../components/finance/DocumentForm';
@@ -167,6 +168,9 @@ interface Quote {
   declinedAt?: string | null;
   declineComment?: string | null;
   invoice?: { id: string; number: string } | null;
+  /** Each only for someone who may open it. */
+  deal?: { id: string; title: string } | null;
+  project?: { id: string; name: string; key: string } | null;
 }
 
 export function QuoteDetailPage({ id }: { id: string }) {
@@ -292,10 +296,11 @@ export function QuoteDetailPage({ id }: { id: string }) {
 
       {can('finance.send') && open && preview.data && !preview.data.mailConfigured && <MailNotConfigured>{t('quote.mailNotConfigured')}</MailNotConfigured>}
 
-      {q.invoice && (
-        <Card className="mb-6 flex items-center justify-between gap-3 px-4 py-2.5 text-[13px]">
-          <span className="text-muted-foreground">{t('quote.invoice')}</span>
-          <Link to={invoicePath(q.invoice.id)} className="font-mono text-primary hover:underline">{q.invoice.number}</Link>
+      {(q.deal || q.project || q.invoice) && (
+        <Card className="mb-6 space-y-1.5 px-4 py-2.5 text-[13px]">
+          {q.deal && <LinkedRow label={t('crm.deal')}><Link to={dealPath(q.deal.id)} className="text-primary hover:underline">{q.deal.title}</Link></LinkedRow>}
+          {q.project && <LinkedRow label={t('crm.project')}><Link to={projectPath(q.project.id)} className="text-primary hover:underline">{q.project.name}</Link></LinkedRow>}
+          {q.invoice && <LinkedRow label={t('quote.invoice')}><Link to={invoicePath(q.invoice.id)} className="font-mono text-primary hover:underline">{q.invoice.number}</Link></LinkedRow>}
         </Card>
       )}
       {q.acceptedHow && q.acceptedAt && (
@@ -421,6 +426,15 @@ function acceptedLine(q: Quote, t: (k: string) => string): string {
 function codeLine(code: NonNullable<Quote['lastCode']>, t: (k: string) => string): string {
   return t(!code.sent ? 'quote.codeFailed' : code.wrongTries ? 'quote.codeWrong' : 'quote.codeSent')
     .replace('{when}', formatDateTime(code.at)).replace('{email}', code.email).replace('{n}', String(code.wrongTries));
+}
+
+function LinkedRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-words text-right">{children}</span>
+    </div>
+  );
 }
 
 function quoteTimeline(q: Quote, t: (k: string) => string): TimelineEvent[] {

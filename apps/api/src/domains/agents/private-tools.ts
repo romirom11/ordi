@@ -33,7 +33,11 @@
  * rates, costs and client emails need finance permissions, and a reader of
  * the task may have none. The tools for a project's rates, listed with
  * the project's, go with them, and get_company_overview for the receivables
- * it carries. Their lines name no record.
+ * it carries. Their lines name no record. create_project and
+ * get_project_draft go too: a budget and a quote's lines travel in them.
+ *
+ * The tools that answer with a whole deal are kept out for the project they
+ * name: the agent may open it, and a guest of the project it works in may not.
  *
  * The skill tools (plan 2026-12-24-003, R23) are kept out too: a skill is
  * private until its owner shares it, and a task's run is read by everyone on
@@ -105,6 +109,15 @@ const FINANCE_LINES: Record<string, string> = {
 };
 
 const LINES: Record<string, (input: unknown) => string> = {
+  // Both may carry what a project may cost and what its quote says.
+  get_project_draft: () => 'read a project draft',
+  create_project: (input) => {
+    const key = (input as { key?: unknown } | null)?.key;
+    return typeof key === 'string' && /^[A-Z]{2,5}$/.test(key) ? `created project ${key}` : 'created a project';
+  },
+  get_deal: (input) => byId(input, 'read deal', 'read a deal', 'dealId'),
+  update_deal: (input) => byId(input, 'changed deal', 'changed a deal', 'dealId'),
+  move_deal: (input) => byId(input, 'moved deal', 'moved a deal', 'dealId'),
   ...Object.fromEntries(Object.entries(FINANCE_LINES).map(([name, line]) => [name, () => line])),
   list_brands: () => 'listed brands',
   get_brand: (input) => {
@@ -196,6 +209,7 @@ export function isPrivateTool(name: unknown): boolean {
 
 /** A line this module wrote: the worker's, which the API keeps as it is. */
 const WRITTEN = new RegExp(`^(${[
+  'created project [A-Z]{2,5}', '(?:read|changed|moved) deal [0-9a-hjkmnp-tv-z]{26}', '(?:read|changed|moved) a deal',
   'listed brands', 'read a brand', 'read brand [0-9a-hjkmnp-tv-z]{26}', 'proposed a brand change',
   'created a brand', 'changed a brand', 'deleted a brand', 'listed networks', 'added a network', 'changed a network',
   'added an account to a brand', "changed a brand's account", "set a brand's rubrics",
@@ -223,4 +237,4 @@ export function privateToolLine(name: unknown, input: unknown): string | null {
 }
 
 /** What stands for such a call's result. */
-export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, the media library, a client portal\'s link, a skill or finance figures.';
+export const PRIVATE_RESULT_TEXT = 'The result is not kept in the run log: it holds a brand card, a publication, an idea, a lead\'s words, a deal, the media library, a client portal\'s link, a skill or finance figures.';

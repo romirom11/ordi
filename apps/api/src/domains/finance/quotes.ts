@@ -10,6 +10,7 @@ import type { Actor } from '../../context';
 import { env } from '../../env';
 import { err } from '../../lib/errors';
 import { accessibleProjectIds } from '../../core/access';
+import { moduleEnabled } from '../../core/modules';
 import { writeActivity } from '../../core/activity';
 import { publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
@@ -18,10 +19,10 @@ import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templat
 import { acceptance, lastCode } from './decision-codes';
 import { nextNumber } from './numbering';
 import { renderQuotePdf } from './pdf';
-import type { DbOrTx } from './ledger.service';
+import { moveInvoiceToProject, type DbOrTx } from './ledger.service';
 import {
   addDays, assertClientProject, assertTransition, billedTo, createInvoice, deliveryError, docTotals, documentSender, documentSends, documentText,
-  formatMoney, getCompanyRow, getWorkspace, insertInvoiceItems, resolveTaxRates, senderChoices, taxRateLabel, today,
+  formatMoney, getCompanyRow, getWorkspace, insertInvoiceItems, invoiceChanged, resolveTaxRates, senderChoices, taxRateLabel, today,
   type ItemInput,
 } from './service';
 
@@ -30,7 +31,7 @@ type QuoteRow = typeof schema.quotes.$inferSelect;
 /** Statuses the client has not answered in: the quote can still be sent, and its dates and wording changed. */
 const OPEN = ['draft', 'sent', 'viewed'];
 
-export async function listQuotes(params: { status?: string; companyId?: string; projectId?: string; q?: string; cursor?: { id?: string } | null; limit: number }) {
+export async function listQuotes(params: { status?: string; companyId?: string; projectId?: string; dealId?: string; q?: string; cursor?: { id?: string } | null; limit: number }) {
   const { db } = getDb();
   const rows = await db.select({ quote: schema.quotes, companyName: schema.companies.name }).from(schema.quotes)
     .leftJoin(schema.companies, eq(schema.companies.id, schema.quotes.companyId))
@@ -39,6 +40,7 @@ export async function listQuotes(params: { status?: string; companyId?: string; 
       params.status ? eq(schema.quotes.status, params.status) : undefined,
       params.companyId ? eq(schema.quotes.companyId, params.companyId) : undefined,
       params.projectId ? eq(schema.quotes.projectId, params.projectId) : undefined,
+      params.dealId ? eq(schema.quotes.dealId, params.dealId) : undefined,
       params.q ? sql`${schema.quotes.number} ilike ${'%' + params.q + '%'}` : undefined,
       params.cursor?.id ? lte(schema.quotes.id, params.cursor.id) : undefined,
     )).orderBy(desc(schema.quotes.id)).limit(params.limit + 1);
@@ -84,6 +86,33 @@ async function assertNotInvoiced(q: QuoteRow, tx: DbOrTx): Promise<void> {
 async function assertQuotableProject(actor: Actor, projectId: string, companyId: string): Promise<void> {
   if (!(await accessibleProjectIds(actor)).includes(projectId)) throw err.validation('Project not found');
   await assertClientProject(projectId, getDb().db, companyId);
+}
+
+const canReadDeals = async (actor: Actor): Promise<boolean> => actor.access.permissions.has('deals.read') && moduleEnabled('crm');
+
+/** A deal of the same client, for someone who may read deals. Locked before any quote is, the order createProject takes them in. */
+async function assertQuotableDeal(actor: Actor, dealId: string, companyId: string, db: DbOrTx): Promise<void> {
+  const [deal] = await canReadDeals(actor)
+    ? await db.select({ companyId: schema.deals.companyId }).from(schema.deals)
+      .where(and(eq(schema.deals.id, dealId), isNull(schema.deals.deletedAt))).for('key share')
+    : [];
+  if (!deal) throw err.validation('Deal not found', { field: 'dealId' });
+  if (deal.companyId !== companyId) throw err.domain('This deal belongs to another client', { field: 'dealId' });
+}
+
+/** The quote with its project and its deal by name, each for a reader who may open it. */
+export async function getQuoteFor(actor: Actor, id: string) {
+  const q = await getQuote(id);
+  const { db } = getDb();
+  const [[project], [deal]] = await Promise.all([
+    q.projectId && (await accessibleProjectIds(actor)).includes(q.projectId)
+      ? db.select({ id: schema.projects.id, name: schema.projects.name, key: schema.projects.key }).from(schema.projects).where(eq(schema.projects.id, q.projectId))
+      : [],
+    q.dealId && await canReadDeals(actor)
+      ? db.select({ id: schema.deals.id, title: schema.deals.title }).from(schema.deals).where(and(eq(schema.deals.id, q.dealId), isNull(schema.deals.deletedAt)))
+      : [],
+  ]);
+  return { ...q, project: project ?? null, deal: deal ?? null };
 }
 
 export async function getQuote(id: string) {
@@ -144,6 +173,7 @@ export async function createQuote(actor: Actor, input: any) {
   const { db } = getDb();
   if (input.projectId) await assertQuotableProject(actor, input.projectId, input.companyId);
   await getCompanyRow(input.companyId);
+  if (input.dealId) await assertQuotableDeal(actor, input.dealId, input.companyId, db);
   const items: ItemInput[] = input.items ?? [];
   const totals = docTotals(items, await resolveTaxRates(items), input.discountType, input.discountValue);
   const text = await documentText(input);
@@ -151,7 +181,7 @@ export async function createQuote(actor: Actor, input: any) {
   await db.transaction(async (tx) => {
     const number = await nextNumber('quote', tx);
     await tx.insert(schema.quotes).values({
-      id, companyId: input.companyId, projectId: input.projectId ?? null, number, status: 'draft',
+      id, companyId: input.companyId, projectId: input.projectId ?? null, dealId: input.dealId ?? null, number, status: 'draft',
       currency: input.currency, issueDate: input.issueDate, validUntil: input.validUntil ?? null, language: input.language,
       discountType: input.discountType, discountValue: String(input.discountValue ?? 0), subtotal: String(totals.subtotal),
       taxTotal: String(totals.taxTotal), total: String(totals.total), notes: text.notes, terms: text.terms,
@@ -183,6 +213,7 @@ export async function updateQuote(actor: Actor, id: string, input: any) {
   // The project it already has stays, also for someone who cannot open it.
   if (input.projectId && input.projectId !== seen.projectId) await assertQuotableProject(actor, input.projectId, seen.companyId);
   await db.transaction(async (tx) => {
+    if (input.dealId && input.dealId !== seen.dealId) await assertQuotableDeal(actor, input.dealId, seen.companyId, tx);
     // An answer or a send that got in between is refused rather than written over.
     const before = await lockQuote(tx, id);
     if (before.version !== seen.version) throw err.conflict('The record was modified by someone else', before);
@@ -190,7 +221,7 @@ export async function updateQuote(actor: Actor, id: string, input: any) {
     if (before.status !== 'draft') assertOfferUntouched(before, input);
 
     const patch: Record<string, unknown> = {};
-    for (const k of ['projectId', 'currency', 'issueDate', 'validUntil', 'language', 'notes', 'terms', 'customFields']) {
+    for (const k of ['projectId', 'dealId', 'currency', 'issueDate', 'validUntil', 'language', 'notes', 'terms', 'customFields']) {
       if (input[k] !== undefined) patch[k] = input[k];
     }
     if (before.status === 'draft' && ['items', 'discountType', 'discountValue'].some((k) => input[k] !== undefined)) {
@@ -391,6 +422,68 @@ export async function createInvoiceForQuote(actor: Actor, quoteId: string, input
     await tx.update(schema.quotes).set({ convertedInvoiceId: invoiceId }).where(eq(schema.quotes.id, quoteId));
     return invoiceId;
   });
+}
+
+/** Whether what the quote points at still holds it: a deleted deal or project lets it go. */
+const heldByDeal = sql<boolean>`exists (select 1 from deals d where d.id = ${schema.quotes.dealId} and d.deleted_at is null)`;
+const heldByProject = sql<boolean>`exists (select 1 from projects p where p.id = ${schema.quotes.projectId} and p.deleted_at is null)`;
+
+/**
+ * The accepted quotes a deal's project may deliver, newest first: those made
+ * for the deal, else the client's that belong to no deal and no project.
+ */
+export async function quotesForProject(deal: { id: string; companyId: string }) {
+  const { db } = getDb();
+  const rows = await db.select({ quote: schema.quotes, heldByDeal }).from(schema.quotes)
+    .where(and(isNull(schema.quotes.deletedAt), eq(schema.quotes.status, 'accepted'), eq(schema.quotes.companyId, deal.companyId), sql`not ${heldByProject}`))
+    .orderBy(desc(schema.quotes.acceptedAt), desc(schema.quotes.id));
+  const own = rows.filter((r) => r.quote.dealId === deal.id);
+  const offered = (own.length ? own : rows.filter((r) => !r.heldByDeal)).map((r) => r.quote);
+  const items = offered.length
+    ? await db.select().from(schema.quoteItems).where(inArray(schema.quoteItems.quoteId, offered.map((q) => q.id))).orderBy(schema.quoteItems.position)
+    : [];
+  return offered.map((q) => ({ ...q, items: items.filter((i) => i.quoteId === q.id) }));
+}
+
+/**
+ * The quote becomes a new project's (createProject), and so does the invoice
+ * made from it when that has none. In the caller's transaction, after the
+ * deal's lock; a quote taken meanwhile is refused. finance.read is enough
+ * (plan 2026-12-24-005, U1): it says whose work the money is for and changes
+ * no amount, no status and nothing the client sees.
+ */
+export async function giveQuoteToProject(tx: DbOrTx, actor: Actor, quoteId: string, to: { projectId: string; dealId: string | null; companyId: string | null }): Promise<void> {
+  if (!(await moduleEnabled('finance'))) throw err.domain('The finance module is turned off for this workspace');
+  if (!actor.access.permissions.has('finance.read')) throw err.forbidden('Missing permission finance.read', 'finance.read');
+  const q = await lockQuote(tx, quoteId);
+  if (q.companyId !== to.companyId) throw err.domain('The quote belongs to another client', { code: 'quote_of_another_client', field: 'quoteId' });
+  if (q.status !== 'accepted') throw err.domain(`Only an accepted quote becomes a project; this one is ${q.status}`, { code: 'quote_not_accepted', status: q.status });
+  const [held] = await tx.select({ byDeal: heldByDeal, byProject: heldByProject }).from(schema.quotes).where(eq(schema.quotes.id, quoteId));
+  if (held!.byProject || (held!.byDeal && q.dealId !== to.dealId)) {
+    throw err.domain(`Quote ${q.number} already belongs to another ${held!.byProject ? 'project' : 'deal'}`, { code: 'quote_taken', field: 'quoteId' });
+  }
+  await assertClientProject(to.projectId, tx, q.companyId);
+
+  const by = { actorId: actor.userId, actorType: actor.actorType };
+  const links = { projectId: to.projectId, dealId: to.dealId };
+  await tx.update(schema.quotes).set(links).where(eq(schema.quotes.id, quoteId));
+  await writeActivity(tx, { entityType: 'quote', entityId: quoteId, action: 'updated', before: { projectId: q.projectId, dealId: q.dealId }, after: links, ...by });
+
+  const made = await invoiceOf(q, tx);
+  if (!made) return;
+  const [invoice] = await tx.select().from(schema.invoices).where(eq(schema.invoices.id, made.id)).for('update');
+  const [live] = invoice!.projectId
+    ? await tx.select({ id: schema.projects.id }).from(schema.projects).where(and(eq(schema.projects.id, invoice!.projectId), isNull(schema.projects.deletedAt)))
+    : [];
+  if (live) return;
+  if (invoice!.companyId !== q.companyId) {
+    throw err.domain(`Invoice ${made.number} of this quote belongs to another client`, { code: 'invoice_of_another_client', invoiceId: made.id });
+  }
+  // As when the invoice is edited: what was booked for it goes along, sent and paid ones too.
+  await tx.update(schema.invoices).set({ projectId: to.projectId }).where(eq(schema.invoices.id, made.id));
+  await moveInvoiceToProject(made.id, to.projectId, tx);
+  await writeActivity(tx, { entityType: 'invoice', entityId: made.id, action: 'updated', before: { projectId: invoice!.projectId }, after: { projectId: to.projectId }, ...by });
+  await invoiceChanged(tx, actor, invoice!, 'edited');
 }
 
 async function quotePdf(q: QuoteRow, company: Awaited<ReturnType<typeof getCompanyRow>>): Promise<{ buffer: Buffer; number: string }> {

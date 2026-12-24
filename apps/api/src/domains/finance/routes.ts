@@ -160,7 +160,7 @@ export function financeRoutes() {
   app.get('/quotes', guard('finance.read'), async (c) => {
     const { limit, cursor } = idPage(c, 50, 200);
     const rows = await quotes.listQuotes({
-      status: c.req.query('status'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), q: c.req.query('q'), cursor, limit,
+      status: c.req.query('status'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), dealId: c.req.query('dealId'), q: c.req.query('q'), cursor, limit,
     });
     return c.json(pageById(rows, limit));
   });
@@ -171,7 +171,7 @@ export function financeRoutes() {
     return c.json({ id }, 201);
   });
 
-  app.get('/quotes/:id', guard('finance.read'), async (c) => c.json(await quotes.getQuote(c.req.param('id'))));
+  app.get('/quotes/:id', guard('finance.read'), async (c) => c.json(await quotes.getQuoteFor(currentActor(c), c.req.param('id'))));
 
   app.patch('/quotes/:id', guard('finance.write'), async (c) => {
     const body = quoteUpdateSchema.parse(await c.req.json());

@@ -227,9 +227,11 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
   // A new invoice follows the company's own currency once one is picked.
   useEffect(() => {
     if (mode !== 'create' || !companyId) return;
+    // A deal states the currency its quote is in.
+    if (initial?.currency && companyId === initial.companyId) { setCurrency(initial.currency); return; }
     const c = companies?.find((x) => x.id === companyId);
     if (c?.defaultCurrency) setCurrency(c.defaultCurrency);
-  }, [companyId, companies, mode]);
+  }, [companyId, companies, mode, initial?.currency, initial?.companyId]);
 
   const [projectId, setProjectId] = useState(initial?.projectId ?? '');
   const projects = useBillableProjects(kind === 'invoice');

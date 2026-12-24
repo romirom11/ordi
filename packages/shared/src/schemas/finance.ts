@@ -18,6 +18,8 @@ export const lineItemInputSchema = z.object({
 export const quoteInputSchema = z.object({
   companyId: idSchema,
   projectId: idSchema.nullable().optional(),
+  /** The deal it is offered for: one of the same client. */
+  dealId: idSchema.nullable().optional(),
   currency: z.string().length(3).default('USD'),
   issueDate: z.string(),
   validUntil: z.string().nullable().optional(),
