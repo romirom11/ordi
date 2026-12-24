@@ -18,7 +18,7 @@ import { z } from 'zod';
 import type { AppEnv } from '../../context';
 import { env } from '../../env';
 import * as service from './run-service';
-import type { RunReport } from './run-backend';
+import { SUPPORTED_RUN_SUBJECTS, type ParkInput, type RunReport } from './run-backend';
 import { RUNTIME_FAILURES, type RuntimeFailure } from './runtime/types';
 
 function secretMatches(given: string): boolean {
@@ -34,7 +34,9 @@ const workerInfo = z.object({
 const claimInput = z.object({
   workerId: z.string().min(1), limit: z.number().int().min(1).max(50),
   // What the worker can run. A worker from before ORD-45 sends nothing and runs tasks only.
-  subjects: z.array(z.enum(['task', 'conversation', 'automation'])).max(3).default(['task']),
+  // One newer than this API may name a subject it does not know: left out, the rest is claimed.
+  subjects: z.array(z.string().max(40)).max(20).default(['task'])
+    .transform((v) => SUPPORTED_RUN_SUBJECTS.filter((s) => v.includes(s))),
 });
 /** Seconds; held below the proxies' and the worker's own request timeouts – a longer ask waits the cap. */
 const claimWait = z.coerce.number().int().min(0).transform((s) => Math.min(s, service.MAX_CLAIM_WAIT_SECONDS));
@@ -47,7 +49,7 @@ const progressInput = z.object({
   headSha: z.string().regex(/^[0-9a-f]{40,64}$/).nullable().optional(),
 });
 const eventInput = z.object({ type: z.string().min(1), payload: z.record(z.unknown()) });
-const parkInput = z.object({ retryAt: z.string().datetime(), reason: z.string(), sessionId: z.string().nullable(), branch: z.string().nullable() });
+const parkInput = z.object({ retryAt: z.string().datetime(), reason: z.string(), sessionId: z.string().nullable(), branch: z.string().nullable(), usage: z.record(z.unknown()).optional() });
 const failInput = z.object({ error: z.string() });
 /** A rotated credential: a Codex auth.json is a few kilobytes. */
 const credentialInput = z.object({ secret: z.string().min(2).max(64 * 1024) });
@@ -131,7 +133,7 @@ export function agentWorkerRoutes() {
   app.get('/runs/:id/repository', async (c) => c.json({ repo: await service.repository(c.req.param('id')) }));
 
   app.post('/runs/:id/park', async (c) => {
-    await service.park(c.req.param('id'), parkInput.parse(await c.req.json()));
+    await service.park(c.req.param('id'), parkInput.parse(await c.req.json()) as ParkInput);
     return c.json({ ok: true });
   });
 

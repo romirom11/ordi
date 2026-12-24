@@ -17,7 +17,7 @@
  * (workers/agent-runs.ts) is the same code over either.
  */
 import type { RepoBinding } from './workspace';
-import type { RuntimeOutcome } from './runtime';
+import type { RuntimeOutcome, RuntimeUsage } from './runtime';
 import type { RunEventType } from './run-events';
 
 export interface WorkerInfo {
@@ -30,10 +30,12 @@ export interface WorkerInfo {
 
 /**
  * What a run belongs to (plan 2026-11-28-001, KTD1): a task, worked in the
- * task's repository; or a conversation with the assistant or an automation,
- * which have no repository and reach ordi through MCP only.
+ * task's repository; a conversation with the assistant or an automation,
+ * which have no repository and reach ordi through MCP only; or a pull
+ * request it reviews (plan 2026-12-24-001), which reads a checkout and
+ * reaches nothing.
  */
-export type RunSubject = 'task' | 'conversation' | 'automation';
+export type RunSubject = 'task' | 'conversation' | 'automation' | 'pull_request';
 
 /** The run row, reduced to what the worker acts on. */
 export interface ClaimedRun {
@@ -47,6 +49,9 @@ export interface ClaimedRun {
   automationId?: string | null;
   /** The event an automation's run was started by: such a run has a directory of its own (runSubjectOf). */
   eventId?: string | null;
+  /** The pull request a review reads, and the review (pull_request_reviews). */
+  pullRequestId?: string | null;
+  reviewId?: string | null;
   agentUserId: string;
   trigger: string;
   sessionId: string | null;
@@ -84,6 +89,11 @@ export interface RunBundle {
    */
   secrets?: { variable: string; value: string }[];
   repo: RepoBinding | null;
+  /**
+   * A review's checkout: this commit of `repo` and nothing newer. `refs` are
+   * tried in order when the forge does not hand a commit out by its hash.
+   */
+  checkout?: { sha: string; refs: string[] } | null;
   /** The task in ordi, for the pull request description; empty without a task. */
   taskUrl: string;
   /**
@@ -101,6 +111,8 @@ export function runSubjectOf(run: ClaimedRun): { kind: RunSubject; id: string } 
   // other event runs (ORD-49): its scratch directory, harness home and hold
   // are its own, by its id. A scheduled run keeps the automation's.
   if (kind === 'automation' && run.eventId) return { kind, id: run.id };
+  // A review's checkout is one run's, removed with it: nothing continues in it.
+  if (kind === 'pull_request') return { kind, id: run.id };
   const id = kind === 'conversation' ? run.conversationId : kind === 'automation' ? run.automationId : run.taskId;
   if (!id) throw new Error(`The ${kind} run ${run.id} names no ${kind}`);
   return { kind, id };
@@ -119,7 +131,7 @@ export interface ClaimOptions {
 }
 
 /** Everything this worker build can run. */
-export const SUPPORTED_RUN_SUBJECTS: readonly RunSubject[] = ['task', 'conversation', 'automation'];
+export const SUPPORTED_RUN_SUBJECTS: readonly RunSubject[] = ['task', 'conversation', 'automation', 'pull_request'];
 
 export interface StartInput {
   branch: string | null;
@@ -137,6 +149,8 @@ export interface RunStart {
   systemAppend: string;
   /** The block ids of the two briefs (ORD-61): the worker keeps them out of what it publishes. Absent from an API before it. */
   blockIds?: string[];
+  /** A review's: the shape of its answer, which depends on what it was shown. */
+  reportSchema?: Record<string, unknown>;
   /**
    * An assistant turn whose conversation has no title yet: the person's
    * message, which the worker asks the cheap model to name (R21).
@@ -171,6 +185,8 @@ export interface ParkInput {
   reason: string;
   sessionId: string | null;
   branch: string | null;
+  /** A review's: what the attempts so far cost. An API from before it drops the field. */
+  usage?: RuntimeUsage;
 }
 
 export interface RunBackend {

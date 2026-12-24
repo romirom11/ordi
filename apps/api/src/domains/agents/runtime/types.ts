@@ -71,6 +71,14 @@ export interface RuntimeRunInput {
    */
   structuredReport?: boolean;
   /**
+   * True: a review of somebody's code (plan 2026-12-24-001, R15). The harness
+   * offers Read, Glob and Grep inside `cwd` and nothing else, no MCP server,
+   * nothing of the repository's own settings, and `systemAppend` is the whole
+   * system prompt. The answer comes back as `outcome.structured`. Claude
+   * Code only.
+   */
+  readOnly?: boolean;
+  /**
    * The schema the structured report follows, when it is not the task
    * report's: an automation's (AUTOMATION_REPORT_SCHEMA). Claude Code only.
    */
@@ -154,6 +162,12 @@ export interface RuntimeOutcome {
   failure?: RuntimeFailure | null;
   sessionId: string | null;
   report: RuntimeReport | null;
+  /**
+   * The structured answer as the runtime gave it, for a run whose schema is
+   * its own (readOnly): `report` holds only the task report's fields. Absent
+   * from a worker or a runtime that does not know it.
+   */
+  structured?: unknown;
   /** Free text: the final assistant message or the error. */
   message: string;
   error: string | null;

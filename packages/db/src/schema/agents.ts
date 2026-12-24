@@ -158,16 +158,17 @@ export const agentConnectors = pgTable('agent_connectors', {
 /**
  * One execution of an agent. A run belongs to one subject (plan
  * 2026-11-28-001, R10, KTD1): a task (the agent works in the task's
- * repository), a conversation with the assistant, or an automation. The
- * last two have no repository and no project; the check constraint holds
- * exactly the subject's own id.
+ * repository), a conversation with the assistant, an automation, or a pull
+ * request it reviews (plan 2026-12-24-001). A conversation and an automation
+ * have no repository and no project; the check constraint holds exactly the
+ * subject's own id.
  */
 export const agentRuns = pgTable('agent_runs', {
   id: pk(),
   agentUserId: text('agent_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  subject: text('subject').notNull().default('task'), // task | conversation | automation
+  subject: text('subject').notNull().default('task'), // task | conversation | automation | pull_request
   taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
-  /** Set for task runs only (the task's project). */
+  /** The task's project, or the project that reviews the pull request; null for the other two. */
   projectId: text('project_id').references(() => projects.id, { onDelete: 'cascade' }),
   /**
    * The conversation (assistant_conversations) or the automation the run
@@ -176,6 +177,13 @@ export const agentRuns = pgTable('agent_runs', {
    */
   conversationId: text('conversation_id'),
   automationId: text('automation_id'),
+  /**
+   * The pull request (git_pull_requests) and the review
+   * (pull_request_reviews) the run is for. Plain ids: the run and its cost
+   * outlive a repository that is disconnected.
+   */
+  pullRequestId: text('pull_request_id'),
+  reviewId: text('review_id'),
   /**
    * The event (events.id) an automation's run was started by (trigger =
    * 'event'): the brief tells it. Runs of one automation's events may go side
@@ -209,6 +217,12 @@ export const agentRuns = pgTable('agent_runs', {
   error: text('error'),
   /** { inputTokens, outputTokens, costUsd, turns, durationMs } as reported by the runtime. */
   usage: jsonb('usage').notNull().default({}),
+  /**
+   * A review's: the most it may cost, all its attempts together – the
+   * project's limit when it was admitted. The month reserves this much for it
+   * whatever the settings say later.
+   */
+  maxBudgetUsd: numeric('max_budget_usd', { precision: 10, scale: 2 }),
   claimedAt: timestamp('claimed_at', { withTimezone: true }),
   startedAt: timestamp('started_at', { withTimezone: true }),
   finishedAt: timestamp('finished_at', { withTimezone: true }),
@@ -233,10 +247,17 @@ export const agentRuns = pgTable('agent_runs', {
     .where(sql`automation_id is not null and event_id is null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
   headShaIdx: index('agent_runs_head_sha_idx').on(t.headSha).where(sql`head_sha is not null`),
   automationIdx: index('agent_runs_automation_idx').on(t.automationId, t.createdAt).where(sql`automation_id is not null`),
+  /** One active run per review: its second pass starts when the first has ended. */
+  reviewActiveIdx: uniqueIndex('agent_runs_review_active_idx').on(t.reviewId)
+    .where(sql`review_id is not null and status in ('queued', 'claimed', 'running', 'waiting_quota')`),
+  pullRequestIdx: index('agent_runs_pull_request_idx').on(t.pullRequestId, t.createdAt).where(sql`pull_request_id is not null`),
+  /** A project's review spend this month. */
+  reviewCostIdx: index('agent_runs_review_cost_idx').on(t.projectId, t.createdAt).where(sql`subject = 'pull_request'`),
   subjectCheck: check('agent_runs_subject_check', sql`
     (${t.subject} = 'task' and ${t.taskId} is not null and ${t.projectId} is not null and ${t.conversationId} is null and ${t.automationId} is null)
     or (${t.subject} = 'conversation' and ${t.conversationId} is not null and ${t.taskId} is null and ${t.automationId} is null)
-    or (${t.subject} = 'automation' and ${t.automationId} is not null and ${t.taskId} is null and ${t.conversationId} is null)`),
+    or (${t.subject} = 'automation' and ${t.automationId} is not null and ${t.taskId} is null and ${t.conversationId} is null)
+    or (${t.subject} = 'pull_request' and ${t.pullRequestId} is not null and ${t.projectId} is not null and ${t.taskId} is null and ${t.conversationId} is null and ${t.automationId} is null)`),
 }));
 
 /** Live log of a run: SDK messages, connector calls and lifecycle changes. */

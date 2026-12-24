@@ -15,7 +15,8 @@
  * and no repository: `conversations/<id>/` and `automations/<id>/` hold a
  * `scratch` directory to start the runtime in and the same `harness` home.
  * An automation's run for an event is one of several side by side: its
- * directory is `automations/<runId>/`, its own (runSubjectOf).
+ * directory is `automations/<runId>/`, its own (runSubjectOf). A review of a
+ * pull request reads one commit in `reviews/<runId>/`, gone when the run ends.
  *
  * Before ORD-75 a task's checkout and harness were `tasks/<taskId>/checkout`
  * and `tasks/<taskId>/harness`, shared by every agent on the task. No run
@@ -154,10 +155,10 @@ export function setGitRunner(next: GitRunner | null): void {
 export const SESSION_RETENTION_DAYS = 30;
 
 /** What a run belongs to, as far as the worker's directories go. */
-export type RunSubjectKind = 'task' | 'conversation' | 'automation';
+export type RunSubjectKind = 'task' | 'conversation' | 'automation' | 'pull_request';
 export interface RunSubjectRef { kind: RunSubjectKind; id: string }
 
-const SUBJECT_ROOTS: Record<RunSubjectKind, string> = { task: 'tasks', conversation: 'conversations', automation: 'automations' };
+const SUBJECT_ROOTS: Record<RunSubjectKind, string> = { task: 'tasks', conversation: 'conversations', automation: 'automations', pull_request: 'reviews' };
 
 /**
  * The directory of one subject: its checkout or scratch directory and its
@@ -179,10 +180,77 @@ export function subjectHarnessDir(subject: RunSubjectRef): string {
   return join(subjectDir(subject), 'harness');
 }
 
-/** Where a run without a repository starts the runtime. The same path every turn: Claude Code files sessions by it. */
+/**
+ * Where a run that is not a task's starts the runtime: a review's checkout,
+ * and an empty directory for the others. The same path every turn: Claude
+ * Code files sessions by it.
+ */
 export function scratchDir(subject: RunSubjectRef): string {
-  return join(subjectDir(subject), 'scratch');
+  return join(subjectDir(subject), subject.kind === 'pull_request' ? 'checkout' : 'scratch');
 }
+
+/**
+ * Nothing in the repository, and no setting of this machine, takes part in
+ * a review's checkout: no hook runs, no link is made (a link is a file with
+ * the target's name in it), no filter such as LFS fetches or executes
+ * anything, no submodule is followed.
+ */
+const REVIEW_GIT_CONFIG = [
+  'core.hooksPath=/dev/null', 'core.symlinks=false', 'core.fsmonitor=false', 'submodule.recurse=false',
+  'filter.lfs.smudge=', 'filter.lfs.process=', 'filter.lfs.clean=', 'filter.lfs.required=false',
+].flatMap((c) => ['-c', c]);
+
+/**
+ * The files of one commit for a review to read (plan 2026-12-24-001, R14):
+ * fetched by its hash, else through the refs the API named, checked to be
+ * that commit, and left without a `.git`.
+ */
+export async function prepareReviewCheckout(subject: RunSubjectRef, repo: RepoBinding, checkout: { sha: string; refs: string[] }): Promise<string> {
+  if (!/^[0-9a-f]{7,64}$/.test(checkout.sha)) throw new Error('The commit to review has no usable hash');
+  await mkdir(subjectHarnessDir(subject), { recursive: true });
+  const dir = scratchDir(subject);
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const run = (args: string[], withToken = false) => git([...REVIEW_GIT_CONFIG, ...args], { cwd: dir, ...(withToken ? { repo } : {}) });
+  const resolved = async (rev: string) => (await run(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]).catch(() => ({ stdout: '' }))).stdout.trim();
+  await run(['init', '--quiet', '--template=']);
+  // A short hash (Bitbucket's) cannot be asked for: only a ref brings it.
+  const wants = [...(checkout.sha.length >= 40 ? [{ ref: checkout.sha, depth: '1' }] : []), ...checkout.refs.map((ref) => ({ ref, depth: '50' }))];
+  let commit = '';
+  let last: Error | null = null;
+  for (const { ref, depth } of wants) {
+    if (ref.startsWith('-')) continue;
+    try {
+      await run(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--depth', depth, cloneUrl(repo), ref], true);
+    } catch (e) {
+      last = e as Error;
+      continue;
+    }
+    const got = await resolved(checkout.sha);
+    if (got && got.startsWith(checkout.sha)) { commit = got; break; }
+  }
+  if (!commit) throw new Error(`The commit ${checkout.sha.slice(0, 12)} could not be fetched${last ? `: ${last.message}` : ': the branch has moved on'}`);
+  await run(['checkout', '--quiet', '--force', '--detach', commit]);
+  await rm(join(dir, '.git'), { recursive: true, force: true });
+  return dir;
+}
+
+/** An empty harness home for the next attempt of a review: nothing an earlier one was told is there to go on with. */
+export async function resetReviewHarness(subject: RunSubjectRef): Promise<void> {
+  if (subject.kind !== 'pull_request') throw new Error('Only a review starts with an empty harness home');
+  const dir = subjectHarnessDir(subject);
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+}
+
+/** A review leaves nothing behind: no checkout of somebody's code, no transcript. */
+export async function removeReviewDir(subject: RunSubjectRef): Promise<void> {
+  if (subject.kind !== 'pull_request') throw new Error('Only a review\'s directory is removed with its run');
+  await rm(subjectDir(subject), { recursive: true, force: true });
+}
+
+/** A review's directory a stopped worker left goes after this long: far longer than any run. */
+const REVIEW_LEFTOVER_MS = 2 * 86_400_000;
 
 /** The working directory of a conversation or automation run: no repository, no checkout. */
 export async function prepareScratch(subject: RunSubjectRef): Promise<string> {
@@ -716,11 +784,13 @@ async function removeIfEmpty(dir: string): Promise<void> {
  *   checkout only when it holds no work no remote has.
  * - A task's directory is never deleted as a whole: it goes once it is empty.
  * - A conversation's or an automation's directory goes when its last run is
- *   older than the cutoff and no run of this worker holds it.
+ *   older than the cutoff and no run of this worker holds it. A review's is
+ *   removed with its run; one a stopped worker left goes after two days.
  */
 export async function pruneTaskDirs(olderThan: Date, guards: PruneGuards): Promise<number> {
   let removed = 0;
-  for (const kind of ['conversation', 'automation'] as const) {
+  for (const kind of ['conversation', 'automation', 'pull_request'] as const) {
+    const cutoff = kind === 'pull_request' ? new Date(Math.max(olderThan.getTime(), Date.now() - REVIEW_LEFTOVER_MS)) : olderThan;
     const root = join(env.agentWorkDir, SUBJECT_ROOTS[kind]);
     let entries: string[];
     try { entries = await readdir(root); } catch { continue; }
@@ -729,7 +799,7 @@ export async function pruneTaskDirs(olderThan: Date, guards: PruneGuards): Promi
       try { scratch = scratchDir({ kind, id: name }); } catch { continue; }
       const dir = dirname(scratch);
       const mtime = await mtimeOf(dir);
-      if (!mtime || mtime >= olderThan) continue;
+      if (!mtime || mtime >= cutoff) continue;
       const went = await guards.whileHeld(scratch, async () => {
         await rm(dir, { recursive: true, force: true });
         return true;

@@ -57,7 +57,8 @@ export async function resolveRepository(projectId: string): Promise<RepoBinding 
   return null;
 }
 
-function legacyToken(credentials: unknown): string | null {
+/** The token of a connection made with one, not with an app. */
+export function legacyToken(credentials: unknown): string | null {
   try {
     const parsed = JSON.parse(decrypt(credentials as string)) as { token?: string };
     return parsed.token ?? null;

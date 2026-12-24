@@ -109,6 +109,8 @@ function MembersPanel({ projectId, canManage, onManageAll }: {
     // and /me, which the page reads your own role from.
     qc.invalidateQueries({ queryKey: ['projects'] });
     qc.invalidateQueries({ queryKey: ['me'] });
+    // The agents that can review are the project's members.
+    qc.invalidateQueries({ queryKey: ['code-review', projectId] });
   };
 
   const upsert = useMutation({

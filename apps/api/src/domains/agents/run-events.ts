@@ -10,6 +10,7 @@ import { ulid } from 'ulid';
 import { broadcaster } from '../../core/events';
 import { env } from '../../env';
 import { redactFileLinks } from '../../lib/file-tokens';
+import { reviewLogPayload } from './review-log';
 import { PRIVATE_RESULT_TEXT, isPrivateTool, privateToolLine } from './private-tools';
 
 const { agentRunEvents } = schema;
@@ -194,7 +195,7 @@ export function stripNul(value: unknown): unknown {
  * broadcast to a project. A conversation's go to the person whose it is
  * (`userId`, KTD8) and to nobody else.
  */
-interface RunScope { projectId: string | null; taskId: string | null; userId?: string | null }
+interface RunScope { projectId: string | null; taskId: string | null; userId?: string | null; /** A review's: its log leaves out what it read (review-log.ts). */ review?: boolean }
 const scopeByRun = new Map<string, RunScope>();
 
 export function registerRunScope(runId: string, scope: RunScope): void {
@@ -218,7 +219,7 @@ async function scopeFor(runId: string): Promise<RunScope | null> {
   const [run] = await db.select({ projectId: schema.agentRuns.projectId, taskId: schema.agentRuns.taskId, subject: schema.agentRuns.subject, requestedBy: schema.agentRuns.requestedBy })
     .from(schema.agentRuns).where(sql`${schema.agentRuns.id} = ${runId}`);
   if (!run) return null;
-  const scope = { projectId: run.projectId, taskId: run.taskId, userId: run.subject === 'conversation' ? run.requestedBy : null };
+  const scope = { projectId: run.projectId, taskId: run.taskId, userId: run.subject === 'conversation' ? run.requestedBy : null, review: run.subject === 'pull_request' };
   scopeByRun.set(runId, scope);
   return scope;
 }
@@ -251,7 +252,8 @@ async function withoutPrivateToolContent(runId: string, type: RunEventType, payl
 
 export async function recordRunEvent(runId: string, type: RunEventType, payload: Record<string, unknown>): Promise<void> {
   const { db } = getDb();
-  payload = await withoutPrivateToolContent(runId, type, payload);
+  const scope = await scopeFor(runId);
+  payload = scope?.review ? reviewLogPayload(type, payload) : await withoutPrivateToolContent(runId, type, payload);
   const clean = stripNul(withoutFileLinks(scrub(payload, [...(secretsByRun.get(runId) ?? []), ...(await sessionBriefNonces(runId))]))) as Record<string, unknown>;
   let row: { seq: number; created_at: string } | undefined;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -266,7 +268,6 @@ export async function recordRunEvent(runId: string, type: RunEventType, payload:
       if ((e as { code?: string }).code !== '23505' || attempt === 4) throw e;
     }
   }
-  const scope = await scopeFor(runId);
   const data = { runId, taskId: scope?.taskId, projectId: scope?.projectId, seq: Number(row?.seq ?? 0), eventType: type, payload: clean, createdAt: row?.created_at ?? new Date().toISOString() };
   // A conversation's run streams to its person alone (the assistant's panel).
   if (!scope?.projectId && scope?.userId) broadcaster.broadcast({ event: 'agent.run_event', data: { ...data, conversation: true }, userScope: [scope.userId], sessionOnly: true });

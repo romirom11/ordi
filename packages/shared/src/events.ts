@@ -44,6 +44,9 @@ export const EVENT_TYPES = [
   'pull_request.merged',
   'pull_request.closed',
   'pull_request.ci_failed',
+  // Both for ordi itself, not automations: a draft became ready (a review may start), and a review ended (pages refresh).
+  'pull_request.ready_for_review',
+  'pull_request.reviewed',
   'employee.onboarded',
   'employee.exited',
   'leave.requested',

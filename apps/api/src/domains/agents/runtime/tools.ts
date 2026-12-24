@@ -15,8 +15,8 @@
  * CronCreate, ScheduleWakeup, SendMessage, EnterWorktree…) runs whatever the
  * allowlist says, so only the deny list keeps those out.
  */
-import { lstat, readdir, readFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { BUILTIN_TOOL_NAMES } from '@anthropic-ai/claude-agent-sdk';
 
 /** A built-in tool name of the installed Claude Code. */
@@ -103,6 +103,82 @@ export function allowedToolsFor(mcpServerNames: string[], opts: { mcpOnly?: bool
  * tool that is not an MCP tool, so a tool a later release adds is refused too.
  */
 export const MCP_ONLY_DISALLOWED_TOOLS = [...new Set<string>([...BUILTIN_TOOL_NAMES, ...BUILT_IN_TOOLS, ...LEGACY_TOOL_NAMES])];
+
+/**
+ * What a review may use (plan 2026-12-24-001, R15): it reads somebody's code,
+ * perhaps a stranger's, so it gets nothing that runs, writes or reaches out.
+ */
+export const READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep'] as const satisfies readonly BuiltInToolName[];
+
+/** Everything else the installed harness has, named: the hook refuses by the rule, this by the list. */
+export const READ_ONLY_DISALLOWED_TOOLS = MCP_ONLY_DISALLOWED_TOOLS.filter((t) => !(READ_ONLY_TOOLS as readonly string[]).includes(t));
+
+/** Whether a path has a `.git` in it, in any case (a case-insensitive disk opens `.GIT` too). */
+const namesGit = (path: string) => path.split(/[\\/]+/).some((part) => part.toLowerCase() === '.git');
+
+/** The path with every link in it followed, as far as it exists. */
+async function realPathOf(path: string): Promise<string> {
+  const rest: string[] = [];
+  for (let at = path; ; at = dirname(at)) {
+    try {
+      return join(await realpath(at), ...rest);
+    } catch (e) {
+      // A dangling link resolves to nothing: whatever it points at is not the checkout's.
+      if ((e as { code?: string }).code !== 'ENOENT' || dirname(at) === at || await lstat(at).then(() => true, () => false)) throw e;
+      rest.unshift(basename(at));
+    }
+  }
+}
+
+/** Why a path given to a read-only run's tool is refused, or null. */
+async function pathRefusal(value: unknown, cwd: string): Promise<string | null> {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') return 'The path has to be text.';
+  const outside = `${value.slice(0, 200)} is outside the checkout: only files of the repository can be read.`;
+  if (value.includes('\0') || value.startsWith('~') || value.split(/[\\/]+/).includes('..')) return outside;
+  const root = await realpath(cwd);
+  const path = resolve(cwd, value);
+  const inside = (p: string, dir: string) => p === dir || p.startsWith(dir + sep);
+  if (!inside(path, resolve(cwd)) && !inside(path, root)) return outside;
+  const real = await realPathOf(path);
+  if (!inside(real, root)) return outside;
+  if (namesGit(real.slice(root.length))) return 'The repository\'s .git is not part of the checkout.';
+  return null;
+}
+
+/** Why a file pattern is refused, or null: one that climbs out of the directory it is searched from. */
+function patternRefusal(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') return 'The pattern has to be text.';
+  const plain = value.replace(/\\/g, '');
+  const climbs = plain.includes('\0') || plain.includes('..')
+    // `.{.,x}/`, `[.][.]/`: the two dots meet only once the braces are read.
+    || plain.replace(/[{},()|[\]!@]/g, '').includes('..')
+    // Absolute, or a group at the start with an absolute alternative in it.
+    || /^[\s{(!@]*[/~]/.test(plain) || (/^[\s!@]*[{(]/.test(plain) && /[{(,|]\s*[/~]/.test(plain));
+  if (climbs) return `${value.slice(0, 200)} reaches outside the checkout: use a pattern relative to the repository, such as "src/**/*.ts".`;
+  if (namesGit(plain)) return 'The repository\'s .git is not part of the checkout.';
+  return null;
+}
+
+/**
+ * Why a review's PreToolUse hook refuses this call, or null. Any tool but
+ * the three, whatever the harness calls it this release, and any path or
+ * pattern that leads out of the checkout: absolute, with `..`, or through a
+ * link. `answerTool` is the harness's own way to give the structured answer.
+ * A call the check itself fails on is refused.
+ */
+export async function readOnlyRefusal(toolName: string, toolInput: unknown, cwd: string, answerTool: string): Promise<string | null> {
+  if (toolName === answerTool) return null;
+  if (!(READ_ONLY_TOOLS as readonly string[]).includes(toolName)) return `${toolName} is not available in a review: only ${READ_ONLY_TOOLS.join(', ')} are.`;
+  const input = (toolInput ?? {}) as Record<string, unknown>;
+  try {
+    if (toolName === 'Read') return typeof input.file_path === 'string' && input.file_path ? await pathRefusal(input.file_path, cwd) : 'Read needs a file_path.';
+    return (await pathRefusal(input.path, cwd)) ?? patternRefusal(toolName === 'Glob' ? input.pattern : input.glob);
+  } catch {
+    return 'That path cannot be read.';
+  }
+}
 
 /** Where a new command starts in a shell line: `;`, `&`, `|`, `(`, `)`, a backtick, `$(` (its `(`), a newline. */
 const COMMAND_BREAK = /[;&|()`\n]/;

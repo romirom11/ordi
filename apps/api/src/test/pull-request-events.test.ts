@@ -204,7 +204,7 @@ describe('GitHub: a pull request follows its deliveries', () => {
     await github('reopened', { number: 10, head: sha('10b'), time: 6 });
     await github('closed', { number: 10, head: sha('10b'), time: 7, state: 'closed', merged: true });
     expect((await rowOf(repo.site, 10))!.state).toBe('merged');
-    expect(await told(repo.site, 10)).toEqual(['opened', 'updated', 'closed', 'opened', 'merged']);
+    expect(await told(repo.site, 10)).toEqual(['opened', 'updated', 'ready_for_review', 'closed', 'opened', 'merged']);
   });
 
   it('a redelivery changes nothing, with the same delivery id or a new one', async () => {
@@ -281,7 +281,7 @@ describe('Bitbucket', () => {
     expect(await rowOf(repo.bb, 5)).toMatchObject({ title: 'Edited', draft: true });
     await bitbucket('pullrequest:updated', { id: 5, hash: b, time: 3 });
     await bitbucket('pullrequest:fulfilled', { id: 5, hash: b, time: 4, state: 'MERGED' });
-    expect(await told(repo.bb, 5)).toEqual(['opened', 'updated', 'merged']);
+    expect(await told(repo.bb, 5)).toEqual(['opened', 'updated', 'ready_for_review', 'merged']);
     await bitbucket('pullrequest:created', { id: 6, hash: sha('bb-6'), time: 1, from: 'stranger/shop' });
     expect(await rowOf(repo.bb, 6)).toMatchObject({ isFork: true, headRepo: 'stranger/shop' });
     await bitbucket('pullrequest:rejected', { id: 6, hash: sha('bb-6'), time: 2, state: 'DECLINED', from: null });

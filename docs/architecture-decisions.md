@@ -677,3 +677,73 @@ Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
 - **Only signed deliveries write here.** They start runs, which cost money.
   The older fallback that accepts an unsigned delivery for a single
   connection keeps linking tasks and stops there.
+
+---
+
+## 17. An agent that reviews pull requests
+
+Plan: `docs/plans/2026-12-24-001-feature-agents-review-pull-requests-plan.md`
+(R9-R27, R37, R38, U2).
+
+- **The reviewer has no tools but reading.** It reads code a stranger may have
+  written, and that code may talk to it. So a review run gets Read, Glob and
+  Grep, its own system prompt in place of Claude Code's, no MCP server, no
+  ordi token, no project secret, and none of the repository's settings, hooks
+  or `CLAUDE.md` as instructions. A `PreToolUse` hook refuses any other tool by
+  name and any path that leaves the checkout: absolute, with `..`, through a
+  link, or spelled in a pattern. Rejected: letting it run the tests, which is
+  running a stranger's code beside other runs; that waits for a sandbox per
+  run.
+- **The checkout carries nothing over.** It is fetched with a token that can
+  only read that one repository (GitHub), at exactly the commit reviewed, with
+  no hooks, no filters, no submodules, no LFS, links written as plain files,
+  and `.git` removed. The read-only token has a cache of its own, so it is
+  never mistaken for the one agents push with. A connection's own token
+  (Bitbucket, a GitHub token) cannot be narrowed; no token is ever written to
+  the checkout or given to the model's process.
+- **The platform posts, not the agent.** The run ends with a structured answer
+  and ordi does the rest: caps it, takes out secrets, mentions, HTML and
+  images, drops what was already reported, checks each line against the diff,
+  posts. An instruction hidden in a diff can at worst make a review say
+  something odd. It cannot approve, merge, reach another repository or change
+  anything in ordi. The event is always COMMENT: an approval is a person's.
+- **Two passes for a public repository.** A model told a client's task may
+  repeat it, and no filter over its text can prove otherwise. The pass whose
+  answer is posted is therefore never given the task, its comments, knowledge
+  base pages or findings that were not posted; the brief's type has no field
+  for them. A second session compares the change with the task and its answer
+  is never posted. An unknown visibility counts as public, and a repository
+  that became public during the review gets no post.
+- **A review is a row that knows what is left to do.** `pull_request_reviews`
+  goes queued → running → done, failed or skipped, and `settleReview` reads
+  off the row what remains: post, compare, tell the task, announce. Everything
+  that can end a run calls it, and a sweep every minute calls it for rows left
+  behind, so a crash at any point resumes instead of repeating.
+- **Posting once (R37).** Neither forge has idempotency keys. The post is
+  claimed in the database first and its text carries a hidden marker with the
+  review's id; when a claim is found without a result, the marker is looked for
+  on the forge before anything is posted again.
+- **Queued from the outbox.** A consumer of `pull_request.opened`, `updated`
+  and `ready_for_review` decides whether to review. The last is an event of its
+  own because leaving draft announced nothing before; it is no automation
+  trigger. A crash between the webhook and the queue therefore loses nothing.
+- **The budget is held under a lock.** Admission locks the project's settings
+  row and counts what was spent plus the full limit of each review still going,
+  so pull requests that open together cannot all fit in the last two dollars.
+- **One limit for all attempts.** A run carries the limit it was admitted with
+  (`agent_runs.max_budget_usd`), and that is what the month reserves, whatever
+  the settings say later. Falling back to another credential, waiting for a
+  quota and starting again after a lost worker all draw on it; with nothing
+  left the run ends as `run_budget`. The runtime tells its cost only at the
+  end, so an attempt that was lost or stopped is charged by its time: the
+  whole rest for one that used all the minutes a run has.
+- **No session is continued.** Each attempt is a new session with an empty
+  harness home, because what an earlier one was told, on a repository that was
+  private then, may not be the next one's to know. For the same reason the
+  project's own binding to the repository is checked before each pass and
+  before posting: another project's binding opens nothing for this one.
+- **The log says what was read, not what it said.** Everyone on the project
+  reads a run's log, also those with no access to the repository. A review's
+  keeps the tool and its path or pattern and never the result.
+- **Retry asks again.** A failed review's run is not resumed: Retry queues a
+  new review of the newest commit, through the same admission.

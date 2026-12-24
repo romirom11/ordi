@@ -10,8 +10,9 @@
  * worker process that has no database.
  */
 import { getDb, schema, eq, and, ne, sql } from '@ordi/db';
-import { docToText, textToDoc } from '@ordi/shared';
+import { AGENT_RUN_ACTIVE_STATUSES, docToText, textToDoc } from '@ordi/shared';
 import { env } from '../../env';
+import { err } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { broadcaster } from '../../core/events';
 import type { Actor } from '../../context';
@@ -36,6 +37,10 @@ import * as tasksSvc from '../projects/service';
 import { withRunOrigin } from '../../core/request-client';
 import { assistantHooks, isAssistantTurn, isPersonRun } from './assistant-hooks';
 import { automationHooks } from './automation-hooks';
+import { ReviewRunEnded, reviewHooks } from './review-hooks';
+import { estimatedUsage, reviewAllowance } from './review-spend';
+import { addUsage, NOTHING_LEFT_USD } from './runtime/usage';
+import type { RuntimeUsage } from './runtime/types';
 
 const { agentProfiles, agentWorkers, users, tasks, projects, taskStatuses, agentConnectors, mcpConnectors, comments } = schema;
 
@@ -142,8 +147,10 @@ async function agentCommentedSince(taskId: string, agentUserId: string, since: D
 export function toClaimedRun(row: RunRow): ClaimedRun {
   return {
     id: row.id, subject: row.subject as RunSubject, taskId: row.taskId, projectId: row.projectId,
-    conversationId: row.conversationId, automationId: row.automationId, eventId: row.eventId, agentUserId: row.agentUserId, trigger: row.trigger,
-    sessionId: row.sessionId, branch: row.branch, prUrl: row.prUrl, commentId: row.commentId,
+    conversationId: row.conversationId, automationId: row.automationId, eventId: row.eventId,
+    pullRequestId: row.pullRequestId, reviewId: row.reviewId, agentUserId: row.agentUserId, trigger: row.trigger,
+    // A review never goes on with a session: what an earlier attempt was told may not be this one's to know (R25).
+    sessionId: row.subject === 'pull_request' ? null : row.sessionId, branch: row.branch, prUrl: row.prUrl, commentId: row.commentId,
   };
 }
 
@@ -312,6 +319,7 @@ export function prepare(runId: string): Promise<RunBundle> {
 
 async function prepareRun(runId: string): Promise<RunBundle> {
   const run = await loadRun(runId);
+  if (run.subject === 'pull_request') return prepareReviewRun(run);
   if (run.subject !== 'task') return prepareSubjectRun(run);
   const setup = await loadSetup(run);
   const { profile, agent, task, project } = setup;
@@ -406,6 +414,50 @@ async function prepareSubjectRun(run: RunRow): Promise<RunBundle> {
   };
 }
 
+/**
+ * A review's run (plan 2026-12-24-001, R14-R16): the pull request's head
+ * commit, a token that can only read where the forge can make one, and the
+ * Claude credential. No connector, no project secret, and none is named.
+ */
+async function prepareReviewRun(run: RunRow): Promise<RunBundle> {
+  const hooks = reviewHooks();
+  const setup = await loadAgentSetup(run);
+  if (!hooks || !setup || !run.projectId) throw new Error('Run setup is incomplete (agent or review missing)');
+  const { profile, agent } = setup;
+  registerRunScope(run.id, { projectId: run.projectId, taskId: null, review: true });
+  const [project] = await getDb().db.select({ id: projects.id, key: projects.key, name: projects.name }).from(projects).where(eq(projects.id, run.projectId));
+  if (!project) throw new Error('Run setup is incomplete (project missing)');
+  // What earlier attempts of the run left of its limit.
+  const { leftUsd } = await reviewAllowance(run);
+  let prepared;
+  try {
+    prepared = await hooks.prepare(run);
+    if (leftUsd < NOTHING_LEFT_USD) throw new ReviewRunEnded('failed', 'max_budget');
+  } catch (e) {
+    // Closed meanwhile, over the limit now, or already answered: the run is over, and is no failure.
+    if (!(e instanceof ReviewRunEnded)) throw e;
+    await finishRun(run.id, { status: e.status, error: e.status === 'succeeded' ? null : e.message });
+    throw err.domain(e.message);
+  }
+  const credentials = (await runCredentials(profile)).filter((c) => c.provider === 'anthropic');
+  secretsPending.set(run.id, [...credentials.map((c) => c.secret), prepared.repo.token]);
+  return {
+    run: toClaimedRun(run),
+    subject: 'pull_request',
+    runtime: profile.runtime as 'claude_code' | 'codex',
+    profile: { ...bundleProfile(profile), instructions: '', maxBudgetUsd: leftUsd },
+    agent: { id: agent.id, name: agent.name, email: agent.email },
+    task: null,
+    project,
+    connectors: [],
+    credentials,
+    secrets: [],
+    repo: prepared.repo,
+    checkout: prepared.checkout,
+    taskUrl: '',
+  };
+}
+
 export function start(runId: string, input: StartInput): Promise<RunStart | null> {
   return withRunOrigin(runId, () => startPrepared(runId, input));
 }
@@ -417,6 +469,13 @@ async function startPrepared(runId: string, input: StartInput): Promise<RunStart
   if (!started) {
     secretsPending.delete(runId);
     return null; // cancelled during preparation
+  }
+  if (started.run.subject === 'pull_request') {
+    const [blockId] = runBriefNonces(runId, started.run.tokenId!);
+    registerRunSecrets(runId, [...(secretsPending.get(runId) ?? []), blockId]);
+    secretsPending.delete(runId);
+    const brief = await reviewHooks()!.start(started.run, blockId);
+    return { token: '', prompt: brief.prompt, promptIfSessionLost: brief.prompt, systemAppend: brief.systemAppend, reportSchema: brief.reportSchema, blockIds: [blockId] };
   }
   if (started.run.subject !== 'task') {
     // The prompt was written when the run was queued (the person's message,
@@ -513,6 +572,12 @@ export async function park(runId: string, input: ParkInput): Promise<void> {
 }
 
 async function parkRun(runId: string, input: ParkInput): Promise<void> {
+  const run = await loadRun(runId);
+  if (run.subject === 'pull_request') {
+    // Reported twice: the first report parked it, and its cost is counted.
+    if (run.status === 'running') await parkReview(run, new Date(input.retryAt), input.reason, addUsage(run.usage, input.usage));
+    return release(runId);
+  }
   await parkRunForQuota(runId, new Date(input.retryAt), input.reason, { sessionId: input.sessionId, branch: input.branch });
   await release(runId);
 }
@@ -521,9 +586,20 @@ export async function fail(runId: string, error: string): Promise<void> {
   await withRunOrigin(runId, () => failRun(runId, error));
 }
 
+/** A review waits for the provider's window with what it has spent, or ends when that was its limit. */
+async function parkReview(run: RunRow, retryAt: Date, reason: string, usage: RuntimeUsage): Promise<void> {
+  const { leftUsd } = await reviewAllowance({ ...run, usage });
+  if (leftUsd < NOTHING_LEFT_USD) await finishRun(run.id, { status: 'failed', error: 'max_budget', usage });
+  else await parkRunForQuota(run.id, retryAt, reason, { usage: { ...usage } });
+}
+
 async function failRun(runId: string, error: string): Promise<void> {
+  const run = await loadRun(runId).catch(() => null);
+  const review = run?.subject === 'pull_request';
+  if (review && !isActive(run!)) return release(runId);
   await recordRunEvent(runId, 'error', { message: error }).catch(() => {});
-  await finishRun(runId, { status: 'failed', error }).catch((e) => logger.warn({ err: e, runId }, 'could not record the failed run'));
+  const usage = review && run!.status === 'running' ? addUsage(run!.usage, await estimatedUsage(run!, new Date())) : null;
+  await finishRun(runId, { status: 'failed', error: review ? redactPastedSecrets(error) : error, ...(usage ? { usage } : {}) }).catch((e) => logger.warn({ err: e, runId }, 'could not record the failed run'));
   await release(runId);
 }
 
@@ -537,6 +613,8 @@ export async function finish(runId: string, report: RunReport): Promise<void> {
 }
 
 async function finishReported(runId: string, report: RunReport): Promise<void> {
+  // As it was before the report: what the attempts of a review cost adds up to it once.
+  const before = await loadRun(runId).catch(() => null);
   try {
     await finalize(runId, report);
   } catch (e) {
@@ -544,7 +622,7 @@ async function finishReported(runId: string, report: RunReport): Promise<void> {
     await finishRun(runId, {
       status: 'failed', error: (e as Error).message, sessionId: report.outcome.sessionId,
       branch: report.publish?.pushed ? report.branch : null,
-      usage: { ...report.outcome.usage, credentialId: report.usedCredentialId },
+      usage: { ...(before?.subject === 'pull_request' ? addUsage(before.usage, report.outcome.usage) : report.outcome.usage), credentialId: report.usedCredentialId },
     }).catch((err) => logger.warn({ err, runId }, 'could not record the failed run'));
   } finally {
     await release(runId);
@@ -557,6 +635,12 @@ async function finalize(runId: string, report: RunReport): Promise<void> {
   // values and its brief's block id, as the agent's own writes are.
   const outcome = scrub(report.outcome, [...registeredRunSecrets(runId), ...(await sessionBriefNonces(runId))]) as RunReport['outcome'];
   const run = await loadRun(runId);
+  if (run.subject === 'pull_request') {
+    // Reported twice (a retry of the worker's, R37): the first report stands.
+    if (!isActive(run)) return;
+    await finalizeReviewRun(run, { ...report, outcome });
+    return;
+  }
   if (run.subject !== 'task') {
     await finalizeSubjectRun(run, { ...report, outcome });
     return;
@@ -681,6 +765,41 @@ async function finalizeSubjectRun(run: RunRow, report: RunReport): Promise<void>
   const question = outcome.status === 'needs_input' ? outcome.report?.question?.trim() : null;
   const summary = question && !reported?.includes(question) ? [reported, question].filter(Boolean).join('\n\n') : reported;
   await finishRun(run.id, { status: outcome.status === 'needs_input' ? 'needs_input' : 'succeeded', summary, sessionId: outcome.sessionId, usage, title: report.title ?? null });
+}
+
+const isActive = (run: Pick<RunRow, 'status'>) => (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(run.status);
+
+/**
+ * The end of a review's run. What it found is stored first, so whatever
+ * happens after – a restart, a forge that is down – the run is not paid for
+ * twice; finishRun then has the reviews domain post it.
+ */
+async function finalizeReviewRun(run: RunRow, report: RunReport): Promise<void> {
+  const { outcome, usedCredentialId, aborted } = report;
+  await recordRunEvent(run.id, 'result', {
+    status: outcome.status, report: outcome.structured ?? null, message: outcome.message?.slice(0, 4000), error: outcome.error, usage: outcome.usage,
+  });
+  // Stopped before the runtime could say what it cost; a credential tried before that may have said its part.
+  const untold = Boolean(aborted) || (outcome.status === 'failed' && !outcome.usage.turns);
+  const estimate = untold ? await estimatedUsage(run, new Date()) : {};
+  const usage = { ...addUsage(run.usage, { ...outcome.usage, costUsd: Math.max(outcome.usage.costUsd ?? 0, estimate.costUsd ?? 0) }), credentialId: usedCredentialId };
+  if (aborted) {
+    await finishRun(run.id, { status: aborted === 'timeout' ? 'failed' : 'cancelled', error: aborted === 'timeout' ? 'timeout' : 'Cancelled', usage });
+    return;
+  }
+  if (outcome.status === 'rate_limited') {
+    const retryAt = new Date(outcome.retryAt ?? Date.now() + QUOTA_RETRY_DEFAULT_MS);
+    await parkReview(run, retryAt, outcome.error ?? 'Provider rate limit', usage);
+    return;
+  }
+  if (outcome.status === 'failed') {
+    const failure = outcome.failure === 'max_turns' || outcome.failure === 'max_budget' ? outcome.failure : null;
+    await finishRun(run.id, { status: 'failed', error: failure ?? redactPastedSecrets(outcome.error ?? 'unknown error'), usage });
+    return;
+  }
+  const secrets = [...registeredRunSecrets(run.id), ...(await sessionBriefNonces(run.id))];
+  const answered = await reviewHooks()?.report(run, outcome, secrets);
+  await finishRun(run.id, answered ? { status: 'succeeded', usage } : { status: 'failed', error: 'bad_output', usage });
 }
 
 /** R13/R30: a human comment written during the run becomes the next run's prompt. */

@@ -60,7 +60,11 @@ export interface PullRequestRepository {
   webUrl: string;
 }
 
-/** What a delivery changed. All but the draft moves are published as events; those only start a review. */
+/**
+ * What a delivery changed. All but converted_to_draft are published as
+ * events, in the delivery's own transaction: ready_for_review starts no
+ * automation, but a review does start on it, and must not be lost.
+ */
 export type PullRequestTransition = 'opened' | 'updated' | 'merged' | 'closed' | 'ci_failed' | 'ready_for_review' | 'converted_to_draft';
 
 export interface PullRequestSync {
@@ -187,7 +191,7 @@ async function syncTasks(tx: Tx, pullRequestId: string, projectIds: string[], d:
 }
 
 /** Per project, the task an event of the pull request names: the first in its title, then in its branch, then the lowest number. */
-async function taskByProject(tx: Tx, pr: PullRequestRow): Promise<Map<string, { taskId: string; ref: string }>> {
+async function taskByProject(tx: Tx | ReturnType<typeof getDb>['db'], pr: PullRequestRow): Promise<Map<string, { taskId: string; ref: string }>> {
   const rows = await tx.select({ taskId: tasks.id, projectId: tasks.projectId, number: tasks.number, key: projects.key })
     .from(gitPullRequestTasks)
     .innerJoin(tasks, and(eq(tasks.id, gitPullRequestTasks.taskId), isNull(tasks.deletedAt)))
@@ -201,7 +205,12 @@ async function taskByProject(tx: Tx, pr: PullRequestRow): Promise<Map<string, { 
   return out;
 }
 
-type PullRequestEvent = Exclude<PullRequestTransition, 'ready_for_review' | 'converted_to_draft'>;
+/** The tasks the pull request names, one per project: what its events and its reviews go by. */
+export function pullRequestTasks(pr: PullRequestRow): Promise<Map<string, { taskId: string; ref: string }>> {
+  return taskByProject(getDb().db, pr);
+}
+
+type PullRequestEvent = Exclude<PullRequestTransition, 'converted_to_draft'>;
 
 /**
  * One event per project the repository is bound to (R5), so nobody hears of
@@ -295,7 +304,7 @@ export async function syncPullRequest(repo: PullRequestRepository, d: PullReques
     await syncTasks(tx, row!.id, projectIds, d);
 
     for (const t of transitions) {
-      if (t === 'ready_for_review' || t === 'converted_to_draft') continue;
+      if (t === 'converted_to_draft') continue;
       await announce(tx, t, row!, projectIds, t === 'opened' || t === 'updated' ? row!.headRunId : null);
     }
     // The checks of this commit may have failed before ordi knew a pull

@@ -165,7 +165,7 @@ function GitSection({ projectId, canManage }: { projectId: string; canManage: bo
 
   const unbind = useMutation({
     mutationFn: (deleteId: string) => api.del(`/projects/${projectId}/repositories/${deleteId}`),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['project-repos', projectId] }); toast(t('projects.repoUnbound')); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['project-repos', projectId] }); qc.invalidateQueries({ queryKey: ['code-review', projectId] }); toast(t('projects.repoUnbound')); },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('common.saveFailed')),
   });
 
@@ -271,6 +271,8 @@ function ConnectRepoDialog({ projectId, open, onClose, boundIds }: {
     }),
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['project-repos', projectId] });
+      // Without a repository there is nothing to review.
+      qc.invalidateQueries({ queryKey: ['code-review', projectId] });
       toast(t('projects.repoBound'));
       // Bitbucket: the repository's webhook is registered on bind. The binding
       // stands either way; without the hook nothing reaches the tasks.

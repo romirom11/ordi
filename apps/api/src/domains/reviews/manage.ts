@@ -1,0 +1,374 @@
+/**
+ * Reviews as people and agents see and steer them (plan 2026-12-24-001, R9,
+ * R12, R26, R27): the project's settings, its pull requests with their last
+ * review, and asking for one. The web and MCP both come through here.
+ */
+import { getDb, schema, eq, and, asc, desc, inArray, isNull, lt, sql } from '@ordi/db';
+import {
+  type CodeReviewSettingsInput, type RequestReviewByRefInput, type ReviewBlocker, type ReviewComparison, type ReviewFinding,
+} from '@ordi/shared';
+import type { Actor } from '../../context';
+import { accessibleProjectIds, assertProject, effectiveProjectRole } from '../../core/access';
+import { writeActivity } from '../../core/activity';
+import { err } from '../../lib/errors';
+import { agentAssignRefusals, assertCanAssignAgents } from '../agents/profiles';
+import type { RunRow } from '../agents/runs';
+import { pullRequestUrl, type PullRequestRow } from '../integrations/pull-requests';
+import { BITBUCKET_WEB } from '../integrations/bitbucket';
+import { loadVisibleTask } from '../projects/task-ref';
+import { agentBlocker, DEFAULT_SETTINGS, fitsBudget, hasRepository, monthSpend, pickProject, projectsOfRepository, type SettingsRow } from './admission';
+import { forgeError } from './forge';
+import { loadPullRequest, loadReview, queueReview, refreshPullRequest, type ReviewRow } from './service';
+
+const {
+  codeReviewSettings, pullRequestReviews, gitPullRequests, gitPullRequestTasks, gitRepositories, gitConnections, projectRepositories, projects, tasks,
+  agentRuns, agentProfiles, projectMembers, users,
+} = schema;
+
+// ── Settings ──
+
+export interface CodeReviewSettingsView {
+  projectId: string;
+  agent: { id: string; name: string } | null;
+  reviewEnabled: boolean;
+  maxChangedLines: number;
+  monthlyBudgetUsd: number;
+  maxRunUsd: number;
+  instructions: string;
+  /** 0 while the project has no settings of its own. */
+  version: number;
+  /** This calendar month: what reviews cost, and what those still going may add. */
+  month: { spentUsd: number; reservedUsd: number };
+  /** What stops the project from reviewing now, on its own or by hand. */
+  blockers: ReviewBlocker[];
+  /** The project's agents to choose from, and whether the reader may assign each. */
+  agents: Array<{ id: string; name: string; runtime: string; enabled: boolean; assignable: boolean }>;
+  canEdit: boolean;
+}
+
+export async function getSettings(actor: Actor, projectId: string): Promise<CodeReviewSettingsView> {
+  const project = await assertProject(actor, projectId, 'viewer');
+  const role = effectiveProjectRole(actor, project);
+  const { db } = getDb();
+  const [row] = await db.select().from(codeReviewSettings).where(eq(codeReviewSettings.projectId, projectId));
+  const values = plain(row);
+  const agents = await db.select({ id: users.id, name: users.name, runtime: agentProfiles.runtime, enabled: agentProfiles.enabled, isActive: users.isActive })
+    .from(projectMembers).innerJoin(users, eq(users.id, projectMembers.userId)).innerJoin(agentProfiles, eq(agentProfiles.userId, users.id))
+    .where(eq(projectMembers.projectId, projectId)).orderBy(asc(users.name));
+  const refused = new Set((await agentAssignRefusals(actor, projectId, agents.map((a) => a.id), role)).map((r) => r.userId));
+  const month = await monthSpend(db, projectId);
+  const [agent] = values.agentUserId ? await db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, values.agentUserId)) : [];
+  const blockers: ReviewBlocker[] = [];
+  if (!await hasRepository(projectId)) blockers.push('no_repository');
+  const blocked = await agentBlocker(db, projectId, values.agentUserId);
+  if (blocked) blockers.push(blocked);
+  if (!fitsBudget({ maxRunUsd: String(values.maxRunUsd), monthlyBudgetUsd: String(values.monthlyBudgetUsd) }, month)) blockers.push('budget');
+  return {
+    projectId, agent: agent ?? null, reviewEnabled: values.reviewEnabled, maxChangedLines: values.maxChangedLines, monthlyBudgetUsd: values.monthlyBudgetUsd,
+    maxRunUsd: values.maxRunUsd, instructions: values.instructions, version: row?.version ?? 0,
+    month: { spentUsd: round(month.spentUsd), reservedUsd: round(month.reservedUsd) }, blockers,
+    agents: agents.map((a) => ({ id: a.id, name: a.name, runtime: a.runtime, enabled: a.enabled && a.isActive, assignable: !refused.has(a.id) })),
+    canEdit: role === 'admin',
+  };
+}
+
+const round = (n: number) => Math.round(n * 10_000) / 10_000;
+
+/** The settings as values, the defaults where the project has none. */
+function plain(row: SettingsRow | undefined) {
+  return {
+    agentUserId: row?.agentUserId ?? null, reviewEnabled: row?.reviewEnabled ?? false, maxChangedLines: row?.maxChangedLines ?? DEFAULT_SETTINGS.maxChangedLines,
+    monthlyBudgetUsd: Number(row?.monthlyBudgetUsd ?? DEFAULT_SETTINGS.monthlyBudgetUsd), maxRunUsd: Number(row?.maxRunUsd ?? DEFAULT_SETTINGS.maxRunUsd),
+    instructions: row?.instructions ?? '',
+  };
+}
+
+export async function updateSettings(actor: Actor, projectId: string, input: CodeReviewSettingsInput): Promise<CodeReviewSettingsView> {
+  const project = await assertProject(actor, projectId, 'admin');
+  const role = effectiveProjectRole(actor, project);
+  await getDb().db.transaction(async (tx) => {
+    await tx.insert(codeReviewSettings).values({ projectId }).onConflictDoNothing();
+    const [row] = await tx.select().from(codeReviewSettings).where(eq(codeReviewSettings.projectId, projectId)).for('update');
+    const before = plain(row);
+    // Version 0 is "no settings yet": the row just made answers to it, one somebody saved does not.
+    const untouched = row!.version === 1 && row!.createdAt.getTime() === row!.updatedAt.getTime();
+    if (input.version !== undefined && input.version !== row!.version && !(input.version === 0 && untouched)) {
+      throw err.conflict('The review settings were changed meanwhile', { version: row!.version });
+    }
+    const { version: _version, ...changes } = input;
+    const next = { ...before, ...Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined)) } as typeof before;
+    if (next.reviewEnabled && !next.agentUserId) throw err.validation('Choose the agent that reviews first');
+    if (next.maxRunUsd > next.monthlyBudgetUsd) throw err.validation('The limit per review cannot be over the monthly budget');
+    const agentChanged = next.agentUserId !== before.agentUserId;
+    if (next.agentUserId && agentChanged) {
+      const [agent] = await tx.select({ id: agentProfiles.userId }).from(agentProfiles).where(eq(agentProfiles.userId, next.agentUserId));
+      if (!agent) throw err.validation('Only an agent ordi runs can review pull requests');
+    }
+    // Settings put work on the agent, so they answer to its assign policy (R9). Switching review off is always open.
+    if (next.agentUserId && (agentChanged || next.reviewEnabled)) await assertCanAssignAgents(actor, projectId, [next.agentUserId], role);
+    await tx.update(codeReviewSettings).set({
+      ...next, monthlyBudgetUsd: String(next.monthlyBudgetUsd), maxRunUsd: String(next.maxRunUsd),
+      reviewEnabledAt: next.reviewEnabled ? (before.reviewEnabled ? row!.reviewEnabledAt : new Date()) : null,
+    }).where(eq(codeReviewSettings.projectId, projectId));
+    await writeActivity(tx, { entityType: 'project', entityId: projectId, action: 'code_review_settings_updated', before, after: next, actorId: actor.userId, actorType: actor.actorType });
+  });
+  return getSettings(actor, projectId);
+}
+
+// ── Reviews and pull requests ──
+
+export interface ReviewView {
+  id: string;
+  pullRequestId: string;
+  projectId: string;
+  headSha: string;
+  trigger: 'auto' | 'manual';
+  requestedBy: { id: string; name: string } | null;
+  agent: { id: string; name: string } | null;
+  status: string;
+  /** Why it was skipped, failed or not posted (REVIEW_REASONS). */
+  reason: string | null;
+  /** Findings of this review by severity, and how many of them a later review has not found fixed. */
+  counts: { major: number; minor: number; open: number } | null;
+  /** The comparison with the task in numbers; the lists are in the review itself. */
+  comparison: { status: string; reason: string | null; ref: string; missing: number; notAskedFor: number; unclear: number } | null;
+  postedUrl: string | null;
+  runId: string | null;
+  taskRunId: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface ReviewDetail extends Omit<ReviewView, 'comparison'> {
+  summary: string | null;
+  findings: ReviewFinding[];
+  comparison: ReviewComparison | null;
+  costUsd: number;
+  pullRequest: PullRequestView;
+}
+
+export interface PullRequestView {
+  id: string;
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  draft: boolean;
+  isFork: boolean;
+  headRef: string;
+  headSha: string;
+  baseRef: string | null;
+  authorLogin: string | null;
+  repository: { id: string; fullName: string; provider: string };
+  /** The tasks it names, of the project asked about. */
+  tasks: Array<{ id: string; ref: string; title: string }>;
+  updatedAt: string;
+  /** The latest one of a project the reader can open; null when there is none. */
+  lastReview: ReviewView | null;
+}
+
+type Named = Map<string, string>;
+
+async function namesOf(rows: readonly ReviewRow[]): Promise<Named> {
+  const ids = [...new Set(rows.flatMap((r) => [r.requestedBy, r.agentUserId]).filter((id): id is string => Boolean(id)))];
+  if (!ids.length) return new Map();
+  return new Map((await getDb().db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, ids))).map((u) => [u.id, u.name]));
+}
+
+function reviewView(r: ReviewRow, names: Named): ReviewView {
+  const findings = r.findings as ReviewFinding[] | null;
+  const c = r.comparison as ReviewComparison | null;
+  const person = (id: string | null) => (id && names.has(id) ? { id, name: names.get(id)! } : null);
+  return {
+    id: r.id, pullRequestId: r.pullRequestId, projectId: r.projectId, headSha: r.headSha, trigger: r.trigger as 'auto' | 'manual',
+    requestedBy: person(r.requestedBy), agent: person(r.agentUserId), status: r.status, reason: r.reason,
+    counts: findings && {
+      major: findings.filter((f) => f.severity === 'major').length, minor: findings.filter((f) => f.severity === 'minor').length,
+      open: findings.filter((f) => !f.resolvedAt).length,
+    },
+    comparison: c && { status: c.status, reason: c.reason, ref: c.ref, missing: c.missing.length, notAskedFor: c.notAskedFor.length, unclear: c.unclear.length },
+    postedUrl: r.postedUrl, runId: r.runId, taskRunId: r.taskRunId, createdAt: r.createdAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null,
+  };
+}
+
+/** Pull requests as the reader may see them: the tasks of `projectId` only, and no review of a project closed to them. */
+async function pullRequestViews(actor: Actor, rows: readonly PullRequestRow[], projectId: string): Promise<PullRequestView[]> {
+  if (!rows.length) return [];
+  const { db } = getDb();
+  const ids = rows.map((r) => r.id);
+  const open = await accessibleProjectIds(actor);
+  const [repositories, linked, reviews] = await Promise.all([
+    db.select({ id: gitRepositories.id, fullName: gitRepositories.fullName, provider: gitConnections.provider }).from(gitRepositories)
+      .innerJoin(gitConnections, eq(gitConnections.id, gitRepositories.connectionId)).where(inArray(gitRepositories.id, [...new Set(rows.map((r) => r.repositoryId))])),
+    db.select({ pullRequestId: gitPullRequestTasks.pullRequestId, id: tasks.id, number: tasks.number, title: tasks.title, key: projects.key })
+      .from(gitPullRequestTasks).innerJoin(tasks, and(eq(tasks.id, gitPullRequestTasks.taskId), isNull(tasks.deletedAt)))
+      .innerJoin(projects, eq(projects.id, tasks.projectId))
+      .where(and(inArray(gitPullRequestTasks.pullRequestId, ids), eq(tasks.projectId, projectId))).orderBy(asc(tasks.number)),
+    open.length
+      ? db.selectDistinctOn([pullRequestReviews.pullRequestId]).from(pullRequestReviews)
+        .where(and(inArray(pullRequestReviews.pullRequestId, ids), inArray(pullRequestReviews.projectId, open)))
+        .orderBy(pullRequestReviews.pullRequestId, desc(pullRequestReviews.createdAt), desc(pullRequestReviews.id))
+      : [],
+  ]);
+  const names = await namesOf(reviews);
+  return rows.map((pr) => {
+    const review = reviews.find((r) => r.pullRequestId === pr.id);
+    const repository = repositories.find((r) => r.id === pr.repositoryId);
+    return {
+      id: pr.id, number: pr.number, title: pr.title, url: pr.url, state: pr.state, draft: pr.draft, isFork: pr.isFork, headRef: pr.headRef, headSha: pr.headSha,
+      baseRef: pr.baseRef, authorLogin: pr.authorLogin, repository: { id: pr.repositoryId, fullName: repository?.fullName ?? '', provider: repository?.provider ?? '' },
+      tasks: linked.filter((t) => t.pullRequestId === pr.id).map((t) => ({ id: t.id, ref: `${t.key}-${t.number}`, title: t.title })),
+      updatedAt: (pr.forgeUpdatedAt ?? pr.updatedAt).toISOString(), lastReview: review ? reviewView(review, names) : null,
+    };
+  });
+}
+
+export async function listProjectPullRequests(actor: Actor, projectId: string, q: { state: 'open' | 'merged' | 'closed' | 'all'; cursor?: string; limit: number }) {
+  await assertProject(actor, projectId, 'viewer');
+  const rows = await getDb().db.select({ pr: gitPullRequests }).from(gitPullRequests)
+    .innerJoin(projectRepositories, and(eq(projectRepositories.repositoryId, gitPullRequests.repositoryId), eq(projectRepositories.projectId, projectId)))
+    .where(and(q.state === 'all' ? undefined : eq(gitPullRequests.state, q.state), q.cursor ? lt(gitPullRequests.id, q.cursor) : undefined))
+    .orderBy(desc(gitPullRequests.id)).limit(q.limit + 1);
+  const page = rows.slice(0, q.limit).map((r) => r.pr);
+  return { data: await pullRequestViews(actor, page, projectId), nextCursor: rows.length > q.limit ? page.at(-1)!.id : null };
+}
+
+/** A task's pull requests, newest first, by its id or ref. */
+export async function listTaskPullRequests(actor: Actor, idOrRef: string) {
+  const task = await loadVisibleTask(actor, idOrRef, 'viewer');
+  const rows = await getDb().db.select({ pr: gitPullRequests }).from(gitPullRequestTasks)
+    .innerJoin(gitPullRequests, eq(gitPullRequests.id, gitPullRequestTasks.pullRequestId))
+    .where(eq(gitPullRequestTasks.taskId, task.id)).orderBy(desc(gitPullRequests.id)).limit(50);
+  return { data: await pullRequestViews(actor, rows.map((r) => r.pr), task.projectId) };
+}
+
+/** The date a review is listed under: when it ended, or was asked for while it goes on. A refusal that comes up again keeps its row and moves its date. */
+const listedAt = sql`coalesce(${pullRequestReviews.finishedAt}, ${pullRequestReviews.createdAt})`;
+
+/** The project's reviews, newest first: also those that were skipped, with their reason. The cursor is a review's id: the page goes on below its date. */
+export async function listProjectReviews(actor: Actor, projectId: string, q: { pullRequestId?: string; cursor?: string; limit: number }) {
+  await assertProject(actor, projectId, 'viewer');
+  const rows = await getDb().db.select({ review: pullRequestReviews, pr: gitPullRequests }).from(pullRequestReviews)
+    .innerJoin(gitPullRequests, eq(gitPullRequests.id, pullRequestReviews.pullRequestId))
+    .where(and(
+      eq(pullRequestReviews.projectId, projectId), q.pullRequestId ? eq(pullRequestReviews.pullRequestId, q.pullRequestId) : undefined,
+      q.cursor ? sql`(${listedAt}, ${pullRequestReviews.id}) < (select coalesce(c.finished_at, c.created_at), c.id from pull_request_reviews c where c.id = ${q.cursor})` : undefined,
+    ))
+    .orderBy(desc(listedAt), desc(pullRequestReviews.id)).limit(q.limit + 1);
+  const page = rows.slice(0, q.limit);
+  const [names, costs] = await Promise.all([namesOf(page.map((r) => r.review)), costsOf(page.map((r) => r.review.id))]);
+  return {
+    data: page.map((r) => ({ ...reviewView(r.review, names), costUsd: costs.get(r.review.id) ?? 0, pullRequest: { id: r.pr.id, number: r.pr.number, title: r.pr.title, url: r.pr.url, state: r.pr.state } })),
+    nextCursor: rows.length > q.limit ? page.at(-1)!.review.id : null,
+  };
+}
+
+/** What the runs of each review have cost so far. */
+async function costsOf(reviewIds: readonly string[]): Promise<Map<string, number>> {
+  const costs = new Map<string, number>();
+  if (!reviewIds.length) return costs;
+  const runs = await getDb().db.select({ reviewId: agentRuns.reviewId, usage: agentRuns.usage }).from(agentRuns).where(inArray(agentRuns.reviewId, [...reviewIds]));
+  for (const run of runs) costs.set(run.reviewId!, (costs.get(run.reviewId!) ?? 0) + (Number((run.usage as { costUsd?: unknown }).costUsd) || 0));
+  return new Map([...costs].map(([id, usd]) => [id, round(usd)]));
+}
+
+export async function getReview(actor: Actor, id: string): Promise<ReviewDetail> {
+  const r = await loadReview(id);
+  if (!r || !(await accessibleProjectIds(actor)).includes(r.projectId)) throw err.notFound('Review not found');
+  const pr = await loadPullRequest(r.pullRequestId);
+  if (!pr) throw err.notFound('Review not found');
+  return {
+    ...reviewView(r, await namesOf([r])), summary: r.summary, findings: (r.findings as ReviewFinding[] | null) ?? [], comparison: r.comparison as ReviewComparison | null,
+    costUsd: (await costsOf([id])).get(id) ?? 0,
+    pullRequest: (await pullRequestViews(actor, [pr], r.projectId))[0]!,
+  };
+}
+
+// ── Asking for a review (R12) ──
+
+/**
+ * A review by hand: with the project's agent, also while automatic review is
+ * off or the pull request is a draft. A refusal by the limits comes back as
+ * a skipped review with its reason, as an automatic one's does.
+ */
+export async function requestReview(actor: Actor, pullRequestId: string, projectId?: string): Promise<ReviewDetail> {
+  const known = await loadPullRequest(pullRequestId);
+  const visible = new Set(await accessibleProjectIds(actor));
+  const bound = known ? (await projectsOfRepository(known.repositoryId)).filter((p) => visible.has(p.projectId)) : [];
+  const able = projectId ? bound.filter((p) => p.projectId === projectId) : bound;
+  if (!known || !able.length) throw err.notFound('Pull request not found');
+  const withAgent = able.filter((p) => p.settings?.agentUserId);
+  const reviewing = (await pickProject(known, withAgent)) ?? able[0]!;
+  const project = await assertProject(actor, reviewing.projectId, 'member');
+  const agentUserId = reviewing.settings?.agentUserId;
+  if (!agentUserId) throw err.domain('No agent reviews pull requests in this project yet: a project admin chooses one in its code review settings', { code: 'no_agent' });
+  await assertCanAssignAgents(actor, reviewing.projectId, [agentUserId], effectiveProjectRole(actor, project));
+
+  let fresh;
+  try {
+    fresh = await refreshPullRequest(known.repositoryId, known.number);
+  } catch (e) {
+    throw forgeProblem(e);
+  }
+  if (fresh.now.delivery.state !== 'open') throw err.domain(`The pull request is ${fresh.now.delivery.state}`, { code: 'closed' });
+  const tooLarge = fresh.now.additions + fresh.now.deletions > reviewing.settings!.maxChangedLines;
+  const fork = fresh.forge.provider === 'bitbucket' && fresh.now.delivery.isFork;
+  const queued = await queueReview(
+    { pr: fresh.pr, projectId: reviewing.projectId, headSha: fresh.head, trigger: 'manual', requestedBy: actor.userId },
+    fork ? 'fork_unsupported' : tooLarge ? 'too_large' : null,
+  );
+  if (queued.outcome === 'active') throw err.domain('A review of this pull request is already going', { code: 'review_active' });
+  await writeActivity(getDb().db, {
+    entityType: 'project', entityId: reviewing.projectId, action: 'code_review_requested', actorId: actor.userId, actorType: actor.actorType,
+    diff: { pullRequest: fresh.pr.url || String(fresh.pr.number), reviewId: queued.reviewId },
+  });
+  return getReview(actor, queued.reviewId);
+}
+
+function forgeProblem(e: unknown) {
+  const failure = forgeError(e);
+  return err.domain(failure.refused ? `The forge did not show the pull request: ${failure.message}` : 'The forge does not answer; try again in a moment',
+    { code: failure.refused ? 'forge_refused' : 'forge_error' });
+}
+
+/** The same for a pull request named by its page or number, which ordi may not have a record of yet. */
+export async function requestReviewByRef(actor: Actor, projectId: string, input: RequestReviewByRefInput): Promise<ReviewDetail> {
+  await assertProject(actor, projectId, 'member');
+  const bound = await getDb().db.select({ id: gitRepositories.id, fullName: gitRepositories.fullName, provider: gitConnections.provider, instanceUrl: gitConnections.instanceUrl })
+    .from(projectRepositories).innerJoin(gitRepositories, eq(gitRepositories.id, projectRepositories.repositoryId))
+    .innerJoin(gitConnections, eq(gitConnections.id, gitRepositories.connectionId))
+    .where(and(eq(projectRepositories.projectId, projectId), inArray(gitConnections.provider, ['github', 'bitbucket'])));
+  let target: { repositoryId: string; number: number } | null = null;
+  if (input.url !== undefined) {
+    const page = new URL(input.url);
+    const number = Number(/\/(?:pull|pull-requests)\/(\d{1,9})(?:\/|$)/.exec(page.pathname)?.[1]);
+    const repository = number ? bound.find((r) => {
+      const url = pullRequestUrl({ fullName: r.fullName, provider: r.provider as 'github' | 'bitbucket', webUrl: r.provider === 'bitbucket' ? BITBUCKET_WEB : r.instanceUrl ?? 'https://github.com' }, number);
+      return url && `${page.origin}${page.pathname}/`.toLowerCase().startsWith(`${url}/`.toLowerCase());
+    }) : undefined;
+    if (repository) target = { repositoryId: repository.id, number };
+  } else {
+    const among = input.repositoryId ? bound.filter((r) => r.id === input.repositoryId) : bound;
+    if (among.length > 1) throw err.validation('The project has several repositories: say which one, or give the pull request\'s url', { repositories: among.map((r) => ({ id: r.id, fullName: r.fullName })) });
+    if (among[0]) target = { repositoryId: among[0].id, number: input.number! };
+  }
+  if (!target) throw err.notFound('No repository of this project has that pull request');
+  const [known] = await getDb().db.select({ id: gitPullRequests.id }).from(gitPullRequests)
+    .where(and(eq(gitPullRequests.repositoryId, target.repositoryId), eq(gitPullRequests.number, target.number)));
+  let id = known?.id;
+  if (!id) {
+    try {
+      id = (await refreshPullRequest(target.repositoryId, target.number)).pr.id;
+    } catch (e) {
+      throw forgeProblem(e);
+    }
+  }
+  return requestReview(actor, id, projectId);
+}
+
+/** Retry on a review's run: a new review of the pull request as it is now. */
+export async function retryReviewRun(actor: Actor, run: RunRow): Promise<string> {
+  const again = await requestReview(actor, run.pullRequestId!, run.projectId!);
+  if (!again.runId) throw err.domain(`The review was not started: ${again.reason}`, { code: again.reason });
+  return again.runId;
+}

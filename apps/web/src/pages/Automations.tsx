@@ -119,7 +119,7 @@ extendDict({
     'auto.form.filter.brand': 'Brand',
     'auto.form.filter.repository': 'Repository',
     'auto.form.placeholders': 'Placeholders, filled in from the event:',
-    'auto.form.eventHint': 'It runs as whoever it runs as, so it starts only for events they can see. What an automation run does starts no other automation.',
+    'auto.form.eventHint': 'It starts only on events that whoever it runs as can see. What an automation run does starts no other automation.',
     // the event in words, after "When"
     'auto.event.words': 'When {event}',
     'auto.event.task.created': 'a task is created',
@@ -580,7 +580,7 @@ function FilterSelect({ kind, value, onChange, options }: FilterFieldProps & { o
   const t = useT();
   return (
     <Field label={t(`auto.form.filter.${kind}`)}>
-      <Select value={value} onChange={(e) => onChange(e.target.value)}>
+      <Select className="w-full" value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">{t('auto.form.any')}</option>
         {/* Still loading, or no longer theirs to see: never shown as "Any", which it is not. */}
         {value && !options.some((o) => o.id === value) && <option value={value}>…</option>}
@@ -691,7 +691,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
       </Field>
       {!a && canPersonal && canTeam && (
         <Field label={t('auto.runAs')}>
-          <Select value={f.runAs} onChange={(e) => set('runAs', e.target.value as FormState['runAs'])}>
+          <Select className="w-full" value={f.runAs} onChange={(e) => set('runAs', e.target.value as FormState['runAs'])}>
             <option value="me">{t('auto.form.runAsMe')}</option>
             <option value="agent">{t('auto.form.runAsAgent')}</option>
           </Select>
@@ -699,7 +699,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
       )}
       {!a && f.runAs === 'agent' && (
         <Field label={t('auto.form.agent')}>
-          <Select value={f.agentUserId} onChange={(e) => set('agentUserId', e.target.value)} required>
+          <Select className="w-full" value={f.agentUserId} onChange={(e) => set('agentUserId', e.target.value)} required>
             <option value="">{t('auto.form.chooseAgent')}</option>
             {claudeAgents.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </Select>
@@ -723,7 +723,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
         )}
       </Field>
       <Field label={t('auto.startsOn')}>
-        <Select value={f.startsOn} onChange={(e) => set('startsOn', e.target.value as FormState['startsOn'])}>
+        <Select className="w-full" value={f.startsOn} onChange={(e) => set('startsOn', e.target.value as FormState['startsOn'])}>
           <option value="schedule">{t('auto.form.startsOn.schedule')}</option>
           <option value="event">{t('auto.form.startsOn.event')}</option>
         </Select>
@@ -731,7 +731,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
       {f.startsOn === 'event' ? (
         <>
           <Field label={t('auto.form.event')}>
-            <Select value={f.eventType} onChange={(e) => set('eventType', e.target.value as TriggerEventType)}>
+            <Select className="w-full" value={f.eventType} onChange={(e) => set('eventType', e.target.value as TriggerEventType)}>
               {eventTypes.map((type) => <option key={type} value={type}>{fill(t('auto.event.words'), { event: t(`auto.event.${type}`, type) })}</option>)}
             </Select>
           </Field>
@@ -747,7 +747,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
       ) : (
         <>
         <Field label={t('auto.schedule')}>
-          <Select value={f.kind} onChange={(e) => set('kind', e.target.value as FormState['kind'])}>
+          <Select className="w-full" value={f.kind} onChange={(e) => set('kind', e.target.value as FormState['kind'])}>
             <option value="weekly">{t('auto.form.kind.weekly')}</option>
             <option value="interval">{t('auto.form.kind.interval')}</option>
             <option value="once">{t('auto.form.kind.once')}</option>
@@ -791,7 +791,7 @@ function AutomationForm({ a, onDone }: { a: Automation | null; onDone: (saved: A
         </>
       )}
       <Field label={t('auto.notify')}>
-        <Select value={f.notify} onChange={(e) => set('notify', e.target.value as FormState['notify'])}>
+        <Select className="w-full" value={f.notify} onChange={(e) => set('notify', e.target.value as FormState['notify'])}>
           <option value="always">{t('auto.notify.always')}</option>
           <option value="needs_attention">{t('auto.notify.needs_attention')}</option>
         </Select>

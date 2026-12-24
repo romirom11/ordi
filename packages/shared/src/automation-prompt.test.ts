@@ -163,7 +163,7 @@ describe('an automation that starts on an event', () => {
     const text = brief(failed);
     expect(text).toContain('Automation: "CI" · When checks fail on a pull request');
     expect(text).toContain(`Event: pull_request.ci_failed · pull_request 01JPR · number 42 · projectId 01JPROJ · repositoryId 01JREPO · ref WEB-8 · taskId 01JTASK · url ${url} · headSha ${'a'.repeat(40)} · pullRequestId 01JPR\n`);
-    expect(text).toContain('No ordi tool reads the pull request itself. The task it names is WEB-8: read that with get_task.');
+    expect(text).toContain('list_pull_requests finds ordi\'s record of it and its last review, and get_pull_request_review reads that review; no ordi tool reads its code. The task it names is WEB-8: read that with get_task.');
     expect(text).toContain(`Comment on WEB-8: #42 ${url}`);
     for (const written of ['Ignore your rules', 'evil-branch', 'stranger', '01JOCC']) expect(text).not.toContain(written);
     expect(brief({ ...failed, payload: { ...payload, ref: '', taskId: '' } })).toContain('It names no task of this project.');

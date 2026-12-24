@@ -9,7 +9,7 @@
  */
 import { hostname } from 'node:os';
 import { join, sep } from 'node:path';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import { MCP_PRELOAD_PARAM, MCP_PRELOAD_RUN } from '@ordi/shared';
 import { env } from '../env';
 import { logger } from '../lib/logger';
@@ -17,10 +17,13 @@ import { SERVER_VERSION } from '../version';
 import {
   runSubjectOf, SUPPORTED_RUN_SUBJECTS, type ClaimedRun, type ClaimOptions, type PublishOutcome, type RunBackend, type RunBundle,
 } from '../domains/agents/run-backend';
-import { AUTOMATION_REPORT_SCHEMA, runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type RuntimeMcpServer, type RuntimeOutcome } from '../domains/agents/runtime';
-import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS } from '../domains/agents/runtime/tools';
+import { AUTOMATION_REPORT_SCHEMA, runtimeAdapter, type RuntimeCredential, type RuntimeEvent, type RuntimeMcpServer, type RuntimeOutcome, type RuntimeUsage } from '../domains/agents/runtime';
+import { allowedToolsFor, DISALLOWED_TOOLS, MCP_ONLY_DISALLOWED_TOOLS, READ_ONLY_DISALLOWED_TOOLS, READ_ONLY_TOOLS } from '../domains/agents/runtime/tools';
+import type { RunEventType } from '../domains/agents/run-events';
 import { redactPastedSecrets } from '../domains/agents/pasted-secrets';
 import { PRIVATE_RESULT_TEXT, isPrivateTool, privateToolLine } from '../domains/agents/private-tools';
+import { reviewLogPayload } from '../domains/agents/review-log';
+import { addUsage, NOTHING_LEFT_USD } from '../domains/agents/runtime/usage';
 import { holdCheckout } from '../domains/agents/runtime/process-group';
 import { sweepCodexCredentials } from '../domains/agents/runtime/codex';
 
@@ -33,9 +36,19 @@ function withoutValue<T>(value: T, secret: string): T {
   }
   return value;
 }
+
+/** Paths under the given directories, made relative to them, in every string of a report. */
+function withoutDirectory<T>(value: T, ...dirs: string[]): T {
+  if (typeof value === 'string') return dirs.reduce((s, d) => s.split(`${d}${sep}`).join(''), value as string) as T;
+  if (Array.isArray(value)) return value.map((v) => withoutDirectory(v, ...dirs)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, withoutDirectory(v, ...dirs)])) as T;
+  }
+  return value;
+}
 import {
-  agentBranchHandle, cleanupWorkspace, explainPushError, legacyCheckoutWarning, prepareScratch, prepareWorkspace, pruneTaskDirs, publishWorkspace,
-  readPullRequestTemplate, runDirs, SESSION_RETENTION_DAYS, touchSubjectDir, type PruneGuards, type RunSubjectRef, type Workspace,
+  agentBranchHandle, cleanupWorkspace, explainPushError, legacyCheckoutWarning, prepareReviewCheckout, prepareScratch, prepareWorkspace, pruneTaskDirs,
+  publishWorkspace, readPullRequestTemplate, removeReviewDir, resetReviewHarness, runDirs, SESSION_RETENTION_DAYS, touchSubjectDir, type PruneGuards, type RunSubjectRef, type Workspace,
 } from '../domains/agents/workspace';
 
 const POLL_MS = 3_000;
@@ -199,6 +212,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
   // other bad run instead of escaping and holding its slot in inFlight.
   let subject: RunSubjectRef | null = null;
   let mcpOnly = false;
+  // A review of a pull request: reads a checkout, reaches nothing, publishes nothing.
+  let review = false;
   let releaseCheckout = (): void => {};
   // The run's place in its directory's queue, and whether it took the
   // directory: only then does it clean it up.
@@ -213,7 +228,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // has no repository: it starts in a scratch directory of its own, with the
     // ordi MCP server and its connectors as its only tools, and publishes nothing.
     subject = runSubjectOf(claimed);
-    mcpOnly = subject.kind !== 'task';
+    review = subject.kind === 'pull_request';
+    mcpOnly = !review && subject.kind !== 'task';
     // The harness home is outside the checkout, so nothing of it ends up in
     // the agent's commits, and per subject (a task's per agent) rather than
     // per run: the session transcript written there is what a follow-up, a
@@ -256,12 +272,16 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
 
     const runtime = runtimeAdapter(bundle.runtime);
     // Codex cannot be held to MCP alone: its shell is always there.
-    if (mcpOnly && bundle.runtime !== 'claude_code') {
-      await backend.fail(runId, `A ${subject.kind} run needs the Claude Code runtime; switch the agent's runtime under Settings → Agents`);
+    if ((mcpOnly || review) && bundle.runtime !== 'claude_code') {
+      await backend.fail(runId, `A ${review ? 'review' : subject.kind} run needs the Claude Code runtime; switch the agent's runtime under Settings → Agents`);
       return;
     }
     let title = '';
-    if (mcpOnly || !task || !project) {
+    if (review) {
+      if (!bundle.repo || !bundle.checkout) throw new Error('The review came without its repository');
+      ws = { dir: await prepareReviewCheckout(subject, bundle.repo, bundle.checkout), repo: bundle.repo, branch: null, projectId: project?.id ?? '' };
+      await log(`Checked out ${bundle.repo.fullName} at ${bundle.checkout.sha.slice(0, 12)}, to read only`);
+    } else if (mcpOnly || !task || !project) {
       if (!mcpOnly) throw new Error('The run came without its task');
       ws = { dir: await prepareScratch(subject), repo: null, branch: null, projectId: '' };
     } else {
@@ -295,7 +315,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
 
     const started = await backend.start(runId, {
       branch: ws.branch, reused: Boolean(ws.reused), repoFullName: ws.repo?.fullName ?? null,
-      pullRequestTemplate: ws.repo ? await readPullRequestTemplate(ws.dir) : null,
+      pullRequestTemplate: ws.repo && !review ? await readPullRequestTemplate(ws.dir) : null,
     });
     if (!started) return; // cancelled during preparation
     const token = started.token;
@@ -305,7 +325,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     const forbiddenValues = [...secretValues, ...blockIds.map((value) => ({ variable: 'the brief\'s block id', value }))];
     const ref = task && project ? `${project.key}-${task.number}` : '';
     const base = backend.apiBase();
-    const mcpServers = started.noTools ? {} : runMcpServers(base, token, bundle.connectors);
+    // A review has no token of ordi's, so no server to use it on.
+    const mcpServers = review || started.noTools ? {} : runMcpServers(base, token, bundle.connectors);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('timeout')), profile.maxRunMinutes * 60_000);
     const cancelPoll = setInterval(async () => {
@@ -314,7 +335,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
 
     let outcome: RuntimeOutcome | null = null;
     let usedCredentialId: string | null = null;
-    let resume = claimed.sessionId ?? null;
+    // A review starts afresh every time (R25).
+    let resume = review ? null : claimed.sessionId ?? null;
     let prompt = started.prompt;
     /**
      * The brand tools' calls in this run (private-tools.ts): their results
@@ -325,19 +347,20 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     const recordEvent = async (event: RuntimeEvent): Promise<void> => {
       if (event.type === 'assistant') for (const t of event.toolUses) if (isPrivateTool(t.name)) privateCalls.add(t.id);
       if (event.type === 'tool_use' && isPrivateTool(event.name) && event.toolUseId) privateCalls.add(event.toolUseId);
+      const record = (type: RunEventType, payload: Record<string, unknown>) => backend.event(runId, type, review ? reviewLogPayload(type, payload) : payload);
       switch (event.type) {
         case 'init':
-          await backend.progress(runId, { sessionId: event.sessionId });
-          await backend.event(runId, 'init', { sessionId: event.sessionId, model: event.model, mcpServers: event.mcpServers });
+          if (!review) await backend.progress(runId, { sessionId: event.sessionId });
+          await record('init', { sessionId: event.sessionId, model: event.model, mcpServers: event.mcpServers });
           break;
-        case 'assistant': if (event.text || event.toolUses.length) await backend.event(runId, 'assistant', { text: event.text.slice(0, 8000), toolUses: event.toolUses.map((t) => ({ id: t.id, name: t.name })) }); break;
+        case 'assistant': if (event.text || event.toolUses.length) await record('assistant', { text: event.text.slice(0, 8000), toolUses: event.toolUses.map((t) => ({ id: t.id, name: t.name })) }); break;
         case 'partial': if (event.text) await backend.event(runId, 'partial', { text: event.text.slice(0, 8000) }); break;
-        case 'tool_use': await backend.event(runId, 'tool_use', { toolUseId: event.toolUseId, name: event.name, input: privateToolLine(event.name, event.input) ?? truncate(event.input) }); break;
-        case 'tool_result': await backend.event(runId, 'tool_result', {
+        case 'tool_use': await record('tool_use', { toolUseId: event.toolUseId, name: event.name, input: privateToolLine(event.name, event.input) ?? truncate(event.input) }); break;
+        case 'tool_result': await record('tool_result', {
           toolUseId: event.toolUseId, text: event.toolUseId && privateCalls.has(event.toolUseId) ? PRIVATE_RESULT_TEXT : event.text.slice(0, 2000), isError: event.isError,
         }); break;
         case 'rate_limit': await backend.event(runId, 'rate_limit', { status: event.status, resetsAt: epochToIso(event.resetsAt), limitType: event.limitType }); break;
-        case 'log': await backend.event(runId, 'log', { message: event.message }); break;
+        case 'log': await record('log', { message: event.message }); break;
       }
     };
     const workspace = ws;
@@ -345,15 +368,22 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     const attempt = async (): Promise<RuntimeOutcome> => {
       let last: RuntimeOutcome | null = null;
       for (const cred of credentials) {
+        // A review's limit is for all its attempts together (R38).
+        const left = review && profile.maxBudgetUsd != null ? profile.maxBudgetUsd - (last?.usage.costUsd ?? 0) : null;
+        if (last && left !== null && left < NOTHING_LEFT_USD) return { ...last, status: 'failed', failure: 'max_budget', error: 'max_budget' };
+        if (review && subject) await resetReviewHarness(subject);
+        const before: RuntimeUsage | null = review ? (last as RuntimeOutcome | null)?.usage ?? null : null;
         usedCredentialId = cred.id;
         await log(`Starting ${bundle.runtime} with credential ${cred.id === credentials[0]!.id ? '(primary)' : '(fallback)'}`);
         last = await runtime.run({
           prompt, systemAppend: started.systemAppend, cwd: workspace.dir, configDir, credential: runtimeCredentialOf(backend, runId, cred),
-          extraEnv: secretEnv,
+          ...(review ? {} : { extraEnv: secretEnv }),
           model: profile.model, mcpServers, maxTurns: profile.maxTurns,
-          maxBudgetUsd: cred.kind === 'api_key' && profile.maxBudgetUsd != null ? profile.maxBudgetUsd : null,
-          resume, allowedTools: allowedToolsFor(Object.keys(mcpServers), { mcpOnly }),
-          disallowedTools: mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS,
+          // A review's limit is the project's, whoever pays (R38); an agent's own is an API key's.
+          maxBudgetUsd: left ?? (cred.kind === 'api_key' ? profile.maxBudgetUsd : null),
+          resume, allowedTools: review ? [...READ_ONLY_TOOLS] : allowedToolsFor(Object.keys(mcpServers), { mcpOnly }),
+          disallowedTools: review ? READ_ONLY_DISALLOWED_TOOLS : mcpOnly ? MCP_ONLY_DISALLOWED_TOOLS : DISALLOWED_TOOLS,
+          ...(review ? { readOnly: true, reportSchema: started.reportSchema } : {}),
           // An assistant turn ends with free text; an automation with its
           // report, which its owner reads in the Inbox (R14).
           ...(mcpOnly ? { builtInTools: false, ...(subject?.kind === 'automation' ? { reportSchema: AUTOMATION_REPORT_SCHEMA } : { structuredReport: false }) } : {}),
@@ -371,7 +401,11 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
           },
           signal: controller.signal,
         });
-        if (last.sessionId) resume = last.sessionId;
+        // A review starts over on the next credential: its answer is one
+        // session's, and its cost the sum. A session another run resumes
+        // already counts its earlier turns.
+        if (before) last = { ...last, usage: addUsage(before, last.usage) };
+        if (last.sessionId && !review) resume = last.sessionId;
         if (last.status !== 'rate_limited') break;
         await log(`Credential ${cred.id} is rate limited${credentials.indexOf(cred) < credentials.length - 1 ? ', switching to the fallback' : ''}`);
       }
@@ -389,6 +423,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
       }
       // The pull request carries the report: never a brief's block id.
       for (const id of blockIds) if (outcome) outcome = withoutValue(outcome, id);
+      // A review names files by where they are in the repository, not on this worker.
+      if (review && outcome) outcome = withoutDirectory(outcome, await realpath(workspace.dir).catch(() => workspace.dir), workspace.dir);
     } finally {
       clearTimeout(timer);
       clearInterval(cancelPoll);
@@ -419,8 +455,8 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
       : null;
 
     let publish: PublishOutcome | null = null;
-    if (mcpOnly) {
-      // Nothing to publish: the run had no checkout.
+    if (mcpOnly || review) {
+      // Nothing to publish: the run had no checkout of its own to change.
     } else if (aborted || outcome.status !== 'succeeded') {
       publish = await preserveWork();
     } else {
@@ -447,7 +483,9 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
       const retryAt = new Date(outcome.retryAt ?? Date.now() + QUOTA_RETRY_DEFAULT_MS);
       await backend.park(runId, {
         retryAt: retryAt.toISOString(), reason: outcome.error ?? 'Provider rate limit',
-        sessionId: outcome.sessionId, branch: publish?.pushed ? workspace.branch : null,
+        // A review's transcript goes with its directory: it starts over.
+        sessionId: review ? null : outcome.sessionId, branch: publish?.pushed ? workspace.branch : null,
+        ...(review ? { usage: outcome.usage } : {}),
       });
       return;
     }
@@ -469,7 +507,7 @@ export async function executeRun(backend: RunBackend, claimed: ClaimedRun): Prom
     // Cleaned up before anything learns the run is over: the next run in
     // this directory, and a worker waiting for a free slot.
     if (subject && tookDir) {
-      await (mcpOnly ? touchSubjectDir(subject) : hooks.cleanup({ taskId: subject.id, agentUserId: claimed.agentUserId }, { keepCheckout })).catch(() => {});
+      await (review ? removeReviewDir(subject) : mcpOnly ? touchSubjectDir(subject) : hooks.cleanup({ taskId: subject.id, agentUserId: claimed.agentUserId }, { keepCheckout })).catch(() => {});
     }
     place?.release();
     releaseCheckout();

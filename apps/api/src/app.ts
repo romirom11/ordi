@@ -49,6 +49,7 @@ import { gatewayRoutes } from './domains/agents/gateway';
 import { agentWorkerRoutes } from './domains/agents/worker-routes';
 import { assistantRoutes } from './domains/assistant/routes';
 import { automationsRoutes } from './domains/automations/routes';
+import { reviewsRoutes } from './domains/reviews/routes';
 import { contentRoutes } from './domains/content/routes';
 import { mountWeb, mountPublicPages, webDistDir } from './web';
 
@@ -177,6 +178,7 @@ export function createApp() {
   api.route('/', agentsRoutes()); // /agents, /agent-credentials, /mcp-connectors, /agent-runs
   api.route('/assistant', assistantRoutes());
   api.route('/automations', automationsRoutes());
+  api.route('/', reviewsRoutes()); // /projects/:id/code-review, /projects/:id/pull-requests, /pull-request-reviews…
   api.route('/', contentRoutes()); // /content/brands, /content/networks…
 
   app.route('/api/v1', api);

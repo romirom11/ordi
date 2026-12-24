@@ -96,7 +96,7 @@ interface Author { kind: PeopleTextAuthorKind; canWriteTask: boolean }
  * project and task rights on their membership. A comment a person wrote
  * through their own AI client (`via`) is theirs: it counts as the person.
  */
-async function authorsOf(projectId: string, authorIds: string[]): Promise<Map<string, Author>> {
+export async function authorsOf(projectId: string, authorIds: string[]): Promise<Map<string, Author>> {
   const out = new Map<string, Author>();
   const ids = [...new Set(authorIds)];
   if (!ids.length) return out;

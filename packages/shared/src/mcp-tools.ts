@@ -116,6 +116,14 @@ export const MCP_TOOLS = {
   upload_attachment: { title: 'Upload a file', kind: 'write', openWorld: true, core: true },
   rename_attachment: { title: 'Rename a file', kind: 'write', idempotent: true },
 
+  // ── Pull requests and their reviews by an agent (plan 2026-12-24-001) ──
+  get_code_review_settings: { title: 'Get a project\'s code review settings', kind: 'read' },
+  update_code_review_settings: { title: 'Change a project\'s code review settings', kind: 'write', idempotent: true },
+  list_pull_requests: { title: 'List pull requests and their reviews', kind: 'read' },
+  get_pull_request_review: { title: 'Get a pull request review', kind: 'read' },
+  // Posts comments on the forge once the agent has read the change.
+  request_pull_request_review: { title: 'Ask for a review of a pull request', kind: 'write', openWorld: true },
+
   // ── CRM ──
   list_companies: { title: 'List companies', kind: 'read' },
   get_company: { title: 'Get a company', kind: 'read' },

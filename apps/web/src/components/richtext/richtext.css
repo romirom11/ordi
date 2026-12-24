@@ -151,15 +151,15 @@
 }
 
 .ordi-prose a {
-  color: hsl(var(--primary));
+  color: hsl(var(--primary-text));
   text-decoration: underline;
-  text-decoration-color: hsl(var(--primary) / 0.4);
+  text-decoration-color: hsl(var(--primary-text) / 0.4);
   text-underline-offset: 2px;
   cursor: pointer;
   transition: text-decoration-color 150ms;
 }
 .ordi-prose a:hover {
-  text-decoration-color: hsl(var(--primary));
+  text-decoration-color: hsl(var(--primary-text));
 }
 
 .ordi-prose strong {

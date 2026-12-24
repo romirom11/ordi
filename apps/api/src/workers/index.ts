@@ -8,7 +8,7 @@ import { env } from '../env';
 import { logger } from '../lib/logger';
 import { startRelay } from './relay';
 import { logConsumers } from './consumers';
-import { runAllDailyJobs, runAutomations, runOAuthTokenCleanup } from './scheduled';
+import { runAllDailyJobs, runAutomations, runOAuthTokenCleanup, runReviewSweep } from './scheduled';
 import { pollIntakeMailboxes } from './imap';
 import { startEmailDeliveryWorker } from './email-delivery';
 import { runSalesWorkDigests } from './sales-digest';
@@ -76,6 +76,11 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(automationQueue);
     await boss.work(automationQueue, async () => { await runAutomations(); });
     await boss.schedule(automationQueue, '* * * * *');
+    // Reviews of pull requests a restart or a silent forge left halfway.
+    const reviewQueue = 'review-sweep';
+    await boss.createQueue(reviewQueue);
+    await boss.work(reviewQueue, async () => { await runReviewSweep(); });
+    await boss.schedule(reviewQueue, '* * * * *');
     // Anonymous usage statistics (docs/telemetry.md), once a day. Every
     // replica may send: the event's uuid is the same for an install and a
     // day, so PostHog keeps one.
@@ -83,7 +88,7 @@ export async function startWorkers(): Promise<void> {
     await boss.createQueue(telemetryQueue);
     await boss.work(telemetryQueue, async () => { await sendHeartbeat(); });
     await boss.schedule(telemetryQueue, '20 3 * * *');
-    logger.info('pg-boss scheduled daily jobs + sales and content digests + imap polling + oauth clean-up + proposal expiry + automations + usage statistics');
+    logger.info('pg-boss scheduled daily jobs + sales and content digests + imap polling + oauth clean-up + proposal expiry + automations + review sweep + usage statistics');
   } catch (e) {
     logger.warn({ err: e }, 'pg-boss unavailable; using interval fallback for daily jobs');
     setInterval(() => { runAllDailyJobs().catch((err) => logger.error({ err }, 'daily jobs failed')); }, 6 * 3600_000);
@@ -93,6 +98,7 @@ export async function startWorkers(): Promise<void> {
     setInterval(() => { runOAuthTokenCleanup().catch((err) => logger.error({ err }, 'oauth clean-up failed')); }, 60 * 60_000);
     setInterval(() => { sweepAgentProposals().catch((err) => logger.error({ err }, 'proposal sweep failed')); }, 60 * 60_000);
     setInterval(() => { runAutomations().catch((err) => logger.error({ err }, 'automation ticker failed')); }, 60_000);
+    setInterval(() => { runReviewSweep().catch((err) => logger.error({ err }, 'review sweep failed')); }, 60_000);
     setInterval(() => { void sendHeartbeat(); }, 24 * 3600_000);
   }
 

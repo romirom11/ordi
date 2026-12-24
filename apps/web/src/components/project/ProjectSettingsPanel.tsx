@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Settings, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
@@ -10,7 +10,9 @@ import { ProjectAccessPanel } from '../ProjectAccessPanel';
 import { CustomFieldsPanel } from '../settings/CustomFieldsPanel';
 import { IntakeSettingsSection } from './ProjectIntake';
 import { ProjectAutomationSection } from './ProjectAutomation';
+import { ProjectCodeReview } from './ProjectCodeReview';
 import { ProjectIntegrations } from './ProjectIntegrations';
+import { SettingRow } from './SettingRow';
 import { ProjectRateField, useProjectRates } from './ProjectRate';
 import { TaskStatusesSection } from './ProjectStatuses';
 import { PROJECT_STATUSES, STATUS_META } from './pickers';
@@ -102,19 +104,6 @@ export function ProjectSettingsPanel({ projectId, open, onClose, onDeleted }: {
         />
       )}
     </SidePanel>
-  );
-}
-
-function SettingRow({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    // Stacked on a phone: beside a 256px control the label column was a few letters wide.
-    <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-      <div className="min-w-0">
-        <p className="text-[13px] font-medium">{label}</p>
-        {hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}
-      </div>
-      <div className="w-full shrink-0 sm:w-64">{children}</div>
-    </div>
   );
 }
 
@@ -237,6 +226,8 @@ function ProjectSettings({ projectId, project, onDeleted }: {
         canManage={canManageIntegrations}
         visibility={project.visibility}
       />
+
+      <ProjectCodeReview projectId={project.id} canWrite={role === 'admin' || role === 'member'} />
 
       {/* Last, so nobody reaches it by scrolling past what they came for. */}
       {canDelete && (

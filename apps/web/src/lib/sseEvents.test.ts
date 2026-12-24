@@ -10,4 +10,10 @@ describe('the live-stream allowlist', () => {
     expect(content.length).toBeGreaterThan(0);
     for (const t of content) expect(HANDLED_EVENTS.has(t)).toBe(true);
   });
+
+  it('follows every pull request event, so the task and the project settings show a review as it goes', () => {
+    const pullRequests = EVENT_TYPES.filter((t) => t.startsWith('pull_request.'));
+    expect(pullRequests).toContain('pull_request.reviewed');
+    for (const t of pullRequests) expect(HANDLED_EVENTS.has(t), t).toBe(true);
+  });
 });

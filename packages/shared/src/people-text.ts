@@ -38,7 +38,10 @@ export type PeopleTextRole = 'assignment' | 'latest_reply' | 'context';
 
 /** Where a block's text comes from: one word, so the agent can tell them apart. */
 export type PeopleTextSource =
-  | 'description' | 'comment' | 'requester' | 'project_description' | 'links' | 'pull_request_template';
+  | 'description' | 'comment' | 'requester' | 'project_description' | 'links' | 'pull_request_template'
+  // A review of a pull request (review-prompt.ts).
+  | 'pull_request_title' | 'pull_request_description' | 'diff' | 'earlier_findings' | 'review_instructions'
+  | 'task_title' | 'task_description' | 'task_comment' | 'knowledge_base_page';
 
 /**
  * Who wrote a comment: a person on the team (`member`), a workspace guest,
@@ -216,9 +219,9 @@ export function peopleTextClose(id: string): string {
   return `</${PEOPLE_TEXT_TAG} id="${id}">`;
 }
 
-/** A block of people's text on lines of its own, capped and defused. */
-export function peopleTextBlock(meta: PeopleTextMeta, body: string): string {
-  return `${openTag(meta)}\n${neutralisePeopleText(capPeopleText(body.trim())).trim()}\n${peopleTextClose(meta.id)}`;
+/** A block of people's text on lines of its own, capped and defused. `limit`: for a body the caller has already cut its own way. */
+export function peopleTextBlock(meta: PeopleTextMeta, body: string, limit: number = PEOPLE_TEXT_BODY_LIMIT): string {
+  return `${openTag(meta)}\n${neutralisePeopleText(capPeopleText(body.trim(), limit)).trim()}\n${peopleTextClose(meta.id)}`;
 }
 
 /** A block within a line, for a short piece such as a name. */

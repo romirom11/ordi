@@ -41,6 +41,16 @@ export function withRunOrigin<T>(runId: string, fn: () => T): T {
   return storage.run({ client: storage.getStore()?.client ?? null, originRunId: runId }, fn);
 }
 
+/**
+ * `fn` as work that is nobody's run, inside one: what ordi learns from
+ * elsewhere while a run goes on – a person's push it finds when it reads the
+ * pull request for a review – is not the run's doing, and starts what it
+ * would start otherwise.
+ */
+export function outsideRunOrigin<T>(fn: () => T): T {
+  return storage.run({ client: storage.getStore()?.client ?? null, originRunId: null }, fn);
+}
+
 /** The client label for a record written as `actorId` in this request, or null. */
 export function clientVia(actorId: string | null | undefined): string | null {
   const client = storage.getStore()?.client;

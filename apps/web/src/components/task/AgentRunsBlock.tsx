@@ -11,7 +11,7 @@
  * frames that change the row); while any run is active both the list and the
  * open log poll every 5s, which is the fallback for a dropped stream.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AGENT_RUN_ACTIVE_STATUSES } from '@ordi/shared';
 import {
@@ -118,8 +118,9 @@ export interface AgentRun {
   id: string;
   agentUserId: string;
   agentName: string;
-  taskId: string;
-  projectId: string;
+  /** Null for a run that is not on a task (a review of a pull request); this block lists a task's own. */
+  taskId: string | null;
+  projectId: string | null;
   trigger: string;
   status: string;
   runtime: string;
@@ -185,19 +186,22 @@ function str(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 }
 
+/** The shape of every line: when, what kind, what. */
+export function LogLine({ at, icon, children }: { at: string; icon: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex items-start gap-2 py-0.5">
+      <span className="shrink-0 font-mono text-[10px] text-faint">{formatClock(at, { seconds: true })}</span>
+      <span className="mt-0.5 shrink-0 text-faint">{icon}</span>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
+
 /** One stored SDK message, rendered as the line a human wants to read. Also the Automations page's run log. */
 export function EventLine({ event }: { event: RunEvent }) {
   const t = useT();
   const p = event.payload ?? {};
-  const time = <span className="shrink-0 font-mono text-[10px] text-faint">{formatClock(event.createdAt, { seconds: true })}</span>;
-
-  const shell = (icon: ReactNode, body: ReactNode) => (
-    <div className="flex items-start gap-2 py-0.5">
-      {time}
-      <span className="mt-0.5 shrink-0 text-faint">{icon}</span>
-      <div className="min-w-0 flex-1">{body}</div>
-    </div>
-  );
+  const shell = (icon: ReactNode, body: ReactNode) => <LogLine at={event.createdAt} icon={icon}>{body}</LogLine>;
 
   switch (event.type) {
     case 'assistant':
@@ -251,8 +255,9 @@ export function EventLine({ event }: { event: RunEvent }) {
     case 'error':
       return shell(<CircleStop size={11} />, <p className="text-[12px] text-destructive">{str(p.message)}</p>);
     case 'result': {
-      const report = p.report as { summary?: string; question?: string } | null | undefined;
-      const text = report?.summary || report?.question || str(p.message) || str(p.error);
+      // A review's second run answers with the comparison alone.
+      const report = p.report as { summary?: string; question?: string; comparison?: { summary?: string } | null } | null | undefined;
+      const text = report?.summary || report?.question || report?.comparison?.summary || str(p.message) || str(p.error);
       return shell(<ChevronRight size={11} />, <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[12px] text-foreground">{text}</p>);
     }
     default:
@@ -260,12 +265,12 @@ export function EventLine({ event }: { event: RunEvent }) {
   }
 }
 
-function RunLog({ run }: { run: AgentRun }) {
+/** The log of a run of a project: a task's, or a review's of a pull request, which brings its own lines. It follows the run while `active`. */
+export function RunLog({ runId, active, renderEvent }: { runId: string; active: boolean; renderEvent?: (event: RunEvent) => ReactNode }) {
   const t = useT();
-  const active = ACTIVE.includes(run.status);
   const eventsQ = useQuery({
-    queryKey: ['agent-run-events', run.id],
-    queryFn: () => api.get<{ data: RunEvent[] }>(`/agent-runs/${run.id}/events`).then((r) => r.data),
+    queryKey: ['agent-run-events', runId],
+    queryFn: () => api.get<{ data: RunEvent[] }>(`/agent-runs/${runId}/events`).then((r) => r.data),
     refetchInterval: active ? 5000 : false,
   });
   const events = eventsQ.data ?? [];
@@ -284,7 +289,7 @@ function RunLog({ run }: { run: AgentRun }) {
 
   return (
     <div ref={boxRef} className="max-h-80 overflow-y-auto rounded-md border border-border bg-surface px-2.5 py-2">
-      {events.map((e) => <EventLine key={e.id} event={e} />)}
+      {events.map((e) => (renderEvent ? <Fragment key={e.id}>{renderEvent(e)}</Fragment> : <EventLine key={e.id} event={e} />))}
     </div>
   );
 }
@@ -396,7 +401,7 @@ function RunRow({ run, canAct, canRetry, hasActive }: {
         ))}
       </div>
 
-      {open && <div className="mt-2 pl-6"><RunLog run={run} /></div>}
+      {open && <div className="mt-2 pl-6"><RunLog runId={run.id} active={active} /></div>}
     </div>
   );
 }
