@@ -76,7 +76,10 @@ test('a client reads a quote and an invoice in the language they were written in
     await api(page, 'post', `/${kind}/${id}/mark-sent`);
     const { publicToken } = await api<{ publicToken: string }>(page, 'get', `/${kind}/${id}`);
     await phone.goto(`/${path}/${publicToken}`);
-    await expect(phone.getByRole('cell', { name: '1 249 500,00 грн' })).toBeVisible();
+    const amount = phone.getByRole('cell', { name: '1 249 500,00 грн' });
+    await expect(amount).toBeVisible();
+    const box = await amount.boundingBox();
+    expect(box!.x + box!.width).toBeLessThanOrEqual(375);
     await expect(phone.getByText('10 січня 2027 р.')).toBeVisible();
     await expect(phone.getByText(/UAH|January/)).toHaveCount(0);
   }
