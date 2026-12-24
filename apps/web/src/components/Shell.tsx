@@ -1,4 +1,4 @@
-import { type ReactNode, type KeyboardEvent as ReactKeyboardEvent, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
+import { Fragment, type ReactNode, type KeyboardEvent as ReactKeyboardEvent, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   LayoutDashboard, CheckSquare, Handshake, FolderKanban, BookText,
@@ -23,6 +23,8 @@ import { AssistantProvider, useAssistant } from './assistant/AssistantContext';
 import { AssistantLauncher } from './assistant/AssistantLauncher';
 import { AssistantPanel } from './assistant/AssistantPanel';
 import { APP_WITH_MENU_MIN } from './assistant/layout';
+import { NavGroup } from './NavGroup';
+import { SidebarProjects, useSidebarProjects } from './SidebarProjects';
 import { NavCount, RailContext, RailTip } from './rail';
 import { TimerIndicator } from './TimerIndicator';
 import { NotificationsBell } from './NotificationsBell';
@@ -458,24 +460,14 @@ function ShellInner({ children }: { children: ReactNode }) {
     commitOrder(full);
   };
 
-  const sectionHeaders = useRef<Partial<Record<NavSection, HTMLButtonElement | null>>>({});
-  const toggleSection = (key: NavSection) => {
-    const collapsing = !collapsed[key];
+  const toggleSection = (key: NavSection | 'projects') => {
     setCollapsed((c) => {
       const next = { ...c, [key]: !c[key] };
       try { localStorage.setItem(NAV_COLLAPSED_KEY, JSON.stringify(next)); } catch { /* private mode */ }
       return next;
     });
-    // A collapsed group is inert, so focus inside it (collapsing from an
-    // item's context menu) would drop to <body>. Its header takes it instead.
-    if (collapsing) {
-      requestAnimationFrame(() => {
-        const active = document.activeElement;
-        const group = document.getElementById(`nav-group-${key}`);
-        if (!active || active === document.body || group?.contains(active)) sectionHeaders.current[key]?.focus();
-      });
-    }
   };
+  const projectMenu = useSidebarProjects();
 
   const logout = async () => {
     await api.post('/auth/logout').catch(() => {});
@@ -514,7 +506,8 @@ function ShellInner({ children }: { children: ReactNode }) {
   };
 
   const renderNavItem = (n: NavDef) => {
-    const active = isNavActive(n.to, path);
+    // A project with a row of its own is current there, not under Projects.
+    const active = isNavActive(n.to, path) && !(n.key === 'projects' && projectMenu.current);
     const siblings = orderedNav.filter((s) => s.section === n.section);
     const at = siblings.findIndex((s) => s.key === n.key);
     const menu: ContextMenuEntry[] = [
@@ -768,53 +761,15 @@ function ShellInner({ children }: { children: ReactNode }) {
             if (!sec.labelKey) {
               return <div key={sec.key} className="space-y-px">{items.map(renderNavItem)}</div>;
             }
-            const isCollapsed = !rail && !!collapsed[sec.key];
             return (
-              <div key={sec.key} className="pt-3">
-                {/* As tall as the header it stands for, so no icon moves. */}
-                {rail ? <div role="separator" className="flex h-5 items-center px-1"><span className="h-px w-full bg-border" /></div> : (
-                <button
-                  ref={(el) => { sectionHeaders.current[sec.key] = el; }}
-                  onClick={() => toggleSection(sec.key)}
-                  aria-expanded={!isCollapsed}
-                  aria-controls={`nav-group-${sec.key}`}
-                  className="group/sec flex h-5 w-full items-center gap-0.5 rounded-md px-2 text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint transition-colors duration-150 hover:text-muted-foreground"
-                >
-                  <span className="truncate">{t(sec.labelKey)}</span>
-                  <ChevronRight
-                    size={11}
-                    className={cn(
-                      'shrink-0 transition-all ease-smooth-out',
-                      isCollapsed ? 'opacity-70' : 'rotate-90 opacity-0 group-hover/sec:opacity-70',
-                    )}
-                    style={{ transitionDuration: '250ms' }}
-                    aria-hidden
-                  />
-                </button>
+              <Fragment key={sec.key}>
+                <NavGroup id={sec.key} label={t(sec.labelKey)} collapsed={!!collapsed[sec.key]} onToggle={() => toggleSection(sec.key)}>
+                  {items.map(renderNavItem)}
+                </NavGroup>
+                {sec.key === 'work' && (
+                  <SidebarProjects menu={projectMenu} collapsed={!!collapsed.projects} onToggle={() => toggleSection('projects')} onCopyLink={copyLink} />
                 )}
-                {/* Accordion collapse (transitions.dev): grid-rows 1fr↔0fr */}
-                {/* Collapsed means out of the Tab order and the accessibility
-                  * tree too, not only zero height. */}
-                <div
-                  id={`nav-group-${sec.key}`}
-                  inert={isCollapsed || undefined}
-                  aria-hidden={isCollapsed || undefined}
-                  className="grid ease-smooth-out"
-                  style={{
-                    gridTemplateRows: isCollapsed ? '0fr' : '1fr',
-                    transition: 'grid-template-rows 250ms var(--ease-smooth-out)',
-                  }}
-                >
-                  <div className="min-h-0 overflow-hidden">
-                    <div
-                      className="space-y-px pt-0.5 transition-opacity ease-smooth-out"
-                      style={{ opacity: isCollapsed ? 0 : 1, transitionDuration: isCollapsed ? '150ms' : '250ms' }}
-                    >
-                      {items.map(renderNavItem)}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              </Fragment>
             );
           })}
         </nav>

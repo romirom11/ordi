@@ -671,7 +671,7 @@ export class FakeWorkspace {
           if (want) rows = rows.filter((p) => p[column] === want);
         }
         rows = [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        return { data: rows.map((p) => ({ ...this.projectRow(p), health: null, healthAt: null })) };
+        return { data: rows.map((p) => ({ ...this.projectRow(p), health: null, healthAt: null, pinned: null })) };
       }
       case 'GET /projects/:': {
         const p = this.project(seg[1]!);

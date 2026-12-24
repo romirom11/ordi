@@ -4,9 +4,10 @@
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Building2, FileText, Receipt, Search, Sparkles, SquareCheck } from 'lucide-react';
+import { ArrowRight, Building2, FileText, FolderKanban, ListChecks, Receipt, Search, Sparkles, SquareCheck } from 'lucide-react';
 import type { ModuleKey } from '@ordi/shared';
 import { api, qs } from '../lib/api';
+import { sectionPath } from '../lib/projectNav';
 import { useModules } from './ModuleGate';
 import { Kbd, Spinner, cn } from './ui';
 import { useT, extendDict } from '../lib/i18n';
@@ -19,6 +20,8 @@ extendDict({
     'search.hintClose': 'close',
     'search.startTyping': 'Search across the whole workspace',
     'search.kind.task': 'Task',
+    'search.kind.project': 'Project',
+    'search.kind.projectTasks': 'Tasks',
     'search.kind.company': 'Client',
     'search.kind.invoice': 'Invoice',
     'search.kind.page': 'Page',
@@ -31,6 +34,8 @@ extendDict({
     'search.hintClose': 'закрити',
     'search.startTyping': 'Пошук по всьому воркспейсу',
     'search.kind.task': 'Задача',
+    'search.kind.project': 'Проєкт',
+    'search.kind.projectTasks': 'Задачі',
     'search.kind.company': 'Клієнт',
     'search.kind.invoice': 'Рахунок',
     'search.kind.page': 'Сторінка',
@@ -70,6 +75,8 @@ const KIND_MODULE: Record<string, ModuleKey> = {
 
 const KIND_ICON: Record<string, ReactNode> = {
   task: <SquareCheck size={15} className="text-primary" />,
+  project: <FolderKanban size={15} className="text-muted-foreground" />,
+  projectTasks: <ListChecks size={15} className="text-primary" />,
   company: <Building2 size={15} className="text-success" />,
   invoice: <Receipt size={15} className="text-warning" />,
   page: <FileText size={15} className="text-muted-foreground" />,
@@ -93,7 +100,11 @@ export function CommandPalette({ open, onClose, onNavigate, onAsk }: {
     enabled: open && q.length > 1,
   });
   const results = (q.length > 1 ? data?.data ?? [] : [])
-    .filter((r) => { const m = KIND_MODULE[r.kind]; return !m || enabled(m); });
+    .filter((r) => { const m = KIND_MODULE[r.kind]; return !m || enabled(m); })
+    // Projects first: their names are what a person jumps by. Mostly for the
+    // tasks, so those are a row of their own under each.
+    .sort((a, b) => Number(b.kind === 'project') - Number(a.kind === 'project'))
+    .flatMap((r) => (r.kind === 'project' ? [r, { ...r, kind: 'projectTasks', url: sectionPath(r.id, 'tasks') }] : [r]));
 
   // Navigation commands matched client-side against the localized labels.
   const navMatches = q.trim().length > 0

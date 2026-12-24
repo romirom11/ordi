@@ -7,6 +7,7 @@ import { useTabs } from '../../lib/tabs';
 import { StatusIcon, PriorityIcon } from '../ui';
 import { ContextMenu, ConfirmDialog, toast, type ContextMenuEntry } from '../overlays';
 import { PROJECT_STATUSES, STATUS_META } from './pickers';
+import { useProjectPin } from './PinControls';
 import { useT, extendDict } from '../../lib/i18n';
 
 extendDict({
@@ -117,6 +118,7 @@ export function ProjectContextMenu({ project, canWrite, canDelete, onDeleted, on
 
   const meta = STATUS_META[project.status] ?? { color: '#8a8f98', key: '' };
   const url = `/projects/${project.id}`;
+  const pin = useProjectPin(project.id);
 
   const items: ContextMenuEntry[] = [];
   if (canWrite) {
@@ -131,6 +133,7 @@ export function ProjectContextMenu({ project, canWrite, canDelete, onDeleted, on
   }
   items.push({ key: 'newtab', label: t('ctx.openNewTab'), icon: <ExternalLink size={15} />, onSelect: () => tabs?.openInNewTab(url) });
   items.push({ key: 'copy', label: t('ctx.copyLink'), icon: <Link2 size={15} />, onSelect: () => copyToClipboard(appOrigin() + url, t('ctx.linkCopied')) });
+  items.push({ key: 'pin', label: pin.label, icon: pin.icon, onSelect: pin.toggle });
   items.push({ type: 'separator' });
   items.push({ key: 'settings', label: t('ctx.openSettings'), icon: <Settings size={15} />, onSelect: () => (onOpenSettings ? onOpenSettings() : navigate(`${url}?section=settings`)) });
   if (canDelete) {

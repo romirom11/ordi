@@ -159,7 +159,7 @@ describe('rows served as the API serves its tables', () => {
   it('serves projects, statuses, task types, labels, custom fields and companies as their tables', async () => {
     const { api } = workspace();
     const projects = await api.get<{ data: object[] }>('/projects');
-    const listed = ['health', 'healthAt'] as const;
+    const listed = ['health', 'healthAt', 'pinned'] as const;
     expect(keys(projects.data[0])).toEqual([...columns(db.projects), ...listed].sort());
     expectTypeOf<keyof Out<typeof listProjects>[number]>().toEqualTypeOf<keyof ProjectRow | Keys<typeof listed>>();
     const one = await api.get<object>(`/projects/${PROJECTS.web}`);

@@ -69,6 +69,20 @@ export const projectMembers = pgTable('project_members', {
   userIdx: index('project_members_user_idx').on(t.userId),
 }));
 
+/**
+ * Projects a person keeps at hand in the left menu, in their own order. A pin
+ * outlives losing access to its project: it is left out while the project is
+ * closed to them (listProjects) and is back with the access.
+ */
+export const projectPins = pgTable('project_pins', {
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.userId, t.projectId] }),
+}));
+
 /** Project milestones (Linear-style overview checklist). */
 export const milestones = pgTable('milestones', {
   id: pk(),

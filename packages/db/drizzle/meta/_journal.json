@@ -582,6 +582,13 @@
       "when": 1798072321892,
       "tag": "0082_recurring_invoice_sending",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1798073591619,
+      "tag": "0083_project_pins",
+      "breakpoints": true
     }
   ]
 }

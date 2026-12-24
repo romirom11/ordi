@@ -46,6 +46,7 @@ import { RailResizeHandle, useRailWidth } from '../components/RailResize';
 import { useT, extendDict } from '../lib/i18n';
 import { DateField } from '../components/DatePicker';
 import { useHasTeammates } from '../lib/solo';
+import { PinButton } from '../components/project/PinControls';
 import { AssistantHere, useAssistantList } from '../components/assistant/AssistantContext';
 import { namedFilters, oneFilter } from '../components/assistant/listFilters';
 
@@ -355,6 +356,7 @@ function ProjectHeader({ project, loading, canWrite, canDelete, tab, onTab, onDe
           </h1>
         )}
         <span className="shrink-0 font-mono text-[11px] text-faint">{project.key}</span>
+        <PinButton projectId={project.id} name={project.name} className="-ml-1" />
 
         <nav className="ml-auto flex shrink-0 items-center gap-0.5">
           {sections.map((s) => (

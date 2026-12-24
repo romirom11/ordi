@@ -100,6 +100,21 @@ describe('update_project', () => {
   });
 });
 
+describe('pinning a project', () => {
+  it('pins by key, at a place, and takes the pin off', async () => {
+    const fake = fakeOrdi(null);
+    const calls: Row[] = [];
+    fake.client.post = async <T>(path: string, input?: unknown): Promise<T> => { calls.push({ path, input }); return { projectId: PROJECT_ID, pinned: 0 } as T; };
+    fake.client.del = async <T>(path: string): Promise<T> => { calls.push({ path }); return { projectId: PROJECT_ID, pinned: null } as T; };
+    const client = await connect(fake.client);
+    await client.callTool({ name: 'pin_project', arguments: { project: 'content' } });
+    await client.callTool({ name: 'pin_project', arguments: { project: 'CONTENT', position: 0 } });
+    await client.callTool({ name: 'pin_project', arguments: { project: 'CONTENT', pinned: false } });
+    const path = `/projects/${PROJECT_ID}/pin`;
+    expect(calls).toEqual([{ path, input: { position: undefined } }, { path, input: { position: 0 } }, { path }]);
+  });
+});
+
 describe('project rates', () => {
   function withRates(rows: Row[]) {
     const fake = fakeOrdi(null);

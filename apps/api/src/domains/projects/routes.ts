@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { getDb, schema, eq, ne, and, inArray, isNull, isNotNull, asc, sql } from '@ordi/db';
 import { ulid } from 'ulid';
 import {
-  projectInputSchema, projectUpdateSchema, projectMemberInputSchema,
+  projectInputSchema, projectPinInputSchema, projectUpdateSchema, projectMemberInputSchema,
   taskStatusInputSchema, taskStatusOrderSchema, taskTypeInputSchema, projectTypeInputSchema, projectTypeOrderSchema,
   projectTemplateInputSchema, projectRepositoryInputSchema, gitAutomationRuleInputSchema,
 } from '@ordi/shared';
@@ -138,6 +138,14 @@ export function projectsRoutes() {
 
   app.post('/projects/:id/restore', guard('projects.delete'), async (c) =>
     c.json(await svc.restoreProject(currentActor(c), c.req.param('id'))));
+
+  // The caller's own left menu: anyone who can open a project may pin it.
+  app.post('/projects/:id/pin', async (c) => {
+    const { position } = projectPinInputSchema.parse(await c.req.json());
+    return c.json(await svc.pinProject(currentActor(c), c.req.param('id'), position));
+  });
+
+  app.delete('/projects/:id/pin', async (c) => c.json(await svc.unpinProject(currentActor(c), c.req.param('id'))));
 
   // ── Members ──
   app.get('/projects/:id/members', async (c) => c.json({ data: await svc.listMembers(currentActor(c), c.req.param('id')) }));
