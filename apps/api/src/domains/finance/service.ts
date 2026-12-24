@@ -26,6 +26,7 @@ import { sendEmailNow } from '../../lib/email';
 import { pickSender, runtimeConfig, type MailSender } from '../../lib/runtime-config';
 import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templates';
 import { nextNumber } from './numbering';
+import { isHiddenPayroll, payrollHidden, withoutPayroll } from './payroll';
 import { resumeDate } from './schedule';
 import { env } from '../../env';
 import { printedOf, renderInvoicePdf } from './pdf';
@@ -1116,21 +1117,24 @@ function monthlyFactor(interval: string): number {
   }
 }
 
-export async function listRecurringPayments(params: { active?: string }) {
+/** Payroll is left out for a reader who may not see it (payroll.ts); `payrollHidden` says so. */
+export async function listRecurringPayments(actor: Actor, params: { active?: string }) {
   const { db } = getDb();
   const activeFilter = params.active === undefined
     ? undefined
     : eq(schema.recurringPayments.isActive, params.active === 'true' || params.active === '1');
-  return db.select().from(schema.recurringPayments).where(and(
+  const data = await db.select().from(schema.recurringPayments).where(and(
     isNull(schema.recurringPayments.deletedAt),
+    withoutPayroll(actor, 'recurring_payment', schema.recurringPayments.id),
     activeFilter,
   )).orderBy(asc(schema.recurringPayments.nextDate));
+  return { data, payrollHidden: await payrollHidden(actor, 'recurring_payment') };
 }
 
-async function loadRecurringPayment(id: string) {
+async function loadRecurringPayment(actor: Actor, id: string) {
   const { db } = getDb();
   const [row] = await db.select().from(schema.recurringPayments)
-    .where(and(eq(schema.recurringPayments.id, id), isNull(schema.recurringPayments.deletedAt)));
+    .where(and(eq(schema.recurringPayments.id, id), isNull(schema.recurringPayments.deletedAt), withoutPayroll(actor, 'recurring_payment', schema.recurringPayments.id)));
   if (!row) throw err.notFound('Recurring payment not found');
   return row;
 }
@@ -1159,7 +1163,7 @@ export async function createRecurringPayment(actor: Actor, input: any): Promise<
 
 export async function updateRecurringPayment(actor: Actor, id: string, input: any) {
   const { db } = getDb();
-  const before = await loadRecurringPayment(id);
+  const before = await loadRecurringPayment(actor, id);
   assertVersion(before, input.version, before);
   const patch: Record<string, unknown> = {};
   for (const k of ['name', 'vendor', 'companyId', 'currency', 'interval', 'nextDate', 'category', 'notes', 'isActive', 'autoCreateExpense']) {
@@ -1173,22 +1177,25 @@ export async function updateRecurringPayment(actor: Actor, id: string, input: an
   await db.update(schema.recurringPayments).set(patch)
     .where(and(eq(schema.recurringPayments.id, id), eq(schema.recurringPayments.version, before.version)));
   await writeActivity(db, { entityType: 'recurring_payment', entityId: id, action: 'updated', before, after: patch, actorId: actor.userId, actorType: actor.actorType });
-  return loadRecurringPayment(id);
+  // Moved to a payroll category, it is out of this person's sight from now on.
+  if (await isHiddenPayroll(actor, 'recurring_payment', id)) return { id, payrollHidden: true };
+  return loadRecurringPayment(actor, id);
 }
 
 export async function deleteRecurringPayment(actor: Actor, id: string) {
   const { db } = getDb();
-  await loadRecurringPayment(id);
+  await loadRecurringPayment(actor, id);
   await db.update(schema.recurringPayments).set({ deletedAt: new Date() }).where(eq(schema.recurringPayments.id, id));
   await writeActivity(db, { entityType: 'recurring_payment', entityId: id, action: 'deleted', actorId: actor.userId, actorType: actor.actorType });
 }
 
 /** Monthly-normalized totals per currency + upcoming payments in the next 30 days. */
-export async function recurringPaymentsSummary() {
+export async function recurringPaymentsSummary(actor: Actor) {
   const { db } = getDb();
   const rows = await db.select().from(schema.recurringPayments).where(and(
     isNull(schema.recurringPayments.deletedAt),
     eq(schema.recurringPayments.isActive, true),
+    withoutPayroll(actor, 'recurring_payment', schema.recurringPayments.id),
   ));
   const monthlyTotal: Record<string, number> = {};
   for (const r of rows) {
@@ -1204,7 +1211,7 @@ export async function recurringPaymentsSummary() {
     .filter((r) => r.nextDate >= todayStr && r.nextDate <= horizonStr)
     .sort((a, b) => a.nextDate.localeCompare(b.nextDate))
     .map((r) => ({ id: r.id, name: r.name, amount: Number(r.amount), currency: r.currency, date: r.nextDate }));
-  return { monthlyTotal, upcoming };
+  return { monthlyTotal, upcoming, payrollHidden: await payrollHidden(actor, 'recurring_payment') };
 }
 
 // ─── Settings: tax rates / reminders / email templates / number sequences ──────

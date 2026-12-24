@@ -21,6 +21,7 @@ import { useAssistantList } from '../assistant/AssistantContext';
 import { namedFilters, oneFilter } from '../assistant/listFilters';
 import { usePersistedState, savePref, stringPref } from '../../lib/prefs';
 import { currencyOptions } from '../../lib/currency';
+import { PayrollHidden } from './notices';
 import { useDefaultCurrency } from './workspace';
 import {
   Badge, Button, Card, EmptyState, Input, Select, Skeleton, Spinner, cn, fmtMoney, fmtDate,
@@ -177,11 +178,11 @@ export function TransactionsTab() {
   const accountsQ = useLedgerAccounts();
   const txQ = useQuery({
     queryKey: ['ledger-transactions', accountId, from, to],
-    queryFn: () => api.get<{ data: LedgerTx[] }>('/ledger/transactions' + qs({ accountId, from, to, limit: 100 })),
+    queryFn: () => api.get<{ data: LedgerTx[]; payrollHidden?: boolean }>('/ledger/transactions' + qs({ accountId, from, to, limit: 100 })),
   });
   const incomeQ = useQuery({
     queryKey: ['ledger-transactions', 'income', from, to],
-    queryFn: () => api.get<{ data: LedgerTx[] }>('/ledger/transactions' + qs({ sourceType: 'income', from, to, limit: 200 })),
+    queryFn: () => api.get<{ data: LedgerTx[]; payrollHidden?: boolean }>('/ledger/transactions' + qs({ sourceType: 'income', from, to, limit: 200 })),
   });
   const projectsQ = useQuery({
     queryKey: ['projects', 'ledger'],
@@ -371,6 +372,7 @@ export function TransactionsTab() {
           })}
         </div>
       )}
+      {txQ.data?.payrollHidden && <PayrollHidden />}
 
       <ConfirmDialog
         open={!!toVoid}

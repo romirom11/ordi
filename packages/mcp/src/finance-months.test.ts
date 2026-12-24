@@ -40,7 +40,7 @@ describe('get_money_by_month', () => {
 
   it('says when payroll was left out', async () => {
     const { call } = await connect(true);
-    expect((await call('get_money_by_month')).note).toContain('finance.read_costs or people.read_compensation');
+    expect((await call('get_money_by_month')).note).toBe('Payroll was recorded in this period and is not in moneyOut: that needs finance.read_costs.');
   });
 
   it('takes only whole dates', async () => {

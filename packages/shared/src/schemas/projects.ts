@@ -76,6 +76,8 @@ export interface ProjectBudgetView {
   outlook: { openTasks: number; estimatedTasks: number; hoursLeft: number; hoursPerWeek: number | null };
   /** finance.read. null: no money budget. */
   money?: ProjectBudgetMoney | null;
+  /** The workspace has payroll among its expenses and the money is counted without it: that needs finance.read_costs. It does not say whether this project has any. */
+  payrollHidden?: true;
   /** finance.read_costs: labour, per currency, for the budget's period; and the margin on the hours when both are in one currency. */
   costs?: { currency: string; amount: number }[];
   margin?: { amount: number; percent: number; currency: string } | null;

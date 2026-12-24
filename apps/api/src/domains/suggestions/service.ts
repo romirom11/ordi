@@ -405,7 +405,7 @@ export async function acceptSuggestion(actor: Actor, id: string, input: Suggesti
     const args = action.args(values);
     await tx.update(suggestions).set({
       status: 'accepted', decidedAt: now, action: action.id, outcome: null, result: null, error: null, snoozedUntil: null,
-      facts: fresh.facts, fingerprint: fresh.fingerprint, edits: { ...row.edits, [action.id]: mine }, seenAt: row.seenAt ?? now,
+      facts: fresh.facts, permissions: fresh.permissions, fingerprint: fresh.fingerprint, edits: { ...row.edits, [action.id]: mine }, seenAt: row.seenAt ?? now,
     }).where(eq(suggestions.id, id));
     return { state: 'run' as const, row: { id, userId: row.userId }, tool: action.tool, args };
   });
@@ -435,8 +435,8 @@ async function decide(actor: Actor, id: string, now: Date, set: Partial<Suggesti
   // Closed by itself meanwhile: nothing to put off or dismiss.
   if (isLive(row)) {
     await getDb().db.update(suggestions)
-      // With the fingerprint the person was looking at, so what they saw is what stays silent.
-      .set({ ...set, fingerprint: row.fingerprint, facts: row.facts, seenAt: row.seenAt ?? now, error: null })
+      // With the fingerprint the person was looking at, so what they saw is what stays silent; and what these facts take to read.
+      .set({ ...set, fingerprint: row.fingerprint, facts: row.facts, permissions: row.permissions, seenAt: row.seenAt ?? now, error: null })
       .where(and(eq(suggestions.id, id), inArray(suggestions.status, LIVE)));
     tellPeople([actor.userId]);
   } else if (row.status !== 'resolved' && row.status !== set.status) throw err.domain('This suggestion is already decided');

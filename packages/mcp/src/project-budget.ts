@@ -17,7 +17,7 @@ export function registerProjectBudgetTools(server: McpServer, client: OrdiClient
     + 'Each part: budget (null: none set for it), which is what a person set plus the accepted change orders in changes, used and share, forecast at the end with its basis (estimates: what is left on open tasks; pace: the last four weeks up to the end date or the month\'s end), or missing with why there is no forecast; '
     + 'runsOut, the day it ends at the present pace when that is before the project ends; state ok, high (75% used), forecast_over or used_up. '
     + 'used money is billable hours at their own rates plus expenses in the budget\'s currency. Beside it and in no total: unratedHours, otherCurrencies, otherChanges (change orders accepted in another currency), and hours that are notBillable. '
-    + 'Never add currencies together. costs and margin only with finance.read_costs.', {
+    + 'Never add currencies together. costs and margin only with finance.read_costs. payrollHidden: the workspace has payroll among its expenses and the money here is counted without it, which needs finance.read_costs too; it does not say that this project has any.', {
     project: projectArg(),
   }, ({ project }) => wrap(async () => withUrl(await client.get<ProjectBudgetView>(apiPath`/projects/${await resolveProjectId(client, project)}/budget`))));
 

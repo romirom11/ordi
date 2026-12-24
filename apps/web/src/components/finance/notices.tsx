@@ -1,7 +1,18 @@
-/** What a Finance list says when its data did not load (queryState.ts). */
+/** What a Finance list says when its data did not load (queryState.ts), or not all of it is for this person. */
 import { AlertTriangle, RotateCw } from 'lucide-react';
-import { useT } from '../../lib/i18n';
+import { extendDict, useT } from '../../lib/i18n';
 import { Button, cn } from '../ui';
+
+extendDict({
+  en: { 'finance.payrollHidden': 'Payroll is not shown here and is not in the totals: you have no access to costs.' },
+  uk: { 'finance.payrollHidden': 'Зарплати тут не показано й не враховано в підсумках: у вас немає доступу до собівартості.' },
+});
+
+/** Payroll was left out of a list and its totals. */
+export function PayrollHidden() {
+  const t = useT();
+  return <p className="text-xs text-muted-foreground">{t('finance.payrollHidden')}</p>;
+}
 
 /**
  * A first load that failed. Deliberately not an empty state: "no invoices" or

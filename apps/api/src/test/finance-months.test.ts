@@ -141,7 +141,7 @@ describe('money in and money out', () => {
     });
   });
 
-  it('shows payroll only to those who may see costs or pay, and says when it is left out', async () => {
+  it('shows payroll only to those who may see costs, and says when it is left out', async () => {
     const team = (await ok(owner.post('/ledger/accounts', { name: 'Designers', type: 'expense', parentId: accounts['5000'] }))).id;
     const { id: categoryId } = await ok(owner.post('/expense-categories', { name: 'Salaries', accountId: team }));
     await expense(3000, '2024-01-25', { categoryId });
@@ -153,7 +153,7 @@ describe('money in and money out', () => {
     };
     expect(await out(['finance.read'])).toEqual([20, true]);
     expect(await out(['finance.read', 'finance.read_costs'])).toEqual([3520, false]);
-    expect(await out(['finance.read', 'people.read_compensation'])).toEqual([3520, false]);
+    expect(await out(['finance.read', 'people.read_compensation'])).toEqual([20, true]);
   });
 });
 

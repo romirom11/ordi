@@ -15,16 +15,17 @@ const ANSWERS: Record<string, unknown> = {
   ] },
   'POST /expenses': { id: 'e9' },
   'PATCH /expenses/e1': ROW,
+  'PATCH /expenses/e2': { id: 'e2', payrollHidden: true },
 };
 
-async function connect(expenses: unknown[] = [ROW]) {
+async function connect(expenses: unknown[] = [ROW], more: object = {}) {
   const api = new OrdiClient({ baseUrl: 'http://test', token: 't' });
   const requests: string[] = [];
   const writes: unknown[] = [];
   const answer = (method: string) => async (path: string, body?: unknown): Promise<any> => {
     requests.push(`${method} ${path}`);
     if (method !== 'GET') writes.push(body);
-    return path.startsWith('/expenses') && method === 'GET' ? { data: expenses } : ANSWERS[`${method} ${path}`] ?? { ok: true };
+    return path.startsWith('/expenses') && method === 'GET' ? { data: expenses, ...more } : ANSWERS[`${method} ${path}`] ?? { ok: true };
   };
   api.get = answer('GET'); api.post = answer('POST'); api.patch = answer('PATCH'); api.del = answer('DELETE');
   const client = new Client({ name: 'test', version: '0' });
@@ -46,6 +47,14 @@ describe('expense tools', () => {
     });
     await call('list_expenses', { category: 'none' });
     expect(requests.at(-1)).toBe('GET /expenses?categoryId=none');
+  });
+
+  it('says when payroll was left out, and when a correction made the expense payroll', async () => {
+    const note = async (more: object) => (await (await connect([ROW], more)).call('list_expenses')).note;
+    expect(await note({ payrollHidden: true })).toBe('Payroll expenses are not in the list or the totals: they are shown in ordi to people with finance.read_costs, and never in a messenger.');
+    expect(await note({ payrollHidden: false })).toBeUndefined();
+    const { call } = await connect();
+    expect(await call('update_expense', { expenseId: 'e2', category: 'Travel' })).toEqual({ id: 'e2', note: expect.stringContaining('no longer sees it') });
   });
 
   it('records one with its category, project and the project’s client', async () => {

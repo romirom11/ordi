@@ -2,7 +2,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 
-export interface ExpenseCategory { id: string; name: string; accountId?: string | null }
+export interface ExpenseCategory {
+  id: string; name: string; accountId?: string | null;
+  /** What is filed here is shown only to those who may see costs. */
+  payroll?: boolean;
+}
 
 export function useExpenseCategories() {
   return useQuery({

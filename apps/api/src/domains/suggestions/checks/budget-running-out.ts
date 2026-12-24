@@ -12,12 +12,16 @@
  *   finance. Who may not see money gets a card about the hours that says
  *   nothing of it. When it is the money that is worse, that card goes to the
  *   next who may see it, beside the lead's.
+ * - Payroll counts only for finance.read_costs. A card for anyone else is
+ *   about the money without it, and when payroll makes it worse, the next who
+ *   may see costs gets one of their own.
  */
 import { sql } from '@ordi/db';
 import {
   projectAccessRank, projectBudgetPath, projectPath,
   type AccessContext, type BudgetPart, type BudgetState, type ProjectBudgetHours, type ProjectBudgetMoney, type SuggestionReason,
 } from '@ordi/shared';
+import { hasPayroll, payrollExpenses } from '../../finance/payroll';
 import { loadBudgets, revOf, type ProjectBudget } from '../../projects/budget';
 import { peopleAccess, projectVisibilities } from '../access';
 import { defineCheck, type ActionField, type DescribeContext, type FieldValues, type Match, type SuggestionAction, type SuggestionLocale } from '../check';
@@ -59,13 +63,19 @@ interface Facts {
   targetDate: string | null;
   /** Hours the money does not count. */
   unratedHours: number;
+  /** The workspace has payroll and this reader's money is counted without it. */
+  payrollLeftOut?: boolean;
   /** The budget these numbers are of, as this reader sees it: raising another one is refused. */
   rev: string;
   /** A project admin may raise it. */
   canRaise: boolean;
 }
 
-interface Row { id: string; name: string; lead_id: string | null; owner_id: string | null; target_date: string | null }
+interface Row {
+  id: string; name: string; lead_id: string | null; owner_id: string | null; target_date: string | null;
+  /** Something of the last weeks besides payroll: without it the project is over for who does not see payroll. */
+  running: boolean;
+}
 
 export const budgetRunningOut = defineCheck<Facts>({
   kind: 'budget_running_out',
@@ -83,7 +93,10 @@ export const budgetRunningOut = defineCheck<Facts>({
     if (subjectIds && !subjectIds.length) return [];
     const recent = new Date(now.getTime() - RECENT_DAYS * 86_400_000).toISOString();
     const projects = await db.execute(sql`
-      select p.id, p.name, p.lead_id, c.owner_id, p.target_date
+      select p.id, p.name, p.lead_id, c.owner_id, p.target_date,
+        (exists (select 1 from time_entries te where te.project_id = p.id and te.started_at > ${recent}::timestamptz)
+          or exists (select 1 from expenses e where e.project_id = p.id and e.deleted_at is null and e.date > ${recent.slice(0, 10)}
+            and not exists (select 1 from ${payrollExpenses} pay where pay.id = e.id))) as running
       from project_budgets pb
       join projects p on p.id = pb.project_id and p.deleted_at is null and p.status = 'active'
       left join companies c on c.id = p.company_id
@@ -95,17 +108,18 @@ export const budgetRunningOut = defineCheck<Facts>({
     const budgets = new Map((await loadBudgets(db, now, projects.map((p) => p.id))).map((b) => [b.projectId, b]));
     const due = projects.filter((p) => {
       const b = budgets.get(p.id)!;
-      return RANK[b.hours.state] > 0 || (b.money !== null && RANK[b.money.state] > 0);
+      return RANK[b.hours.state] > 0 || [b.money, b.moneyWithoutPayroll].some((m) => m && RANK[m.state] > 0);
     });
     if (!due.length) return [];
 
     const holders = await peopleWith(db, ['finance.read', 'finance.write']);
     const access = await peopleAccess(db, [...due.flatMap((p) => [p.lead_id, p.owner_id]), ...holders]);
     const visibilities = await projectVisibilities(db, due.map((p) => p.id));
+    const payroll = await hasPayroll('expense', db);
     return due.flatMap((p) => {
       const rank = (id: string): number => projectAccessRank(access.get(id)!, { visibility: visibilities.get(p.id)!, projectId: p.id });
       const people = [...new Set([p.lead_id, p.owner_id, ...holders])].filter((id): id is string => !!id && !!access.get(id)?.permissions.has('projects.read') && rank(id) > 0);
-      return ofProject(p, budgets.get(p.id)!, people, access, rank);
+      return ofProject(p, budgets.get(p.id)!, people, access, rank, payroll);
     });
   },
 
@@ -129,35 +143,54 @@ const isMoney = (p: ProjectBudgetHours | ProjectBudgetMoney): p is ProjectBudget
 /** How much of it, by the forecast when that is what the level is about. */
 const shareOf = (p: BudgetPart): number => (p.state === 'forecast_over' ? p.forecast! / p.budget! : p.share ?? 0);
 
-function ofProject(p: Row, b: ProjectBudget, people: string[], access: ReadonlyMap<string, AccessContext>, rank: (id: string) => number): Match<Facts>[] {
-  const mayMoney = (id: string): boolean => access.get(id)!.permissions.has('finance.read');
-  const [first] = people;
-  if (!first) return [];
-  const cardFor = (id: string, parts: (ProjectBudgetHours | ProjectBudgetMoney)[]): Match<Facts> => {
+/** What a person may see of a budget: the hours, the money without payroll, all of it. */
+type Sight = 0 | 1 | 2;
+
+function ofProject(p: Row, b: ProjectBudget, people: string[], access: ReadonlyMap<string, AccessContext>, rank: (id: string) => number, payroll: boolean): Match<Facts>[] {
+  const sightOf = (id: string): Sight => {
+    const { permissions } = access.get(id)!;
+    return !permissions.has('finance.read') ? 0 : permissions.has('finance.read_costs') ? 2 : 1;
+  };
+  const partsFor = (sight: Sight): (ProjectBudgetHours | ProjectBudgetMoney)[] => {
+    if (sight < 2 && !p.running) return [];
+    const money = sight === 2 ? b.money : sight === 1 ? b.moneyWithoutPayroll : null;
+    return [...(money ? [money] : []), ...(b.hours.budget === null ? [] : [b.hours])];
+  };
+  const cardFor = (id: string, sight: Sight, parts: (ProjectBudgetHours | ProjectBudgetMoney)[]): Match<Facts> => {
     const worst = [...parts].sort((x, y) => RANK[y.state] - RANK[x.state] || shareOf(y) - shareOf(x));
     const top = worst[0]!;
-    const withMoney = parts.some(isMoney);
+    const own = parts.find(isMoney);
+    // Payroll is in its numbers, or is all there is to it.
+    const withPay = sight === 2 && (!p.running || own?.used !== b.moneyWithoutPayroll?.used);
     return {
       // Somebody else's card may say other things: it is another card.
       subjectType: 'project', subjectId: p.id, subjectKey: [p.id, id, top.state, ...(top.month ? [top.month] : [])].join(':'), projectId: p.id, people: [id],
-      permissions: withMoney ? ['finance.read'] : [],
+      permissions: [...(own ? ['finance.read' as const] : []), ...(withPay ? ['finance.read_costs' as const] : [])],
       facts: {
         projectId: p.id, name: p.name, state: top.state, parts: worst.filter((x) => RANK[x.state] > 0).map(factsOf),
         hoursLeft: Math.round(b.outlook.hoursLeft), openTasks: b.outlook.openTasks, hoursPerWeek: b.outlook.hoursPerWeek && Math.round(b.outlook.hoursPerWeek),
         targetDate: p.target_date?.slice(0, 10) || null,
-        unratedHours: withMoney ? Math.round(b.money!.unratedHours) : 0, rev: revOf(withMoney ? b.set : { ...b.set, money: null })!, canRaise: rank(id) >= 3,
+        unratedHours: own ? Math.round(own.unratedHours) : 0, rev: revOf(own ? b.set : { ...b.set, money: null })!, canRaise: rank(id) >= 3,
+        ...(own && sight === 1 && payroll ? { payrollLeftOut: true } : {}),
       },
       fingerprint: JSON.stringify([top.state, top.month, ...parts.map((x) => [isMoney(x) ? x.currency : 'h', x.budget])]),
       score: scoreOf(top),
     };
   };
 
-  const hours = b.hours.budget === null ? [] : [b.hours];
-  if (mayMoney(first)) return [cardFor(first, [...(b.money ? [b.money] : []), ...hours])];
-  const out = RANK[b.hours.state] > 0 ? [cardFor(first, hours)] : [];
-  const other = people.find(mayMoney);
-  // The lead hears of the hours; the money is worth a second card only when it is worse.
-  if (b.money && other && RANK[b.money.state] > RANK[b.hours.state]) out.push(cardFor(other, [b.money, ...hours]));
+  // The first person hears of it; one who sees more than they do gets a card of their own only when that is worse.
+  const out: Match<Facts>[] = [];
+  let seen = -1;
+  let told = 0;
+  for (const id of people) {
+    const sight = sightOf(id);
+    if (sight <= seen) continue;
+    seen = sight;
+    const parts = partsFor(sight);
+    const level = Math.max(0, ...parts.map((x) => RANK[x.state]));
+    if (level > told) out.push(cardFor(id, sight, parts));
+    told = Math.max(told, level);
+  }
   return out;
 }
 
@@ -235,6 +268,8 @@ function restsOn(f: Facts, ctx: DescribeContext): SuggestionReason[] {
       href: `${projectPath(f.projectId)}?section=settings`,
     });
   }
+  // Said of every project alike: it does not tell that this one has any.
+  if (f.payrollLeftOut) out.push({ text: say(ctx, { en: 'Payroll is not counted here: you have no access to costs', uk: 'Зарплати тут не враховано: у вас немає доступу до собівартості' }) });
   return out;
 }
 

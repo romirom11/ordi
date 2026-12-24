@@ -34,6 +34,7 @@ extendDict({
     'expenses.categoryName': 'Category name',
     'expenses.amountRequired': 'Enter an amount above zero',
     'expenses.descriptionPlaceholder': 'What was bought',
+    'expenses.payrollCategory': 'This category is for payroll. You have no access to costs, so you will not see this expense once it is saved.',
   },
   uk: {
     'expenses.new': 'Нова витрата',
@@ -47,6 +48,7 @@ extendDict({
     'expenses.categoryName': 'Назва категорії',
     'expenses.amountRequired': 'Введіть суму, більшу за нуль',
     'expenses.descriptionPlaceholder': 'Що купили',
+    'expenses.payrollCategory': 'Це категорія для зарплат. У вас немає доступу до собівартості, тож після збереження ви не побачите цієї витрати.',
   },
 });
 
@@ -123,12 +125,16 @@ function CategoryPicker({ value, current, onChange, name, setName }: {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!create.isPending) setName(null); }
   };
   if (name === null) {
+    const vanishes = !can('finance.read_costs') && categories?.find((c) => c.id === value)?.payroll;
     return (
-      <Picker
-        label={t('finance.category')} value={value} onChange={onChange}
-        options={options(t('expenses.noCategory'), withCurrent(categories, current?.categoryId, current?.categoryName ?? ''))}
-        footer={can('finance.settings') ? <MenuItem icon={<Plus size={14} />} onSelect={() => setName('')}>{t('expenses.newCategory')}</MenuItem> : undefined}
-      />
+      <div className="space-y-1">
+        <Picker
+          label={t('finance.category')} value={value} onChange={onChange}
+          options={options(t('expenses.noCategory'), withCurrent(categories, current?.categoryId, current?.categoryName ?? ''))}
+          footer={can('finance.settings') ? <MenuItem icon={<Plus size={14} />} onSelect={() => setName('')}>{t('expenses.newCategory')}</MenuItem> : undefined}
+        />
+        {vanishes && <p role="status" className="text-xs text-muted-foreground">{t('expenses.payrollCategory')}</p>}
+      </div>
     );
   }
   return (

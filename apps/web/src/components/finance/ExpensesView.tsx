@@ -20,6 +20,7 @@ import { Button, EmptyState, IconButton, Skeleton, cn, fmtDate, fmtMoney } from 
 import { ExpenseDialog, useExpenseProjects, type Expense } from './ExpenseDialog';
 import { useExpenseCategories } from './expenseCategories';
 import { sumByCurrency } from './money';
+import { PayrollHidden } from './notices';
 import { PeriodPicker, presetRange, useFinancePeriod } from './period';
 import { queryView } from './queryState';
 import { RecurringExpensesSection } from './subscriptions';
@@ -74,7 +75,7 @@ export function ExpensesView() {
 
   const expenses = useQuery({
     queryKey: ['expenses', from, to, categoryId, projectId],
-    queryFn: () => api.get<{ data: Expense[] }>('/expenses' + qs({ from, to, categoryId, projectId })),
+    queryFn: () => api.get<{ data: Expense[]; payrollHidden?: boolean }>('/expenses' + qs({ from, to, categoryId, projectId })),
     placeholderData: (prev) => prev,
   });
   const rows = expenses.data?.data ?? [];
@@ -165,6 +166,7 @@ export function ExpensesView() {
             ))}
           </div>
         )}
+        {expenses.data?.payrollHidden && <PayrollHidden />}
       </section>
 
       {dialog && <ExpenseDialog expense={dialog.expense} onClose={() => setDialog(null)} />}

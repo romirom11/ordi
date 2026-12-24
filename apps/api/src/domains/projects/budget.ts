@@ -12,6 +12,10 @@
  * it without learning of it: that is why the hours have their own period, and
  * why a stale edit is told by what the reader saw (`rev`) and not by the row's
  * version, which moves with the money too.
+ *
+ * Payroll booked on a project is used money only for finance.read_costs. For
+ * everyone else the money is counted without it (`moneyWithoutPayroll`), and
+ * the view says that payroll is left out, whether this project has any or not.
  */
 import { createHash } from 'node:crypto';
 import { getDb, schema, eq, sql } from '@ordi/db';
@@ -23,6 +27,7 @@ import type { Actor } from '../../context';
 import { assertProject, isGuest } from '../../core/access';
 import { writeActivity } from '../../core/activity';
 import { err } from '../../lib/errors';
+import { payrollExpenses, payrollHidden, seesPayroll } from '../finance/payroll';
 import { costPieces, workspaceCurrency } from '../finance/profitability';
 import { workCalendar } from '../suggestions/calendar';
 import type { CheckReader } from '../suggestions/check';
@@ -70,7 +75,7 @@ function budgetDay(now: Date, workspaceDay: string): string {
 /* ─────────────────────────── What is used, for many projects at once ─────────────────────────── */
 
 interface EntryGroup { billable: boolean; unrated: boolean; currency: string | null; rate: number; secs: number; monthSecs: number; recentSecs: number }
-interface ExpenseSum { currency: string; amount: number; monthAmount: number }
+interface ExpenseSum { currency: string; amount: number; monthAmount: number; payroll: boolean }
 
 /** An accepted change order as a budget counts it: money before tax, in the month it was accepted. */
 interface Change { quoteId: string; number: string; title: string; acceptedOn: string; hours: number; amount: number; currency: string }
@@ -79,7 +84,10 @@ export interface ProjectBudget {
   projectId: string;
   set: SetBudget;
   hours: ProjectBudgetHours;
+  /** Everything counted: for finance.read_costs. */
   money: ProjectBudgetMoney | null;
+  /** For everyone else who sees money. */
+  moneyWithoutPayroll: ProjectBudgetMoney | null;
   outlook: ProjectBudgetView['outlook'];
 }
 
@@ -115,8 +123,9 @@ export async function loadBudgets(db: CheckReader, now: Date, projectIds: readon
     group by 1, 2, 3, 4, 5`) as unknown as { project_id: string; billable: boolean; unrated: boolean; currency: string | null; rate: string; secs: string; month_secs: string | null; recent_secs: string | null; first_at: string | Date; of_today: boolean }[]);
 
   const expenses = grouped(await db.execute(sql`
-    select project_id, currency, sum(amount) as amount, sum(amount) filter (where left(date, 7) = ${month}) as month_amount
-    from expenses where deleted_at is null and project_id = ${ids} group by 1, 2`) as unknown as { project_id: string; currency: string; amount: string; month_amount: string | null }[]);
+    select e.project_id, e.currency, pay.id is not null as payroll, sum(e.amount) as amount, sum(e.amount) filter (where left(e.date, 7) = ${month}) as month_amount
+    from expenses e left join ${payrollExpenses} pay on pay.id = e.id
+    where e.deleted_at is null and e.project_id = ${ids} group by 1, 2, 3`) as unknown as { project_id: string; currency: string; payroll: boolean; amount: string; month_amount: string | null }[]);
 
   // Closed and deleted tasks matter only for the time they add to a parent.
   const tasks = grouped(await db.execute(sql`
@@ -153,7 +162,7 @@ export async function loadBudgets(db: CheckReader, now: Date, projectIds: readon
         billable: r.billable, unrated: r.unrated, currency: r.currency, rate: Number(r.rate),
         secs: Number(r.secs), monthSecs: Number(r.month_secs ?? 0), recentSecs: Number(r.recent_secs ?? 0),
       })),
-      expenses: (expenses.get(p.id) ?? []).map((e) => ({ currency: e.currency, amount: Number(e.amount), monthAmount: Number(e.month_amount ?? 0) })),
+      expenses: (expenses.get(p.id) ?? []).map((e) => ({ currency: e.currency, amount: Number(e.amount), monthAmount: Number(e.month_amount ?? 0), payroll: e.payroll })),
       changes: (changes.get(p.id) ?? []).map((c): Change => ({
         quoteId: c.id, number: c.number, title: quoteLineTitle(c.line ?? ''), acceptedOn: c.accepted_on, hours: Number(c.hours ?? 0), amount: Number(c.amount), currency: c.currency,
       })),
@@ -164,6 +173,7 @@ export async function loadBudgets(db: CheckReader, now: Date, projectIds: readon
       projectId: p.id, set,
       hours: hoursPart(set.hours, facts),
       money: set.money && moneyPart(set.money, facts),
+      moneyWithoutPayroll: set.money && moneyPart(set.money, { ...facts, expenses: facts.expenses.filter((e) => !e.payroll) }),
       outlook: {
         openTasks: work.left.open, estimatedTasks: work.estimatesInHours ? work.left.estimated : 0, hoursLeft: work.estimatesInHours ? work.left.hours : 0,
         hoursPerWeek: perDay === null ? null : round2(perDay * workingDays.length),
@@ -264,10 +274,12 @@ async function assertTeam(actor: Actor, projectId: string, role: 'viewer' | 'adm
 export async function readBudget(actor: Actor, projectId: string, now = new Date()): Promise<ProjectBudgetView> {
   await assertTeam(actor, projectId, 'viewer');
   const [b] = await loadBudgets(getDb().db, now, [projectId]);
-  const { set, hours, money, outlook } = b!;
+  const { set, hours, outlook } = b!;
+  const money = seesPayroll(actor) ? b!.money : b!.moneyWithoutPayroll;
   const view: ProjectBudgetView = { projectId, rev: revOf(seenBy(actor, set)), hours, outlook };
   if (!seesMoney(actor)) return view;
   view.money = money;
+  if (money && await payrollHidden(actor, 'expense')) view.payrollHidden = true;
   if (!actor.access.permissions.has('finance.read_costs')) return view;
   view.costs = await labourCosts(projectId, set, now);
   const [cost, another] = view.costs;

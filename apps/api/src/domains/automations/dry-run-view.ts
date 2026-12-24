@@ -18,6 +18,7 @@ import { clientRequestPath, companyPath, dealPath, leadPath, type DryRunCallView
 import type { Actor } from '../../context';
 import { assertProject, isGuest } from '../../core/access';
 import { readerScope, resolveTarget, type ProposalTarget, type ReaderScope } from '../agents/proposal-summary';
+import { isPayrollCategory, seesPayroll } from '../finance/payroll';
 import { findRecurring } from '../finance/recurring-rules';
 import { loadRequest } from '../scope/requests';
 
@@ -178,7 +179,7 @@ interface Shape {
    * sees. Left out when opening the record is all it takes, and then a call
    * that names no record is withheld.
    */
-  needs?: Permission | 'anyone' | 'rates' | 'budget' | 'team';
+  needs?: Permission | 'anyone' | 'rates' | 'budget' | 'team' | 'expense';
 }
 
 /** A project's rates, as GET /time/rates has it: `time.read_all`, or its own admin. `project` is its id or key. */
@@ -197,6 +198,8 @@ function hasMoney(args: Args): boolean {
 async function mayReadWritten(actor: Actor, shape: Shape, args: Args): Promise<boolean> {
   if (!shape.needs || shape.needs === 'anyone') return true;
   if (shape.needs === 'team') return !isGuest(actor);
+  // One filed as payroll names a person and what they are paid.
+  if (shape.needs === 'expense') return may(actor, 'finance.read') && (seesPayroll(actor) || !str(args.category) || !(await isPayrollCategory(str(args.category))));
   if (shape.needs === 'budget') return may(actor, 'projects.read') && (!hasMoney(args) || may(actor, 'finance.read'));
   return shape.needs === 'rates' ? mayReadRates(actor, str(args.project)) : may(actor, shape.needs);
 }
@@ -248,7 +251,7 @@ const SHAPES: Record<McpWriteToolName, Shape> = {
   mark_quote_sent: { on: [['quoteId', 'quote']] }, mark_quote_accepted: { on: [['quoteId', 'quote']] }, convert_quote_to_invoice: { on: [['quoteId', 'quote']] }, delete_quote: { on: [['quoteId', 'quote']] },
   create_recurring_invoice: { on: [['companyId', 'company']], needs: 'finance.read' }, update_recurring_invoice: { on: [['recurringInvoiceId', 'recurringInvoice']] },
   delete_recurring_invoice: { on: [['recurringInvoiceId', 'recurringInvoice']] },
-  create_expense: { names: 'description', on: [['project', 'project']], needs: 'finance.read' }, update_expense: { on: [['expenseId', 'expense']] }, delete_expense: { on: [['expenseId', 'expense']] },
+  create_expense: { names: 'description', on: [['project', 'project']], needs: 'expense' }, update_expense: { on: [['expenseId', 'expense']], needs: 'expense' }, delete_expense: { on: [['expenseId', 'expense']] },
   create_expense_category: { names: 'name', needs: 'finance.read' }, set_document_numbering: { needs: 'finance.settings' },
   set_reminder_rule: { on: [['ruleId', 'reminderRule']], needs: 'finance.settings' }, delete_reminder_rule: { on: [['ruleId', 'reminderRule']] },
   request_leave: { needs: 'people.read' }, approve_leave: { needs: 'people.read' }, create_job_opening: { names: 'title', needs: 'people.recruit' }, move_applicant: { on: [['applicantId', 'applicant']], becomes: ['stageId', 'applicantStage'] },
