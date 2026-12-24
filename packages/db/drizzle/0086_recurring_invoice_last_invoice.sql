@@ -1,0 +1,3 @@
+ALTER TABLE "recurring_invoices" ADD COLUMN "last_invoice_id" text;--> statement-breakpoint
+ALTER TABLE "recurring_invoices" ADD COLUMN "version" integer DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "recurring_invoices" ADD CONSTRAINT "recurring_invoices_last_invoice_id_invoices_id_fk" FOREIGN KEY ("last_invoice_id") REFERENCES "public"."invoices"("id") ON DELETE set null ON UPDATE no action;

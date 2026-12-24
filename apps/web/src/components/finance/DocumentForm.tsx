@@ -12,12 +12,12 @@
  */
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
 import { paymentAccountsOf, equivalentAmount } from '@ordi/shared';
 import { api } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { Link } from '../../lib/router';
 import { Button, Input, Select, Checkbox, fmtMoney } from '../ui';
+import { LineItemsEditor, emptyLine } from './LineItemsEditor';
 import { DialogBody } from '../overlays';
 import { TAX_PER_LINE, documentItems, sharedTax, type DocumentItem, type FormLine } from './documentItems';
 import { useLedgerAccounts } from './ledger';
@@ -135,8 +135,6 @@ export interface DocumentFormInitial {
 /** The system income account ("Client billing"): what an invoice counts under unless another is chosen. */
 const DEFAULT_INCOME_CODE = '4000';
 
-const emptyLine: FormLine = { description: '', quantity: '1', unitPrice: '', taxRateId: null };
-
 function todayIso(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -244,8 +242,6 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
     // A project of the client chosen before is not this one's.
     if (projects.find((p) => p.id === projectId)?.companyId) setProjectId('');
   };
-
-  const setItem = (idx: number, patch: Partial<FormLine>) => setItems((arr) => arr.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
 
   const subtotal = items.reduce((a, it) => a + Number(it.quantity || 0) * Number(it.unitPrice || 0), 0);
   const discount = discountType === 'percent' ? subtotal * (Number(discountValue || 0) / 100) : discountType === 'fixed' ? Number(discountValue || 0) : 0;
@@ -426,48 +422,7 @@ export function DocumentForm({ kind, mode, companies, initial, defaultCurrency, 
         </div>
       )}
 
-      <fieldset className="min-w-0 space-y-2">
-        <legend className="sr-only">{t('finance.lineItems', 'Line items')}</legend>
-        {!itemsEditable && <p className="text-xs text-muted-foreground">{t(kind === 'invoice' ? 'finance.itemsLocked' : 'finance.quoteItemsLocked')}</p>}
-        {/* Column headings stay on screen once the fields hold values (a
-          * placeholder does not). On a narrow dialog each line stacks and the
-          * headings move onto the fields themselves. */}
-        <div aria-hidden className="hidden grid-cols-[minmax(0,1fr)_4.5rem_6.5rem_1.75rem] gap-2 text-[11px] font-medium text-muted-foreground sm:grid">
-          <span>{t('public.description')}</span>
-          <span>{t('public.qty')}</span>
-          <span>{t('finance.unitPrice')}</span>
-          <span />
-        </div>
-        {items.map((it, i) => {
-          const n = i + 1;
-          const lineSuffix = <span className="sr-only">, {t('finance.lineN', 'line {n}').replace('{n}', String(n))}</span>;
-          const labelClass = 'text-[11px] font-medium text-muted-foreground sm:sr-only';
-          return (
-            <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1.75rem] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_4.5rem_6.5rem_1.75rem]">
-              <div className="col-span-3 min-w-0 space-y-0.5 sm:col-span-1">
-                <label htmlFor={fid(`line${n}-description`)} className={labelClass}>{t('public.description')}{lineSuffix}</label>
-                <Input id={fid(`line${n}-description`)} name={`items.${i}.description`} required placeholder={t('public.description')} value={it.description} onChange={(e) => setItem(i, { description: e.target.value })} disabled={!itemsEditable} />
-              </div>
-              <div className="min-w-0 space-y-0.5">
-                <label htmlFor={fid(`line${n}-quantity`)} className={labelClass}>{t('public.qty')}{lineSuffix}</label>
-                <Input id={fid(`line${n}-quantity`)} name={`items.${i}.quantity`} type="number" min={0} step="0.01" placeholder={t('public.qty')} value={it.quantity} onChange={(e) => setItem(i, { quantity: e.target.value })} disabled={!itemsEditable} />
-              </div>
-              <div className="min-w-0 space-y-0.5">
-                <label htmlFor={fid(`line${n}-unitPrice`)} className={labelClass}>{t('finance.unitPrice')}{lineSuffix}</label>
-                <Input id={fid(`line${n}-unitPrice`)} name={`items.${i}.unitPrice`} type="number" min={0} step="0.01" placeholder={t('public.price')} value={it.unitPrice} onChange={(e) => setItem(i, { unitPrice: e.target.value })} disabled={!itemsEditable} />
-              </div>
-              {itemsEditable ? (
-                <button type="button" className="grid h-8 w-7 place-items-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-destructive disabled:opacity-40" onClick={() => setItems((arr) => arr.filter((_, j) => j !== i))} disabled={items.length === 1} aria-label={t('finance.deleteLineN', 'Delete line {n}').replace('{n}', String(n))}>
-                  <Trash2 size={14} />
-                </button>
-              ) : <span />}
-            </div>
-          );
-        })}
-        {itemsEditable && (
-          <Button type="button" variant="outline" size="sm" onClick={() => setItems((arr) => [...arr, { ...emptyLine }])}><Plus size={13} /> {t('finance.addLine')}</Button>
-        )}
-      </fieldset>
+      <LineItemsEditor items={items} onChange={setItems} editable={itemsEditable} lockedNote={t(kind === 'invoice' ? 'finance.itemsLocked' : 'finance.quoteItemsLocked')} />
 
       <div className="flex flex-wrap items-end justify-between gap-4 border-t border-border pt-3">
         <dl className="space-y-0.5 text-[13px] text-muted-foreground">

@@ -149,7 +149,8 @@ export const recurringInvoiceInputSchema = z.object({
   language: z.enum(DOC_LANGUAGES).default('en'),
 });
 
-export const recurringInvoiceUpdateSchema = recurringInvoiceInputSchema.omit({ companyId: true, projectId: true }).partial().extend({
+export const recurringInvoiceUpdateSchema = recurringInvoiceInputSchema.omit({ companyId: true }).partial().extend({
+  version: z.number().int().optional(),
   /** Pause and resume; the worker ends a template past its end date. */
   status: z.enum(['active', 'paused']).optional(),
 });

@@ -603,6 +603,13 @@
       "when": 1798075979490,
       "tag": "0085_invoice_income_account",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1798075985013,
+      "tag": "0086_recurring_invoice_last_invoice",
+      "breakpoints": true
     }
   ]
 }

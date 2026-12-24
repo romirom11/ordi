@@ -220,6 +220,12 @@ export const MCP_TOOLS = {
   set_person_rate: { title: 'Set one person\'s hourly rate on a project', kind: 'write', idempotent: true },
   // Nothing takes a rate off logged hours again.
   apply_rate_to_unbilled_time: { title: 'Price unbilled hours that have no rate', kind: 'destructive', idempotent: true },
+  // Can leave a rule that emails clients later with nobody asked again; a
+  // call that only leaves drafts, or pauses, does not wait (MCP_SOMETIMES_APPROVAL_TOOLS).
+  list_recurring_invoices: { title: 'List recurring invoices', kind: 'read' },
+  create_recurring_invoice: { title: 'Create a recurring invoice', kind: 'destructive', openWorld: true },
+  update_recurring_invoice: { title: 'Change, pause or resume a recurring invoice', kind: 'destructive', idempotent: true, openWorld: true },
+  delete_recurring_invoice: { title: 'Delete a recurring invoice', kind: 'destructive' },
 
   // ── People ──
   get_team_availability: { title: 'Get team availability', kind: 'read' },
@@ -349,11 +355,19 @@ export function mcpToolsOfKind(...kinds: McpToolKind[]): McpToolName[] {
  *   publication is approved (or paused from approved): its media are part
  *   of the snapshot, so the change withdraws a person's approval. On a
  *   draft they run at once.
+ * - create_recurring_invoice with autoSend, and update_recurring_invoice
+ *   when the rule it leaves is running with autoSend: that rule emails the
+ *   client later with nobody asked again. The API asks for finance.send in
+ *   the same cases. Leaving drafts, pausing and turning autoSend off run at
+ *   once.
  * They decide in their handlers, after reading the publication
- * (packages/mcp/src/content.ts, content-media.ts).
+ * (packages/mcp/src/content.ts, content-media.ts), or the rule
+ * (finance-recurring.ts); update_task and create_recurring_invoice by their
+ * arguments (mcpCallNeedsApproval).
  */
 export const MCP_SOMETIMES_APPROVAL_TOOLS = [
   'upsert_task', 'update_task', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
+  'create_recurring_invoice', 'update_recurring_invoice',
 ] as const satisfies readonly McpToolName[];
 
 /** The update_task arguments that replace what people wrote: a call that sets one of them waits for approval. */
@@ -369,6 +383,7 @@ const SOMETIMES = new Set<string>(MCP_SOMETIMES_APPROVAL_TOOLS);
  */
 export const MCP_SELF_PROPOSING_TOOLS = [
   'upsert_task', 'delete_brand', 'update_content', 'upsert_content', 'attach_asset_to_content', 'detach_asset_from_content',
+  'update_recurring_invoice',
 ] as const satisfies readonly McpToolName[];
 
 /** The self-proposing tools whose approved call refuses when its key now names another record (pinnedUpsertTarget). */
@@ -398,5 +413,6 @@ export function mcpApprovalTools(): McpToolName[] {
 export function mcpCallNeedsApproval(name: string, args: Record<string, unknown> | undefined): boolean {
   if (mcpToolNeedsApproval(name)) return true;
   if (name === 'update_task') return UPDATE_TASK_REWRITE_FIELDS.some((f) => args?.[f] !== undefined);
+  if (name === 'create_recurring_invoice') return args?.autoSend === true;
   return false;
 }

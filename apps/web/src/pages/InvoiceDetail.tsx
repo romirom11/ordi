@@ -6,7 +6,7 @@ import { usePageTitle } from '../lib/tabs';
 import { api, ApiError } from '../lib/api';
 import { Button, Card, Breadcrumbs, Skeleton, Spinner, Switch, fmtMoney, fmtDate, cn } from '../components/ui';
 import { Dialog, DialogBody, DialogFooter, ConfirmDialog, DropdownMenu, MenuItem, MenuSeparator, toast } from '../components/overlays';
-import { Send, Download, Ban, CheckCheck, Plus, FilePlus2, Eye, Banknote, Landmark, Pencil, Copy, MoreHorizontal, ReceiptText, Trash2 } from 'lucide-react';
+import { Send, Download, Ban, CheckCheck, Plus, FilePlus2, Eye, Banknote, Landmark, Pencil, Copy, MoreHorizontal, ReceiptText, Repeat, Trash2 } from 'lucide-react';
 import { invoicePaymentDetails, equivalentAmount, quotePath } from '@ordi/shared';
 import { useT, extendDict } from '../lib/i18n';
 import { refreshFinance } from '../lib/financeCache';
@@ -21,6 +21,7 @@ import {
 } from '../components/finance/document';
 import { SendDialog, sendPreviewKey, useSendPreview } from '../components/finance/SendDialog';
 import { DocumentStatus } from '../components/finance/status';
+import { RecurringInvoiceDialog } from '../components/finance/RecurringInvoiceDialog';
 import { QueryFeedback } from '../components/QueryFeedback';
 import { AssistantHere } from '../components/assistant/AssistantContext';
 
@@ -195,6 +196,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
   const [showSend, setShowSend] = useState(false);
   const [showMarkSent, setShowMarkSent] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
+  const [showRecurring, setShowRecurring] = useState(false);
   const invoice = useQuery({ queryKey: ['invoice', id], queryFn: () => api.get<Invoice>(`/invoices/${id}`) });
   const preview = useSendPreview(`/invoices/${id}`, can('finance.send'));
   const wsQ = useWorkspaceSettings();
@@ -323,6 +325,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
     edit: { label: t('common.edit'), icon: <Pencil size={14} />, run: () => setShowEdit(true) },
     credit: { label: t('finance.addCreditNote'), icon: <ReceiptText size={14} />, run: () => setShowCredit(true) },
     duplicate: { label: t('finance.duplicate'), icon: <Copy size={14} />, run: () => duplicate.mutate() },
+    recurring: { label: t('recurring.make'), icon: <Repeat size={14} />, run: () => setShowRecurring(true) },
     cancel: { label: t('finance.cancelInvoice'), icon: <Ban size={14} />, run: () => setShowCancel(true), danger: true },
     remove: { label: t('finance.deleteInvoice'), icon: <Trash2 size={14} />, run: () => setShowDelete(true), danger: true },
   } satisfies Record<string, InvoiceAction>;
@@ -332,6 +335,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
     ...(can('finance.write') && iv.status !== 'canceled' ? [action.edit] : []),
     ...(can('finance.payments') && settleable ? [action.credit] : []),
     ...(can('finance.write') ? [action.duplicate] : []),
+    ...(can('finance.write') && iv.companyId && iv.status !== 'canceled' ? [action.recurring] : []),
     ...(can('finance.write') && cancelable ? [action.cancel] : []),
     ...(can('finance.delete') ? [action.remove] : []),
   ];
@@ -520,6 +524,12 @@ export function InvoiceDetailPage({ id }: { id: string }) {
       />
 
       {showPayment && <PaymentDialog invoice={settled} onClose={() => setShowPayment(false)} />}
+      {showRecurring && iv.companyId && (
+        <RecurringInvoiceDialog
+          start={{ ...iv, companyId: iv.companyId, companyName: iv.companyName ?? undefined, billingEmail: iv.company?.billingEmail ?? null, currency: iv.currency ?? undefined }}
+          onClose={() => setShowRecurring(false)}
+        />
+      )}
       {showCredit && <CreditNoteDialog invoice={settled} onClose={() => setShowCredit(false)} />}
 
       <ConfirmDialog
