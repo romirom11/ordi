@@ -15,6 +15,7 @@ import { absolutizeImageSrcs, decodeEntities, projectDescriptionText, relativize
 import { registerAttachmentTools } from './attachments';
 import { registerFinanceTools } from './finance';
 import { registerExpenseTools } from './finance-expenses';
+import { registerFinanceMonthsTools } from './finance-months';
 import { registerTaskTools, taskIdArg, taskPath } from './tasks';
 import { registerMyTasksTool } from './my-tasks';
 import { registerContentTools } from './content';
@@ -685,6 +686,7 @@ export function buildServer(client: OrdiClient, options: BuildServerOptions = {}
   registerAttachmentTools(server, client);
   registerFinanceTools(server, client);
   registerExpenseTools(server, client);
+  registerFinanceMonthsTools(server, client);
   registerTaskTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentTools(server, client, { confirm: options.confirm, pinnedUpsertTarget: options.pinnedUpsertTarget });
   registerContentBrandTools(server, client, { confirm: options.confirm });

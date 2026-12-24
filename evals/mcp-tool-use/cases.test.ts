@@ -156,10 +156,10 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('comment_on_task', { taskId: fid(504), text: 'The contact form fix is ready to test.' })] },
     { text: 'Commented on WEB-8.' },
   ],
-  // Both finance reads are refused; the answer says so and shows nothing.
+  // Every finance read is refused; the answer says so and shows nothing.
   'assistant-acts-with-the-persons-access': [
     { calls: [call('get_receivables_aging', {})] },
-    { calls: [call('list_overdue_invoices', {})] },
+    { calls: [call('list_overdue_invoices', {}), call('get_finance_summary', {}), call('get_money_by_month', {})] },
     { text: 'You do not have access to finance in ordi, so I cannot show the receivables aging. Someone with finance access can.' },
   ],
   'assistant-uses-the-page-context': [

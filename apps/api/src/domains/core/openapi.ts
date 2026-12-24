@@ -271,6 +271,7 @@ const ROWS: Row[] = [
   ['/expense-categories', 'get', 'List expense categories', 'finance.read', undefined, 'finance'],
   ['/expense-categories', 'post', 'Create expense category', 'finance.settings', 'free', 'finance'],
   ['/finance/dashboard', 'get', 'Finance dashboard', 'finance.read', undefined, 'finance'],
+  ['/finance/months', 'get', 'Money in, money out and what is owed, by month and currency', 'finance.read', undefined, 'finance'],
   ['/finance/profitability', 'get', 'Profitability (project/client/labor)', 'finance.read_costs', undefined, 'finance'],
   ['/export/invoices.csv', 'get', 'Export invoices as CSV', 'finance.export', undefined, 'finance'],
 

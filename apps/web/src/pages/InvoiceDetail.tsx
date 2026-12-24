@@ -240,6 +240,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['invoice', id] });
     qc.invalidateQueries({ queryKey: ['invoices'] });
+    qc.invalidateQueries({ queryKey: ['finance'] });
   };
   const saveCustomFields = useMutation({
     mutationFn: (customFields: Record<string, unknown>) =>

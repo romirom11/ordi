@@ -19,7 +19,7 @@ import { useCan } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
 import { useAssistantList } from '../assistant/AssistantContext';
 import { namedFilters, oneFilter } from '../assistant/listFilters';
-import { usePersistedState, stringPref } from '../../lib/prefs';
+import { usePersistedState, savePref, stringPref } from '../../lib/prefs';
 import { currencyOptions } from '../../lib/currency';
 import { useDefaultCurrency } from './workspace';
 import {
@@ -155,13 +155,20 @@ function SourceBadge({ sourceType }: { sourceType?: string | null }) {
 
 /* ────────────────────────────── Transactions tab ────────────────────────────── */
 
+const FILTER_KEY = 'ordi:view:finance.ledger';
+
+/** What the Transactions tab shows the next time it opens. */
+export function setTransactionsFilter(f: { account: string; from: string; to: string }): void {
+  for (const key of ['account', 'from', 'to'] as const) savePref(`${FILTER_KEY}.${key}`, f[key]);
+}
+
 export function TransactionsTab() {
   const t = useT();
   const can = useCan();
   const qc = useQueryClient();
-  const [accountId, setAccountId] = usePersistedState('ordi:view:finance.ledger.account', '', stringPref());
-  const [from, setFrom] = usePersistedState('ordi:view:finance.ledger.from', '', stringPref());
-  const [to, setTo] = usePersistedState('ordi:view:finance.ledger.to', '', stringPref());
+  const [accountId, setAccountId] = usePersistedState(`${FILTER_KEY}.account`, '', stringPref());
+  const [from, setFrom] = usePersistedState(`${FILTER_KEY}.from`, '', stringPref());
+  const [to, setTo] = usePersistedState(`${FILTER_KEY}.to`, '', stringPref());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [toVoid, setToVoid] = useState<LedgerTx | null>(null);
   const [incomeOpen, setIncomeOpen] = useState(false);
@@ -192,6 +199,7 @@ export function TransactionsTab() {
       setToVoid(null);
       qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
       qc.invalidateQueries({ queryKey: ['profitability'] });
+      qc.invalidateQueries({ queryKey: ['finance'] });
       toast(t('ledger.voided'));
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : t('common.saveFailed')),
@@ -414,6 +422,7 @@ export function AddIncomeDialog({ onClose }: { onClose: () => void }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
       qc.invalidateQueries({ queryKey: ['profitability'] });
+      qc.invalidateQueries({ queryKey: ['finance'] });
       toast(t('ledger.incomeRecorded'));
       onClose();
     },

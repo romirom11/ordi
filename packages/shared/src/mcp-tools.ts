@@ -173,6 +173,8 @@ export const MCP_TOOLS = {
   // ── Finance ──
   list_overdue_invoices: { title: 'List overdue invoices', kind: 'read' },
   get_receivables_aging: { title: 'Get receivables aging', kind: 'read' },
+  get_finance_summary: { title: 'Get the finance summary', kind: 'read' },
+  get_money_by_month: { title: 'Get money in, out and owed by month', kind: 'read' },
   list_unbilled_time: { title: 'List unbilled time', kind: 'read' },
   get_project_profitability: { title: 'Get project profitability', kind: 'read' },
   get_labor_cost: { title: 'Get labor cost', kind: 'read' },

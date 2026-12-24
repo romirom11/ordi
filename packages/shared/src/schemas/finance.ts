@@ -209,6 +209,10 @@ export const profitabilityQuerySchema = z.object({
   companyId: idSchema.optional(),
 });
 
+/** Left out: the last 12 months, this one included. */
+export const moneyByMonthQuerySchema = z.object({ from: dateOnlySchema.optional(), to: dateOnlySchema.optional() })
+  .refine((q) => !q.from || !q.to || q.from <= q.to, { message: 'from must not be after to', path: ['from'] });
+
 // ─── Ledger (double-entry core) ────────────────────────────────────────────────
 export const ACCOUNT_TYPES = ['asset', 'liability', 'equity', 'revenue', 'expense'] as const;
 export type AccountType = (typeof ACCOUNT_TYPES)[number];

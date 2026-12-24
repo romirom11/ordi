@@ -15,6 +15,7 @@ import { useDefaultCurrency } from '../components/finance/workspace';
 import { ExpensesView } from '../components/finance/ExpensesView';
 import { SortHeader, sortRows, useStatusRank, useTableSort } from '../components/tableSort';
 import { TransactionsTab, AddIncomeDialog } from '../components/finance/ledger';
+import { MoneyByMonth } from '../components/finance/MoneyByMonth';
 import { DocumentForm, type DocumentFormValues } from '../components/finance/DocumentForm';
 import { queryView, type QueryView } from '../components/finance/queryState';
 import { Money, sumByCurrency, type CurrencyAmount } from '../components/finance/money';
@@ -187,7 +188,7 @@ export function FinancePage() {
         }
       />
       <Reveal key={tab}>
-        {tab === 'dashboard' && <DashboardView />}
+        {tab === 'dashboard' && <DashboardView onOpenTransactions={() => setTab('transactions')} />}
         {tab === 'invoices' && <InvoicesView />}
         {tab === 'quotes' && <QuotesView />}
         {tab === 'expenses' && <ExpensesView />}
@@ -214,13 +215,13 @@ interface FinanceDashboard {
   unbilledBillableHours?: number;
 }
 
-function DashboardView() {
+function DashboardView({ onOpenTransactions }: { onOpenTransactions: () => void }) {
   const t = useT();
   const can = useCan();
   const open = useOpen();
-  const [period, setPeriod] = useFinancePeriod('ordi:view:finance.period');
+  const [period, setPeriod] = useFinancePeriod('ordi:view:finance.period', 'last12');
   const { from, to } = period;
-  const dash = useQuery({ queryKey: ['financeDashboard', from, to], queryFn: () => api.get<FinanceDashboard>('/finance/dashboard' + qs({ from, to })), placeholderData: (prev) => prev });
+  const dash = useQuery({ queryKey: ['finance', 'dashboard', from, to], queryFn: () => api.get<FinanceDashboard>('/finance/dashboard' + qs({ from, to })), placeholderData: (prev) => prev });
   const d = dash.data;
   const agingRows = d?.receivables?.aging ?? [];
   const agingBuckets: { label: string; key: keyof AgingRow }[] = [
@@ -259,6 +260,8 @@ function DashboardView() {
         <Tile icon={<CheckCircle2 size={16} />} label={t('finance.paidPeriod')} amounts={paidPeriod} tone="success" />
         <Tile icon={<Receipt size={16} />} label={t('finance.invoicedPeriod')} amounts={invoicedPeriod} />
       </div>
+
+      <MoneyByMonth period={period} onOpenTransactions={onOpenTransactions} />
 
       <Card className="overflow-hidden">
         <div className="border-b border-border px-4 py-2.5 text-[13px] font-medium">{t('finance.receivablesAging')}</div>

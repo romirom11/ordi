@@ -25,6 +25,7 @@ import { OrdiApiError, OrdiClient } from '@ordi/mcp/client';
 import { ContentRoutes, contentFingerprint, contentItemRow, contentSnapshot, emptyContent, type ContentState } from './workspace-content';
 export { fakeFileSrc } from './workspace-content';
 import {
+  addMonthsIso,
   commentInputSchema, computeAging, LABEL_SCOPES, taskInputSchema, taskQuestionInputSchema, taskUpdateSchema,
   textToDoc, timeEntryInputSchema, type AgingRow,
 } from '@ordi/shared';
@@ -759,6 +760,7 @@ export class FakeWorkspace {
       }
       case 'GET /finance/:': // /finance/dashboard
         if (seg[1] === 'dashboard') return this.financeDashboard(qs);
+        if (seg[1] === 'months') return this.moneyByMonth(qs);
         break;
       case 'GET /companies/:/overview':
         return this.companyOverview(seg[1]!);
@@ -1118,7 +1120,27 @@ export class FakeWorkspace {
     };
   }
 
-  // ── Finance (finance/service.ts) ──
+  // ── Finance (finance/service.ts, finance/months.ts) ──
+
+  /** `moneyByMonth` over the seeded invoices. No expenses in the fixture; money counts by issue date, as in the dashboard below. */
+  private moneyByMonth(qs: URLSearchParams): Row {
+    const thisMonth = this.today.slice(0, 7);
+    const from = qs.get('from') ?? addMonthsIso(`${thisMonth}-01`, -11);
+    const to = qs.get('to') ?? addDays(addMonthsIso(`${thisMonth}-01`, 1), -1);
+    const issued = this.state.invoices.filter((i) => !i.deletedAt && !['draft', 'canceled'].includes(i.status) && i.issueDate <= to);
+    const currencies = [...new Set(issued.map((i) => i.currency))]
+      .map((currency) => ({ currency, documents: issued.filter((i) => i.currency === currency && i.issueDate >= from).length }));
+    const months: Row[] = [];
+    for (let m = from.slice(0, 7); m <= to.slice(0, 7) && m <= thisMonth; m = addMonthsIso(`${m}-01`, 1).slice(0, 7)) {
+      for (const { currency } of currencies) {
+        const own = issued.filter((i) => i.currency === currency);
+        const paid = own.filter((i) => i.issueDate.startsWith(m)).reduce((n, i) => n + Number(i.amountPaid), 0);
+        const owed = own.filter((i) => i.issueDate.slice(0, 7) <= m).reduce((n, i) => n + Number(i.total) - Number(i.amountPaid), 0);
+        months.push({ month: m, currency, moneyIn: paid, payments: paid, otherIncome: 0, moneyOut: 0, difference: paid, owed: round2(owed) });
+      }
+    }
+    return { period: { from, to }, currencies, months, payrollHidden: false };
+  }
 
   /** `financeDashboard`, computed from the seeded invoices with the API's own aging function. */
   private financeDashboard(qs: URLSearchParams): Row {
