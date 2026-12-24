@@ -174,6 +174,8 @@ export const MCP_TOOLS = {
   mark_invoice_sent: { title: 'Mark an invoice as sent', kind: 'destructive' },
   record_payment: { title: 'Record a received payment', kind: 'write' },
   create_quote: { title: 'Create a quote', kind: 'write' },
+  get_document_numbering: { title: 'Get how invoices and quotes are numbered', kind: 'read' },
+  set_document_numbering: { title: 'Change how invoices or quotes are numbered', kind: 'write', idempotent: true },
 
   // ── People ──
   get_team_availability: { title: 'Get team availability', kind: 'read' },

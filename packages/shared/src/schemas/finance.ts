@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { idSchema, customFieldsSchema } from './common';
 import { dateOnlySchema } from './crm';
+import { numberPatternProblem, type NumberPatternProblem } from '../calc/numbering';
 import { PAYMENT_METHODS, RECURRING_FREQUENCIES, DISCOUNT_TYPES, DOC_LANGUAGES } from '../constants';
 
 export const lineItemInputSchema = z.object({
@@ -175,11 +176,24 @@ export const emailTemplateInputSchema = z.object({
   body: z.string().min(1),
 });
 
+const NUMBER_PATTERN_MESSAGES: Record<NumberPatternProblem, string> = {
+  no_seq: 'The pattern needs {seq}, or {seq:4} for a count of four digits',
+  unknown_token: 'The pattern knows {YYYY}, {YY}, {MM}, {seq} and {seq:1} to {seq:9}',
+  no_year: 'A count that starts over every year needs {YYYY} or {YY} in the pattern',
+  too_long: 'The pattern is longer than 40 characters',
+  bad_character: 'The pattern cannot have quotes, backslashes or line breaks',
+};
 export const numberSequenceInputSchema = z.object({
   docType: z.enum(['invoice', 'quote']),
   pattern: z.string().min(1),
   resetPeriod: z.enum(['none', 'year']).default('year'),
+  /** The count the next document takes; without it the count goes on. */
+  nextValue: z.number().int().min(1).max(99_999_999).optional(),
+}).superRefine((v, ctx) => {
+  const problem = numberPatternProblem(v.pattern, v.resetPeriod);
+  if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['pattern'], message: NUMBER_PATTERN_MESSAGES[problem] });
 });
+export type NumberSequenceInput = z.infer<typeof numberSequenceInputSchema>;
 
 export const publicQuoteDecisionSchema = z.object({
   decision: z.enum(['accept', 'decline']),

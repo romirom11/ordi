@@ -24,6 +24,7 @@ import { EmailPanel } from '../components/settings/EmailPanel';
 import { AgentsPanel } from '../components/settings/AgentsPanel';
 import { McpConnectorsPanel } from '../components/settings/McpConnectorsPanel';
 import { InvoicesPanel } from '../components/settings/InvoicesPanel';
+import { NumberingBlock } from '../components/settings/NumberingBlock';
 import { ModulesPanel } from '../components/settings/ModulesPanel';
 import { ContentNetworksPanel } from '../components/settings/ContentNetworksPanel';
 import { ContentBalanceSetting } from '../components/settings/ContentBalanceSetting';
@@ -1294,6 +1295,9 @@ function FinancePanel() {
         </RowList>
       )}
 
+      <div className="mt-8">
+        <NumberingBlock />
+      </div>
       <div className="mt-8">
         <ChartOfAccountsBlock />
       </div>

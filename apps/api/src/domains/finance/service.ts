@@ -1492,19 +1492,6 @@ export async function deleteEmailTemplate(id: string) {
   await db.delete(schema.emailTemplates).where(eq(schema.emailTemplates.id, id));
 }
 
-export async function listNumberSequences() {
-  const { db } = getDb();
-  return db.select().from(schema.numberSequences).orderBy(schema.numberSequences.docType);
-}
-export async function updateNumberSequence(input: any) {
-  const { db } = getDb();
-  // Update the pattern/reset for the current period's sequence (or all periods of a docType).
-  await db.update(schema.numberSequences)
-    .set({ pattern: input.pattern, resetPeriod: input.resetPeriod })
-    .where(eq(schema.numberSequences.docType, input.docType));
-  return listNumberSequences();
-}
-
 // ─── Finance dashboard (PRD §11.9) ─────────────────────────────────────────────
 export async function financeDashboard(params: { from?: string; to?: string }) {
   const { db } = getDb();
