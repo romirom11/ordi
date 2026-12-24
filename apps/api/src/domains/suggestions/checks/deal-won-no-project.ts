@@ -5,6 +5,7 @@
 import { sql } from '@ordi/db';
 import { dealPath, freeProjectKey, projectPath } from '@ordi/shared';
 import { defineCheck } from '../check';
+import { SCORE } from '../scores';
 import { ago, money, say } from '../words';
 
 /** A deal won longer ago than this without a project was a decision, not an oversight. */
@@ -80,7 +81,7 @@ export const dealWonNoProject = defineCheck<Facts>({
       },
       // Lost and won again is news; an edit of the deal is not.
       fingerprint: `won:${r.won_event ?? 'created'}`,
-      score: 80,
+      score: SCORE.dealWonNoProject,
     }));
   },
 

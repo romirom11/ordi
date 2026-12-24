@@ -82,8 +82,8 @@ The owner: agents should be "not just executors, but help". Today ordi acts when
 | Kind | Noticed | For | Action |
 |---|---|---|---|
 | `deal_won_no_project` | A deal was won and has no project | Deal owner | Create the project from the deal and link it |
-| `lead_unanswered` | A lead replied, nobody answered or planned an answer for 2 days | Lead owner | Plan the answer for today with a draft text to copy |
-| `sales_stalled` | A lead waits for a reply for 5 days, or a deal has had no activity and no next step for 10 | Owner | Plan a follow-up with a draft text |
+| `lead_unanswered` | A lead replied, nobody answered or planned an answer for 2 days | Lead owner | Answer from a draft: copied and recorded as sent; or plan it |
+| `sales_stalled` | A lead waits for a reply for 5 days, or a deal has had no activity and no next step for 10 | Owner | Write from a draft, as above; or plan the next step |
 | `task_stuck_in_review` | A task is in a review status for 3 working days | Reporter | Its pull request is merged: mark it done. Otherwise ask the assignee in a comment with a draft |
 | `task_due_not_started` | Due tomorrow (the next working day) and not started | Assignee | Start it, or move the deadline |
 | `content_due_not_approved` | A publication goes out tomorrow and is not approved | The approver if it is in review, else its author | Approve, with the text shown; or send to review |

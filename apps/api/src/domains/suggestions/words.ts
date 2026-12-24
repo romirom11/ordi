@@ -39,3 +39,16 @@ export function dayText(iso: string, ctx: Pick<DescribeContext, 'locale' | 'time
 export function addDays(day: string, n: number): string {
   return new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 }
+
+/** One line of somebody's text, cut to fit a card. */
+export function clip(text: string, max: number): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
+
+/** In the quotation marks of the reader's language. */
+export const quote = (text: string, locale: SuggestionLocale): string => (locale === 'uk' ? `«${text}»` : `“${text}”`);
+
+/** "4 days", with the word in its right form. */
+export const days = (n: number, locale: SuggestionLocale): string =>
+  `${n} ${plural(n, locale, { en: ['day', 'days'], uk: ['день', 'дні', 'днів'] })}`;

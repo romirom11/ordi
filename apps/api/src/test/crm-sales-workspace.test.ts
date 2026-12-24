@@ -882,3 +882,29 @@ describe('stale writes and lead cleanup', () => {
     expect(sequence.activeEnrollments).toBe(0);
   });
 });
+
+describe('an activity recorded as already done', () => {
+  it('is completed at once, leaves the lead where it says, and cannot be in the future or half planned', async () => {
+    const { db } = getDb();
+    const as = reqAs(users.owner!.cookie);
+    const [company, lead] = [ulid(), ulid()];
+    await db.insert(schema.companies).values({ id: company, name: 'Sent Co' });
+    await db.insert(schema.leads).values({ id: lead, companyId: company, title: 'Site', status: 'engaged', ownerId: users.owner!.userId });
+    const post = (body: Record<string, unknown>) => as.post('/sales-activities', { leadId: lead, type: 'follow_up', channel: 'Email', context: 'Hello', ...body });
+
+    const { id } = await json(await post({ completed: true, leadStatus: 'waiting_reply' }));
+    const [row] = await db.select().from(schema.salesActivities).where(eq(schema.salesActivities.id, id));
+    expect(row).toMatchObject({ status: 'completed', context: 'Hello', completedAt: expect.any(Date) });
+    const [after] = await db.select().from(schema.leads).where(eq(schema.leads.id, lead));
+    expect(after!.status).toBe('waiting_reply');
+    const [entry] = await db.select().from(schema.activityLog).where(eq(schema.activityLog.entityId, lead));
+    expect(entry!.action).toBe('sales_activity_completed');
+
+    const soon = new Date(Date.now() + 3_600_000).toISOString();
+    for (const [what, body] of [['in the future', { completed: true, dueAt: soon }], ['no date', {}], ['a status without completed', { dueAt: soon, leadStatus: 'engaged' }], ['a status that closes', { completed: true, leadStatus: 'disqualified' }]] as const) {
+      expect((await post(body)).status, what).toBe(400);
+    }
+    await db.update(schema.leads).set({ status: 'converted' }).where(eq(schema.leads.id, lead));
+    expect((await post({ completed: true, leadStatus: 'waiting_reply' })).status).toBe(422);
+  });
+});

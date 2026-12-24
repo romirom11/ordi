@@ -57,6 +57,7 @@ export function addDays(day: string, n: number): string {
 export const WON_DEAL = fid(330);
 export const DEAL_SUGGESTION = fid(340);
 export const INVOICE_SUGGESTION = fid(341);
+export const ANSWER_SUGGESTION = fid(342);
 
 export function seedWonDeal(s: WorkspaceState): void {
   const won = s.dealStages.find((x) => x.isWon)!;
@@ -75,10 +76,10 @@ export function suggestDealProject(s: WorkspaceState): void {
     title: 'Deal won, no project yet: Northwind online store', href: `/deals/${WON_DEAL}`,
     reasons: [{ text: 'Northwind Bikes · 12,000 EUR · won yesterday', href: `/deals/${WON_DEAL}` }],
     actions: [{
-      id: 'create_project', label: 'Create the project', href: null, tool: 'create_project', editFirst: false, preview: null, needsApproval: false, rev: '5b1f0c9d2e7a4433',
+      id: 'create_project', label: 'Create the project', href: null, tool: 'create_project', editFirst: false, submitLabel: null, copyField: null, preview: null, needsApproval: false, rev: '5b1f0c9d2e7a4433',
       fields: [
-        { key: 'name', kind: 'text', label: 'Project name', value: 'Northwind online store', edited: false, optional: false },
-        { key: 'key', kind: 'text', label: 'Key, 2 to 5 Latin letters', value: 'NORTH', edited: false, optional: false },
+        { key: 'name', kind: 'text', label: 'Project name', value: 'Northwind online store', edited: false, optional: false, fillIn: null },
+        { key: 'key', kind: 'text', label: 'Key, 2 to 5 Latin letters', value: 'NORTH', edited: false, optional: false, fillIn: null },
       ],
     }],
     today: true, seen: true, createdAt: `${s.today}T07:00:00.000Z`, snoozedUntil: null, error: null, outcome: null, canUndo: false,
@@ -91,7 +92,25 @@ export function suggestInvoiceEmail(s: WorkspaceState): void {
     id: INVOICE_SUGGESTION, kind: 'invoice_not_sent', kindLabel: 'Invoice not sent', status: 'open',
     title: 'Invoice INV-0043 is ready and not sent: Lakeside Hotels', href: `/finance/invoices/${fid(402)}`,
     reasons: [{ text: 'A draft for a week. Nothing has gone to the client.' }],
-    actions: [{ id: 'send', label: 'Send the invoice', href: null, tool: 'send_invoice', editFirst: false, preview: null, needsApproval: true, rev: '91c2ab4477de0f10', fields: [] }],
+    actions: [{ id: 'send', label: 'Send the invoice', href: null, tool: 'send_invoice', editFirst: false, submitLabel: null, copyField: null, preview: null, needsApproval: true, rev: '91c2ab4477de0f10', fields: [] }],
+    today: true, seen: true, createdAt: `${s.today}T07:00:00.000Z`, snoozedUntil: null, error: null, outcome: null, canUndo: false,
+  });
+}
+
+/** A client who waits for an answer, as describe() of lead-unanswered.ts writes it: accepting records a message the person sends themselves. */
+export function suggestAnswer(s: WorkspaceState): void {
+  s.suggestions.push({
+    id: ANSWER_SUGGESTION, kind: 'lead_unanswered', kindLabel: 'Client without an answer', status: 'open',
+    title: 'Anna Berg is waiting for your answer', href: `/leads/${fid(343)}`,
+    reasons: [{ text: 'Hygge Homes · New booking page · Telegram · wrote 3 days ago', href: `/leads/${fid(343)}` }, { text: '“What would a new booking page cost, roughly?”' }],
+    actions: [{
+      id: 'answer', label: 'Answer', href: null, tool: 'schedule_sales_activity', editFirst: true, submitLabel: 'Copy and record as sent', copyField: 'text',
+      preview: null, needsApproval: false, rev: 'a3d09c417be25512',
+      fields: [{
+        key: 'text', kind: 'long_text', label: 'Your message', edited: false, optional: false, fillIn: 'Your answer in a line or two',
+        value: 'Hi Anna,\n\nThank you for getting back to me, and sorry for the wait. [Your answer in a line or two]\n\nIf it is easier to talk, tell me when a short call would suit you.',
+      }],
+    }],
     today: true, seen: true, createdAt: `${s.today}T07:00:00.000Z`, snoozedUntil: null, error: null, outcome: null, canUndo: false,
   });
 }
@@ -954,13 +973,19 @@ export class FakeWorkspace {
     if (found.status !== 'open') throw domainRule('This suggestion is already decided');
     if (found.actions.some((a) => a.id === input.action && a.rev !== input.rev)) throw new OrdiApiError(409, 'version_conflict', 'This suggestion has changed since you read it');
     const action = this.editSuggestion(id, input).actions.find((a) => a.id === input.action)!;
+    const unwritten = action.fields.find((f) => f.fillIn && f.value.includes(f.fillIn));
+    if (unwritten) throw validation(`${unwritten.label}: write what "[${unwritten.fillIn}]" stands for first`);
     const at = `${this.state.today}T10:00:00.000Z`;
     const value = (key: string) => action.fields.find((f) => f.key === key)?.value;
     const made = action.tool === 'create_project'
       ? this.createProject({ name: value('name'), key: value('key'), projectTypeId: this.state.projectTypes[0]!.id, dealId: found.href.split('/').pop() }) : null;
     return Object.assign(found, {
-      status: 'accepted', seen: true,
-      outcome: { state: 'done', text: made ? `Project ${made.key} created.` : null, href: made ? `/projects/${made.id}` : null, at },
+      // Closed, it is its title and its outcome (toView).
+      status: 'accepted', seen: true, reasons: [], actions: [],
+      outcome: {
+        state: 'done', text: made ? `Project ${made.key} created.` : action.copyField ? 'Recorded as sent.' : null, href: made ? `/projects/${made.id}` : null,
+        copy: action.copyField ? value(action.copyField)! : null, at,
+      },
     });
   }
 

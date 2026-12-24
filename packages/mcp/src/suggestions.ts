@@ -30,13 +30,14 @@ function suggestionOut(s: SuggestionView) {
       ? { id: a.id, label: a.label, opens: a.href }
       : {
         id: a.id, label: a.label, runs: a.tool, rev: a.rev,
-        ...(a.fields.length ? { fields: a.fields.map((f) => ({ key: f.key, label: f.label, kind: f.kind, value: f.value })) } : {}),
+        ...(a.fields.length ? { fields: a.fields.map((f) => ({ key: f.key, label: f.label, kind: f.kind, value: f.value, ...(f.fillIn ? { writeFirst: `[${f.fillIn}]` } : {}) })) } : {}),
         ...(a.editFirst ? { choose: 'Its values are the person\'s to choose: ask before accepting.' } : {}),
+        ...(a.copyField ? { note: `${a.submitLabel ?? a.label}: ordi sends nothing itself. Accept only when the person has the text and sends it.` } : {}),
         ...(a.preview ? { preview: a.preview } : {}),
       })),
     ...(s.snoozedUntil ? { snoozedUntil: s.snoozedUntil } : {}),
     ...(s.error ? { lastError: s.error } : {}),
-    ...(s.outcome ? { outcome: { state: s.outcome.state, text: s.outcome.text, link: s.outcome.href } } : {}),
+    ...(s.outcome ? { outcome: { state: s.outcome.state, text: s.outcome.text, link: s.outcome.href, ...(s.outcome.copy ? { textToSend: s.outcome.copy } : {}) } } : {}),
   };
 }
 

@@ -149,16 +149,16 @@ const needsApproval = (tool: McpToolName): boolean =>
 
 function actionView(action: SuggestionAction, edits: Record<string, string> | undefined): SuggestionActionView {
   if (isLink(action)) {
-    return { id: action.id, label: action.label, href: action.href, tool: null, fields: [], editFirst: false, preview: null, needsApproval: false, rev: null };
+    return { id: action.id, label: action.label, href: action.href, tool: null, fields: [], editFirst: false, submitLabel: null, copyField: null, preview: null, needsApproval: false, rev: null };
   }
   const values = valuesOf(action, edits);
   const args = action.args(values);
   return {
     id: action.id, label: action.label, href: null, tool: action.tool,
     fields: (action.fields ?? []).map((f) => ({
-      key: f.key, kind: f.kind, label: f.label, value: values[f.key]!, edited: values[f.key] !== f.value, optional: f.optional === true,
+      key: f.key, kind: f.kind, label: f.label, value: values[f.key]!, edited: values[f.key] !== f.value, optional: f.optional === true, fillIn: f.fillIn ?? null,
     })),
-    editFirst: action.editFirst === true, preview: action.preview?.(values) ?? null,
+    editFirst: action.editFirst === true, submitLabel: action.submitLabel ?? null, copyField: action.copyField ?? null, preview: action.preview?.(values) ?? null,
     needsApproval: needsApproval(action.tool), rev: revOf(action, args),
   };
 }
@@ -168,22 +168,24 @@ function outcomeView(row: SuggestionRow, text: Description, now: Date): Suggesti
   const at = row.decidedAt.toISOString();
   if (row.outcome !== 'done') {
     const lost = row.outcome === 'unknown' || now.getTime() - row.decidedAt.getTime() > OUTCOME_LOST_MS;
-    return { state: lost ? 'unknown' : 'running', text: null, href: null, at };
+    return { state: lost ? 'unknown' : 'running', text: null, href: null, copy: null, at };
   }
   const action = text.actions.find((a) => a.id === row.action);
-  let said: { text: string; href?: string } | undefined;
+  let said: { text: string; href?: string; copy?: string } | undefined;
   if (action && !isLink(action)) {
     let result: unknown = row.result;
     try { result = JSON.parse(row.result ?? ''); } catch { /* the tool answered in plain text */ }
     try { said = action.done?.(result, valuesOf(action, row.edits[action.id])); } catch { /* an answer this version does not expect */ }
   }
-  return { state: 'done', text: said?.text ?? null, href: said?.href ?? null, at };
+  return { state: 'done', text: said?.text ?? null, href: said?.href ?? null, copy: said?.copy ?? null, at };
 }
 
+/** A closed one says what it was and what came of it, no more: who may read it changes, and its quotes and drafts are not a history. */
 function toView({ row, check, text }: Shown, today: boolean, ctx: DescribeContext, now: Date): SuggestionView {
+  const live = isLive(row);
   return {
     id: row.id, kind: row.kind, kindLabel: check.label[ctx.locale], status: row.status as SuggestionStatus,
-    title: text.title, href: text.href, reasons: [...text.reasons], actions: text.actions.map((a) => actionView(a, row.edits[a.id])),
+    title: text.title, href: text.href, reasons: live ? [...text.reasons] : [], actions: live ? text.actions.map((a) => actionView(a, row.edits[a.id])) : [],
     today, seen: row.seenAt !== null, createdAt: row.createdAt.toISOString(),
     snoozedUntil: row.status === 'snoozed' ? row.snoozedUntil?.toISOString() ?? null : null,
     error: row.error, outcome: outcomeView(row, text, now),
@@ -346,7 +348,10 @@ export async function acceptSuggestion(actor: Actor, id: string, input: Suggesti
     const action = toolAction(before.check.describe(fresh.facts, ctx), input.action);
     if (input.rev !== revOf(action, action.args(valuesOf(action, row.edits[action.id])))) return { state: 'changed' as const };
     const mine = withEdits(action, row.edits[action.id], input.edits);
-    const args = action.args(valuesOf(action, mine));
+    const values = valuesOf(action, mine);
+    const unwritten = action.fields?.find((f) => f.fillIn && values[f.key]!.includes(f.fillIn));
+    if (unwritten) throw err.validation(`${unwritten.label}: write what "[${unwritten.fillIn}]" stands for first`, { field: unwritten.key });
+    const args = action.args(values);
     await tx.update(suggestions).set({
       status: 'accepted', decidedAt: now, action: action.id, outcome: null, result: null, error: null, snoozedUntil: null,
       facts: fresh.facts, fingerprint: fresh.fingerprint, edits: { ...row.edits, [action.id]: mine }, seenAt: row.seenAt ?? now,

@@ -111,6 +111,9 @@ export const LEAD_ACTIVITY_OUTCOME_STATUSES = [
 ] as const;
 
 export const SALES_ACTIVITY_STATUSES = ['planned', 'completed', 'cancelled'] as const;
+/** Where recording something done may leave a lead: still in work. Closing or parking one is a decision of its own. */
+export const LEAD_SENT_STATUSES = ['ready', 'waiting_reply', 'engaged'] as const;
+
 export const SALES_ACTIVITY_TYPES = [
   'review',
   'outreach',
@@ -226,12 +229,23 @@ export const salesActivityInputSchema = z.object({
   channel: z.string().nullable().optional(),
   subject: z.string().nullable().optional(),
   context: z.string().nullable().optional(),
-  dueAt: z.string().datetime({ offset: true }),
+  /** When it is to be done; with `completed`, when it was (now when left out). */
+  dueAt: z.string().datetime({ offset: true }).optional(),
   ownerId: idSchema.nullable().optional(),
   templateId: idSchema.nullable().optional(),
+  /** It is done already – a message just sent, a call just made – and is recorded, not planned. */
+  completed: z.boolean().optional(),
+  /** With `completed`, where that leaves the lead. */
+  leadStatus: z.enum(LEAD_SENT_STATUSES).optional(),
 }).superRefine((value, ctx) => {
   if ((value.leadId ? 1 : 0) + (value.dealId ? 1 : 0) !== 1) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Exactly one of leadId or dealId is required' });
+  }
+  if (!value.completed && !value.dueAt) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['dueAt'], message: 'dueAt is required for a planned activity' });
+  }
+  if (value.leadStatus && (!value.completed || !value.leadId)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['leadStatus'], message: 'leadStatus goes with a completed activity on a lead' });
   }
 });
 

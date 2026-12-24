@@ -181,22 +181,32 @@ export async function createSalesActivity(actor: Actor, input: SalesActivityInpu
     const { parent, lead, title } = await activityParent(tx, input);
     assertSalesWrite(actor, parent.dealId);
     const id = ulid();
-    if (lead) await wakeNurtureLead(tx, actor, lead);
+    const at = input.dueAt ? new Date(input.dueAt) : new Date();
+    if (input.completed) {
+      if (at.getTime() > Date.now() + 60_000) throw err.validation('A completed activity cannot be in the future', { field: 'dueAt' });
+      if (lead && input.leadStatus) {
+        if (lead.status === 'converted') throw err.domain('This lead was converted into a deal; record it on the deal.');
+        await tx.update(schema.leads).set({ status: input.leadStatus, nurtureUntil: null }).where(eq(schema.leads.id, lead.id));
+      }
+    } else if (lead) await wakeNurtureLead(tx, actor, lead);
     const copy = await resolveActivityTemplate(tx, { ...parent, title }, input);
     await tx.insert(schema.salesActivities).values({
       id,
       ...parent,
       type: input.type,
-      status: 'planned',
+      status: input.completed ? 'completed' : 'planned',
       ...copy,
-      dueAt: new Date(input.dueAt),
+      dueAt: at,
+      completedAt: input.completed ? at : null,
       createdBy: actor.userId,
     });
     await writeActivity(tx, {
       entityType: parent.leadId ? 'lead' : 'deal',
       entityId: parent.leadId ?? parent.dealId!,
-      action: 'sales_activity_created',
-      after: { activityId: id, type: input.type, dueAt: input.dueAt },
+      action: input.completed ? 'sales_activity_completed' : 'sales_activity_created',
+      after: input.completed
+        ? { activityId: id, type: input.type, channel: input.channel ?? null, status: 'completed', ...(input.leadStatus ? { leadStatus: input.leadStatus } : {}) }
+        : { activityId: id, type: input.type, dueAt: input.dueAt },
       actorId: actor.userId,
       actorType: actor.actorType,
     });

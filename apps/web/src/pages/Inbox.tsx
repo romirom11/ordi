@@ -14,7 +14,7 @@ import { api } from '../lib/api';
 import { useCan } from '../lib/auth';
 import { Link } from '../lib/router';
 import { useT, extendDict } from '../lib/i18n';
-import { EmptySection, EmptyState, PageHeader, Skeleton, cn, fmtDate, fmtRelative } from '../components/ui';
+import { EmptyState, PageHeader, Skeleton, cn, fmtDate, fmtRelative } from '../components/ui';
 import { ProposalCard } from '../components/task/ProposalCard';
 import { useModules } from '../components/ModuleGate';
 import { ReviewQueue, type ReviewResult } from '../components/content/ReviewQueue';
@@ -35,11 +35,6 @@ extendDict({
     'inbox.mentions': 'Mentions',
     'inbox.approvals': 'Approvals',
     'inbox.proposals': 'Waiting for your approval',
-    'inbox.emptyProposals': 'No agent is waiting for your approval.',
-    'inbox.emptyWaiting': 'Nobody is waiting on an answer from you.',
-    'inbox.emptyStopped': 'No agent has stopped on your work.',
-    'inbox.emptyMentions': 'No mentions in the last 30 days.',
-    'inbox.emptyApprovals': 'Nothing waits on your approval.',
     'inbox.allClear': 'All clear',
     'inbox.allClearHint': 'Questions put to you, agents\' actions waiting for your approval, stopped agent runs, mentions, approvals and what ordi noticed will show up here.',
     'inbox.loadFailed': 'Could not load the Inbox',
@@ -63,11 +58,6 @@ extendDict({
     'inbox.mentions': 'Згадки',
     'inbox.approvals': 'Погодження',
     'inbox.proposals': 'Чекає на ваше погодження',
-    'inbox.emptyProposals': 'Жоден агент не чекає на ваше погодження.',
-    'inbox.emptyWaiting': 'Ніхто не чекає на вашу відповідь.',
-    'inbox.emptyStopped': 'Жоден агент не зупинився на вашій роботі.',
-    'inbox.emptyMentions': 'Згадок за останні 30 днів немає.',
-    'inbox.emptyApprovals': 'Нічого не чекає на ваше погодження.',
     'inbox.allClear': 'Усе розібрано',
     'inbox.allClearHint': 'Тут з’являться питання до вас, дії агентів, що чекають на ваше погодження, зупинені запуски агентів, згадки, погодження і те, що помітив ordi.',
     'inbox.loadFailed': 'Не вдалося завантажити Вхідні',
@@ -88,9 +78,11 @@ extendDict({
 
 const fill = (s: string, vars: Record<string, string>) => s.replace(/\{(\w+)\}/g, (_m, k: string) => vars[k] ?? '');
 
-function Section({ icon, title, count, empty, children }: {
-  icon: ReactNode; title: string; count: number; empty: string; children: ReactNode;
+/** Drawn only when something is in it: an empty box is one more thing to read past. */
+function Section({ icon, title, count, children }: {
+  icon: ReactNode; title: string; count: number; children: ReactNode;
 }) {
+  if (count === 0) return null;
   return (
     <section className="px-6 pt-5">
       <header className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -98,7 +90,7 @@ function Section({ icon, title, count, empty, children }: {
         <h2>{title}</h2>
         <span className="font-normal tabular-nums text-faint">{count}</span>
       </header>
-      {count === 0 ? <EmptySection title={empty} /> : <ul className="divide-y divide-border rounded-lg border border-border bg-card">{children}</ul>}
+      <ul className="divide-y divide-border rounded-lg border border-border bg-card">{children}</ul>
     </section>
   );
 }
@@ -253,10 +245,10 @@ export function InboxPage() {
       ) : (
         <div className="pb-10">
           {noticed.shown && !someoneWaits && <InboxSuggestions {...noticed} />}
-          <Section icon={<MessageCircleQuestion size={13} />} title={t('inbox.waitingOnYou')} count={Math.max(d.totals?.waitingOnYou ?? 0, d.waitingOnYou.length)} empty={t('inbox.emptyWaiting')}>
+          <Section icon={<MessageCircleQuestion size={13} />} title={t('inbox.waitingOnYou')} count={Math.max(d.totals?.waitingOnYou ?? 0, d.waitingOnYou.length)}>
             {d.waitingOnYou.map((x) => <QuestionRow key={x.id} q={x} />)}
           </Section>
-          <Section icon={<ShieldAlert size={13} />} title={t('inbox.proposals')} count={Math.max(d.totals?.proposals ?? 0, d.proposals?.length ?? 0)} empty={t('inbox.emptyProposals')}>
+          <Section icon={<ShieldAlert size={13} />} title={t('inbox.proposals')} count={Math.max(d.totals?.proposals ?? 0, d.proposals?.length ?? 0)}>
             {(d.proposals ?? []).map((x) => <li key={x.id}><ProposalCard proposal={x} showTask /></li>)}
           </Section>
           {/* Only for someone who reviews publications, like the automation reports below. */}
@@ -270,27 +262,22 @@ export function InboxPage() {
               <ReviewQueue items={review} result={reviewResult} onResult={setReviewResult} />
             </section>
           )}
-          {toPublish.length > 0 && (
-            <Section icon={<Send size={13} />} title={t('content.publish.section')} count={toPublish.length} empty="">
-              {toPublish.map((i) => <PublishRow key={i.id} item={i} />)}
-            </Section>
-          )}
-          <Section icon={<CalendarCheck size={13} />} title={t('inbox.approvals')} count={d.approvals.length} empty={t('inbox.emptyApprovals')}>
+          <Section icon={<Send size={13} />} title={t('content.publish.section')} count={toPublish.length}>
+            {toPublish.map((i) => <PublishRow key={i.id} item={i} />)}
+          </Section>
+          <Section icon={<CalendarCheck size={13} />} title={t('inbox.approvals')} count={d.approvals.length}>
             {d.approvals.map((x) => <ApprovalRow key={x.id} a={x} to={approvalLink(d.approverEmployeeId)} />)}
           </Section>
           {noticed.shown && someoneWaits && <InboxSuggestions {...noticed} />}
-          <Section icon={<Bot size={13} />} title={t('inbox.agentStopped')} count={d.agentStopped.length} empty={t('inbox.emptyStopped')}>
+          <Section icon={<Bot size={13} />} title={t('inbox.agentStopped')} count={d.agentStopped.length}>
             {d.agentStopped.map((x) => <StoppedRow key={x.id} r={x} />)}
           </Section>
-          <Section icon={<AtSign size={13} />} title={t('inbox.mentions')} count={d.mentions.length} empty={t('inbox.emptyMentions')}>
+          <Section icon={<AtSign size={13} />} title={t('inbox.mentions')} count={d.mentions.length}>
             {d.mentions.map((x) => <MentionRow key={x.id} m={x} />)}
           </Section>
-          {/* Only for someone with automations: a section that is always empty would be noise for everyone else. */}
-          {reports.length > 0 && (
-            <Section icon={<Repeat size={13} />} title={t('inbox.automationReports')} count={reports.length} empty="">
-              {reports.map((x) => <ReportRow key={x.id} r={x} />)}
-            </Section>
-          )}
+          <Section icon={<Repeat size={13} />} title={t('inbox.automationReports')} count={reports.length}>
+            {reports.map((x) => <ReportRow key={x.id} r={x} />)}
+          </Section>
         </div>
       )}
     </div>

@@ -34,6 +34,7 @@ import type {
   ClaimedRun, ClaimOptions, ParkInput, RunBackend, RunBundle, RunReport, RunStart, RunSubject, StartInput, WorkerInfo,
 } from './run-backend';
 import * as tasksSvc from '../projects/service';
+import { isReviewStatus } from '../projects/status-names';
 import { withRunOrigin } from '../../core/request-client';
 import { assistantHooks, isAssistantTurn, isPersonRun } from './assistant-hooks';
 import { automationHooks } from './automation-hooks';
@@ -105,7 +106,7 @@ export async function completionStatus(projectId: string, category: string): Pro
   const rows = await db.select({ id: taskStatuses.id, name: taskStatuses.name, category: taskStatuses.category, position: taskStatuses.position })
     .from(taskStatuses).where(eq(taskStatuses.projectId, projectId)).orderBy(taskStatuses.position);
   if (category === 'in_review') {
-    const byName = rows.find((s) => s.category !== 'done' && s.category !== 'canceled' && /review|рев'?ю|перевір/i.test(s.name));
+    const byName = rows.find((s) => s.category !== 'done' && s.category !== 'canceled' && isReviewStatus(s.name));
     if (byName) return byName;
     const inProgress = rows.filter((s) => s.category === 'in_progress');
     return inProgress.length ? inProgress[inProgress.length - 1]! : null;

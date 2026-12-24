@@ -35,7 +35,7 @@ import type { ContentItemView, ContentUpsertResult } from '../../apps/api/src/do
 import type { ContentAssetFile, ContentAssetVersionView, ContentAssetView, ContentItemAssetView } from '../../apps/api/src/domains/content/media';
 import { runSample } from './harness';
 import { scriptedModel } from './model';
-import { addPublication, CONTENT, DEAL_SUGGESTION, FakeWorkspace, fid, MEDIA, PROJECTS, SALES_WORK_BUCKETS, seedContent, seedLumenMedia, seedWorkspace, suggestDealProject, USERS, WON_DEAL, type WorkspaceState } from './workspace';
+import { addPublication, CONTENT, ANSWER_SUGGESTION, DEAL_SUGGESTION, FakeWorkspace, fid, MEDIA, PROJECTS, SALES_WORK_BUCKETS, seedContent, seedLumenMedia, seedWorkspace, suggestAnswer, suggestDealProject, USERS, WON_DEAL, type WorkspaceState } from './workspace';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -531,6 +531,16 @@ describe('refusals the API gives', () => {
 });
 
 describe('suggestions and the project of a deal', () => {
+  it('an answer to a client has the check\'s own words, and waits for its line to be written', async () => {
+    const { api } = workspace(suggestAnswer);
+    const view = await api.get<SuggestionView>(`/suggestions/${ANSWER_SUGGESTION}`);
+    const read = (file: string) => readFileSync(resolve(REPO, 'apps/api/src/domains/suggestions', file), 'utf8');
+    for (const words of ['is waiting for your answer', "en: 'Answer'", 'sorry for the wait. [Your answer in a line or two]']) expect(read('checks/lead-unanswered.ts')).toContain(words);
+    for (const words of ['Copy and record as sent', 'Your message', 'Recorded as sent.']) expect(read('sales.ts')).toContain(words);
+    const run = { action: 'answer', rev: view.actions[0]!.rev };
+    await expect(api.post(`/suggestions/${ANSWER_SUGGESTION}/accept`, run)).rejects.toMatchObject({ status: 400 });
+  });
+
   it('answers with the API\'s view, words and refusals', async () => {
     const { w, api } = workspace(suggestDealProject);
     const { state } = w;

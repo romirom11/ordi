@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { BellOff, Check, ChevronDown, Lightbulb, MessageSquareText, MoreHorizontal, Undo2, X } from 'lucide-react';
+import { BellOff, Check, ChevronDown, Copy, Lightbulb, MessageSquareText, MoreHorizontal, Undo2, X } from 'lucide-react';
 import type { SuggestionActionView, SuggestionPreview, SuggestionSnooze, SuggestionView } from '@ordi/shared';
 import { ApiError, api } from '../../lib/api';
 import { extendDict, useT } from '../../lib/i18n';
@@ -15,7 +15,7 @@ import { DateField } from '../DatePicker';
 import { DropdownMenu, MenuItem, toast } from '../overlays';
 import { Button, IconButton, Input, Spinner, Textarea, Tooltip, cn } from '../ui';
 import { useAssistant } from '../assistant/AssistantContext';
-import { draftBody, isOutdated, openDraft } from './draft';
+import { draftBody, isOutdated, openDraft, unwritten } from './draft';
 import { foldOf, withFolded, type Folded } from './folded';
 
 extendDict({
@@ -42,6 +42,9 @@ extendDict({
     'suggestion.undo': 'Undo',
     'suggestion.open': 'Open',
     'suggestion.done': 'Done.',
+    'suggestion.copy': 'Copy the text',
+    'suggestion.copied': 'Text copied',
+    'suggestion.fillIn': 'Write the part in brackets first.',
     'suggestion.running': 'Still working on it.',
     'suggestion.unknown': 'No answer came back. Check whether it was done.',
     'suggestion.gone': 'Already taken care of.',
@@ -74,6 +77,9 @@ extendDict({
     'suggestion.undo': 'Повернути',
     'suggestion.open': 'Відкрити',
     'suggestion.done': 'Готово.',
+    'suggestion.copy': 'Скопіювати текст',
+    'suggestion.copied': 'Текст скопійовано',
+    'suggestion.fillIn': 'Спершу допишіть те, що в дужках.',
     'suggestion.running': 'Ще виконується.',
     'suggestion.unknown': 'Відповідь не надійшла. Перевірте, чи це зроблено.',
     'suggestion.gone': 'Про це вже подбали.',
@@ -285,11 +291,31 @@ function Fields({ action, running, saving, onRun, onSave, onCancel }: {
   const [values, setValues] = useState(() => valuesOf(action));
   const set = (key: string, value: string) => setValues((v) => ({ ...v, [key]: value }));
   const body = draftBody(draft, values);
+  const form = useRef<HTMLFormElement>(null);
+  const [nudged, setNudged] = useState(false);
+  const hole = unwritten(draft, values);
+  /** Puts the cursor over the line to write, so typing replaces it. */
+  const toHole = (at: typeof hole) => {
+    const box = at && form.current?.querySelector<HTMLTextAreaElement>(`[name="${at.key}"]`);
+    if (!box) return;
+    box.focus({ preventScroll: true });
+    box.setSelectionRange(at.from, at.to);
+  };
+  // Once, as the form opens: after that the cursor is the person's.
+  useEffect(() => toHole(hole), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const send = () => {
+    if (missing || busy) return;
+    if (hole) { setNudged(true); toHole(hole); return; }
+    // Within the click, or the browser refuses it. The line that stays after has a button to copy again.
+    const text = action.copyField ? values[action.copyField] : undefined;
+    if (text) navigator.clipboard?.writeText(text).then(() => toast(t('suggestion.copied'))).catch(() => {});
+    onRun(body);
+  };
   const missing = draft.fields.some((f) => !f.optional && !values[f.key]!.trim());
   const busy = running || saving;
   const outdated = !busy && isOutdated(draft, action);
   return (
-    <form className="mt-2.5 max-w-xl space-y-2.5" onSubmit={(e) => { e.preventDefault(); if (!missing && !busy) onRun(body); }}>
+    <form ref={form} className="mt-2.5 max-w-xl space-y-2.5" onSubmit={(e) => { e.preventDefault(); send(); }}>
       {draft.fields.map((f, i) => {
         const label = <span className="mb-1 block text-xs font-medium text-muted-foreground">{f.label}</span>;
         if (f.kind === 'date') {
@@ -299,11 +325,12 @@ function Fields({ action, running, saving, onRun, onSave, onCancel }: {
           <label key={f.key} className="block">
             {label}
             {f.kind === 'long_text'
-              ? <Textarea rows={6} autoFocus={i === 0} value={values[f.key]} disabled={busy} onChange={(e) => set(f.key, e.target.value)} />
+              ? <Textarea name={f.key} rows={8} autoFocus={i === 0} value={values[f.key]} disabled={busy} onChange={(e) => set(f.key, e.target.value)} />
               : <Input autoFocus={i === 0} value={values[f.key]} maxLength={500} disabled={busy} onChange={(e) => set(f.key, e.target.value)} />}
           </label>
         );
       })}
+      {nudged && hole && <p role="alert" className="text-warning">{t('suggestion.fillIn')}</p>}
       {outdated && (
         <p role="status" className="flex flex-wrap items-center gap-x-2 text-warning">
           {t('suggestion.outdated')}
@@ -311,7 +338,7 @@ function Fields({ action, running, saving, onRun, onSave, onCancel }: {
         </p>
       )}
       <div className="flex flex-wrap items-center gap-1.5">
-        <Button type="submit" size="sm" disabled={busy || missing}>{running && <Spinner className="h-3 w-3" />} {action.label}</Button>
+        <Button type="submit" size="sm" disabled={busy || missing}>{running && <Spinner className="h-3 w-3" />} {action.submitLabel ?? action.label}</Button>
         {Object.keys(body.edits).length > 0 && (
           <Button type="button" size="sm" variant="outline" disabled={busy || missing} onClick={() => onSave(body)}>{saving && <Spinner className="h-3 w-3" />} {t('suggestion.save')}</Button>
         )}
@@ -364,14 +391,23 @@ function FoldedRow({ folded: f, onUndone }: { folded: Folded; onUndone: () => vo
     ? (outcome?.state === 'unknown' ? t('suggestion.unknown') : outcome?.state === 'running' ? t('suggestion.running') : outcome?.text ?? t('suggestion.done'))
     : t(f.as === 'snoozed' ? `suggestion.back.${f.until}` : f.as === 'dismissed' ? 'suggestion.dismissed' : f.as === 'kind_off' ? 'suggestion.kindIsOff' : 'suggestion.gone');
   const link = f.as === 'accepted' ? outcome?.href ?? f.view.href : f.as === 'gone' ? f.view.href : null;
+  const copy = async (text: string) => {
+    try { await navigator.clipboard.writeText(text); toast(t('suggestion.copied')); } catch { toast.error(t('suggestion.error')); }
+  };
   const canUndo = f.as === 'snoozed' || f.as === 'dismissed' || f.as === 'kind_off';
   return (
     <div className="flex min-w-0 items-center gap-3 px-3 py-2 text-[13px] text-muted-foreground">
       <Check size={15} className={cn('shrink-0', f.as === 'accepted' && outcome?.state === 'done' ? 'text-success' : 'text-faint')} aria-hidden />
-      <p role="status" className="min-w-0 flex-1 truncate">
-        <span className="text-foreground">{said}</span> <span className="text-faint">{f.view.title}</span>
-      </p>
-      {link && <Link to={link} className="shrink-0 font-medium text-primary hover:underline">{t('suggestion.open')}</Link>}
+      {/* Where the row is narrow, the text to copy goes under what was done rather than over it. */}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+        <p role="status" className={cn('min-w-0 flex-1 truncate', outcome?.copy && 'basis-48')}>
+          <span className="text-foreground">{said}</span> <span className="text-faint">{f.view.title}</span>
+        </p>
+        {outcome?.copy && (
+          <Button size="xs" variant="outline" onClick={() => void copy(outcome.copy!)}><Copy size={12} aria-hidden /> {t('suggestion.copy')}</Button>
+        )}
+        {link && <Link to={link} className="shrink-0 font-medium text-primary hover:underline">{t('suggestion.open')}</Link>}
+      </div>
       {canUndo && (
         <Button size="xs" variant="ghost" disabled={undo.isPending} onClick={() => undo.mutate()}>
           {undo.isPending ? <Spinner className="h-3 w-3" /> : <Undo2 size={12} aria-hidden />} {t('suggestion.undo')}
