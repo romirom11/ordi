@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, PhysicalPosition};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
 
 /// The argument "Start at login" adds: open in the tray, without the window.
 pub const HIDDEN_ARG: &str = "--hidden";
@@ -68,6 +68,9 @@ pub fn start(app: &AppHandle) {
     }
     let at_login = std::env::args().any(|arg| arg == HIDDEN_ARG);
     if at_login && !shown_after_update && crate::tray::available(app) {
+        // The window was never shown. macOS still has to hide the app, so that
+        // the Dock and a clicked notification bring it up like any hidden one.
+        #[cfg(target_os = "macos")]
         hide(app);
     } else {
         crate::show_main_window(app);
@@ -90,6 +93,9 @@ pub fn close(app: &AppHandle) -> bool {
         crate::send_menu_command(app, "first-close");
         return true;
     }
+    // Closed again with that message still open: it must not wait for the
+    // person's return, and dismissing it then must not hide the window again.
+    crate::send_menu_command(app, "window-hidden");
     hide(app);
     true
 }
@@ -142,15 +148,35 @@ fn leave_full_screen_and_hide(app: &AppHandle, window: tauri::WebviewWindow) {
 pub fn restore_position(app: &AppHandle, window: &tauri::WebviewWindow) {
     let position = app.state::<Background>().position.lock().ok().and_then(|mut p| p.take());
     if let Some(position) = position {
-        if !window.is_maximized().unwrap_or(false) {
-            let _ = window.set_position(position);
+        if window.is_maximized().unwrap_or(false) {
+            return;
         }
+        // The monitor it was on may have been unplugged in the meantime.
+        let width = window.outer_size().map_or(0, |size| size.width as i32);
+        let monitors: Vec<_> =
+            window.available_monitors().unwrap_or_default().iter().map(|m| (*m.position(), *m.size())).collect();
+        let _ = if on_a_monitor(position, width, &monitors) { window.set_position(position) } else { window.center() };
     }
 }
 
-/// An update the person asked for is about to restart the app.
-pub fn show_after_restart(app: &AppHandle) {
-    change(app, |s| s.show_next_start = true);
+/// Whether enough of the window's top edge is on a monitor to see and drag it.
+fn on_a_monitor(
+    position: PhysicalPosition<i32>,
+    width: i32,
+    monitors: &[(PhysicalPosition<i32>, PhysicalSize<u32>)],
+) -> bool {
+    const ENOUGH: i32 = 80;
+    monitors.iter().any(|(at, size)| {
+        position.x + width >= at.x + ENOUGH
+            && position.x + ENOUGH <= at.x + size.width as i32
+            && position.y + ENOUGH >= at.y
+            && position.y + ENOUGH <= at.y + size.height as i32
+    })
+}
+
+/// An update the person asked for is about to restart the app, or failed to.
+pub fn show_after_restart(app: &AppHandle, show: bool) {
+    change(app, |s| s.show_next_start = show);
 }
 
 #[derive(Serialize)]
@@ -182,4 +208,23 @@ pub fn quit_on_close_now(app: AppHandle) {
 #[tauri::command]
 pub fn set_quit_on_close(app: AppHandle, quit: bool) {
     change(&app, |s| s.quit_on_close = quit);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_on_an_unplugged_monitor_is_not_reachable() {
+        let laptop = (PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1080));
+        let left = (PhysicalPosition::new(-2560, 0), PhysicalSize::new(2560, 1440));
+        let at = |x, y, monitors: &[_]| on_a_monitor(PhysicalPosition::new(x, y), 1280, monitors);
+        assert!(at(140, 110, &[laptop]));
+        assert!(at(-2000, 300, &[laptop, left]));
+        assert!(!at(-2000, 300, &[laptop]));
+        assert!(!at(1900, 300, &[laptop]));
+        assert!(!at(140, 1200, &[laptop]));
+        // A maximised or snapped window sits a few pixels past the edge.
+        assert!(at(-8, -8, &[laptop]));
+    }
 }

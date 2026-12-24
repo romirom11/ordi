@@ -109,8 +109,12 @@ fn update_status(app: tauri::AppHandle) -> Option<String> {
 /// the installer quits the app itself and relaunches it when done.
 #[tauri::command]
 fn install_update(app: tauri::AppHandle) -> Result<(), String> {
-    background::show_after_restart(&app);
-    install_pending(&app)?;
+    // Saved first: on Windows the installer ends this process.
+    background::show_after_restart(&app, true);
+    if let Err(error) = install_pending(&app) {
+        background::show_after_restart(&app, false);
+        return Err(error);
+    }
     app.restart();
 }
 

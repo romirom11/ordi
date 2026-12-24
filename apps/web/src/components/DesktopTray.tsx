@@ -70,6 +70,7 @@ function TrayBridge() {
   const run = (command: string) => {
     if (command === 'inbox') navigate('/inbox');
     else if (command === 'first-close') setFirstClose(true);
+    else if (command === 'window-hidden') setFirstClose(false);
     else if (command === 'my-tasks') navigate('/my-tasks');
     else if (command === 'assistant') { if (!assistant?.isOpen) assistant?.open(); }
     else if (command === 'stop-timer' && timer && !stopTimer.isPending) {
@@ -89,7 +90,8 @@ function TrayBridge() {
 function FirstCloseDialog({ open, onAnswer }: { open: boolean; onAnswer: (choice: 'stay' | 'quit') => void }) {
   const t = useT();
   return (
-    <Dialog open={open} onClose={() => onAnswer('stay')} title={t(isMacDesktop ? 'firstClose.titleMac' : 'firstClose.title')} width={440}>
+    // Focus starts on the close button: Enter must not be the answer that quits.
+    <Dialog open={open} onClose={() => onAnswer('stay')} title={t(isMacDesktop ? 'firstClose.titleMac' : 'firstClose.title')} width={440} initialFocus="close">
       <DialogBody>
         <p className="text-[13px] text-muted-foreground">{t('firstClose.body')}</p>
         <p className="text-[13px] text-muted-foreground">{t(isMacDesktop ? 'firstClose.quitMac' : 'firstClose.quit')}</p>

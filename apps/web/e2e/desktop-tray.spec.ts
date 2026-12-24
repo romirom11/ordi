@@ -98,9 +98,21 @@ test('the first close says that ordi stays in the tray and how to quit', async (
   await command(page, 'first-close');
   const dialog = page.getByRole('dialog', { name: /^ordi stays in the (tray|menu bar)$/ });
   await expect(dialog.getByText(/Quit ordi/)).toBeVisible();
-  await dialog.getByRole('button', { name: 'Got it' }).click();
+  // Closing the window again hides it: the message is over, without an answer.
+  await command(page, 'window-hidden');
+  await expect(dialog).toHaveCount(0);
+  expect(await answered()).toBeUndefined();
+
+  // Enter keeps ordi running. It must never quit by accident.
+  await command(page, 'first-close');
+  await expect(dialog.locator('[data-dialog-close]')).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(dialog).toHaveCount(0);
   expect(await answered()).toBe('hide_window');
+
+  await command(page, 'first-close');
+  await dialog.getByRole('button', { name: 'Got it' }).click();
+  await expect(dialog).toHaveCount(0);
 
   await command(page, 'first-close');
   await dialog.getByRole('button', { name: 'Quit when I close the window' }).click();

@@ -398,7 +398,6 @@ fn desktop_shows_trays() -> bool {
 #[cfg(target_os = "linux")]
 fn desktop_shows_trays() -> bool {
     use gtk::gio::{self, prelude::*};
-    use gtk::glib::prelude::*;
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
     let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return false };
     bus.call_sync(
