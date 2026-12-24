@@ -214,9 +214,18 @@ async function computeWidget(source: string, cfg: any, actor: any): Promise<any[
     const groupExpr = cfg.groupBy === 'priority' ? sql`t.priority`
       : cfg.groupBy === 'assignee' ? sql`ta.user_id`
       : sql`ts.category`;
+    const value = metric === 'sum_estimate' ? sql`coalesce(sum(t.estimate),0)` : sql`count(*)::int`;
+    // Joined to its assignees a task is one row per person, so only a widget
+    // grouped by assignee joins them: any other counts each task once.
+    if (cfg.groupBy !== 'assignee') {
+      return await db.execute(sql`
+        select ${groupExpr} as key, ${value} as value
+        from tasks t join task_statuses ts on ts.id = t.status_id
+        where t.deleted_at is null and t.project_id in (${sql.join(projectIds.map((id: string) => sql`${id}`), sql`, `)})
+        group by key`) as any[];
+    }
     const rows = await db.execute(sql`
-      select ${groupExpr} as key,
-        ${metric === 'sum_estimate' ? sql`coalesce(sum(t.estimate),0)` : sql`count(*)::int`} as value
+      select ${groupExpr} as key, ${value} as value
       from tasks t
       join task_statuses ts on ts.id = t.status_id
       left join task_assignees ta on ta.task_id = t.id
