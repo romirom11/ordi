@@ -19,7 +19,6 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_notification::NotificationExt;
 
 /// How often the elapsed time and the login item are read again while nobody
 /// touches the icon. Pointing at it refreshes them too, except on Linux, which
@@ -134,7 +133,7 @@ const UK: Labels = Labels {
 };
 
 fn labels(app: &AppHandle) -> &'static Labels {
-    let uk = app.state::<Tray>().state.lock().is_ok_and(|s| s.locale == "uk");
+    let uk = app.try_state::<Tray>().is_some_and(|t| t.state.lock().is_ok_and(|s| s.locale == "uk"));
     if uk { &UK } else { &EN }
 }
 
@@ -302,7 +301,8 @@ fn render(app: &AppHandle) {
 /// The web layer reports the language, the counts and the timer.
 #[tauri::command]
 pub fn set_tray_state(app: AppHandle, state: TrayState) {
-    if let Ok(mut current) = app.state::<Tray>().state.lock() {
+    let Some(tray) = app.try_state::<Tray>() else { return };
+    if let Ok(mut current) = tray.state.lock() {
         *current = state;
     }
     refresh(&app);
@@ -336,8 +336,7 @@ pub fn on_menu_event(app: &AppHandle, id: &str) -> bool {
 fn update(app: &AppHandle) {
     if crate::pending_version(app).is_some() {
         crate::show_main_window(app);
-        let signed_in = app.state::<Tray>().state.lock().is_ok_and(|s| s.signed_in);
-        if signed_in {
+        if signed_in(app) {
             // The app shows what changed and asks before it restarts.
             crate::send_menu_command(app, "update");
         } else if crate::install_update(app.clone()).is_err() {
@@ -374,7 +373,49 @@ fn set_checking(app: &AppHandle, on: bool) {
 
 /// The menu closes on the click, so the answer arrives as a notification.
 fn notify(app: &AppHandle, title: &str, body: &str) {
-    let _ = app.notification().builder().title(title).body(body).show();
+    crate::notify(app.clone(), title.into(), body.into());
+}
+
+/// Whether the page is there to say something: it reports to the tray once a
+/// person is signed in.
+pub fn signed_in(app: &AppHandle) -> bool {
+    app.try_state::<Tray>().is_some_and(|t| t.state.lock().is_ok_and(|s| s.signed_in))
+}
+
+/// Whether the person can reach the icon, and with it a hidden window.
+pub fn available(app: &AppHandle) -> bool {
+    app.tray_by_id(ICON_ID).is_some() && desktop_shows_trays()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn desktop_shows_trays() -> bool {
+    true
+}
+
+/// Some Linux desktops, GNOME without an extension for one, have no tray, and
+/// the icon is then created without an error and shown nowhere. A desktop that
+/// has one says so on the session bus.
+#[cfg(target_os = "linux")]
+fn desktop_shows_trays() -> bool {
+    use gtk::gio::{self, prelude::*};
+    use gtk::glib::prelude::*;
+    const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return false };
+    bus.call_sync(
+        Some(WATCHER),
+        "/StatusNotifierWatcher",
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        Some(&(WATCHER, "IsStatusNotifierHostRegistered").to_variant()),
+        None,
+        gio::DBusCallFlags::NO_AUTO_START,
+        500,
+        gio::Cancellable::NONE,
+    )
+    .ok()
+    .and_then(|reply| reply.child_value(0).as_variant())
+    .and_then(|value| value.get::<bool>())
+    .unwrap_or(false)
 }
 
 #[cfg(test)]

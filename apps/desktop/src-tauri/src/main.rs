@@ -4,6 +4,7 @@
 // deep links (ordi://…, handled by the web layer via plugin events), updater.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod background;
 mod tray;
 
 use tauri::{Emitter, Manager};
@@ -108,6 +109,7 @@ fn update_status(app: tauri::AppHandle) -> Option<String> {
 /// the installer quits the app itself and relaunches it when done.
 #[tauri::command]
 fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    background::show_after_restart(&app);
     install_pending(&app)?;
     app.restart();
 }
@@ -119,6 +121,7 @@ fn show_main_window(app: &tauri::AppHandle) {
     let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
+        background::restore_position(app, &window);
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
@@ -135,6 +138,38 @@ fn send_menu_command(app: &tauri::AppHandle, command: &str) {
 #[tauri::command]
 fn show_window(app: tauri::AppHandle) {
     show_main_window(&app);
+}
+
+/// Show an OS notification. A click on it brings the window up.
+#[tauri::command]
+fn notify(app: tauri::AppHandle, title: String, body: String) {
+    // macOS brings a clicked notification's app forward by itself.
+    #[cfg(target_os = "macos")]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+    // Elsewhere the click has to be waited for, which the plugin does not do.
+    #[cfg(not(target_os = "macos"))]
+    std::thread::spawn(move || {
+        let mut notification = notify_rust::Notification::new();
+        notification.summary(&title).body(&body).auto_icon();
+        #[cfg(target_os = "linux")]
+        notification.action("default", "ordi");
+        // Windows knows the sender by this id only once the app is installed.
+        #[cfg(windows)]
+        if !cfg!(debug_assertions) {
+            notification.app_id(&app.config().identifier);
+        }
+        if let Ok(handle) = notification.show() {
+            let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
+                if !matches!(response, notify_rust::NotificationResponse::Closed(_)) {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || show_main_window(&handle));
+                }
+            });
+        }
+    });
 }
 
 fn main() {
@@ -177,17 +212,30 @@ fn main() {
         )
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
+            Some(vec![background::HIDDEN_ARG]),
         ))
         .manage(PendingUpdate::default())
         .manage(UpdateCheck::default())
+        .manage(background::Background::default())
         .invoke_handler(tauri::generate_handler![
             check_update,
             update_status,
             install_update,
             show_window,
+            notify,
+            background::close_behaviour,
+            background::set_quit_on_close,
+            background::hide_window,
+            background::quit_on_close_now,
             tray::set_tray_state
         ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if background::close(window.app_handle()) {
+                    api.prevent_close();
+                }
+            }
+        })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             if tray::on_menu_event(app, id) {
@@ -213,7 +261,10 @@ fn main() {
                 menu.append(&workspace)?;
                 app.set_menu(menu)?;
             }
-            tray::create(app.handle())?;
+            // Without its tray icon the app still works, and closing the
+            // window quits it.
+            let _ = tray::create(app.handle());
+            background::start(app.handle());
             // Best-effort: a failed registration (e.g. shortcut taken) must not
             // prevent the app from starting.
             let _ = app
@@ -237,6 +288,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building ordi desktop")
         .run(|_app, _event| {
+            // A click on the Dock icon while the window is hidden.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
+                show_main_window(_app);
+            }
             // Quitting with a build downloaded applies it, so the next launch
             // is already up to date. macOS only: replacing the bundle there is
             // silent, while Windows would show its installer and a .deb would

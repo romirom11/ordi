@@ -2534,6 +2534,8 @@ dependencies = [
 name = "ordi-desktop"
 version = "1.36.1"
 dependencies = [
+ "gtk",
+ "notify-rust",
  "serde",
  "serde_json",
  "tauri",
