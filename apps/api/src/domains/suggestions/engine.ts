@@ -20,11 +20,11 @@ import { logger } from '../../lib/logger';
 import { localDateKey, localHour, safeTimeZone } from '../../lib/timezone';
 import { env } from '../../env';
 import { mayHave, peopleAccess, projectVisibilities, projectsOf, type Needs } from './access';
-import type { FindInput, Match, SuggestionCheck } from './check';
+import type { CheckReader, FindInput, Match, SuggestionCheck } from './check';
 import { CHECKS, checkOf } from './checks';
-import { checkRuns, personSettings, workspaceRules } from './settings';
+import { checkRuns, personSettings, workspaceRules, type WorkspaceRules } from './settings';
 
-const { suggestions, users } = schema;
+const { suggestions, users, messengerMessages, messengerLinks } = schema;
 
 export type SuggestionRow = typeof suggestions.$inferSelect;
 export const LIVE = ['open', 'snoozed'];
@@ -44,6 +44,13 @@ export interface Found {
   facts: Record<string, unknown>;
   fingerprint: string;
   score: number;
+}
+
+/** Who a match is for now: the first of its people who is active and has the access. */
+export async function holders(db: CheckReader, matches: readonly Found[]): Promise<(m: Found) => string | null> {
+  const people = await peopleAccess(db, matches.flatMap((m) => m.people));
+  const visibilities = await projectVisibilities(db, matches.flatMap((m) => projectsOf(m.needs)));
+  return (m) => m.people.find((id): id is string => !!id && people.has(id) && mayHave(people.get(id)!, m.needs, visibilities)) ?? null;
 }
 
 export async function findMatches(check: SuggestionCheck, input: FindInput): Promise<Map<string, Found>> {
@@ -96,10 +103,7 @@ export async function runCheckPass(check: SuggestionCheck, input: { now: Date; s
     ));
     const rowOf = new Map(live.map((r) => [r.subjectKey, r]));
 
-    const people = await peopleAccess(tx, [...matches.values()].flatMap((m) => m.people));
-    const visibilities = await projectVisibilities(tx, [...matches.values()].flatMap((m) => projectsOf(m.needs)));
-    const holderOf = (m: Found): string | null =>
-      m.people.find((id): id is string => !!id && people.has(id) && mayHave(people.get(id)!, m.needs, visibilities)) ?? null;
+    const holderOf = await holders(tx, [...matches.values()]);
 
     const fresh = [...matches.values()].filter((m) => !rowOf.has(m.subjectKey));
     const silent = new Set(fresh.length ? (await tx.select({ key: suggestions.subjectKey, fingerprint: suggestions.fingerprint }).from(suggestions).where(and(
@@ -160,10 +164,22 @@ export const byWeight = (a: SuggestionRow, b: SuggestionRow): number => weight(b
 /** 1 Monday … 7 Sunday. */
 const weekday = (day: string): number => new Date(`${day}T00:00:00Z`).getUTCDay() || 7;
 
+/** The person's day while places are given out in it: a working day, within their hours. Null outside of those. */
+export function openDay(person: { timezone: string; settings: unknown }, ws: Pick<WorkspaceRules, 'enabled' | 'workingDays'>, now: Date): string | null {
+  const mine = personSettings(person.settings);
+  const zone = safeTimeZone(person.timezone);
+  const today = localDateKey(now, zone);
+  const hour = localHour(now, zone);
+  return ws.enabled && mine.enabled && ws.workingDays.includes(weekday(today)) && hour >= mine.fromHour && hour < mine.toHour ? today : null;
+}
+
+/** The key of the messenger's message for the place a suggestion was given that day (domains/messengers). */
+export const placeKey = (id: string, day: string): string => `suggestion:${id}:${day}`;
+
 /**
  * Gives out the free places of each person's day. A place given today stays
  * taken when its suggestion is decided, so clearing the list does not pull in
- * the next; the undecided ones compete again tomorrow. Outside the working
+ * the next; so does one that a messenger brought them, whatever became of it; the undecided ones compete again tomorrow. Outside the working
  * days and the person's hours nothing new is given and nothing is taken away.
  */
 export async function givePlaces(now: Date, userIds?: Iterable<string>): Promise<Set<string>> {
@@ -187,19 +203,27 @@ export async function givePlaces(now: Date, userIds?: Iterable<string>): Promise
 
     for (const person of people) {
       const mine = personSettings(person.settings);
-      const zone = safeTimeZone(person.timezone);
-      const today = localDateKey(now, zone);
-      const hour = localHour(now, zone);
-      if (!mine.enabled || !ws.workingDays.includes(weekday(today)) || hour < mine.fromHour || hour >= mine.toHour) continue;
+      const today = openDay(person, ws, now);
+      if (!today) continue;
 
       const competing = live.filter((r) => r.userId === person.id && runs.get(r.kind) && !mine.off.includes(r.kind)
         && (r.status === 'open' || (r.snoozedUntil !== null && r.snoozedUntil <= now)));
       if (!competing.length) continue;
-      const taken = await tx.select({ kind: suggestions.kind }).from(suggestions)
+      // It rang in their pocket: closed by itself since, or handed to somebody else, it was one of the day's.
+      const delivered = tx.select({ id: messengerMessages.suggestionId }).from(messengerMessages)
+        .innerJoin(messengerLinks, eq(messengerLinks.id, messengerMessages.linkId))
         .where(and(
-          eq(suggestions.userId, person.id), eq(suggestions.shownOn, today),
-          // One that closed by itself before they saw it took nothing of their day.
-          or(ne(suggestions.status, 'resolved'), isNotNull(suggestions.seenAt)),
+          eq(messengerLinks.userId, person.id), inArray(messengerMessages.status, ['sending', 'sent', 'unknown']),
+          eq(messengerMessages.key, sql`'suggestion:' || ${messengerMessages.suggestionId} || ':' || ${today}::text`),
+        ));
+      const taken = await tx.select({ kind: suggestions.kind }).from(suggestions)
+        .where(or(
+          and(
+            eq(suggestions.userId, person.id), eq(suggestions.shownOn, today),
+            // One that closed by itself before they saw it took nothing of their day.
+            or(ne(suggestions.status, 'resolved'), isNotNull(suggestions.seenAt)),
+          ),
+          inArray(suggestions.id, delivered),
         ));
       const ofKind = new Map<string, number>();
       for (const t of taken) ofKind.set(t.kind, (ofKind.get(t.kind) ?? 0) + 1);

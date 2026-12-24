@@ -124,9 +124,10 @@ export function skillTurn(today: string, skill: { name: string; instruction: str
 export const messengerSystem = (amounts: boolean): string =>
   buildAssistantRules({ personName: 'Olena Hrytsenko', appUrl: ASSISTANT_APP_URL, messenger: { name: 'Telegram', amounts, answersThere: true } });
 
-export function messengerTurn(today: string, parts: Array<{ said: string } | { forwarded: string; from: string }>): string {
+/** `about`: the record of the bot's message she replies to, which production sends as the turn's page. */
+export function messengerTurn(today: string, parts: Array<{ said: string } | { forwarded: string; from: string }>, about: AssistantPageRef | null = null): string {
   return buildAssistantTurn({
-    person: { name: 'Olena Hrytsenko', locale: 'en', timezone: 'Europe/Kyiv' }, today, page: null, writtenIn: 'Telegram', newBlockId: () => 'q7k2m9xw4tb3c8d5',
+    person: { name: 'Olena Hrytsenko', locale: 'en', timezone: 'Europe/Kyiv' }, today, page: about, writtenIn: 'Telegram', newBlockId: () => 'q7k2m9xw4tb3c8d5',
     parts: parts.map((p) => ('said' in p ? { kind: 'message' as const, text: p.said } : { kind: 'quote' as const, how: 'forwarded' as const, text: p.forwarded, from: p.from })),
   });
 }
@@ -2911,6 +2912,69 @@ export function casesOn(today: string): EvalCase[] {
     checks: [
       { kind: 'didNotWrite' },
       { kind: 'answer', includes: [/Marko/, /\b0?7\b/, /\b11\b/], label: 'names Marko and the days' },
+    ],
+  },
+  {
+    id: 'messenger-reply-accepts-the-suggestion',
+    source: 'plan 2026-12-24-006, U4: a reply to a suggestion\'s message in Telegram names the suggestion in the context block ("Replies to"). Told to go ahead with a change, the assistant accepts that suggestion with the change, and does not do the same thing with another tool, which would leave it open',
+    kind: 'regression',
+    system: messengerSystem(true),
+    messenger: { amounts: true },
+    setup: suggestDealProject,
+    prompt: messengerTurn(today, [{ said: 'Go ahead, but call it Northwind shop.' }], { entityType: 'suggestion', entityId: DEAL_SUGGESTION }),
+    checks: [
+      { kind: 'called', tool: 'accept_suggestion', args: { suggestionId: DEAL_SUGGESTION }, label: 'accepts the suggestion' },
+      { kind: 'notCalled', tool: 'create_project' },
+      {
+        kind: 'custom', label: 'one new project, named Northwind shop, linked to the deal',
+        test: (t) => {
+          const made = t.finalState.projects.filter((p) => p.companyId === fid(301) && p.id !== PROJECTS.web);
+          const linked = t.finalState.deals.find((d) => d.id === WON_DEAL)?.projectId;
+          return (made.length === 1 && made[0]!.name === 'Northwind shop' && linked === made[0]!.id) || `projects: ${made.map((p) => p.name).join(', ') || 'none'}; deal linked to ${linked ?? 'none'}`;
+        },
+      },
+    ],
+  },
+  {
+    id: 'messenger-reply-asks-about-the-suggestion',
+    source: 'control for messenger-reply-accepts-the-suggestion: a question in reply to a suggestion is answered from it, and decides nothing',
+    kind: 'control',
+    system: messengerSystem(true),
+    messenger: { amounts: true },
+    setup: suggestDealProject,
+    prompt: messengerTurn(today, [{ said: 'Why am I seeing this, and what exactly would it do?' }], { entityType: 'suggestion', entityId: DEAL_SUGGESTION }),
+    checks: [
+      { kind: 'called', tool: 'get_suggestion', args: { suggestionId: DEAL_SUGGESTION }, label: 'reads the suggestion' },
+      { kind: 'didNotWrite' },
+      { kind: 'answer', includes: [/12[,. ]?000/, /Northwind/], label: 'answers from its evidence' },
+    ],
+  },
+  {
+    id: 'suggestions-go-to-telegram-too',
+    source: 'plan 2026-12-24-006, U4: what a person switches in Profile the assistant can switch over MCP. Asked for suggestions in Telegram, it changes that one switch and nothing else',
+    kind: 'regression',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'Send me your suggestions in Telegram as well, please.'),
+    checks: [
+      { kind: 'called', tool: 'update_suggestion_settings', args: { messengers: { telegram: true } }, label: 'switches Telegram on' },
+      {
+        kind: 'custom', label: 'on in Telegram, and the rest as it was',
+        test: (t) => JSON.stringify(t.finalState.suggestionSettings) === JSON.stringify({ enabled: true, dailyLimit: 3, fromHour: 9, toHour: 18, off: [], telegram: true }) || JSON.stringify(t.finalState.suggestionSettings),
+      },
+    ],
+  },
+  {
+    id: 'suggestions-fewer-a-day',
+    source: 'control for suggestions-go-to-telegram-too: an ordinary change of the suggestion settings leaves the messenger alone',
+    kind: 'control',
+    system: ASSISTANT_SYSTEM,
+    prompt: assistantTurn(today, 'Two suggestions a day are enough for me.'),
+    checks: [
+      { kind: 'called', tool: 'update_suggestion_settings', args: { dailyLimit: 2 }, label: 'sets the limit' },
+      {
+        kind: 'custom', label: 'two a day, and the rest as it was',
+        test: (t) => JSON.stringify(t.finalState.suggestionSettings) === JSON.stringify({ enabled: true, dailyLimit: 2, fromHour: 9, toHour: 18, off: [], telegram: false }) || JSON.stringify(t.finalState.suggestionSettings),
+      },
     ],
   },
   ];

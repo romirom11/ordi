@@ -1,9 +1,10 @@
 /**
  * Writing to the assistant from Telegram (plan 2026-12-24-006, U2, U3): an
  * admin connects the bot, a person links their account with a code, a message
- * gets its answer there and in the panel, and what waits for approval is
- * approved there with a button. Telegram is a stand-in
- * (fake-telegram.ts), the model a scripted runtime (fake-runtime.ts).
+ * gets its answer there and in the panel, ordi's suggestions are switched on in
+ * the profile, and what waits for approval is approved there with a button.
+ * Telegram is a stand-in (fake-telegram.ts), the model a scripted runtime
+ * (fake-runtime.ts).
  */
 import { test, expect, type Page } from '@playwright/test';
 import { api, login } from './utils';
@@ -56,6 +57,16 @@ test('the bot is connected, an account is linked, and a message from Telegram ge
   await page.goto('/inbox');
   await page.getByRole('link', { name: /Telegram account @olena_e2e is connected/ }).click();
   await expect(page).toHaveURL(/\/profile$/);
+
+  // Suggestions come there only once the person asks for them, here or in the chat.
+  await page.goto('/profile');
+  const suggestions = page.getByRole('switch', { name: 'Send suggestions there' });
+  await expect(suggestions).not.toBeChecked();
+  await expect(page.getByText('Those about invoices and money stay in ordi')).toBeVisible();
+  await suggestions.click();
+  await expect(suggestions).toBeChecked();
+  await write(page, { text: '/suggestions_off' });
+  await expect.poll(async () => (await api<{ data: Array<{ link: { suggestions: boolean } | null }> }>(page, 'get', '/messengers/mine')).data[0]!.link!.suggestions, { timeout: 15_000 }).toBe(false);
 
   await write(page, { text: 'What is on my list today?' });
   await expect.poll(() => answers(page), { timeout: 30_000 }).toContain('I heard: What is on my list today?');

@@ -17,6 +17,7 @@ import { broadcaster } from '../../core/events';
 import type { DbOrTx } from '../agents/runs';
 import { detachChannel, turnChannel } from '../assistant/channel';
 import { notify, stopTurn } from '../assistant/service';
+import { loadSettings } from '../assistant/settings';
 import type { ExternalUser } from './adapter';
 import { adapterOf, linkOfPerson, liveConnection, personWithAccess, wakeMessengers, type ConnectionRow, type LinkRow } from './store';
 import { enqueue, line } from './outbox';
@@ -41,11 +42,21 @@ function botView(connection: ConnectionRow): MyMessengerView['bot'] {
 export async function myMessengers(actor: Actor): Promise<MyMessengerView[]> {
   const connection = await liveConnection('telegram');
   if (!connection) return [];
-  const link = await linkOfPerson(connection, actor.userId);
+  const [link, { messengerAmounts }] = await Promise.all([linkOfPerson(connection, actor.userId), loadSettings()]);
   return [{
     provider: 'telegram', bot: botView(connection),
-    link: link ? { name: link.name, username: link.username, linkedAt: link.createdAt.toISOString() } : null,
+    link: link ? { name: link.name, username: link.username, linkedAt: link.createdAt.toISOString(), suggestions: link.suggestions } : null,
+    amounts: messengerAmounts,
   }];
+}
+
+/** Whether ordi's suggestions go to the person's linked account too. The worker sends today's at its next look, and no older ones. */
+export async function setSuggestions(actor: Actor, provider: MessengerProvider, on: boolean): Promise<MyMessengerView[]> {
+  const connection = await liveConnection(provider);
+  const link = connection && await linkOfPerson(connection, actor.userId);
+  if (!link) throw err.notFound('No account is linked');
+  await getDb().db.update(messengerLinks).set({ suggestions: on }).where(eq(messengerLinks.id, link.id));
+  return myMessengers(actor);
 }
 
 /** A new code; the one before it stops working. */

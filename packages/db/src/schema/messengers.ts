@@ -8,11 +8,12 @@
  * few seconds, and that is no edit of anybody's.
  */
 import { sql } from 'drizzle-orm';
-import { pgTable, text, timestamp, integer, bigint, jsonb, index, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, pgTable, text, timestamp, integer, bigint, jsonb, index, uniqueIndex } from 'drizzle-orm/pg-core';
 import { pk, timestamps } from './_shared';
 import { users } from './core';
 import { assistantConversations } from './assistant';
 import { agentProposals } from './agents';
+import { suggestions } from './suggestions';
 
 /** The bot people talk to: one per provider. A disconnected one keeps its row, without its token, so its links return with it. */
 export const messengerConnections = pgTable('messenger_connections', {
@@ -58,6 +59,8 @@ export const messengerLinks = pgTable('messenger_links', {
   username: text('username'),
   /** Where the next message goes, until /new or a long silence. */
   conversationId: text('conversation_id').references(() => assistantConversations.id, { onDelete: 'set null' }),
+  /** The person wants ordi's suggestions here too, as their day's places are given out. */
+  suggestions: boolean('suggestions').notNull().default(false),
   /** Where the person was told their voice messages go: the id of the transcription service (transcription.ts). */
   voiceTold: text('voice_told'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -123,14 +126,17 @@ export const messengerMessages = pgTable('messenger_messages', {
   key: text('key').notNull(),
   /**
    * answer: a turn's, sent again when nobody knows whether it arrived; so is
-   * an approval: a proposal with its buttons. note: anything else, which is not.
+   * an approval: a proposal with its buttons. suggestion: what ordi noticed,
+   * with its buttons, once for one place of one day. note: anything else.
    */
   kind: text('kind').notNull().default('note'),
   conversationId: text('conversation_id').references(() => assistantConversations.id, { onDelete: 'cascade' }),
   runId: text('run_id'),
   /** For an approval: what waits for the person. */
   proposalId: text('proposal_id').references(() => agentProposals.id, { onDelete: 'cascade' }),
-  /** What an approval's message shows now, or is about to: APPROVAL_VIEWS (domains/messengers/approvals.ts). */
+  /** For a suggestion: which. */
+  suggestionId: text('suggestion_id').references(() => suggestions.id, { onDelete: 'cascade' }),
+  /** What a message with buttons shows now, or is about to: ApprovalView, SuggestionMessageView (domains/messengers). */
   view: text('view'),
   /** Its place among the parts of one long answer. */
   part: integer('part').notNull().default(0),
@@ -151,11 +157,13 @@ export const messengerMessages = pgTable('messenger_messages', {
   openIdx: index('messenger_messages_open_idx').on(t.nextAttemptAt).where(sql`status in ('pending', 'sending')`),
   replyIdx: index('messenger_messages_reply_idx').on(t.linkId, t.externalMessageId),
   approvalIdx: index('messenger_messages_approval_idx').on(t.nextAttemptAt).where(sql`kind = 'approval' and status = 'sent'`),
+  suggestionIdx: index('messenger_messages_suggestion_idx').on(t.suggestionId).where(sql`suggestion_id is not null`),
 }));
 
 /**
- * The buttons under an approval (KD8, R17). Each stands for the text above it:
- * one proposal, one linked account, one message, one use. The messenger holds
+ * The buttons under an approval (KD8, R17) or a suggestion (R19). Each stands
+ * for the text above it: one proposal or suggestion, one linked account, one
+ * message, one use. The messenger holds
  * a random id; here is only its hash.
  */
 export const messengerButtons = pgTable('messenger_buttons', {
@@ -163,9 +171,11 @@ export const messengerButtons = pgTable('messenger_buttons', {
   idHash: text('id_hash').notNull(),
   linkId: text('link_id').notNull().references(() => messengerLinks.id, { onDelete: 'cascade' }),
   messageId: text('message_id').notNull().references(() => messengerMessages.id, { onDelete: 'cascade' }),
-  proposalId: text('proposal_id').notNull().references(() => agentProposals.id, { onDelete: 'cascade' }),
-  /** approve | confirm (the second question's yes) | back | decline */
+  proposalId: text('proposal_id').references(() => agentProposals.id, { onDelete: 'cascade' }),
+  /** approve | confirm (the second question's yes) | back | decline; under a suggestion also run | later | tomorrow | in_3_days | next_week | dismiss */
   action: text('action').notNull(),
+  /** Under a suggestion: which of its actions run and confirm are about. */
+  suggestionAction: text('suggestion_action'),
   /** What the person was shown, and the state of the records behind it, as one hash. */
   fingerprint: text('fingerprint').notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),

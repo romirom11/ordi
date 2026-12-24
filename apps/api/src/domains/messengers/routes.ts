@@ -2,13 +2,14 @@
  * The assistant in messengers (plan 2026-12-24-006). Connecting the bot needs
  * `agents.manage`; linking an account of one's own needs `assistant.use`.
  * Every write is a signed-in session's: an API token must not open a second
- * way in for whoever holds it. The webhook is public and proves itself with
+ * way in for whoever holds it. Only whether suggestions go to an account that
+ * is linked already may be changed with a token, like the suggestion settings. The webhook is public and proves itself with
  * the secret the messenger was given.
  */
 import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { getDb } from '@ordi/db';
-import { messengerConnectInputSchema, messengerModeInputSchema, messengerSettingsInputSchema, type MessengerProvider } from '@ordi/shared';
+import { messengerConnectInputSchema, messengerLinkPatchSchema, messengerModeInputSchema, messengerSettingsInputSchema, type MessengerProvider } from '@ordi/shared';
 import type { AppEnv } from '../../context';
 import { err } from '../../lib/errors';
 import { sha256 } from '../../lib/crypto';
@@ -43,6 +44,11 @@ export function messengersRoutes() {
 
   app.post('/:provider/link-code', guard('assistant.use'), requireSession, async (c) =>
     c.json(await links.createLinkCode(currentActor(c), providerOf(c.req.param('provider'))), 201));
+
+  app.patch('/:provider/link', guard('assistant.use'), async (c) => {
+    const { suggestions } = messengerLinkPatchSchema.parse(await c.req.json());
+    return c.json({ data: await links.setSuggestions(currentActor(c), providerOf(c.req.param('provider')), suggestions) });
+  });
 
   app.delete('/:provider/link', guard('assistant.use'), requireSession, async (c) => {
     await links.unlinkMine(currentActor(c), providerOf(c.req.param('provider')));

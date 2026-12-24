@@ -1,7 +1,7 @@
 /**
  * Profile → Assistant in messengers (plan 2026-12-24-006, R10, R14): the
- * person links their own account with a one-time code and lets it go. Shown
- * once the workspace has a bot.
+ * person links their own account with a one-time code, says whether ordi's
+ * suggestions go there too, and lets it go. Shown once the workspace has a bot.
  */
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -11,8 +11,9 @@ import { api, ApiError } from '../../lib/api';
 import { useCan } from '../../lib/auth';
 import { useT, extendDict } from '../../lib/i18n';
 import { MESSENGERS_KEY, useMyMessengers } from '../../lib/queries';
-import { Button, Card, Spinner, fmtDate } from '../ui';
+import { Button, Card, Spinner, Switch, fmtDate } from '../ui';
 import { ConfirmDialog, toast } from '../overlays';
+import { SettingRow } from '../settings/primitives';
 import { AssistantMark } from './AssistantMark';
 
 extendDict({
@@ -28,6 +29,9 @@ extendDict({
     'myMessenger.again': 'New code',
     'myMessenger.linked': '{account} is connected since {date}',
     'myMessenger.linkedToast': '{name} is connected',
+    'myMessenger.suggestions': 'Send suggestions there',
+    'myMessenger.suggestionsHint': 'What ordi notices also comes to {name}, with buttons: the same number a day and the same hours as in Inbox.',
+    'myMessenger.suggestionsNoAmounts': 'Those about invoices and money stay in ordi, because amounts are not shown in messengers.',
     'myMessenger.chat': 'Open the chat',
     'myMessenger.disconnect': 'Disconnect',
     'myMessenger.disconnectTitle': 'Disconnect {name}?',
@@ -47,6 +51,9 @@ extendDict({
     'myMessenger.again': 'Новий код',
     'myMessenger.linked': '{account} підключено з {date}',
     'myMessenger.linkedToast': '{name} підключено',
+    'myMessenger.suggestions': 'Надсилати туди підказки',
+    'myMessenger.suggestionsHint': 'Те, що помічає ordi, приходитиме і в {name}, з кнопками: стільки ж на день і в ті самі години, що й у Вхідних.',
+    'myMessenger.suggestionsNoAmounts': 'Підказки про рахунки й гроші лишаються в ordi, бо суми в месенджерах не показуються.',
     'myMessenger.chat': 'Відкрити чат',
     'myMessenger.disconnect': 'Відключити',
     'myMessenger.disconnectTitle': 'Відключити {name}?',
@@ -81,6 +88,11 @@ function LinkRow({ messenger: m, code, onCode }: { messenger: MyMessengerView; c
     onError: failed,
     onSettled: () => { void refresh(); void qc.invalidateQueries({ queryKey: ['assistant'] }); },
   });
+  const suggest = useMutation({
+    mutationFn: (suggestions: boolean) => api.patch<{ data: MyMessengerView[] }>(`/messengers/${m.provider}/link`, { suggestions }).then((r) => r.data),
+    onSuccess: (next) => qc.setQueryData([...MESSENGERS_KEY, 'mine'], next),
+    onError: failed,
+  });
   // Linked from the messenger while the code was on screen.
   useEffect(() => {
     if (m.link && code) { onCode(null); toast(t('linkedToast')); }
@@ -111,6 +123,13 @@ function LinkRow({ messenger: m, code, onCode }: { messenger: MyMessengerView; c
           <Button size="sm" variant="outline" disabled={take.isPending} onClick={() => take.mutate()}>{take.isPending && <Spinner className="h-3 w-3" />}{t('connect')}</Button>
         )}
       </div>
+      {m.link && (
+        <div className="mt-3 border-t border-border">
+          <SettingRow label={t('suggestions')} hint={<>{t('suggestionsHint')}{!m.amounts && <span className="block">{t('suggestionsNoAmounts')}</span>}</>} className="pb-0 pt-3">
+            <Switch checked={m.link.suggestions} disabled={suggest.isPending} onChange={(on) => suggest.mutate(on)} label={t('suggestions')} />
+          </SettingRow>
+        </div>
+      )}
       {!m.link && code && (
         <div className="mt-3 space-y-2.5 border-t border-border pt-3 text-[13px]">
           {expired ? (

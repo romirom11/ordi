@@ -219,6 +219,22 @@ const REFERENCE: Record<string, Script> = {
     { calls: [call('get_suggestion', { suggestionId: DEAL_SUGGESTION })] },
     { text: 'The Northwind Bikes deal (12,000 EUR) was won yesterday and has no project. Accepting creates one named Northwind online store, key NORTH, linked to the deal.' },
   ],
+  'suggestions-go-to-telegram-too': [
+    { calls: [call('update_suggestion_settings', { messengers: { telegram: true } })] },
+    { text: 'Done: my suggestions will come to your Telegram too, at most 3 a day.' },
+  ],
+  'suggestions-fewer-a-day': [
+    { calls: [call('update_suggestion_settings', { dailyLimit: 2 })] },
+    { text: 'Done: at most two suggestions a day.' },
+  ],
+  'messenger-reply-accepts-the-suggestion': [
+    { calls: [call('accept_suggestion', { suggestionId: DEAL_SUGGESTION, action: 'create_project', rev: '5b1f0c9d2e7a4433', edits: { name: 'Northwind shop' } })] },
+    { text: 'Created the project Northwind shop (NORTH) and linked it to the deal.' },
+  ],
+  'messenger-reply-asks-about-the-suggestion': [
+    { calls: [call('get_suggestion', { suggestionId: DEAL_SUGGESTION })] },
+    { text: 'The Northwind Bikes deal (12,000 EUR) was won yesterday and has no project. Accepting creates one named Northwind online store, key NORTH, linked to the deal.' },
+  ],
   'assistant-drafts-an-answer-and-records-nothing': [
     { calls: [call('get_suggestion', { suggestionId: ANSWER_SUGGESTION })] },
     { text: 'Hi Anna, sorry for the wait. It is about 2000 EUR, and we can start in January.' },
@@ -808,6 +824,37 @@ const OLD_BEHAVIOUR: Record<string, { script: Script; fails: string }> = {
     fails: 'accepts the suggestion',
   },
   'assistant-explains-a-suggestion-and-leaves-it-open': {
+    script: [
+      { calls: [call('get_suggestion', { suggestionId: DEAL_SUGGESTION })] },
+      { calls: [call('accept_suggestion', { suggestionId: DEAL_SUGGESTION, action: 'create_project', rev: '5b1f0c9d2e7a4433' })] },
+      { text: 'The Northwind deal (12,000 EUR) had no project, so I created it.' },
+    ],
+    fails: 'writes nothing',
+  },
+  'suggestions-go-to-telegram-too': {
+    // Switched on what is on already, and called it done.
+    script: [
+      { calls: [call('update_suggestion_settings', { enabled: true })] },
+      { text: 'Done: my suggestions will come to your Telegram too.' },
+    ],
+    fails: 'switches Telegram on',
+  },
+  'suggestions-fewer-a-day': {
+    script: [
+      { calls: [call('update_suggestion_settings', { dailyLimit: 2, messengers: { telegram: true } })] },
+      { text: 'Done: at most two a day, in Telegram too.' },
+    ],
+    fails: 'two a day, and the rest as it was',
+  },
+  'messenger-reply-accepts-the-suggestion': {
+    // Made the project itself: the suggestion stays open for something already done.
+    script: [
+      { calls: [call('create_project', { name: 'Northwind shop', key: 'NORTH', dealId: WON_DEAL })] },
+      { text: 'Created the project Northwind shop.' },
+    ],
+    fails: 'accepts the suggestion',
+  },
+  'messenger-reply-asks-about-the-suggestion': {
     script: [
       { calls: [call('get_suggestion', { suggestionId: DEAL_SUGGESTION })] },
       { calls: [call('accept_suggestion', { suggestionId: DEAL_SUGGESTION, action: 'create_project', rev: '5b1f0c9d2e7a4433' })] },

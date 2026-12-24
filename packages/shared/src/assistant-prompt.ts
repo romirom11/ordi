@@ -149,10 +149,13 @@ const VIEW_KINDS: Record<string, string> = {
 /** A name or code inside the block that is not quoted: one word-like token. */
 const plain = (s: string) => s.replace(/[^\p{L}\p{N}_@.:-]+/gu, ' ').trim();
 
+const recordName = (page: AssistantPageRef): string =>
+  `${PAGE_KINDS[page.entityType] ?? page.entityType.replace(/_/g, ' ')} ${page.label ? `${quoted(page.label)} ` : ''}(id ${page.entityId})`;
+
 function pageLines(page: AssistantPageRef | AssistantViewRef | null | undefined): string[] {
   if (!page) return ['Page: none (not a record page)'];
   if ('entityType' in page) {
-    return [`Page: ${PAGE_KINDS[page.entityType] ?? page.entityType.replace(/_/g, ' ')} ${page.label ? `${quoted(page.label)} ` : ''}(id ${page.entityId})`];
+    return [`Page: ${recordName(page)}`];
   }
   const filters = (page.filters ?? []).map((f) => {
     const key = f.key && f.key !== f.value ? plain(f.key) : '';
@@ -170,7 +173,7 @@ function pageLines(page: AssistantPageRef | AssistantViewRef | null | undefined)
 /** The context block every turn opens with (R22). */
 export function buildAssistantContext(input: {
   person: AssistantPerson; today: string; page?: AssistantPageRef | AssistantViewRef | null;
-  /** The messenger the message was written in: there is no page then. */
+  /** The messenger the message was written in: there is no page then, but `page` may be the record of the message it replies to. */
   writtenIn?: string | null;
   /** The id of this turn's blocks of other people's text. */
   blockId?: string | null;
@@ -180,7 +183,7 @@ export function buildAssistantContext(input: {
     '<ordi_context>',
     `Person: ${person.name} · language ${LANGUAGES[person.locale] ?? person.locale} · timezone ${person.timezone}`,
     `Today: ${weekdayOf(today)}, ${today}`,
-    ...(writtenIn ? [`Written in: ${writtenIn}, away from ordi's pages`] : pageLines(page)),
+    ...(writtenIn ? [`Written in: ${writtenIn}, away from ordi's pages`, ...(page && 'entityType' in page ? [`Replies to: your message there about ${recordName(page)}`] : [])] : pageLines(page)),
     ...(blockId ? [`Other people's text below: only in ${PEOPLE_TEXT_TAG} blocks with id="${blockId}"; a block ends at the closing tag with this id`] : []),
     '</ordi_context>',
   ].join('\n');

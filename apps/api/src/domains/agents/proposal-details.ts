@@ -532,3 +532,17 @@ export async function proposalDetails(actor: Actor, proposal: { tool: string; ar
   };
   return { ...shown, fingerprint: sha256(JSON.stringify([proposal.tool, args, shown, read.state])) };
 }
+
+/**
+ * What a call the person starts themselves would reach, as the same call
+ * proposed by an agent is read: whether it leaves the company, to whom, and
+ * everything it rests on as one hash. Null when that cannot be told from here.
+ */
+export async function callReach(actor: Actor, tool: string, args: Args): Promise<{ outgoing: boolean; recipient: string | null; fingerprint: string } | null> {
+  const reader = READERS[tool];
+  const outgoing = leavesTheCompany(tool);
+  if (!reader) return outgoing ? null : { outgoing, recipient: null, fingerprint: sha256(JSON.stringify([tool, args])) };
+  const read = await reader(actor, args, null);
+  if (read.hidden) return null;
+  return { outgoing: read.outgoing ?? outgoing, recipient: read.recipient ?? null, fingerprint: sha256(JSON.stringify([tool, args, read.facts, read.state])) };
+}

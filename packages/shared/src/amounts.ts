@@ -46,6 +46,10 @@ export function isMoneyKey(key: string, besideCurrency = false): boolean {
 
 /** A currency code reads as a word, too: these three do more often than not in front of a number. */
 const WORDS_TOO = new Set(['ALL', 'TRY', 'TOP']);
+/** Written small, these are words more often than money, on either side of a number: "top 10", "3 pen tests", "php 8". */
+const WORDS_WHEN_SMALL = new Set(['ALL', 'AMD', 'ANG', 'BAM', 'BOB', 'COP', 'CUP', 'CVE', 'GEL', 'LAK', 'MAD', 'MOP', 'MUR', 'PEN', 'PHP', 'RON', 'SOS', 'TOP', 'TRY']);
+/** …unless the number itself is written as money is: 73,310 or 12.50. */
+const LIKE_MONEY = /\d[\s.,'’\u00A0\u202F]\d{3}(?!\d)|\d[.,]\d{2}$/;
 const CODES: ReadonlySet<string> = new Set(
   (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('currency')
   ?? ['USD', 'EUR', 'UAH', 'GBP', 'PLN', 'CHF', 'CAD', 'AUD', 'CZK', 'SEK', 'NOK', 'DKK', 'JPY'],
@@ -55,7 +59,7 @@ const NUMBER = "\\d(?:[\\d\\s.,'’\\u00A0\\u202F]*\\d)?";
 const WORD = '(?:грн|гривень|гривні|гривня|євро|доларів|долари|долара|злотих|euros?|dollars?|hryvnias?)';
 const IN_TEXT = new RegExp(
   `(?:${SYMBOL}|(?<![\\p{L}\\d])([A-Z]{3}))\\s?-?${NUMBER}(?:\\s?[kKmM](?!\\p{L}))?|(?<![\\p{L}\\d])-?${NUMBER}\\s?(?:[kKmM]\\s?)?(?:${SYMBOL}|([A-Z]{3})(?![\\p{L}\\d])|${WORD}(?!\\p{L}))`,
-  'gu',
+  'giu',
 );
 
 /** What stands for an amount taken out of a sentence. */
@@ -63,15 +67,32 @@ export const AMOUNT_HIDDEN = '[amount hidden]';
 
 const PART_OF_AMOUNT = new RegExp(`(?<![\\p{L}\\d])${NUMBER}\\s(of|з|із)\\s\\[amount hidden\\]`, 'gu');
 
-/** A sentence with every amount in it replaced: "12 000 EUR", "$20", "300 грн". */
+/** A sentence with every amount in it replaced: "12 000 EUR", "500 eur", "$20", "300 грн". */
 export function textWithoutAmounts(text: string): string {
-  const hidden = text.replace(IN_TEXT, (found: string, before: string | undefined, after: string | undefined) => {
-    if (before && (!CODES.has(before) || WORDS_TOO.has(before))) return found;
-    if (after && !CODES.has(after)) return found;
-    return AMOUNT_HIDDEN;
-  });
+  let out = '';
+  let kept = 0;
+  IN_TEXT.lastIndex = 0;
+  for (let m = IN_TEXT.exec(text); m; m = IN_TEXT.exec(text)) {
+    const [found, before, after] = m;
+    if ((before && !isCode(before, found, true)) || (after && !isCode(after, found, false))) {
+      // An ordinary word beside a number: what is on its other side may still be an amount ("for 500 eur").
+      IN_TEXT.lastIndex = m.index + (before ? before.length : found.length - after!.length);
+      continue;
+    }
+    out += text.slice(kept, m.index) + AMOUNT_HIDDEN;
+    kept = m.index + found.length;
+  }
+  out += text.slice(kept);
   // "12 000 of 20 000 EUR used": the currency is said once, for both.
-  return hidden === text ? text : hidden.replace(PART_OF_AMOUNT, `${AMOUNT_HIDDEN} $1 ${AMOUNT_HIDDEN}`);
+  return kept ? out.replace(PART_OF_AMOUNT, `${AMOUNT_HIDDEN} $1 ${AMOUNT_HIDDEN}`) : out;
+}
+
+/** Whether three letters beside a number are its currency, in whatever case they were typed. */
+function isCode(letters: string, found: string, inFront: boolean): boolean {
+  const code = letters.toUpperCase();
+  if (!CODES.has(code)) return false;
+  if (letters === code) return !(inFront && WORDS_TOO.has(code));
+  return !WORDS_WHEN_SMALL.has(code) || LIKE_MONEY.test(found.replace(letters, '').trim());
 }
 
 export interface WithoutAmounts { value: unknown; removed: number }

@@ -371,9 +371,13 @@ One bot can be read by one ordi. If a second one, a test copy for example, has
 the same token, Telegram gives each message to only one of them. The card then
 says that another program reads the bot's messages.
 
-What passes through Telegram: what people write to the bot, what it answers, and
-what waits for their approval: the record's name, the address something goes to,
-the beginning of a text that replaces another.
+What passes through Telegram: what people write to the bot, what it answers,
+what waits for their approval (the record's name, the address something goes to,
+the beginning of a text that replaces another), and ordi's suggestions for those
+who switched them on in **Profile → Assistant in messengers** or with
+`/suggestions_on`. Suggestions need no model and no setup here; the process that
+handles the bot's messages sends them. While amounts are not shown in messengers,
+those about invoices and money stay in ordi.
 Telegram bots have no end-to-end encryption. ordi therefore never lets a turn
 from a messenger read project secrets, salaries, what people's hours cost or
 employees' personal data (why somebody is away, a birthday), and

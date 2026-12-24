@@ -729,6 +729,13 @@
       "when": 1798090783855,
       "tag": "0103_voice_messages",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1798090884964,
+      "tag": "0104_messenger_suggestions",
+      "breakpoints": true
     }
   ]
 }

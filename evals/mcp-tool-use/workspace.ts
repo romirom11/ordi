@@ -27,7 +27,7 @@ export { fakeFileSrc } from './workspace-content';
 import {
   addMonthsIso,
   commentInputSchema, computeAging, LABEL_SCOPES, taskInputSchema, taskQuestionInputSchema, taskUpdateSchema,
-  suggestionAcceptSchema, suggestionEditSchema, suggestionSnoozeSchema, projectInputSchema, invoiceReminderSchema, skillInputSchema, skillPatchSchema, textToDoc, timeEntryInputSchema, type AgingRow, type InvoiceReminderInput, type SkillView, type SuggestionView,
+  suggestionAcceptSchema, suggestionEditSchema, suggestionSettingsPatchSchema, suggestionSnoozeSchema, messengerLinkPatchSchema, projectInputSchema, invoiceReminderSchema, skillInputSchema, skillPatchSchema, textToDoc, timeEntryInputSchema, type AgingRow, type InvoiceReminderInput, type SkillView, type SuggestionView, type SuggestionSettings, type MyMessengerView,
 } from '@ordi/shared';
 
 type Row = Record<string, any>;
@@ -214,6 +214,8 @@ export interface WorkspaceState extends ContentState {
   suggestions: SuggestionView[];
   /** The skills Olena can run, as the API describes them to her. None by default; a case adds them (seedSkills). */
   skills: SkillView[];
+  /** Olena's own suggestion settings, and whether they also go to her linked Telegram. */
+  suggestionSettings: SuggestionSettings & { telegram: boolean };
 }
 
 export const USERS = {
@@ -330,6 +332,7 @@ export function seedWorkspace(today: string = DEFAULT_TODAY): WorkspaceState {
     leaveRequests: [],
     suggestions: [],
     skills: [],
+    suggestionSettings: { enabled: true, dailyLimit: 3, fromHour: 9, toHour: 18, off: [], telegram: false },
     invoices: [
       invoice(400, 'INV-0041', fid(300), 'sent', '4200.00', '0.00', day(-32), day(-18)),
       // Half paid: the API marks such an invoice partially_paid and counts what is left.
@@ -759,6 +762,10 @@ export class FakeWorkspace {
     };
   }
 
+  private myTelegram(): MyMessengerView {
+    return { provider: 'telegram', bot: { name: 'Ordi', username: 'northwind_bot', url: 'https://t.me/northwind_bot' }, link: { name: 'Olena', username: 'olena_h', linkedAt: '2026-11-02T09:00:00.000Z', suggestions: this.state.suggestionSettings.telegram }, amounts: false };
+  }
+
   route(method: ApiCall['method'], rawPath: string, body: any): unknown {
     const [path, query = ''] = rawPath.split('?');
     const qs = new URLSearchParams(query);
@@ -952,9 +959,26 @@ export class FakeWorkspace {
         const today = s.suggestions.filter((x) => x.status === 'open' && x.today);
         return { enabled: true, today, more: [], moreTotal: 0, unseen: today.filter((x) => !x.seen).length };
       }
-      case 'GET /suggestions/:':
+      case 'GET /messengers/:': // /messengers/mine
+        return { data: [this.myTelegram()] };
+      case 'PATCH /messengers/:/link':
+        s.suggestionSettings.telegram = parse(messengerLinkPatchSchema, body).suggestions;
+        return { data: [this.myTelegram()] };
+      case 'GET /suggestions/:': {
+        const { telegram: _telegram, ...mine } = s.suggestionSettings;
+        if (seg[1] === 'settings') return { mine, workspace: { enabled: true, off: [] } };
+        if (seg[1] === 'kinds') return { data: [{ kind: 'deal_won_no_project', label: 'Won deal without a project', hint: 'A deal was won and has no project.', workspaceEnabled: true, enabled: !mine.off.includes('deal_won_no_project') }] };
         return this.suggestion(seg[1]!);
+      }
       case 'PATCH /suggestions/:':
+        if (seg[1] === 'settings') {
+          const { kinds, ...patch } = parse(suggestionSettingsPatchSchema, body);
+          const off = new Set(s.suggestionSettings.off);
+          for (const [kind, on] of Object.entries(kinds ?? {})) { if (on) off.delete(kind); else off.add(kind); }
+          Object.assign(s.suggestionSettings, patch, { off: [...off] });
+          const { telegram: _telegram, ...mine } = s.suggestionSettings;
+          return mine;
+        }
         return this.editSuggestion(seg[1]!, parse(suggestionEditSchema, body));
       case 'POST /suggestions/:/accept':
         return this.acceptSuggestion(seg[1]!, parse(suggestionAcceptSchema, body));

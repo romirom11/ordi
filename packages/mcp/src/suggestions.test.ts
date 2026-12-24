@@ -75,6 +75,42 @@ describe('accept_suggestion', () => {
   });
 });
 
+describe('suggestion settings', () => {
+  const linked = (suggestions: boolean | null) => ({ data: [{ provider: 'telegram', bot: { username: 'b', url: 'u' }, link: suggestions === null ? null : { name: 'Ann', username: null, linkedAt: 'x', suggestions }, amounts: false }] });
+  async function settings(mine: () => unknown) {
+    const patches: [string, unknown][] = [];
+    const api = new OrdiClient({ baseUrl: 'http://test', token: 't' });
+    api.get = async <T>(path: string) => (path === '/messengers/mine' ? mine() : path === '/suggestions/kinds' ? { data: [] } : { mine: { dailyLimit: 3 }, workspace: {} }) as T;
+    api.patch = async <T>(path: string, body: unknown) => { patches.push([path, body]); return (path.startsWith('/messengers/') ? linked((body as { suggestions: boolean }).suggestions) : { dailyLimit: 2 }) as T; };
+    const client = new Client({ name: 'test', version: '0' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await buildServer(api, {}).connect(b);
+    await client.connect(a);
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const out = await client.callTool({ name, arguments: args }) as { isError?: boolean; content: { text: string }[] };
+      return out.isError ? out.content[0]!.text : JSON.parse(out.content[0]!.text);
+    };
+    return { call, patches };
+  }
+
+  it('say whether they go to a messenger too, and change that apart from the rest', async () => {
+    const { call, patches } = await settings(() => linked(false));
+    expect((await call('get_suggestion_settings')).messengers).toEqual([{ messenger: 'telegram', linked: true, suggestions: false }]);
+    expect(await call('update_suggestion_settings', { messengers: { telegram: true } })).toEqual({ messengers: [{ messenger: 'telegram', linked: true, suggestions: true }] });
+    expect(patches).toEqual([['/messengers/telegram/link', { suggestions: true }]]);
+    await call('update_suggestion_settings', { dailyLimit: 2 });
+    expect(patches.slice(1)).toEqual([['/suggestions/settings', { dailyLimit: 2 }]]);
+    expect(await call('update_suggestion_settings', { scope: 'workspace', messengers: { telegram: true } })).toContain('each person');
+    expect(await call('update_suggestion_settings', {})).toContain('Nothing to change');
+    expect(patches).toHaveLength(2);
+  });
+
+  it('are read without the messengers by somebody who may not use the assistant', async () => {
+    const { call } = await settings(() => { throw new OrdiApiError(403, 'forbidden', 'No'); });
+    expect(await call('get_suggestion_settings')).toMatchObject({ mine: { dailyLimit: 3 }, messengers: [] });
+  });
+});
+
 describe('toolErrorReason', () => {
   it('keeps the reason and drops the code and the advice to a model', () => {
     expect(toolErrorReason(toolErrorText(new OrdiApiError(400, 'validation_error', 'Validation failed', { field: 'name' })))).toBe('Validation failed (field: name).');
