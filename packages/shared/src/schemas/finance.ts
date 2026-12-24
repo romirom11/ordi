@@ -251,10 +251,21 @@ export const numberSequenceInputSchema = z.object({
 });
 export type NumberSequenceInput = z.infer<typeof numberSequenceInputSchema>;
 
+/** A teammate records that the client agreed; the note says how, e.g. "by phone". */
+export const quoteAcceptedSchema = z.object({ note: z.string().trim().max(500).optional() });
+
 export const publicQuoteDecisionSchema = z.object({
   decision: z.enum(['accept', 'decline']),
   comment: z.string().default(''),
   /** The quote's version the client was reading; an answer to an older one, or without it, is refused. */
+  version: z.number().int().optional(),
+  /** The emailed code an acceptance is confirmed with; typed or pasted, with or without spaces. */
+  code: z.string().max(40).transform((v) => v.replace(/\s/g, '')).optional(),
+});
+
+/** Ask for that code: which of the masked addresses, and the version being read. */
+export const publicQuoteCodeSchema = z.object({
+  address: z.string().max(100),
   version: z.number().int().optional(),
 });
 

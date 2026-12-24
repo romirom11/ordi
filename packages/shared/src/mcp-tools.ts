@@ -211,6 +211,7 @@ export const MCP_TOOLS = {
   // Mails nothing itself, but the offer is fixed and open to the client from then on.
   mark_quote_sent: { title: 'Mark a quote as sent', kind: 'destructive' },
   // The invoice is a draft, but a quote without an answer is recorded as accepted for the client, and that stays.
+  mark_quote_accepted: { title: 'Mark a quote as accepted', kind: 'destructive' },
   convert_quote_to_invoice: { title: 'Turn a quote into a draft invoice', kind: 'destructive' },
   delete_quote: { title: 'Delete a quote', kind: 'destructive' },
   get_document_numbering: { title: 'Get how invoices and quotes are numbered', kind: 'read' },

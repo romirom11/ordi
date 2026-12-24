@@ -277,6 +277,7 @@ const ROWS: Row[] = [
   ['/invoices/{id}/duplicate', 'post', 'Copy an invoice into a new draft', 'finance.write', undefined, 'finance'],
   ['/invoices/{id}/cancel', 'post', 'Cancel an unpaid invoice', 'finance.write', undefined, 'finance'],
   ['/quotes/{id}/mark-sent', 'post', 'Mark a draft quote as sent without emailing it', 'finance.send', undefined, 'finance'],
+  ['/quotes/{id}/mark-accepted', 'post', 'Record that the client agreed to a sent quote some other way than online', 'finance.write', undefined, 'finance'],
   ['/quotes/{id}/convert', 'post', 'Convert a sent or accepted quote to a draft invoice', 'finance.write', undefined, 'finance'],
   ['/invoices/{id}/payments', 'post', 'Record payment', 'finance.payments', 'PaymentInput', 'finance'],
   ['/expenses', 'get', 'List expenses (from, to, categoryId, projectId, companyId)', 'finance.read', undefined, 'finance'],

@@ -26,6 +26,7 @@ import { runAutomationTicker } from '../domains/automations/service';
 import { sweepBuilds } from '../domains/reviews/builds';
 import { sweepReviews } from '../domains/reviews/service';
 import { pruneFailedCommits } from '../domains/integrations/pull-requests';
+import { pruneDecisionCodes } from '../domains/finance/decision-codes';
 
 export { runRecurringInvoices };
 
@@ -295,6 +296,7 @@ export async function runAllDailyJobs(): Promise<void> {
   await runAgentCredentialExpiry();
   await runSecretExpiry();
   await pruneFailedCommits();
+  await pruneDecisionCodes();
 }
 
 /** R11: expire subscription tokens and warn agents.manage holders two weeks ahead (once a day per credential). */

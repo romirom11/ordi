@@ -42,6 +42,10 @@ export const quotes = pgTable('quotes', {
   terms: text('terms').notNull().default(''),
   publicToken: text('public_token').notNull().unique(),
   acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+  /** The version of the text the client accepted on the public page; null when a teammate recorded it. */
+  acceptedVersion: integer('accepted_version'),
+  /** The address whose emailed code confirmed it; null when there was no mail server to send one. */
+  acceptedEmail: text('accepted_email'),
   declineComment: text('decline_comment'),
   convertedInvoiceId: text('converted_invoice_id'),
   customFields: customFields(),
@@ -64,6 +68,31 @@ export const quoteItems = pgTable('quote_items', {
   amount: money('amount').notNull().default('0'),
   position: position(),
 });
+
+/**
+ * The codes emailed to a client who accepts a quote online (PRD §11.2). Rows
+ * outlive the code: the limits on how many are sent are counted on them.
+ */
+export const decisionCodes = pgTable('decision_codes', {
+  id: pk(),
+  quoteId: text('quote_id').notNull().references(() => quotes.id, { onDelete: 'cascade' }),
+  /** The version the client was reading: the code accepts that text and no other. */
+  quoteVersion: integer('quote_version').notNull(),
+  email: text('email').notNull(),
+  /** An HMAC; the code itself is only in the email. */
+  codeHash: text('code_hash').notNull(),
+  /** An HMAC of the asker's IP, as on intake requests. */
+  requesterKey: text('requester_key').notNull(),
+  tries: integer('tries').notNull().default(0),
+  /** What became of its email: sending, sent or failed. The team reads it when the client is stuck. */
+  state: text('state').notNull().default('sending'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  quoteIdx: index('decision_codes_quote_idx').on(t.quoteId),
+  createdIdx: index('decision_codes_created_idx').on(t.createdAt),
+}));
 
 export const invoices = pgTable('invoices', {
   id: pk(),

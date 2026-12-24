@@ -200,7 +200,7 @@ async function fixtures(): Promise<void> {
     update_payment: { paymentId: payment.id, amount: 20 }, delete_payment: { paymentId: payment.id },
     create_credit_note: { invoiceId: invoice.id, amount: 5, reason: 'Late', date: '2026-12-20' }, delete_credit_note: { creditNoteId: credit.id },
     create_quote: { companyId: company.id, issueDate: '2026-12-01', items: [{ description: 'Work', quantity: 1, unitPrice: 10 }] }, update_quote: { quoteId: quote.id, notes: 'New' },
-    send_quote: { quoteId: quote.id, to: 'billing@acme.test', message: 'Here it is.' }, mark_quote_sent: { quoteId: quote.id }, convert_quote_to_invoice: { quoteId: quote.id }, delete_quote: { quoteId: quote.id },
+    send_quote: { quoteId: quote.id, to: 'billing@acme.test', message: 'Here it is.' }, mark_quote_sent: { quoteId: quote.id }, mark_quote_accepted: { quoteId: quote.id }, convert_quote_to_invoice: { quoteId: quote.id }, delete_quote: { quoteId: quote.id },
     create_recurring_invoice: { companyId: company.id, items: [{ description: 'Hosting', unitPrice: 10 }], frequency: 'monthly', nextIssueDate: '2027-01-01', currency: 'EUR' },
     update_recurring_invoice: { recurringInvoiceId: recurring.id, status: 'paused' }, delete_recurring_invoice: { recurringInvoiceId: recurring.id },
     create_expense: { amount: 12, currency: 'EUR', date: '2026-12-01', description: 'Fonts' }, update_expense: { expenseId: expense.id, amount: 13 }, delete_expense: { expenseId: expense.id },

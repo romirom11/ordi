@@ -15,6 +15,7 @@ import { publishEvent } from '../../core/events';
 import { assertVersion } from '../../core/locking';
 import { sendEmailNow } from '../../lib/email';
 import { asLocale, loadBranding, renderEmail, tr } from '../../lib/email-templates';
+import { acceptance, lastCode } from './decision-codes';
 import { nextNumber } from './numbering';
 import { renderQuotePdf } from './pdf';
 import type { DbOrTx } from './ledger.service';
@@ -93,11 +94,16 @@ export async function getQuote(id: string) {
     db.select({ name: schema.companies.name, billingEmail: schema.companies.billingEmail, address: schema.companies.address })
       .from(schema.companies).where(eq(schema.companies.id, q.companyId)),
     documentSends('quote', id),
-    db.select({ action: schema.activityLog.action, at: schema.activityLog.createdAt, actorId: schema.activityLog.actorId }).from(schema.activityLog)
+    db.select({ action: schema.activityLog.action, at: schema.activityLog.createdAt, actorId: schema.activityLog.actorId, actorName: schema.users.name, diff: schema.activityLog.diff }).from(schema.activityLog)
+      .leftJoin(schema.users, eq(schema.users.id, schema.activityLog.actorId))
       .where(and(eq(schema.activityLog.entityType, 'quote'), eq(schema.activityLog.entityId, id), inArray(schema.activityLog.action, ['marked_sent', 'viewed', 'accepted', 'declined']))),
     invoiceOf(q),
   ]);
   const step = (action: string) => steps.find((s) => s.action === action);
+  const accepted = step('accepted');
+  const recordedBy = accepted?.actorId ?? null;
+  const note = (accepted?.diff as { note?: { to?: unknown } } | null | undefined)?.note?.to;
+  const online = ['sent', 'viewed'].includes(q.status) ? await acceptance(q) : null;
   return {
     ...q,
     companyName: company?.name ?? null,
@@ -110,7 +116,16 @@ export async function getQuote(id: string) {
     viewedAt: step('viewed')?.at ?? null,
     declinedAt: step('declined')?.at ?? null,
     /** Who recorded the acceptance by converting the quote; null when the client accepted it online. */
-    acceptedBy: step('accepted')?.actorId ?? null,
+    acceptedBy: recordedBy,
+    acceptedByName: recordedBy ? accepted?.actorName ?? null : null,
+    /** How the client agreed, in the words of the teammate who recorded it. */
+    acceptedNote: typeof note === 'string' ? note : null,
+    /** By a code sent to `acceptedEmail`, from the public link alone, or recorded by a teammate; null when it was accepted before answers were logged. */
+    acceptedHow: q.status !== 'accepted' || !accepted ? null : recordedBy ? 'team' : q.acceptedEmail ? 'code' : 'link',
+    /** What accepting on the public page takes now; no_address: a code is needed and the client has no email to send it to. */
+    acceptsBy: !online ? null : !online.code ? 'link' : online.addresses.length ? 'code' : 'no_address',
+    /** The last code the client asked for and did not accept with; null once the quote is closed. */
+    lastCode: online ? await lastCode(id) : null,
   };
 }
 
@@ -306,6 +321,25 @@ export async function markQuoteSent(actor: Actor, id: string) {
   return getQuote(id);
 }
 
+/** The client agreed some other way than on the public page: the answer is the teammate's word, under their name. */
+async function recordAcceptance(tx: DbOrTx, actor: Actor, q: QuoteRow, note?: string): Promise<void> {
+  assertTransition(QUOTE_TRANSITIONS, q.status, 'accepted');
+  await tx.update(schema.quotes).set({ status: 'accepted', acceptedAt: new Date() }).where(eq(schema.quotes.id, q.id));
+  await writeActivity(tx, { entityType: 'quote', entityId: q.id, action: 'accepted', before: { status: q.status }, after: { status: 'accepted', ...(note ? { note } : {}) }, actorId: actor.userId, actorType: actor.actorType });
+  await publishEvent(tx, { type: 'quote.accepted', aggregateType: 'quote', aggregateId: q.id, payload: { ownerId: null, ref: q.number }, actorId: actor.userId, actorType: actor.actorType });
+}
+
+/** Agreed by phone, in a meeting, or by a client the emailed code does not reach. */
+export async function markQuoteAccepted(actor: Actor, id: string, note?: string) {
+  await getDb().db.transaction(async (tx) => {
+    const q = await lockQuote(tx, id);
+    // Also when the client was faster: their own answer is not written over.
+    if (!['sent', 'viewed'].includes(q.status)) throw err.domain(`Only a sent quote can be marked as accepted; this quote is ${q.status}`, { status: q.status });
+    await recordAcceptance(tx, actor, q, note);
+  });
+  return getQuote(id);
+}
+
 /**
  * The invoice for a quote the client agreed to: the same lines, taxes,
  * discount and wording, issued today and due by the client's payment terms.
@@ -321,12 +355,7 @@ export async function convertQuote(actor: Actor, id: string): Promise<string> {
     const q = await lockQuote(tx, id);
     await assertNotInvoiced(q, tx);
     if (q.status === 'draft') throw err.domain('A draft cannot become an invoice: send the quote or mark it as sent first', { status: q.status });
-    if (q.status !== 'accepted') {
-      assertTransition(QUOTE_TRANSITIONS, q.status, 'accepted');
-      await tx.update(schema.quotes).set({ status: 'accepted', acceptedAt: new Date() }).where(eq(schema.quotes.id, id));
-      await writeActivity(tx, { entityType: 'quote', entityId: id, action: 'accepted', before: { status: q.status }, after: { status: 'accepted' }, actorId: actor.userId, actorType: actor.actorType });
-      await publishEvent(tx, { type: 'quote.accepted', aggregateType: 'quote', aggregateId: id, payload: { ownerId: null, ref: q.number }, actorId: actor.userId, actorType: actor.actorType });
-    }
+    if (q.status !== 'accepted') await recordAcceptance(tx, actor, q);
     const company = await getCompanyRow(q.companyId, tx);
     // A project that went to another client since the quote is not this one's any more.
     const [project] = q.projectId ? await tx.select({ companyId: schema.projects.companyId }).from(schema.projects).where(eq(schema.projects.id, q.projectId)) : [];

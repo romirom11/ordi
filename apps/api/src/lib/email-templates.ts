@@ -85,6 +85,10 @@ const EN: Dict = {
   'quote.cta': 'Review quote',
   'quote.attached': 'A PDF copy is attached to this email.',
 
+  'quoteCode.subject': '{code} is your code to accept quote {number}',
+  'quoteCode.body': 'Enter this code to accept quote {number} for {amount} from {workspace}. It works for 10 minutes.',
+  'quoteCode.note': 'If you did not ask for it, ignore this email. Nothing is accepted without the code.',
+
   'reminder.subject': 'Reminder: invoice {number} is due',
   'reminder.subjectOverdue': 'Overdue: invoice {number}',
   'reminder.heading': 'Payment reminder',
@@ -213,6 +217,10 @@ const UK: Dict = {
   'quote.body': 'Надсилаємо пропозицію {number} на суму {amount}. Її можна переглянути та прийняти онлайн.',
   'quote.cta': 'Переглянути пропозицію',
   'quote.attached': 'PDF-копію додано до цього листа.',
+
+  'quoteCode.subject': '{code} – код, щоб прийняти пропозицію {number}',
+  'quoteCode.body': 'Введіть цей код, щоб прийняти пропозицію {number} на суму {amount} від {workspace}. Він діє 10 хвилин.',
+  'quoteCode.note': 'Якщо ви не просили код, просто проігноруйте цей лист. Без коду нічого не буде прийнято.',
 
   'reminder.subject': 'Нагадування: рахунок {number} до оплати',
   'reminder.subjectOverdue': 'Прострочено: рахунок {number}',
