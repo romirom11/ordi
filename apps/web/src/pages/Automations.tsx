@@ -21,7 +21,7 @@ import { useLocale, useT, extendDict } from '../lib/i18n';
 import {
   useAgents, useAutomationRun, useAutomationRunEvents, useAutomationRuns, useAutomations, useSkills, useWorkspaceTimeZone, type Automation, type AutomationRun,
 } from '../lib/queries';
-import { DateField } from '../components/DatePicker';
+import { DateField, TimeField } from '../components/DatePicker';
 import { Button, EmptyState, Input, PageHeader, Select, Skeleton, Spinner, Switch, Tabs, Textarea, cn, fmtRelative } from '../components/ui';
 import { ConfirmDialog, SidePanel, toast } from '../components/overlays';
 import { Disclosure, Field } from '../components/settings/primitives';
@@ -723,7 +723,7 @@ function AutomationForm({ a, prefill, onDone }: { a: Automation | null; prefill?
               </Field>
             )}
             <Field label={t('auto.form.time')} className="flex-1">
-              <Input type="time" value={f.time} onChange={(e) => set('time', e.target.value)} required />
+              <TimeField value={f.time} onChange={(v) => set('time', v)} required />
             </Field>
           </div>
         )}

@@ -3,8 +3,8 @@
  *
  * `Calendar` is the grid itself; `DateField` is the grid behind a text input
  * that also accepts typing. `DateTimeField` pairs that same date control with
- * a clock input for timestamp-backed values. Everything that used to render a
- * native date control goes through here, so the popup looks the same, follows
+ * `TimeField`, the clock input, for timestamp-backed values. Everything that used to render a
+ * native date or time control goes through here, so the popup looks the same, follows
  * the user's date format, and starts the week where every other calendar does.
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
@@ -484,7 +484,7 @@ export function DateField({
 
 /**
  * A local date-time value (`yyyy-MM-ddTHH:mm`) rendered with the canonical
- * date picker and a 24-hour clock, instead of the browser's combined control,
+ * date picker and the person's own clock, instead of the browser's combined control,
  * whose order of day and month and whose AM/PM follow the browser's language
  * rather than the user's date format. Required unless `clearable`, which lets
  * the date be cleared and reports '' for an empty field. The caller remains
@@ -523,7 +523,7 @@ export function DateTimeField({ value, onChange, disabled, clearable = false, mi
         max={max}
       />
       </div>
-      <TimeInput
+      <TimeField
         id={id ? `${id}-time` : undefined}
         value={time}
         required={!clearable}
@@ -541,7 +541,7 @@ export function DateTimeField({ value, onChange, disabled, clearable = false, mi
  * "4:30 PM"); anything else is read on leaving the field (`930` is 09:30, `4pm`
  * is 16:00), and text that is not a time goes back to the value it had.
  */
-function TimeInput({ value, onChange, disabled, required, id }: {
+export function TimeField({ value, onChange, disabled, required, id }: {
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;

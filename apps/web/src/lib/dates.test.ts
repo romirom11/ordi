@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { formatClock, formatTimeValue, monthGrid, readTypedTime, startOfWeek, weekdayLabels } from './dates';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { formatClock, formatHour, formatTimeValue, monthGrid, readTypedTime, startOfWeek, weekdayLabels } from './dates';
 
 describe('readTypedTime', () => {
   it('reads a 24-hour clock with or without a separator', () => {
@@ -100,5 +102,27 @@ describe('formatTimeValue', () => {
     expect(readTypedTime(formatTimeValue('00:15'))).toBe('00:15');
     vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'ordi:locale' ? 'en' : key === 'ordi:timeFormat' ? '24h' : null) });
     expect(formatTimeValue('16:30')).toBe('16:30');
+  });
+});
+
+describe('formatHour', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('writes the hours of a list on the person\'s clock, the end of the day too', () => {
+    const as = (format: string) => vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'ordi:locale' ? 'en' : key === 'ordi:timeFormat' ? format : null) });
+    as('24h');
+    expect([0, 9, 17, 24].map(formatHour)).toEqual(['00:00', '09:00', '17:00', '24:00']);
+    as('12h');
+    expect([0, 9, 17, 24].map(formatHour)).toEqual(['12:00 AM', '9:00 AM', '5:00 PM', '12:00 AM']);
+  });
+});
+
+describe('date and time fields', () => {
+  it('are never the browser\'s own, which ignore the formats in the profile', () => {
+    const src = join(__dirname, '..');
+    const native = /\btype=\{?["'](time|date|datetime-local)["']/;
+    const found = readdirSync(src, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.tsx') && native.test(readFileSync(join(src, file), 'utf8')));
+    expect(found, 'use DateField, TimeField or DateTimeField from components/DatePicker').toEqual([]);
   });
 });

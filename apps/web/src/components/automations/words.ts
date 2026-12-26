@@ -3,6 +3,7 @@
  * somebody decides on (components/automations/AutomationProposal.tsx).
  */
 import { timeZoneCity, type AutomationEvent, type AutomationSchedule } from '@ordi/shared';
+import { formatDay, formatTimeValue } from '../../lib/dates';
 import { extendDict, useLocale, useT } from '../../lib/i18n';
 
 extendDict({
@@ -129,7 +130,7 @@ export function cityOf(timeZone: string | undefined, locale: string): string {
   return locale === 'uk' && tz === 'Europe/Kyiv' ? 'Київ' : timeZoneCity(tz);
 }
 
-/** The schedule in words (R39): "Every Monday at 09:00, Kyiv time". */
+/** The schedule in words (R39): "Every Monday at 09:00, Kyiv time", on the reader's own clock and date format. */
 function useScheduleWords(): (s: AutomationSchedule) => string {
   const t = useT();
   const locale = useLocale();
@@ -138,10 +139,11 @@ function useScheduleWords(): (s: AutomationSchedule) => string {
       return s.minutes % 60 === 0 ? fill(t('auto.sched.hours'), { n: s.minutes / 60 }) : fill(t('auto.sched.minutes'), { n: s.minutes });
     }
     const city = cityOf(s.timezone, locale);
-    if (s.kind === 'once') return fill(t('auto.sched.once'), { date: s.date, time: s.time, city });
-    if (s.days.length === 7) return fill(t('auto.sched.daily'), { time: s.time, city });
+    const time = formatTimeValue(s.time);
+    if (s.kind === 'once') return fill(t('auto.sched.once'), { date: formatDay(s.date), time, city });
+    if (s.days.length === 7) return fill(t('auto.sched.daily'), { time, city });
     const days = s.days.map((d) => weekdayName(d, locale)).join(', ');
-    const words = fill(t('auto.sched.weekly'), { days, time: s.time, city });
+    const words = fill(t('auto.sched.weekly'), { days, time, city });
     return words.charAt(0).toUpperCase() + words.slice(1);
   };
 }

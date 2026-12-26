@@ -345,3 +345,12 @@ export function formatTimeValue(value: string): string {
   if (!read || !uses12HourClock()) return value;
   return formatClock(new Date(2000, 0, 1, Number(read[1]), Number(read[2]))).replace(/\s/g, ' ');
 }
+
+/**
+ * A whole hour of the day in a list of hours: "16:00" or "4:00 PM". 24 is the
+ * end of the day: "24:00", or midnight on a 12-hour clock.
+ */
+export function formatHour(hour: number): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return uses12HourClock() ? formatTimeValue(`${pad(hour % 24)}:00`) : `${pad(hour)}:00`;
+}

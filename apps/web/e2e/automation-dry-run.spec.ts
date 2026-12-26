@@ -92,3 +92,21 @@ test('an event automation is tried with the latest matching event unless one is 
   await picker.selectOption({ index: 1 });
   await expect(form.getByText('This version has not been tried yet.')).toBeVisible();
 });
+
+test('the time of a schedule is on the clock chosen in the profile, whatever the browser\'s language', async ({ page }) => {
+  await login(page);
+  await assistantOn(page);
+  try {
+    for (const [timeFormat, shown, typed, after] of [['24h', '09:00', '1630', '16:30'], ['12h', '9:00 AM', '4:30 pm', '4:30 PM']] as const) {
+      await api(page, 'patch', '/me', { timeFormat });
+      await page.goto('/automations');
+      await page.reload();
+      await page.getByRole('button', { name: 'New automation' }).first().click();
+      const time = page.getByRole('dialog', { name: 'New automation' }).getByLabel('Time', { exact: true });
+      await expect(time).toHaveValue(shown);
+      await time.fill(typed);
+      await time.blur();
+      await expect(time).toHaveValue(after);
+    }
+  } finally { await api(page, 'patch', '/me', { timeFormat: 'auto' }); }
+});

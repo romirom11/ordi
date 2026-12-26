@@ -8,6 +8,7 @@ import { Link } from '../../lib/router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CONTENT_DIGEST_HOUR_DEFAULT } from '@ordi/shared';
 import { api, ApiError } from '../../lib/api';
+import { formatHour } from '../../lib/dates';
 import { useT } from '../../lib/i18n';
 import { Button, Select } from '../ui';
 import { toast } from '../overlays';
@@ -48,9 +49,9 @@ export function ContentDigestSetting() {
         >
           <Select
             value={String(value)} onChange={(e) => setValue(Number(e.target.value))}
-            className="w-24" aria-label={t('settings.digestHourLabel')} data-testid="content-digest-hour"
+            className="w-28" aria-label={t('settings.digestHourLabel')} data-testid="content-digest-hour"
           >
-            {HOURS.map((h) => <option key={h} value={h}>{`${String(h).padStart(2, '0')}:00`}</option>)}
+            {HOURS.map((h) => <option key={h} value={h}>{formatHour(h)}</option>)}
           </Select>
           <Button type="submit" size="sm" variant="primary" disabled={value === stored || save.isPending}>{t('common.save')}</Button>
         </SettingRow>
