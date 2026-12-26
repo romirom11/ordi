@@ -5,6 +5,13 @@ writes this file from the titles of the merged PRs, and each section is also the
 body of its [GitHub release](https://github.com/romirom11/ordi/releases). The
 hand-written notes of earlier versions are in [`docs/releases`](docs/releases).
 
+## [1.59.1](https://github.com/romirom11/ordi/compare/v1.59.0...v1.59.1) (2026-12-26)
+
+
+### Fixes
+
+* Automation times follow the clock chosen in your profile ([#393](https://github.com/romirom11/ordi/issues/393)) ([ca31613](https://github.com/romirom11/ordi/commit/ca316130f4265e7ef4e28dbb49d3cc174f9a10a9))
+
 ## [1.59.0](https://github.com/romirom11/ordi/compare/v1.58.0...v1.59.0) (2026-12-24)
 
 
