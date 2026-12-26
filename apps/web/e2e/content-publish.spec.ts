@@ -79,8 +79,12 @@ test('what is approved and due is copied, published and marked from the queue', 
   await expect(page.getByRole('alert').getByText('It changed since it was approved.')).toBeVisible();
   await page.unroute('**/content/publish-queue*');
 
-  // The next days are folded.
-  await page.getByRole('button', { name: /^Next 7 days/ }).click();
+  // The next days are folded under today's, and unfold by themselves once
+  // nothing is left for today: wait for the edited one to leave the queue, or
+  // the click could fold what has just opened.
+  await expect(recap).toHaveCount(0);
+  const later = page.getByRole('button', { name: /^Next 7 days/ });
+  if (await later.getAttribute('aria-expanded') !== 'true') await later.click();
   await expect(page.getByRole('link', { name: new RegExp(`Next week ${stamp}`) })).toBeVisible();
 });
 
