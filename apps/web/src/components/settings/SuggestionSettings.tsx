@@ -7,6 +7,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { SUGGESTION_DAILY_LIMIT_MAX, type SuggestionKindView } from '@ordi/shared';
 import { ApiError, api } from '../../lib/api';
+import { formatHour } from '../../lib/dates';
 import { extendDict, useT } from '../../lib/i18n';
 import { useSuggestionKinds, useSuggestionSettings } from '../../lib/queries';
 import { Card, Select, Skeleton, Switch } from '../ui';
@@ -90,8 +91,6 @@ export function SuggestionSection() {
   );
 }
 
-const hourLabel = (h: number) => `${String(h).padStart(2, '0')}:00`;
-
 /** Profile → Notifications: the person's own. Absent for someone no check could ever suggest anything to. */
 export function MySuggestionsCard() {
   const t = useT();
@@ -117,11 +116,11 @@ export function MySuggestionsCard() {
           </SettingRow>
           <SettingRow label={t('suggestions.hours')} hint={t('suggestions.hoursHint')} className="flex-wrap">
             <Select value={mine.fromHour} disabled={save.isPending} onChange={(e) => save.mutate({ fromHour: Number(e.target.value) })} aria-label={t('suggestions.from')}>
-              {Array.from({ length: 24 }, (_, h) => h).filter((h) => h < mine.toHour).map((h) => <option key={h} value={h}>{hourLabel(h)}</option>)}
+              {Array.from({ length: 24 }, (_, h) => h).filter((h) => h < mine.toHour).map((h) => <option key={h} value={h}>{formatHour(h)}</option>)}
             </Select>
             <span aria-hidden>–</span>
             <Select value={mine.toHour} disabled={save.isPending} onChange={(e) => save.mutate({ toHour: Number(e.target.value) })} aria-label={t('suggestions.to')}>
-              {Array.from({ length: 24 }, (_, h) => h + 1).filter((h) => h > mine.fromHour).map((h) => <option key={h} value={h}>{hourLabel(h)}</option>)}
+              {Array.from({ length: 24 }, (_, h) => h + 1).filter((h) => h > mine.fromHour).map((h) => <option key={h} value={h}>{formatHour(h)}</option>)}
             </Select>
           </SettingRow>
           <KindRows

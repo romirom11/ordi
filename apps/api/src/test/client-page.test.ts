@@ -79,6 +79,9 @@ async function newPosts(projectId: string, name: string, n: number): Promise<{ i
 }
 const reviewLink = (itemIds: string[]) => json(owner.post('/content/review-links', { itemIds, label: 'ZZLABEL' }));
 
+/** An answer without its links' tokens: they are random letters, which may spell a planted word. */
+const withoutTokens = (text: string) => text.replace(/\/(q|i|r)\/[\w-]+/g, '/$1/');
+
 /** Every key of an answer as a path, whatever the values. */
 function keysOf(value: unknown, at = ''): string[] {
   if (Array.isArray(value)) return [...new Set(value.flatMap((v) => keysOf(v, `${at}[]`)))];
@@ -177,9 +180,8 @@ describe('what leaves with the page', () => {
     expect(html.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(html.headers.get('cache-control')).toBe('no-store');
     const wrong = [await visit(`/portal/${p.portalToken}x`), await visit(`/portal/${companyId}`), await visit(`/portal/${p.portalToken}/projects/${secret.id}`)];
-    // The links' tokens are random letters, which may spell a planted word; where they lead is checked below.
-    const words = text.replace(/"\/(q|i|r)\/[\w-]+"/g, '"/$1/"');
-    for (const said of [words, await html.text(), ...await Promise.all(wrong.map((r) => r.text()))]) {
+    // Where the links lead is checked below.
+    for (const said of [withoutTokens(text), await html.text(), ...await Promise.all(wrong.map((r) => r.text()))]) {
       for (const word of never) expect(said).not.toMatch(word);
     }
 
@@ -247,7 +249,7 @@ describe('what leaves with the page', () => {
     const link = await set(companyId, { enabled: true });
     const waits = await page(link);
     expect(waits.decisions).toEqual([{ kind: 'change_order', number: change.number, about: 'Price page', project: null, total: 960, currency: 'EUR', validUntil: null, link: `/q/${change.publicToken}` }]);
-    expect(JSON.stringify(waits)).not.toMatch(/ZZ|12\.5/);
+    expect(withoutTokens(JSON.stringify(waits))).not.toMatch(/ZZ|12\.5/);
     // Its project is named while the page shows that project, and no longer.
     const named = async (change: Record<string, unknown>) => (await page(await set(companyId, change))).decisions[0]!.project;
     expect(await named({ projectIds: [p.id] })).toBeNull();
